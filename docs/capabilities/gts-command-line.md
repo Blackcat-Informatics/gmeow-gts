@@ -8,6 +8,7 @@ description: "Selects a gts command by name, answers help and unknown commands i
 state: delivered
 bindings:
   code:
+    - gmeow_gts::bin_crate::gts::main
     - gmeow_gts::bin_crate::gts::i18n
     - gmeow_gts::bin_crate::gts::cmd_info
     - gmeow_gts::bin_crate::gts::cmd_repair
@@ -53,7 +54,7 @@ A person or a script runs `gts` with a command name and arguments. The tool sele
 **Repair findings.** `gts info` names the repair findings of a span at the item of its parity frame: the failing data shards with their reason and count, the shard that no failing item explains, and the span that is repaired.
 <!-- raf:tested-by gmeow_gts::test_crate::cli::info_names_the_parity_repair_findings_of_a_span -->
 
-**Repair.** `gts repair FILE -o OUT` writes the repaired copy of the read to a new file and reports each repair and each failed repair on standard error. It exits 0 when no repair failed, whether or not one was made, and 1 when a repair failed. A file with no accepted repair writes no output, which includes a file whose only repair failed.
+**Repair.** `gts repair FILE -o OUT` writes the repaired copy of the read to a new file and reports each repair and each failed repair on standard error. It exits 0 when no repair failed and reading did not stop, whether or not a repair was made. It exits 1 when a repair failed or the read stopped at a framing failure or the item limit, and 2 when the repaired copy cannot be written. A file with no accepted repair writes no output, which includes a file whose only repair failed.
 <!-- raf:tested-by gmeow_gts::test_crate::cli::repair_writes_accepted_repairs_and_exits_1_when_one_fails -->
 
 ## Usage
