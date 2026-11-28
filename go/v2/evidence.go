@@ -17,6 +17,9 @@ type EvidenceCheck uint64
 
 // The evidence checks that this package judges.
 const (
+	// EvidenceLineage fails for a segment after the first whose lineage is not
+	// checked.
+	EvidenceLineage EvidenceCheck = 1
 	// EvidenceCommitInterval fails when a commit interval holds more than
 	// EvidenceCommitCadence frames.
 	EvidenceCommitInterval EvidenceCheck = 2
@@ -48,11 +51,11 @@ type EvidenceFinding struct {
 	Count    *uint64
 }
 
-// CheckEvidence runs the evidence checks 2, 3, 4, 5, 6 and 8 on every segment
+// CheckEvidence runs the evidence checks 1 to 6 and 8 on every segment
 // whose opener has an identifier and declares the evidence profile. Findings
 // are ordered by segment, then check number, then position. It runs no other
 // check of the profile, and it reports nothing for a segment of another
-// profile.
+// profile. Check 7 judges the whole file and is not run.
 //
 // Checks 4, 5 and 6 read the signature results that ReadWire computed with the
 // held keys it was given; trusted holds the key identifiers the reader trusts,
@@ -63,6 +66,9 @@ func (r WireResult) CheckEvidence(trusted []Digest) []EvidenceFinding {
 	for index, segment := range r.Segments {
 		if segment.Opener.ID == nil || segment.Opener.Profile != EvidenceProfile {
 			continue
+		}
+		if index > 0 && !r.Lineage(index).Checked {
+			findings = append(findings, EvidenceFinding{Segment: index, Check: EvidenceLineage})
 		}
 		findings = append(findings, segment.checkEvidence(index, trusted)...)
 	}
