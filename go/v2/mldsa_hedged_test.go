@@ -9,6 +9,7 @@ import (
 	"crypto/mldsa"
 	"crypto/sha3"
 	"encoding/binary"
+	"slices"
 	"testing"
 )
 
@@ -533,4 +534,89 @@ func TestHedgedCompositeIsDerived(t *testing.T) {
 	hedged := mlSign(mlKeyGen(seed[:32]), string(compositeLabel), representative, mlSeed(0x80))
 	value := append(bytes.Clone(hedged), ed25519.Sign(key.ed, representative)...)
 	compareDerivedComposite(t, splice(honest, valueStart, value), "composite-hedged.hedged.bin")
+}
+
+// hedgedCompositeKey is the composite key whose ML-DSA-65 half is signed with a given rnd. The
+// Ed25519 half is the key's own deterministic signature.
+type hedgedCompositeKey struct {
+	CompositeKey
+	ml  *mlKey
+	rnd []byte
+}
+
+func (k hedgedCompositeKey) sign(message []byte) ([]byte, error) {
+	representative := compositeRepresentative(message)
+	half := mlSign(k.ml, string(compositeLabel), representative, k.rnd)
+	return append(half, ed25519.Sign(k.ed, representative)...), nil
+}
+
+// TestHedgedCompositeBothRecordsAreDerived rebuilds P6/composite-hedged.both.bin: the commit of
+// composite-honest.bin with two records of one composite key in its signature list. The key is the
+// one of seed 40..7f. One record has an ML-DSA-65 half made with the rnd 80..9f (the corpus
+// signing_rnd) and the other has the deterministic half of the writer. Both sign the one subject,
+// as a record's subject names the key and not the value. The records are in ascending bytewise
+// order (P6-52). The test writes the commit once with each key, takes the record of each, and joins
+// them under one list head. It also checks that the derived file gives two valid results.
+func TestHedgedCompositeBothRecordsAreDerived(t *testing.T) {
+	seed := make([]byte, 64)
+	for i := range seed {
+		seed[i] = byte(0x40 + i)
+	}
+	plain, err := NewCompositeKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hedged := hedgedCompositeKey{CompositeKey: plain, ml: mlKeyGen(seed[:32]), rnd: mlSeed(0x80)}
+	frames := storedFrames(t, vectorBytes(t, "composite-honest.bin"))
+	written := make([][]byte, 2)
+	for i, key := range []SigningKey{hedged, plain} {
+		writer, err := NewSegmentWriter(SegmentOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.CommitSignedWith(key); err != nil {
+			t.Fatal(err)
+		}
+		written[i] = writer.Bytes()
+	}
+	keyID := KeyIdentifier(CompositeAlgorithm, plain.PublicKey())
+	prefix := compositeRecordPrefix(keyID)
+	start := bytes.Index(written[0], prefix)
+	if start < 1 || written[0][start-1] != 0x81 || bytes.Count(written[0], prefix) != 1 {
+		t.Fatal("the written commit does not end in a list of one composite record")
+	}
+	if !bytes.Equal(written[0][:start], written[1][:start]) || len(written[0]) != len(written[1]) {
+		t.Fatal("the two commits differ before their records")
+	}
+	records := [][]byte{written[0][start:], written[1][start:]}
+	if bytes.Equal(records[0], records[1]) {
+		t.Fatal("the hedged and the deterministic record are equal")
+	}
+	slices.SortFunc(records, bytes.Compare)
+	both := append(bytes.Clone(written[0][:start-1]), 0x82)
+	both = append(both, records[0]...)
+	both = append(both, records[1]...)
+	compareDerivedComposite(t, both, "composite-hedged.both.bin")
+
+	held := HeldKey{KeyID: keyID, Algorithm: CompositeAlgorithm, PublicKey: plain.PublicKey()}
+	result := ReadWire(both, DefaultReadCapacity(), held)
+	valid := 0
+	for i := range result.Segments {
+		for _, item := range result.Segments[i].Items {
+			if item.Frame == nil {
+				continue
+			}
+			for _, signature := range item.Frame.Signatures {
+				if signature.Status == SignatureValid {
+					valid++
+				}
+			}
+		}
+	}
+	if valid != 2 {
+		t.Fatalf("got %d valid results, want the two records of one key", valid)
+	}
 }
