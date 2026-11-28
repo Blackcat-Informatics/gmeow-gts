@@ -44,12 +44,12 @@ type evidenceExpectation struct {
 // implementedEvidenceChecks are the checks that Go judges; the runner compares
 // no other check.
 var implementedEvidenceChecks = []EvidenceCheck{
-	EvidenceCommitInterval, EvidenceUncommittedTail, EvidenceCommitUnsigned,
+	EvidenceLineage, EvidenceCommitInterval, EvidenceUncommittedTail, EvidenceCommitUnsigned,
 	EvidenceCommitUnauthenticated, EvidenceSignatureAlgorithm, EvidenceNoCommit,
 }
 
 // pendingEvidenceChecks are the checks that Go does not judge yet.
-var pendingEvidenceChecks = []uint64{1, 7}
+var pendingEvidenceChecks = []uint64{7}
 
 // optionValue returns the value of a present option [2, v] and whether it is present.
 func optionValue(t *testing.T, option any) (any, bool) {
@@ -199,7 +199,7 @@ func sortedExpectations(list []evidenceExpectation) []string {
 }
 
 // TestEvidenceVectorsMatchTheGoChecks reads every case of vectors/v2/PF-evidence
-// and compares the profile_violation findings of checks 2 to 6 and 8 with the
+// and compares the profile_violation findings of checks 1 to 6 and 8 with the
 // ones CheckEvidence produces, with the trusted and held keys that each
 // read_result records as its inputs. The checks in pendingEvidenceChecks are logged
 // as not judged, with the number of findings that each case expects of them.
@@ -260,7 +260,7 @@ func TestEvidenceVectorsMatchTheGoChecks(t *testing.T) {
 					t.Logf("not compared, checks not yet implemented: %v", pending)
 				}
 				if got, wanted := sortedExpectations(produced), sortedExpectations(want); !slices.Equal(got, wanted) {
-					t.Fatalf("findings of checks 2 to 6 and 8\n got  %v\n want %v", got, wanted)
+					t.Fatalf("findings of checks 1 to 6 and 8\n got  %v\n want %v", got, wanted)
 				}
 			})
 		}
