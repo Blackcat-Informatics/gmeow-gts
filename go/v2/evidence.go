@@ -3,6 +3,8 @@
 
 package v2
 
+import "slices"
+
 // EvidenceProfile is the value of the evidence profile in a header's profile field.
 const EvidenceProfile = 2
 
@@ -20,6 +22,15 @@ const (
 	EvidenceCommitInterval EvidenceCheck = 2
 	// EvidenceUncommittedTail fails when the uncommitted tail holds a frame.
 	EvidenceUncommittedTail EvidenceCheck = 3
+	// EvidenceCommitUnsigned fails for a commit frame that has no signature of
+	// the composite algorithm.
+	EvidenceCommitUnsigned EvidenceCheck = 4
+	// EvidenceCommitUnauthenticated fails for a commit frame that has a
+	// composite signature and none that authenticates.
+	EvidenceCommitUnauthenticated EvidenceCheck = 5
+	// EvidenceSignatureAlgorithm fails for a frame that has a signature of an
+	// algorithm other than the composite one.
+	EvidenceSignatureAlgorithm EvidenceCheck = 6
 	// EvidenceNoCommit fails when the segment holds no valid commit.
 	EvidenceNoCommit EvidenceCheck = 8
 )
@@ -37,24 +48,31 @@ type EvidenceFinding struct {
 	Count    *uint64
 }
 
-// CheckEvidence runs the evidence checks 2, 3 and 8 on every segment whose
-// opener has an identifier and declares the evidence profile. Findings are
-// ordered by segment, then check number, then position. It runs no other check
-// of the profile, and it reports nothing for a segment of another profile.
-func (r WireResult) CheckEvidence() []EvidenceFinding {
+// CheckEvidence runs the evidence checks 2, 3, 4, 5, 6 and 8 on every segment
+// whose opener has an identifier and declares the evidence profile. Findings
+// are ordered by segment, then check number, then position. It runs no other
+// check of the profile, and it reports nothing for a segment of another
+// profile.
+//
+// Checks 4, 5 and 6 read the signature results that ReadWire computed with the
+// held keys it was given; trusted holds the key identifiers the reader trusts,
+// and a signature authenticates only when its key identifier is among them.
+// The reader keeps no retirement table, so no algorithm is treated as retired.
+func (r WireResult) CheckEvidence(trusted []Digest) []EvidenceFinding {
 	var findings []EvidenceFinding
 	for index, segment := range r.Segments {
 		if segment.Opener.ID == nil || segment.Opener.Profile != EvidenceProfile {
 			continue
 		}
-		findings = append(findings, segment.checkEvidence(index)...)
+		findings = append(findings, segment.checkEvidence(index, trusted)...)
 	}
 	return findings
 }
 
-// checkEvidence judges one segment from its commit summary. Check 2 gives one
-// finding for each commit interval, and checks 3 and 8 at most one each.
-func (s Segment) checkEvidence(index int) []EvidenceFinding {
+// checkEvidence judges one segment from its commit summary and signature
+// results. Checks 2, 4, 5 and 6 give one finding for each interval or frame
+// that fails, and checks 3 and 8 at most one each.
+func (s Segment) checkEvidence(index int, trusted []Digest) []EvidenceFinding {
 	summary := s.CheckCommits()
 	valid := make(map[int]bool, len(summary.ValidCommits))
 	for _, item := range summary.ValidCommits {
@@ -96,6 +114,7 @@ func (s Segment) checkEvidence(index int) []EvidenceFinding {
 			}
 		}
 	}
+	findings = append(findings, s.checkSignatures(index, valid, trusted)...)
 	if len(summary.ValidCommits) == 0 {
 		findings = append(findings, EvidenceFinding{Segment: index, Check: EvidenceNoCommit})
 	}
@@ -104,4 +123,47 @@ func (s Segment) checkEvidence(index int) []EvidenceFinding {
 
 func evidenceFinding(segment int, check EvidenceCheck, position, count uint64) EvidenceFinding {
 	return EvidenceFinding{Segment: segment, Check: check, Position: &position, Count: &count}
+}
+
+// checkSignatures judges checks 4, 5 and 6 from the signature results of the
+// frames, in that order. A frame whose signatures were not read, because its
+// signatures element is malformed or over capacity, has no result and is not
+// judged. valid marks the positions of valid commits.
+func (s Segment) checkSignatures(index int, valid map[int]bool, trusted []Digest) []EvidenceFinding {
+	var unsigned, unauthenticated, algorithm []EvidenceFinding
+	for i, item := range s.Items {
+		frame := item.Frame
+		if frame == nil || !frame.signed {
+			continue
+		}
+		var composite, other uint64
+		var authenticated bool
+		for _, result := range frame.Signatures {
+			if result.Algorithm != CompositeAlgorithm {
+				other++
+				continue
+			}
+			composite++
+			if valid[i] && result.Status == SignatureValid && slices.Contains(trusted, result.KeyID) {
+				authenticated = true
+			}
+		}
+		if frame.Type == commitType {
+			switch {
+			case composite == 0:
+				unsigned = append(unsigned, EvidenceFinding{Segment: index, Check: EvidenceCommitUnsigned, Position: itemPosition(i)})
+			case !authenticated:
+				unauthenticated = append(unauthenticated, EvidenceFinding{Segment: index, Check: EvidenceCommitUnauthenticated, Position: itemPosition(i)})
+			}
+		}
+		if other > 0 {
+			algorithm = append(algorithm, evidenceFinding(index, EvidenceSignatureAlgorithm, uint64(i), other))
+		}
+	}
+	return append(append(unsigned, unauthenticated...), algorithm...)
+}
+
+func itemPosition(item int) *uint64 {
+	position := uint64(item)
+	return &position
 }

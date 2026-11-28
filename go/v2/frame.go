@@ -54,6 +54,9 @@ type Frame struct {
 	// order. It is empty when the frame is transparent, has no effective
 	// identifier, or its signatures element is outside the grammar or the capacity.
 	Signatures []SignatureResult
+	// signed is true when Signatures was computed, so that an empty Signatures
+	// is a frame with no signature and not a frame whose signatures were not read.
+	signed bool
 	// Malformed is the first envelope field violation or codec constraint.
 	Malformed             Reason
 	contentWithinCapacity bool
@@ -68,8 +71,10 @@ type frameFields struct {
 	encodedPayload []byte
 	signaturesSize int
 	records        []SignatureRecord
-	payloadTyped   bool
-	framingFailed  bool
+	// signaturesTyped is true when the signatures element is inside the grammar.
+	signaturesTyped bool
+	payloadTyped    bool
+	framingFailed   bool
 }
 
 func decodeFrame(item []byte, newer bool) frameFields {
@@ -122,6 +127,7 @@ func decodeFrame(item []byte, newer bool) frameFields {
 	f.signaturesSize = len(fields[9])
 	records, signatureReason := decodeSignatures(fields[9], newer)
 	f.records = records
+	f.signaturesTyped = signatureReason == ""
 	if signatureReason == "" && f.Type == parityType && fields[9][0] != 0x80 {
 		signatureReason = ForbiddenCombination
 	}

@@ -325,6 +325,7 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 		fields.contentWithinCapacity = uint64(len(fields.Content)) <= budget.capacity.StoredBytesPerFrame
 		if !fields.Transparent && fields.EffectiveID != nil && uint64(fields.signaturesSize) <= budget.capacity.StoredBytesPerFrame {
 			fields.Signatures = verifyFrame(fields.records, *s.Opener.ID, *fields.EffectiveID, keys)
+			fields.signed = fields.signaturesTyped
 		}
 		item.Frame = &fields.Frame
 		failed = fields.framingFailed || fields.Link == Broken
