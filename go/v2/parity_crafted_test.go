@@ -85,9 +85,10 @@ func TestParityCraftedFilesAreDerivedFromTheEncoder(t *testing.T) {
 	})
 	t.Run("sig-transparent-signature.bin", func(t *testing.T) {
 		// A frame, an unsigned commit, an index frame and a parity frame over the stream that
-		// carries one signature by the signer. A transparent frame has no effective identifier,
-		// so the signed subject (P6 section 2) names the zero digest as the opener and as the
-		// frame: a declared input. The writer's signing entry refuses a parity frame, so the
+		// carries one signature by the signer. The format gives this frame no subject (P6 section
+		// 6.2) and no reader verifies its signature (P6-3). The stored value signs the subject
+		// with the zero digest as opener and as frame: a declared input chosen to match the
+		// stored file. The writer's signing entry refuses a parity frame, so the
 		// frame is written through the writer's append.
 		frames := storedFrames(t, vectorBytes(t, "sig-transparent-signature.bin"))
 		writer := newWriter(t)
@@ -144,7 +145,7 @@ func TestParityCraftedFilesAreDerivedFromTheEncoder(t *testing.T) {
 		compareDerived(t, written, "parity-transparent-not-bool-signed.bin")
 	})
 	t.Run("auth-canonical-end.bin", func(t *testing.T) {
-		// The canonical file of P7 section 5: a canonical header, four frames, a signed commit,
+		// The canonical file of P7 section 7.5: a canonical header, four frames, a signed commit,
 		// an index frame, the parity frame of the final span after the index, the offsets item
 		// and the locator.
 		data := vectorBytes(t, "auth-canonical-end.bin")
