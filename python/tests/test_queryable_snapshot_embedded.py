@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import cbor2
@@ -21,36 +22,40 @@ VECTORS = (
 )
 BLOB_FRAME = 9
 COMMIT_FRAME = 14
-STORAGE_INLINE = 1
-TRAILER_LENGTH = 33
+MEDIA_TYPE_ABSENT = [1]
 
 
-def test_embedded_segment_carries_the_external_blocks_in_order() -> None:
-    """Each blob frame holds one block of snapshot.bin under its unit digest, in order.
+def test_embedded_segment_carries_each_external_block_as_one_blob_frame() -> None:
+    """Each blob frame holds exactly one block of snapshot.bin, in object order.
 
-    The external object is its blocks followed by a trailer of `TRAILER_LENGTH` bytes,
-    so the blocks are its bytes before the trailer. The embedded segment has one blob
-    frame per block, then a commit. Checking the payloads in order against those bytes
-    shows that the embedded packing neither drops, reorders nor alters a block.
+    The `certify` case of snapshot.json records every block of the external object
+    by identity, offset and length. The embedded segment must have one blob frame
+    per block, then a commit, and the n-th blob frame must name the n-th block's
+    identity as its unit digest and carry that block's bytes. Matching frame by
+    frame, not only the joined bytes, shows that the embedded packing neither drops,
+    reorders, alters, merges nor splits a block, so the block identities that the
+    manifest and directory name still hold.
     """
     embedded = (VECTORS / "snapshot-embedded.bin").read_bytes()
     external = (VECTORS / "snapshot.bin").read_bytes()
-    blocks_end = len(external) - TRAILER_LENGTH
+    description = json.loads((VECTORS / "snapshot.json").read_text(encoding="utf-8"))
+    certify = next(c for c in description["cases"] if c["label"] == "certify")
+    blocks = certify["blocks"]
 
     offset = decode_header(embedded).next_offset
-    payloads: list[bytes] = []
-    frame_types: list[int] = []
+    frames: list[tuple[int, bytes, bytes]] = []
     while offset < len(embedded):
         frame = decode_frame(embedded, offset, registry_version=2)
-        frame_types.append(frame.frame_type)
+        digest = b""
         if frame.frame_type == BLOB_FRAME:
-            digest, storage = cbor2.loads(bytes(frame.content))
-            assert storage == [STORAGE_INLINE]
-            payload = bytes(frame.stored_payload)
-            assert digest == unit_digest(payload)
-            payloads.append(payload)
+            digest, media_type = cbor2.loads(bytes(frame.content))
+            assert media_type == MEDIA_TYPE_ABSENT
+        frames.append((frame.frame_type, digest, bytes(frame.stored_payload)))
         offset = frame.next_offset
 
-    assert frame_types[-1] == COMMIT_FRAME
-    assert set(frame_types[:-1]) == {BLOB_FRAME}
-    assert b"".join(payloads) == external[:blocks_end]
+    assert [t for t, _, _ in frames] == [BLOB_FRAME] * len(blocks) + [COMMIT_FRAME]
+    for (_, digest, payload), block in zip(frames, blocks, strict=False):
+        start, length = block["offset"], block["length"]
+        assert payload == external[start : start + length]
+        assert digest == bytes.fromhex(block["identity"])
+        assert digest == unit_digest(payload)

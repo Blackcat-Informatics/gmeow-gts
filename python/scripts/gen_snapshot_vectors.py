@@ -625,19 +625,21 @@ def cases(source_bytes: bytes, source: Source, snapshot: Snapshot) -> Iterator[o
 
 
 BLOB_FRAME = 9
-STORAGE_INLINE = 1
+# The blob content is `[unit_digest, media_type]`, and `media_type` is an option,
+# written `[1]` when absent (P1, the frame registry and the option encoding).
+MEDIA_TYPE_ABSENT = [1]
 
 
 def build_embedded(snapshot: Snapshot) -> bytes:
     """Return the snapshot as a GTS segment whose blob frames hold its blocks in order.
 
     Each block of the external object is one blob frame whose content is its unit digest
-    and the inline storage form, and whose payload is the block. The segment ends with a
-    commit. Discovery of the manifest inside the segment is not settled by the proposal.
+    with no media type, and whose payload is the block. The segment ends with a commit.
+    Discovery of the manifest inside the segment is not settled by the proposal.
     """
     writer = SegmentWriter()
     for block in snapshot.blocks:
-        writer.append(BLOB_FRAME, [block.identity, [STORAGE_INLINE]], block.data)
+        writer.append(BLOB_FRAME, [block.identity, MEDIA_TYPE_ABSENT], block.data)
     writer.commit()
     return writer.to_bytes()
 

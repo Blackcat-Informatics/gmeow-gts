@@ -376,6 +376,10 @@ form, the evidence by kind and identity, and an HTTP transcript of the ranges in
 writes the source with the v2 engine of the Python package, reads it back with no finding and compacts it to its canonical
 file; it then builds the snapshot by 4.5 and runs the procedure of 4.9. Running it twice gives identical bytes.
 
+The file `snapshot-embedded.bin` carries the same snapshot as a GTS segment: one blob frame per block, in the order of the
+snapshot object, each naming the block's identity as its unit digest with no media type, then a commit. It records one
+candidate packing for embedded delivery; how a reader finds the manifest inside a segment stays open (section 11).
+
 The vectors cover no blank node, no triple term, no verification failure, no capacity outcome and no hierarchy of more than
 one directory level. Section 11 lists them as required before adoption.
 
