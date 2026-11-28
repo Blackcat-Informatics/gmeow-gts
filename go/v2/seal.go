@@ -21,6 +21,8 @@ const (
 	sealingCipher = 1
 	// maxKeyContext is max_key_context (P8 section 7.1).
 	maxKeyContext = 64
+	// sealedMembersInner is the highest sealed_inner_type of registry version 2.
+	sealedMembersInner = 10
 	// maxSealedPlaintext is max_sealed_plaintext (P8 section 7.1).
 	maxSealedPlaintext = 1 << 27
 	// maxFailedOpenings is max_failed_openings (P8 section 7.1).
@@ -319,36 +321,39 @@ func (inner sealedInner) innerPayload(capacity ReadCapacity) ([]byte, bool) {
 // openSuppress runs the procedure of P8 section 7.2 on the sealed frame at item
 // index i, with ordinal as the frame's ordinal and table the key table when it
 // is met. It reports whether the frame opens and its inner frame is a folded
-// suppress frame. failed counts, per segment key and within the read, the
+// suppress frame, and whether the fold of the segment stops at it: in a segment
+// of a registry version above 2, an opened frame whose inner type, or a value of
+// its inner suppress frame, is one the reader does not know gives
+// unsupported_critical (P8-33, P2-59, P2-62). failed counts, per segment key and within the read, the
 // openings that ended at step 6 or 7 (P8-37); it is updated.
-func (s Segment) openSuppress(i int, ordinal uint64, table []keyEntry, sealing SealingInput, capacity ReadCapacity, failed map[[32]byte]int) bool {
+func (s Segment) openSuppress(i int, ordinal uint64, table []keyEntry, sealing SealingInput, capacity ReadCapacity, failed map[[32]byte]int) (opened, stops bool) {
 	frame := s.Items[i].Frame
 	// Step 1: the container checks need no key, and a sealed frame is critical.
 	if !frame.Critical || frame.Transparent || frame.Malformed != "" ||
 		(frame.Link != Linked && frame.Link != Healed) || frame.Payload.State != Verified {
-		return false
+		return false, false
 	}
 	// Step 2: the clear content (P8-19 to P8-22).
 	keyIndex, claimed, sv, ok := sealedFields(frame.Content)
 	if !ok || !frame.storedPlain || keyIndex >= uint64(len(table)) || claimed != ordinal {
-		return false
+		return false, false
 	}
 	ciphertext := frame.Payload.Decoded
 	if len(ciphertext) < gcmSIVTagLength+1 || len(ciphertext) > maxSealedPlaintext+gcmSIVTagLength {
-		return false
+		return false, false
 	}
 	// Step 3: the key.
 	entry := table[keyIndex]
 	if entry.cipher != sealingCipher {
-		return false
+		return false, false
 	}
 	segmentKey, held := sealing.segmentKey(entry.id)
 	if !held {
-		return false
+		return false, false
 	}
 	// Step 4: the count of failed openings.
 	if failed[segmentKey] >= maxFailedOpenings {
-		return false
+		return false, false
 	}
 	// Steps 5 to 7: derive, decrypt, and compare the commitment whole.
 	aeadKey, commitKey := keySchedule(segmentKey)
@@ -361,21 +366,39 @@ func (s Segment) openSuppress(i int, ordinal uint64, table []keyEntry, sealing S
 	plaintext, err := gcmSIVOpen(aeadKey, sv[:12], associated, ciphertext)
 	if err != nil {
 		failed[segmentKey]++
-		return false
+		return false, false
 	}
 	mac := hmac.New(sha256.New, commitKey)
 	mac.Write(associated)
 	mac.Write(plaintext)
 	if !hmac.Equal(mac.Sum(nil), sv) {
 		failed[segmentKey]++
-		return false
+		return false, false
 	}
 	// Steps 8 to 10, for an inner suppress frame; another inner type adds
 	// nothing to the folded suppress frames.
 	inner, ok := parseInner(plaintext)
-	if !ok || inner.innerType != suppressType {
-		return false
+	if !ok {
+		return false, false
+	}
+	known := inner.innerType <= sealedMembersInner
+	if known && inner.innerType != suppressType {
+		return false, false
 	}
 	decoded, ok := inner.innerPayload(capacity)
-	return ok && s.suppressWellFormed(inner.content, decoded)
+	if !ok {
+		return false, false
+	}
+	if !known {
+		// Judged after step 9, as P8-32 and P8-33 say; below the registry
+		// version that holds the value it was refused as malformed at step 8.
+		return false, s.Opener.Registry > 2
+	}
+	switch s.judgeSuppress(inner.content, decoded) {
+	case suppressFolds:
+		return true, false
+	case suppressUnknownValue:
+		return false, true
+	}
+	return false, false
 }

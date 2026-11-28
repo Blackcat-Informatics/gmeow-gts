@@ -138,13 +138,11 @@ func (p *polyval) sum() [16]byte {
 // ghashMulX multiplies a GHASH field element by x: a right shift that folds
 // the bit shifted out into the reduction polynomial.
 func ghashMulX(high, low uint64) (uint64, uint64) {
-	carry := low & 1
+	// The key-derived bit selects the reduction by a mask, not a branch.
+	carry := -(low & 1)
 	low = low>>1 | high<<63
 	high >>= 1
-	if carry != 0 {
-		high ^= 0xe1 << 56
-	}
-	return high, low
+	return high ^ 0xe1<<56&carry, low
 }
 
 // ghashMul is the multiplication of the GHASH field (NIST SP 800-38D,

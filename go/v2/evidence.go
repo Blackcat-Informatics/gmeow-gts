@@ -72,9 +72,15 @@ type EvidenceFinding struct {
 // The reader keeps no retirement table, so no algorithm is treated as retired.
 //
 // Check 7 opens sealed frames with sealing (P8 section 7.2) at the capacity of
-// the read. The total decoded length of inner payloads is not charged against
-// the read, and recipient keys are not supported (see SealingInput). It returns
-// an error, and no findings, when sealing is not valid.
+// the read, and stops the fold of a segment of a registry version above 2 at a
+// critical frame of an unknown type, at a suppress frame, clear or inner, whose
+// first violation in byte order is an unknown tag, and at an opened sealed frame
+// of an unknown inner type (P2-59, P2-62, P8-33); later frames of the segment
+// add nothing. The limits: the total decoded length of inner payloads is not
+// charged against the read; recipient keys are not supported (see SealingInput);
+// and an unknown value in the content record of a frame of another type does not
+// stop the fold. It returns an error, and no findings, when sealing is not
+// valid.
 func (r WireResult) CheckEvidence(trusted []Digest, sealing SealingInput) ([]EvidenceFinding, error) {
 	if err := sealing.Validate(); err != nil {
 		return nil, err

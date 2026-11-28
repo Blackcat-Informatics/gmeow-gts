@@ -5,149 +5,213 @@ package v2
 
 import "slices"
 
-// suppressWellFormed judges a suppress frame by P3-46 and step 1.4 of P3: the
+// suppressVerdict is the outcome of judging a suppress frame by P3-46.
+type suppressVerdict int
+
+const (
+	// suppressFolds: the frame is not malformed and holds no value the reader
+	// does not know.
+	suppressFolds suppressVerdict = iota
+	// suppressMalformed: the frame is malformed_value and is not folded.
+	suppressMalformed
+	// suppressUnknownValue: in a segment of a registry version above the
+	// reader's, the first violation in byte order is an enumeration value or tag
+	// the reader does not know. The frame is critical, so it gives
+	// unsupported_critical and the fold of the segment stops (P2-59, P2-62).
+	suppressUnknownValue
+)
+
+// suppressScan carries what the judgement of one suppress payload needs.
+type suppressScan struct {
+	digestLength int
+	// newer is true for a segment of a registry version above the reader's.
+	newer bool
+	// forbidden records a leaf of tag 3 that holds no leaf of tag 2, a rule of
+	// step 3 that is judged after every rule of step 2.
+	forbidden bool
+}
+
+// unregistered is the verdict for a tag outside the registry: a value that the
+// reader does not know in a newer segment, and a malformed value otherwise.
+func (sc *suppressScan) unregistered() suppressVerdict {
+	if sc.newer {
+		return suppressUnknownValue
+	}
+	return suppressMalformed
+}
+
+// judgeSuppress judges a suppress frame by P3-46 and step 1.4 of P3: the
 // content record, then the payload against suppress_payload (every tag, digest
-// length and grammar rule), then entry_count against the number of entries,
-// then the rule that a leaf of tag 3 holds a leaf of tag 2 at some depth. A
-// frame that passes is not malformed; whether its entries hide anything is not
-// judged here.
-func (s Segment) suppressWellFormed(content, payload []byte) bool {
+// length and grammar rule, the first violation in the order of the bytes), then
+// the bytes after the one item, then entry_count against the number of
+// entries, then the rule that a leaf of tag 3 holds a leaf of tag 2 at some
+// depth. A frame that passes is not malformed; whether its entries hide
+// anything is not judged here.
+func (s Segment) judgeSuppress(content, payload []byte) suppressVerdict {
 	record, reason := array(content, 1)
 	if reason != "" {
-		return false
+		return suppressMalformed
 	}
 	entryCount, reason := uintValue(record.next())
 	if reason != "" {
-		return false
+		return suppressMalformed
 	}
-	if end, reason := itemEnd(payload, 0); reason != "" || end != len(payload) {
-		return false
+	end, reason := itemEnd(payload, 0)
+	if reason != "" {
+		return suppressMalformed
 	}
-	list, reason := typedHead(payload, 4)
-	if reason != "" || list.value != entryCount {
-		return false
+	list, reason := typedHead(payload[:end], 4)
+	if reason != "" {
+		return suppressMalformed
 	}
-	digestLength := -1
+	scan := suppressScan{digestLength: -1, newer: s.Opener.Registry > 2}
 	if s.Opener.HashAlgorithm == 1 {
-		digestLength = 32
+		scan.digestLength = 32
 	}
-	rest := payload[list.end:]
-	for range entryCount {
-		var ok bool
-		if rest, ok = suppressionEntry(rest, digestLength); !ok {
-			return false
+	rest := payload[list.end:end]
+	var entries uint64
+	for len(rest) > 0 {
+		var verdict suppressVerdict
+		if rest, verdict = scan.entry(rest); verdict != suppressFolds {
+			return verdict
 		}
+		entries++
 	}
-	return len(rest) == 0
+	if end != len(payload) || entries != entryCount || scan.forbidden {
+		return suppressMalformed
+	}
+	return suppressFolds
 }
 
-// suppressionEntry judges the suppression_entry at the start of data (P3
-// section 9.1) and returns the bytes after it.
-func suppressionEntry(data []byte, digestLength int) ([]byte, bool) {
+// entry judges the suppression_entry at the start of data (P3 section 9.1) and
+// returns the bytes after it.
+func (sc *suppressScan) entry(data []byte) ([]byte, suppressVerdict) {
 	entry, reason := array(data, 2)
 	if reason != "" {
-		return nil, false
+		return nil, suppressMalformed
 	}
 	tagEnd, _ := itemEnd(entry.remaining, 0)
 	kind, reason := uintValue(entry.remaining[:tagEnd])
-	if reason != "" {
-		return nil, false
+	if reason != "" || kind == 0 {
+		return nil, suppressMalformed
 	}
 	body := entry.remaining[tagEnd:]
 	bodyEnd, bodyReason := itemEnd(body, 0)
 	if bodyReason != "" {
-		return nil, false
+		return nil, suppressMalformed
 	}
 	after := body[bodyEnd:]
 	var leaves int
-	var optional bool
 	switch kind {
 	case 1, 3, 4:
-		rest, ok := leaf(body, digestLength)
-		return after, ok && len(rest) == len(after)
+		rest, verdict := sc.leaf(body)
+		if verdict == suppressFolds && len(rest) != len(after) {
+			verdict = suppressMalformed
+		}
+		return after, verdict
 	case 2, 7:
-		leaves, optional = 3, true
+		leaves = 3
 	case 6:
-		leaves, optional = 2, true
+		leaves = 2
 	case 5:
-		return after, checkQualifiedName(body[:bodyEnd]) == ""
+		return after, sc.qualifiedName(body[:bodyEnd])
 	case 8:
-		return after, bindingBody(body[:bodyEnd], digestLength)
+		return after, sc.binding(body[:bodyEnd])
 	default:
-		return nil, false
+		return nil, sc.unregistered()
 	}
 	fields, reason := array(body, uint64(leaves+1))
 	if reason != "" {
-		return nil, false
+		return nil, suppressMalformed
 	}
 	rest := fields.remaining
 	for range leaves {
-		var ok bool
-		if rest, ok = leaf(rest, digestLength); !ok {
-			return nil, false
+		var verdict suppressVerdict
+		if rest, verdict = sc.leaf(rest); verdict != suppressFolds {
+			return nil, verdict
 		}
 	}
-	if optional {
-		var ok bool
-		if rest, ok = optionalLeaf(rest, digestLength); !ok {
-			return nil, false
-		}
+	rest, verdict := sc.optionalLeaf(rest)
+	if verdict == suppressFolds && len(rest) != len(after) {
+		verdict = suppressMalformed
 	}
-	return after, len(rest) == len(after)
+	return after, verdict
 }
 
-// bindingBody judges [term: leaf, referent: referent] (P3 section 7.1).
-func bindingBody(item []byte, digestLength int) bool {
+// qualifiedName judges [algorithm, digest]: the algorithm first, then the
+// digest length that it fixes.
+func (sc *suppressScan) qualifiedName(item []byte) suppressVerdict {
 	fields, reason := array(item, 2)
 	if reason != "" {
-		return false
+		return suppressMalformed
 	}
-	rest, ok := leaf(fields.remaining, digestLength)
-	if !ok {
-		return false
+	algorithm, reason := uintValue(fields.next())
+	switch {
+	case reason != "" || algorithm == 0:
+		return suppressMalformed
+	case algorithm != 1:
+		return sc.unregistered()
+	}
+	if _, reason := byteValue(fields.next(), 32); reason != "" {
+		return suppressMalformed
+	}
+	return suppressFolds
+}
+
+// binding judges [term: leaf, referent: referent] (P3 section 7.1).
+func (sc *suppressScan) binding(item []byte) suppressVerdict {
+	fields, reason := array(item, 2)
+	if reason != "" {
+		return suppressMalformed
+	}
+	rest, verdict := sc.leaf(fields.remaining)
+	if verdict != suppressFolds {
+		return verdict
 	}
 	referent, reason := array(rest, 2)
 	if reason != "" {
-		return false
+		return suppressMalformed
 	}
 	tagEnd, _ := itemEnd(referent.remaining, 0)
 	kind, reason := uintValue(referent.remaining[:tagEnd])
 	value := referent.remaining[tagEnd:]
 	switch {
-	case reason != "":
-		return false
+	case reason != "" || kind == 0:
+		return suppressMalformed
 	case kind == 1:
-		return checkQualifiedName(value) == ""
+		return sc.qualifiedName(value)
 	case kind == 2 || kind == 3:
-		_, reason := byteValue(value, digestLength)
-		return reason == ""
+		if _, reason := byteValue(value, sc.digestLength); reason != "" {
+			return suppressMalformed
+		}
+		return suppressFolds
 	}
-	return false
+	return sc.unregistered()
 }
 
 // optionalLeaf judges option(leaf): [1] or [2, leaf].
-func optionalLeaf(data []byte, digestLength int) ([]byte, bool) {
+func (sc *suppressScan) optionalLeaf(data []byte) ([]byte, suppressVerdict) {
 	head, reason := typedHead(data, 4)
 	if reason != "" || head.value == 0 {
-		return nil, false
+		return nil, suppressMalformed
 	}
 	values := itemValues{remaining: data[head.end:]}
 	tag, reason := uintValue(values.next())
 	switch {
 	case reason != "" || tag != head.value:
-		return nil, false
+		return nil, suppressMalformed
 	case tag == 1:
-		return values.remaining, true
+		return values.remaining, suppressFolds
 	case tag == 2:
-		return leaf(values.remaining, digestLength)
+		return sc.leaf(values.remaining)
 	}
-	return nil, false
+	return nil, suppressMalformed
 }
 
 // leaf judges the leaf at the start of data (P3 section 6.3) and returns the
 // bytes after it. A leaf of tag 3 nests to any depth, so the descent keeps its
 // own stack and no recursion depth bounds the leaf.
-func leaf(data []byte, digestLength int) ([]byte, bool) {
+func (sc *suppressScan) leaf(data []byte) ([]byte, suppressVerdict) {
 	type triple struct {
 		left  int
 		blank bool
@@ -157,12 +221,12 @@ func leaf(data []byte, digestLength int) ([]byte, bool) {
 	for {
 		fields, reason := array(rest, 2)
 		if reason != "" {
-			return nil, false
+			return nil, suppressMalformed
 		}
 		tagEnd, _ := itemEnd(fields.remaining, 0)
 		tag, reason := uintValue(fields.remaining[:tagEnd])
-		if reason != "" {
-			return nil, false
+		if reason != "" || tag == 0 {
+			return nil, suppressMalformed
 		}
 		body := fields.remaining[tagEnd:]
 		var blank bool
@@ -170,37 +234,37 @@ func leaf(data []byte, digestLength int) ([]byte, bool) {
 		case 1:
 			end, _ := itemEnd(body, 0)
 			if _, reason := uintValue(body[:end]); reason != "" {
-				return nil, false
+				return nil, suppressMalformed
 			}
 			rest = body[end:]
 		case 2:
 			end, _ := itemEnd(body, 0)
 			pair, reason := array(body[:end], 2)
 			if reason != "" {
-				return nil, false
+				return nil, suppressMalformed
 			}
-			_, first := byteValue(pair.next(), digestLength)
+			_, first := byteValue(pair.next(), sc.digestLength)
 			_, second := byteValue(pair.next(), -1)
 			if first != "" || second != "" {
-				return nil, false
+				return nil, suppressMalformed
 			}
 			rest, blank = body[end:], true
 		case 3:
 			components, reason := array(body, 3)
 			if reason != "" {
-				return nil, false
+				return nil, suppressMalformed
 			}
 			open = append(open, triple{left: 3})
 			rest = components.remaining
 			continue
 		default:
-			return nil, false
+			return nil, sc.unregistered()
 		}
 		// A leaf is complete: count it in the triple that holds it, and close
 		// each triple that it completes.
 		for {
 			if len(open) == 0 {
-				return rest, true
+				return rest, suppressFolds
 			}
 			top := &open[len(open)-1]
 			top.blank = top.blank || blank
@@ -209,7 +273,7 @@ func leaf(data []byte, digestLength int) ([]byte, bool) {
 				break
 			}
 			if !top.blank {
-				return nil, false
+				sc.forbidden = true
 			}
 			blank = true
 			open = open[:len(open)-1]
@@ -219,9 +283,8 @@ func leaf(data []byte, digestLength int) ([]byte, bool) {
 
 // unknownCriticalStop reports whether the frame gives unsupported_critical by
 // its type alone: a critical frame of a type above the sealed frame type in a
-// segment of a registry version that the reader does not implement. The fold of
-// the segment stops there. An unsupported_critical from an enumeration value of
-// a content record is not judged.
+// segment of a registry version that the reader does not implement (P2-59). The
+// fold of the segment stops there.
 func (s Segment) unknownCriticalStop(frame *Frame) bool {
 	return frame.Malformed == "" && frame.Critical && frame.Type > sealedType && s.Opener.Registry > 2
 }
@@ -249,8 +312,13 @@ func (s Segment) foldedSuppress(sealing SealingInput, capacity ReadCapacity, fai
 			switch {
 			case frame.Type == suppressType:
 				if frame.Malformed == "" && (frame.Link == Linked || frame.Link == Healed) &&
-					frame.Payload.State == Verified && s.suppressWellFormed(frame.Content, frame.Payload.Decoded) {
-					folded = append(folded, i)
+					frame.Payload.State == Verified {
+					switch s.judgeSuppress(frame.Content, frame.Payload.Decoded) {
+					case suppressFolds:
+						folded = append(folded, i)
+					case suppressUnknownValue:
+						stopped = true
+					}
 				}
 			case s.Opener.Registry < 2:
 			case frame.Type == keysType:
@@ -258,11 +326,13 @@ func (s Segment) foldedSuppress(sealing SealingInput, capacity ReadCapacity, fai
 					table = append(table, entry)
 				}
 			case frame.Type == sealedType:
-				if s.openSuppress(i, ordinal, table, sealing, capacity, failed) {
+				opened, stops := s.openSuppress(i, ordinal, table, sealing, capacity, failed)
+				if opened {
 					folded = append(folded, i)
 				}
+				stopped = stopped || stops
 			}
-			stopped = s.unknownCriticalStop(frame)
+			stopped = stopped || s.unknownCriticalStop(frame)
 		}
 		if !frame.Transparent && frame.EffectiveID != nil {
 			ordinal++
