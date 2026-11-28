@@ -33,7 +33,7 @@ A composite signature joins a post-quantum half and a classical half over one su
 **Classical half first.** The classical half over the representative of the subject is judged before the post-quantum half. A composite whose two halves both fail is `composite_classical_failed`, and so is a composite whose classical half fails for any reason the strict classical check names.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half -->
 
-**The composite key is held whole.** A held entry that carries the composite key identifier and only the Ed25519 half of the composite public key does not hold the composite key. The composite signature is then unverified with the reason `key_not_held`, and no half is judged.
+**The composite key is held whole.** A held entry that carries the Ed25519 half of the composite public key under that half's own identifier does not hold the composite key, so the composite key identifier of the signature has no held key. The composite signature is then unverified with the reason `key_not_held`, and no half is judged.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::the_classical_half_of_a_composite_key_alone_does_not_hold_the_composite_key -->
 
 ## Usage
