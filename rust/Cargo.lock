@@ -2052,9 +2052,9 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "raf-census"
-version = "0.8.1"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dea84e25e4c1fc30c593d381543a2ab289cb6ce350002835d644875565d47f8e"
+checksum = "1a56dbf67b573c3b0161f258ebb50739e77a75161b29a009e63ef1083f95498f"
 dependencies = [
  "capnp",
  "proc-macro2",
@@ -2074,9 +2074,9 @@ dependencies = [
 
 [[package]]
 name = "raf-okf"
-version = "0.8.1"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a26b0873de62d5ebb5536a48854e2f1559d526db4a209fd9bbb8659b0d15230c"
+checksum = "c34a11a15cf6b47fc43fd92a71d2b71c244ad18241d9e6a826e0a7b51a84cb45"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -2088,9 +2088,9 @@ dependencies = [
 
 [[package]]
 name = "raf-rdf"
-version = "0.8.1"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "affd3e04f2a19e270b0b4b3887111c7f3ec9da68dc3728acaea6e567e327d03a"
+checksum = "783132e1ef69fd1f8e74907fe4ccdb3920b4974694a92e038ad17002e65c0a16"
 dependencies = [
  "purrdf-core",
  "purrdf-deflate",
@@ -2103,9 +2103,9 @@ dependencies = [
 
 [[package]]
 name = "raf-source"
-version = "0.8.1"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ffda0508ae573e9df12beaafd414d6cdef9bfcbf311650662e4550ad984cbbf4"
+checksum = "7d9273e39173c1c05e75ab98ecb37d12162b7066d8a80644f43cb0b4d88c8532"
 dependencies = [
  "gix",
  "libc",
@@ -2126,9 +2126,9 @@ dependencies = [
 
 [[package]]
 name = "raf-workplan"
-version = "0.8.1"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c50205d930cf0065dfe3aab3056ce040248d6b93c8f97630f9aa85ffaa4a6f4"
+checksum = "51ac48fa9e0d8e0f9e82731acd32e0fbeed195a6f55d6ac732573cf27abd5c74"
 dependencies = [
  "imara-diff",
  "proc-macro2",
