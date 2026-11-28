@@ -303,6 +303,7 @@ GtsVerifyTest >> testV2SignatureKeysAndEffectiveSubjects [
 		('key-mismatch-bytes' 'invalid' 'key_mismatch')
 		('key-mismatch-algorithm' 'invalid' 'key_mismatch')
 		('key-trusted-not-held' 'unverified' 'key_not_held')
+		('composite-ed25519-key-only' 'unverified' 'key_not_held')
 		('key-length-short' 'invalid' 'value_length')
 		('subject-healed-frame' 'valid' nil)
 		('cov-broken-signed-frame' 'valid' nil)

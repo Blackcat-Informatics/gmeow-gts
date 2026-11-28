@@ -640,3 +640,38 @@ func TestCompositeHeldUnderItsEd25519HalfOnlyIsNotHeld(t *testing.T) {
 		t.Fatalf("got %v, want unverified key_not_held first", outcomes)
 	}
 }
+
+// TestCompositeEd25519KeyOnlyVectorGivesTheCorpusOutcome reads the corpus vector of a
+// composite signature held under the Ed25519 half of its key only, with the held keys and
+// the status and reason the vector records, and checks that the reader gives that outcome.
+func TestCompositeEd25519KeyOnlyVectorGivesTheCorpusOutcome(t *testing.T) {
+	var vector struct {
+		Cases []struct {
+			InputFile string `json:"input_file"`
+			Read      struct {
+				HeldKeys [][]any `json:"held_keys"`
+			} `json:"read"`
+			Result []any `json:"result"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(vectorBytes(t, "composite-ed25519-key-only.json"), &vector); err != nil {
+		t.Fatal(err)
+	}
+	if len(vector.Cases) != 1 {
+		t.Fatalf("got %d cases, want 1", len(vector.Cases))
+	}
+	c := vector.Cases[0]
+	var keys []HeldKey
+	for _, entry := range c.Read.HeldKeys {
+		keys = append(keys, HeldKey{
+			KeyID:     mustDigest(t, entry[0].(string)),
+			Algorithm: uint64(entry[1].(float64)),
+			PublicKey: mustHex(t, entry[2].(string)),
+		})
+	}
+	wantStatus, wantReason := c.Result[0].(string), c.Result[1].(string)
+	outcomes := frameSignatureOutcomes(t, c.InputFile, keys)
+	if len(outcomes) != 1 || outcomes[0] != [2]string{wantStatus, wantReason} {
+		t.Fatalf("got %v, want [%s %s]", outcomes, wantStatus, wantReason)
+	}
+}
