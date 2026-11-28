@@ -7,7 +7,7 @@ checks every recorded result byte for byte. Check the read results with
 `uv run python scripts/gen_p6_read_results.py --check` from `python/`.
 
 The stored bytes of each file are rebuilt by the Go producer tests in `go/v2/*_test.go` (named `…IsWrittenByteForByte`,
-`…IsDerived…`, `…DerivedFrom…`). The case `composite-ed25519-key-only` is derived by `python/scripts/gen_p6_key_only.py`.
+`…IsDerived…`, `…DerivedFrom…`). The cases `composite-ed25519-key-only` and `composite-key-mismatch-ed25519` are derived by `python/scripts/gen_p6_key_only.py` and `python/scripts/gen_p6_key_mismatch.py`.
 
 The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-id-ed25519`, `key-id-composite`, `subject-ed25519`, `subject-composite` and `composite-message-representative` are rebuilt by `go/cmd/genp6derived`, because deterministic ML-DSA-65 signing is in the Go standard library and not in the Python toolchain used for the read results above. Check them with `go run ./cmd/genp6derived -check` from `go/`. The input file of `key-id-ed25519` is the 32-byte public key, that of `subject-ed25519` and `subject-composite` is K, H0 and F as 96 bytes in that order, and that of `composite-message-representative` is the 32-byte message; the recorded result of each follows from the bytes of its file, and no declared input file is empty.
 
@@ -93,6 +93,7 @@ The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-i
 | `composite-classical-scalar` | built and matches | S at least L |
 | `composite-classical-small-order` | built and matches | R a small-order encoding |
 | `composite-ed25519-key-only` | built and matches | the composite of `composite-honest.bin` read with only its Ed25519 half held: `unverified`, `key_not_held`; derived by `python/scripts/gen_p6_key_only.py` |
+| `composite-key-mismatch-ed25519` | built and matches | the composite of `composite-honest.bin` read with a held entry that has the composite key identifier and the Ed25519 half of the composite public key as its bytes: `invalid`, `key_mismatch`; derived by `python/scripts/gen_p6_key_mismatch.py` |
 | `composite-ed25519-zeroed` | built and matches | the Ed25519 half all zero, derived by `python/scripts/gen_p6_negative_inputs.py` from `composite-honest.bin`: its 64 bytes of the value are the only change |
 | `composite-post-quantum` | built and matches | the ML-DSA half altered |
 | `composite-both` | built and matches | both halves altered |
