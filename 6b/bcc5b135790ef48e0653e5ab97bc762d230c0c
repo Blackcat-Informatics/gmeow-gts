@@ -1,0 +1,18 @@
+ghprsq source head backlink metadata
+
+parent_hashes: 6bbcc5b135790ef48e0653e5ab97bc762d230c0c
+
+GhpRsq-Schema: 1
+GhpRsq-Merge-Style: structured-squash-head-backlink
+GhpRsq-GitHub-Repo: Blackcat-Informatics/gmeow-gts
+GhpRsq-GitHub-Pull-Request: 793
+GhpRsq-GitHub-PR-URL: https://github.com/Blackcat-Informatics/gmeow-gts/pull/793
+GhpRsq-Base-Ref: main
+GhpRsq-Base-OID: 4a1f47b2692bd22f48853e13e67a47903eedf64a
+GhpRsq-Head-Ref: paudley/696-embedded-packing
+GhpRsq-Head-OID: 6bbcc5b135790ef48e0653e5ab97bc762d230c0c
+GhpRsq-Result-Tree: 4996da94824587093ca4717fd58190628d8c20d2
+GhpRsq-Result-Commit: e64c2506d54df6323e93996d295e0dad07d81b0a
+GhpRsq-Parent-Hashes: 6bbcc5b135790ef48e0653e5ab97bc762d230c0c
+GhpRsq-Squash-Notes-SHA256: 87c468f84b74c2b22f8618d38beae91d25e5a2b5d5974378c02a69ed47f97f18
+GhpRsq-Stage-Evidence: none
