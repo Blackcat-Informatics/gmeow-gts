@@ -187,3 +187,45 @@ fn deep_triple_objects_use_earlier_ids_without_recursive_parsing() {
     let rdf = read.whole_rdf_projection().unwrap();
     assert_eq!(rdf.to_nquads().unwrap().trim_end(), source);
 }
+
+#[test]
+fn orders_quads_by_term_arrival_index_and_drops_repeated_statements() {
+    let source = concat!(
+        "<https://e/z> <https://e/p> <https://e/o> .\n",
+        "<https://e/a> <https://e/p> <https://e/o> .\n",
+        "<https://e/z> <https://e/p> <https://e/o> .\n",
+    );
+    let bytes = from_nquads(source).unwrap();
+    let read = read_wire(&bytes, ReadCapacity::default());
+    let quads = read.segments[0]
+        .frames
+        .iter()
+        .find(|frame| frame.frame_type == Some(2))
+        .expect("a quads frame");
+    let content = parse(quads.envelope.as_ref().unwrap().content);
+    assert_eq!(uint(&array(&content)[1]), 2, "the repeat is dropped");
+    let payload = decode(quads);
+    let subjects = array(&array(&payload)[3]);
+    assert_eq!(
+        subjects,
+        [Value::from(0), Value::from(3)],
+        "subject z arrived first, so it sorts before a"
+    );
+}
+
+#[test]
+fn splits_quad_rows_into_frames_of_at_most_16384() {
+    let mut input = String::new();
+    for index in 0..16_385 {
+        writeln!(input, "<https://e/s> <https://e/p> <https://e/o{index}> .").unwrap();
+    }
+    let bytes = from_nquads(&input).unwrap();
+    let read = read_wire(&bytes, ReadCapacity::default());
+    let rows: Vec<usize> = read.segments[0]
+        .frames
+        .iter()
+        .filter(|frame| frame.frame_type == Some(2))
+        .map(|frame| uint(&array(&parse(frame.envelope.as_ref().unwrap().content))[1]))
+        .collect();
+    assert_eq!(rows, [16_384, 1]);
+}

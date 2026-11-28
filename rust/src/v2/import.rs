@@ -672,4 +672,26 @@ mod tests {
             })
         ));
     }
+
+    #[test]
+    fn refuses_a_term_without_text_and_an_index_beyond_the_delta_range() {
+        let blank = Term {
+            kind: TermKind::Literal,
+            value: None,
+            datatype: None,
+            lang: None,
+            direction: None,
+            reifier: None,
+            triple: None,
+        };
+        assert!(matches!(
+            TermPlan::new(&[blank], 1000),
+            Err(ImportError::IncompleteTerm { index: 0 })
+        ));
+        #[cfg(target_pointer_width = "64")]
+        assert!(matches!(
+            delta_column([usize::MAX].into_iter()),
+            Err(ImportError::IndexOutOfRange { index: usize::MAX })
+        ));
+    }
 }

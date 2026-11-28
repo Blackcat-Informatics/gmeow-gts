@@ -326,6 +326,59 @@ fn rejects_forbidden_iri_characters() {
     }
 }
 
+#[test]
+fn skips_comment_and_blank_lines_and_ends_a_statement_at_the_first_dot() {
+    let nq = "# a comment\n\n\
+              <https://ex/s> <https://ex/p> <https://ex/o>\n\
+              <https://ex/s> <https://ex/q> \"a . b\" . ignored text\n\
+              <https://ex/s> <https://ex/r> <https://ex/o> . # trailing comment\n";
+    let expected = "<https://ex/s> <https://ex/p> <https://ex/o> .\n\
+                    <https://ex/s> <https://ex/q> \"a . b\" .\n\
+                    <https://ex/s> <https://ex/r> <https://ex/o> .\n";
+    let imported = from_nquads(nq).expect("N-Quads parses");
+    let out = to_nquads(&read(&imported, true, None));
+    assert_eq!(sorted_lines(&out), sorted_lines(expected));
+}
+
+#[test]
+fn rejects_iris_without_a_scheme_or_with_whitespace_or_quotes() {
+    for iri in [
+        "relative/path",
+        "//host/path",
+        "1http://ex",
+        "https://ex/a b",
+        "https://ex/a\"b",
+    ] {
+        let nq = format!("<https://ex/s> <https://ex/p> <{iri}> .\n");
+        assert!(from_nquads(&nq).is_err(), "IRI {iri:?} should be rejected");
+    }
+}
+
+#[test]
+fn import_writes_quads_only_without_blobs_suppressions_or_opaque_frames() {
+    let nq = "<https://ex/s> <https://ex/p> <https://ex/o> <https://ex/g> .\n";
+    let graph = read(&from_nquads(nq).expect("N-Quads parses"), true, None);
+    assert_eq!(graph.quads.len(), 1);
+    assert!(graph.blobs.is_empty());
+    assert!(graph.suppressions.is_empty());
+    assert!(graph.opaque.is_empty());
+}
+
+#[test]
+fn rejects_explicit_language_string_datatypes_and_unknown_base_directions() {
+    for literal in [
+        "\"Cat\"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#langString>",
+        "\"Cat\"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString>",
+        "\"Cat\"@en--up",
+    ] {
+        let nq = format!("<https://ex/s> <https://ex/p> {literal} .\n");
+        assert!(
+            from_nquads(&nq).is_err(),
+            "literal {literal} should be rejected"
+        );
+    }
+}
+
 fn tmpdir() -> PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
