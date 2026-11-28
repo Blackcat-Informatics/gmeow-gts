@@ -1,5 +1,16 @@
 # Vectors of P6
 
+The `read_result` of every case that records one is rebuilt by `python/scripts/gen_p6_read_results.py`.
+That program rebuilds each record from its input file with the Python reader, keeps the record's declared
+inputs and capacity, and refuses a case whose declarations it does not run. `python/tests/test_p6_read_results.py`
+checks every recorded result byte for byte. Check the read results with
+`uv run python scripts/gen_p6_read_results.py --check` from `python/`.
+
+The stored bytes of each file are rebuilt by the Go producer tests in `go/v2/*_test.go` (named `…IsWrittenByteForByte`,
+`…IsDerived…`, `…DerivedFrom…`). The cases `composite-ed25519-key-only` and `composite-key-mismatch-ed25519` are derived by `python/scripts/gen_p6_key_only.py` and `python/scripts/gen_p6_key_mismatch.py`.
+
+The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-id-ed25519`, `key-id-composite`, `subject-ed25519`, `subject-composite` and `composite-message-representative` are rebuilt by `go/cmd/genp6derived`, because deterministic ML-DSA-65 signing is in the Go standard library and not in the Python toolchain used for the read results above. Check them with `go run ./cmd/genp6derived -check` from `go/`. The input file of `key-id-ed25519` is the 32-byte public key, that of `subject-ed25519` and `subject-composite` is K, H0 and F as 96 bytes in that order, and that of `composite-message-representative` is the 32-byte message; the recorded result of each follows from the bytes of its file, and no declared input file is empty.
+
 | vector | outcome | notes |
 |---|---|---|
 | `sig-record-valid` | built and matches | a blob frame with one signature of each algorithm |
@@ -81,6 +92,9 @@
 | `composite-classical-nonce` | built and matches | the classical half altered in R |
 | `composite-classical-scalar` | built and matches | S at least L |
 | `composite-classical-small-order` | built and matches | R a small-order encoding |
+| `composite-ed25519-key-only` | built and matches | the composite of `composite-honest.bin` read with only its Ed25519 half held: `unverified`, `key_not_held`; derived by `python/scripts/gen_p6_key_only.py` |
+| `composite-key-mismatch-ed25519` | built and matches | the composite of `composite-honest.bin` read with a held entry that has the composite key identifier and the Ed25519 half of the composite public key as its bytes: `invalid`, `key_mismatch`; derived by `python/scripts/gen_p6_key_mismatch.py` |
+| `composite-ed25519-zeroed` | built and matches | the Ed25519 half all zero, derived by `python/scripts/gen_p6_negative_inputs.py` from `composite-honest.bin`: its 64 bytes of the value are the only change |
 | `composite-post-quantum` | built and matches | the ML-DSA half altered |
 | `composite-both` | built and matches | both halves altered |
 | `composite-stripped-half` | built and matches | the ML-DSA half all zero |
@@ -156,6 +170,6 @@
 | `sig-two-after-detached-frame` | derived from the text | a signature on a detached frame and one on the frame after it: the coverages [1, 2) and [1, 3) begin at the detached frame, the frame before it is not authenticated and anchored_frames is 1 |
 | `signature-added-other-key-trusted` | built and matches | a commit with one signature and the same commit with a second signature, read with the key of the added signature alone trusted: both signatures are valid, only the added key authenticates, and the file without it is unauthenticated |
 | `composite-hedged` | built and matches | a composite signature whose ML-DSA half was made with a `rnd` that is not zero: valid, as the deterministic one; and both records of the key in one list: two results |
-| `cosign-remove-signature` | built and matches | a commit that carries two signatures, and a copy from which the second was removed: one result fewer, no finding, every identifier equal |
+| `cosign-remove-signature` | built and matches | a commit that carries two signatures, and a copy from which the second was removed: one result fewer, no finding, every identifier equal. The file `cosign-remove-signature.two-signatures.bin` has the bytes of `cosign-add-signature.bin`, written by `TestCosignAddSignatureIsWrittenByteForByte` in `go/v2/cosign_add_test.go`. The file `cosign-remove-signature.second-removed.bin` is written by `TestCosignRemoveSecondRemovedIsWrittenByteForByte` in `go/v2/cosign_remove_test.go`. |
 
-Totals: built and matches: 152; derived from the text: 3 (155 entries).
+Totals: built and matches: 154; derived from the text: 3 (157 entries).

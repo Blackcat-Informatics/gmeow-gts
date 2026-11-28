@@ -1374,6 +1374,129 @@ fn info_reports_v2_wire_frames_and_legacy_graphs() {
     assert!(text.contains(" quads 1 reifies "), "{text}");
 }
 
+/// `gts info` passes its capacity options to the reader. The P5 vector refuses a parity candidate
+/// at a total decoded length of 1739 bytes, so the report names that refusal only under the
+/// option, and a value that is not an integer is a usage error.
+#[test]
+fn info_capacity_options_reach_the_reader() {
+    let v = vectors().join("v2/P5/recover-scan-charge.bin");
+    let path = v.to_str().unwrap();
+    let default = gts(&["info", path]);
+    let limited = gts(&["info", "--decoded-bytes-per-read", "1739", path]);
+    let default_text = String::from_utf8_lossy(&default.stdout);
+    let limited_text = String::from_utf8_lossy(&limited.stdout);
+    assert!(
+        !default_text.contains("parity candidate refused"),
+        "{default_text}"
+    );
+    assert!(
+        limited_text.contains(
+            "parity candidate refused at byte 2634, 501 byte(s), decoded byte total 2086"
+        ),
+        "{limited_text}"
+    );
+    let bad = gts(&["info", "--decoded-bytes-per-read", "abc", path]);
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+/// `gts info` names the stage 1 judgement of a parity frame: `parity_damaged` for the frame whose
+/// anchor differs from its predecessor, and no parity finding for the base vector, whose frame
+/// is verified.
+#[test]
+fn info_names_parity_damage_and_stays_silent_on_a_verified_parity_frame() {
+    let damaged = vectors().join("v2/P5/parity-damaged-each.3.bin");
+    let base = vectors().join("v2/P5/parity-base.bin");
+    let out = gts(&["info", damaged.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("item 4: parity_damaged"), "{text}");
+    let base_out = gts(&["info", base.to_str().unwrap()]);
+    let base_text = String::from_utf8_lossy(&base_out.stdout);
+    assert!(!base_text.contains("parity_damaged"), "{base_text}");
+    assert!(!base_text.contains("exceeds_capacity"), "{base_text}");
+}
+
+/// `gts info` names the repair of a parity frame (P5 6.6 stage 3, P5 7.2): the failing data shards
+/// with their reason, the shard that no failing item explains, and the span that is repaired. The
+/// vector gives these at its parity frame's position 4.
+#[test]
+fn info_names_the_parity_repair_findings_of_a_span() {
+    let input = vectors().join("v2/P5/parity-unexplained.bin");
+    let out = gts(&["info", input.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("item 4: parity_mismatch, reason data, count 2"),
+        "{text}"
+    );
+    assert!(
+        text.contains("item 4: parity_unexplained, count 1"),
+        "{text}"
+    );
+    assert!(text.contains("item 4: repaired, count 1"), "{text}");
+}
+
+/// `gts repair` writes the accepted repairs to a new file and reports each repair on standard
+/// error. It exits 0 when no repair failed, whether or not one was made, and 1 when one failed;
+/// a file with no accepted repair writes nothing.
+#[test]
+fn repair_writes_accepted_repairs_and_exits_1_when_one_fails() {
+    let tmp = tmpdir();
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let repair = |name: &str, out: &std::path::Path| {
+        let input = vectors().join("v2/P5").join(name);
+        gts(&[
+            "repair",
+            input.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+    };
+
+    let out = tmp.join("repaired.gts");
+    let repaired = repair("recover-no-signature.signature-00-3f.bin", &out);
+    assert_eq!(repaired.status.code(), Some(0));
+    let stderr = String::from_utf8(repaired.stderr).unwrap();
+    assert!(stderr.contains("gts repair: item "), "{stderr}");
+    assert!(stderr.contains(": repaired"), "{stderr}");
+    let expected = vectors().join("v2/P5/recover-no-signature.signature-00-3f.repaired.bin");
+    assert_eq!(
+        std::fs::read(&out).unwrap(),
+        std::fs::read(expected).unwrap()
+    );
+
+    let none = tmp.join("none.gts");
+    assert_eq!(repair("parity-base.bin", &none).status.code(), Some(0));
+    assert!(!none.exists(), "no repair writes no file");
+
+    let failed_out = tmp.join("failed.gts");
+    let failed = repair("parity-short-run.256-bytes.bin", &failed_out);
+    assert_eq!(failed.status.code(), Some(1));
+    let stderr = String::from_utf8(failed.stderr).unwrap();
+    assert!(stderr.contains(": repair_failed"), "{stderr}");
+    assert!(!failed_out.exists(), "a failed repair writes no file");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// `gts repair` refuses an output path that exists, so it never overwrites a file, including
+/// the file it reads.
+#[test]
+fn repair_refuses_an_existing_output() {
+    let input = vectors().join("v2/P5/recover-no-signature.signature-00-3f.bin");
+    let before = std::fs::read(&input).unwrap();
+    let out = gts(&[
+        "repair",
+        input.to_str().unwrap(),
+        "-o",
+        input.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("already exists"), "{stderr}");
+    assert_eq!(std::fs::read(&input).unwrap(), before);
+}
+
 #[test]
 fn info_reports_v2_damage_and_refuses_unknown_generations() {
     let damaged = vectors().join("v2/P1/stored-mismatch.bin");

@@ -6,11 +6,12 @@
 use std::{fs, path::Path};
 
 use ciborium::Value;
+use gmeow_gts::v2::read_result::parity_findings;
 use gmeow_gts::{
     v2::{
         reader::{
             read_wire, read_wire_with_keys, ClosingFinding, CommitCheck, Dispatch, FramingFailure,
-            FramingReason, IndexOutcome, IndexWireClaims, ItemKind, LinkState, Opener,
+            FramingReason, IndexOutcome, IndexWireClaims, ItemKind, Judgement, LinkState, Opener,
             PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, ReadStop, ResyncRefusal,
             UncommittedTail,
         },
@@ -1089,6 +1090,7 @@ fn composite_reports_the_classical_half_over_the_representative_before_the_post_
         "composite-classical-nonce",
         "composite-classical-scalar",
         "composite-classical-small-order",
+        "composite-ed25519-zeroed",
         "composite-halves-two-subjects",
         "composite-label-wrong",
         "composite-prehash-wrong",
@@ -1306,4 +1308,443 @@ fn a_composite_with_only_one_component_key_held_is_refused() {
             assert_eq!(outcome.1, Some(SignatureReason::KeyNotHeld));
         }
     }
+}
+
+/// P5 7.2 step 6 and 7.2A, P1 3.4 step 4: reading resumes at the parity frame after a damaged
+/// region and the region is one item, so the frames after it are read and signed results exist.
+/// The frame that takes the `anchor` is detached unless the `anchor` is the identifier of the
+/// ordinary frame before the region.
+#[test]
+fn a_parity_frame_after_a_damaged_region_resumes_the_read_and_detaches_by_its_anchor() {
+    assert_signature_vectors(&[
+        "sig-detached-frame",
+        "sig-two-after-detached-frame",
+        "sig-commit-after-detached-frame",
+        "sig-resumed-frame-anchor-true",
+    ]);
+    for (name, detached) in [
+        ("sig-detached-frame.bin", true),
+        ("sig-resumed-frame-anchor-true.bin", false),
+    ] {
+        let input = vector_in("P6", name);
+        let read = read_wire(&input, ReadCapacity::default());
+        assert!(read.stop.is_none(), "{name}");
+        let [segment] = read.segments.as_slice() else {
+            panic!("{name}: expected one segment");
+        };
+        let [region] = segment.resumptions.as_slice() else {
+            panic!("{name}: expected one resumption");
+        };
+        assert_eq!(region.reason, FramingReason::UndelimitableInput, "{name}");
+        assert_eq!(region.length, 1, "{name}");
+        let damaged: Vec<_> = segment
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.kind == ItemKind::DamagedRegion)
+            .collect();
+        assert_eq!(damaged.len(), 1, "{name}");
+        assert_eq!(
+            (damaged[0].1.offset, damaged[0].0),
+            (region.offset, 2),
+            "{name}"
+        );
+        let after: Vec<_> = segment
+            .frames
+            .iter()
+            .filter(|frame| !frame.transparent && frame.position > damaged[0].0)
+            .collect();
+        assert_eq!(after.len(), 1, "{name}");
+        assert_eq!(after[0].detached, detached, "{name}");
+    }
+}
+
+/// P5 6.6 condition 6 judges an earlier parity frame whatever its own state, and only a frame
+/// whose envelope is as the type states can be set aside as a later-version frame. The input is
+/// `H T Q P0 <undelimitable byte> P` in a segment of registry version 2, `P0` with a `geometry`
+/// of a later version and `P` a frame that passes every test but condition 6 when `P0` has a
+/// `first`. An unsigned `P0` has none, so reading resumes at `P`; a `P0` with a signature is
+/// damaged by condition 2, has the `first` of `P`, and nothing resumes.
+#[test]
+fn a_signed_earlier_parity_frame_in_a_later_version_segment_still_counts_for_condition_six() {
+    let base = vector_in(
+        "P5",
+        "parity-condition-six-first-by-case.later-version-geometry.bin",
+    );
+    let read = read_wire(&base, ReadCapacity::default());
+    let end = read.segments[0].items[3].end;
+    assert_eq!(base[end - 1], 0x80, "P0 ends with an empty signatures list");
+    // One signature record: algorithm 1, a 32-byte key identifier and an empty value.
+    let mut signature = vec![0x81, 0x83, 0x01, 0x58, 0x20];
+    signature.extend([0; 32]);
+    signature.push(0x40);
+
+    let mut unsigned = base[..end].to_vec();
+    unsigned.push(0x1c);
+    unsigned.extend_from_slice(&base[end..]);
+    let mut signed = base[..end - 1].to_vec();
+    signed.extend_from_slice(&signature);
+    signed.push(0x1c);
+    signed.extend_from_slice(&base[end..]);
+
+    let control = read_wire(&unsigned, ReadCapacity::default());
+    assert!(control.stop.is_none());
+    assert_eq!(
+        control.segments[0].resumptions,
+        [FramingFailure {
+            reason: FramingReason::UndelimitableInput,
+            offset: end,
+            length: 1,
+        }]
+    );
+
+    let result = read_wire(&signed, ReadCapacity::default());
+    let signed_end = end - 1 + signature.len();
+    assert_eq!(result.segments[0].resumptions.len(), 0);
+    assert_eq!(
+        result.stop,
+        Some(ReadStop::Framing(FramingFailure {
+            reason: FramingReason::UndelimitableInput,
+            offset: signed_end,
+            length: signed.len() - signed_end,
+        }))
+    );
+}
+
+/// P5 6.6, the paragraph on a later version, and condition 6: the later-version case has five
+/// conditions, and a second-form `signatures` head (`98 00` for the empty list) is not among them
+/// (it is a condition 7 failure that the case does not judge). So an earlier parity frame in a
+/// segment of a later version, with a `geometry` of a later version, whose envelope fails only
+/// there still has no `first` and matches no span, and reading resumes at the next parity frame.
+#[test]
+fn an_earlier_parity_frame_in_a_later_version_segment_with_a_second_form_signatures_head_still_counts_as_the_later_version_case(
+) {
+    let base = vector_in(
+        "P5",
+        "parity-condition-six-first-by-case.later-version-geometry.bin",
+    );
+    let read = read_wire(&base, ReadCapacity::default());
+    let end = read.segments[0].items[3].end;
+    assert_eq!(base[end - 1], 0x80, "P0 ends with an empty signatures list");
+
+    let mut second_form = base[..end - 1].to_vec();
+    second_form.extend_from_slice(&[0x98, 0x00, 0x1c]);
+    second_form.extend_from_slice(&base[end..]);
+
+    let result = read_wire(&second_form, ReadCapacity::default());
+    assert!(result.stop.is_none());
+    assert_eq!(
+        result.segments[0].resumptions,
+        [FramingFailure {
+            reason: FramingReason::UndelimitableInput,
+            offset: end + 1,
+            length: 1,
+        }]
+    );
+}
+
+/// P5 6.6, the paragraph on a later version: `storage` is as the type states when it is
+/// `stored_plain`, whatever head form encodes it. A second-form storage tag (`81 18 01` for
+/// `[1]`) is a condition 7 failure that the later-version case does not judge, so an earlier
+/// parity frame in a segment of a later version, with a `geometry` of a later version, whose
+/// envelope fails only there still has no `first`, and reading resumes at the next parity frame.
+#[test]
+fn an_earlier_parity_frame_in_a_later_version_segment_with_a_second_form_storage_tag_still_counts_as_the_later_version_case(
+) {
+    let base = vector_in(
+        "P5",
+        "parity-condition-six-first-by-case.later-version-geometry.bin",
+    );
+    let read = read_wire(&base, ReadCapacity::default());
+    let parity = read.segments[0].items[3];
+    let frame = &base[parity.offset..parity.end];
+    let found: Vec<usize> = frame
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| *pair == [0x81, 0x01])
+        .map(|(index, _)| parity.offset + index)
+        .collect();
+    let [storage] = found.as_slice() else {
+        panic!("P0 holds `81 01` once, its storage field: {found:?}");
+    };
+
+    let mut second_form = base[..storage + 1].to_vec();
+    second_form.push(0x18);
+    second_form.extend_from_slice(&base[storage + 1..parity.end]);
+    second_form.push(0x1c);
+    second_form.extend_from_slice(&base[parity.end..]);
+
+    let result = read_wire(&second_form, ReadCapacity::default());
+    assert!(result.stop.is_none());
+    assert_eq!(
+        result.segments[0].resumptions,
+        [FramingFailure {
+            reason: FramingReason::UndelimitableInput,
+            offset: parity.end + 1,
+            length: 1,
+        }]
+    );
+}
+
+/// P5 7.2 step 6 part 3 and P5-38: the first parity candidate that the total decoded length
+/// refuses is recorded with the position the next item would have, its offset, the length of its
+/// item and the total at the refusal, and no later candidate passes.
+#[test]
+fn the_total_decoded_length_refusing_a_parity_candidate_is_recorded_on_the_segment() {
+    let input = vector_in("P5", "recover-scan-charge.bin");
+    let capacity = ReadCapacity {
+        decoded_bytes_per_read: 1739,
+        ..ReadCapacity::default()
+    };
+    let read = read_wire(&input, capacity);
+    let [segment] = read.segments.as_slice() else {
+        panic!("expected one segment");
+    };
+    assert_eq!(
+        segment.parity_refusal,
+        Some(ResyncRefusal {
+            position: 2,
+            offset: 2634,
+            length: 501,
+            count: 2086,
+        })
+    );
+    assert_eq!(segment.resumptions.len(), 0);
+    assert!(matches!(
+        read.stop,
+        Some(ReadStop::Framing(FramingFailure {
+            reason: FramingReason::UndelimitableInput,
+            ..
+        }))
+    ));
+}
+
+/// P5 7.2A: an item that is incomplete and followed by a parity resumption point is the damaged
+/// region of an `undelimitable_input` finding, not a `torn_tail`.
+#[test]
+fn an_incomplete_item_before_a_parity_frame_is_a_damaged_region_and_not_a_torn_tail() {
+    let input = vector_in(
+        "P5",
+        "recovery-parity-in-resync-segment.incomplete-item.bin",
+    );
+    let read = read_wire(&input, ReadCapacity::default());
+    assert!(read.stop.is_none());
+    let [_, segment] = read.segments.as_slice() else {
+        panic!("expected two segments");
+    };
+    assert_eq!(
+        segment.resumptions,
+        [FramingFailure {
+            reason: FramingReason::UndelimitableInput,
+            offset: 274,
+            length: 312,
+        }]
+    );
+    assert_eq!(segment.items[1].kind, ItemKind::DamagedRegion);
+    assert_ne!(
+        segment.framing_failure.map(|failure| failure.reason),
+        Some(FramingReason::TornTail)
+    );
+}
+
+/// The stage 1 judgement of the in-order frame at `position` in the first segment of `name`.
+fn in_order_judgement(name: &str, position: usize) -> Option<Judgement> {
+    let bytes = vector_in("P5", name);
+    let read = read_wire(&bytes, ReadCapacity::default());
+    let [segment] = read.segments.as_slice() else {
+        panic!("{name}: expected one segment");
+    };
+    segment
+        .frames
+        .iter()
+        .find(|frame| frame.position == position)
+        .and_then(|frame| frame.judgement)
+}
+
+/// P5 6.6, condition 3: an in-order parity frame whose `anchor` is not its predecessor is damaged.
+/// The base vector, which differs only in those bytes, passes stage 1 with a verified payload.
+#[test]
+fn an_in_order_parity_frame_with_a_foreign_anchor_is_damaged_and_its_base_is_verified() {
+    assert_eq!(
+        in_order_judgement("parity-base.bin", 4),
+        Some(Judgement::Verified)
+    );
+    assert_eq!(
+        in_order_judgement("parity-damaged-each.3.bin", 4),
+        Some(Judgement::Damaged)
+    );
+}
+
+/// P5 6.6, precedence and capacity: a clean parity frame whose payload is above the reader's
+/// capacity is `exceeds_capacity` and not damaged. Its table digest is not judged, because
+/// condition 5 is judged only when the payload check ran, so a wrong table does not change that.
+#[test]
+fn a_clean_above_capacity_parity_frame_is_exceeds_capacity_whatever_its_table_digest() {
+    assert_eq!(
+        in_order_judgement("parity-above-capacity.bin", 4),
+        Some(Judgement::ExceedsCapacity)
+    );
+    assert_eq!(
+        in_order_judgement("parity-above-capacity-wrong-table.bin", 4),
+        Some(Judgement::ExceedsCapacity)
+    );
+}
+
+/// P5 6.6, precedence: damage by a condition that needs no payload (here one of conditions 1, 2,
+/// 3, 6 or 7) takes precedence over the capacity report, so the frame is `parity_damaged` and
+/// not `exceeds_capacity`.
+#[test]
+fn damage_that_needs_no_payload_takes_precedence_over_exceeds_capacity() {
+    assert_eq!(
+        in_order_judgement("parity-above-capacity-and-damaged.bin", 4),
+        Some(Judgement::Damaged)
+    );
+}
+
+/// The `read_result` bytes of the case of P5 expectation file `name` whose input is `input`.
+fn expected_read_result(name: &str, input: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../vectors/v2/P5")
+        .join(format!("{name}.json"));
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{error}"));
+    let json: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+    let case = json["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .find(|case| case["input_file"] == input)
+        .unwrap_or_else(|| panic!("no case for {input}"));
+    let hex = case["read_result"].as_str().expect("read_result hex");
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let digits = std::str::from_utf8(pair).expect("ASCII hex digits");
+            u8::from_str_radix(digits, 16).expect("hex byte")
+        })
+        .collect()
+}
+
+/// The parity findings of the single segment of a P5 vector read with the default capacity.
+fn parity_findings_of(input: &str) -> Vec<Vec<u8>> {
+    let bytes = vector_in("P5", input);
+    let read = read_wire(&bytes, ReadCapacity::default());
+    let [segment] = read.segments.as_slice() else {
+        panic!("{input}: expected one segment");
+    };
+    parity_findings(segment).expect("encodable findings")
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// The `unprotected_tail` record of the damaged and above-capacity vectors: no span is used, so the
+/// tail is the 470 bytes that follow the opener at offset 11 (P5 6.7, P7 section 1).
+const TAIL_AFTER_OPENER: [u8; 18] = [
+    0x18, 0x24, 0x81, 0x01, 0x81, 0x01, 0x81, 0x01, 0x82, 0x02, 0x0b, 0x82, 0x02, 0x19, 0x01, 0xd6,
+    0x81, 0x01,
+];
+
+/// P7 section 1: a damaged parity frame encodes one `parity_damaged` finding with its position
+/// alone, followed by the segment's `unprotected_tail`, and the expected result of its vector
+/// contains both records. A verified base frame encodes no parity finding.
+#[test]
+fn a_damaged_parity_frame_encodes_parity_damaged_with_its_position_alone() {
+    let findings = parity_findings_of("parity-damaged-each.3.bin");
+    let expected = [
+        0x18, 0x1e, 0x81, 0x01, 0x81, 0x01, 0x82, 0x02, 0x04, 0x81, 0x01, 0x81, 0x01, 0x81, 0x01,
+    ];
+    assert_eq!(
+        findings,
+        vec![expected.to_vec(), TAIL_AFTER_OPENER.to_vec()]
+    );
+    let result = expected_read_result("parity-damaged-each", "parity-damaged-each.3.bin");
+    for finding in &findings {
+        assert!(contains_bytes(&result, finding), "result lacks a finding");
+    }
+    assert_eq!(parity_findings_of("parity-base.bin").len(), 0);
+}
+
+/// P7 section 1 and P5 6.6: a clean parity frame whose payload is above capacity encodes one
+/// `exceeds_capacity` finding with the reason `decoded_size`, its position, its item span and its
+/// decoded count, then the segment's tail. The expected result of its vector contains both.
+#[test]
+fn a_parity_frame_above_capacity_encodes_its_size_refusal_with_its_item_span() {
+    let findings = parity_findings_of("parity-above-capacity.bin");
+    assert_eq!(findings.len(), 2);
+    assert_eq!(findings[0][0], 0x14, "code 20, exceeds_capacity");
+    assert_eq!(findings[1], TAIL_AFTER_OPENER.to_vec());
+    let result = expected_read_result("parity-above-capacity", "parity-above-capacity.bin");
+    for finding in &findings {
+        assert!(contains_bytes(&result, finding), "result lacks a finding");
+    }
+}
+
+/// P5 6.6 precedence: a frame that is damaged by a condition needing no payload gives
+/// `parity_damaged` alone, not `exceeds_capacity`, even though its payload is above capacity.
+#[test]
+fn damage_takes_precedence_over_the_capacity_finding_for_one_frame() {
+    let findings = parity_findings_of("parity-above-capacity-and-damaged.bin");
+    assert_eq!(findings.len(), 2);
+    assert_eq!(findings[0][0], 0x18, "code 30, parity_damaged");
+    assert_eq!(findings[0][1], 0x1e);
+    assert_eq!(findings[1], TAIL_AFTER_OPENER.to_vec());
+}
+
+/// P5 6.6 stage 3 and P5 7.2: an erased data shard that no failing item explains is an unknown
+/// that is solved and never written. The vector gives one `parity_mismatch` with reason `data` and
+/// count 2, one `parity_unexplained` with count 1, and one `repaired` with count 1, all at the
+/// parity frame's position 4, and its expected result contains each record.
+#[test]
+fn an_unexplained_shard_is_reported_and_the_span_is_repaired_around_it() {
+    let findings = parity_findings_of("parity-unexplained.bin");
+    let mismatch = [
+        0x18, 0x1f, 0x82, 0x02, 0x18, 0x28, 0x81, 0x01, 0x82, 0x02, 0x04, 0x81, 0x01, 0x81, 0x01,
+        0x82, 0x02, 0x02,
+    ];
+    let unexplained = [
+        0x18, 0x20, 0x81, 0x01, 0x81, 0x01, 0x82, 0x02, 0x04, 0x81, 0x01, 0x81, 0x01, 0x82, 0x02,
+        0x01,
+    ];
+    let repaired = [
+        0x18, 0x23, 0x81, 0x01, 0x81, 0x01, 0x82, 0x02, 0x04, 0x81, 0x01, 0x81, 0x01, 0x82, 0x02,
+        0x01,
+    ];
+    assert_eq!(
+        findings,
+        vec![mismatch.to_vec(), unexplained.to_vec(), repaired.to_vec()]
+    );
+    let result = expected_read_result("parity-unexplained", "parity-unexplained.bin");
+    for finding in &findings {
+        assert!(contains_bytes(&result, finding), "result lacks a finding");
+    }
+}
+
+/// P5 7.1: a repaired copy is the input with the bytes of the accepted repair written in place. The
+/// vector `recover-no-signature` repairs one span of its input, and the expected repaired file is
+/// the copy that the reader gives.
+#[test]
+fn a_repaired_copy_is_the_input_with_the_accepted_repair_written_in_place() {
+    let input = vector_in("P5", "recover-no-signature.signature-00-3f.bin");
+    let read = read_wire(&input, ReadCapacity::default());
+    assert_eq!(
+        read.repaired_copy,
+        Some(vector_in(
+            "P5",
+            "recover-no-signature.signature-00-3f.repaired.bin"
+        ))
+    );
+}
+
+/// P5 7.1: an input with no accepted repair has no repaired copy; the reader gives none rather
+/// than a copy equal to its input.
+#[test]
+fn an_input_with_no_accepted_repair_has_no_repaired_copy() {
+    let input = vector_in("P5", "parity-base.bin");
+    assert_eq!(
+        read_wire(&input, ReadCapacity::default()).repaired_copy,
+        None
+    );
 }

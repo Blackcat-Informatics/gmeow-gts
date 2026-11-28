@@ -140,6 +140,25 @@ export class PayloadBudget {
     private total = 0n;
     private exhausted = false;
 
+    /** Whether a charge has exhausted the total of the read (the scan charges against it). */
+    get totalRefused(): boolean {
+        return this.exhausted;
+    }
+
+    /**
+     * Charges `length` decoded bytes to the total of the read. Returns the count
+     * that the total refuses, or `undefined` when the charge is admitted.
+     */
+    charge(length: bigint): bigint | undefined {
+        const total = this.total + length;
+        if (this.exhausted || total > readCapacity) {
+            this.exhausted = true;
+            return total > maxUint64 ? maxUint64 : total;
+        }
+        this.total = total;
+        return undefined;
+    }
+
     check(frame: FrameBytes, includeDecoded = false): PayloadCheck {
         const { decodedLength, payloadDigest, storage, storedPayload } = frame;
         if (
@@ -221,7 +240,7 @@ export class PayloadBudget {
 }
 
 // The per-frame capacity admits only the three single-segment header forms.
-function zstdHeader(length: number): Uint8Array {
+export function zstdHeader(length: number): Uint8Array {
     const sizeWidth = length < 256 ? 1 : length <= 65791 ? 2 : 4;
     const descriptor = sizeWidth === 1 ? 0x20 : sizeWidth === 2 ? 0x60 : 0xa0;
     const encodedLength = sizeWidth === 2 ? length - 256 : length;
@@ -247,7 +266,7 @@ function singleZstdFrame(data: Uint8Array, offset: number): boolean {
     return false;
 }
 
-function decodeZstd(
+export function decodeZstd(
     data: Uint8Array,
     offset: number,
     length: number,

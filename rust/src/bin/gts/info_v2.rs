@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 use gmeow_gts::{
     v2::reader::{
-        read_wire, Dispatch, FramingFailure, ItemKind, LinkState, Opener, PayloadState,
-        ReadCapacity, ReadStop, ResyncRefusal, WireFrame, WireSegment,
+        read_wire, Dispatch, FramingFailure, ItemKind, Judgement, LinkState, Opener, ParityCode,
+        ParityFinding, ParityReason, PayloadState, ReadCapacity, ReadStop, ResyncRefusal,
+        WireFrame, WireRead, WireSegment,
     },
     wire::hex,
 };
@@ -32,8 +33,8 @@ const FRAME_NAMES: [&str; 16] = [
     "parity",
 ];
 
-pub(super) fn inspect(path: &str, bytes: &[u8]) -> Option<bool> {
-    let wire = read_wire(bytes, ReadCapacity::default());
+pub(super) fn inspect(path: &str, bytes: &[u8], capacity: ReadCapacity) -> Option<bool> {
+    let wire = read_wire(bytes, capacity);
     match wire.dispatch {
         Some(Dispatch::SecondGeneration) => {}
         Some(Dispatch::FirstGeneration) => return None,
@@ -67,7 +68,7 @@ pub(super) fn inspect(path: &str, bytes: &[u8]) -> Option<bool> {
         clean = false;
     }
     if let Some(refusal) = wire.resync_refusal {
-        print_refusal(refusal);
+        print_refusal("resync", refusal);
         clean = false;
     }
     for (ordinal, segment) in wire.segments.iter().enumerate() {
@@ -102,9 +103,9 @@ fn print_damage(place: &str, failure: FramingFailure) {
     );
 }
 
-fn print_refusal(refusal: ResyncRefusal) {
+fn print_refusal(kind: &str, refusal: ResyncRefusal) {
     stdout_line!(
-        "  resync candidate refused at byte {}, {} byte(s), item count {}",
+        "  {kind} candidate refused at byte {}, {} byte(s), decoded byte total {}",
         refusal.offset,
         refusal.length,
         refusal.count
@@ -120,14 +121,111 @@ fn print_segment(ordinal: usize, segment: &WireSegment<'_>) -> bool {
         clean = false;
     }
     if let Some(refusal) = segment.resync_refusal {
-        print_refusal(refusal);
+        print_refusal("resync", refusal);
+        clean = false;
+    }
+    if let Some(refusal) = segment.parity_refusal {
+        print_refusal("parity", refusal);
         clean = false;
     }
     clean &= print_items(segment);
     for frame in &segment.frames {
         clean &= print_frame_problems(frame);
     }
+    clean &= print_parity_findings(segment);
     clean
+}
+
+/// The spec name of a parity reason (P7 section 1).
+fn parity_reason_name(reason: ParityReason) -> &'static str {
+    match reason {
+        ParityReason::DecodedSize => "decoded_size",
+        ParityReason::StoredSize => "stored_size",
+        ParityReason::TotalDecoded => "total_decoded",
+        ParityReason::Data => "data",
+        ParityReason::Parity => "parity",
+        ParityReason::TooManyErasures => "too_many_erasures",
+        ParityReason::VerifyFailed => "verify_failed",
+    }
+}
+
+/// Prints the repair findings of a segment: the findings that `print_frame_problems` does not
+/// print, which are those of the shard checks, the repair and the unprotected tail (P5 6.6, 7.2).
+/// Reports whether the segment has none.
+fn print_parity_findings(segment: &WireSegment<'_>) -> bool {
+    let mut clean = true;
+    for finding in &segment.parity_findings {
+        match finding.code {
+            // A damaged frame and an above-capacity frame are printed with their frame.
+            ParityCode::ParityDamaged | ParityCode::ExceedsCapacity => continue,
+            ParityCode::UnprotectedTail => stdout_line!(
+                "    unprotected_tail at byte {}, {} byte(s)",
+                finding.offset.unwrap_or(0),
+                finding.length.unwrap_or(0)
+            ),
+            ParityCode::ParityMismatch => print_parity_finding("parity_mismatch", finding),
+            ParityCode::ParityUnexplained => print_parity_finding("parity_unexplained", finding),
+            ParityCode::ParityStale => print_parity_finding("parity_stale", finding),
+            ParityCode::RepairFailed => print_parity_finding("repair_failed", finding),
+            ParityCode::Repaired => print_parity_finding("repaired", finding),
+        }
+        clean = false;
+    }
+    clean
+}
+
+/// Prints one positioned repair finding with its reason and count, when it has them.
+fn print_parity_finding(name: &str, finding: &ParityFinding) {
+    stdout_line!("    {}", parity_finding_text(name, finding));
+}
+
+/// The text of one positioned repair finding: its item, name, reason and count, when it has them.
+fn parity_finding_text(name: &str, finding: &ParityFinding) -> String {
+    let place = finding
+        .position
+        .map_or_else(String::new, |position| format!("item {position}: "));
+    let reason = finding.reason.map_or_else(String::new, |reason| {
+        format!(", reason {}", parity_reason_name(reason))
+    });
+    let count = finding
+        .count
+        .map_or_else(String::new, |count| format!(", count {count}"));
+    format!("{place}{name}{reason}{count}")
+}
+
+/// Reports on standard error the accepted and failed repairs of a read and where reading stopped
+/// before the end of the input, if it did. Returns whether a repair failed or reading stopped.
+pub(super) fn report_repair(wire: &WireRead<'_>) -> bool {
+    let mut failed = false;
+    for finding in wire
+        .segments
+        .iter()
+        .flat_map(|segment| &segment.parity_findings)
+    {
+        let name = match finding.code {
+            ParityCode::Repaired => "repaired",
+            ParityCode::RepairFailed => {
+                failed = true;
+                "repair_failed"
+            }
+            _ => continue,
+        };
+        stderr_line!("gts repair: {}", parity_finding_text(name, finding));
+    }
+    if let Some(stop) = wire.stop {
+        match stop {
+            ReadStop::Framing(failure) => stderr_line!(
+                "gts repair: reading stopped at byte {}: {:?}",
+                failure.offset,
+                failure.reason
+            ),
+            ReadStop::ItemLimit { offset } => {
+                stderr_line!("gts repair: reading stopped at byte {offset}: item limit reached");
+            }
+        }
+        failed = true;
+    }
+    failed
 }
 
 /// Prints the opener of a segment and reports whether it is well formed.
@@ -283,6 +381,17 @@ fn print_frame_problems(frame: &WireFrame<'_>) -> bool {
             stdout_line!("    item {position}: unchecked payload: {reason:?}");
             clean = false;
         }
+    }
+    match frame.judgement {
+        Some(Judgement::Damaged | Judgement::DamagedUsed) => {
+            stdout_line!("    item {position}: parity_damaged");
+            clean = false;
+        }
+        Some(Judgement::ExceedsCapacity) => {
+            stdout_line!("    item {position}: exceeds_capacity (parity frame, not used)");
+            clean = false;
+        }
+        Some(Judgement::Unchecked | Judgement::Verified) | None => {}
     }
     clean
 }

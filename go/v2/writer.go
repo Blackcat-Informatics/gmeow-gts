@@ -24,8 +24,27 @@ type SegmentOptions struct {
 type SegmentWriter struct {
 	data        []byte
 	head        Digest
+	opener      Digest
 	rangePrefix prefixRange
+	// itemEnds holds the end offset of each item written so far, the header first.
+	itemEnds []int
+	// indexStart is the offset of the latest index frame, or -1 when there is none.
+	indexStart int
+	// segmentStart is the offset of the first item of the current segment.
+	segmentStart int
+	// ordinal is the lineage ordinal of the current segment, or 0 when it has no lineage.
+	ordinal uint64
+	// closing is the closing item written last: closingNone, closingOffsets or closingLocator.
+	// Once it is not closingNone, the segment accepts no frame and no further closing item
+	// except a locator after offsets.
+	closing int
 }
+
+const (
+	closingNone = iota
+	closingOffsets
+	closingLocator
+)
 
 // NewSegmentWriter writes a header and starts a segment with its opener as
 // the first leaf of the prefix range.
@@ -50,9 +69,20 @@ func NewSegmentWriter(options SegmentOptions) (*SegmentWriter, error) {
 		data = append(data, 0x81, 1)
 	}
 
-	writer := &SegmentWriter{data: data, head: hash("gts2 header", data)}
+	var ordinal uint64
+	if options.Lineage != nil {
+		ordinal = options.Lineage.Ordinal
+	}
+	return segmentWriterFromHeader(data, ordinal), nil
+}
+
+// segmentWriterFromHeader returns a writer whose segment starts with the encoded header and
+// whose lineage ordinal is ordinal. The caller supplies a well-formed header.
+func segmentWriterFromHeader(header []byte, ordinal uint64) *SegmentWriter {
+	writer := &SegmentWriter{data: header, head: hash("gts2 header", header), itemEnds: []int{len(header)}, indexStart: -1, ordinal: ordinal}
+	writer.opener = writer.head
 	writer.rangePrefix.push(writer.head)
-	return writer, nil
+	return writer
 }
 
 // Head returns the identifier of the opener or latest ordinary frame.
@@ -69,25 +99,33 @@ func (w *SegmentWriter) Bytes() []byte {
 // The caller constructs the payload and applies the frame type's content rules.
 // Use Commit to add a commit over the current prefix.
 func (w *SegmentWriter) Append(frameType uint64, content, payload []byte) (Digest, error) {
+	if err := checkFrame(frameType, content, payload); err != nil {
+		return Digest{}, err
+	}
+	return w.append(frameType, content, payload, nil)
+}
+
+// checkFrame applies the content and payload rules that Append and AppendSigned share.
+func checkFrame(frameType uint64, content, payload []byte) error {
 	if frameType == commitType {
-		return Digest{}, fmt.Errorf("use Commit to append a commit frame")
+		return fmt.Errorf("use Commit to append a commit frame")
 	}
 	if frameType == 0 || frameType > parityType {
-		return Digest{}, fmt.Errorf("cannot write GTS v2 frame type %d", frameType)
+		return fmt.Errorf("cannot write GTS v2 frame type %d", frameType)
 	}
 	if end, reason := itemEnd(content, 0); reason != "" || end != len(content) {
-		return Digest{}, fmt.Errorf("frame type %d requires one complete content record", frameType)
+		return fmt.Errorf("frame type %d requires one complete content record", frameType)
 	}
 	if reason := grammar(content); reason != "" {
-		return Digest{}, fmt.Errorf("frame type %d content: %s", frameType, reason)
+		return fmt.Errorf("frame type %d content: %s", frameType, reason)
 	}
 	if reason := checkContent(frameType, content); reason != "" {
-		return Digest{}, fmt.Errorf("frame type %d content: %s", frameType, reason)
+		return fmt.Errorf("frame type %d content: %s", frameType, reason)
 	}
 	if reason := checkPayloadLength(frameType, uint64(len(payload))); reason != "" {
-		return Digest{}, fmt.Errorf("frame type %d payload length: %s", frameType, reason)
+		return fmt.Errorf("frame type %d payload length: %s", frameType, reason)
 	}
-	return w.append(frameType, content, payload)
+	return nil
 }
 
 // Commit appends a commitment to the opener and all preceding ordinary
@@ -99,32 +137,140 @@ func (w *SegmentWriter) Commit() (Digest, error) {
 	root := w.rangePrefix.root()
 	content := appendHead(appendHead(nil, 4, 2), 0, w.rangePrefix.count-1)
 	content = appendByteString(content, root[:])
-	return w.append(commitType, content, nil)
+	return w.append(commitType, content, nil, nil)
 }
 
-func (w *SegmentWriter) append(frameType uint64, content, payload []byte) (Digest, error) {
+// Resync starts a new segment at the end of the file. It appends a resync opener of registry
+// version 1 with BLAKE3-256, no profile and no canonical claim. Its lineage is present, with
+// previous_head the head of the file and ordinal one more than the ordinal of the previous segment,
+// or 1 when the previous segment has no lineage (P1-85, LINEAGE OF AN APPENDED SEGMENT). It records
+// the offset at which the opener lands. Frames written after it are predecessored by the opener's
+// identifier. It writes the opener as a file that is appended to, so the bytes before it are left
+// unchanged. It returns an error, and writes nothing, when the lineage ordinal of the current
+// segment is at its maximum.
+func (w *SegmentWriter) Resync() error {
+	if w.ordinal == math.MaxUint64 {
+		return fmt.Errorf("the lineage ordinal is at its maximum and no further segment can follow")
+	}
+	landing := uint64(len(w.data))
+	ordinal := w.ordinal + 1
+	marker := hash("gts2 header", []byte{0x81, 0x05})
+	elements := appendUint(nil, 5)
+	elements = appendUint(elements, 2)
+	elements = appendBytes(elements, marker[:16])
+	elements = appendUint(elements, 1)
+	elements = appendUint(elements, 1)
+	elements = append(elements, 0x81, 0x01)
+	elements = append(elements, arrayHead(2)...)
+	elements = appendUint(elements, 2)
+	elements = append(elements, arrayHead(2)...)
+	elements = appendByteString(elements, w.head[:])
+	elements = appendUint(elements, ordinal)
+	elements = appendUint(elements, landing)
+	elements = append(elements, 0x81, 0x01)
+	elements = append(elements, 0x80)
+	identifier := hash("gts2 header", append([]byte{0x8a}, elements...))
+	item := append([]byte{0x8b}, elements...)
+	item = appendBytes(item, identifier[:])
+	w.data = append(w.data, item...)
+	w.segmentStart = int(landing)
+	w.ordinal = ordinal
+	w.itemEnds = []int{len(w.data)}
+	w.opener = identifier
+	w.head = identifier
+	w.rangePrefix = prefixRange{}
+	w.rangePrefix.push(identifier)
+	w.indexStart = -1
+	w.closing = closingNone
+	return nil
+}
+
+// WriteOffsets appends the offsets item: the length of the header and of every frame written so
+// far, opener first. It is written after the last frame and before WriteLocator.
+func (w *SegmentWriter) WriteOffsets() error {
+	if w.closing != closingNone {
+		return fmt.Errorf("the segment already has its closing items; an offsets item must come once, after the last frame")
+	}
+	if len(w.itemEnds) < 2 {
+		return fmt.Errorf("offsets require the header and at least one frame")
+	}
+	lengths := make([]uint64, 0, len(w.itemEnds))
+	previous := w.segmentStart
+	for _, end := range w.itemEnds {
+		lengths = append(lengths, uint64(end-previous))
+		previous = end
+	}
+	item := appendUint(arrayHead(2), 4)
+	item = append(item, arrayHead(uint64(len(lengths)))...)
+	for _, length := range lengths {
+		item = appendUint(item, length)
+	}
+	w.data = append(w.data, item...)
+	w.itemEnds = append(w.itemEnds, len(w.data))
+	w.closing = closingOffsets
+	return nil
+}
+
+// WriteLocator appends the locator: the distance from the latest index frame to the locator
+// itself. It fails when the segment has no index frame, or when a locator is already written.
+// It is the last item of the segment.
+func (w *SegmentWriter) WriteLocator() error {
+	if w.closing == closingLocator {
+		return fmt.Errorf("the segment already has a locator")
+	}
+	if w.indexStart < 0 {
+		return fmt.Errorf("a locator requires an index frame")
+	}
+	distance := uint64(len(w.data) - w.indexStart)
+	item := appendUint(arrayHead(2), 3)
+	item = append(item, 0x1b)
+	item = binary.BigEndian.AppendUint64(item, distance)
+	w.data = append(w.data, item...)
+	w.itemEnds = append(w.itemEnds, len(w.data))
+	w.closing = closingLocator
+	return nil
+}
+
+// append writes one frame. The signatures element is the list that sign returns for the
+// frame's effective identifier, or the empty list when sign is nil. The identity of the
+// frame is complete before sign runs, so nothing is written when sign fails.
+func (w *SegmentWriter) append(frameType uint64, content, payload []byte, sign func(Digest) ([]byte, error)) (Digest, error) {
 	if w.rangePrefix.count == 0 {
 		return Digest{}, fmt.Errorf("initialize the segment writer with NewSegmentWriter")
+	}
+	if w.closing != closingNone {
+		return Digest{}, fmt.Errorf("the segment already has its closing items; no frame follows them")
 	}
 	transparent := frameType == parityType
 	if !transparent && w.rangePrefix.count == math.MaxUint64 {
 		return Digest{}, fmt.Errorf("segment prefix exceeds the maximum leaf count")
 	}
 
-	w.data = append(w.data, 0x8b, 2)
-	start := len(w.data)
-	w.data = appendHead(w.data, 0, frameType)
-	w.data = append(w.data, boolByte(frameType < commitType), boolByte(transparent))
-	w.data = append(w.data, content...)
-	w.data = appendHead(w.data, 0, uint64(len(payload)))
+	identity := appendHead(nil, 0, frameType)
+	identity = append(identity, boolByte(frameType < commitType), boolByte(transparent))
+	identity = append(identity, content...)
+	identity = appendHead(identity, 0, uint64(len(payload)))
 	payloadID := hash("gts2 payload", payload)
-	w.data = appendByteString(w.data, payloadID[:])
-	id := frameID(w.head, w.data[start:])
+	identity = appendByteString(identity, payloadID[:])
+	id := frameID(w.head, identity)
 
-	w.data = append(w.data, 0x81, 1)
-	w.data = appendByteString(w.data, payload)
-	w.data = appendByteString(w.data, id[:])
-	w.data = append(w.data, 0x80)
+	signatures := []byte{0x80}
+	if sign != nil {
+		var err error
+		if signatures, err = sign(id); err != nil {
+			return Digest{}, err
+		}
+	}
+	frame := append([]byte{0x8b, 2}, identity...)
+	frame = append(frame, 0x81, 1)
+	frame = appendByteString(frame, payload)
+	frame = appendByteString(frame, id[:])
+	frame = append(frame, signatures...)
+	if frameType == indexType {
+		w.indexStart = len(w.data)
+	}
+	w.data = append(w.data, frame...)
+	w.itemEnds = append(w.itemEnds, len(w.data))
 	if !transparent {
 		w.rangePrefix.push(id)
 		w.head = id

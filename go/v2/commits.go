@@ -18,12 +18,15 @@ type CommitMismatch struct {
 
 // CommitSummary describes the observed prefix of a segment. CommittedFrames
 // includes the last valid commit, or is zero when there is none. TailFrames
-// excludes indexes and frames without effective IDs.
+// excludes indexes and frames without effective IDs. ValidCommits lists, in
+// wire order, the indexes into Segment.Items of the valid commits, which are
+// their positions.
 type CommitSummary struct {
 	CommittedFrames uint64
 	TailFrames      uint64
 	HasIndex        bool
 	Mismatches      []CommitMismatch
+	ValidCommits    []int
 }
 
 // CheckCommits checks P5 commit claims in a segment produced by ReadWire.
@@ -35,7 +38,7 @@ func (s Segment) CheckCommits() CommitSummary {
 	}
 	var prefix prefixRange
 	prefix.push(*s.Opener.ID)
-	for _, item := range s.Items {
+	for i, item := range s.Items {
 		frame := item.Frame
 		if frame == nil {
 			continue
@@ -51,6 +54,7 @@ func (s Segment) CheckCommits() CommitSummary {
 				summary.Mismatches = append(summary.Mismatches, check)
 			} else if frame.Link == Linked || frame.Link == Healed {
 				summary.CommittedFrames = prefix.count
+				summary.ValidCommits = append(summary.ValidCommits, i)
 				summary.TailFrames = 0
 			}
 		}
