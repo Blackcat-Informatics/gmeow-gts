@@ -13,6 +13,7 @@ use ciborium::Value;
 
 use super::{
     attachments::{unit_digest, PACK},
+    parity::head_size,
     reader::ReadCapacity,
     writer::{write_values, SegmentWriteError, SegmentWriter},
     Header, HeaderWriteError, DEFAULT_VALUE_TEXT_LIMIT, FORMED_BYTES_PER_READ,
@@ -305,16 +306,6 @@ impl<'a> TermPlan<'a> {
     }
 }
 
-fn cbor_head(value: u64) -> u64 {
-    match value {
-        0..=23 => 1,
-        24..=255 => 2,
-        256..=65_535 => 3,
-        65_536..=4_294_967_295 => 5,
-        _ => 9,
-    }
-}
-
 fn singleton_literal_size(term: &Term, lexical: &str) -> u64 {
     // The fixed bytes are the list heads, tag, zero prefix, and form code.
     // One lexical length also appears in the bytes head. Each literal uses
@@ -322,11 +313,11 @@ fn singleton_literal_size(term: &Term, lexical: &str) -> u64 {
     let length = lexical.len() as u64;
     let form_bytes = if let Some(language) = &term.lang {
         let size = language.len() as u64;
-        1 + cbor_head(size) + size
+        1 + head_size(size) + size
     } else {
-        term.datatype.map_or(0, |id| cbor_head(id as u64))
+        term.datatype.map_or(0, |id| head_size(id as u64))
     };
-    (12 + 2 * cbor_head(length) + form_bytes).saturating_add(length)
+    (12 + 2 * head_size(length) + form_bytes).saturating_add(length)
 }
 
 fn front_coded_prefix(previous: &[u8], text: &[u8], index: usize) -> usize {
