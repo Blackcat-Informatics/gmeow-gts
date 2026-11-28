@@ -78,8 +78,6 @@ func (a refPoint) add(b refPoint) refPoint {
 	return refPoint{x, y}
 }
 
-func (a refPoint) neg() refPoint { return refPoint{refMod(new(big.Int).Neg(a.x)), a.y} }
-
 // mul returns [k]a by double and add over the bits of k, most significant first.
 func (a refPoint) mul(k *big.Int) refPoint {
 	acc := refIdentity()
