@@ -11,6 +11,7 @@ use gmeow_gts::model::{Term, TermKind};
 use gmeow_gts::nquads::to_nquads;
 use gmeow_gts::reader::read;
 use gmeow_gts::trig::to_trig;
+use gmeow_gts::v2::reader::{read_wire, Dispatch, ReadCapacity};
 use gmeow_gts::writer::Writer;
 
 const RDF_REIFIES: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies";
@@ -299,6 +300,8 @@ b""" ; ex:single 'x' ; ex:longsingle '''y''' .
 ex:s ex:p ex:o ~ ex:r1 {| ex:conf "0.9" |} .
 << ex:a ex:b ex:c ~ ex:r2 >> ex:note "n" .
 << ex:d ex:e ex:f >> ex:note "m" .
+ex:s ex:p2 ex:o2 {| ex:c "x" |} .
+ex:g { ex:s ex:p ex:o ~ ex:r3 {| ex:conf "1" |} . << ex:h ex:i ex:j >> ex:note "k" . }
 "#;
     let imported = from_trig(trig).expect("TriG parses");
     let out = to_nquads(&read(&imported, true, None));
@@ -338,6 +341,48 @@ ex:s ex:p ex:o ~ ex:r1 {| ex:conf "0.9" |} .
         "fresh reifier is a blank node: {reifier}"
     );
     assert!(lines.contains(&format!("{reifier} <https://ex/note> \"m\" .")));
+
+    let unnamed: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("<https://ex/c> \"x\""))
+        .collect();
+    assert_eq!(unnamed.len(), 1);
+    let block_reifier = unnamed[0].split(' ').next().unwrap();
+    assert!(block_reifier.starts_with("_:"), "{block_reifier}");
+    assert!(lines.contains(&format!(
+        "{block_reifier} <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p2> <https://ex/o2> )>> ."
+    )));
+
+    let in_graph = |reifier: &str, rest: &str| format!("{reifier} {rest} <https://ex/g> .");
+    assert!(lines.contains(&in_graph(
+        "<https://ex/r3>",
+        &format!("<{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>>")
+    )));
+    assert!(lines.contains(&in_graph("<https://ex/r3>", "<https://ex/conf> \"1\"")));
+    assert!(lines
+        .contains(&"<https://ex/s> <https://ex/p> <https://ex/o> <https://ex/g> .".to_string()));
+    let graph_reifying: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("<https://ex/h> <https://ex/i> <https://ex/j>"))
+        .collect();
+    assert_eq!(graph_reifying.len(), 1);
+    assert!(
+        graph_reifying[0].ends_with(" <https://ex/g> ."),
+        "{graph_reifying:?}"
+    );
+}
+
+#[test]
+fn trig_import_writes_first_generation_quads_only() {
+    let trig = "@prefix ex: <https://ex/> .\nex:g { ex:s ex:p ex:o . }\n";
+    let imported = from_trig(trig).expect("TriG parses");
+    let wire = read_wire(&imported, ReadCapacity::default());
+    assert_eq!(wire.dispatch, Some(Dispatch::FirstGeneration));
+    let graph = read(&imported, true, None);
+    assert_eq!(graph.quads.len(), 1);
+    assert!(graph.blobs.is_empty());
+    assert!(graph.suppressions.is_empty());
+    assert!(graph.opaque.is_empty());
 }
 
 fn tmpdir() -> PathBuf {

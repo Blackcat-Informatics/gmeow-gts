@@ -190,12 +190,26 @@ fn deep_triple_objects_use_earlier_ids_without_recursive_parsing() {
 
 #[test]
 fn orders_quads_by_term_arrival_index_and_drops_repeated_statements() {
-    let source = concat!(
-        "<https://e/z> <https://e/p> <https://e/o> .\n",
-        "<https://e/a> <https://e/p> <https://e/o> .\n",
-        "<https://e/z> <https://e/p> <https://e/o> .\n",
-    );
-    let bytes = from_nquads(source).unwrap();
+    // Every combination of two values per position, written in descending
+    // text order, so arrival order disagrees with text order, and the whole
+    // set repeated once.
+    let mut source = String::new();
+    for _ in 0..2 {
+        for graph in ["z", "a"] {
+            for predicate in ["z", "a"] {
+                for object in ["z", "a"] {
+                    for subject in ["z", "a"] {
+                        writeln!(
+                            source,
+                            "<https://e/{subject}> <https://e/{predicate}> <https://e/{object}> <https://e/{graph}> ."
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    }
+    let bytes = from_nquads(&source).unwrap();
     let read = read_wire(&bytes, ReadCapacity::default());
     let quads = read.segments[0]
         .frames
@@ -203,14 +217,64 @@ fn orders_quads_by_term_arrival_index_and_drops_repeated_statements() {
         .find(|frame| frame.frame_type == Some(2))
         .expect("a quads frame");
     let content = parse(quads.envelope.as_ref().unwrap().content);
-    assert_eq!(uint(&array(&content)[1]), 2, "the repeat is dropped");
+    assert_eq!(uint(&array(&content)[1]), 16, "the repeats are dropped");
+
     let payload = decode(quads);
-    let subjects = array(&array(&payload)[3]);
-    assert_eq!(
-        subjects,
-        [Value::from(0), Value::from(3)],
-        "subject z arrived first, so it sorts before a"
-    );
+    let columns = array(&payload);
+    let expand = |runs: &Value, name: fn(&Value) -> usize| -> Vec<usize> {
+        array(runs)
+            .iter()
+            .flat_map(|run| {
+                let run = array(run);
+                vec![name(&run[0]); uint(&run[1])]
+            })
+            .collect()
+    };
+    let graphs = expand(&columns[0], |name| uint(array(name).get(1).unwrap()));
+    let predicates = expand(&columns[1], uint);
+    let running = |deltas: &Value| -> Vec<usize> {
+        let mut at = 0_i64;
+        array(deltas)
+            .iter()
+            .map(|delta| {
+                at += i64::try_from(delta.as_integer().unwrap()).unwrap();
+                at as usize
+            })
+            .collect()
+    };
+    let objects = running(&columns[2]);
+    let subjects = running(&columns[3]);
+    let rows: Vec<[usize; 4]> = (0..16)
+        .map(|row| [graphs[row], predicates[row], objects[row], subjects[row]])
+        .collect();
+
+    // Arrival order of the terms is z, a for each position of the first
+    // statement, so the indexes sort the opposite way from the text.
+    assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
+    for permutation in permutations() {
+        let sorted = rows.windows(2).all(|pair| {
+            let key = |row: &[usize; 4]| permutation.map(|position| row[position]);
+            key(&pair[0]) <= key(&pair[1])
+        });
+        assert_eq!(
+            sorted,
+            permutation == [0, 1, 2, 3],
+            "priority {permutation:?}"
+        );
+    }
+}
+
+fn permutations() -> Vec<[usize; 4]> {
+    let mut all = Vec::new();
+    for a in 0..4 {
+        for b in (0..4).filter(|b| *b != a) {
+            for c in (0..4).filter(|c| *c != a && *c != b) {
+                let d = 6 - a - b - c;
+                all.push([a, b, c, d]);
+            }
+        }
+    }
+    all
 }
 
 #[test]

@@ -124,10 +124,19 @@ fn literals_lang_and_datatype_roundtrip() {
     let nq = format!(
         "<https://ex/s> <https://ex/label> \"Cat\"@en .\n\
          <https://ex/s> <https://ex/n> \"42\"^^<{xsd_int}> .\n\
+         <https://ex/s> <https://ex/q> \"plain\" .\n\
          _:b0 <https://ex/p> <https://ex/s> .\n"
     );
     let imported = from_nquads(&nq).expect("N-Quads parses");
-    let out = to_nquads(&read(&imported, true, None));
+    let graph = read(&imported, true, None);
+    let plain = graph
+        .terms
+        .iter()
+        .find(|term| term.kind == TermKind::Literal && term.value.as_deref() == Some("plain"))
+        .expect("plain literal term");
+    assert_eq!(plain.datatype, None, "a plain literal stores no datatype");
+    assert_eq!(plain.lang, None);
+    let out = to_nquads(&graph);
     assert_eq!(sorted_lines(&out), sorted_lines(&nq));
 }
 
@@ -256,6 +265,42 @@ fn nquads_import_preserves_multiple_reifiers_for_the_same_statement() {
 }
 
 #[test]
+fn reifier_rows_carry_their_graph_and_collapse_only_exact_repeats() {
+    let spo = "<<( <https://ex/s> <https://ex/p> <https://ex/o> )>>";
+    let sp2o = "<<( <https://ex/s> <https://ex/p2> <https://ex/o> )>>";
+    let nested = "<<( <https://ex/s> <https://ex/p> <<( <https://ex/a> <https://ex/b> <https://ex/c> )>> )>>";
+    let nq = format!(
+        "<https://ex/r1> <{RDF_REIFIES}> {spo} <https://ex/g> .\n\
+         <https://ex/r1> <{RDF_REIFIES}> {spo} <https://ex/g> .\n\
+         <https://ex/r1> <{RDF_REIFIES}> {sp2o} <https://ex/g> .\n\
+         <https://ex/r1> <{RDF_REIFIES}> {spo} .\n\
+         <https://ex/r3> <{RDF_REIFIES}> {nested} .\n"
+    );
+    let graph = read(&from_nquads(&nq).expect("N-Quads parses"), true, None);
+    assert_eq!(
+        graph.reifiers.len(),
+        4,
+        "the exact repeat collapses; one reifier names two triples and a graph tells rows apart"
+    );
+    let named: Vec<_> = graph
+        .reifiers
+        .iter()
+        .filter_map(|row| row.2)
+        .map(|id| graph.terms[id].value.as_deref())
+        .collect();
+    assert_eq!(named, [Some("https://ex/g"), Some("https://ex/g")]);
+    let nested_row = graph
+        .reifiers
+        .iter()
+        .find(|row| graph.terms[row.0].value.as_deref() == Some("https://ex/r3"))
+        .expect("nested reifier row");
+    assert_eq!(graph.terms[nested_row.1 .2].kind, TermKind::Triple);
+    let mut expected: Vec<String> = sorted_lines(&nq);
+    expected.dedup();
+    assert_eq!(sorted_lines(&to_nquads(&graph)), expected);
+}
+
+#[test]
 fn rejects_malformed_nquads() {
     let err =
         from_nquads("<https://ex/s> <https://ex/p> .\n").expect_err("only two terms is malformed");
@@ -357,7 +402,10 @@ fn rejects_iris_without_a_scheme_or_with_whitespace_or_quotes() {
 #[test]
 fn import_writes_quads_only_without_blobs_suppressions_or_opaque_frames() {
     let nq = "<https://ex/s> <https://ex/p> <https://ex/o> <https://ex/g> .\n";
-    let graph = read(&from_nquads(nq).expect("N-Quads parses"), true, None);
+    let imported = from_nquads(nq).expect("N-Quads parses");
+    let wire = read_wire(&imported, ReadCapacity::default());
+    assert_eq!(wire.dispatch, Some(Dispatch::FirstGeneration));
+    let graph = read(&imported, true, None);
     assert_eq!(graph.quads.len(), 1);
     assert!(graph.blobs.is_empty());
     assert!(graph.suppressions.is_empty());

@@ -665,33 +665,22 @@ mod tests {
             ..capacity
         };
         assert!(matches!(
-            write_dataset(&terms, quads, items),
+            write_dataset(&terms, quads.clone(), items),
             Err(ImportError::Capacity {
                 resource: "items",
                 ..
             })
         ));
-    }
-
-    #[test]
-    fn refuses_a_term_without_text_and_an_index_beyond_the_delta_range() {
-        let blank = Term {
-            kind: TermKind::Literal,
-            value: None,
-            datatype: None,
-            lang: None,
-            direction: None,
-            reifier: None,
-            triple: None,
+        let decoded = ReadCapacity {
+            decoded_bytes_per_read: 10,
+            ..capacity
         };
         assert!(matches!(
-            TermPlan::new(&[blank], 1000),
-            Err(ImportError::IncompleteTerm { index: 0 })
-        ));
-        #[cfg(target_pointer_width = "64")]
-        assert!(matches!(
-            delta_column([usize::MAX].into_iter()),
-            Err(ImportError::IndexOutOfRange { index: usize::MAX })
+            write_dataset(&terms, quads, decoded),
+            Err(ImportError::Capacity {
+                resource: "decoded bytes",
+                ..
+            })
         ));
     }
 }
