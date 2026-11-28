@@ -249,7 +249,7 @@ fn orders_quads_by_term_arrival_index_and_drops_repeated_statements() {
             })
             .collect()
     };
-    let graphs = expand(&columns[0], |name| uint(array(name).get(1).unwrap()));
+    let graphs = expand(&columns[0], |name| uint(&array(name)[1]));
     let predicates = expand(&columns[1], uint);
     let running = |deltas: &Value| -> Vec<usize> {
         let mut at = 0_i64;
@@ -257,7 +257,7 @@ fn orders_quads_by_term_arrival_index_and_drops_repeated_statements() {
             .iter()
             .map(|delta| {
                 at += i64::try_from(delta.as_integer().unwrap()).unwrap();
-                at as usize
+                usize::try_from(at).unwrap()
             })
             .collect()
     };

@@ -266,14 +266,14 @@ fn nquads_import_preserves_multiple_reifiers_for_the_same_statement() {
 
 #[test]
 fn reifier_rows_carry_their_graph_and_collapse_only_exact_repeats() {
-    let spo = "<<( <https://ex/s> <https://ex/p> <https://ex/o> )>>";
-    let sp2o = "<<( <https://ex/s> <https://ex/p2> <https://ex/o> )>>";
+    let first_triple = "<<( <https://ex/s> <https://ex/p> <https://ex/o> )>>";
+    let second_predicate_triple = "<<( <https://ex/s> <https://ex/p2> <https://ex/o> )>>";
     let nested = "<<( <https://ex/s> <https://ex/p> <<( <https://ex/a> <https://ex/b> <https://ex/c> )>> )>>";
     let nq = format!(
-        "<https://ex/r1> <{RDF_REIFIES}> {spo} <https://ex/g> .\n\
-         <https://ex/r1> <{RDF_REIFIES}> {spo} <https://ex/g> .\n\
-         <https://ex/r1> <{RDF_REIFIES}> {sp2o} <https://ex/g> .\n\
-         <https://ex/r1> <{RDF_REIFIES}> {spo} .\n\
+        "<https://ex/r1> <{RDF_REIFIES}> {first_triple} <https://ex/g> .\n\
+         <https://ex/r1> <{RDF_REIFIES}> {first_triple} <https://ex/g> .\n\
+         <https://ex/r1> <{RDF_REIFIES}> {second_predicate_triple} <https://ex/g> .\n\
+         <https://ex/r1> <{RDF_REIFIES}> {first_triple} .\n\
          <https://ex/r3> <{RDF_REIFIES}> {nested} .\n"
     );
     let graph = read(&from_nquads(&nq).expect("N-Quads parses"), true, None);
@@ -441,9 +441,9 @@ fn import_writes_quads_only_without_blobs_suppressions_or_opaque_frames() {
     assert_eq!(wire.dispatch, Some(Dispatch::FirstGeneration));
     let graph = read(&imported, true, None);
     assert_eq!(graph.quads.len(), 1);
-    assert!(graph.blobs.is_empty());
-    assert!(graph.suppressions.is_empty());
-    assert!(graph.opaque.is_empty());
+    assert_eq!(graph.blobs.len(), 0);
+    assert_eq!(graph.suppressions.len(), 0);
+    assert_eq!(graph.opaque.len(), 0);
 }
 
 #[test]

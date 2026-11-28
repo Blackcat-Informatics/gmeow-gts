@@ -350,12 +350,12 @@ ex:g { ex:s ex:p ex:o ~ ex:r3 {| ex:conf "1" |} . << ex:h ex:i ex:j >> ex:note "
         1,
         "one reifies row for the unnamed reifying triple"
     );
-    let reifier = fresh[0].split(' ').next().unwrap();
+    let fresh_reifier = fresh[0].split(' ').next().unwrap();
     assert!(
-        reifier.starts_with("_:"),
-        "fresh reifier is a blank node: {reifier}"
+        fresh_reifier.starts_with("_:"),
+        "fresh reifier is a blank node: {fresh_reifier}"
     );
-    assert!(lines.contains(&format!("{reifier} <https://ex/note> \"m\" .")));
+    assert!(lines.contains(&format!("{fresh_reifier} <https://ex/note> \"m\" .")));
     assert_eq!(graph.reifiers.len(), 6);
     assert_eq!(graph.annotations.len(), 6);
     assert!(
@@ -384,7 +384,8 @@ ex:g { ex:s ex:p ex:o ~ ex:r3 {| ex:conf "1" |} . << ex:h ex:i ex:j >> ex:note "
     )));
     assert!(lines.contains(&in_graph("<https://ex/r3>", "<https://ex/conf> \"1\"")));
     assert!(lines
-        .contains(&"<https://ex/s> <https://ex/p> <https://ex/o> <https://ex/g> .".to_string()));
+        .iter()
+        .any(|line| line == "<https://ex/s> <https://ex/p> <https://ex/o> <https://ex/g> ."));
     let graph_reifying: Vec<&String> = lines
         .iter()
         .filter(|line| line.contains("<https://ex/h> <https://ex/i> <https://ex/j>"))
@@ -404,9 +405,9 @@ fn trig_import_writes_first_generation_quads_only() {
     assert_eq!(wire.dispatch, Some(Dispatch::FirstGeneration));
     let graph = read(&imported, true, None);
     assert_eq!(graph.quads.len(), 1);
-    assert!(graph.blobs.is_empty());
-    assert!(graph.suppressions.is_empty());
-    assert!(graph.opaque.is_empty());
+    assert_eq!(graph.blobs.len(), 0);
+    assert_eq!(graph.suppressions.len(), 0);
+    assert_eq!(graph.opaque.len(), 0);
 }
 
 #[test]

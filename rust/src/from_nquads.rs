@@ -811,9 +811,12 @@ pub fn from_ntriples(text: &str) -> Result<Vec<u8>, NQuadsParseError> {
 /// use gmeow_gts::nquads::to_nquads;
 /// use gmeow_gts::reader::read;
 ///
+/// # fn main() -> Result<(), gmeow_gts::from_nquads::NQuadsParseError> {
 /// let text = "<https://ex/s> <https://ex/label> \"Cat\"@en .\n";
-/// let file = from_nquads(text).expect("valid N-Quads");
+/// let file = from_nquads(text)?;
 /// assert_eq!(to_nquads(&read(&file, true, None)), text);
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// # Errors
