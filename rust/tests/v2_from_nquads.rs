@@ -107,6 +107,11 @@ fn keeps_dictionary_ids_across_frames_and_resets_front_coding_at_restarts() {
     let iri_block = array(&array(&array(&first_payload)[0])[0]);
     let prefixes = array(&iri_block[1]);
     assert_eq!(uint(&prefixes[0]), 0);
+    assert_eq!(
+        prefixes.len(),
+        4096,
+        "the first terms frame holds 4096 terms"
+    );
     assert!(uint(&prefixes[63]) > 0);
     assert_eq!(uint(&prefixes[64]), 0);
     assert!(uint(&prefixes[65]) > 0);
@@ -118,14 +123,28 @@ fn keeps_dictionary_ids_across_frames_and_resets_front_coding_at_restarts() {
 
 #[test]
 fn refuses_triple_subjects_outside_the_v2_position_rules() {
-    let source = "<<( <https://e/s> <https://e/p> <https://e/o> )>> <https://e/p> <https://e/o> .";
-    assert!(matches!(from_nquads(source), Err(ImportError::Syntax(_))));
+    let triple = "<<( <https://e/s> <https://e/p> <https://e/o> )>>";
+    for source in [
+        format!("{triple} <https://e/p> <https://e/o> ."),
+        format!("<https://e/s> {triple} <https://e/o> ."),
+        format!("<https://e/s> <https://e/p> <https://e/o> {triple} ."),
+        "\"s\" <https://e/p> <https://e/o> .".to_string(),
+        "<https://e/s> _:p <https://e/o> .".to_string(),
+        "<https://e/s> <https://e/p> <https://e/o> \"g\" .".to_string(),
+    ] {
+        assert!(
+            matches!(from_nquads(&source), Err(ImportError::Syntax(_))),
+            "{source}"
+        );
+    }
 }
 
 #[test]
 fn preserves_carriage_return_separated_statements_and_escaped_terms() {
     let source = concat!(
         "VERSION \"1.2\"\r",
+        "\r",
+        "# only a comment\r",
         "_:猫 <https://e/\\u0070\\u00a0> \"it\\'s\" . # comment\r",
         "_:猫 <https://e/p\u{a0}> \"other\" _:猫.\r\n",
     );
@@ -248,33 +267,20 @@ fn orders_quads_by_term_arrival_index_and_drops_repeated_statements() {
         .map(|row| [graphs[row], predicates[row], objects[row], subjects[row]])
         .collect();
 
-    // Arrival order of the terms is z, a for each position of the first
-    // statement, so the indexes sort the opposite way from the text.
+    // The statements arrive with z before a in every position, so the
+    // arrival indexes sort the opposite way from the text. The strict
+    // ascending order over the full product fixes the priority: a change in
+    // graph outranks predicate, object and subject in turn.
     assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
-    for permutation in permutations() {
-        let sorted = rows.windows(2).all(|pair| {
-            let key = |row: &[usize; 4]| permutation.map(|position| row[position]);
-            key(&pair[0]) <= key(&pair[1])
-        });
-        assert_eq!(
-            sorted,
-            permutation == [0, 1, 2, 3],
-            "priority {permutation:?}"
-        );
-    }
 }
 
-fn permutations() -> Vec<[usize; 4]> {
-    let mut all = Vec::new();
-    for a in 0..4 {
-        for b in (0..4).filter(|b| *b != a) {
-            for c in (0..4).filter(|c| *c != a && *c != b) {
-                let d = 6 - a - b - c;
-                all.push([a, b, c, d]);
-            }
-        }
-    }
-    all
+#[test]
+fn projects_a_language_literal_without_direction_back_to_its_statement() {
+    let source = "<https://e/s> <https://e/p> \"chat\"@fr .\n";
+    let bytes = from_nquads(source).unwrap();
+    let read = read_wire(&bytes, ReadCapacity::default());
+    let projected = read.whole_rdf_projection().unwrap().to_nquads().unwrap();
+    assert_eq!(projected, source);
 }
 
 #[test]

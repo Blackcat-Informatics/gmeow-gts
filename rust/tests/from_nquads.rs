@@ -301,9 +301,35 @@ fn reifier_rows_carry_their_graph_and_collapse_only_exact_repeats() {
 }
 
 #[test]
+fn reifier_and_annotation_statements_become_rows_and_not_quads() {
+    let nq = format!(
+        "<https://ex/r> <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> .\n\
+         _:r2 <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> .\n\
+         <https://ex/r> <https://ex/conf> \"0.9\" .\n\
+         _:r2 <https://ex/conf> \"0.1\" .\n\
+         <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> <https://ex/q> <https://ex/o2> .\n\
+         <https://ex/s> <https://ex/p> <https://ex/o> _:g .\n"
+    );
+    let graph = read(&from_nquads(&nq).expect("N-Quads parses"), true, None);
+    assert_eq!(graph.reifiers.len(), 2);
+    assert_eq!(graph.annotations.len(), 2);
+    assert_eq!(
+        graph.quads.len(),
+        2,
+        "only the quoted-triple subject statement and the blank-node-graph statement are quads"
+    );
+    assert_eq!(sorted_lines(&to_nquads(&graph)), sorted_lines(&nq));
+}
+
+#[test]
 fn rejects_malformed_nquads() {
     let err =
         from_nquads("<https://ex/s> <https://ex/p> .\n").expect_err("only two terms is malformed");
+    assert!(err.to_string().contains("expected 3 or 4 terms"));
+    let err = from_nquads(
+        "<https://ex/s> <https://ex/p> <https://ex/o> <https://ex/g> <https://ex/x> .\n",
+    )
+    .expect_err("five terms is malformed");
     assert!(err.to_string().contains("expected 3 or 4 terms"));
 }
 
@@ -327,12 +353,20 @@ fn rejects_malformed_unicode_escape_without_panicking() {
 
 #[test]
 fn parses_backspace_and_formfeed_escapes() {
-    let imported =
-        from_nquads("<https://ex/s> <https://ex/p> \"\\b\\f\" .\n").expect("N-Quads parses");
+    let imported = from_nquads(
+        "<https://ex/s> <https://ex/p> \"\\b\\f\" .\n\
+         <https://ex/s> <https://ex/q> \"\\\\ \\\" \\n \\r \\t \\u0041 \\U0001F600\" .\n",
+    )
+    .expect("N-Quads parses");
     let graph = read(&imported, true, None);
-    assert!(graph.terms.iter().any(|term| {
-        term.kind == TermKind::Literal && term.value.as_deref() == Some("\u{0008}\u{000c}")
-    }));
+    let literals: Vec<_> = graph
+        .terms
+        .iter()
+        .filter(|term| term.kind == TermKind::Literal)
+        .filter_map(|term| term.value.as_deref())
+        .collect();
+    assert!(literals.contains(&"\u{0008}\u{000c}"));
+    assert!(literals.contains(&"\\ \" \n \r \t A \u{1F600}"));
 }
 
 #[test]
