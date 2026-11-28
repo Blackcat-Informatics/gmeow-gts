@@ -43,10 +43,13 @@ type evidenceExpectation struct {
 
 // implementedEvidenceChecks are the checks that Go judges; the runner compares
 // no other check.
-var implementedEvidenceChecks = []EvidenceCheck{EvidenceCommitInterval, EvidenceUncommittedTail, EvidenceNoCommit}
+var implementedEvidenceChecks = []EvidenceCheck{
+	EvidenceCommitInterval, EvidenceUncommittedTail, EvidenceCommitUnsigned,
+	EvidenceCommitUnauthenticated, EvidenceSignatureAlgorithm, EvidenceNoCommit,
+}
 
 // pendingEvidenceChecks are the checks that Go does not judge yet.
-var pendingEvidenceChecks = []uint64{1, 4, 5, 6, 7}
+var pendingEvidenceChecks = []uint64{1, 7}
 
 // optionValue returns the value of a present option [2, v] and whether it is present.
 func optionValue(t *testing.T, option any) (any, bool) {
@@ -109,6 +112,39 @@ func profileViolations(t *testing.T, segment int, findings any, into *[]evidence
 	}
 }
 
+// readInputs decodes the trusted and held keys that a read_result records as
+// its inputs: the key identifiers of trusted_keys, and the key identifier,
+// algorithm and public key of each held key.
+func readInputs(t *testing.T, readResult string) ([]Digest, []HeldKey) {
+	t.Helper()
+	encoded, err := hex.DecodeString(readResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result []any
+	if err := cbor.Unmarshal(encoded, &result); err != nil {
+		t.Fatal(err)
+	}
+	inputs := result[5].([]any)
+	digest := func(value any) Digest {
+		bytes, ok := value.([]byte)
+		if !ok || len(bytes) != len(Digest{}) {
+			t.Fatalf("key identifier %v is not a digest", value)
+		}
+		return Digest(bytes)
+	}
+	var trusted []Digest
+	for _, id := range inputs[0].([]any) {
+		trusted = append(trusted, digest(id))
+	}
+	var held []HeldKey
+	for _, entry := range inputs[1].([]any) {
+		fields := entry.([]any)
+		held = append(held, HeldKey{KeyID: digest(fields[0]), Algorithm: fields[1].(uint64), PublicKey: fields[2].([]byte)})
+	}
+	return trusted, held
+}
+
 // expectedEvidenceFindings decodes the evidence profile_violation findings of
 // a read_result: those of each segment and of each of its frames.
 func expectedEvidenceFindings(t *testing.T, readResult string) []evidenceExpectation {
@@ -163,8 +199,9 @@ func sortedExpectations(list []evidenceExpectation) []string {
 }
 
 // TestEvidenceVectorsMatchTheGoChecks reads every case of vectors/v2/PF-evidence
-// and compares the profile_violation findings of checks 2, 3 and 8 with the
-// ones CheckEvidence produces. The checks in pendingEvidenceChecks are logged
+// and compares the profile_violation findings of checks 2 to 6 and 8 with the
+// ones CheckEvidence produces, with the trusted and held keys that each
+// read_result records as its inputs. The checks in pendingEvidenceChecks are logged
 // as not judged, with the number of findings that each case expects of them.
 func TestEvidenceVectorsMatchTheGoChecks(t *testing.T) {
 	directory := filepath.Join("..", "..", "vectors", "v2", "PF-evidence")
@@ -208,7 +245,8 @@ func TestEvidenceVectorsMatchTheGoChecks(t *testing.T) {
 					StoredBytesPerFrame: c.Capacity.StoredBytesPerFrame, DecodedBytesPerFrame: c.Capacity.DecodedBytesPerFrame,
 					DecodedBytesPerRead: c.Capacity.DecodedBytesPerRead, ItemsPerRead: c.Capacity.ItemsPerRead,
 				}
-				produced := evidenceExpectations(ReadWire(data, capacity).CheckEvidence())
+				trusted, held := readInputs(t, c.ReadResult)
+				produced := evidenceExpectations(ReadWire(data, capacity, held...).CheckEvidence(trusted))
 				var want []evidenceExpectation
 				pending := map[uint64]int{}
 				for _, e := range expected {
@@ -222,7 +260,7 @@ func TestEvidenceVectorsMatchTheGoChecks(t *testing.T) {
 					t.Logf("not compared, checks not yet implemented: %v", pending)
 				}
 				if got, wanted := sortedExpectations(produced), sortedExpectations(want); !slices.Equal(got, wanted) {
-					t.Fatalf("findings of checks 2, 3 and 8\n got  %v\n want %v", got, wanted)
+					t.Fatalf("findings of checks 2 to 6 and 8\n got  %v\n want %v", got, wanted)
 				}
 			})
 		}
