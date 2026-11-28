@@ -116,6 +116,9 @@ These vectors belong to the proposal
 segment; `snapshot.bin` is the snapshot of the state that its last commit names, in \
 the order `spog`, with pages of three rows. Cases: `certify`, `hit`, \
 `absent-neighbour`, `absent-withheld` |
+| `snapshot-embedded.bin` | built and matches | the blocks of `snapshot.bin` as blob \
+frames of one GTS segment, in order, then a commit; \
+`python/tests/test_queryable_snapshot_embedded.py` checks them |
 """
 
 type Value = tuple[Any, ...]
@@ -621,6 +624,24 @@ def cases(source_bytes: bytes, source: Source, snapshot: Snapshot) -> Iterator[o
     yield query_case(snapshot, "absent-withheld", _WITHHELD_NOTE, "c", {second_page})
 
 
+BLOB_FRAME = 9
+STORAGE_INLINE = 1
+
+
+def build_embedded(snapshot: Snapshot) -> bytes:
+    """Return the snapshot as a GTS segment whose blob frames hold its blocks in order.
+
+    Each block of the external object is one blob frame whose content is its unit digest
+    and the inline storage form, and whose payload is the block. The segment ends with a
+    commit. Discovery of the manifest inside the segment is not settled by the proposal.
+    """
+    writer = SegmentWriter()
+    for block in snapshot.blocks:
+        writer.append(BLOB_FRAME, [block.identity, [STORAGE_INLINE]], block.data)
+    writer.commit()
+    return writer.to_bytes()
+
+
 def main() -> None:
     source_bytes = build_source()
     source = read_source(source_bytes)
@@ -628,6 +649,7 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "source.bin").write_bytes(source_bytes)
     (OUT / "snapshot.bin").write_bytes(snapshot.data)
+    (OUT / "snapshot-embedded.bin").write_bytes(build_embedded(snapshot))
     description = {
         "name": "snapshot/spog-public",
         "section": "GIP queryable snapshots",
@@ -639,7 +661,13 @@ def main() -> None:
         json.dumps(description, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     (OUT / "INDEX.md").write_text(_INDEX_TEXT, encoding="utf-8")
-    names = ("INDEX.md", "snapshot.bin", "snapshot.json", "source.bin")
+    names = (
+        "INDEX.md",
+        "snapshot-embedded.bin",
+        "snapshot.bin",
+        "snapshot.json",
+        "source.bin",
+    )
     (OUT / "SHA256SUMS").write_text(
         "".join(
             f"{hashlib.sha256((OUT / name).read_bytes()).hexdigest()}  {name}\n"
