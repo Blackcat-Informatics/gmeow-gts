@@ -11,6 +11,7 @@ use gmeow_gts::model::{Term, TermKind};
 use gmeow_gts::nquads::to_nquads;
 use gmeow_gts::reader::read;
 use gmeow_gts::trig::to_trig;
+use gmeow_gts::v2::reader::{read_wire, Dispatch, ReadCapacity};
 use gmeow_gts::writer::Writer;
 
 const RDF_REIFIES: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies";
@@ -237,6 +238,20 @@ fn rejects_malformed_or_unsupported_trig() {
     let err = from_trig("@prefix ex: <https://ex/> .\nex:s ex:p ex:o\n")
         .expect_err("missing dot is malformed");
     assert!(err.to_string().contains("terminate statement"));
+    from_trig("ex:s ex:p ex:o .\n").expect_err("an undeclared prefix is an error");
+    let err = from_trig("<a> <b> <c> .\n").expect_err("no base leaves the IRI relative");
+    assert!(err.to_string().contains("absolute"));
+    for quoted in [
+        "<<( ex:s ex:p [ ex:q ex:r ] )>>",
+        "<<( ex:s ex:p ( ex:a ) )>>",
+    ] {
+        let trig = format!("@prefix ex: <https://ex/> .\nex:r <{RDF_REIFIES}> {quoted} .\n");
+        from_trig(&trig).expect_err("a non-empty list inside a quoted triple is an error");
+    }
+    from_trig(&format!(
+        "@prefix ex: <https://ex/> .\nex:r <{RDF_REIFIES}> <<( ex:s ex:p [] )>> .\nex:r2 <{RDF_REIFIES}> <<( ex:s ex:p () )>> .\n"
+    ))
+    .expect("the empty forms are allowed in a quoted triple");
 }
 
 #[test]
@@ -288,6 +303,152 @@ fn rejects_forbidden_raw_iri_characters() {
             "unexpected error for {ch:?}: {err}"
         );
     }
+}
+
+#[test]
+fn lowers_numbers_booleans_quote_forms_reifying_triples_and_annotation_blocks() {
+    let trig = r#"@prefix ex: <https://ex/> .
+ex:s ex:int 42 ; ex:dec 4.5 ; ex:dbl 1e3 ; ex:flag true ;
+    ex:long """a
+b""" ; ex:single 'x' ; ex:longsingle '''y''' .
+ex:s ex:p ex:o ~ ex:r1 {| ex:conf "0.9" |} .
+<< ex:a ex:b ex:c ~ ex:r2 >> ex:note "n" .
+<< ex:d ex:e ex:f >> ex:note "m" .
+ex:s ex:p2 ex:o2 {| ex:c "x" |} .
+ex:g { ex:s ex:p ex:o ~ ex:r3 {| ex:conf "1" |} . << ex:h ex:i ex:j >> ex:note "k" . }
+"#;
+    let imported = from_trig(trig).expect("TriG parses");
+    let graph = read(&imported, true, None);
+    let out = to_nquads(&graph);
+    let lines = sorted_lines(&out);
+    let xsd = "http://www.w3.org/2001/XMLSchema#";
+    let reifies = |reifier: &str, s: &str, p: &str, o: &str| {
+        format!("<https://ex/{reifier}> <{RDF_REIFIES}> <<( <https://ex/{s}> <https://ex/{p}> <https://ex/{o}> )>> .")
+    };
+    for expected in [
+        format!("<https://ex/s> <https://ex/int> \"42\"^^<{xsd}integer> ."),
+        format!("<https://ex/s> <https://ex/dec> \"4.5\"^^<{xsd}decimal> ."),
+        format!("<https://ex/s> <https://ex/dbl> \"1e3\"^^<{xsd}double> ."),
+        format!("<https://ex/s> <https://ex/flag> \"true\"^^<{xsd}boolean> ."),
+        "<https://ex/s> <https://ex/long> \"a\\nb\" .".to_string(),
+        "<https://ex/s> <https://ex/single> \"x\" .".to_string(),
+        "<https://ex/s> <https://ex/longsingle> \"y\" .".to_string(),
+        "<https://ex/s> <https://ex/p> <https://ex/o> .".to_string(),
+        reifies("r1", "s", "p", "o"),
+        "<https://ex/r1> <https://ex/conf> \"0.9\" .".to_string(),
+        reifies("r2", "a", "b", "c"),
+        "<https://ex/r2> <https://ex/note> \"n\" .".to_string(),
+    ] {
+        assert!(lines.contains(&expected), "missing {expected}: {lines:?}");
+    }
+    let fresh: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("<https://ex/d> <https://ex/e> <https://ex/f>"))
+        .collect();
+    assert_eq!(
+        fresh.len(),
+        1,
+        "one reifies row for the unnamed reifying triple"
+    );
+    let fresh_reifier = fresh[0].split(' ').next().unwrap();
+    assert!(
+        fresh_reifier.starts_with("_:"),
+        "fresh reifier is a blank node: {fresh_reifier}"
+    );
+    assert!(lines.contains(&format!("{fresh_reifier} <https://ex/note> \"m\" .")));
+    assert_eq!(graph.reifiers.len(), 6);
+    assert_eq!(graph.annotations.len(), 6);
+    assert!(
+        graph
+            .quads
+            .iter()
+            .all(|quad| graph.terms[quad.1].value.as_deref() != Some(RDF_REIFIES)),
+        "reifier and annotation statements are rows, not quads"
+    );
+
+    let unnamed: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("<https://ex/c> \"x\""))
+        .collect();
+    assert_eq!(unnamed.len(), 1);
+    let block_reifier = unnamed[0].split(' ').next().unwrap();
+    assert!(block_reifier.starts_with("_:"), "{block_reifier}");
+    assert!(lines.contains(&format!(
+        "{block_reifier} <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p2> <https://ex/o2> )>> ."
+    )));
+
+    let in_graph = |reifier: &str, rest: &str| format!("{reifier} {rest} <https://ex/g> .");
+    assert!(lines.contains(&in_graph(
+        "<https://ex/r3>",
+        &format!("<{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>>")
+    )));
+    assert!(lines.contains(&in_graph("<https://ex/r3>", "<https://ex/conf> \"1\"")));
+    assert!(lines
+        .iter()
+        .any(|line| line == "<https://ex/s> <https://ex/p> <https://ex/o> <https://ex/g> ."));
+    let graph_reifying: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("<https://ex/h> <https://ex/i> <https://ex/j>"))
+        .collect();
+    assert_eq!(graph_reifying.len(), 1);
+    assert!(
+        graph_reifying[0].ends_with(" <https://ex/g> ."),
+        "{graph_reifying:?}"
+    );
+}
+
+#[test]
+fn trig_import_writes_first_generation_quads_only() {
+    let trig = "@prefix ex: <https://ex/> .\nex:g { ex:s ex:p ex:o . }\n";
+    let imported = from_trig(trig).expect("TriG parses");
+    let wire = read_wire(&imported, ReadCapacity::default());
+    assert_eq!(wire.dispatch, Some(Dispatch::FirstGeneration));
+    let graph = read(&imported, true, None);
+    assert_eq!(graph.quads.len(), 1);
+    assert_eq!(graph.blobs.len(), 0);
+    assert_eq!(graph.suppressions.len(), 0);
+    assert_eq!(graph.opaque.len(), 0);
+}
+
+#[test]
+fn accepts_base_version_labelled_blocks_and_omitted_terminators() {
+    let trig = r#"BASE <https://ex/dir/>
+@version "1.2" .
+VERSION "1.2"
+PREFIX ex: <https://ex/>
+ex:s rdf:type ex:T .
+<rel> ex:dt "5"^^<https://ex/dt> .
+_:g1 { ex:s ex:p ex:o }
+ex:g2 { ex:a ex:b ex:c . << ex:d ex:e ex:f ~ ex:r >> }
+<< ex:h ex:i ex:j ~ ex:r2 >> .
+[ ex:k ex:l ] .
+"#;
+    let imported = from_trig(trig).expect("TriG parses");
+    let graph = read(&imported, true, None);
+    let lines = sorted_lines(&to_nquads(&graph));
+    let has = |wanted: &str| lines.iter().any(|line| line == wanted);
+    assert!(has(
+        "<https://ex/s> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ex/T> ."
+    ));
+    assert!(has(
+        "<https://ex/dir/rel> <https://ex/dt> \"5\"^^<https://ex/dt> ."
+    ));
+    let in_blank_graph = lines
+        .iter()
+        .find(|line| line.starts_with("<https://ex/s> <https://ex/p> <https://ex/o> _:"))
+        .expect("a statement in a labelled graph block");
+    assert!(in_blank_graph.ends_with(" ."));
+    assert!(has(
+        "<https://ex/a> <https://ex/b> <https://ex/c> <https://ex/g2> ."
+    ));
+    assert!(lines.iter().any(|line| line
+        == &format!("<https://ex/r> <{RDF_REIFIES}> <<( <https://ex/d> <https://ex/e> <https://ex/f> )>> <https://ex/g2> .")));
+    assert!(has(&format!(
+        "<https://ex/r2> <{RDF_REIFIES}> <<( <https://ex/h> <https://ex/i> <https://ex/j> )>> ."
+    )));
+    assert!(lines
+        .iter()
+        .any(|line| line.starts_with("_:") && line.ends_with(" <https://ex/k> <https://ex/l> .")));
 }
 
 fn tmpdir() -> PathBuf {

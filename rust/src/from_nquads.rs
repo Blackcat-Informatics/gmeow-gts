@@ -804,6 +804,21 @@ pub fn from_ntriples(text: &str) -> Result<Vec<u8>, NQuadsParseError> {
 
 /// Parse N-Quads(-star) text into a canonical GTS file.
 ///
+/// The fold of the returned file gives the statements of `text` back.
+///
+/// ```
+/// use gmeow_gts::from_nquads::from_nquads;
+/// use gmeow_gts::nquads::to_nquads;
+/// use gmeow_gts::reader::read;
+///
+/// # fn main() -> Result<(), gmeow_gts::from_nquads::NQuadsParseError> {
+/// let text = "<https://ex/s> <https://ex/label> \"Cat\"@en .\n";
+/// let file = from_nquads(text)?;
+/// assert_eq!(to_nquads(&read(&file, true, None)), text);
+/// # Ok(())
+/// # }
+/// ```
+///
 /// # Errors
 ///
 /// Returns [`NQuadsParseError`] when a statement of `text` is not valid

@@ -211,6 +211,7 @@ class SignatureVerifyTest {
         assertVectors(
             "proc-key-not-held",
             "key-trusted-not-held",
+            "composite-ed25519-key-only",
             "proc-key-mismatch",
             "key-mismatch-algorithm",
             "key-mismatch-bytes",
