@@ -75,3 +75,26 @@ test("a frame that is not signed, or whose key is not held, has no verified sign
     );
     assert.deepEqual(outcomes, [["unverified", "key_not_held"]]);
 });
+
+test("a composite held only by its Ed25519 half gives the corpus outcome of the key-only vector", () => {
+    const vector = JSON.parse(
+        readFileSync(new URL("composite-ed25519-key-only.json", P6), "utf8"),
+    ).cases[0];
+    const held: HeldKey[] = vector.read.held_keys.map(
+        ([keyId, algorithm, publicKey]: [string, number, string]) => ({
+            keyId: Uint8Array.from(Buffer.from(keyId, "hex")),
+            algorithm,
+            publicKey: Uint8Array.from(Buffer.from(publicKey, "hex")),
+        }),
+    );
+    const read = readWire(bytes(vector.input_file), undefined, held);
+    const outcomes = read.segments.flatMap((segment) =>
+        segment.frames.flatMap((frame) =>
+            frame.signatures.map((signature) => [
+                signature.status,
+                signature.reason,
+            ]),
+        ),
+    );
+    assert.deepEqual(outcomes, [[vector.result[0], vector.result[1]]]);
+});

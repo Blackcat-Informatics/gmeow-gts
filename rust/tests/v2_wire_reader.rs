@@ -1145,6 +1145,7 @@ fn algorithm_and_held_key_steps_come_before_the_lengths() {
         "reg-unknown-algorithm-version",
         "proc-key-not-held",
         "key-trusted-not-held",
+        "composite-ed25519-key-only",
         "proc-key-mismatch",
         "key-mismatch-algorithm",
         "key-mismatch-bytes",
