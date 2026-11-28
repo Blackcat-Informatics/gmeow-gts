@@ -20,9 +20,10 @@ use raf_census::{DebtRecord, Gate, Ledger, DEBT_FILE, LEDGER_FILE};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-// The serde-json rule belongs to PurRDF, which must keep its external dependencies
-// minimal. This repository may depend on shared crates, so the rule does not apply
-// here and is not required.
+// The serde-json rule is not required. This workspace may depend on shared crates. The
+// core crate keeps serde_json behind opt-in features so that default builds do not
+// carry it, and the C interface crate uses it directly. The rule's remedy, PurRDF's
+// JSON parsing, is not a direct dependency of this workspace.
 #[cfg(target_os = "linux")]
 const REQUIRED_RULES: [&str; 2] = ["rdf-text-writer", "rdf-term-model"];
 
