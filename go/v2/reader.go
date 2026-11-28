@@ -110,6 +110,9 @@ type WireResult struct {
 	StopOffset    int
 	PrefixGap     *FramingGap
 	ResyncRefusal *ResyncRefusal
+	// capacity is the capacity the read ran with; later judgements of inner
+	// payloads use it.
+	capacity ReadCapacity
 }
 
 // WireInspection holds wire observations without retaining decoded payloads.
@@ -135,7 +138,7 @@ func InspectWire(data []byte, capacity ReadCapacity, keys ...HeldKey) WireInspec
 }
 
 func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []HeldKey) WireResult {
-	var result WireResult
+	result := WireResult{capacity: capacity}
 	if len(data) == 0 {
 		result.Dispatch = Empty
 		return result

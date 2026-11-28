@@ -30,6 +30,15 @@ type evidenceVectorCase struct {
 		ItemsPerRead         uint64 `json:"items_per_read"`
 	} `json:"capacity"`
 	ReadResult string `json:"read_result"`
+	Read       struct {
+		SealingInput *struct {
+			SegmentKeys []struct {
+				KeyID      string `json:"key_id"`
+				SegmentKey string `json:"segment_key"`
+			} `json:"segment_keys"`
+			RecipientKeys []json.RawMessage `json:"recipient_keys"`
+		} `json:"sealing_input"`
+	} `json:"read"`
 }
 
 // evidenceExpectation is a profile_violation finding of a read_result, with
@@ -41,15 +50,36 @@ type evidenceExpectation struct {
 	count    int64
 }
 
-// implementedEvidenceChecks are the checks that Go judges; the runner compares
-// no other check.
-var implementedEvidenceChecks = []EvidenceCheck{
-	EvidenceLineage, EvidenceCommitInterval, EvidenceUncommittedTail, EvidenceCommitUnsigned,
-	EvidenceCommitUnauthenticated, EvidenceSignatureAlgorithm, EvidenceNoCommit,
+// decodeKey fills into with the hexadecimal text, which must be exactly its length.
+func decodeKey(t *testing.T, text string, into []byte) {
+	t.Helper()
+	decoded, err := hex.DecodeString(text)
+	if err != nil || len(decoded) != len(into) {
+		t.Fatalf("%q is not %d hexadecimal bytes: %v", text, len(into), err)
+	}
+	copy(into, decoded)
 }
 
-// pendingEvidenceChecks are the checks that Go does not judge yet.
-var pendingEvidenceChecks = []uint64{7}
+// sealingInput decodes the sealing_input that a case reads with. A recipient key
+// is refused: Go opens sealed frames with segment keys only.
+func (c evidenceVectorCase) sealingInput(t *testing.T) SealingInput {
+	t.Helper()
+	var input SealingInput
+	given := c.Read.SealingInput
+	if given == nil {
+		return input
+	}
+	if len(given.RecipientKeys) != 0 {
+		t.Fatalf("case holds %d recipient keys, which the Go reader does not support", len(given.RecipientKeys))
+	}
+	for _, entry := range given.SegmentKeys {
+		var key SegmentKey
+		decodeKey(t, entry.KeyID, key.KeyID[:])
+		decodeKey(t, entry.SegmentKey, key.Key[:])
+		input.SegmentKeys = append(input.SegmentKeys, key)
+	}
+	return input
+}
 
 // optionValue returns the value of a present option [2, v] and whether it is present.
 func optionValue(t *testing.T, option any) (any, bool) {
@@ -199,17 +229,15 @@ func sortedExpectations(list []evidenceExpectation) []string {
 }
 
 // TestEvidenceVectorsMatchTheGoChecks reads every case of vectors/v2/PF-evidence
-// and compares the profile_violation findings of checks 1 to 6 and 8 with the
-// ones CheckEvidence produces, with the trusted and held keys that each
-// read_result records as its inputs. The checks in pendingEvidenceChecks are logged
-// as not judged, with the number of findings that each case expects of them.
+// and compares its profile_violation findings of all eight checks with the ones
+// CheckEvidence produces, with the trusted and held keys that each read_result
+// records as its inputs and the sealing_input of the case.
 func TestEvidenceVectorsMatchTheGoChecks(t *testing.T) {
 	directory := filepath.Join("..", "..", "vectors", "v2", "PF-evidence")
 	names, err := filepath.Glob(filepath.Join(directory, "*.json"))
 	if err != nil || len(names) == 0 {
 		t.Fatalf("no vector files in %s: %v", directory, err)
 	}
-	t.Logf("checks judged by Go: %v; checks not yet implemented and not compared: %v", implementedEvidenceChecks, pendingEvidenceChecks)
 	visited := 0
 	for _, name := range names {
 		text, err := os.ReadFile(name)
@@ -246,22 +274,15 @@ func TestEvidenceVectorsMatchTheGoChecks(t *testing.T) {
 					DecodedBytesPerRead: c.Capacity.DecodedBytesPerRead, ItemsPerRead: c.Capacity.ItemsPerRead,
 				}
 				trusted, held := readInputs(t, c.ReadResult)
-				produced := evidenceExpectations(ReadWire(data, capacity, held...).CheckEvidence(trusted))
-				var want []evidenceExpectation
-				pending := map[uint64]int{}
-				for _, e := range expected {
-					if slices.Contains(pendingEvidenceChecks, e.check) {
-						pending[e.check]++
-					} else {
-						want = append(want, e)
-					}
+				findings, err := ReadWire(data, capacity, held...).CheckEvidence(trusted, c.sealingInput(t))
+				if err != nil {
+					t.Fatal(err)
 				}
-				if len(pending) > 0 {
-					t.Logf("not compared, checks not yet implemented: %v", pending)
+				got, wanted := sortedExpectations(evidenceExpectations(findings)), sortedExpectations(expected)
+				if !slices.Equal(got, wanted) {
+					t.Fatalf("evidence findings\n got  %v\n want %v", got, wanted)
 				}
-				if got, wanted := sortedExpectations(produced), sortedExpectations(want); !slices.Equal(got, wanted) {
-					t.Fatalf("findings of checks 1 to 6 and 8\n got  %v\n want %v", got, wanted)
-				}
+				t.Logf("all eight checks judged: %d expected findings reproduced", len(expected))
 			})
 		}
 	}

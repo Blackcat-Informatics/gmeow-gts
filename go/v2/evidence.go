@@ -3,7 +3,10 @@
 
 package v2
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+)
 
 // EvidenceProfile is the value of the evidence profile in a header's profile field.
 const EvidenceProfile = 2
@@ -15,7 +18,7 @@ const EvidenceCommitCadence = 1024
 // EvidenceCheck is the number of a check of the evidence profile.
 type EvidenceCheck uint64
 
-// The evidence checks that this package judges.
+// The evidence checks.
 const (
 	// EvidenceLineage fails for a segment after the first whose lineage is not
 	// checked.
@@ -34,6 +37,9 @@ const (
 	// EvidenceSignatureAlgorithm fails for a frame that has a signature of an
 	// algorithm other than the composite one.
 	EvidenceSignatureAlgorithm EvidenceCheck = 6
+	// EvidenceSuppressUnauthenticated fails once for the file when a folded
+	// suppress frame is not authenticated.
+	EvidenceSuppressUnauthenticated EvidenceCheck = 7
 	// EvidenceNoCommit fails when the segment holds no valid commit.
 	EvidenceNoCommit EvidenceCheck = 8
 )
@@ -51,28 +57,51 @@ type EvidenceFinding struct {
 	Count    *uint64
 }
 
-// CheckEvidence runs the evidence checks 1 to 6 and 8 on every segment
-// whose opener has an identifier and declares the evidence profile. Findings
-// are ordered by segment, then check number, then position. It runs no other
-// check of the profile, and it reports nothing for a segment of another
-// profile. Check 7 judges the whole file and is not run.
+// CheckEvidence runs the evidence checks on every segment whose opener has an
+// identifier and declares the evidence profile, and check 7 once for the file.
+// Findings are ordered by segment, then check number, then position. It reports
+// nothing for a segment of another profile. Check 7 counts the folded suppress
+// frames of every segment of the file that are not authenticated, clear or
+// opened from a sealed frame, and reports one finding, with no position and
+// that count, at the last segment whose opener is readable and declares the
+// profile; a file with no such segment has none.
 //
 // Checks 4, 5 and 6 read the signature results that ReadWire computed with the
 // held keys it was given; trusted holds the key identifiers the reader trusts,
 // and a signature authenticates only when its key identifier is among them.
 // The reader keeps no retirement table, so no algorithm is treated as retired.
-func (r WireResult) CheckEvidence(trusted []Digest) []EvidenceFinding {
+//
+// Check 7 opens sealed frames with sealing (P8 section 7.2) at the capacity of
+// the read. The total decoded length of inner payloads is not charged against
+// the read, and recipient keys are not supported (see SealingInput). It returns
+// an error, and no findings, when sealing is not valid.
+func (r WireResult) CheckEvidence(trusted []Digest, sealing SealingInput) ([]EvidenceFinding, error) {
+	if err := sealing.Validate(); err != nil {
+		return nil, err
+	}
 	var findings []EvidenceFinding
+	last := -1
 	for index, segment := range r.Segments {
 		if segment.Opener.ID == nil || segment.Opener.Profile != EvidenceProfile {
 			continue
+		}
+		if segment.openerReadable() {
+			last = index
 		}
 		if index > 0 && !r.Lineage(index).Checked {
 			findings = append(findings, EvidenceFinding{Segment: index, Check: EvidenceLineage})
 		}
 		findings = append(findings, segment.checkEvidence(index, trusted)...)
 	}
-	return findings
+	if last >= 0 {
+		if count := r.unauthenticatedSuppress(trusted, sealing); count > 0 {
+			findings = append(findings, EvidenceFinding{Segment: last, Check: EvidenceSuppressUnauthenticated, Count: &count})
+		}
+	}
+	slices.SortStableFunc(findings, func(a, b EvidenceFinding) int {
+		return cmp.Or(cmp.Compare(a.Segment, b.Segment), cmp.Compare(a.Check, b.Check))
+	})
+	return findings, nil
 }
 
 // checkEvidence judges one segment from its commit summary and signature

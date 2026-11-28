@@ -57,6 +57,8 @@ type Frame struct {
 	// signed is true when Signatures was computed, so that an empty Signatures
 	// is a frame with no signature and not a frame whose signatures were not read.
 	signed bool
+	// storedPlain is true when the storage field is well formed and stored_plain.
+	storedPlain bool
 	// Malformed is the first envelope field violation or codec constraint.
 	Malformed             Reason
 	contentWithinCapacity bool
@@ -114,6 +116,7 @@ func decodeFrame(item []byte, newer bool) frameFields {
 	}
 	var storageReason, payloadReason Reason
 	f.storage, storageReason = decodeStorage(fields[6], newer)
+	f.storedPlain = storageReason == "" && f.storage.tag == 1
 	f.encodedPayload = fields[7]
 	f.storedPayload, payloadReason = byteValue(fields[7], -1)
 	f.payloadTyped = firstReason(lengthReason, digestReason, storageReason, payloadReason) == ""
