@@ -124,10 +124,19 @@ fn literals_lang_and_datatype_roundtrip() {
     let nq = format!(
         "<https://ex/s> <https://ex/label> \"Cat\"@en .\n\
          <https://ex/s> <https://ex/n> \"42\"^^<{xsd_int}> .\n\
+         <https://ex/s> <https://ex/q> \"plain\" .\n\
          _:b0 <https://ex/p> <https://ex/s> .\n"
     );
     let imported = from_nquads(&nq).expect("N-Quads parses");
-    let out = to_nquads(&read(&imported, true, None));
+    let graph = read(&imported, true, None);
+    let plain = graph
+        .terms
+        .iter()
+        .find(|term| term.kind == TermKind::Literal && term.value.as_deref() == Some("plain"))
+        .expect("plain literal term");
+    assert_eq!(plain.datatype, None, "a plain literal stores no datatype");
+    assert_eq!(plain.lang, None);
+    let out = to_nquads(&graph);
     assert_eq!(sorted_lines(&out), sorted_lines(&nq));
 }
 
@@ -256,9 +265,71 @@ fn nquads_import_preserves_multiple_reifiers_for_the_same_statement() {
 }
 
 #[test]
+fn reifier_rows_carry_their_graph_and_collapse_only_exact_repeats() {
+    let first_triple = "<<( <https://ex/s> <https://ex/p> <https://ex/o> )>>";
+    let second_predicate_triple = "<<( <https://ex/s> <https://ex/p2> <https://ex/o> )>>";
+    let nested = "<<( <https://ex/s> <https://ex/p> <<( <https://ex/a> <https://ex/b> <https://ex/c> )>> )>>";
+    let nq = format!(
+        "<https://ex/r1> <{RDF_REIFIES}> {first_triple} <https://ex/g> .\n\
+         <https://ex/r1> <{RDF_REIFIES}> {first_triple} <https://ex/g> .\n\
+         <https://ex/r1> <{RDF_REIFIES}> {second_predicate_triple} <https://ex/g> .\n\
+         <https://ex/r1> <{RDF_REIFIES}> {first_triple} .\n\
+         <https://ex/r3> <{RDF_REIFIES}> {nested} .\n"
+    );
+    let graph = read(&from_nquads(&nq).expect("N-Quads parses"), true, None);
+    assert_eq!(
+        graph.reifiers.len(),
+        4,
+        "the exact repeat collapses; one reifier names two triples and a graph tells rows apart"
+    );
+    let named: Vec<_> = graph
+        .reifiers
+        .iter()
+        .filter_map(|row| row.2)
+        .map(|id| graph.terms[id].value.as_deref())
+        .collect();
+    assert_eq!(named, [Some("https://ex/g"), Some("https://ex/g")]);
+    let nested_row = graph
+        .reifiers
+        .iter()
+        .find(|row| graph.terms[row.0].value.as_deref() == Some("https://ex/r3"))
+        .expect("nested reifier row");
+    assert_eq!(graph.terms[nested_row.1 .2].kind, TermKind::Triple);
+    let mut expected: Vec<String> = sorted_lines(&nq);
+    expected.dedup();
+    assert_eq!(sorted_lines(&to_nquads(&graph)), expected);
+}
+
+#[test]
+fn reifier_and_annotation_statements_become_rows_and_not_quads() {
+    let nq = format!(
+        "<https://ex/r> <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> .\n\
+         _:r2 <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> .\n\
+         <https://ex/r> <https://ex/conf> \"0.9\" .\n\
+         _:r2 <https://ex/conf> \"0.1\" .\n\
+         <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> <https://ex/q> <https://ex/o2> .\n\
+         <https://ex/s> <https://ex/p> <https://ex/o> _:g .\n"
+    );
+    let graph = read(&from_nquads(&nq).expect("N-Quads parses"), true, None);
+    assert_eq!(graph.reifiers.len(), 2);
+    assert_eq!(graph.annotations.len(), 2);
+    assert_eq!(
+        graph.quads.len(),
+        2,
+        "only the quoted-triple subject statement and the blank-node-graph statement are quads"
+    );
+    assert_eq!(sorted_lines(&to_nquads(&graph)), sorted_lines(&nq));
+}
+
+#[test]
 fn rejects_malformed_nquads() {
     let err =
         from_nquads("<https://ex/s> <https://ex/p> .\n").expect_err("only two terms is malformed");
+    assert!(err.to_string().contains("expected 3 or 4 terms"));
+    let err = from_nquads(
+        "<https://ex/s> <https://ex/p> <https://ex/o> <https://ex/g> <https://ex/x> .\n",
+    )
+    .expect_err("five terms is malformed");
     assert!(err.to_string().contains("expected 3 or 4 terms"));
 }
 
@@ -282,12 +353,20 @@ fn rejects_malformed_unicode_escape_without_panicking() {
 
 #[test]
 fn parses_backspace_and_formfeed_escapes() {
-    let imported =
-        from_nquads("<https://ex/s> <https://ex/p> \"\\b\\f\" .\n").expect("N-Quads parses");
+    let imported = from_nquads(
+        "<https://ex/s> <https://ex/p> \"\\b\\f\" .\n\
+         <https://ex/s> <https://ex/q> \"\\\\ \\\" \\n \\r \\t \\u0041 \\U0001F600\" .\n",
+    )
+    .expect("N-Quads parses");
     let graph = read(&imported, true, None);
-    assert!(graph.terms.iter().any(|term| {
-        term.kind == TermKind::Literal && term.value.as_deref() == Some("\u{0008}\u{000c}")
-    }));
+    let literals: Vec<_> = graph
+        .terms
+        .iter()
+        .filter(|term| term.kind == TermKind::Literal)
+        .filter_map(|term| term.value.as_deref())
+        .collect();
+    assert!(literals.contains(&"\u{0008}\u{000c}"));
+    assert!(literals.contains(&"\\ \" \n \r \t A \u{1F600}"));
 }
 
 #[test]
@@ -322,6 +401,62 @@ fn rejects_forbidden_iri_characters() {
         assert!(
             err.to_string().contains("invalid character in IRI"),
             "unexpected error for {ch:?}: {err}"
+        );
+    }
+}
+
+#[test]
+fn skips_comment_and_blank_lines_and_ends_a_statement_at_the_first_dot() {
+    let nq = "# a comment\n\n\
+              <https://ex/s> <https://ex/p> <https://ex/o>\n\
+              <https://ex/s> <https://ex/q> \"a . b\" . ignored text\n\
+              <https://ex/s> <https://ex/r> <https://ex/o> . # trailing comment\n";
+    let expected = "<https://ex/s> <https://ex/p> <https://ex/o> .\n\
+                    <https://ex/s> <https://ex/q> \"a . b\" .\n\
+                    <https://ex/s> <https://ex/r> <https://ex/o> .\n";
+    let imported = from_nquads(nq).expect("N-Quads parses");
+    let out = to_nquads(&read(&imported, true, None));
+    assert_eq!(sorted_lines(&out), sorted_lines(expected));
+}
+
+#[test]
+fn rejects_iris_without_a_scheme_or_with_whitespace_or_quotes() {
+    for iri in [
+        "relative/path",
+        "//host/path",
+        "1http://ex",
+        "https://ex/a b",
+        "https://ex/a\"b",
+    ] {
+        let nq = format!("<https://ex/s> <https://ex/p> <{iri}> .\n");
+        assert!(from_nquads(&nq).is_err(), "IRI {iri:?} should be rejected");
+    }
+}
+
+#[test]
+fn import_writes_quads_only_without_blobs_suppressions_or_opaque_frames() {
+    let nq = "<https://ex/s> <https://ex/p> <https://ex/o> <https://ex/g> .\n";
+    let imported = from_nquads(nq).expect("N-Quads parses");
+    let wire = read_wire(&imported, ReadCapacity::default());
+    assert_eq!(wire.dispatch, Some(Dispatch::FirstGeneration));
+    let graph = read(&imported, true, None);
+    assert_eq!(graph.quads.len(), 1);
+    assert_eq!(graph.blobs.len(), 0);
+    assert_eq!(graph.suppressions.len(), 0);
+    assert_eq!(graph.opaque.len(), 0);
+}
+
+#[test]
+fn rejects_explicit_language_string_datatypes_and_unknown_base_directions() {
+    for literal in [
+        "\"Cat\"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#langString>",
+        "\"Cat\"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString>",
+        "\"Cat\"@en--up",
+    ] {
+        let nq = format!("<https://ex/s> <https://ex/p> {literal} .\n");
+        assert!(
+            from_nquads(&nq).is_err(),
+            "literal {literal} should be rejected"
         );
     }
 }

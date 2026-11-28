@@ -107,6 +107,11 @@ fn keeps_dictionary_ids_across_frames_and_resets_front_coding_at_restarts() {
     let iri_block = array(&array(&array(&first_payload)[0])[0]);
     let prefixes = array(&iri_block[1]);
     assert_eq!(uint(&prefixes[0]), 0);
+    assert_eq!(
+        prefixes.len(),
+        4096,
+        "the first terms frame holds 4096 terms"
+    );
     assert!(uint(&prefixes[63]) > 0);
     assert_eq!(uint(&prefixes[64]), 0);
     assert!(uint(&prefixes[65]) > 0);
@@ -118,14 +123,28 @@ fn keeps_dictionary_ids_across_frames_and_resets_front_coding_at_restarts() {
 
 #[test]
 fn refuses_triple_subjects_outside_the_v2_position_rules() {
-    let source = "<<( <https://e/s> <https://e/p> <https://e/o> )>> <https://e/p> <https://e/o> .";
-    assert!(matches!(from_nquads(source), Err(ImportError::Syntax(_))));
+    let triple = "<<( <https://e/s> <https://e/p> <https://e/o> )>>";
+    for source in [
+        format!("{triple} <https://e/p> <https://e/o> ."),
+        format!("<https://e/s> {triple} <https://e/o> ."),
+        format!("<https://e/s> <https://e/p> <https://e/o> {triple} ."),
+        "\"s\" <https://e/p> <https://e/o> .".to_string(),
+        "<https://e/s> _:p <https://e/o> .".to_string(),
+        "<https://e/s> <https://e/p> <https://e/o> \"g\" .".to_string(),
+    ] {
+        assert!(
+            matches!(from_nquads(&source), Err(ImportError::Syntax(_))),
+            "{source}"
+        );
+    }
 }
 
 #[test]
 fn preserves_carriage_return_separated_statements_and_escaped_terms() {
     let source = concat!(
         "VERSION \"1.2\"\r",
+        "\r",
+        "# only a comment\r",
         "_:猫 <https://e/\\u0070\\u00a0> \"it\\'s\" . # comment\r",
         "_:猫 <https://e/p\u{a0}> \"other\" _:猫.\r\n",
     );
@@ -186,4 +205,97 @@ fn deep_triple_objects_use_earlier_ids_without_recursive_parsing() {
     assert_eq!(terms, DEPTH);
     let rdf = read.whole_rdf_projection().unwrap();
     assert_eq!(rdf.to_nquads().unwrap().trim_end(), source);
+}
+
+#[test]
+fn orders_quads_by_term_arrival_index_and_drops_repeated_statements() {
+    // Every combination of two values per position, written in descending
+    // text order, so arrival order disagrees with text order, and the whole
+    // set repeated once.
+    let mut source = String::new();
+    for _ in 0..2 {
+        for graph in ["z", "a"] {
+            for predicate in ["z", "a"] {
+                for object in ["z", "a"] {
+                    for subject in ["z", "a"] {
+                        writeln!(
+                            source,
+                            "<https://e/{subject}> <https://e/{predicate}> <https://e/{object}> <https://e/{graph}> ."
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    }
+    let bytes = from_nquads(&source).unwrap();
+    let read = read_wire(&bytes, ReadCapacity::default());
+    let quads = read.segments[0]
+        .frames
+        .iter()
+        .find(|frame| frame.frame_type == Some(2))
+        .expect("a quads frame");
+    let content = parse(quads.envelope.as_ref().unwrap().content);
+    assert_eq!(uint(&array(&content)[1]), 16, "the repeats are dropped");
+
+    let payload = decode(quads);
+    let columns = array(&payload);
+    let expand = |runs: &Value, name: fn(&Value) -> usize| -> Vec<usize> {
+        array(runs)
+            .iter()
+            .flat_map(|run| {
+                let run = array(run);
+                vec![name(&run[0]); uint(&run[1])]
+            })
+            .collect()
+    };
+    let graphs = expand(&columns[0], |name| uint(&array(name)[1]));
+    let predicates = expand(&columns[1], uint);
+    let running = |deltas: &Value| -> Vec<usize> {
+        let mut at = 0_i64;
+        array(deltas)
+            .iter()
+            .map(|delta| {
+                at += i64::try_from(delta.as_integer().unwrap()).unwrap();
+                usize::try_from(at).unwrap()
+            })
+            .collect()
+    };
+    let objects = running(&columns[2]);
+    let subjects = running(&columns[3]);
+    let rows: Vec<[usize; 4]> = (0..16)
+        .map(|row| [graphs[row], predicates[row], objects[row], subjects[row]])
+        .collect();
+
+    // The statements arrive with z before a in every position, so the
+    // arrival indexes sort the opposite way from the text. The strict
+    // ascending order over the full product fixes the priority: a change in
+    // graph outranks predicate, object and subject in turn.
+    assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+#[test]
+fn projects_a_language_literal_without_direction_back_to_its_statement() {
+    let source = "<https://e/s> <https://e/p> \"chat\"@fr .\n";
+    let bytes = from_nquads(source).unwrap();
+    let read = read_wire(&bytes, ReadCapacity::default());
+    let projected = read.whole_rdf_projection().unwrap().to_nquads().unwrap();
+    assert_eq!(projected, source);
+}
+
+#[test]
+fn splits_quad_rows_into_frames_of_at_most_16384() {
+    let mut input = String::new();
+    for index in 0..16_385 {
+        writeln!(input, "<https://e/s> <https://e/p> <https://e/o{index}> .").unwrap();
+    }
+    let bytes = from_nquads(&input).unwrap();
+    let read = read_wire(&bytes, ReadCapacity::default());
+    let rows: Vec<usize> = read.segments[0]
+        .frames
+        .iter()
+        .filter(|frame| frame.frame_type == Some(2))
+        .map(|frame| uint(&array(&parse(frame.envelope.as_ref().unwrap().content))[1]))
+        .collect();
+    assert_eq!(rows, [16_384, 1]);
 }

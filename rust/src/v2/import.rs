@@ -665,9 +665,20 @@ mod tests {
             ..capacity
         };
         assert!(matches!(
-            write_dataset(&terms, quads, items),
+            write_dataset(&terms, quads.clone(), items),
             Err(ImportError::Capacity {
                 resource: "items",
+                ..
+            })
+        ));
+        let decoded = ReadCapacity {
+            decoded_bytes_per_read: 10,
+            ..capacity
+        };
+        assert!(matches!(
+            write_dataset(&terms, quads, decoded),
+            Err(ImportError::Capacity {
+                resource: "decoded bytes",
                 ..
             })
         ));
