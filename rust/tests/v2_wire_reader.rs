@@ -1135,6 +1135,13 @@ fn a_key_or_value_of_the_wrong_length_is_value_length_before_any_algorithm_check
     ]);
 }
 
+/// P6 6.2 step 2: a held entry that carries only the Ed25519 half of a composite key does not
+/// hold that key, so the composite signature is unverified with `key_not_held`.
+#[test]
+fn the_classical_half_of_a_composite_key_alone_does_not_hold_the_composite_key() {
+    assert_signature_vectors(&["composite-ed25519-key-only"]);
+}
+
 /// P6 6.2 steps 1 to 3 and P6-33: an unknown algorithm is unverified, an absent key is
 /// `key_not_held`, and a held key that is inconsistent is `key_mismatch`, all before the lengths.
 #[test]
@@ -1145,7 +1152,6 @@ fn algorithm_and_held_key_steps_come_before_the_lengths() {
         "reg-unknown-algorithm-version",
         "proc-key-not-held",
         "key-trusted-not-held",
-        "composite-ed25519-key-only",
         "proc-key-mismatch",
         "key-mismatch-algorithm",
         "key-mismatch-bytes",
