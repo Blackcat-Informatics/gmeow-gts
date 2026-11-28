@@ -1,0 +1,18 @@
+ghprsq structured squash audit metadata
+
+parent_hashes: 5c700034fd7daa6b80090fb00baeee16b9874fe2
+
+GhpRsq-Schema: 1
+GhpRsq-Merge-Style: structured-squash
+GhpRsq-GitHub-Repo: Blackcat-Informatics/gmeow-gts
+GhpRsq-GitHub-Pull-Request: 801
+GhpRsq-GitHub-PR-URL: https://github.com/Blackcat-Informatics/gmeow-gts/pull/801
+GhpRsq-Base-Ref: main
+GhpRsq-Base-OID: b1e6a184d7f0c7bf4c219f3c07b9b4311484aa7f
+GhpRsq-Head-Ref: paudley/799-write-the-capability-for-the-rust
+GhpRsq-Head-OID: 5c700034fd7daa6b80090fb00baeee16b9874fe2
+GhpRsq-Result-Tree: 7cfef8185f976f768520971746130e7dcd5ff532
+GhpRsq-Result-Commit: 83fda6611cafd665e7940e6f96d5dfdd3b215a6e
+GhpRsq-Parent-Hashes: 5c700034fd7daa6b80090fb00baeee16b9874fe2
+GhpRsq-Squash-Notes-SHA256: 90d71440c4f2e5154bab30bc11bb65f59494f6cd2353bdfbc9251cf21a7bc693
+GhpRsq-Stage-Evidence: none
