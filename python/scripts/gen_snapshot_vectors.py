@@ -225,7 +225,7 @@ tuple of the law, the variant, the audience and the dataset digest as that ident
 say whether a transcript lists a request that the holder did not serve, as it does for \
 the withheld page. These vectors list it with `served` false and keep it out of the \
 evidence.
-- The case `capacity-blocks` counts the manifest among the blocks obtained, because\
+- The case `capacity-blocks` counts the manifest among the blocks obtained, because \
 4.1 calls it a block and section 8 bounds the blocks read after the trailer by \
 `blocks_per_query`; step 3 does not restate that the manifest counts.
 - Section 4.9 does not say which variants of the law a reader implements. The case \
