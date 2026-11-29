@@ -501,7 +501,7 @@
   },
   {
    "label": "stale-block",
-   "note": "the holder serves, for the range of the second page, the bytes of an earlier page that a cache kept (the second page of a snapshot of a projection that lacked one quad): another unit digest, so the identity check of step 4 fails and names the page",
+   "note": "the holder serves, for the range of the second page, the bytes of an earlier page that a cache kept, or that the holder served before the object changed during the read (the second page of a snapshot of a projection that lacked one quad): another unit digest, so the identity check of step 4 fails and names the page, whatever the validator of the transport",
    "input_file": "snapshot.bin",
    "read": {
     "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",

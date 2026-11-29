@@ -290,7 +290,11 @@ with the outcome `failed`.
    the number of blocks obtained exceed `blocks_per_query`, is missing with the reason `capacity` and is not requested.
 4. VERIFICATION of each obtained block, in this order:
    - `identity`: the bytes have the `length` of their `located` and their unit digest is its `identity`; for the manifest,
-     the pin;
+     the pin.
+     No transport validator decides this check. When the object changes during a read, so that a validator of the transport
+     (an entity tag or a modification time) differs between requests, the blocks obtained afterwards are checked like any
+     other: a block that is not the located block is a stale block and fails `identity`, and a block that verifies is the
+     named block whatever the validator;
    - `structure`: the bytes are one deterministic encoding (P1 1.4) of a block of the kind and level that the step expects;
    - `fence`: the `lower` of entry `0` equals the lower bound of the node; the entries have strictly ascending `lower`, each
      inside the interval of the node; the quads of a page are strictly ascending and inside the interval of the page; a
@@ -468,8 +472,9 @@ The following remain requirements of the capability and are not settled by this 
   snapshot identity and the scope, and its validation under caller-supplied trust.
 - IMMUTABLE SHARD SETS. Identification of a set of snapshots as shards of one dataset, snapshot pinning of the set and
   coverage of its partitions beyond the rule of 4.8.
-- TRANSPORT OUTCOMES. Changed validators during a read and mixed representations, for which the text defines no outcome beyond
-  the identity failure and the `withheld` record. A truncated range and a stale cached block are the identity failure.
+- TRANSPORT OUTCOMES. Mixed representations, for which the text defines no outcome beyond the identity failure and the
+  `withheld` record. A truncated range, a stale cached block and a block obtained after a validator changed during the read
+  are the identity failure (4.9, step 4).
 - RECIPIENT AUDIENCES. Sealed snapshots: bootstrap and range access for recipients, a sealed inner type for derived data,
   one index per key index, and the clear metadata that P8 10.2 and P8-53 now forbid. Each needs an explicit amendment of P8.
 - RICHER VIEWS AND METADATA. Annotation counts, typed values, blob and state bindings, suppression history, a dataset
