@@ -34,5 +34,5 @@ the identity failure and the withheld record. The text defines no outcome for th
 so no case has one.
 - Section 11 (TRANSPORT OUTCOMES) lists mixed representations the same way. The text
 defines no outcome for them, so no case has one.
-- Section 4.9 step 1 names the outcome when the trailer cannot be obtained, and a transcript names a withheld range by the identity of its block. The trailer has none, so no case withholds the trailer.
+- Section 4.9 step 1 names the outcome when the trailer cannot be obtained. The case `withheld-trailer` records that request with `served` false and no offset, as step 1 of 4.9 now states.
 - The label of a blank node is `E(position)` in the labelling of `IMPORT(rdf(S, v))`. The generator reads each label from the canonical source, which holds quad and empty-graph lines only, so its labelling is that of the import of its projection (P3 10a.5).

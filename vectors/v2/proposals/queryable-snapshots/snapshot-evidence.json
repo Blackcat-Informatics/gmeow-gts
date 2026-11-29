@@ -148,6 +148,21 @@
     }
    ],
    "rows_plain": []
+  },
+  {
+   "label": "withheld-trailer",
+   "query": {
+    "subject_plain": "<https://example.org/b>"
+   },
+   "outcome": "incomplete",
+   "evidence": [],
+   "missing": [
+    {
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+     "reason": "withheld"
+    }
+   ],
+   "rows_plain": []
   }
  ]
 }

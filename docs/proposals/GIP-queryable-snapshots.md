@@ -274,7 +274,8 @@ The inputs of a query are the snapshot identity (the pin), the query, the access
 with the outcome `failed`.
 
 1. TRAILER. Read the last 33 bytes. When the reader cannot obtain them, the outcome is `incomplete` with no row, the pin
-   as the one missing block with the reason `withheld`, and no evidence. When they are not a trailer of 4.4, or the manifest range does not end at the first byte
+   as the one missing block with the reason `withheld`, and no evidence. The transcript records that request as the suffix
+   range of 33 bytes with `served` false and no resolved offset, since the reader does not learn the offset. When they are not a trailer of 4.4, or the manifest range does not end at the first byte
    of the trailer, the outcome is `failed` with the reason `trailer` and no block.
 2. MANIFEST. Obtain the manifest range. When the reader cannot obtain it, the outcome is `incomplete` with no row, the pin
    as the one missing block with the reason `withheld`, and no evidence. Verify its `identity` (step 4), then check only
@@ -394,8 +395,7 @@ names its expected outcome:
 Step 4 checks only the blocks that a query visits. The three undetected cases (a false fence, a false count and an omitted row)
 pass every check for the query they record, and only certification against the source (4.7) finds the false snapshot. The
 vectors leave out the cases that the text does not decide: a manifest
-over `bytes_per_block`, a variant that a reader does not implement, and a withheld trailer. The index of the vectors records
-each gap.
+over `bytes_per_block` and a variant that a reader does not implement. The index of the vectors records each gap.
 
 ## 7. Affected engines and implementation plan
 

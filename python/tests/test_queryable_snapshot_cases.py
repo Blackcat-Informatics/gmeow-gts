@@ -102,6 +102,7 @@ def test_recorded_result_is_what_the_procedure_gives(name: str, case: Any) -> No
             for k, v in read.get("replaced", {}).items()
         },
         GEN.Capacity(capacity.get("bytes_per_block"), capacity.get("blocks_per_query")),
+        trailer_withheld=read.get("trailer_withheld", False),
     )
     assert cbor2.dumps(result).hex() == case["result"], name
     assert [e.identity.hex() for e in evidence] == [

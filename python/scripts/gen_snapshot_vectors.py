@@ -121,6 +121,13 @@ _ABSENT_NOTE = (
     "d: the second page alone covers the interval of c and holds no match, so the "
     "result is a verified absence"
 )
+_TRAILER_NOTE = (
+    "the holder withholds the trailer: the reader cannot read the last 33 bytes, "
+    "so the result is incomplete with no row, names the pin as the one missing block "
+    "with the reason withheld, and has no evidence; the transcript records the suffix "
+    "request "
+    "with served false and no offset"
+)
 _WITHHELD_NOTE = (
     "the query of absent-neighbour with the second page withheld by the holder: no "
     "other block covers the interval of c, so the result is incomplete and names "
@@ -232,9 +239,9 @@ the identity failure and the withheld record. The text defines no outcome for th
 so no case has one.
 - Section 11 (TRANSPORT OUTCOMES) lists mixed representations the same way. The text
 defines no outcome for them, so no case has one.
-- Section 4.9 step 1 names the outcome when the trailer cannot be obtained, and a \
-transcript names a withheld range by the identity of its block. The trailer has none, \
-so no case withholds the trailer.
+- Section 4.9 step 1 names the outcome when the trailer cannot be obtained. The case \
+`withheld-trailer` records that request with `served` false and no offset, as step 1 \
+of 4.9 now states.
 - The label of a blank node is `E(position)` in the labelling of `IMPORT(rdf(S, v))`. \
 The generator reads each label from the canonical source, which holds quad and \
 empty-graph lines only, so its labelling is that of the import of its projection \
@@ -576,7 +583,8 @@ class Fetch:
 
 @dataclass(frozen=True)
 class Request:
-    offset: int
+    # `None` for a withheld trailer: the reader does not learn its offset (4.9 step 1).
+    offset: int | None
     length: int
     served: bool
     identity: bytes | None
@@ -623,11 +631,20 @@ class Reader:
     withheld: set[bytes]
     replaced: dict[bytes, bytes]
     transcript: list[Request]
+    trailer_withheld: bool = False
 
     def get(self, offset: int, length: int, identity: bytes | None) -> bytes | None:
-        """Serve a range; a holder may withhold a block or serve other bytes for it."""
-        served = identity not in self.withheld
-        self.transcript.append(Request(offset, length, served, identity))
+        """Serve a range; a holder may withhold a block or serve other bytes for it.
+
+        The trailer has no identity: a holder that withholds it is the
+        `trailer_withheld`
+        case, and the reader then records its request without an offset (4.9 step 1).
+        """
+        served = identity not in self.withheld and not (
+            identity is None and self.trailer_withheld
+        )
+        known = None if identity is None and not served else offset
+        self.transcript.append(Request(known, length, served, identity))
         if not served:
             return None
         if identity in self.replaced:
@@ -720,6 +737,7 @@ def query(
     withheld: set[bytes],
     replaced: dict[bytes, bytes] | None = None,
     capacity: Capacity | None = None,
+    trailer_withheld: bool = False,
 ) -> tuple[Value, list[Fetch], list[Request]]:
     """Run the procedure of 4.9: the result, its evidence, the requests.
 
@@ -729,7 +747,7 @@ def query(
     no limit.
     """
     capacity = Capacity() if capacity is None else capacity
-    reader = Reader(snapshot, withheld, replaced or {}, [])
+    reader = Reader(snapshot, withheld, replaced or {}, [], trailer_withheld)
     evidence: list[Fetch] = []
     try:
         result = run(reader, pin, order, slots, capacity, evidence)
@@ -981,10 +999,18 @@ def query_case(
     capacity: Capacity | None = None,
     expect: str | None = None,
     source_rows: list[Value] | None = None,
+    trailer_withheld: bool = False,
 ) -> object:
     capacity = Capacity() if capacity is None else capacity
     result, evidence, transcript = query(
-        snapshot, pin, order, slots, set(withheld), replaced, capacity
+        snapshot,
+        pin,
+        order,
+        slots,
+        set(withheld),
+        replaced,
+        capacity,
+        trailer_withheld=trailer_withheld,
     )
     named = expect is not None
     if expect is not None and outcome_name(result) != expect:
@@ -995,6 +1021,8 @@ def query_case(
         "pin": pin.hex(),
         "withheld": sorted(identity.hex() for identity in withheld),
     }
+    if trailer_withheld:
+        read["trailer_withheld"] = True
     if replaced:
         read["replaced"] = {k.hex(): v.hex() for k, v in sorted(replaced.items())}
     if capacity != Capacity():
@@ -1030,7 +1058,11 @@ def query_case(
     case["transcript"] = [
         {
             "range": [r.offset, r.length],
-            "http_range": f"bytes={r.offset}-{r.offset + r.length - 1}",
+            "http_range": (
+                f"bytes=-{r.length}"
+                if r.offset is None
+                else f"bytes={r.offset}-{r.offset + r.length - 1}"
+            ),
             "served": r.served,
             "block": None if r.identity is None else r.identity.hex(),
             **(
@@ -1077,27 +1109,51 @@ def cases(source_bytes: bytes, source: Source, snapshot: Snapshot) -> Iterator[o
             subject_slots(iri(subject)),
             withheld=withheld,
         )
+    yield query_case(
+        snapshot.data,
+        pin,
+        "withheld-trailer",
+        _TRAILER_NOTE,
+        subject_slots(iri("b")),
+        trailer_withheld=True,
+        expect="incomplete/withheld",
+    )
 
 
 # Expected evidence and ranges, derived from the proposal text (4.8, 4.9 and 4.11) and
 # the block layout of 4.5. They use no part of the query procedure above.
 
 _QUERIES = (
-    ("hit", "b", False),
-    ("absent-neighbour", "c", False),
-    ("absent-withheld", "c", True),
+    ("hit", "b", False, False),
+    ("absent-neighbour", "c", False, False),
+    ("absent-withheld", "c", True, False),
+    ("withheld-trailer", "b", False, True),
 )
 
 
-def derive(source: Source, snapshot: Snapshot, subject: str, withhold: bool) -> object:
+def derive(
+    source: Source, snapshot: Snapshot, subject: str, withhold: bool, trailer: bool
+) -> object:
     """Derive the evidence, the result kind and the ranges of one subject lookup.
 
     The pages are the leaf blocks in key order. The interval of page `i` is from its
     fence to the fence of page `i + 1`. A page decides the subject `s` when the subject
     of its lower fence is at most `s` and the subject of its upper fence is at least `s`
     (4.8). The manifest and the root always decide. The second deciding page is the one
-    that the case withholds when `withhold` is set.
+    that the case withholds when `withhold` is set. When `trailer` is set the holder
+    withholds the trailer: the procedure stops at step 1 with no evidence, and the
+    suffix request has no offset (4.9 step 1).
     """
+    if trailer:
+        return {
+            "outcome": "incomplete",
+            "evidence": [],
+            "missing": [
+                {"identity": snapshot.manifest.identity.hex(), "reason": "withheld"}
+            ],
+            "rows_plain": [],
+            "requests": [("trailer", None, TRAILER_LENGTH, None, False)],
+        }
     bound = (_E + subject).encode()
     sorted_quads = sorted(source.quads, key=quad_key)
     pages = [b for b in snapshot.blocks if b.kind == "page"]
@@ -1248,8 +1304,8 @@ def evidence_and_ranges(
     total = len(snapshot.data)
     evidence_cases: list[object] = []
     range_cases: list[object] = []
-    for label, subject, withhold in _QUERIES:
-        derived: Any = derive(source, snapshot, subject, withhold)
+    for label, subject, withhold, trailer in _QUERIES:
+        derived: Any = derive(source, snapshot, subject, withhold, trailer)
         case = next(c for c in cases_json if c["label"] == label)
         if [e["identity"] for e in derived["evidence"]] != [
             e["identity"] for e in case["evidence"]
@@ -1279,7 +1335,7 @@ def evidence_and_ranges(
                     if kind == "trailer"
                     else f"bytes={offset}-{offset + length - 1}"
                 ),
-                "resolved": [offset, length],
+                "resolved": None if offset is None else [offset, length],
                 "block": identity,
                 "served": served,
             }
@@ -1290,8 +1346,14 @@ def evidence_and_ranges(
                 "label": label,
                 "reads": reads,
                 "requests": len(reads),
-                "bytes_requested": sum(r["resolved"][1] for r in reads),
-                "bytes_served": sum(r["resolved"][1] for r in reads if r["served"]),
+                "bytes_requested": sum(
+                    length for _k, _o, length, _i, _s in derived["requests"]
+                ),
+                "bytes_served": sum(
+                    length
+                    for _k, _o, length, _i, served in derived["requests"]
+                    if served
+                ),
             }
         )
     status = _PROPOSAL_STATUS
@@ -1315,7 +1377,8 @@ def evidence_and_ranges(
             "the procedure (4.9, 4.11), kept apart from the result and the evidence. "
             "Coalescing requests is a transport choice and changes this file, never "
             "the evidence. The trailer is a suffix range; `resolved` is its offset "
-            "and length in the object."
+            "and length in the object, or null when a withheld trailer leaves the "
+            "offset unknown."
         ),
         "snapshot_file": "snapshot.bin",
         "snapshot_length": total,
