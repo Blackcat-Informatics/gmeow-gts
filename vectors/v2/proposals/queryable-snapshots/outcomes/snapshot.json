@@ -2,7 +2,7 @@
  "name": "snapshot/outcomes",
  "section": "GIP queryable snapshots",
  "status": "built and matches",
- "note": "the outcome unsupported in each reason, the outcome incomplete with the missing reason capacity, incomplete with the manifest withheld, and failed with the reason identity for a truncated and a stale block",
+ "note": "the outcome unsupported in each reason, the outcome incomplete with the missing reason capacity, incomplete with the manifest withheld, and failed with the reason identity for a truncated, a stale and an other-layout block",
  "cases": [
   {
    "label": "unsupported-version",
@@ -582,6 +582,92 @@
      "served": true,
      "block": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
      "served_length": 263
+    }
+   ]
+  },
+  {
+   "label": "other-layout-block",
+   "note": "the holder serves, for the range of the second page, the second page of a snapshot of the same dataset with the layout [2, 3]: another unit digest, so the identity check of step 4 fails and names the page, and the read does not mix the structure of two snapshots",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [],
+    "replaced": {
+     "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611": "8203828482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f6381018482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f64820282017568747470733a2f2f6578616d706c652e6f72672f67"
+    }
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8305820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102",
+   "outcome": "failed/identity",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "kind": "directory",
+     "identity": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "kind": "page",
+     "identity": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=1257-1289",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "range": [
+      793,
+      311
+     ],
+     "http_range": "bytes=793-1103",
+     "served": true,
+     "block": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "range": [
+      0,
+      253
+     ],
+     "http_range": "bytes=0-252",
+     "served": true,
+     "block": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    },
+    {
+     "range": [
+      253,
+      263
+     ],
+     "http_range": "bytes=253-515",
+     "served": true,
+     "block": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+     "served_length": 179
     }
    ]
   },
