@@ -103,7 +103,7 @@ _EMPTY_GRAPHS = ["h"]
 
 _ENTRY_NOTE = (
     "one public state, one snapshot of its visible projection in the order spog, and "
-    "the strongest result of three subject lookups; blocks are named by their unit "
+    "the strongest result of four subject lookups; blocks are named by their unit "
     "digest"
 )
 _CERTIFY_NOTE = (
@@ -151,7 +151,7 @@ is accepted conformance and none is listed in the corpus.
 | `snapshot/spog-public` | built and matches | `source.bin` is a canonical file of one \
 segment; `snapshot.bin` is the snapshot of the state that its last commit names, in \
 the order `spog`, with pages of three rows. Cases: `certify`, `hit`, \
-`absent-neighbour`, `absent-withheld` |
+`absent-neighbour`, `absent-withheld`, `withheld-trailer` |
 | `snapshot-embedded.bin` | built and matches | the blocks of `snapshot.bin` as blob \
 frames of one GTS segment, in order, then a commit; \
 `python/tests/test_queryable_snapshot_embedded.py` checks them |
@@ -160,7 +160,8 @@ is the separate immutable object, and the record gives its physical bytes (lengt
 SHA-256, trailer), its logical rows and its projection identity, equal to those of \
 the embedded packing; `python/tests/test_queryable_snapshot_external.py` checks them |
 | `snapshot-evidence.json` | built and matches | per query (`hit`, `absent-neighbour`, \
-`absent-withheld`), the deciding blocks by identity with the interval each covers and \
+`absent-withheld`, \
+`withheld-trailer`), the deciding blocks by identity with the interval each covers and \
 the missing blocks, defined by block identity and independent of request coalescing; \
 derived from the deciding-block rule and the block layout |
 | `snapshot-ranges.json` | built and matches | per query, the byte ranges read in the \
@@ -202,7 +203,8 @@ Cases: one `unsupported` case for each reason (`version`, `projection`, `audienc
 A file name in a case is relative to this directory. Each directory of an entry holds \
 a `snapshot.json` in the form of the base entry. The cases of the entries after the \
 base entry also record `outcome`, the plain name of the result. A query case records \
-the pin, the withheld blocks, the bytes a holder substitutes (`replaced`) and the \
+the pin, the withheld blocks, whether the trailer is withheld \
+(`read.trailer_withheld`), the bytes a holder substitutes (`replaced`) and the \
 capacity when they are not the default, the encoded query and `snapshot_result`, the \
 rows in plain form, the evidence and the transcript. The evidence lists the blocks \
 that passed every check of step 4 in the order of the procedure; a `failed` or \
@@ -239,9 +241,6 @@ the identity failure and the withheld record. The text defines no outcome for th
 so no case has one.
 - Section 11 (TRANSPORT OUTCOMES) lists mixed representations the same way. The text
 defines no outcome for them, so no case has one.
-- Section 4.9 step 1 names the outcome when the trailer cannot be obtained. The case \
-`withheld-trailer` records that request with `served` false and no offset, as step 1 \
-of 4.9 now states.
 - The label of a blank node is `E(position)` in the labelling of `IMPORT(rdf(S, v))`. \
 The generator reads each label from the canonical source, which holds quad and \
 empty-graph lines only, so its labelling is that of the import of its projection \

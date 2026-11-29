@@ -363,7 +363,7 @@ for the query, whatever rows the other blocks give (QS-9).
 ## 6. Conformance vectors
 
 The entry `snapshot/spog-public` holds one canonical source file of nine quads and one empty named graph, the snapshot of the
-state its last commit names (`visible`, `public`, `page_rows` `3`, `fanout` `16`), and four cases:
+state its last commit names (`visible`, `public`, `page_rows` `3`, `fanout` `16`), and five cases:
 
 | case | query | result |
 |---|---|---|
@@ -371,8 +371,9 @@ state its last commit names (`visible`, `public`, `page_rows` `3`, `fanout` `16`
 | `hit` | subject `b`, whose four rows continue from the first page into the second | `exact` with four rows; evidence: the manifest, the root and both pages |
 | `absent-neighbour` | subject `c`, between `b` and `d` | `absent`; evidence: the manifest, the root and the second page |
 | `absent-withheld` | subject `c`, the second page withheld | `incomplete` with no row, naming the identity of the second page |
+| `withheld-trailer` | subject `b`, the trailer withheld | `incomplete` with no row, naming the pin as the one missing block; no evidence |
 
-Each query case records the pin, the withheld blocks, the encoded query, the encoded `snapshot_result`, the rows in plain
+Each query case records the pin, the withheld blocks, whether the trailer is withheld, the encoded query, the encoded `snapshot_result`, the rows in plain
 form, the evidence by kind and identity, and an HTTP transcript of the ranges in the order of the procedure. The generator
 writes the source with the v2 engine of the Python package, reads it back with no finding and compacts it to its canonical
 file; it then builds the snapshot by 4.5 and runs the procedure of 4.9. Running it twice gives identical bytes.

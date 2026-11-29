@@ -106,6 +106,7 @@ def test_evidence_and_ranges_match_by_block_identity() -> None:
         if any(r["kind"] == "trailer" and not r["served"] for r in reads):
             # A withheld trailer names no block; step 1 makes the pin the missing one.
             assert missing == [recorded[label]["read"]["pin"]]
+            assert len(reads) == 1
         else:
             assert {r["block"] for r in reads if not r["served"]} == set(missing)
         assert reads[0]["http_range"] == f"bytes=-{TRAILER_LENGTH}"

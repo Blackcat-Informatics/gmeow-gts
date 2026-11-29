@@ -2,7 +2,7 @@
  "name": "snapshot/spog-public",
  "section": "GIP queryable snapshots",
  "status": "built and matches",
- "note": "one public state, one snapshot of its visible projection in the order spog, and the strongest result of three subject lookups; blocks are named by their unit digest",
+ "note": "one public state, one snapshot of its visible projection in the order spog, and the strongest result of four subject lookups; blocks are named by their unit digest",
  "cases": [
   {
    "label": "certify",
