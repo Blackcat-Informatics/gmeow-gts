@@ -12,6 +12,7 @@ import pytest
 import zstandard
 
 from gts.v2._content import ContentError
+from gts.v2._zstd import reference_encoder_available
 from gts.v2.content import ContentCapacity, read_content
 from gts.v2.dictionary import Blank
 from gts.v2.frame import (
@@ -174,6 +175,10 @@ def test_reader_reports_both_canonical_levels(
 
 
 _STORAGE_STATES = {1: "verified", 2: "unchecked", 3: "failed"}
+_NEEDS_REFERENCE_ENCODER = pytest.mark.skipif(
+    not reference_encoder_available(),
+    reason="the reference encoder of P7 4.4 is libzstd 1.5.7 on x86-64",
+)
 
 
 def _encoder_declared_cases():
@@ -184,6 +189,7 @@ def _encoder_declared_cases():
                 yield pytest.param(path.stem, case, id=f"{path.stem}:{case['label']}")
 
 
+@_NEEDS_REFERENCE_ENCODER
 @pytest.mark.parametrize(("name", "case"), list(_encoder_declared_cases()))
 def test_reader_holding_the_encoder_reports_the_recorded_storage_level(
     name: str, case: dict
@@ -209,6 +215,7 @@ def test_reader_holding_the_encoder_reports_the_recorded_storage_level(
     ] == expected
 
 
+@_NEEDS_REFERENCE_ENCODER
 def test_a_signature_on_a_frame_other_than_the_commit_makes_storage_differ() -> None:
     """Only the last `commit` frame keeps its signatures in the canonical bytes.
 
