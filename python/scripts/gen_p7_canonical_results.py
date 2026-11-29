@@ -52,8 +52,11 @@ from gts.v2.typed_file import file_result
 P7_DIR = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P7"
 
 _ABSENT_MARKS = [1]  # option(limits): `[1]` is absent
+# The registry version the reader implements in full (P2 "Registry versions").
+_READER_REGISTRY_VERSION = 1
 _READ_KEYS = frozenset(
     (
+        "registry_version",
         "profiles",
         "trusted_keys",
         "held_keys",
@@ -67,11 +70,20 @@ _CASE_ID = re.compile(r"^(?P<stem>[^\[]+)\[(?P<index>\d+)\]$")
 
 def _refuse(label: str, case: dict, record: list) -> bool:
     """Refuse a case whose record or read declares an input the rebuild does not run."""
-    readers, _, _, _, marks, inputs, _ = record
+    readers, registry_version, _, _, marks, inputs, _ = record
     if readers not in (1, 2):
         raise ValueError(
             f"{label}: readers {readers} is not a generation this rebuild reads"
         )
+    if registry_version != _READER_REGISTRY_VERSION:
+        raise ValueError(
+            f"{label}: the record's registry version {registry_version} is not the "
+            f"reader's {_READER_REGISTRY_VERSION}"
+        )
+    if case.get("read", {}).get("registry_version", _READER_REGISTRY_VERSION) != (
+        _READER_REGISTRY_VERSION
+    ):
+        raise ValueError(f"{label}: the read declares another registry version")
     if marks != _ABSENT_MARKS:
         raise ValueError(f"{label}: the record declares marks, not rebuilt")
     if case["capacity"].get("access") != "whole":
