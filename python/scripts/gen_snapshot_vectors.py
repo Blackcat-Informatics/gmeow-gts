@@ -7,6 +7,17 @@ one public source file, one snapshot object built from it by the construction
 of the proposal, and the expected outcomes of a certification and three
 queries. The v2 engine of this package writes, compacts and reads the source;
 the snapshot construction and the query procedure follow the proposal text.
+
+Every file written here is a proposal vector. The proposal is `proposed`, so no
+file is accepted conformance and none is listed in the corpus. Besides the
+description of the cases, the script writes three proposal vectors derived from
+the proposal text and the block layout, not from the query procedure above:
+`snapshot-external.json` (the external packing: the physical bytes of the
+object, its logical rows and its projection identity, equal to those of the
+embedded packing), `snapshot-evidence.json` (per query, the deciding blocks by
+identity and the interval each covers) and `snapshot-ranges.json` (per query,
+the byte ranges read, kept apart from the result). The query procedure serves
+as a cross-check: the script fails when it disagrees with the derived values.
 Reproducible:
 
     uv run python scripts/gen_snapshot_vectors.py
@@ -104,10 +115,16 @@ _WITHHELD_NOTE = (
     "the identity of that page; it is never a verified absence"
 )
 
+_PROPOSAL_STATUS = (
+    "proposal vector; the proposal is `proposed`, so this is not accepted conformance"
+)
+
 _INDEX_TEXT = """# Vectors of the queryable snapshot proposal
 
 These vectors belong to the proposal
-[queryable snapshots](../../../../docs/proposals/GIP-queryable-snapshots.md).
+[queryable snapshots](../../../../docs/proposals/GIP-queryable-snapshots.md), whose
+decision status is `proposed`. Every file of this directory is a proposal vector: none
+is accepted conformance and none is listed in the corpus.
 `python/scripts/gen_snapshot_vectors.py` writes every file of this directory.
 
 | vector | outcome | notes |
@@ -119,6 +136,32 @@ the order `spog`, with pages of three rows. Cases: `certify`, `hit`, \
 | `snapshot-embedded.bin` | built and matches | the blocks of `snapshot.bin` as blob \
 frames of one GTS segment, in order, then a commit; \
 `python/tests/test_queryable_snapshot_embedded.py` checks them |
+| `snapshot-external.json` | built and matches | the external packing: `snapshot.bin` \
+is the separate immutable object, and the record gives its physical bytes (length, \
+SHA-256, trailer), its logical rows and its projection identity, equal to those of \
+the embedded packing; `python/tests/test_queryable_snapshot_external.py` checks them |
+| `snapshot-evidence.json` | built and matches | per query (`hit`, `absent-neighbour`, \
+`absent-withheld`), the deciding blocks by identity with the interval each covers and \
+the missing blocks, defined by block identity and independent of request coalescing; \
+derived from the deciding-block rule and the block layout |
+| `snapshot-ranges.json` | built and matches | per query, the byte ranges read in the \
+order of the procedure (the trailer as a suffix range, then one range per block, \
+including a range the holder did not serve), kept apart from the result; derived from \
+the located ranges of the blocks |
+
+Notes on the proposal text. They record gaps; none changes the proposal.
+
+- The text of section 6 says that each query case records its HTTP transcript. \
+`snapshot.json` keeps that transcript, and `snapshot-ranges.json` repeats it apart \
+from the result. Moving the transcript out of `snapshot.json` needs an amendment of \
+section 6.
+- The proposal names a snapshot identity, a dataset digest and a projection (`law`, \
+`variant`) but no single projection identity. `snapshot-external.json` records the \
+tuple of the law, the variant, the audience and the dataset digest as that identity.
+- Section 4.11 checks that each block of the evidence has a served range. It does not \
+say whether a transcript lists a request that the holder did not serve, as it does for \
+the withheld page. These vectors list it with `served` false and keep it out of the \
+evidence.
 """
 
 type Value = tuple[Any, ...]
@@ -624,6 +667,251 @@ def cases(source_bytes: bytes, source: Source, snapshot: Snapshot) -> Iterator[o
     yield query_case(snapshot, "absent-withheld", _WITHHELD_NOTE, "c", {second_page})
 
 
+# Expected evidence and ranges, derived from the proposal text (4.8, 4.9 and 4.11) and
+# the block layout of 4.5. They use no part of the query procedure above.
+
+_QUERIES = (
+    ("hit", "b", False),
+    ("absent-neighbour", "c", False),
+    ("absent-withheld", "c", True),
+)
+
+
+def derive(source: Source, snapshot: Snapshot, subject: str, withhold: bool) -> object:
+    """Derive the evidence, the result kind and the ranges of one subject lookup.
+
+    The pages are the leaf blocks in key order. The interval of page `i` is from its
+    fence to the fence of page `i + 1`. A page decides the subject `s` when the subject
+    of its lower fence is at most `s` and the subject of its upper fence is at least `s`
+    (4.8). The manifest and the root always decide. The second deciding page is the one
+    that the case withholds when `withhold` is set.
+    """
+    bound = (_E + subject).encode()
+    sorted_quads = sorted(source.quads, key=quad_key)
+    pages = [b for b in snapshot.blocks if b.kind == "page"]
+    directories = [b for b in snapshot.blocks if b.kind == "directory"]
+    if len(directories) != 1:
+        raise ValueError("this fixture has one directory, the root")
+    root = directories[0]
+    deciding: list[int] = []
+    for i, page in enumerate(pages):
+        lower = page.lower
+        upper = pages[i + 1].lower if i + 1 < len(pages) else None
+        if (lower is None or lower[0][1].encode() <= bound) and (
+            upper is None or upper[0][1].encode() >= bound
+        ):
+            deciding.append(i)
+    withheld = [pages[deciding[0]].identity] if withhold else []
+    obtained = [pages[i] for i in deciding if pages[i].identity not in withheld]
+    matches = [
+        q
+        for i in deciding
+        if pages[i].identity not in withheld
+        for q in sorted_quads[i * PAGE_ROWS : (i + 1) * PAGE_ROWS]
+        if q[0][1].encode() == bound
+    ]
+    if withheld:
+        outcome = "incomplete"
+    elif matches:
+        outcome = "exact"
+    else:
+        outcome = "absent"
+
+    def interval(i: int) -> object:
+        lower = pages[i].lower
+        upper = pages[i + 1].lower if i + 1 < len(pages) else None
+        return {
+            "lower": None if lower is None else plain_quad(lower),
+            "upper": None if upper is None else plain_quad(upper),
+        }
+
+    evidence: list[object] = [
+        {
+            "kind": "manifest",
+            "identity": snapshot.manifest.identity.hex(),
+            "covers": "the pin",
+        },
+        {
+            "kind": "directory",
+            "identity": root.identity.hex(),
+            "covers": "the whole key space",
+        },
+    ]
+    evidence.extend(
+        {
+            "kind": "page",
+            "identity": page.identity.hex(),
+            "covers": interval(i),
+            "matching_rows": sum(
+                1
+                for q in sorted_quads[i * PAGE_ROWS : (i + 1) * PAGE_ROWS]
+                if q[0][1].encode() == bound
+            ),
+        }
+        for i in deciding
+        for page in [pages[i]]
+        if page in obtained
+    )
+    manifest = snapshot.manifest
+    requests: list[tuple[str, int, int, str | None, bool]] = [
+        ("trailer", len(snapshot.data) - TRAILER_LENGTH, TRAILER_LENGTH, None, True),
+        (
+            "manifest",
+            manifest.offset,
+            len(manifest.data),
+            manifest.identity.hex(),
+            True,
+        ),
+        ("directory", root.offset, len(root.data), root.identity.hex(), True),
+    ]
+    requests.extend(
+        (
+            "page",
+            pages[i].offset,
+            len(pages[i].data),
+            pages[i].identity.hex(),
+            pages[i].identity not in withheld,
+        )
+        for i in deciding
+    )
+    return {
+        "outcome": outcome,
+        "evidence": evidence,
+        "missing": [{"identity": m.hex(), "reason": "withheld"} for m in withheld],
+        "rows_plain": [plain_quad(q) for q in matches],
+        "requests": requests,
+    }
+
+
+def external_record(source: Source, snapshot: Snapshot) -> object:
+    """Describe the external packing: the physical bytes and the logical identity."""
+    return {
+        "name": "snapshot/spog-public/external",
+        "status": _PROPOSAL_STATUS,
+        "note": (
+            "the snapshot as a separate immutable object: the physical bytes are the "
+            "whole file snapshot.bin, the blocks are its items in order and the "
+            "trailer is its last 33 bytes. The logical rows, the projection and the "
+            "snapshot identity equal those of snapshot-embedded.bin."
+        ),
+        "object_file": "snapshot.bin",
+        "physical": {
+            "length": len(snapshot.data),
+            "sha256": hashlib.sha256(snapshot.data).hexdigest(),
+            "trailer": snapshot.data[-TRAILER_LENGTH:].hex(),
+            "blocks": [
+                {
+                    "kind": b.kind,
+                    "identity": b.identity.hex(),
+                    "offset": b.offset,
+                    "length": len(b.data),
+                }
+                for b in snapshot.blocks
+            ],
+        },
+        "logical": {
+            "quad_count": len(source.quads),
+            "rows_plain": [plain_quad(q) for q in sorted(source.quads, key=quad_key)],
+            "empty_graphs_plain": [
+                plain_term(g) for g in sorted(source.empty_graphs, key=term_key)
+            ],
+        },
+        "projection_identity": {
+            "law": LAW_P3_10A,
+            "variant": "visible",
+            "audience": "public",
+            "source_state": source.state.hex(),
+            "dataset_digest": source.dataset_digest.hex(),
+            "snapshot_identity": snapshot.manifest.identity.hex(),
+            "layout": {"page_rows": PAGE_ROWS, "fanout": FANOUT},
+        },
+        "embedded_packing": "snapshot-embedded.bin",
+    }
+
+
+def evidence_and_ranges(
+    source: Source, snapshot: Snapshot, cases_json: list[Any]
+) -> tuple[object, object]:
+    """Write the evidence and the ranges, and check them against the procedure."""
+    total = len(snapshot.data)
+    evidence_cases: list[object] = []
+    range_cases: list[object] = []
+    for label, subject, withhold in _QUERIES:
+        derived: Any = derive(source, snapshot, subject, withhold)
+        case = next(c for c in cases_json if c["label"] == label)
+        if [e["identity"] for e in derived["evidence"]] != [
+            e["identity"] for e in case["evidence"]
+        ]:
+            raise ValueError(
+                f"the derived evidence of {label} differs from the procedure"
+            )
+        if [list(r[1:3]) for r in derived["requests"]] != [
+            t["range"] for t in case["transcript"]
+        ]:
+            raise ValueError(f"the derived ranges of {label} differ from the procedure")
+        evidence_cases.append(
+            {
+                "label": label,
+                "query": {"subject_plain": plain_term((TERM_IRI, _E + subject))},
+                "outcome": derived["outcome"],
+                "evidence": derived["evidence"],
+                "missing": derived["missing"],
+                "rows_plain": derived["rows_plain"],
+            }
+        )
+        reads = [
+            {
+                "kind": kind,
+                "http_range": (
+                    f"bytes=-{length}"
+                    if kind == "trailer"
+                    else f"bytes={offset}-{offset + length - 1}"
+                ),
+                "resolved": [offset, length],
+                "block": identity,
+                "served": served,
+            }
+            for kind, offset, length, identity, served in derived["requests"]
+        ]
+        range_cases.append(
+            {
+                "label": label,
+                "reads": reads,
+                "requests": len(reads),
+                "bytes_requested": sum(r["resolved"][1] for r in reads),
+                "bytes_served": sum(r["resolved"][1] for r in reads if r["served"]),
+            }
+        )
+    status = _PROPOSAL_STATUS
+    evidence_file = {
+        "name": "snapshot/spog-public/evidence",
+        "status": status,
+        "note": (
+            "the evidence of each query is the list of the identities of the deciding "
+            "blocks that the reader obtained and verified, in the order of the "
+            "procedure (4.8). It is defined by block identity and holds for any "
+            "coalescing of the requests that fetched the blocks."
+        ),
+        "snapshot_file": "snapshot.bin",
+        "cases": evidence_cases,
+    }
+    ranges_file = {
+        "name": "snapshot/spog-public/ranges",
+        "status": status,
+        "note": (
+            "the byte ranges each query reads, one request per block in the order of "
+            "the procedure (4.9, 4.11), kept apart from the result and the evidence. "
+            "Coalescing requests is a transport choice and changes this file, never "
+            "the evidence. The trailer is a suffix range; `resolved` is its offset "
+            "and length in the object."
+        ),
+        "snapshot_file": "snapshot.bin",
+        "snapshot_length": total,
+        "cases": range_cases,
+    }
+    return evidence_file, ranges_file
+
+
 BLOB_FRAME = 9
 # The blob content is `[unit_digest, media_type]`, and `media_type` is an option,
 # written `[1]` when absent (P1, the frame registry and the option encoding).
@@ -644,6 +932,10 @@ def build_embedded(snapshot: Snapshot) -> bytes:
     return writer.to_bytes()
 
 
+def dump(value: object) -> str:
+    return json.dumps(value, indent=1, ensure_ascii=False) + "\n"
+
+
 def main() -> None:
     source_bytes = build_source()
     source = read_source(source_bytes)
@@ -652,20 +944,27 @@ def main() -> None:
     (OUT / "source.bin").write_bytes(source_bytes)
     (OUT / "snapshot.bin").write_bytes(snapshot.data)
     (OUT / "snapshot-embedded.bin").write_bytes(build_embedded(snapshot))
-    description = {
+    description: dict[str, Any] = {
         "name": "snapshot/spog-public",
         "section": "GIP queryable snapshots",
         "status": "built and matches",
         "note": _ENTRY_NOTE,
         "cases": list(cases(source_bytes, source, snapshot)),
     }
-    (OUT / "snapshot.json").write_text(
-        json.dumps(description, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
+    (OUT / "snapshot.json").write_text(dump(description), encoding="utf-8")
+    evidence, ranges = evidence_and_ranges(source, snapshot, description["cases"])
+    (OUT / "snapshot-external.json").write_text(
+        dump(external_record(source, snapshot)), encoding="utf-8"
     )
+    (OUT / "snapshot-evidence.json").write_text(dump(evidence), encoding="utf-8")
+    (OUT / "snapshot-ranges.json").write_text(dump(ranges), encoding="utf-8")
     (OUT / "INDEX.md").write_text(_INDEX_TEXT, encoding="utf-8")
     names = (
         "INDEX.md",
         "snapshot-embedded.bin",
+        "snapshot-evidence.json",
+        "snapshot-external.json",
+        "snapshot-ranges.json",
         "snapshot.bin",
         "snapshot.json",
         "source.bin",
