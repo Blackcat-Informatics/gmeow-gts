@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Write a header-led GTS v2 segment with its links and closing items."""
 
-from zstandard import ZstdCompressionParameters, ZstdCompressor
-
+from ._zstd import reference_compressor
 from .frame import _COMMIT, _PARITY, _encode_frame
 from .header import Header, decode_header, encode_header
 from .index_claims import IndexStatistics, _IndexClaims
@@ -40,15 +39,7 @@ class SegmentWriter:
         self._range = RangeAccumulator(identifier)
         self._last_index: int | None = None
         self._index_claims = _IndexClaims() if collect_index else None
-        self._compressor = (
-            ZstdCompressor(
-                compression_params=ZstdCompressionParameters(
-                    compression_level=12, window_log=26
-                )
-            )
-            if compress
-            else None
-        )
+        self._compressor = reference_compressor() if compress else None
 
     @property
     def head(self) -> bytes:

@@ -169,6 +169,47 @@ def test_reader_reports_both_canonical_levels(
             ]
 
 
+_STORAGE_STATES = {1: "verified", 2: "unchecked", 3: "failed"}
+
+
+def _encoder_declared_cases():
+    """The P7 canonical check cases whose reader holds the reference encoder."""
+    for path in sorted((_VECTORS / "P7").glob("canonical__check__*.json")):
+        for case in json.loads(path.read_text())["cases"]:
+            if case.get("read", {}).get("holds_reference_encoder") is True:
+                yield pytest.param(path.stem, case, id=f"{path.stem}:{case['label']}")
+
+
+@pytest.mark.parametrize(
+    ("name", "case"),
+    [
+        *list(_encoder_declared_cases()),
+    ],
+)
+def test_reader_holding_the_encoder_reports_the_recorded_storage_level(
+    name: str, case: dict
+) -> None:
+    """A reader holding the reference encoder reports the recorded storage level.
+
+    A claimed segment is `verified` when its stored bytes are the canonical bytes of
+    its own frames, and `failed` (`differs`) when they are not (P7-19, P7-20).
+    """
+    recorded = cbor2.loads(bytes.fromhex(case["read_result"]))
+    expected = [
+        _STORAGE_STATES[segment[14][3][0]]
+        for segment in recorded[6][1]
+        if segment[14][0]
+    ]
+    capacity = ContentCapacity(
+        **{key: value for key, value in case["capacity"].items() if key != "access"}
+    )
+    raw = (_VECTORS / "P7" / case["input_file"]).read_bytes()
+    result = read_content(raw, capacity, holds_reference_encoder=True)
+    assert [
+        canonical.storage.state for canonical in result.canonical if canonical.claimed
+    ] == expected
+
+
 def test_bad_index_prefix_claim_precedes_a_later_opaque_index() -> None:
     writer = SegmentWriter(Header(canonical=1))
     prefix = RangeAccumulator(writer.head)
