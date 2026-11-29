@@ -283,10 +283,10 @@ with the outcome `failed`.
    block with the reason `withheld`, and no evidence. Verify its `identity` (step 4), then check only
    that it is an array `[1, snapshot_version: uint, ...]`; a `snapshot_version` other than `1` gives `unsupported` with the
    reason `version`, whatever the rest of its shape. Apply the full `structure` check to a manifest of version `1` only.
-   Then a law, variant or audience outside the reader's claim, or a query of an order the manifest does not hold gives `unsupported` with the
-   reason `version`, `projection`, `audience` or `order`. THE CLAIM of a reader is the set of laws, variants and audiences it
-   implements; the reader declares that set with its claim and checks each manifest against it; a pattern that no order of the manifest serves gives `unsupported`
-   with the reason `pattern`.
+   Then a law or variant outside the reader's claim gives `unsupported` with the reason `projection`, an audience outside it
+   gives `unsupported` with the reason `audience`, a query of an order the manifest does not hold gives `unsupported` with the
+   reason `order`, and a pattern that no order of the manifest serves gives `unsupported` with the reason `pattern`. THE CLAIM of a reader is the set of laws, variants and audiences it implements,
+   declared in its implementation claim (P7 section 5).
 3. DESCENT. Visit the root, then each level below it. At each level, visit the deciding children of every verified directory
    of the level above, in key order. A block that the reader cannot obtain is MISSING: its identity is recorded with the
    reason `withheld`, and no block below it is visited. A block whose `length` exceeds `bytes_per_block`, or that would make
@@ -412,7 +412,7 @@ vectors leave out no case that the text decides. The index of the vectors record
 1. Adopt the format of section 4 and the entry `snapshot/spog-public`.
 2. Implement the construction, certification and the query procedure in the Rust and Python engines first, each checked
    against the vectors and against the other.
-3. Add the remaining vectors of section 11 and the remaining engines.
+3. Add the remaining engines.
 4. On adoption, move the text into a new normative part and the vectors into its corpus directory (section 9).
 
 ## 8. Security and privacy considerations

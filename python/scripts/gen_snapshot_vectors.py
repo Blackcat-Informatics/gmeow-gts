@@ -790,7 +790,13 @@ def run(
     if len(manifest) != 9:
         raise failed("structure", pin)
     evidence.append(Fetch("manifest", pin))
-    if manifest[3][0] != LAW_P3_10A or manifest[3][1] not in READER_VARIANTS:
+    projection = manifest[3]
+    if not (
+        isinstance(projection, list | tuple)
+        and len(projection) == 2
+        and projection[0] == LAW_P3_10A
+        and projection[1] in READER_VARIANTS
+    ):
         raise unsupported("projection")
     if manifest[4] != (AUDIENCE_PUBLIC,):
         raise unsupported("audience")
