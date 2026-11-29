@@ -277,8 +277,10 @@ with the outcome `failed`.
    as the one missing block with the reason `withheld`, and no evidence. The transcript records that request as the suffix
    range of 33 bytes with `served` false and no resolved offset, since the reader does not learn the offset. When they are not a trailer of 4.4, or the manifest range does not end at the first byte
    of the trailer, the outcome is `failed` with the reason `trailer` and no block.
-2. MANIFEST. Obtain the manifest range. When the reader cannot obtain it, the outcome is `incomplete` with no row, the pin
-   as the one missing block with the reason `withheld`, and no evidence. Verify its `identity` (step 4), then check only
+2. MANIFEST. When the manifest range is longer than `bytes_per_block`, the manifest is not requested: the outcome is
+   `incomplete` with no row, the pin as the one missing block with the reason `capacity`, and no evidence. Otherwise obtain
+   the manifest range. When the reader cannot obtain it, the outcome is `incomplete` with no row, the pin as the one missing
+   block with the reason `withheld`, and no evidence. Verify its `identity` (step 4), then check only
    that it is an array `[1, snapshot_version: uint, ...]`; a `snapshot_version` other than `1` gives `unsupported` with the
    reason `version`, whatever the rest of its shape. Apply the full `structure` check to a manifest of version `1` only.
    Then a law, variant or audience the reader does not implement, or a query of an order the manifest does not hold gives `unsupported` with the
@@ -398,12 +400,11 @@ names its expected outcome:
 | `layouts` | the base dataset in the layouts `[3, 16]` and `[2, 3]` | the two snapshot identities differ; the dataset digest, the state name and the answers are equal |
 | `high-degree` | one subject of ten rows over six pages and three directories of level 1 under a root of level 2 | an exact query of every row once, one of a bound prefix of two components, the left neighbour of a run, an absence between runs, and a withheld directory (`incomplete`) |
 | `hostile` | snapshots whose blocks all verify against their own identities and are not the construction (a false fence, a false count, an omitted row, a non-deterministic block), a bad trailer, and a holder that replaces a block | each is `not certified` against the source; a query that meets a false fence or count is `failed` with `fence` or `count`, one that does not is `exact` (an omitted row always is); a non-deterministic block is `failed` with `structure`, a replaced page or manifest `failed` with `identity`, a trailer with another tag or a manifest range that does not end at the trailer `failed` with `trailer` |
-| `outcomes` | `unsupported` for each reason, `incomplete` with the missing reason `capacity` for a block over `bytes_per_block` and for a query over `blocks_per_query`, a withheld manifest, and a truncated, a stale and an other-layout block | `version`, `projection`, `audience`, `order`, `pattern`; `capacity` of the root, of a page and of the fourth block; the pin as the one missing block; `failed` with `identity` for the truncated, the stale and the other-layout block |
+| `outcomes` | `unsupported` for each reason, `incomplete` with the missing reason `capacity` for a block over `bytes_per_block` and for a manifest over `bytes_per_block` and for a query over `blocks_per_query`, a withheld manifest, and a truncated, a stale and an other-layout block | `version`, `projection`, `audience`, `order`, `pattern`; `capacity` of the root, of a page and of the fourth block; the pin as the one missing block; `failed` with `identity` for the truncated, the stale and the other-layout block |
 
 Step 4 checks only the blocks that a query visits. The three undetected cases (a false fence, a false count and an omitted row)
 pass every check for the query they record, and only certification against the source (4.7) finds the false snapshot. The
-vectors leave out the cases that the text does not decide: a manifest
-over `bytes_per_block` and a variant that a reader does not implement. The index of the vectors records each gap.
+vectors leave out the cases that the text does not decide: a variant that a reader does not implement. The index of the vectors records each gap.
 
 ## 7. Affected engines and implementation plan
 
@@ -483,8 +484,8 @@ The following remain requirements of the capability and are not settled by this 
 - RICHER VIEWS AND METADATA. Annotation counts, typed values, blob and state bindings, suppression history, a dataset
   description, label and full-text lookup, statistics and summaries. An approximate summary may guide planning but may
   exclude a candidate from an exact answer only under certified conservative bounds.
-- VECTORS BEFORE ADOPTION. The cases that the text of 4.9 leaves open: a manifest over `bytes_per_block` and which variants of
-  the law a reader implements.
+- VECTORS BEFORE ADOPTION. The cases that the text of 4.9 leaves open: which variants of the law a reader
+  implements.
 
 ## 12. Review findings this proposal settles
 

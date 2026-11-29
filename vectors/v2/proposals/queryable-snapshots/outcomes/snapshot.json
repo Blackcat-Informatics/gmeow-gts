@@ -286,6 +286,43 @@
    ]
   },
   {
+   "label": "capacity-manifest",
+   "note": "the capacity is one byte less than the length of the manifest: the manifest is missing with the reason capacity and is not requested, so the result has no row, no evidence, and names the pin",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [],
+    "capacity": {
+     "bytes_per_block": 152,
+     "blocks_per_query": null
+    }
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "84038081825820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f80280",
+   "outcome": "incomplete/capacity",
+   "rows_plain": [],
+   "evidence": [],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=1257-1289",
+     "served": true,
+     "block": null
+    }
+   ]
+  },
+  {
    "label": "capacity-blocks",
    "note": "three blocks per query, the manifest among them: the manifest, the root and the first page are obtained, the second page would be the fourth and is missing with the reason capacity; the result holds the row of the first page and is not exact",
    "input_file": "snapshot.bin",
