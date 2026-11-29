@@ -718,9 +718,10 @@ def derive(source: Source, snapshot: Snapshot, subject: str, withhold: bool) -> 
         outcome = "absent"
 
     def interval(i: int) -> object:
+        lower = pages[i].lower
         upper = pages[i + 1].lower if i + 1 < len(pages) else None
         return {
-            "lower": None if pages[i].lower is None else plain_quad(pages[i].lower),
+            "lower": None if lower is None else plain_quad(lower),
             "upper": None if upper is None else plain_quad(upper),
         }
 
