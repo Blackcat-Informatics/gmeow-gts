@@ -883,7 +883,7 @@ def _fold_graph(
                 )
             if isinstance(result, RowResolution):
                 occurrences.update(
-                    row.predicate for row in result.rows if isinstance(row, QuadRow)
+                    row.predicate for row in result.accepted if isinstance(row, QuadRow)
                 )
             if not isinstance(result, TermResolution):
                 continue
