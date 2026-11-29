@@ -227,10 +227,10 @@ case changes the variant.
 defines evidence as the deciding blocks obtained and verified. The cases list the \
 blocks that passed every check of step 4, so the manifest of `unsupported-version`, \
 which passes only the identity and array checks, is not listed.
-- Section 11 (TRANSPORT OUTCOMES) lists changed validators during a read as beyond \\
-the identity failure and the withheld record. The text defines no outcome for them, \\
+- Section 11 (TRANSPORT OUTCOMES) lists changed validators during a read as beyond
+the identity failure and the withheld record. The text defines no outcome for them,
 so no case has one.
-- Section 11 (TRANSPORT OUTCOMES) lists mixed representations the same way. The text \\
+- Section 11 (TRANSPORT OUTCOMES) lists mixed representations the same way. The text
 defines no outcome for them, so no case has one.
 - Section 4.9 step 1 names the outcome when the trailer cannot be obtained, and a \
 transcript names a withheld range by the identity of its block. The trailer has none, \
