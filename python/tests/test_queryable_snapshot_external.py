@@ -103,9 +103,18 @@ def test_evidence_and_ranges_match_by_block_identity() -> None:
         reads = ranges[label]["reads"]
         served = [r for r in reads if r["served"]]
         assert [r["block"] for r in served if r["block"]] == evidence
-        assert {r["block"] for r in reads if not r["served"]} == set(missing)
+        if any(r["kind"] == "trailer" and not r["served"] for r in reads):
+            # A withheld trailer names no block; step 1 makes the pin the missing one.
+            assert missing == [recorded[label]["read"]["pin"]]
+            assert len(reads) == 1
+        else:
+            assert {r["block"] for r in reads if not r["served"]} == set(missing)
         assert reads[0]["http_range"] == f"bytes=-{TRAILER_LENGTH}"
         for read in reads:
+            if read["resolved"] is None:
+                # A withheld trailer: the reader does not learn its offset (4.9 step 1).
+                assert read["kind"] == "trailer" and not read["served"]
+                continue
             offset, length = read["resolved"]
             if read["block"] is None:
                 assert (offset, length) == (

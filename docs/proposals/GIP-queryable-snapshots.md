@@ -274,7 +274,8 @@ The inputs of a query are the snapshot identity (the pin), the query, the access
 with the outcome `failed`.
 
 1. TRAILER. Read the last 33 bytes. When the reader cannot obtain them, the outcome is `incomplete` with no row, the pin
-   as the one missing block with the reason `withheld`, and no evidence. When they are not a trailer of 4.4, or the manifest range does not end at the first byte
+   as the one missing block with the reason `withheld`, and no evidence. The transcript records that request as the suffix
+   range of 33 bytes with `served` false and no resolved offset, since the reader does not learn the offset. When they are not a trailer of 4.4, or the manifest range does not end at the first byte
    of the trailer, the outcome is `failed` with the reason `trailer` and no block.
 2. MANIFEST. Obtain the manifest range. When the reader cannot obtain it, the outcome is `incomplete` with no row, the pin
    as the one missing block with the reason `withheld`, and no evidence. Verify its `identity` (step 4), then check only
@@ -362,7 +363,7 @@ for the query, whatever rows the other blocks give (QS-9).
 ## 6. Conformance vectors
 
 The entry `snapshot/spog-public` holds one canonical source file of nine quads and one empty named graph, the snapshot of the
-state its last commit names (`visible`, `public`, `page_rows` `3`, `fanout` `16`), and four cases:
+state its last commit names (`visible`, `public`, `page_rows` `3`, `fanout` `16`), and five cases:
 
 | case | query | result |
 |---|---|---|
@@ -370,8 +371,9 @@ state its last commit names (`visible`, `public`, `page_rows` `3`, `fanout` `16`
 | `hit` | subject `b`, whose four rows continue from the first page into the second | `exact` with four rows; evidence: the manifest, the root and both pages |
 | `absent-neighbour` | subject `c`, between `b` and `d` | `absent`; evidence: the manifest, the root and the second page |
 | `absent-withheld` | subject `c`, the second page withheld | `incomplete` with no row, naming the identity of the second page |
+| `withheld-trailer` | subject `b`, the trailer withheld | `incomplete` with no row, naming the pin as the one missing block; no evidence |
 
-Each query case records the pin, the withheld blocks, the encoded query, the encoded `snapshot_result`, the rows in plain
+Each query case records the pin, the withheld blocks, whether the trailer is withheld, the encoded query, the encoded `snapshot_result`, the rows in plain
 form, the evidence by kind and identity, and an HTTP transcript of the ranges in the order of the procedure. The generator
 writes the source with the v2 engine of the Python package, reads it back with no finding and compacts it to its canonical
 file; it then builds the snapshot by 4.5 and runs the procedure of 4.9. Running it twice gives identical bytes.
@@ -394,8 +396,7 @@ names its expected outcome:
 Step 4 checks only the blocks that a query visits. The three undetected cases (a false fence, a false count and an omitted row)
 pass every check for the query they record, and only certification against the source (4.7) finds the false snapshot. The
 vectors leave out the cases that the text does not decide: a manifest
-over `bytes_per_block`, a variant that a reader does not implement, and a withheld trailer. The index of the vectors records
-each gap.
+over `bytes_per_block` and a variant that a reader does not implement. The index of the vectors records each gap.
 
 ## 7. Affected engines and implementation plan
 

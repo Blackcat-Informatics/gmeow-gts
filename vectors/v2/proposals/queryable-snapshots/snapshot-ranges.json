@@ -1,7 +1,7 @@
 {
  "name": "snapshot/spog-public/ranges",
  "status": "proposal vector; the proposal is `proposed`, so this is not accepted conformance",
- "note": "the byte ranges each query reads, one request per block in the order of the procedure (4.9, 4.11), kept apart from the result and the evidence. Coalescing requests is a transport choice and changes this file, never the evidence. The trailer is a suffix range; `resolved` is its offset and length in the object.",
+ "note": "the byte ranges each query reads, one request per block in the order of the procedure (4.9, 4.11), kept apart from the result and the evidence. Coalescing requests is a transport choice and changes this file, never the evidence. The trailer is a suffix range; `resolved` is its offset and length in the object, or null when a withheld trailer leaves the offset unknown.",
  "snapshot_file": "snapshot.bin",
  "snapshot_length": 1290,
  "cases": [
@@ -158,6 +158,21 @@
    "requests": 4,
    "bytes_requested": 760,
    "bytes_served": 497
+  },
+  {
+   "label": "withheld-trailer",
+   "reads": [
+    {
+     "kind": "trailer",
+     "http_range": "bytes=-33",
+     "resolved": null,
+     "block": null,
+     "served": false
+    }
+   ],
+   "requests": 1,
+   "bytes_requested": 33,
+   "bytes_served": 0
   }
  ]
 }
