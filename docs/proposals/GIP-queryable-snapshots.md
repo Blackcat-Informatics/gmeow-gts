@@ -294,7 +294,10 @@ with the outcome `failed`.
      No transport validator decides this check. When the object changes during a read, so that a validator of the transport
      (an entity tag or a modification time) differs between requests, the blocks obtained afterwards are checked like any
      other: a block that is not the located block is a stale block and fails `identity`, and a block that verifies is the
-     named block whatever the validator;
+     named block whatever the validator. The same holds for representations: a block is accepted when it verifies against the
+     identity that its parent names, from whichever snapshot of the dataset the holder served it. A block of a snapshot with
+     other layout parameters has another identity, so it fails `identity` in the place of the named block, and a read never
+     mixes the structure of two snapshots;
    - `structure`: the bytes are one deterministic encoding (P1 1.4) of a block of the kind and level that the step expects;
    - `fence`: the `lower` of entry `0` equals the lower bound of the node; the entries have strictly ascending `lower`, each
      inside the interval of the node; the quads of a page are strictly ascending and inside the interval of the page; a
@@ -395,7 +398,7 @@ names its expected outcome:
 | `layouts` | the base dataset in the layouts `[3, 16]` and `[2, 3]` | the two snapshot identities differ; the dataset digest, the state name and the answers are equal |
 | `high-degree` | one subject of ten rows over six pages and three directories of level 1 under a root of level 2 | an exact query of every row once, one of a bound prefix of two components, the left neighbour of a run, an absence between runs, and a withheld directory (`incomplete`) |
 | `hostile` | snapshots whose blocks all verify against their own identities and are not the construction (a false fence, a false count, an omitted row, a non-deterministic block), a bad trailer, and a holder that replaces a block | each is `not certified` against the source; a query that meets a false fence or count is `failed` with `fence` or `count`, one that does not is `exact` (an omitted row always is); a non-deterministic block is `failed` with `structure`, a replaced page or manifest `failed` with `identity`, a trailer with another tag or a manifest range that does not end at the trailer `failed` with `trailer` |
-| `outcomes` | `unsupported` for each reason, `incomplete` with the missing reason `capacity` for a block over `bytes_per_block` and for a query over `blocks_per_query`, a withheld manifest, and a truncated and a stale block | `version`, `projection`, `audience`, `order`, `pattern`; `capacity` of the root, of a page and of the fourth block; the pin as the one missing block; `failed` with `identity` for the truncated and the stale block |
+| `outcomes` | `unsupported` for each reason, `incomplete` with the missing reason `capacity` for a block over `bytes_per_block` and for a query over `blocks_per_query`, a withheld manifest, and a truncated, a stale and an other-layout block | `version`, `projection`, `audience`, `order`, `pattern`; `capacity` of the root, of a page and of the fourth block; the pin as the one missing block; `failed` with `identity` for the truncated, the stale and the other-layout block |
 
 Step 4 checks only the blocks that a query visits. The three undetected cases (a false fence, a false count and an omitted row)
 pass every check for the query they record, and only certification against the source (4.7) finds the false snapshot. The
@@ -472,9 +475,8 @@ The following remain requirements of the capability and are not settled by this 
   snapshot identity and the scope, and its validation under caller-supplied trust.
 - IMMUTABLE SHARD SETS. Identification of a set of snapshots as shards of one dataset, snapshot pinning of the set and
   coverage of its partitions beyond the rule of 4.8.
-- TRANSPORT OUTCOMES. Mixed representations, for which the text defines no outcome beyond the identity failure and the
-  `withheld` record. A truncated range, a stale cached block and a block obtained after a validator changed during the read
-  are the identity failure (4.9, step 4).
+- TRANSPORT OUTCOMES. A truncated range, a stale cached block, a block obtained after a validator changed during the read
+  and a block of a snapshot with other layout parameters are the identity failure (4.9, step 4).
 - RECIPIENT AUDIENCES. Sealed snapshots: bootstrap and range access for recipients, a sealed inner type for derived data,
   one index per key index, and the clear metadata that P8 10.2 and P8-53 now forbid. Each needs an explicit amendment of P8.
 - RICHER VIEWS AND METADATA. Annotation counts, typed values, blob and state bindings, suppression history, a dataset

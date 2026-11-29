@@ -198,7 +198,7 @@ changed manifest, and `snapshot-6x16.bin` is a snapshot with the layout `[6, 16]
 Cases: one `unsupported` case for each reason (`version`, `projection`, `audience`, \
 `order`, `pattern`), `capacity-block`, `capacity-blocks`, `capacity-page` \
 (`incomplete` with the missing reason `capacity`), `withheld-manifest`, and \
-`truncated-block` and `stale-block` (`failed/identity`) |
+`truncated-block`, `stale-block` and `other-layout-block` (`failed/identity`) |
 
 A file name in a case is relative to this directory. Each directory of an entry holds \
 a `snapshot.json` in the form of the base entry. The cases of the entries after the \
@@ -236,9 +236,6 @@ case changes the variant.
 defines evidence as the deciding blocks obtained and verified. The cases list the \
 blocks that passed every check of step 4, so the manifest of `unsupported-version`, \
 which passes only the identity and array checks, is not listed.
-- Section 11 (TRANSPORT OUTCOMES) leaves mixed representations open beyond the identity
-failure and the withheld record. The text defines no other outcome for them, so no
-case has one.
 - The label of a blank node is `E(position)` in the labelling of `IMPORT(rdf(S, v))`. \
 The generator reads each label from the canonical source, which holds quad and \
 empty-graph lines only, so its labelling is that of the import of its projection \
@@ -1480,7 +1477,7 @@ _HOSTILE_NOTE = (
 _OUTCOMES_NOTE = (
     "the outcome unsupported in each reason, the outcome incomplete with the missing "
     "reason capacity, incomplete with the manifest withheld, and failed with the "
-    "reason identity for a truncated and a stale block"
+    "reason identity for a truncated, a stale and an other-layout block"
 )
 
 
@@ -2139,6 +2136,24 @@ def outcomes_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
                 expect="failed/identity",
             )
         )
+    other_layout = build_snapshot(source, 2, 3)
+    other_page = [b for b in other_layout.blocks if b.kind == "page"][1]
+    if other_page.data == pages[1].data:
+        raise ValueError("the page of the other layout must differ")
+    cases_out.append(
+        query_case(
+            snapshot.data,
+            manifest.identity,
+            "other-layout-block",
+            "the holder serves, for the range of the second page, the second page of "
+            "a snapshot of the same dataset with the layout [2, 3]: another unit "
+            "digest, so the identity check of step 4 fails and names the page, and "
+            "the read does not mix the structure of two snapshots",
+            slots_b,
+            replaced={pages[1].identity: other_page.data},
+            expect="failed/identity",
+        )
+    )
     wide = build_snapshot(source, 6, 16)
     wide_pages = [b for b in wide.blocks if b.kind == "page"]
     wide_root = next(b for b in wide.blocks if b.kind == "directory")
