@@ -360,17 +360,22 @@ def test_read_index_claims_match_p5_findings(name: str) -> None:
 
 
 def test_index_statistics_count_predicates_of_held_quads() -> None:
-    # P5 counts rows in their decoded frames even when the fold holds them.
+    # P5 counts the rows the fold accepts, so a quad the fold holds adds no predicate
+    # entry: an index that omits it agrees on `statistics` and fails only its digest.
     for raw, _, capacity in _contents("P5", "index-digest-absent"):
         result = read_content(raw, capacity)
         assert result.fold is not None
         assert not result.fold.lines.lines
         assert result.fold.content_digest is None
-        assert any(
-            (finding.code, finding.reason, finding.position)
-            == ("index_claim_failed", "index_directory", 3)
+        assert not any(
+            (finding.code, finding.reason) == ("index_claim_failed", "index_directory")
             for finding in result.findings
         )
+        assert {
+            (finding.position, finding.reason)
+            for finding in result.findings
+            if finding.code == "index_claim_failed"
+        } <= {(3, "index_digest")}
 
 
 def test_closing_index_checks_digest_claims_after_a_transparent_stop() -> None:

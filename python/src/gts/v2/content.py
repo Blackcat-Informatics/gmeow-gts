@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Whole-input graph and blob content reading for GTS v2."""
 
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal, cast
@@ -42,7 +43,7 @@ from .canonical_storage import storage_verified
 from .canonical_structure import StructureFold, StructureItem, check_structure
 from .compaction import CompactionResult, CompactionSource, ReadCoverage
 from .compaction import compact as compact_fold
-from .dictionary import TermDictionary, TermPool, TermResolution
+from .dictionary import RowResolution, TermDictionary, TermPool, TermResolution
 from .fold_labelling import (
     FoldLabellingBudget,
     FoldLabellingRefused,
@@ -68,7 +69,7 @@ from .record_fold import (
     fold_records,
 )
 from .records import BlobReference, decode_bindings, decode_suppression
-from .rows import DecodedRows, Row
+from .rows import DecodedRows, QuadRow, Row
 from .signatures import SignatureVerifier
 from .terms import (
     BlankTerm,
@@ -317,6 +318,7 @@ class _GraphResult:
     dictionaries: dict[int, TermDictionary]
     lines: LineResult
     values: frozenset[tuple[int, TypedValue]]
+    predicates: tuple[tuple[int, int], ...]
 
     def with_records(
         self,
@@ -849,6 +851,7 @@ def _fold_graph(
     pool = TermPool()
     lines = LineFold()
     typed_values: set[tuple[int, TypedValue]] = set()
+    occurrences: Counter[int] = Counter()
     missing: set[ValueReference] = set()
     dictionaries: dict[int, TermDictionary] = {}
     state = (
@@ -878,6 +881,10 @@ def _fold_graph(
                     ContentFinding(ordinal, event.position, code)
                     for code in sorted(result.findings)
                 )
+            if isinstance(result, RowResolution):
+                occurrences.update(
+                    row.predicate for row in result.rows if isinstance(row, QuadRow)
+                )
             if not isinstance(result, TermResolution):
                 continue
             typed_values.update(result.values)
@@ -905,7 +912,13 @@ def _fold_graph(
                             ordinal, event.position, "missing_dependency", "value"
                         )
                     )
-    return _GraphResult(pool, dictionaries, lines.result(), frozenset(typed_values))
+    return _GraphResult(
+        pool,
+        dictionaries,
+        lines.result(),
+        frozenset(typed_values),
+        tuple(sorted(occurrences.items())),
+    )
 
 
 def _labelling_report(labelled: LabelledFold) -> LabellingReport:
@@ -1182,7 +1195,11 @@ def _own_labelling(
         )
         findings.extend(
             ContentFinding(ordinal, closing.position, "index_claim_failed", reason)
-            for reason in closing.disagrees(statistics, labelled.content_digest)
+            for reason in closing.disagrees(
+                statistics,
+                graph.predicates,
+                labelled.content_digest,
+            )
         )
     if not claimed:
         return report, NOT_CLAIMED
