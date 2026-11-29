@@ -203,7 +203,8 @@ Cases: one `unsupported` case for each reason (`version`, `projection`, `audienc
 `order`, `pattern`), `capacity-block`, `capacity-blocks`, `capacity-manifest`, \
 `capacity-page` (`incomplete` with the missing reason `capacity`), \
 `withheld-manifest`, and \
-`truncated-block`, `stale-block` and `other-layout-block` (`failed/identity`) |
+`truncated-block`, `stale-block` and `other-layout-block` (`failed/identity`), \
+`failed-float-variant` (`failed/structure`) |
 
 A file name in a case is relative to this directory. Each directory of an entry holds \
 a `snapshot.json` in the form of the base entry. The cases of the entries after the \
@@ -789,15 +790,15 @@ def run(
     manifest = decode_block(data, pin)
     if len(manifest) != 9:
         raise failed("structure", pin)
-    evidence.append(Fetch("manifest", pin))
     projection = manifest[3]
     if not (
         isinstance(projection, list | tuple)
         and len(projection) == 2
-        and projection[0] == LAW_P3_10A
-        and isinstance(projection[1], int)
-        and projection[1] in READER_VARIANTS
+        and all(type(item) is int and item >= 0 for item in projection)
     ):
+        raise failed("structure", pin)
+    evidence.append(Fetch("manifest", pin))
+    if projection[0] != LAW_P3_10A or projection[1] not in READER_VARIANTS:
         raise unsupported("projection")
     if manifest[4] != (AUDIENCE_PUBLIC,):
         raise unsupported("audience")
@@ -2011,22 +2012,23 @@ def outcomes_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
         note: str,
         change: Callable[[Value], Value],
         reason: str | None = None,
+        kind: str = "unsupported",
     ) -> None:
         def forge(kind: str, ordinal: int, value: Value) -> Value | bytes:
             return change(value) if kind == "manifest" else value
 
         built = build_snapshot(source, forge=forge)
-        file = f"outcomes/unsupported-{name}.bin"
+        file = f"outcomes/{kind}-{name}.bin"
         files[file] = built.data
         cases_out.append(
             query_case(
                 built.data,
                 built.manifest.identity,
-                f"unsupported-{name}",
+                f"{kind}-{name}",
                 note,
                 slots_b,
                 snapshot_file=file,
-                expect=f"unsupported/{reason or name}",
+                expect=f"{kind}/{reason or name}",
             )
         )
 
@@ -2050,6 +2052,15 @@ def outcomes_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
         "unsupported with the reason projection",
         lambda v: (*v[:3], (LAW_P3_10A, VARIANT_WHOLE), *v[4:]),
         reason="projection",
+    )
+    unsupported_manifest(
+        "float-variant",
+        "a manifest of version 1 whose variant is the float 1.0: the variant is not "
+        "a uint of the projection, so the structure check of step 4 fails before the "
+        "claim is read, with the reason structure",
+        lambda v: (*v[:3], (LAW_P3_10A, 1.0), *v[4:]),
+        reason="structure",
+        kind="failed",
     )
     unsupported_manifest(
         "audience",
