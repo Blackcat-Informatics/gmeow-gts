@@ -213,9 +213,9 @@ the pin, the withheld blocks, whether the trailer is withheld \
 (`read.trailer_withheld`), the bytes a holder substitutes (`replaced`) and the \
 capacity when they are not the default, the encoded query and `snapshot_result`, the \
 rows in plain form, the evidence and the transcript. The evidence lists the blocks \
-that passed every check of step 4 in the order of the procedure; a `failed` or \
-`unsupported` result carries none. A hostile query case also records the rows that \
-the source holds for the query.
+obtained and verified before the procedure stopped, in its order; a `failed` or \
+`unsupported` result carries that list too. A hostile query case also records the rows \
+that the source holds for the query.
 
 Notes on the proposal text. They record gaps; none changes the proposal.
 
@@ -233,11 +233,11 @@ evidence.
 - The case `capacity-blocks` counts the manifest among the blocks obtained, because \
 4.1 calls it a block and section 8 bounds the blocks read after the trailer by \
 `blocks_per_query`; step 3 does not restate that the manifest counts.
-- The evidence of `unsupported` and `failed` is the blocks obtained and verified before\
-the procedure stopped. The manifest counts once it has passed its identity and the \
-array check of step 2, so the manifest of `unsupported-version` and of \
-`failed-float-variant` is listed, and a block that failed identity or the array check \
-is not.
+- The evidence of `unsupported` and `failed` is the blocks obtained and verified \
+before the procedure stopped. The manifest counts once it has passed its identity \
+and the array check of step 2, so the manifest of `unsupported-version` and of \
+`failed-float-variant` is listed, and a block that failed identity or the array \
+check is not.
 - The label of a blank node is `E(position)` in the labelling of `IMPORT(rdf(S, v))`. \
 The generator reads each label from the canonical source, which holds quad and \
 empty-graph lines only, so its labelling is that of the import of its projection \
@@ -737,10 +737,10 @@ def query(
 ) -> tuple[Value, list[Fetch], list[Request]]:
     """Run the procedure of 4.9: the result, its evidence, the requests.
 
-    The evidence lists the blocks that passed every check of step 4, in the order of
-    the procedure. `slots` holds one entry per component: a bound term, or `None` for
-    a variable; the graph slot holds the graph term itself. An absent `capacity` is
-    no limit.
+    The evidence lists the blocks obtained and verified before the procedure
+    stopped, in its order. `slots` holds one entry per component: a bound term, or
+    `None` for a variable; the graph slot holds the graph term itself. An absent
+    `capacity` is no limit.
     """
     capacity = Capacity() if capacity is None else capacity
     reader = Reader(snapshot, withheld, replaced or {}, [], trailer_withheld)
