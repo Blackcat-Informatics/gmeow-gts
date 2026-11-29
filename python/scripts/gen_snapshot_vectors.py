@@ -236,9 +236,6 @@ case changes the variant.
 defines evidence as the deciding blocks obtained and verified. The cases list the \
 blocks that passed every check of step 4, so the manifest of `unsupported-version`, \
 which passes only the identity and array checks, is not listed.
-- Section 11 (TRANSPORT OUTCOMES) lists changed validators during a read as beyond
-the identity failure and the withheld record. The text defines no outcome for them,
-so no case has one.
 - Section 11 (TRANSPORT OUTCOMES) lists mixed representations the same way. The text
 defines no outcome for them, so no case has one.
 - The label of a blank node is `E(position)` in the labelling of `IMPORT(rdf(S, v))`. \
@@ -2122,9 +2119,11 @@ def outcomes_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
         (
             "stale-block",
             "the holder serves, for the range of the second page, the bytes of an "
-            "earlier page that a cache kept (the second page of a snapshot of a "
+            "earlier page that a cache kept, or that the holder served before the "
+            "object changed during the read (the second page of a snapshot of a "
             "projection that lacked one quad): another unit digest, so the "
-            "identity check of step 4 fails and names the page",
+            "identity check of step 4 fails and names the page, whatever the "
+            "validator of the transport",
             earlier_page.data,
         ),
     ):
