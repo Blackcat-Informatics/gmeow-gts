@@ -795,6 +795,7 @@ def run(
         isinstance(projection, list | tuple)
         and len(projection) == 2
         and projection[0] == LAW_P3_10A
+        and isinstance(projection[1], int)
         and projection[1] in READER_VARIANTS
     ):
         raise unsupported("projection")
