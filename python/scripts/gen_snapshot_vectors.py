@@ -196,8 +196,9 @@ omitted row), `replaced-page` and `replaced-manifest` (`failed/identity`), \
 `unsupported-projection.bin` and `unsupported-audience.bin` are objects with a \
 changed manifest, and `snapshot-6x16.bin` is a snapshot with the layout `[6, 16]`. \
 Cases: one `unsupported` case for each reason (`version`, `projection`, `audience`, \
-`order`, `pattern`), `capacity-block`, `capacity-blocks`, `capacity-page` \
-(`incomplete` with the missing reason `capacity`), `withheld-manifest`, and \
+`order`, `pattern`), `capacity-block`, `capacity-blocks`, `capacity-manifest`, \
+`capacity-page` (`incomplete` with the missing reason `capacity`), \
+`withheld-manifest`, and \
 `truncated-block`, `stale-block` and `other-layout-block` (`failed/identity`) |
 
 A file name in a case is relative to this directory. Each directory of an entry holds \
@@ -224,10 +225,8 @@ tuple of the law, the variant, the audience and the dataset digest as that ident
 say whether a transcript lists a request that the holder did not serve, as it does for \
 the withheld page. These vectors list it with `served` false and keep it out of the \
 evidence.
-- Step 2 of 4.9 states no `bytes_per_block` check for the manifest, and step 3 states \
-it for the blocks of the descent. No case gives a manifest over `bytes_per_block`. \
-The case `capacity-blocks` counts the manifest among the blocks obtained, because 4.1 \
-calls it a block and section 8 bounds the blocks read after the trailer by \
+- The case `capacity-blocks` counts the manifest among the blocks obtained, because\
+4.1 calls it a block and section 8 bounds the blocks read after the trailer by \
 `blocks_per_query`; step 3 does not restate that the manifest counts.
 - Section 4.9 does not say which variants of the law a reader implements. The case \
 `unsupported-projection` changes the law, so it does not depend on that choice; no \
@@ -764,6 +763,11 @@ def run(
     if end is None:
         return unobtained
     manifest_offset, manifest_length = parse_trailer(end, total)
+    if (
+        capacity.bytes_per_block is not None
+        and manifest_length > capacity.bytes_per_block
+    ):
+        return (RESULT_INCOMPLETE, (), ((pin, MISSING_CAPACITY),), ())
     data = reader.get(manifest_offset, manifest_length, pin)
     if data is None:
         return unobtained
@@ -2070,6 +2074,19 @@ def outcomes_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
             "requested, and the result has no row and names the root",
             slots_b,
             capacity=Capacity(bytes_per_block=len(manifest.data)),
+            expect="incomplete/capacity",
+        )
+    )
+    cases_out.append(
+        query_case(
+            snapshot.data,
+            manifest.identity,
+            "capacity-manifest",
+            "the capacity is one byte less than the length of the manifest: the "
+            "manifest is missing with the reason capacity and is not requested, so the "
+            "result has no row, no evidence, and names the pin",
+            slots_b,
+            capacity=Capacity(bytes_per_block=len(manifest.data) - 1),
             expect="incomplete/capacity",
         )
     )
