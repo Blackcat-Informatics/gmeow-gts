@@ -11,6 +11,7 @@ import cbor2
 import pytest
 import zstandard
 
+from gts.v2 import typed_file
 from gts.v2._content import ContentError
 from gts.v2._zstd import reference_encoder_available
 from gts.v2.content import ContentCapacity, read_content
@@ -28,6 +29,7 @@ from gts.v2.index import check_index_payload
 from gts.v2.items import encode_locator, encode_offsets
 from gts.v2.parity_write import _place_parity
 from gts.v2.range import RangeAccumulator
+from gts.v2.read_encoding import encode_file
 from gts.v2.reader import read_wire
 from gts.v2.rebuild import unit_digest
 from gts.v2.rows import QuadRow, encode_rows
@@ -132,6 +134,33 @@ def _labelling_refusals(file_result: list):
     for finding in file_result[2]:
         if finding[0] == 26:
             yield None, None, _REASONS[finding[1][1]]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "finding__exceeds_capacity__total_rebuilt",
+        "finding__exceeds_capacity__total_formed",
+    ],
+)
+def test_a_refusal_by_a_read_total_carries_the_bytes_of_its_frame(name: str) -> None:
+    # P2 5.2: the `offset` and `length` of the frame at the finding's position.
+    for raw, expected, capacity in _read_results("P2", name):
+        read = read_content(raw, capacity)
+        result = encode_file(typed_file.file_result(read, raw, capacity))
+        assert [
+            finding
+            for segment in result[1]
+            for frame in segment[-2]
+            for finding in frame[-1]
+            if finding[0] == 20
+        ] == [
+            finding
+            for segment in expected[1]
+            for frame in segment[-2]
+            for finding in frame[-1]
+            if finding[0] == 20
+        ]
 
 
 @pytest.mark.parametrize(

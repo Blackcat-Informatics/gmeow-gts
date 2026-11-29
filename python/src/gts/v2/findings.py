@@ -317,6 +317,10 @@ def _subject(
     return None
 
 
+# The `exceeds_capacity` reasons whose item is the frame at the finding's position.
+_ITEM_TOTALS = frozenset(("total_rebuilt", "total_formed"))
+
+
 def finding_record(
     finding: ContentFinding,
     read: ContentRead | None = None,
@@ -329,13 +333,19 @@ def finding_record(
     """
     offset, length = finding.offset, finding.length
     if (
-        finding.code == "malformed_value"
+        (
+            finding.code == "malformed_value"
+            or finding.code == "exceeds_capacity"
+            and finding.reason in _ITEM_TOTALS
+        )
         and read is not None
         and finding.segment is not None
         and finding.position is not None
         and offset is None
     ):
-        # A malformed item is reported with the bytes of the item at its position.
+        # The finding is reported with the bytes of the item at its position: the
+        # malformed item, the frame that holds a refused declaration, or the
+        # `terms` frame refused by the total formed length (P2 5.2).
         item = read.wire.segments[finding.segment].items[finding.position]
         offset, length = item.offset, item.end - item.offset
     return FindingRecord(
