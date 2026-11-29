@@ -1,0 +1,153 @@
+{
+ "name": "snapshot/spog-public/evidence",
+ "status": "proposal vector; the proposal is `proposed`, so this is not accepted conformance",
+ "note": "the evidence of each query is the list of the identities of the deciding blocks that the reader obtained and verified, in the order of the procedure (4.8). It is defined by block identity and holds for any coalescing of the requests that fetched the blocks.",
+ "snapshot_file": "snapshot.bin",
+ "cases": [
+  {
+   "label": "hit",
+   "query": {
+    "subject_plain": "<https://example.org/b>"
+   },
+   "outcome": "exact",
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+     "covers": "the pin"
+    },
+    {
+     "kind": "directory",
+     "identity": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624",
+     "covers": "the whole key space"
+    },
+    {
+     "kind": "page",
+     "identity": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a",
+     "covers": {
+      "lower": null,
+      "upper": [
+       "<https://example.org/b>",
+       "<https://example.org/p1>",
+       "<https://example.org/d>",
+       "<https://example.org/g>"
+      ]
+     },
+     "matching_rows": 1
+    },
+    {
+     "kind": "page",
+     "identity": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+     "covers": {
+      "lower": [
+       "<https://example.org/b>",
+       "<https://example.org/p1>",
+       "<https://example.org/d>",
+       "<https://example.org/g>"
+      ],
+      "upper": [
+       "<https://example.org/d>",
+       "<https://example.org/p1>",
+       "<https://example.org/a>",
+       "default"
+      ]
+     },
+     "matching_rows": 3
+    }
+   ],
+   "missing": [],
+   "rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/d>",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p2>",
+     "\"y\"@en",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p3>",
+     "<https://example.org/e>",
+     "default"
+    ]
+   ]
+  },
+  {
+   "label": "absent-neighbour",
+   "query": {
+    "subject_plain": "<https://example.org/c>"
+   },
+   "outcome": "absent",
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+     "covers": "the pin"
+    },
+    {
+     "kind": "directory",
+     "identity": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624",
+     "covers": "the whole key space"
+    },
+    {
+     "kind": "page",
+     "identity": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+     "covers": {
+      "lower": [
+       "<https://example.org/b>",
+       "<https://example.org/p1>",
+       "<https://example.org/d>",
+       "<https://example.org/g>"
+      ],
+      "upper": [
+       "<https://example.org/d>",
+       "<https://example.org/p1>",
+       "<https://example.org/a>",
+       "default"
+      ]
+     },
+     "matching_rows": 0
+    }
+   ],
+   "missing": [],
+   "rows_plain": []
+  },
+  {
+   "label": "absent-withheld",
+   "query": {
+    "subject_plain": "<https://example.org/c>"
+   },
+   "outcome": "incomplete",
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+     "covers": "the pin"
+    },
+    {
+     "kind": "directory",
+     "identity": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624",
+     "covers": "the whole key space"
+    }
+   ],
+   "missing": [
+    {
+     "identity": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+     "reason": "withheld"
+    }
+   ],
+   "rows_plain": []
+  }
+ ]
+}
