@@ -296,8 +296,8 @@ with the outcome `failed`.
      other: a block that is not the located block is a stale block and fails `identity`, and a block that verifies is the
      named block whatever the validator. The same holds for representations: a block is accepted when it verifies against the
      identity that its parent names, from whichever snapshot of the dataset the holder served it. A block of a snapshot with
-     other layout parameters has another identity, so it fails `identity` in the place of the named block, and a read never
-     mixes the structure of two snapshots;
+     other layout parameters fails `identity` in the place of the named block unless its bytes are those of the named block,
+     which two layouts can share, and a read never accepts bytes other than the named ones;
    - `structure`: the bytes are one deterministic encoding (P1 1.4) of a block of the kind and level that the step expects;
    - `fence`: the `lower` of entry `0` equals the lower bound of the node; the entries have strictly ascending `lower`, each
      inside the interval of the node; the quads of a page are strictly ascending and inside the interval of the page; a
@@ -476,14 +476,15 @@ The following remain requirements of the capability and are not settled by this 
 - IMMUTABLE SHARD SETS. Identification of a set of snapshots as shards of one dataset, snapshot pinning of the set and
   coverage of its partitions beyond the rule of 4.8.
 - TRANSPORT OUTCOMES. A truncated range, a stale cached block, a block obtained after a validator changed during the read
-  and a block of a snapshot with other layout parameters are the identity failure (4.9, step 4).
+  and a block of a snapshot with other layout parameters whose bytes differ from the named block are the identity failure
+  (4.9, step 4).
 - RECIPIENT AUDIENCES. Sealed snapshots: bootstrap and range access for recipients, a sealed inner type for derived data,
   one index per key index, and the clear metadata that P8 10.2 and P8-53 now forbid. Each needs an explicit amendment of P8.
 - RICHER VIEWS AND METADATA. Annotation counts, typed values, blob and state bindings, suppression history, a dataset
   description, label and full-text lookup, statistics and summaries. An approximate summary may guide planning but may
   exclude a candidate from an exact answer only under certified conservative bounds.
-- VECTORS BEFORE ADOPTION. The cases that the text of 4.9 leaves open: a manifest over `bytes_per_block`, which variants of
-  the law a reader implements, and the unobtainable trailer.
+- VECTORS BEFORE ADOPTION. The cases that the text of 4.9 leaves open: a manifest over `bytes_per_block` and which variants of
+  the law a reader implements.
 
 ## 12. Review findings this proposal settles
 
