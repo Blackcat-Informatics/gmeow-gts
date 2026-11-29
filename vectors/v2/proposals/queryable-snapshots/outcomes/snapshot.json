@@ -21,10 +21,15 @@
      "subject"
     ]
    },
-   "result": "820401",
+   "result": "830401815820e18ed497f937b271582a700a7203fc23e061506d415e504a7a14f56c08653b7a",
    "outcome": "unsupported/version",
    "rows_plain": [],
-   "evidence": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "e18ed497f937b271582a700a7203fc23e061506d415e504a7a14f56c08653b7a"
+    }
+   ],
    "transcript": [
     {
      "range": [
@@ -63,7 +68,7 @@
      "subject"
     ]
    },
-   "result": "820402",
+   "result": "830402815820b3b2f17e2de9a192e76cc585a8e60e2ef7defeacd45b2a7a0881fa8bb3fade64",
    "outcome": "unsupported/projection",
    "rows_plain": [],
    "evidence": [
@@ -110,7 +115,7 @@
      "subject"
     ]
    },
-   "result": "820402",
+   "result": "83040281582007b7b54d3b8a0cb4c4a2d2dab3692a502a4d5d3195be923b3177e542a4f4ed64",
    "outcome": "unsupported/projection",
    "rows_plain": [],
    "evidence": [
@@ -157,10 +162,15 @@
      "subject"
     ]
    },
-   "result": "8305820258203d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e25603",
+   "result": "8405820258203d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256038158203d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256",
    "outcome": "failed/structure",
    "rows_plain": [],
-   "evidence": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "3d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256"
+    }
+   ],
    "transcript": [
     {
      "range": [
@@ -199,7 +209,7 @@
      "subject"
     ]
    },
-   "result": "820403",
+   "result": "830403815820efe37bb14edf1f0af4bee8b3242712b6bb85de2acf95c3e841e1e7c64b7d29d7",
    "outcome": "unsupported/audience",
    "rows_plain": [],
    "evidence": [
@@ -246,7 +256,7 @@
      "subject"
     ]
    },
-   "result": "820404",
+   "result": "830404815820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
    "outcome": "unsupported/order",
    "rows_plain": [],
    "evidence": [
@@ -293,7 +303,7 @@
      "predicate"
     ]
    },
-   "result": "820405",
+   "result": "830405815820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
    "outcome": "unsupported/pattern",
    "rows_plain": [],
    "evidence": [
@@ -559,7 +569,7 @@
      "subject"
     ]
    },
-   "result": "8305820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102",
+   "result": "8405820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102835820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f858206a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c6972562458209b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a",
    "outcome": "failed/identity",
    "rows_plain": [],
    "evidence": [
@@ -645,7 +655,7 @@
      "subject"
     ]
    },
-   "result": "8305820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102",
+   "result": "8405820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102835820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f858206a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c6972562458209b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a",
    "outcome": "failed/identity",
    "rows_plain": [],
    "evidence": [
@@ -731,7 +741,7 @@
      "subject"
     ]
    },
-   "result": "8305820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102",
+   "result": "8405820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102835820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f858206a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c6972562458209b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a",
    "outcome": "failed/identity",
    "rows_plain": [],
    "evidence": [

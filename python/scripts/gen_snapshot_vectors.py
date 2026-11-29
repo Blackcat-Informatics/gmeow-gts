@@ -233,10 +233,11 @@ evidence.
 - The case `capacity-blocks` counts the manifest among the blocks obtained, because \
 4.1 calls it a block and section 8 bounds the blocks read after the trailer by \
 `blocks_per_query`; step 3 does not restate that the manifest counts.
-- The result record of `unsupported` and `failed` has no field for evidence, and 4.8 \
-defines evidence as the deciding blocks obtained and verified. The cases list the \
-blocks that passed every check of step 4, so the manifest of `unsupported-version`, \
-which passes only the identity and array checks, is not listed.
+- The evidence of `unsupported` and `failed` is the blocks obtained and verified before\
+the procedure stopped. The manifest counts once it has passed its identity and the \
+array check of step 2, so the manifest of `unsupported-version` and of \
+`failed-float-variant` is listed, and a block that failed identity or the array check \
+is not.
 - The label of a blank node is `E(position)` in the labelling of `IMPORT(rdf(S, v))`. \
 The generator reads each label from the canonical source, which holds quad and \
 empty-graph lines only, so its labelling is that of the import of its projection \
@@ -747,7 +748,8 @@ def query(
     try:
         result = run(reader, pin, order, slots, capacity, evidence)
     except Stop as stop:
-        result = stop.result
+        identities = tuple(fetch.identity for fetch in evidence)
+        result = (*stop.result, identities)
     return result, evidence, reader.transcript
 
 
@@ -785,6 +787,7 @@ def run(
         and isinstance(head[1], int)
     ):
         raise failed("structure", pin)
+    evidence.append(Fetch("manifest", pin))
     if head[1] != SNAPSHOT_VERSION:
         raise unsupported("version")
     manifest = decode_block(data, pin)
@@ -797,7 +800,6 @@ def run(
         and all(type(item) is int and item >= 0 for item in projection)
     ):
         raise failed("structure", pin)
-    evidence.append(Fetch("manifest", pin))
     if projection[0] != LAW_P3_10A or projection[1] not in READER_VARIANTS:
         raise unsupported("projection")
     if manifest[4] != (AUDIENCE_PUBLIC,):
