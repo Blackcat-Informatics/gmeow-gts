@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// TestCompositeCraftedFilesAreDerivedFromTheWriter rebuilds 13 P6 composite input files in 11
-// subtests. The composite key is the one of seed 40..7f. Nine files edit P6/composite-honest.bin,
+// TestCompositeCraftedFilesAreDerivedFromTheWriter rebuilds 14 P6 composite input files in 12
+// subtests. The composite key is the one of seed 40..7f. Ten files edit P6/composite-honest.bin,
 // which the writer reproduces in TestCompositeHonestIsWrittenByteForByte: the record head, the
 // ML-DSA-65 half (the first 3309 bytes of the value) or the Ed25519 half (the last 64). The
 // cosign file is written afresh. The last three are the composite public key, the deterministic
@@ -90,6 +90,34 @@ func TestCompositeCraftedFilesAreDerivedFromTheWriter(t *testing.T) {
 		other := SignedMessage(record, writer.opener, Digest{})
 		edOther := ed25519.Sign(key.ed, compositeRepresentative(other[:]))
 		compareDerivedComposite(t, splice(honest, edStart, edOther), "composite-halves-two-subjects.bin")
+	})
+	t.Run("composite-halves-two-keys.bin", func(t *testing.T) {
+		// The ML-DSA half is the honest one. The Ed25519 half is that of the composite signature
+		// of the same subject by a second composite key, of seed 80 repeated 32 times then a0
+		// repeated 32 times (input), which the writer signs over the honest blob.
+		otherSeed := append(bytes.Repeat([]byte{0x80}, 32), bytes.Repeat([]byte{0xa0}, 32)...)
+		other, err := NewCompositeKey(otherSeed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer, err := NewSegmentWriter(SegmentOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.CommitSignedWith(other); err != nil {
+			t.Fatal(err)
+		}
+		signed := writer.Bytes()
+		otherPrefix := compositeRecordPrefix(KeyIdentifier(CompositeAlgorithm, other.PublicKey()))
+		if count := bytes.Count(signed, otherPrefix); count != 1 {
+			t.Fatalf("the second composite record occurs %d times, want once", count)
+		}
+		otherEd := bytes.Index(signed, otherPrefix) + len(otherPrefix) + 3 + mldsa65ValueLength
+		derived := splice(honest, edStart, signed[otherEd:otherEd+ed25519.SignatureSize])
+		compareDerivedComposite(t, derived, "composite-halves-two-keys.bin")
 	})
 	t.Run("composite-length-3372.bin and composite-length-3374.bin", func(t *testing.T) {
 		// The record head states the length of the value and the value has that length: the last

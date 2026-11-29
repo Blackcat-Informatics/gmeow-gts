@@ -99,6 +99,7 @@ The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-i
 | `composite-both` | built and matches | both halves altered |
 | `composite-stripped-half` | built and matches | the ML-DSA half all zero |
 | `composite-halves-two-subjects` | built and matches | the ML-DSA half of one subject, the Ed25519 half of another |
+| `composite-halves-two-keys` | built and matches | the ML-DSA half of the honest signature, the Ed25519 half of the signature of the same subject by a second composite key: `invalid`, `composite_classical_failed` |
 | `composite-context-nonempty` | built and matches | M' with len(ctx) 1 and ctx 78 |
 | `composite-prehash-wrong` | built and matches | M' with SHA-256 as the pre-hash |
 | `composite-label-wrong` | built and matches | M' with another label |
