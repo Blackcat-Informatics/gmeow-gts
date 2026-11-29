@@ -141,6 +141,53 @@
    ]
   },
   {
+   "label": "failed-float-variant",
+   "note": "a manifest of version 1 whose variant is the float 1.0: the variant is not a uint of the projection, so the structure check of step 4 fails before the claim is read, with the reason structure",
+   "input_file": "outcomes/failed-float-variant.bin",
+   "read": {
+    "pin": "3d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8305820258203d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e25603",
+   "outcome": "failed/structure",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "3d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1265,
+      33
+     ],
+     "http_range": "bytes=1265-1297",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      161
+     ],
+     "http_range": "bytes=1104-1264",
+     "served": true,
+     "block": "3d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256"
+    }
+   ]
+  },
+  {
    "label": "unsupported-audience",
    "note": "a manifest of version 1 whose audience is 2: an audience that the reader does not implement is unsupported with the reason audience",
    "input_file": "outcomes/unsupported-audience.bin",
