@@ -160,12 +160,7 @@
    "result": "8305820258203d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e25603",
    "outcome": "failed/structure",
    "rows_plain": [],
-   "evidence": [
-    {
-     "kind": "manifest",
-     "identity": "3d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256"
-    }
-   ],
+   "evidence": [],
    "transcript": [
     {
      "range": [

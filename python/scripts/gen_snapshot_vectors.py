@@ -790,14 +790,14 @@ def run(
     manifest = decode_block(data, pin)
     if len(manifest) != 9:
         raise failed("structure", pin)
-    evidence.append(Fetch("manifest", pin))
     projection = manifest[3]
     if not (
         isinstance(projection, list | tuple)
         and len(projection) == 2
-        and all(type(item) is int for item in projection)
+        and all(type(item) is int and item >= 0 for item in projection)
     ):
         raise failed("structure", pin)
+    evidence.append(Fetch("manifest", pin))
     if projection[0] != LAW_P3_10A or projection[1] not in READER_VARIANTS:
         raise unsupported("projection")
     if manifest[4] != (AUDIENCE_PUBLIC,):
