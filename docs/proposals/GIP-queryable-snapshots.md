@@ -290,7 +290,7 @@ with the outcome `failed`.
    the number of blocks obtained exceed `blocks_per_query`, is missing with the reason `capacity` and is not requested.
 4. VERIFICATION of each obtained block, in this order:
    - `identity`: the bytes have the `length` of their `located` and their unit digest is its `identity`; for the manifest,
-     the pin;
+     the pin.
      No transport validator decides this check. When the object changes during a read, so that a validator of the transport
      (an entity tag or a modification time) differs between requests, the blocks obtained afterwards are checked like any
      other: a block that is not the located block is a stale block and fails `identity`, and a block that verifies is the

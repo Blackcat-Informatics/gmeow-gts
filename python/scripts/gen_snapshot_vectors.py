@@ -236,8 +236,9 @@ case changes the variant.
 defines evidence as the deciding blocks obtained and verified. The cases list the \
 blocks that passed every check of step 4, so the manifest of `unsupported-version`, \
 which passes only the identity and array checks, is not listed.
-- Section 11 (TRANSPORT OUTCOMES) lists mixed representations the same way. The text
-defines no outcome for them, so no case has one.
+- Section 11 (TRANSPORT OUTCOMES) leaves mixed representations open beyond the identity
+failure and the withheld record. The text defines no other outcome for them, so no
+case has one.
 - The label of a blank node is `E(position)` in the labelling of `IMPORT(rdf(S, v))`. \
 The generator reads each label from the canonical source, which holds quad and \
 empty-graph lines only, so its labelling is that of the import of its projection \
