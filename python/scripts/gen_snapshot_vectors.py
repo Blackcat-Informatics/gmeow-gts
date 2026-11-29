@@ -3,10 +3,12 @@
 """Regenerate the vectors of the queryable snapshot proposal.
 
 The proposal is docs/proposals/GIP-queryable-snapshots.md. This script writes
-one public source file, one snapshot object built from it by the construction
-of the proposal, and the expected outcomes of a certification and three
-queries. The v2 engine of this package writes, compacts and reads the source;
-the snapshot construction and the query procedure follow the proposal text.
+public source files, snapshot objects built from them by the construction of the
+proposal, and the expected outcomes of certifications and queries. The v2 engine of
+this package writes, compacts and reads each source; the snapshot construction and
+the query procedure follow the proposal text. The entries are the base entry
+`snapshot/spog-public` and the entries `blank-nodes`, `layouts`, `high-degree`,
+`hostile` and `outcomes`, each in its own directory.
 
 Every file written here is a proposal vector. The proposal is `proposed`, so no
 file is accepted conformance and none is listed in the corpus. Besides the
@@ -28,9 +30,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +46,14 @@ from gts.v2.frame import Frame
 from gts.v2.header import Header
 from gts.v2.rebuild import unit_digest
 from gts.v2.rows import EmptyGraphRow, QuadRow, encode_rows
-from gts.v2.terms import IriTerm, LiteralTerm, WireTerm, encode_terms
+from gts.v2.terms import (
+    BlankTerm,
+    IriTerm,
+    LiteralTerm,
+    TripleTerm,
+    WireTerm,
+    encode_terms,
+)
 from gts.v2.writer import SegmentWriter
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,7 +74,10 @@ TERM_IRI, TERM_LITERAL, TERM_BLANK, TERM_TRIPLE = 1, 2, 3, 4
 FORM_TYPED = 1
 FORMS = {None: 2, "ltr": 3, "rtl": 4}
 RESULT_EXACT, RESULT_ABSENT, RESULT_INCOMPLETE = 1, 2, 3
-MISSING_WITHHELD = 1
+RESULT_UNSUPPORTED, RESULT_FAILED = 4, 5
+MISSING_WITHHELD, MISSING_CAPACITY = 1, 2
+UNSUPPORTED = {"version": 1, "projection": 2, "audience": 3, "order": 4, "pattern": 5}
+FAILED = {"trailer": 1, "identity": 2, "structure": 3, "fence": 4, "count": 5}
 TRAILER_TAG = "gts2 snapshot"
 TRAILER_LENGTH = 33
 
@@ -148,6 +160,47 @@ derived from the deciding-block rule and the block layout |
 order of the procedure (the trailer as a suffix range, then one range per block, \
 including a range the holder did not serve), kept apart from the result; derived from \
 the located ranges of the blocks |
+| `blank-nodes/` | built and matches | `source.bin` holds blank nodes (one of them in \
+the default graph and in two named graphs, as subject and object), a triple term and \
+a triple term nested in a triple term; `snapshot.bin` has the layout `[2, 16]`. \
+Cases: `certify`, `hit-iri`, `hit-blank`, `hit-nested-triple`, whose rows carry the \
+blank nodes and the triple terms |
+| `layouts/` | built and matches | `snapshot-2x3.bin` is the snapshot of the state of \
+`source.bin` with the layout `[2, 3]` (a root above two directories). Cases: \
+`certify-2x3`, `hit-2x3`, `absent-neighbour-2x3` and `agreement`, which records that \
+the dataset digest and the state name equal those of `snapshot.bin`, the snapshot \
+identities differ and the answers are equal |
+| `high-degree/` | built and matches | `source.bin` holds a subject of ten rows among \
+other subjects; `snapshot.bin` has the layout `[2, 3]`, so the rows span six pages \
+and three directories of level 1 under a root of level 2. Cases: `certify`, \
+`hit-high-degree`, `hit-high-degree-predicate`, `hit-left-neighbour`, \
+`absent-between`, `hit-withheld-directory` |
+| `hostile/` | built and matches | snapshot objects whose blocks all verify against \
+their own identities (`false-fence.bin`, `false-count.bin`, `omitted-row.bin`, \
+`non-deterministic.bin`), two objects with a bad trailer (`trailer-tag.bin`, \
+`trailer-range.bin`) and holders that replace a block of `snapshot.bin`. Cases: for \
+each authentic object a `-certify` case (not certified against `source.bin`) and \
+the queries that the reader's checks fail (`failed/fence`, `failed/count`, \
+`failed/structure`) or cannot fail (`exact` over a false fence, a false count or an \
+omitted row), `replaced-page` and `replaced-manifest` (`failed/identity`), \
+`trailer-tag` and `trailer-range` (`failed/trailer`) |
+| `outcomes/` | built and matches | `unsupported-version.bin`, \
+`unsupported-projection.bin` and `unsupported-audience.bin` are objects with a \
+changed manifest, and `snapshot-6x16.bin` is a snapshot with the layout `[6, 16]`. \
+Cases: one `unsupported` case for each reason (`version`, `projection`, `audience`, \
+`order`, `pattern`), `capacity-block`, `capacity-blocks`, `capacity-page` \
+(`incomplete` with the missing reason `capacity`), `withheld-manifest`, and \
+`truncated-block` and `stale-block` (`failed/identity`) |
+
+A file name in a case is relative to this directory. Each directory of an entry holds \
+a `snapshot.json` in the form of the base entry. The cases of the entries after the \
+base entry also record `outcome`, the plain name of the result. A query case records \
+the pin, the withheld blocks, the bytes a holder substitutes (`replaced`) and the \
+capacity when they are not the default, the encoded query and `snapshot_result`, the \
+rows in plain form, the evidence and the transcript. The evidence lists the blocks \
+that passed every check of step 4 in the order of the procedure; a `failed` or \
+`unsupported` result carries none. A hostile query case also records the rows that \
+the source holds for the query.
 
 Notes on the proposal text. They record gaps; none changes the proposal.
 
@@ -162,43 +215,116 @@ tuple of the law, the variant, the audience and the dataset digest as that ident
 say whether a transcript lists a request that the holder did not serve, as it does for \
 the withheld page. These vectors list it with `served` false and keep it out of the \
 evidence.
+- Step 2 of 4.9 states no `bytes_per_block` check for the manifest, and step 3 states \
+it for the blocks of the descent. No case gives a manifest over `bytes_per_block`. \
+The case `capacity-blocks` counts the manifest among the blocks obtained, because 4.1 \
+calls it a block and section 8 bounds the blocks read after the trailer by \
+`blocks_per_query`; step 3 does not restate that the manifest counts.
+- Section 4.9 does not say which variants of the law a reader implements. The case \
+`unsupported-projection` changes the law, so it does not depend on that choice; no \
+case changes the variant.
+- The result record of `unsupported` and `failed` has no field for evidence, and 4.8 \
+defines evidence as the deciding blocks obtained and verified. The cases list the \
+blocks that passed every check of step 4, so the manifest of `unsupported-version`, \
+which passes only the identity and array checks, is not listed.
+- Section 11 (TRANSPORT OUTCOMES) lists changed validators during a read as beyond \\
+the identity failure and the withheld record. The text defines no outcome for them, \\
+so no case has one.
+- Section 11 (TRANSPORT OUTCOMES) lists mixed representations the same way. The text \\
+defines no outcome for them, so no case has one.
+- Section 4.9 step 1 names the outcome when the trailer cannot be obtained, and a \
+transcript names a withheld range by the identity of its block. The trailer has none, \
+so no case withholds the trailer.
+- The label of a blank node is `E(position)` in the labelling of `IMPORT(rdf(S, v))`. \
+The generator reads each label from the canonical source, which holds quad and \
+empty-graph lines only, so its labelling is that of the import of its projection \
+(P3 10a.5).
 """
 
 type Value = tuple[Any, ...]
 
 
-def build_source() -> bytes:
-    """Write the dataset as one segment and compact it to its canonical file."""
-    iris = sorted(
-        {_E + quad[0] for quad in _QUADS}
-        | {_E + quad[1] for quad in _QUADS}
-        | {_E + quad[2][1] for quad in _QUADS if quad[2][0] == "iri"}
-        | {_E + quad[3] for quad in _QUADS if quad[3] is not None}
-        | {_E + name for name in _EMPTY_GRAPHS}
-        | {_XSD_STRING}
-    )
-    ids: dict[object, int] = {text: index for index, text in enumerate(iris)}
-    literals = sorted({quad[2] for quad in _QUADS if quad[2][0] != "iri"})
+type Spec = str | tuple[Any, ...]
+
+
+def norm(spec: Spec) -> tuple[Any, ...]:
+    """A term specification: a local name is an IRI under `_E`."""
+    if isinstance(spec, str):
+        return ("iri", spec)
+    if spec[0] == "triple":
+        return ("triple", *(norm(part) for part in spec[1:]))
+    return tuple(spec)
+
+
+def spec_depth(spec: tuple[Any, ...]) -> int:
+    if spec[0] != "triple":
+        return 0
+    return 1 + max(spec_depth(part) for part in spec[1:])
+
+
+def build_source(
+    quads: list[tuple[Spec, Spec, Spec, Spec | None]] | None = None,
+    empty_graphs: list[str] | None = None,
+) -> bytes:
+    """Write the dataset as one segment and compact it to its canonical file.
+
+    A term is a local name (an IRI under `_E`), `("iri", name)`, `("typed", lexical)`,
+    `("lang", lexical, language)`, `("blank", name)` or `("triple", s, p, o)`.
+    """
+    given = [
+        (norm(s), norm(p), norm(o), None if g is None else norm(g))
+        for s, p, o, g in (_QUADS if quads is None else quads)
+    ]
+    empty = _EMPTY_GRAPHS if empty_graphs is None else empty_graphs
+    terms: set[tuple[Any, ...]] = set()
+
+    def collect(spec: tuple[Any, ...]) -> None:
+        terms.add(spec)
+        if spec[0] == "triple":
+            for part in spec[1:]:
+                collect(part)
+
+    for row in given:
+        for spec in row:
+            if spec is not None:
+                collect(spec)
+    for name in empty:
+        collect(norm(name))
+    iris = sorted({_E + t[1] for t in terms if t[0] == "iri"} | {_XSD_STRING})
+    ids: dict[object, int] = {("iri", text): index for index, text in enumerate(iris)}
     wire: list[WireTerm] = [IriTerm(text.encode()) for text in iris]
-    for literal in literals:
+    for literal in sorted(t for t in terms if t[0] in ("typed", "lang")):
         ids[literal] = len(wire)
         if literal[0] == "typed":
-            wire.append(LiteralTerm(literal[1].encode(), datatype=ids[_XSD_STRING]))
+            wire.append(
+                LiteralTerm(literal[1].encode(), datatype=ids[("iri", _XSD_STRING)])
+            )
         else:
             wire.append(LiteralTerm(literal[1].encode(), language=literal[2]))
+    for blank in sorted(t for t in terms if t[0] == "blank"):
+        ids[blank] = len(wire)
+        wire.append(BlankTerm(blank[1].encode()))
+    for triple in sorted(
+        (t for t in terms if t[0] == "triple"), key=lambda t: (spec_depth(t), repr(t))
+    ):
+        ids[triple] = len(wire)
+        wire.append(TripleTerm(*(identify(ids, part) for part in triple[1:])))
     rows = [
         QuadRow(
-            ids[_E + s],
-            ids[_E + p],
-            ids[_E + o[1]] if o[0] == "iri" else ids[o],
-            None if g is None else ids[_E + g],
+            identify(ids, s),
+            identify(ids, p),
+            identify(ids, o),
+            None if g is None else identify(ids, g),
         )
-        for s, p, o, g in _QUADS
+        for s, p, o, g in given
     ]
     writer = SegmentWriter(Header())
     writer.append(_TERMS, *encode_terms(wire))
     writer.append(*encode_rows(rows))
-    writer.append(*encode_rows([EmptyGraphRow(ids[_E + g]) for g in _EMPTY_GRAPHS]))
+    if empty:
+        writer.append(
+            *encode_rows([EmptyGraphRow(identify(ids, norm(g))) for g in empty])
+        )
     writer.commit()
     read = read_content(writer.to_bytes())
     if read.findings:
@@ -207,6 +333,10 @@ def build_source() -> bytes:
     if not isinstance(outcome, Written):
         raise ValueError("compaction gave no file", outcome)
     return outcome.file
+
+
+def identify(ids: dict[object, int], spec: tuple[Any, ...]) -> int:
+    return ids[("iri", _E + spec[1])] if spec[0] == "iri" else ids[spec]
 
 
 @dataclass(frozen=True)
@@ -277,8 +407,8 @@ def term(fold: ContentFold, term_id: int) -> Value:
             return (TERM_LITERAL, lexical, FORMS[direction], language)
         case Triple(s, p, o):
             return (TERM_TRIPLE, term(fold, s), term(fold, p), term(fold, o))
-        case Blank():
-            raise ValueError("this fixture holds no blank node")
+        case Blank(_, label):
+            return (TERM_BLANK, label)
     raise ValueError(f"unknown term {value}")
 
 
@@ -338,23 +468,43 @@ class Snapshot:
     data: bytes
     blocks: list[Block]
     manifest: Block
+    height: int
 
 
-def build_snapshot(source: Source) -> Snapshot:
-    quads = sorted(source.quads, key=quad_key)
+type Forge = Callable[[str, int, Value], Value | bytes]
+
+
+def build_snapshot(
+    source: Source,
+    page_rows: int = PAGE_ROWS,
+    fanout: int = FANOUT,
+    *,
+    forge: Forge | None = None,
+    omit: tuple[Value, ...] = (),
+) -> Snapshot:
+    """Build the snapshot of 4.5, or a hostile one whose blocks are all authentic.
+
+    `omit` leaves quads out of the sorted projection, and `forge` replaces the value
+    or the encoding of one block before it is placed. Every identity, offset and
+    length is then computed over the bytes written, so each block verifies.
+    """
+    quads = [q for q in sorted(source.quads, key=quad_key) if q not in omit]
     if len(set(quads)) != len(quads):
         raise ValueError("the projection is a set")
     out = bytearray()
     blocks: list[Block] = []
 
     def place(kind: str, value: Value, lower: Value | None, rows: int) -> Block:
-        data = cbor2.dumps(value)
+        written: Value | bytes = value
+        if forge is not None:
+            written = forge(kind, sum(1 for b in blocks if b.kind == kind), value)
+        data = written if isinstance(written, bytes) else cbor2.dumps(written)
         block = Block(kind, data, unit_digest(data), len(out), lower, rows)
         out.extend(data)
         blocks.append(block)
         return block
 
-    cut = [quads[i : i + PAGE_ROWS] for i in range(0, len(quads), PAGE_ROWS)] or [[]]
+    cut = [quads[i : i + page_rows] for i in range(0, len(quads), page_rows)] or [[]]
     level = [
         place("page", (BLOCK_PAGE, tuple(rows)), rows[0] if i else None, len(rows))
         for i, rows in enumerate(cut)
@@ -377,7 +527,7 @@ def build_snapshot(source: Source) -> Snapshot:
                 sum(c.rows for c in children),
             )
             for children in (
-                level[i : i + FANOUT] for i in range(0, len(level), FANOUT)
+                level[i : i + fanout] for i in range(0, len(level), fanout)
             )
         ]
     manifest = place(
@@ -390,14 +540,14 @@ def build_snapshot(source: Source) -> Snapshot:
             (AUDIENCE_PUBLIC,),
             (len(quads), source.dataset_digest),
             tuple(sorted(source.empty_graphs, key=term_key)),
-            (PAGE_ROWS, FANOUT),
+            (page_rows, fanout),
             ((ORDER_SPOG, height, level[0].located),),
         ),
         None,
         len(quads),
     )
     out.extend(trailer(manifest.offset, len(manifest.data)))
-    return Snapshot(bytes(out), blocks, manifest)
+    return Snapshot(bytes(out), blocks, manifest, height)
 
 
 def trailer(offset: int, length: int) -> bytes:
@@ -432,6 +582,29 @@ class Request:
     identity: bytes | None
 
 
+@dataclass(frozen=True)
+class Capacity:
+    bytes_per_block: int | None = None
+    blocks_per_query: int | None = None
+
+
+class Stop(Exception):
+    """The procedure ends with this result (`unsupported` or `failed`)."""
+
+    def __init__(self, result: Value) -> None:
+        super().__init__(result)
+        self.result = result
+
+
+def unsupported(reason: str) -> Stop:
+    return Stop((RESULT_UNSUPPORTED, UNSUPPORTED[reason]))
+
+
+def failed(reason: str, block: bytes | None) -> Stop:
+    named = (1,) if block is None else (2, block)
+    return Stop((RESULT_FAILED, named, FAILED[reason]))
+
+
 def prefix_cmp(key: Value, bound: Value) -> int:
     head = key[: len(bound)]
     return (head > bound) - (head < bound)
@@ -448,99 +621,202 @@ def decides(lower: Value | None, upper: Value | None, bound: Value) -> bool:
 class Reader:
     snapshot: bytes
     withheld: set[bytes]
+    replaced: dict[bytes, bytes]
     transcript: list[Request]
 
     def get(self, offset: int, length: int, identity: bytes | None) -> bytes | None:
+        """Serve a range; a holder may withhold a block or serve other bytes for it."""
         served = identity not in self.withheld
         self.transcript.append(Request(offset, length, served, identity))
         if not served:
             return None
-        data = self.snapshot[offset : offset + length]
-        if identity is not None and unit_digest(data) != identity:
-            raise ValueError("these cases hold no identity failure")
-        return data
+        if identity in self.replaced:
+            return self.replaced[identity]
+        return self.snapshot[offset : offset + length]
 
 
-def verify_encoding(data: bytes) -> None:
-    """The structure check: one deterministic encoding of one block."""
-    if cbor2.dumps(cbor2.loads(data)) != data:
-        raise ValueError("structure")
+def parse_trailer(end: bytes, total: int) -> tuple[int, int]:
+    """Step 1: the manifest range of a trailer that ends the object of `total` bytes."""
+    head = b"\x83" + cbor2.dumps(TRAILER_TAG)
+    if (
+        len(end) != TRAILER_LENGTH
+        or not end.startswith(head)
+        or end[15] != 0x1B
+        or end[24] != 0x1B
+    ):
+        raise failed("trailer", None)
+    offset = int.from_bytes(end[16:24], "big")
+    length = int.from_bytes(end[25:33], "big")
+    if offset + length != total - TRAILER_LENGTH:
+        raise failed("trailer", None)
+    return offset, length
+
+
+def check_identity(data: bytes, identity: bytes, length: int) -> None:
+    if len(data) != length or unit_digest(data) != identity:
+        raise failed("identity", identity)
+
+
+def decode_block(data: bytes, identity: bytes) -> Value:
+    """The structure check of one block: one deterministic encoding."""
+    try:
+        value = freeze(cbor2.loads(data))
+        deterministic = cbor2.dumps(cbor2.loads(data)) == data
+    except Exception:
+        raise failed("structure", identity) from None
+    if not deterministic or not isinstance(value, tuple):
+        raise failed("structure", identity)
+    return value
 
 
 def verify(
-    block: Value, level: int, lower: Value | None, upper: Value | None, rows: int
+    block: Value,
+    level: int,
+    lower: Value | None,
+    upper: Value | None,
+    rows: int,
+    identity: bytes,
 ) -> dict[bytes, int]:
-    """The fence and count checks of step 4; return the rows each child must hold."""
+    """The structure, fence and count checks of step 4; return each child's rows."""
 
     def inside(key: Value) -> bool:
         return (lower is None or key >= lower) and (upper is None or key < upper)
 
     if level == 0:
+        if len(block) != 2 or block[0] != BLOCK_PAGE or not isinstance(block[1], tuple):
+            raise failed("structure", identity)
         keys = [quad_key(row) for row in block[1]]
-        if block[0] != BLOCK_PAGE or any(a >= b for a, b in pairwise(keys)):
-            raise ValueError("structure or fence")
-        if not all(inside(k) for k in keys) or (lower is not None and keys[0] != lower):
-            raise ValueError("fence")
-        if not keys and (lower is not None or upper is not None):
-            raise ValueError("fence")
+        if any(a >= b for a, b in pairwise(keys)) or not all(map(inside, keys)):
+            raise failed("fence", identity)
+        if lower is not None and (not keys or keys[0] != lower):
+            raise failed("fence", identity)
+        if not keys and upper is not None:
+            raise failed("fence", identity)
         if len(keys) != rows:
-            raise ValueError("count")
+            raise failed("count", identity)
         return {}
-    if block[0] != BLOCK_DIRECTORY or block[1] != level or not block[2]:
-        raise ValueError("structure")
+    if len(block) != 3 or block[0] != BLOCK_DIRECTORY or block[1] != level:
+        raise failed("structure", identity)
+    if not block[2]:
+        raise failed("structure", identity)
     fences = [None if e[0][0] == 1 else quad_key(e[0][1]) for e in block[2]]
     if fences[0] != lower or any(f is None for f in fences[1:]):
-        raise ValueError("fence")
+        raise failed("fence", identity)
     present = [f for f in fences[1:] if f is not None]
     if any(a >= b for a, b in pairwise(present)) or not all(map(inside, present)):
-        raise ValueError("fence")
+        raise failed("fence", identity)
     if lower is not None and present and present[0] <= lower:
-        raise ValueError("fence")
+        raise failed("fence", identity)
     if sum(e[2] for e in block[2]) != rows:
-        raise ValueError("count")
+        raise failed("count", identity)
     return {e[1][0]: e[2] for e in block[2]}
 
 
 def query(
-    snapshot: bytes, pin: bytes, bound: Value, withheld: set[bytes]
+    snapshot: bytes,
+    pin: bytes,
+    order: int,
+    slots: tuple[Value | None, ...],
+    withheld: set[bytes],
+    replaced: dict[bytes, bytes] | None = None,
+    capacity: Capacity | None = None,
 ) -> tuple[Value, list[Fetch], list[Request]]:
-    """Run the procedure of the proposal: the result, its evidence, the requests."""
-    reader = Reader(snapshot, withheld, [])
-    end = reader.get(len(snapshot) - TRAILER_LENGTH, TRAILER_LENGTH, None)
-    if end is None or end[1:15] != cbor2.dumps(TRAILER_TAG):
-        raise ValueError("no trailer")
-    located = (
-        pin,
-        int.from_bytes(end[16:24], "big"),
-        int.from_bytes(end[25:33], "big"),
-    )
-    data = reader.get(*located[1:], pin)
+    """Run the procedure of 4.9: the result, its evidence, the requests.
+
+    The evidence lists the blocks that passed every check of step 4, in the order of
+    the procedure. `slots` holds one entry per component: a bound term, or `None` for
+    a variable; the graph slot holds the graph term itself. An absent `capacity` is
+    no limit.
+    """
+    capacity = Capacity() if capacity is None else capacity
+    reader = Reader(snapshot, withheld, replaced or {}, [])
+    evidence: list[Fetch] = []
+    try:
+        result = run(reader, pin, order, slots, capacity, evidence)
+    except Stop as stop:
+        result = stop.result
+    return result, evidence, reader.transcript
+
+
+def run(
+    reader: Reader,
+    pin: bytes,
+    order: int,
+    slots: tuple[Value | None, ...],
+    capacity: Capacity,
+    evidence: list[Fetch],
+) -> Value:
+    total = len(reader.snapshot)
+    end = reader.get(total - TRAILER_LENGTH, TRAILER_LENGTH, None)
+    unobtained = (RESULT_INCOMPLETE, (), ((pin, MISSING_WITHHELD),), ())
+    if end is None:
+        return unobtained
+    manifest_offset, manifest_length = parse_trailer(end, total)
+    data = reader.get(manifest_offset, manifest_length, pin)
     if data is None:
-        return (RESULT_INCOMPLETE, (), ((pin, MISSING_WITHHELD),), ()), [], []
-    evidence = [Fetch("manifest", pin)]
-    manifest = freeze(cbor2.loads(data))
-    verify_encoding(data)
-    order, height, root = manifest[8][0]
-    if order != ORDER_SPOG:
-        raise ValueError("these cases use the order spog")
-    bound_key = tuple(component_key(i, v) for i, v in enumerate(bound))
+        return unobtained
+    check_identity(data, pin, manifest_length)
+    try:
+        head = cbor2.loads(data)
+    except Exception:
+        raise failed("structure", pin) from None
+    if not (
+        isinstance(head, list)
+        and len(head) >= 2
+        and head[0] == BLOCK_MANIFEST
+        and isinstance(head[1], int)
+    ):
+        raise failed("structure", pin)
+    if head[1] != SNAPSHOT_VERSION:
+        raise unsupported("version")
+    manifest = decode_block(data, pin)
+    if len(manifest) != 9:
+        raise failed("structure", pin)
+    evidence.append(Fetch("manifest", pin))
+    if manifest[3] != (LAW_P3_10A, VARIANT_VISIBLE):
+        raise unsupported("projection")
+    if manifest[4] != (AUDIENCE_PUBLIC,):
+        raise unsupported("audience")
+    held = {entry[0]: entry for entry in manifest[8]}
+    if order not in held:
+        raise unsupported("order")
+    bound = tuple(
+        v for v in takewhile(lambda slot: slot is not None, slots) if v is not None
+    )
+    if any(slot is not None for slot in slots[len(bound) :]) or order != ORDER_SPOG:
+        raise unsupported("pattern")
+    bound_key = tuple(
+        component_key(i, (2, v) if i == 3 else v) for i, v in enumerate(bound)
+    )
+    _, height, root = held[order]
     rows: list[Value] = []
-    missing: list[bytes] = []
+    missing: list[tuple[bytes, int]] = []
     counts: dict[bytes, int] = {}
+    obtained = 1
     frontier: list[tuple[Value, Value | None, Value | None, int]] = [
         (root, None, None, height)
     ]
     while frontier:
         below: list[tuple[Value, Value | None, Value | None, int]] = []
         for (identity, offset, length), lower, upper, level in frontier:
+            if (
+                capacity.bytes_per_block is not None
+                and length > capacity.bytes_per_block
+            ) or (
+                capacity.blocks_per_query is not None
+                and obtained + 1 > capacity.blocks_per_query
+            ):
+                missing.append((identity, MISSING_CAPACITY))
+                continue
             data = reader.get(offset, length, identity)
             if data is None:
-                missing.append(identity)
+                missing.append((identity, MISSING_WITHHELD))
                 continue
-            block = freeze(cbor2.loads(data))
-            verify_encoding(data)
+            obtained += 1
+            check_identity(data, identity, length)
+            block = decode_block(data, identity)
             expected = manifest[5][0] if level == height else counts[identity]
-            counts.update(verify(block, level, lower, upper, expected))
+            counts.update(verify(block, level, lower, upper, expected, identity))
             evidence.append(Fetch("directory" if level else "page", identity))
             if level == 0:
                 rows.extend(
@@ -556,15 +832,11 @@ def query(
                     below.append((child, child_lower, child_upper, level - 1))
         frontier = below
     identities = tuple(fetch.identity for fetch in evidence)
-    result: Value
     if missing:
-        withheld_blocks = tuple((m, MISSING_WITHHELD) for m in missing)
-        result = (RESULT_INCOMPLETE, tuple(rows), withheld_blocks, identities)
-    elif rows:
-        result = (RESULT_EXACT, tuple(rows), identities)
-    else:
-        result = (RESULT_ABSENT, identities)
-    return result, evidence, reader.transcript
+        return (RESULT_INCOMPLETE, tuple(rows), tuple(missing), identities)
+    if rows:
+        return (RESULT_EXACT, tuple(rows), identities)
+    return (RESULT_ABSENT, identities)
 
 
 # Plain renderings for the description.
@@ -577,6 +849,10 @@ def plain_term(value: Value) -> str:
         return f'"{value[1]}"^^<{value[3]}>'
     if value[0] == TERM_LITERAL:
         return f'"{value[1]}"@{value[3]}'
+    if value[0] == TERM_BLANK:
+        return f"_:{value[1].hex()}"
+    if value[0] == TERM_TRIPLE:
+        return "<<( " + " ".join(plain_term(part) for part in value[1:4]) + " )>>"
     raise ValueError(f"no plain form for {value}")
 
 
@@ -585,18 +861,32 @@ def plain_quad(row: Value) -> list[str]:
     return [plain_term(row[0]), plain_term(row[1]), plain_term(row[2]), graph]
 
 
-def certify_case(source_bytes: bytes, source: Source, snapshot: Snapshot) -> object:
+def inputs_record(page_rows: int, fanout: int) -> object:
     return {
-        "label": "certify",
-        "note": _CERTIFY_NOTE,
-        "source_file": "source.bin",
-        "snapshot_file": "snapshot.bin",
-        "inputs": {
-            "projection": "visible",
-            "audience": "public",
-            "page_rows": PAGE_ROWS,
-            "fanout": FANOUT,
-        },
+        "projection": "visible",
+        "audience": "public",
+        "page_rows": page_rows,
+        "fanout": fanout,
+    }
+
+
+def certify_case(
+    source: Source,
+    snapshot: Snapshot,
+    *,
+    label: str = "certify",
+    note: str = _CERTIFY_NOTE,
+    source_file: str = "source.bin",
+    snapshot_file: str = "snapshot.bin",
+    page_rows: int = PAGE_ROWS,
+    fanout: int = FANOUT,
+) -> object:
+    return {
+        "label": label,
+        "note": note,
+        "source_file": source_file,
+        "snapshot_file": snapshot_file,
+        "inputs": inputs_record(page_rows, fanout),
         "result": {
             "outcome": "certified",
             "source_state": source.state.hex(),
@@ -624,47 +914,169 @@ def certify_case(source_bytes: bytes, source: Source, snapshot: Snapshot) -> obj
     }
 
 
-def query_case(
-    snapshot: Snapshot, label: str, note: str, subject: str, withheld: set[bytes]
+def not_certified_case(
+    label: str,
+    note: str,
+    held: Snapshot,
+    constructed: Snapshot,
+    snapshot_file: str,
+    page_rows: int = PAGE_ROWS,
+    fanout: int = FANOUT,
 ) -> object:
-    bound: Value = ((TERM_IRI, _E + subject),)
-    pin = snapshot.manifest.identity
-    result, evidence, transcript = query(snapshot.data, pin, bound, withheld)
-    rows = result[1] if result[0] in (RESULT_EXACT, RESULT_INCOMPLETE) else ()
-    pattern = (ORDER_SPOG, tuple((2, v) for v in bound) + ((1,),) * (4 - len(bound)))
+    """A certifier that rebuilds the projection finds another snapshot identity."""
+    known = {b.identity for b in constructed.blocks}
     return {
         "label": label,
         "note": note,
-        "input_file": "snapshot.bin",
-        "read": {
-            "pin": pin.hex(),
-            "withheld": sorted(identity.hex() for identity in withheld),
+        "source_file": "source.bin",
+        "snapshot_file": snapshot_file,
+        "inputs": inputs_record(page_rows, fanout),
+        "result": {
+            "outcome": "not certified",
+            "snapshot_identity": held.manifest.identity.hex(),
+            "construction_identity": constructed.manifest.identity.hex(),
+            "blocks_not_constructed": [
+                {"kind": b.kind, "identity": b.identity.hex()}
+                for b in held.blocks
+                if b.identity not in known
+            ],
         },
-        "query": {
-            "pattern": cbor2.dumps(pattern).hex(),
-            "bound_plain": [plain_term(v) for v in bound],
-        },
-        "result": cbor2.dumps(result).hex(),
-        "rows_plain": [plain_quad(row) for row in rows],
-        "evidence": [{"kind": f.kind, "identity": f.identity.hex()} for f in evidence],
-        "transcript": [
-            {
-                "range": [r.offset, r.length],
-                "http_range": f"bytes={r.offset}-{r.offset + r.length - 1}",
-                "served": r.served,
-                "block": None if r.identity is None else r.identity.hex(),
-            }
-            for r in transcript
-        ],
     }
+
+
+def outcome_name(result: Value) -> str:
+    """The plain name of the outcome of a `snapshot_result`."""
+    kind = result[0]
+    if kind == RESULT_UNSUPPORTED:
+        return "unsupported/" + next(
+            k for k, v in UNSUPPORTED.items() if v == result[1]
+        )
+    if kind == RESULT_FAILED:
+        return "failed/" + next(k for k, v in FAILED.items() if v == result[2])
+    if kind == RESULT_INCOMPLETE:
+        names = {MISSING_WITHHELD: "withheld", MISSING_CAPACITY: "capacity"}
+        return "incomplete/" + "+".join(sorted({names[m[1]] for m in result[2]}))
+    return "exact" if kind == RESULT_EXACT else "absent"
+
+
+def pattern_record(order: int, slots: tuple[Value | None, ...]) -> Value:
+    return (order, tuple((1,) if v is None else (2, v) for v in slots))
+
+
+def subject_slots(*bound: Value) -> tuple[Value | None, ...]:
+    return bound + (None,) * (4 - len(bound))
+
+
+def query_case(
+    snapshot: bytes,
+    pin: bytes,
+    label: str,
+    note: str,
+    slots: tuple[Value | None, ...],
+    *,
+    snapshot_file: str = "snapshot.bin",
+    order: int = ORDER_SPOG,
+    withheld: frozenset[bytes] = frozenset(),
+    replaced: dict[bytes, bytes] | None = None,
+    capacity: Capacity | None = None,
+    expect: str | None = None,
+    source_rows: list[Value] | None = None,
+) -> object:
+    capacity = Capacity() if capacity is None else capacity
+    result, evidence, transcript = query(
+        snapshot, pin, order, slots, set(withheld), replaced, capacity
+    )
+    named = expect is not None
+    if expect is not None and outcome_name(result) != expect:
+        raise ValueError(f"{label}: expected {expect}, the procedure gave {result}")
+    rows = result[1] if result[0] in (RESULT_EXACT, RESULT_INCOMPLETE) else ()
+    bound = [v for v in slots if v is not None]
+    read: dict[str, Any] = {
+        "pin": pin.hex(),
+        "withheld": sorted(identity.hex() for identity in withheld),
+    }
+    if replaced:
+        read["replaced"] = {k.hex(): v.hex() for k, v in sorted(replaced.items())}
+    if capacity != Capacity():
+        read["capacity"] = {
+            "bytes_per_block": capacity.bytes_per_block,
+            "blocks_per_query": capacity.blocks_per_query,
+        }
+    query_record: dict[str, Any] = {
+        "pattern": cbor2.dumps(pattern_record(order, slots)).hex(),
+        "bound_plain": [plain_term(v) for v in bound],
+    }
+    prefix = all(v is not None for v in slots[: len(bound)])
+    if not prefix or order != ORDER_SPOG or named:
+        query_record["bound_slots"] = [
+            ("subject", "predicate", "object", "graph")[i]
+            for i, v in enumerate(slots)
+            if v is not None
+        ]
+    case: dict[str, Any] = {
+        "label": label,
+        "note": note,
+        "input_file": snapshot_file,
+        "read": read,
+        "query": query_record,
+        "result": cbor2.dumps(result).hex(),
+    }
+    if named:
+        case["outcome"] = outcome_name(result)
+    case["rows_plain"] = [plain_quad(row) for row in rows]
+    case["evidence"] = [
+        {"kind": f.kind, "identity": f.identity.hex()} for f in evidence
+    ]
+    case["transcript"] = [
+        {
+            "range": [r.offset, r.length],
+            "http_range": f"bytes={r.offset}-{r.offset + r.length - 1}",
+            "served": r.served,
+            "block": None if r.identity is None else r.identity.hex(),
+            **(
+                {"served_length": len(replaced[r.identity])}
+                if replaced and r.identity in replaced and r.served
+                else {}
+            ),
+        }
+        for r in transcript
+    ]
+    if source_rows is not None:
+        case["source_rows_plain"] = [plain_quad(row) for row in source_rows]
+    return case
+
+
+def matches(source: Source, bound: tuple[Value, ...]) -> list[Value]:
+    """The quads of the projection whose key has the bound prefix, by brute force."""
+    key = tuple(component_key(i, (2, v) if i == 3 else v) for i, v in enumerate(bound))
+    return [
+        q
+        for q in sorted(source.quads, key=quad_key)
+        if prefix_cmp(quad_key(q), key) == 0
+    ]
+
+
+def iri(name: str) -> Value:
+    return (TERM_IRI, _E + name)
 
 
 def cases(source_bytes: bytes, source: Source, snapshot: Snapshot) -> Iterator[object]:
     second_page = [b for b in snapshot.blocks if b.kind == "page"][1].identity
-    yield certify_case(source_bytes, source, snapshot)
-    yield query_case(snapshot, "hit", _HIT_NOTE, "b", set())
-    yield query_case(snapshot, "absent-neighbour", _ABSENT_NOTE, "c", set())
-    yield query_case(snapshot, "absent-withheld", _WITHHELD_NOTE, "c", {second_page})
+    pin = snapshot.manifest.identity
+    yield certify_case(source, snapshot)
+    for label, note, subject, withheld in (
+        ("hit", _HIT_NOTE, "b", frozenset[bytes]()),
+        ("absent-neighbour", _ABSENT_NOTE, "c", frozenset[bytes]()),
+        ("absent-withheld", _WITHHELD_NOTE, "c", frozenset({second_page})),
+    ):
+        yield query_case(
+            snapshot.data,
+            pin,
+            label,
+            note,
+            subject_slots(iri(subject)),
+            withheld=withheld,
+        )
 
 
 # Expected evidence and ranges, derived from the proposal text (4.8, 4.9 and 4.11) and
@@ -932,8 +1344,781 @@ def build_embedded(snapshot: Snapshot) -> bytes:
     return writer.to_bytes()
 
 
+# The entries beyond the base entry. Each returns its files and its description; the
+# expected outcome of every query case is named and checked against the procedure.
+
+type Files = dict[str, bytes]
+
+_X = ("blank", "x")
+_Y = ("blank", "y")
+_T1 = ("triple", "b", "p1", "c")
+_T2 = ("triple", _X, "p1", _T1)
+_BLANK_QUADS: list[tuple[Spec, Spec, Spec, Spec | None]] = [
+    ("a", "p1", _X, None),
+    (_X, "p1", "e", None),
+    (_X, "p2", "c", "g1"),
+    (_X, "p2", "d", "g2"),
+    ("s", "p2", _X, "g2"),
+    ("a", "p3", _T1, None),
+    ("a", "p3", _T2, None),
+    (_Y, "p1", "a", None),
+]
+_BLANK_EMPTY = ["h"]
+
+_HIGH_QUADS: list[tuple[Spec, Spec, Spec, Spec | None]] = [
+    ("a", "p1", "o01", None),
+    ("a", "p2", "o01", None),
+    ("b", "p1", "o01", None),
+    ("z", "p1", "o01", None),
+    ("z", "p1", "o02", None),
+    ("z", "p2", "o01", None),
+    *(("h", "p1", f"o{n:02d}", None) for n in range(1, 5)),
+    *(("h", "p2", f"o{n:02d}", None) for n in range(1, 5)),
+    *(("h", "p3", f"o{n:02d}", None) for n in range(1, 3)),
+]
+
+_BLANK_NOTE = (
+    "a source with blank nodes, nested triple terms and two named graphs: the blank "
+    "node x occurs in the default graph and in the graphs g1 and g2, as a subject and "
+    "as an object, and inside a nested triple term; the label of a blank node is the "
+    "label of the canonical source, so one node has one label in every graph"
+)
+_BLANK_CERTIFY_NOTE = (
+    "the construction applied to the state of blank-nodes/source.bin with the "
+    "projection visible, the audience public and the layout [2, 16]"
+)
+_BLANK_HIT_IRI_NOTE = (
+    "the subject a: its rows hold a blank node as an object, a triple term and a "
+    "triple term that holds a blank node and another triple term, and the result is "
+    "exact"
+)
+_BLANK_HIT_BLANK_NOTE = (
+    "the subject is the blank node x, which stands in three graphs: the rows from "
+    "the default graph and from g1 and g2 are returned once each"
+)
+_BLANK_HIT_TRIPLE_NOTE = (
+    "the subject a, the predicate p3 and the object the nested triple term that "
+    "holds a blank node: a bound term of tag 4 and depth 2 selects exactly one row"
+)
+_LAYOUT_NOTE = (
+    "two layouts of the dataset of source.bin, [3, 16] (snapshot.bin) and [2, 3] "
+    "(layouts/snapshot-2x3.bin, a root above two directories): the snapshot "
+    "identities differ, the dataset digest and the state name are equal, and each "
+    "query has the same rows in both"
+)
+_HIGH_NOTE = (
+    "a high-degree subject h of ten rows between the subjects b and z, with pages of "
+    "two rows and a fanout of three: its rows span six pages and three directories "
+    "of level 1 under a root of level 2"
+)
+_HOSTILE_NOTE = (
+    "snapshot objects whose blocks all verify against their own identity chain but "
+    "that are not the construction of source.bin, and a holder that serves other "
+    "bytes: a reader that holds only the snapshot applies the checks of step 4, and "
+    "a certifier compares the snapshot identity with the construction"
+)
+_OUTCOMES_NOTE = (
+    "the outcome unsupported in each reason, the outcome incomplete with the missing "
+    "reason capacity, incomplete with the manifest withheld, and failed with the "
+    "reason identity for a truncated and a stale block"
+)
+
+
+def check_oracle(
+    source: Source, case: Any, slots: tuple[Value | None, ...], result: Value
+) -> None:
+    """An exact result holds the matching rows of the source, an absence none."""
+    bound = tuple(v for v in slots if v is not None)
+    truth = matches(source, bound)
+    if result[0] == RESULT_EXACT and list(result[1]) != truth:
+        raise ValueError(f"{case['label']}: rows differ from the source")
+    if result[0] == RESULT_ABSENT and truth:
+        raise ValueError(f"{case['label']}: an absence over matching rows")
+    if result[0] == RESULT_INCOMPLETE and not set(result[1]) <= set(truth):
+        raise ValueError(f"{case['label']}: a row that the source does not hold")
+
+
+def run_cases(
+    source: Source,
+    snapshot: Snapshot,
+    file: str,
+    specs: list[tuple[str, str, tuple[Value | None, ...], str, dict[str, Any]]],
+) -> list[object]:
+    """Run each query case of a genuine snapshot and check it against the source."""
+    out: list[object] = []
+    for label, note, slots, expect, extra in specs:
+        case: Any = query_case(
+            snapshot.data,
+            snapshot.manifest.identity,
+            label,
+            note,
+            slots,
+            snapshot_file=file,
+            expect=expect,
+            **extra,
+        )
+        check_oracle(
+            source, case, slots, freeze(cbor2.loads(bytes.fromhex(case["result"])))
+        )
+        out.append(case)
+    return out
+
+
+def blank_entry() -> tuple[Files, object]:
+    data = build_source(_BLANK_QUADS, _BLANK_EMPTY)
+    source = read_source(data)
+    snapshot = build_snapshot(source, 2, 16)
+    x = next(q[0] for q in source.quads if q[2] == iri("e"))
+    t2 = next(q[2] for q in source.quads if q[2][0] == TERM_TRIPLE and depth(q[2]) == 2)
+    if x[0] != TERM_BLANK or len({q[0] for q in source.quads if q[2] == iri("e")}) != 1:
+        raise ValueError("the blank node x is the subject of one row")
+    graphs = {q[3] for q in source.quads if q[0] == x or q[2] == x}
+    if len(graphs) < 3:
+        raise ValueError("the blank node x must stand in several graphs")
+    file = "blank-nodes/snapshot.bin"
+    description = {
+        "name": "snapshot/blank-nodes",
+        "section": "GIP queryable snapshots",
+        "status": "built and matches",
+        "note": _BLANK_NOTE,
+        "cases": [
+            certify_case(
+                source,
+                snapshot,
+                note=_BLANK_CERTIFY_NOTE,
+                source_file="blank-nodes/source.bin",
+                snapshot_file=file,
+                page_rows=2,
+                fanout=16,
+            ),
+            *run_cases(
+                source,
+                snapshot,
+                file,
+                [
+                    (
+                        "hit-iri",
+                        _BLANK_HIT_IRI_NOTE,
+                        subject_slots(iri("a")),
+                        "exact",
+                        {},
+                    ),
+                    (
+                        "hit-blank",
+                        _BLANK_HIT_BLANK_NOTE,
+                        subject_slots(x),
+                        "exact",
+                        {},
+                    ),
+                    (
+                        "hit-nested-triple",
+                        _BLANK_HIT_TRIPLE_NOTE,
+                        subject_slots(iri("a"), iri("p3"), t2),
+                        "exact",
+                        {},
+                    ),
+                ],
+            ),
+        ],
+    }
+    return {
+        "blank-nodes/source.bin": data,
+        file: snapshot.data,
+    }, description
+
+
+def layouts_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
+    other = build_snapshot(source, 2, 3)
+    file = "layouts/snapshot-2x3.bin"
+    if other.height != 2 or snapshot.height != 1:
+        raise ValueError("the layouts differ in height")
+    if other.manifest.identity == snapshot.manifest.identity:
+        raise ValueError("two layouts give one identity")
+    specs: list[Any] = []
+    agreement: list[object] = []
+    for label, subject in (("hit", "b"), ("absent-neighbour", "c")):
+        slots = subject_slots(iri(subject))
+        first, _, _ = query(snapshot.data, snapshot.manifest.identity, 1, slots, set())
+        second, _, _ = query(other.data, other.manifest.identity, 1, slots, set())
+        if outcome_name(first) != outcome_name(second) or (
+            first[0] == RESULT_EXACT and first[1] != second[1]
+        ):
+            raise ValueError("the layouts give different answers")
+        specs.append(
+            (
+                f"{label}-2x3",
+                f"the query of {label} of the base entry on the layout [2, 3]: the "
+                "same answer, over other blocks",
+                slots,
+                outcome_name(first),
+                {},
+            )
+        )
+        agreement.append(
+            {
+                "subject_plain": plain_term(iri(subject)),
+                "outcome": outcome_name(first),
+                "rows_plain": [plain_quad(r) for r in first[1]]
+                if first[0] == RESULT_EXACT
+                else [],
+            }
+        )
+    description = {
+        "name": "snapshot/layouts",
+        "section": "GIP queryable snapshots",
+        "status": "built and matches",
+        "note": _LAYOUT_NOTE,
+        "cases": [
+            certify_case(
+                source,
+                other,
+                label="certify-2x3",
+                note=(
+                    "the construction applied to the state of source.bin with the "
+                    "layout [2, 3]"
+                ),
+                snapshot_file=file,
+                page_rows=2,
+                fanout=3,
+            ),
+            *run_cases(source, other, file, specs),
+            {
+                "label": "agreement",
+                "note": (
+                    "the two layouts have equal dataset digest, state name and "
+                    "answers, and different snapshot identities and heights"
+                ),
+                "layouts": [
+                    {
+                        "page_rows": rows,
+                        "fanout": fan,
+                        "height": built.height,
+                        "snapshot_file": name,
+                        "snapshot_identity": built.manifest.identity.hex(),
+                    }
+                    for rows, fan, built, name in (
+                        (PAGE_ROWS, FANOUT, snapshot, "snapshot.bin"),
+                        (2, 3, other, file),
+                    )
+                ],
+                "dataset_digest": source.dataset_digest.hex(),
+                "source_state": source.state.hex(),
+                "answers": agreement,
+            },
+        ],
+    }
+    return {file: other.data}, description
+
+
+def high_entry() -> tuple[Files, object]:
+    data = build_source(_HIGH_QUADS, [])
+    source = read_source(data)
+    snapshot = build_snapshot(source, 2, 3)
+    if snapshot.height != 2:
+        raise ValueError("the high-degree snapshot needs two directory levels")
+    level_one = [b for b in snapshot.blocks if b.kind == "directory"][:-1]
+    file = "high-degree/snapshot.bin"
+    description = {
+        "name": "snapshot/high-degree",
+        "section": "GIP queryable snapshots",
+        "status": "built and matches",
+        "note": _HIGH_NOTE,
+        "cases": [
+            certify_case(
+                source,
+                snapshot,
+                note="the construction applied to the state of high-degree/source.bin "
+                "with the layout [2, 3]",
+                source_file="high-degree/source.bin",
+                snapshot_file=file,
+                page_rows=2,
+                fanout=3,
+            ),
+            *run_cases(
+                source,
+                snapshot,
+                file,
+                [
+                    (
+                        "hit-high-degree",
+                        "the subject h: its ten rows continue across six pages and "
+                        "three directories of level 1, and every one is returned "
+                        "once, ascending",
+                        subject_slots(iri("h")),
+                        "exact",
+                        {},
+                    ),
+                    (
+                        "hit-high-degree-predicate",
+                        "the subject h and the predicate p2: a bound prefix of two "
+                        "components inside the run of h, whose four rows continue "
+                        "across a page boundary",
+                        subject_slots(iri("h"), iri("p2")),
+                        "exact",
+                        {},
+                    ),
+                    (
+                        "hit-left-neighbour",
+                        "the subject b, whose one row shares its page with the "
+                        "first row of h: the page before it decides too, because "
+                        "its upper fence has the prefix b",
+                        subject_slots(iri("b")),
+                        "exact",
+                        {},
+                    ),
+                    (
+                        "absent-between",
+                        "the subject c, which sorts between b and h: one page "
+                        "decides under the first directory, and it holds no match",
+                        subject_slots(iri("c")),
+                        "absent",
+                        {},
+                    ),
+                    (
+                        "hit-withheld-directory",
+                        "the query of hit-high-degree with the middle directory of "
+                        "level 1 withheld: no block below it is visited, so the "
+                        "rows of its pages are missing, and the result is "
+                        "incomplete and names that directory only",
+                        subject_slots(iri("h")),
+                        "incomplete/withheld",
+                        {"withheld": frozenset({level_one[1].identity})},
+                    ),
+                ],
+            ),
+        ],
+    }
+    return {"high-degree/source.bin": data, file: snapshot.data}, description
+
+
+def trailer_bytes(snapshot: Snapshot, end: bytes) -> bytes:
+    return snapshot.data[:-TRAILER_LENGTH] + end
+
+
+def hostile_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
+    quads = sorted(source.quads, key=quad_key)
+    pages = [b for b in snapshot.blocks if b.kind == "page"]
+    manifest = snapshot.manifest
+    files: Files = {}
+    cases_out: list[object] = []
+
+    def forged(
+        name: str,
+        note: str,
+        *,
+        forge: Forge | None = None,
+        omit: tuple[Value, ...] = (),
+    ) -> tuple[Snapshot, str]:
+        built = build_snapshot(source, forge=forge, omit=omit)
+        file = f"hostile/{name}.bin"
+        files[file] = built.data
+        cases_out.append(
+            not_certified_case(f"{name}-certify", note, built, snapshot, file)
+        )
+        return built, file
+
+    def ask(
+        built_data: bytes,
+        pin: bytes,
+        label: str,
+        note: str,
+        subject: str,
+        expect: str,
+        file: str,
+        **extra: Any,
+    ) -> None:
+        slots = subject_slots(iri(subject))
+        cases_out.append(
+            query_case(
+                built_data,
+                pin,
+                label,
+                note,
+                slots,
+                snapshot_file=file,
+                expect=expect,
+                source_rows=matches(source, (iri(subject),)),
+                **extra,
+            )
+        )
+
+    def false_fence(kind: str, ordinal: int, value: Value) -> Value | bytes:
+        if kind != "directory":
+            return value
+        entries = list(value[2])
+        _, child, rows = entries[1]
+        entries[1] = ((2, quads[4]), child, rows)
+        return (value[0], value[1], tuple(entries))
+
+    built, file = forged(
+        "false-fence",
+        "the snapshot whose root gives the second page a fence that is the key of "
+        "its second row, not of its first: every block verifies against its own "
+        "identity, and the snapshot is not the construction",
+        forge=false_fence,
+    )
+    ask(
+        built.data,
+        built.manifest.identity,
+        "false-fence-detected",
+        "the subject b needs the second page: the page begins with a row below its "
+        "fence, so the fence check of step 4 fails and names that page",
+        "b",
+        "failed/fence",
+        file,
+    )
+    ask(
+        built.data,
+        built.manifest.identity,
+        "false-fence-undetected",
+        "the subject e needs the third page only: no deciding block meets the false "
+        "fence, so the reader reports the exact rows; only certification finds the "
+        "false fence",
+        "e",
+        "exact",
+        file,
+    )
+
+    def false_count(kind: str, ordinal: int, value: Value) -> Value | bytes:
+        if kind != "directory":
+            return value
+        entries = [
+            (fence, child, rows + delta)
+            for (fence, child, rows), delta in zip(value[2], (1, -1, 0), strict=True)
+        ]
+        return (value[0], value[1], tuple(entries))
+
+    built, file = forged(
+        "false-count",
+        "the snapshot whose root gives the first page one row too many and the second "
+        "one too few, so that the sum is the quad count: every block verifies, and the "
+        "snapshot is not the construction",
+        forge=false_count,
+    )
+    ask(
+        built.data,
+        built.manifest.identity,
+        "false-count-detected",
+        "the subject a needs the first page: it holds three rows and its entry counts "
+        "four, so the count check of step 4 fails and names that page",
+        "a",
+        "failed/count",
+        file,
+    )
+    ask(
+        built.data,
+        built.manifest.identity,
+        "false-count-undetected",
+        "the subject e needs the third page only, whose count is true: the reader "
+        "reports the exact rows, and only certification finds the false counts",
+        "e",
+        "exact",
+        file,
+    )
+
+    built, file = forged(
+        "omitted-row",
+        "the snapshot of a projection that lacks the sixth quad: its pages, fences "
+        "and counts agree with each other and with the manifest, and the snapshot "
+        "is not the construction",
+        omit=(quads[5],),
+    )
+    ask(
+        built.data,
+        built.manifest.identity,
+        "omitted-row-undetected",
+        "the subject b: every check of step 4 passes, and the result is exact with "
+        "three rows where the source holds four; only certification against the "
+        "source finds the omission",
+        "b",
+        "exact",
+        file,
+    )
+
+    def non_deterministic(kind: str, ordinal: int, value: Value) -> Value | bytes:
+        if kind != "page" or ordinal != 1:
+            return value
+        data = cbor2.dumps(value)
+        if data[0] != 0x82:
+            raise ValueError("a page is an array of two items")
+        return b"\x98\x02" + data[1:]
+
+    built, file = forged(
+        "non-deterministic",
+        "the snapshot whose second page is written with a two-byte head for its "
+        "array of two items: the page decodes to the same value, its identity is "
+        "that of the bytes written, and the encoding is not the deterministic one",
+        forge=non_deterministic,
+    )
+    ask(
+        built.data,
+        built.manifest.identity,
+        "non-deterministic-structure",
+        "the subject b needs the second page: its identity verifies, its bytes are "
+        "not one deterministic encoding, so the structure check fails and names it",
+        "b",
+        "failed/structure",
+        file,
+    )
+
+    page_bytes = pages[1].data
+    swapped = page_bytes.replace(b"org/d", b"org/x", 1)
+    if swapped == page_bytes or len(swapped) != len(page_bytes):
+        raise ValueError("the replacement changes one byte of the page")
+    ask(
+        snapshot.data,
+        manifest.identity,
+        "replaced-page",
+        "the holder serves, for the second page, bytes of the same length with one "
+        "changed text byte: the identity check fails and names the page, and no "
+        "row of the replaced block is used",
+        "b",
+        "failed/identity",
+        "snapshot.bin",
+        replaced={pages[1].identity: swapped},
+    )
+    forged_manifest = bytearray(manifest.data)
+    forged_manifest[manifest.data.find(source.state)] ^= 1
+    ask(
+        snapshot.data,
+        manifest.identity,
+        "replaced-manifest",
+        "the holder serves, for the manifest range, bytes with one changed byte of "
+        "the state name: the identity check against the pin fails and names the pin",
+        "b",
+        "failed/identity",
+        "snapshot.bin",
+        replaced={manifest.identity: bytes(forged_manifest)},
+    )
+
+    end = bytearray(snapshot.data[-TRAILER_LENGTH:])
+    end[14] = ord("X")
+    tag_file = "hostile/trailer-tag.bin"
+    files[tag_file] = trailer_bytes(snapshot, bytes(end))
+    ask(
+        files[tag_file],
+        manifest.identity,
+        "trailer-tag",
+        "the last 33 bytes carry another text than the tag: they are not a trailer, "
+        "and the outcome is failed with the reason trailer and no block",
+        "b",
+        "failed/trailer",
+        tag_file,
+    )
+    range_file = "hostile/trailer-range.bin"
+    files[range_file] = trailer_bytes(
+        snapshot, trailer(manifest.offset, len(manifest.data) - 1)
+    )
+    ask(
+        files[range_file],
+        manifest.identity,
+        "trailer-range",
+        "the trailer is well formed but its manifest range ends one byte before the "
+        "first byte of the trailer: the outcome is failed with the reason trailer "
+        "and no block",
+        "b",
+        "failed/trailer",
+        range_file,
+    )
+    description = {
+        "name": "snapshot/hostile",
+        "section": "GIP queryable snapshots",
+        "status": "built and matches",
+        "note": _HOSTILE_NOTE,
+        "cases": cases_out,
+    }
+    return files, description
+
+
+def outcomes_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
+    manifest = snapshot.manifest
+    root = next(b for b in snapshot.blocks if b.kind == "directory")
+    files: Files = {}
+    cases_out: list[object] = []
+    slots_b = subject_slots(iri("b"))
+
+    def unsupported_manifest(
+        name: str, note: str, change: Callable[[Value], Value]
+    ) -> None:
+        def forge(kind: str, ordinal: int, value: Value) -> Value | bytes:
+            return change(value) if kind == "manifest" else value
+
+        built = build_snapshot(source, forge=forge)
+        file = f"outcomes/unsupported-{name}.bin"
+        files[file] = built.data
+        cases_out.append(
+            query_case(
+                built.data,
+                built.manifest.identity,
+                f"unsupported-{name}",
+                note,
+                slots_b,
+                snapshot_file=file,
+                expect=f"unsupported/{name}",
+            )
+        )
+
+    unsupported_manifest(
+        "version",
+        "a manifest whose snapshot_version is 2 and whose other items are of no shape "
+        "that this version defines: the reader checks only the array head and the "
+        "version, and reports unsupported with the reason version",
+        lambda v: (BLOCK_MANIFEST, 2, "a later layout"),
+    )
+    unsupported_manifest(
+        "projection",
+        "a manifest of version 1 whose projection law is 2: a law that the reader "
+        "does not implement is unsupported with the reason projection",
+        lambda v: (*v[:3], (2, VARIANT_VISIBLE), *v[4:]),
+    )
+    unsupported_manifest(
+        "audience",
+        "a manifest of version 1 whose audience is 2: an audience that the reader "
+        "does not implement is unsupported with the reason audience",
+        lambda v: (*v[:4], (2,), *v[5:]),
+    )
+    cases_out.append(
+        query_case(
+            snapshot.data,
+            manifest.identity,
+            "unsupported-order",
+            "a query of the order 2 over a snapshot whose manifest holds the order 1 "
+            "only: unsupported with the reason order",
+            slots_b,
+            order=2,
+            expect="unsupported/order",
+        )
+    )
+    cases_out.append(
+        query_case(
+            snapshot.data,
+            manifest.identity,
+            "unsupported-pattern",
+            "a pattern that binds the predicate and no subject: its bound slots are "
+            "no prefix of spog, and no order of the manifest serves it, so it is "
+            "unsupported with the reason pattern",
+            (None, iri("p1"), None, None),
+            expect="unsupported/pattern",
+        )
+    )
+    if len(manifest.data) >= len(root.data):
+        raise ValueError("the manifest must be shorter than the root")
+    cases_out.append(
+        query_case(
+            snapshot.data,
+            manifest.identity,
+            "capacity-block",
+            "the capacity is the length of the manifest in bytes per block: the root "
+            "is longer, so it is missing with the reason capacity and is not "
+            "requested, and the result has no row and names the root",
+            slots_b,
+            capacity=Capacity(bytes_per_block=len(manifest.data)),
+            expect="incomplete/capacity",
+        )
+    )
+    cases_out.append(
+        query_case(
+            snapshot.data,
+            manifest.identity,
+            "capacity-blocks",
+            "three blocks per query, the manifest among them: the manifest, the root "
+            "and the first page are obtained, the second page would be the fourth "
+            "and is missing with the reason capacity; the result holds the row of "
+            "the first page and is not exact",
+            slots_b,
+            capacity=Capacity(blocks_per_query=3),
+            expect="incomplete/capacity",
+        )
+    )
+    cases_out.append(
+        query_case(
+            snapshot.data,
+            manifest.identity,
+            "withheld-manifest",
+            "the holder withholds the manifest range: the result is incomplete with no "
+            "row, names the pin as the one missing block with the reason withheld, and "
+            "has no evidence",
+            slots_b,
+            withheld=frozenset({manifest.identity}),
+            expect="incomplete/withheld",
+        )
+    )
+    pages = [b for b in snapshot.blocks if b.kind == "page"]
+    earlier = build_snapshot(source, omit=(sorted(source.quads, key=quad_key)[5],))
+    earlier_page = [b for b in earlier.blocks if b.kind == "page"][1]
+    if earlier_page.data == pages[1].data:
+        raise ValueError("the earlier page must differ")
+    for label, note, served in (
+        (
+            "truncated-block",
+            "the holder serves the second page cut short by five bytes, as a "
+            "range response that ends early: the bytes are not the length of the "
+            "located range and have another unit digest, so the identity check of "
+            "step 4 fails and names the page",
+            pages[1].data[:-5],
+        ),
+        (
+            "stale-block",
+            "the holder serves, for the range of the second page, the bytes of an "
+            "earlier page that a cache kept (the second page of a snapshot of a "
+            "projection that lacked one quad): another unit digest, so the "
+            "identity check of step 4 fails and names the page",
+            earlier_page.data,
+        ),
+    ):
+        cases_out.append(
+            query_case(
+                snapshot.data,
+                manifest.identity,
+                label,
+                note,
+                slots_b,
+                replaced={pages[1].identity: served},
+                expect="failed/identity",
+            )
+        )
+    wide = build_snapshot(source, 6, 16)
+    wide_pages = [b for b in wide.blocks if b.kind == "page"]
+    wide_root = next(b for b in wide.blocks if b.kind == "directory")
+    limit = max(len(wide.manifest.data), len(wide_root.data), len(wide_pages[1].data))
+    if len(wide_pages[0].data) <= limit:
+        raise ValueError("the first page must be longer than every other block")
+    wide_file = "outcomes/snapshot-6x16.bin"
+    files[wide_file] = wide.data
+    cases_out.append(
+        query_case(
+            wide.data,
+            wide.manifest.identity,
+            "capacity-page",
+            "the layout [6, 16], and a capacity that the longer first page exceeds "
+            "and the other blocks meet: the subject d decides both pages, the first "
+            "is missing with the reason capacity, and the rows of the second page "
+            "come with it in an incomplete result",
+            subject_slots(iri("d")),
+            snapshot_file=wide_file,
+            capacity=Capacity(bytes_per_block=limit),
+            expect="incomplete/capacity",
+        )
+    )
+    description = {
+        "name": "snapshot/outcomes",
+        "section": "GIP queryable snapshots",
+        "status": "built and matches",
+        "note": _OUTCOMES_NOTE,
+        "cases": cases_out,
+    }
+    return files, description
+
+
 def dump(value: object) -> str:
     return json.dumps(value, indent=1, ensure_ascii=False) + "\n"
+
+
+def write(name: str, data: bytes, written: list[str]) -> None:
+    path = OUT / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    written.append(name)
 
 
 def main() -> None:
@@ -941,9 +2126,10 @@ def main() -> None:
     source = read_source(source_bytes)
     snapshot = build_snapshot(source)
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "source.bin").write_bytes(source_bytes)
-    (OUT / "snapshot.bin").write_bytes(snapshot.data)
-    (OUT / "snapshot-embedded.bin").write_bytes(build_embedded(snapshot))
+    written: list[str] = []
+    write("source.bin", source_bytes, written)
+    write("snapshot.bin", snapshot.data, written)
+    write("snapshot-embedded.bin", build_embedded(snapshot), written)
     description: dict[str, Any] = {
         "name": "snapshot/spog-public",
         "section": "GIP queryable snapshots",
@@ -951,28 +2137,30 @@ def main() -> None:
         "note": _ENTRY_NOTE,
         "cases": list(cases(source_bytes, source, snapshot)),
     }
-    (OUT / "snapshot.json").write_text(dump(description), encoding="utf-8")
+    write("snapshot.json", dump(description).encode(), written)
     evidence, ranges = evidence_and_ranges(source, snapshot, description["cases"])
-    (OUT / "snapshot-external.json").write_text(
-        dump(external_record(source, snapshot)), encoding="utf-8"
-    )
-    (OUT / "snapshot-evidence.json").write_text(dump(evidence), encoding="utf-8")
-    (OUT / "snapshot-ranges.json").write_text(dump(ranges), encoding="utf-8")
-    (OUT / "INDEX.md").write_text(_INDEX_TEXT, encoding="utf-8")
-    names = (
-        "INDEX.md",
-        "snapshot-embedded.bin",
-        "snapshot-evidence.json",
+    write(
         "snapshot-external.json",
-        "snapshot-ranges.json",
-        "snapshot.bin",
-        "snapshot.json",
-        "source.bin",
+        dump(external_record(source, snapshot)).encode(),
+        written,
     )
+    write("snapshot-evidence.json", dump(evidence).encode(), written)
+    write("snapshot-ranges.json", dump(ranges).encode(), written)
+    for directory, (files, entry) in (
+        ("blank-nodes", blank_entry()),
+        ("layouts", layouts_entry(source, snapshot)),
+        ("high-degree", high_entry()),
+        ("hostile", hostile_entry(source, snapshot)),
+        ("outcomes", outcomes_entry(source, snapshot)),
+    ):
+        for name, data in files.items():
+            write(name, data, written)
+        write(f"{directory}/snapshot.json", dump(entry).encode(), written)
+    write("INDEX.md", _INDEX_TEXT.encode(), written)
     (OUT / "SHA256SUMS").write_text(
         "".join(
             f"{hashlib.sha256((OUT / name).read_bytes()).hexdigest()}  {name}\n"
-            for name in names
+            for name in sorted(written)
         ),
         encoding="utf-8",
     )

@@ -1,0 +1,469 @@
+{
+ "name": "snapshot/layouts",
+ "section": "GIP queryable snapshots",
+ "status": "built and matches",
+ "note": "two layouts of the dataset of source.bin, [3, 16] (snapshot.bin) and [2, 3] (layouts/snapshot-2x3.bin, a root above two directories): the snapshot identities differ, the dataset digest and the state name are equal, and each query has the same rows in both",
+ "cases": [
+  {
+   "label": "certify-2x3",
+   "note": "the construction applied to the state of source.bin with the layout [2, 3]",
+   "source_file": "source.bin",
+   "snapshot_file": "layouts/snapshot-2x3.bin",
+   "inputs": {
+    "projection": "visible",
+    "audience": "public",
+    "page_rows": 2,
+    "fanout": 3
+   },
+   "result": {
+    "outcome": "certified",
+    "source_state": "87c9d39e2de2c6b63c9f949e4f6d3982e89aad132aea9441b1078e3ab5ad9240",
+    "dataset_digest": "4bba9ac6e7c0a39d5890eb1635ebd1816508d8c77a125702895a2ad6eaff3cd2",
+    "quad_count": 9,
+    "empty_graphs_plain": [
+     "<https://example.org/h>"
+    ],
+    "snapshot_identity": "e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a",
+    "snapshot_length": 1715,
+    "manifest": "8901018201582087c9d39e2de2c6b63c9f949e4f6d3982e89aad132aea9441b1078e3ab5ad92408201018101820958204bba9ac6e7c0a39d5890eb1635ebd1816508d8c77a125702895a2ad6eaff3cd28182017568747470733a2f2f6578616d706c652e6f72672f68820203818301028358201b30efa374d25e05a2749deef946451889b430198e8f3262b782c56c80728d5919055018aa"
+   },
+   "blocks": [
+    {
+     "kind": "page",
+     "identity": "10be3a5dc3a063aa86f1dd4e8488d9832d540dbb4d64200743ad9159a16a7c94",
+     "offset": 0,
+     "length": 177,
+     "rows": 2,
+     "lower_plain": null
+    },
+    {
+     "kind": "page",
+     "identity": "cc372eeb9994b488b2a02f8d411d83aefc1f63746a473e3cacab5ff7a7a7d304",
+     "offset": 177,
+     "length": 179,
+     "rows": 2,
+     "lower_plain": [
+      "<https://example.org/b>",
+      "<https://example.org/p1>",
+      "<https://example.org/c>",
+      "default"
+     ]
+    },
+    {
+     "kind": "page",
+     "identity": "bb7e74e29d3be000d700e101d49e75a189a5852c03ef439fc65611daa42a078a",
+     "offset": 356,
+     "length": 163,
+     "rows": 2,
+     "lower_plain": [
+      "<https://example.org/b>",
+      "<https://example.org/p2>",
+      "\"y\"@en",
+      "<https://example.org/g>"
+     ]
+    },
+    {
+     "kind": "page",
+     "identity": "c2f0eb0fa9c101496ae15cd065e46f96e34dbc88ae451afb1f44e49ac89f637c",
+     "offset": 519,
+     "length": 177,
+     "rows": 2,
+     "lower_plain": [
+      "<https://example.org/d>",
+      "<https://example.org/p1>",
+      "<https://example.org/a>",
+      "default"
+     ]
+    },
+    {
+     "kind": "page",
+     "identity": "44358d38c43f870f51f9826c3df4bb10b57b88a234fe6eb605b8af07fee16283",
+     "offset": 696,
+     "length": 103,
+     "rows": 1,
+     "lower_plain": [
+      "<https://example.org/e>",
+      "<https://example.org/p1>",
+      "<https://example.org/a>",
+      "<https://example.org/g>"
+     ]
+    },
+    {
+     "kind": "directory",
+     "identity": "b1efab3f9136f2415fcd0511fa7d9722196850c5272a188c67bc8014fbd5c1c7",
+     "offset": 799,
+     "length": 293,
+     "rows": 6,
+     "lower_plain": null
+    },
+    {
+     "kind": "directory",
+     "identity": "0067d2cd49c8ad97a693a0b69acb94976eb9cb76f00d0b6d0f26672c68410525",
+     "offset": 1092,
+     "length": 268,
+     "rows": 3,
+     "lower_plain": [
+      "<https://example.org/d>",
+      "<https://example.org/p1>",
+      "<https://example.org/a>",
+      "default"
+     ]
+    },
+    {
+     "kind": "directory",
+     "identity": "1b30efa374d25e05a2749deef946451889b430198e8f3262b782c56c80728d59",
+     "offset": 1360,
+     "length": 170,
+     "rows": 9,
+     "lower_plain": null
+    },
+    {
+     "kind": "manifest",
+     "identity": "e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a",
+     "offset": 1530,
+     "length": 152,
+     "rows": 9,
+     "lower_plain": null
+    }
+   ],
+   "quads_plain": [
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p1>",
+     "<https://example.org/b>",
+     "default"
+    ],
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p2>",
+     "\"x\"^^<http://www.w3.org/2001/XMLSchema#string>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/d>",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p2>",
+     "\"y\"@en",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p3>",
+     "<https://example.org/e>",
+     "default"
+    ],
+    [
+     "<https://example.org/d>",
+     "<https://example.org/p1>",
+     "<https://example.org/a>",
+     "default"
+    ],
+    [
+     "<https://example.org/d>",
+     "<https://example.org/p2>",
+     "\"z\"^^<http://www.w3.org/2001/XMLSchema#string>",
+     "default"
+    ],
+    [
+     "<https://example.org/e>",
+     "<https://example.org/p1>",
+     "<https://example.org/a>",
+     "<https://example.org/g>"
+    ]
+   ]
+  },
+  {
+   "label": "hit-2x3",
+   "note": "the query of hit of the base entry on the layout [2, 3]: the same answer, over other blocks",
+   "input_file": "layouts/snapshot-2x3.bin",
+   "read": {
+    "pin": "e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8301848482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f6381018482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f64820282017568747470733a2f2f6578616d706c652e6f72672f678482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f7032840261790262656e820282017568747470733a2f2f6578616d706c652e6f72672f678482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703382017568747470733a2f2f6578616d706c652e6f72672f658101865820e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a58201b30efa374d25e05a2749deef946451889b430198e8f3262b782c56c80728d595820b1efab3f9136f2415fcd0511fa7d9722196850c5272a188c67bc8014fbd5c1c7582010be3a5dc3a063aa86f1dd4e8488d9832d540dbb4d64200743ad9159a16a7c945820cc372eeb9994b488b2a02f8d411d83aefc1f63746a473e3cacab5ff7a7a7d3045820bb7e74e29d3be000d700e101d49e75a189a5852c03ef439fc65611daa42a078a",
+   "outcome": "exact",
+   "rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/d>",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p2>",
+     "\"y\"@en",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p3>",
+     "<https://example.org/e>",
+     "default"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a"
+    },
+    {
+     "kind": "directory",
+     "identity": "1b30efa374d25e05a2749deef946451889b430198e8f3262b782c56c80728d59"
+    },
+    {
+     "kind": "directory",
+     "identity": "b1efab3f9136f2415fcd0511fa7d9722196850c5272a188c67bc8014fbd5c1c7"
+    },
+    {
+     "kind": "page",
+     "identity": "10be3a5dc3a063aa86f1dd4e8488d9832d540dbb4d64200743ad9159a16a7c94"
+    },
+    {
+     "kind": "page",
+     "identity": "cc372eeb9994b488b2a02f8d411d83aefc1f63746a473e3cacab5ff7a7a7d304"
+    },
+    {
+     "kind": "page",
+     "identity": "bb7e74e29d3be000d700e101d49e75a189a5852c03ef439fc65611daa42a078a"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1682,
+      33
+     ],
+     "http_range": "bytes=1682-1714",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1530,
+      152
+     ],
+     "http_range": "bytes=1530-1681",
+     "served": true,
+     "block": "e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a"
+    },
+    {
+     "range": [
+      1360,
+      170
+     ],
+     "http_range": "bytes=1360-1529",
+     "served": true,
+     "block": "1b30efa374d25e05a2749deef946451889b430198e8f3262b782c56c80728d59"
+    },
+    {
+     "range": [
+      799,
+      293
+     ],
+     "http_range": "bytes=799-1091",
+     "served": true,
+     "block": "b1efab3f9136f2415fcd0511fa7d9722196850c5272a188c67bc8014fbd5c1c7"
+    },
+    {
+     "range": [
+      0,
+      177
+     ],
+     "http_range": "bytes=0-176",
+     "served": true,
+     "block": "10be3a5dc3a063aa86f1dd4e8488d9832d540dbb4d64200743ad9159a16a7c94"
+    },
+    {
+     "range": [
+      177,
+      179
+     ],
+     "http_range": "bytes=177-355",
+     "served": true,
+     "block": "cc372eeb9994b488b2a02f8d411d83aefc1f63746a473e3cacab5ff7a7a7d304"
+    },
+    {
+     "range": [
+      356,
+      163
+     ],
+     "http_range": "bytes=356-518",
+     "served": true,
+     "block": "bb7e74e29d3be000d700e101d49e75a189a5852c03ef439fc65611daa42a078a"
+    }
+   ]
+  },
+  {
+   "label": "absent-neighbour-2x3",
+   "note": "the query of absent-neighbour of the base entry on the layout [2, 3]: the same answer, over other blocks",
+   "input_file": "layouts/snapshot-2x3.bin",
+   "read": {
+    "pin": "e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f63810181018101",
+    "bound_plain": [
+     "<https://example.org/c>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8202845820e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a58201b30efa374d25e05a2749deef946451889b430198e8f3262b782c56c80728d595820b1efab3f9136f2415fcd0511fa7d9722196850c5272a188c67bc8014fbd5c1c75820bb7e74e29d3be000d700e101d49e75a189a5852c03ef439fc65611daa42a078a",
+   "outcome": "absent",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a"
+    },
+    {
+     "kind": "directory",
+     "identity": "1b30efa374d25e05a2749deef946451889b430198e8f3262b782c56c80728d59"
+    },
+    {
+     "kind": "directory",
+     "identity": "b1efab3f9136f2415fcd0511fa7d9722196850c5272a188c67bc8014fbd5c1c7"
+    },
+    {
+     "kind": "page",
+     "identity": "bb7e74e29d3be000d700e101d49e75a189a5852c03ef439fc65611daa42a078a"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1682,
+      33
+     ],
+     "http_range": "bytes=1682-1714",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1530,
+      152
+     ],
+     "http_range": "bytes=1530-1681",
+     "served": true,
+     "block": "e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a"
+    },
+    {
+     "range": [
+      1360,
+      170
+     ],
+     "http_range": "bytes=1360-1529",
+     "served": true,
+     "block": "1b30efa374d25e05a2749deef946451889b430198e8f3262b782c56c80728d59"
+    },
+    {
+     "range": [
+      799,
+      293
+     ],
+     "http_range": "bytes=799-1091",
+     "served": true,
+     "block": "b1efab3f9136f2415fcd0511fa7d9722196850c5272a188c67bc8014fbd5c1c7"
+    },
+    {
+     "range": [
+      356,
+      163
+     ],
+     "http_range": "bytes=356-518",
+     "served": true,
+     "block": "bb7e74e29d3be000d700e101d49e75a189a5852c03ef439fc65611daa42a078a"
+    }
+   ]
+  },
+  {
+   "label": "agreement",
+   "note": "the two layouts have equal dataset digest, state name and answers, and different snapshot identities and heights",
+   "layouts": [
+    {
+     "page_rows": 3,
+     "fanout": 16,
+     "height": 1,
+     "snapshot_file": "snapshot.bin",
+     "snapshot_identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "page_rows": 2,
+     "fanout": 3,
+     "height": 2,
+     "snapshot_file": "layouts/snapshot-2x3.bin",
+     "snapshot_identity": "e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a"
+    }
+   ],
+   "dataset_digest": "4bba9ac6e7c0a39d5890eb1635ebd1816508d8c77a125702895a2ad6eaff3cd2",
+   "source_state": "87c9d39e2de2c6b63c9f949e4f6d3982e89aad132aea9441b1078e3ab5ad9240",
+   "answers": [
+    {
+     "subject_plain": "<https://example.org/b>",
+     "outcome": "exact",
+     "rows_plain": [
+      [
+       "<https://example.org/b>",
+       "<https://example.org/p1>",
+       "<https://example.org/c>",
+       "default"
+      ],
+      [
+       "<https://example.org/b>",
+       "<https://example.org/p1>",
+       "<https://example.org/d>",
+       "<https://example.org/g>"
+      ],
+      [
+       "<https://example.org/b>",
+       "<https://example.org/p2>",
+       "\"y\"@en",
+       "<https://example.org/g>"
+      ],
+      [
+       "<https://example.org/b>",
+       "<https://example.org/p3>",
+       "<https://example.org/e>",
+       "default"
+      ]
+     ]
+    },
+    {
+     "subject_plain": "<https://example.org/c>",
+     "outcome": "absent",
+     "rows_plain": []
+    }
+   ]
+  }
+ ]
+}
