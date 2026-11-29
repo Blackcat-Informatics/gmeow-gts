@@ -69,16 +69,20 @@ class _IndexClaims:
                 self._last_range[frame_type] = entry
                 self._range_count += 1
             first_row += count
-        self._predicates.update(
-            row.predicate for row in rows if isinstance(row, QuadRow)
-        )
 
     def add(self, frame_type: int, content: list[object], payload: bytes) -> None:
-        """Observe one encoded ordinary frame's content and decoded payload."""
+        """Observe one frame a writer emits, counting its rows as accepted lines.
+
+        A writer emits each line of its fold once, so every decoded quad row is a
+        line and its predicate is counted here.
+        """
         rows: tuple[Row, ...] = ()
         members: tuple[PackMember, ...] = ()
         if frame_type in _PAYLOAD_SIZES:
             rows = decode_rows(frame_type, cbor2.dumps(content), payload).rows
+            self._predicates.update(
+                row.predicate for row in rows if isinstance(row, QuadRow)
+            )
         elif frame_type == _PACK:
             member_count, unit_length = content
             assert isinstance(member_count, int) and isinstance(unit_length, int)
@@ -93,7 +97,10 @@ class _IndexClaims:
         rows: tuple[Row, ...] = (),
         members: tuple[PackMember, ...] = (),
     ) -> None:
-        """Count a covered frame and use its decoded rows or members when held."""
+        """Count a covered frame and use its decoded rows or members when held.
+
+        The predicates of a read are counted from the lines of its fold, not here.
+        """
         if frame_type is not None and rows:
             self._add_rows(frame_type, rows)
         self._members.extend(

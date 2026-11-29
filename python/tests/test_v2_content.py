@@ -26,6 +26,7 @@ from gts.v2.frame import (
 )
 from gts.v2.header import Header, Lineage, decode_header
 from gts.v2.index import check_index_payload
+from gts.v2.index_claims import IndexStatistics
 from gts.v2.items import encode_locator, encode_offsets
 from gts.v2.parity_write import _place_parity
 from gts.v2.range import RangeAccumulator
@@ -359,18 +360,43 @@ def test_read_index_claims_match_p5_findings(name: str) -> None:
         )
 
 
-def test_index_statistics_count_predicates_of_held_quads() -> None:
-    # P5 counts rows in their decoded frames even when the fold holds them.
+def test_index_statistics_leave_held_quads_out_of_the_predicates() -> None:
+    # P5 counts the rows the fold accepts, so a quad the fold holds adds no predicate
+    # entry: the index agrees on `statistics`; the held row fails its digest only.
     for raw, _, capacity in _contents("P5", "index-digest-absent"):
         result = read_content(raw, capacity)
         assert result.fold is not None
         assert not result.fold.lines.lines
         assert result.fold.content_digest is None
-        assert any(
-            (finding.code, finding.reason, finding.position)
-            == ("index_claim_failed", "index_directory", 3)
+        assert not any(
+            (finding.code, finding.reason) == ("index_claim_failed", "index_directory")
             for finding in result.findings
         )
+        assert {
+            (finding.position, finding.reason)
+            for finding in result.findings
+            if finding.code == "index_claim_failed"
+        } <= {(3, "index_digest")}
+
+
+def test_index_statistics_key_predicates_by_the_segments_term_ids() -> None:
+    # A repeated term takes one pool entry but two ids of the segment, so the
+    # predicate is counted under the id its row carries, as the writer keys it.
+    writer = SegmentWriter(collect_index=True)
+    writer.append(
+        1,
+        *encode_terms(
+            [IriTerm(text) for text in (b"urn:s", b"urn:s", b"urn:p", b"urn:o")]
+        ),
+    )
+    writer.append(*encode_rows([QuadRow(0, 2, 3)]))
+    writer.commit()
+    writer.append_index(IndexStatistics(1, 0, 0), content_digest=None)
+    result = read_content(writer.to_bytes())
+    assert not any(
+        (finding.code, finding.reason) == ("index_claim_failed", "index_directory")
+        for finding in result.findings
+    )
 
 
 def test_closing_index_checks_digest_claims_after_a_transparent_stop() -> None:
