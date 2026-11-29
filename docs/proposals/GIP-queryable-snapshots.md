@@ -283,9 +283,10 @@ with the outcome `failed`.
    block with the reason `withheld`, and no evidence. Verify its `identity` (step 4), then check only
    that it is an array `[1, snapshot_version: uint, ...]`; a `snapshot_version` other than `1` gives `unsupported` with the
    reason `version`, whatever the rest of its shape. Apply the full `structure` check to a manifest of version `1` only.
-   Then a law, variant or audience the reader does not implement, or a query of an order the manifest does not hold gives `unsupported` with the
-   reason `version`, `projection`, `audience` or `order`; a pattern that no order of the manifest serves gives `unsupported`
-   with the reason `pattern`.
+   Then a law or variant outside the reader's claim gives `unsupported` with the reason `projection`, an audience outside it
+   gives `unsupported` with the reason `audience`, a query of an order the manifest does not hold gives `unsupported` with the
+   reason `order`, and a pattern that no order of the manifest serves gives `unsupported` with the reason `pattern`. THE CLAIM of a reader is the set of laws, variants and audiences it implements,
+   declared in its implementation claim (P7 section 5).
 3. DESCENT. Visit the root, then each level below it. At each level, visit the deciding children of every verified directory
    of the level above, in key order. A block that the reader cannot obtain is MISSING: its identity is recorded with the
    reason `withheld`, and no block below it is visited. A block whose `length` exceeds `bytes_per_block`, or that would make
@@ -404,14 +405,14 @@ names its expected outcome:
 
 Step 4 checks only the blocks that a query visits. The three undetected cases (a false fence, a false count and an omitted row)
 pass every check for the query they record, and only certification against the source (4.7) finds the false snapshot. The
-vectors leave out the cases that the text does not decide: a variant that a reader does not implement. The index of the vectors records each gap.
+vectors leave out no case that the text decides. The index of the vectors records each gap that remains.
 
 ## 7. Affected engines and implementation plan
 
 1. Adopt the format of section 4 and the entry `snapshot/spog-public`.
 2. Implement the construction, certification and the query procedure in the Rust and Python engines first, each checked
    against the vectors and against the other.
-3. Add the remaining vectors of section 11 and the remaining engines.
+3. Add the remaining engines.
 4. On adoption, move the text into a new normative part and the vectors into its corpus directory (section 9).
 
 ## 8. Security and privacy considerations
@@ -484,8 +485,6 @@ The following remain requirements of the capability and are not settled by this 
 - RICHER VIEWS AND METADATA. Annotation counts, typed values, blob and state bindings, suppression history, a dataset
   description, label and full-text lookup, statistics and summaries. An approximate summary may guide planning but may
   exclude a candidate from an exact answer only under certified conservative bounds.
-- VECTORS BEFORE ADOPTION. The cases that the text of 4.9 leaves open: which variants of the law a reader
-  implements.
 
 ## 12. Review findings this proposal settles
 

@@ -94,6 +94,53 @@
    ]
   },
   {
+   "label": "unsupported-variant",
+   "note": "a manifest of version 1 whose projection is the law 1 and the variant 2 (whole): a variant outside the set that the reader's claim declares is unsupported with the reason projection",
+   "input_file": "outcomes/unsupported-variant.bin",
+   "read": {
+    "pin": "07b7b54d3b8a0cb4c4a2d2dab3692a502a4d5d3195be923b3177e542a4f4ed64",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "820402",
+   "outcome": "unsupported/projection",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "07b7b54d3b8a0cb4c4a2d2dab3692a502a4d5d3195be923b3177e542a4f4ed64"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=1257-1289",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "07b7b54d3b8a0cb4c4a2d2dab3692a502a4d5d3195be923b3177e542a4f4ed64"
+    }
+   ]
+  },
+  {
    "label": "unsupported-audience",
    "note": "a manifest of version 1 whose audience is 2: an audience that the reader does not implement is unsupported with the reason audience",
    "input_file": "outcomes/unsupported-audience.bin",

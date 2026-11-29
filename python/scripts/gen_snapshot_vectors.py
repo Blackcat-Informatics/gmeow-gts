@@ -67,6 +67,9 @@ SNAPSHOT_VERSION = 1
 HASH_BLAKE3_256 = 1
 LAW_P3_10A = 1
 VARIANT_VISIBLE = 1
+VARIANT_WHOLE = 2
+# The variants of the law that the reader's claim declares: `visible` only.
+READER_VARIANTS = frozenset((VARIANT_VISIBLE,))
 AUDIENCE_PUBLIC = 1
 ORDER_SPOG = 1
 BLOCK_MANIFEST, BLOCK_DIRECTORY, BLOCK_PAGE = 1, 2, 3
@@ -193,7 +196,8 @@ the queries that the reader's checks fail (`failed/fence`, `failed/count`, \
 omitted row), `replaced-page` and `replaced-manifest` (`failed/identity`), \
 `trailer-tag` and `trailer-range` (`failed/trailer`) |
 | `outcomes/` | built and matches | `unsupported-version.bin`, \
-`unsupported-projection.bin` and `unsupported-audience.bin` are objects with a \
+`unsupported-projection.bin`, `unsupported-variant.bin` and \
+`unsupported-audience.bin` are objects with a \
 changed manifest, and `snapshot-6x16.bin` is a snapshot with the layout `[6, 16]`. \
 Cases: one `unsupported` case for each reason (`version`, `projection`, `audience`, \
 `order`, `pattern`), `capacity-block`, `capacity-blocks`, `capacity-manifest`, \
@@ -228,9 +232,6 @@ evidence.
 - The case `capacity-blocks` counts the manifest among the blocks obtained, because \
 4.1 calls it a block and section 8 bounds the blocks read after the trailer by \
 `blocks_per_query`; step 3 does not restate that the manifest counts.
-- Section 4.9 does not say which variants of the law a reader implements. The case \
-`unsupported-projection` changes the law, so it does not depend on that choice; no \
-case changes the variant.
 - The result record of `unsupported` and `failed` has no field for evidence, and 4.8 \
 defines evidence as the deciding blocks obtained and verified. The cases list the \
 blocks that passed every check of step 4, so the manifest of `unsupported-version`, \
@@ -789,7 +790,14 @@ def run(
     if len(manifest) != 9:
         raise failed("structure", pin)
     evidence.append(Fetch("manifest", pin))
-    if manifest[3] != (LAW_P3_10A, VARIANT_VISIBLE):
+    projection = manifest[3]
+    if not (
+        isinstance(projection, list | tuple)
+        and len(projection) == 2
+        and projection[0] == LAW_P3_10A
+        and isinstance(projection[1], int)
+        and projection[1] in READER_VARIANTS
+    ):
         raise unsupported("projection")
     if manifest[4] != (AUDIENCE_PUBLIC,):
         raise unsupported("audience")
@@ -1999,7 +2007,10 @@ def outcomes_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
     slots_b = subject_slots(iri("b"))
 
     def unsupported_manifest(
-        name: str, note: str, change: Callable[[Value], Value]
+        name: str,
+        note: str,
+        change: Callable[[Value], Value],
+        reason: str | None = None,
     ) -> None:
         def forge(kind: str, ordinal: int, value: Value) -> Value | bytes:
             return change(value) if kind == "manifest" else value
@@ -2015,7 +2026,7 @@ def outcomes_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
                 note,
                 slots_b,
                 snapshot_file=file,
-                expect=f"unsupported/{name}",
+                expect=f"unsupported/{reason or name}",
             )
         )
 
@@ -2031,6 +2042,14 @@ def outcomes_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
         "a manifest of version 1 whose projection law is 2: a law that the reader "
         "does not implement is unsupported with the reason projection",
         lambda v: (*v[:3], (2, VARIANT_VISIBLE), *v[4:]),
+    )
+    unsupported_manifest(
+        "variant",
+        "a manifest of version 1 whose projection is the law 1 and the variant 2 "
+        "(whole): a variant outside the set that the reader's claim declares is "
+        "unsupported with the reason projection",
+        lambda v: (*v[:3], (LAW_P3_10A, VARIANT_WHOLE), *v[4:]),
+        reason="projection",
     )
     unsupported_manifest(
         "audience",
