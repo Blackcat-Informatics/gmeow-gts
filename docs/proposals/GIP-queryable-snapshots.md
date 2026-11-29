@@ -380,15 +380,29 @@ The file `snapshot-embedded.bin` carries the same snapshot as a GTS segment: one
 snapshot object, each naming the block's identity as its unit digest with no media type, then a commit. It records one
 candidate packing for embedded delivery; how a reader finds the manifest inside a segment stays open (section 11).
 
-The vectors cover no blank node, no triple term, no verification failure, no capacity outcome and no hierarchy of more than
-one directory level. Section 11 lists them as required before adoption.
+Five more entries stand beside it, each in its own directory with its own `snapshot.json` in the same form, and each case
+names its expected outcome:
+
+| entry | content | cases |
+|---|---|---|
+| `blank-nodes` | a source with blank nodes, a blank node in the default graph and in two named graphs, a triple term and a triple term nested in one | `certify`; exact queries by an IRI, by the blank node and by the nested triple term, whose rows carry them |
+| `layouts` | the base dataset in the layouts `[3, 16]` and `[2, 3]` | the two snapshot identities differ; the dataset digest, the state name and the answers are equal |
+| `high-degree` | one subject of ten rows over six pages and three directories of level 1 under a root of level 2 | an exact query of every row once, one of a bound prefix of two components, the left neighbour of a run, an absence between runs, and a withheld directory (`incomplete`) |
+| `hostile` | snapshots whose blocks all verify against their own identities and are not the construction (a false fence, a false count, an omitted row, a non-deterministic block), a bad trailer, and a holder that replaces a block | each is `not certified` against the source; a query that meets a false fence or count is `failed` with `fence` or `count`, one that does not is `exact` (an omitted row always is); a non-deterministic block is `failed` with `structure`, a replaced page or manifest `failed` with `identity`, a trailer with another tag or a manifest range that does not end at the trailer `failed` with `trailer` |
+| `outcomes` | `unsupported` for each reason, `incomplete` with the missing reason `capacity` for a block over `bytes_per_block` and for a query over `blocks_per_query`, a withheld manifest, and a truncated and a stale block | `version`, `projection`, `audience`, `order`, `pattern`; `capacity` of the root, of a page and of the fourth block; the pin as the one missing block; `failed` with `identity` for the truncated and the stale block |
+
+Step 4 checks only the blocks that a query visits. The three undetected cases (a false fence, a false count and an omitted row)
+pass every check for the query they record, and only certification against the source (4.7) finds the false snapshot. The
+vectors leave out the cases that the text does not decide: a manifest
+over `bytes_per_block`, a variant that a reader does not implement, and a withheld trailer. The index of the vectors records
+each gap.
 
 ## 7. Affected engines and implementation plan
 
 1. Adopt the format of section 4 and the entry `snapshot/spog-public`.
 2. Implement the construction, certification and the query procedure in the Rust and Python engines first, each checked
    against the vectors and against the other.
-3. Add the negative vectors of section 11 and the remaining engines.
+3. Add the remaining vectors of section 11 and the remaining engines.
 4. On adoption, move the text into a new normative part and the vectors into its corpus directory (section 9).
 
 ## 8. Security and privacy considerations
@@ -409,8 +423,8 @@ it adds a CBOR layout that a reader decodes from an untrusted holder.
 - DIAGNOSTICS. Every failure names its check and, but for the trailer, its block identity.
 - DISCLOSURE. A public snapshot holds the projection of a public state and nothing else. Its directory discloses the
   quad count and the keys at the fences, both of which are part of that public projection.
-- HOSTILE INPUTS. Before adoption the vectors add a replaced block, a non-deterministic block, a false fence and a false
-  count (section 11).
+- HOSTILE INPUTS. The vectors hold a replaced block, a non-deterministic block, a false fence, a false count and an omitted
+  row (section 6).
 
 ## 9. Migration plan and release milestone
 
@@ -453,16 +467,15 @@ The following remain requirements of the capability and are not settled by this 
   snapshot identity and the scope, and its validation under caller-supplied trust.
 - IMMUTABLE SHARD SETS. Identification of a set of snapshots as shards of one dataset, snapshot pinning of the set and
   coverage of its partitions beyond the rule of 4.8.
-- TRANSPORT OUTCOMES. Changed validators during a read, truncated ranges, a stale cached block and mixed representations,
-  beyond the `identity` failure and the `withheld` record that this proposal defines.
+- TRANSPORT OUTCOMES. Changed validators during a read and mixed representations, for which the text defines no outcome beyond
+  the identity failure and the `withheld` record. A truncated range and a stale cached block are the identity failure.
 - RECIPIENT AUDIENCES. Sealed snapshots: bootstrap and range access for recipients, a sealed inner type for derived data,
   one index per key index, and the clear metadata that P8 10.2 and P8-53 now forbid. Each needs an explicit amendment of P8.
 - RICHER VIEWS AND METADATA. Annotation counts, typed values, blob and state bindings, suppression history, a dataset
   description, label and full-text lookup, statistics and summaries. An approximate summary may guide planning but may
   exclude a candidate from an exact answer only under certified conservative bounds.
-- VECTORS BEFORE ADOPTION. Blank nodes and nested triple terms, two layouts of one dataset, a high-degree key across several
-  pages and directories, a false fence, an omitted row and a false count in authentic blocks, a replaced and a
-  non-deterministic block, the capacity outcomes, and each `unsupported` reason.
+- VECTORS BEFORE ADOPTION. The cases that the text of 4.9 leaves open: a manifest over `bytes_per_block`, which variants of
+  the law a reader implements, and the unobtainable trailer.
 
 ## 12. Review findings this proposal settles
 

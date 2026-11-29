@@ -1,0 +1,1036 @@
+{
+ "name": "snapshot/hostile",
+ "section": "GIP queryable snapshots",
+ "status": "built and matches",
+ "note": "snapshot objects whose blocks all verify against their own identity chain but that are not the construction of source.bin, and a holder that serves other bytes: a reader that holds only the snapshot applies the checks of step 4, and a certifier compares the snapshot identity with the construction",
+ "cases": [
+  {
+   "label": "false-fence-certify",
+   "note": "the snapshot whose root gives the second page a fence that is the key of its second row, not of its first: every block verifies against its own identity, and the snapshot is not the construction",
+   "source_file": "source.bin",
+   "snapshot_file": "hostile/false-fence.bin",
+   "inputs": {
+    "projection": "visible",
+    "audience": "public",
+    "page_rows": 3,
+    "fanout": 16
+   },
+   "result": {
+    "outcome": "not certified",
+    "snapshot_identity": "ffcdbd23648dc32f1f0e321b84233e5a86ff2228fa4aaabd0bd9c0a4e74927d5",
+    "construction_identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "blocks_not_constructed": [
+     {
+      "kind": "directory",
+      "identity": "84e2509a36f0fd88f06daf6b5be54bd3c67c9ee6e15542895703948546b8c208"
+     },
+     {
+      "kind": "manifest",
+      "identity": "ffcdbd23648dc32f1f0e321b84233e5a86ff2228fa4aaabd0bd9c0a4e74927d5"
+     }
+    ]
+   }
+  },
+  {
+   "label": "false-fence-detected",
+   "note": "the subject b needs the second page: the page begins with a row below its fence, so the fence check of step 4 fails and names that page",
+   "input_file": "hostile/false-fence.bin",
+   "read": {
+    "pin": "ffcdbd23648dc32f1f0e321b84233e5a86ff2228fa4aaabd0bd9c0a4e74927d5",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8305820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761104",
+   "outcome": "failed/fence",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "ffcdbd23648dc32f1f0e321b84233e5a86ff2228fa4aaabd0bd9c0a4e74927d5"
+    },
+    {
+     "kind": "directory",
+     "identity": "84e2509a36f0fd88f06daf6b5be54bd3c67c9ee6e15542895703948546b8c208"
+    },
+    {
+     "kind": "page",
+     "identity": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1241,
+      33
+     ],
+     "http_range": "bytes=1241-1273",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1088,
+      153
+     ],
+     "http_range": "bytes=1088-1240",
+     "served": true,
+     "block": "ffcdbd23648dc32f1f0e321b84233e5a86ff2228fa4aaabd0bd9c0a4e74927d5"
+    },
+    {
+     "range": [
+      793,
+      295
+     ],
+     "http_range": "bytes=793-1087",
+     "served": true,
+     "block": "84e2509a36f0fd88f06daf6b5be54bd3c67c9ee6e15542895703948546b8c208"
+    },
+    {
+     "range": [
+      0,
+      253
+     ],
+     "http_range": "bytes=0-252",
+     "served": true,
+     "block": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    },
+    {
+     "range": [
+      253,
+      263
+     ],
+     "http_range": "bytes=253-515",
+     "served": true,
+     "block": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611"
+    }
+   ],
+   "source_rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/d>",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p2>",
+     "\"y\"@en",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p3>",
+     "<https://example.org/e>",
+     "default"
+    ]
+   ]
+  },
+  {
+   "label": "false-fence-undetected",
+   "note": "the subject e needs the third page only: no deciding block meets the false fence, so the reader reports the exact rows; only certification finds the false fence",
+   "input_file": "hostile/false-fence.bin",
+   "read": {
+    "pin": "ffcdbd23648dc32f1f0e321b84233e5a86ff2228fa4aaabd0bd9c0a4e74927d5",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f65810181018101",
+    "bound_plain": [
+     "<https://example.org/e>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8301818482017568747470733a2f2f6578616d706c652e6f72672f6582017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f61820282017568747470733a2f2f6578616d706c652e6f72672f67835820ffcdbd23648dc32f1f0e321b84233e5a86ff2228fa4aaabd0bd9c0a4e74927d5582084e2509a36f0fd88f06daf6b5be54bd3c67c9ee6e15542895703948546b8c20858206fa8dee5c35d05f50e5b89565972a9e25f833d5ddac272438395fc2b259f5d41",
+   "outcome": "exact",
+   "rows_plain": [
+    [
+     "<https://example.org/e>",
+     "<https://example.org/p1>",
+     "<https://example.org/a>",
+     "<https://example.org/g>"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "ffcdbd23648dc32f1f0e321b84233e5a86ff2228fa4aaabd0bd9c0a4e74927d5"
+    },
+    {
+     "kind": "directory",
+     "identity": "84e2509a36f0fd88f06daf6b5be54bd3c67c9ee6e15542895703948546b8c208"
+    },
+    {
+     "kind": "page",
+     "identity": "6fa8dee5c35d05f50e5b89565972a9e25f833d5ddac272438395fc2b259f5d41"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1241,
+      33
+     ],
+     "http_range": "bytes=1241-1273",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1088,
+      153
+     ],
+     "http_range": "bytes=1088-1240",
+     "served": true,
+     "block": "ffcdbd23648dc32f1f0e321b84233e5a86ff2228fa4aaabd0bd9c0a4e74927d5"
+    },
+    {
+     "range": [
+      793,
+      295
+     ],
+     "http_range": "bytes=793-1087",
+     "served": true,
+     "block": "84e2509a36f0fd88f06daf6b5be54bd3c67c9ee6e15542895703948546b8c208"
+    },
+    {
+     "range": [
+      516,
+      277
+     ],
+     "http_range": "bytes=516-792",
+     "served": true,
+     "block": "6fa8dee5c35d05f50e5b89565972a9e25f833d5ddac272438395fc2b259f5d41"
+    }
+   ],
+   "source_rows_plain": [
+    [
+     "<https://example.org/e>",
+     "<https://example.org/p1>",
+     "<https://example.org/a>",
+     "<https://example.org/g>"
+    ]
+   ]
+  },
+  {
+   "label": "false-count-certify",
+   "note": "the snapshot whose root gives the first page one row too many and the second one too few, so that the sum is the quad count: every block verifies, and the snapshot is not the construction",
+   "source_file": "source.bin",
+   "snapshot_file": "hostile/false-count.bin",
+   "inputs": {
+    "projection": "visible",
+    "audience": "public",
+    "page_rows": 3,
+    "fanout": 16
+   },
+   "result": {
+    "outcome": "not certified",
+    "snapshot_identity": "c87cf6e0741dcc235b55f0d10f636a50af4fa7643b91ebed61986ff204c29969",
+    "construction_identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "blocks_not_constructed": [
+     {
+      "kind": "directory",
+      "identity": "f559a1cca2ef3a379e17c56cd1b40dec3c3e965782b76efb46c7f31080216930"
+     },
+     {
+      "kind": "manifest",
+      "identity": "c87cf6e0741dcc235b55f0d10f636a50af4fa7643b91ebed61986ff204c29969"
+     }
+    ]
+   }
+  },
+  {
+   "label": "false-count-detected",
+   "note": "the subject a needs the first page: it holds three rows and its entry counts four, so the count check of step 4 fails and names that page",
+   "input_file": "hostile/false-count.bin",
+   "read": {
+    "pin": "c87cf6e0741dcc235b55f0d10f636a50af4fa7643b91ebed61986ff204c29969",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f61810181018101",
+    "bound_plain": [
+     "<https://example.org/a>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8305820258209b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a05",
+   "outcome": "failed/count",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "c87cf6e0741dcc235b55f0d10f636a50af4fa7643b91ebed61986ff204c29969"
+    },
+    {
+     "kind": "directory",
+     "identity": "f559a1cca2ef3a379e17c56cd1b40dec3c3e965782b76efb46c7f31080216930"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=1257-1289",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "c87cf6e0741dcc235b55f0d10f636a50af4fa7643b91ebed61986ff204c29969"
+    },
+    {
+     "range": [
+      793,
+      311
+     ],
+     "http_range": "bytes=793-1103",
+     "served": true,
+     "block": "f559a1cca2ef3a379e17c56cd1b40dec3c3e965782b76efb46c7f31080216930"
+    },
+    {
+     "range": [
+      0,
+      253
+     ],
+     "http_range": "bytes=0-252",
+     "served": true,
+     "block": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    }
+   ],
+   "source_rows_plain": [
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p1>",
+     "<https://example.org/b>",
+     "default"
+    ],
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p2>",
+     "\"x\"^^<http://www.w3.org/2001/XMLSchema#string>",
+     "default"
+    ]
+   ]
+  },
+  {
+   "label": "false-count-undetected",
+   "note": "the subject e needs the third page only, whose count is true: the reader reports the exact rows, and only certification finds the false counts",
+   "input_file": "hostile/false-count.bin",
+   "read": {
+    "pin": "c87cf6e0741dcc235b55f0d10f636a50af4fa7643b91ebed61986ff204c29969",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f65810181018101",
+    "bound_plain": [
+     "<https://example.org/e>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8301818482017568747470733a2f2f6578616d706c652e6f72672f6582017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f61820282017568747470733a2f2f6578616d706c652e6f72672f67835820c87cf6e0741dcc235b55f0d10f636a50af4fa7643b91ebed61986ff204c299695820f559a1cca2ef3a379e17c56cd1b40dec3c3e965782b76efb46c7f3108021693058206fa8dee5c35d05f50e5b89565972a9e25f833d5ddac272438395fc2b259f5d41",
+   "outcome": "exact",
+   "rows_plain": [
+    [
+     "<https://example.org/e>",
+     "<https://example.org/p1>",
+     "<https://example.org/a>",
+     "<https://example.org/g>"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "c87cf6e0741dcc235b55f0d10f636a50af4fa7643b91ebed61986ff204c29969"
+    },
+    {
+     "kind": "directory",
+     "identity": "f559a1cca2ef3a379e17c56cd1b40dec3c3e965782b76efb46c7f31080216930"
+    },
+    {
+     "kind": "page",
+     "identity": "6fa8dee5c35d05f50e5b89565972a9e25f833d5ddac272438395fc2b259f5d41"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=1257-1289",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "c87cf6e0741dcc235b55f0d10f636a50af4fa7643b91ebed61986ff204c29969"
+    },
+    {
+     "range": [
+      793,
+      311
+     ],
+     "http_range": "bytes=793-1103",
+     "served": true,
+     "block": "f559a1cca2ef3a379e17c56cd1b40dec3c3e965782b76efb46c7f31080216930"
+    },
+    {
+     "range": [
+      516,
+      277
+     ],
+     "http_range": "bytes=516-792",
+     "served": true,
+     "block": "6fa8dee5c35d05f50e5b89565972a9e25f833d5ddac272438395fc2b259f5d41"
+    }
+   ],
+   "source_rows_plain": [
+    [
+     "<https://example.org/e>",
+     "<https://example.org/p1>",
+     "<https://example.org/a>",
+     "<https://example.org/g>"
+    ]
+   ]
+  },
+  {
+   "label": "omitted-row-certify",
+   "note": "the snapshot of a projection that lacks the sixth quad: its pages, fences and counts agree with each other and with the manifest, and the snapshot is not the construction",
+   "source_file": "source.bin",
+   "snapshot_file": "hostile/omitted-row.bin",
+   "inputs": {
+    "projection": "visible",
+    "audience": "public",
+    "page_rows": 3,
+    "fanout": 16
+   },
+   "result": {
+    "outcome": "not certified",
+    "snapshot_identity": "2d311a4d883c331b36eda2cd4fcfdf03518f3b72315c3bb5b8a5ff134b7fdfd4",
+    "construction_identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "blocks_not_constructed": [
+     {
+      "kind": "page",
+      "identity": "135a7ffed19183854cead5c5fc23ca30b90a105f1a9b36c81b63d2d1e9072b3d"
+     },
+     {
+      "kind": "page",
+      "identity": "8fbe8f42fb47a758f74b7375bb0a4300ae3b40dc151a5d797779828f45dea141"
+     },
+     {
+      "kind": "directory",
+      "identity": "95afb88e00e11930ad4f7a4e58100f7a6693a75f2e295b119d829d57e2faee30"
+     },
+     {
+      "kind": "manifest",
+      "identity": "2d311a4d883c331b36eda2cd4fcfdf03518f3b72315c3bb5b8a5ff134b7fdfd4"
+     }
+    ]
+   }
+  },
+  {
+   "label": "omitted-row-undetected",
+   "note": "the subject b: every check of step 4 passes, and the result is exact with three rows where the source holds four; only certification against the source finds the omission",
+   "input_file": "hostile/omitted-row.bin",
+   "read": {
+    "pin": "2d311a4d883c331b36eda2cd4fcfdf03518f3b72315c3bb5b8a5ff134b7fdfd4",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8301838482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f6381018482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f64820282017568747470733a2f2f6578616d706c652e6f72672f678482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f7032840261790262656e820282017568747470733a2f2f6578616d706c652e6f72672f678458202d311a4d883c331b36eda2cd4fcfdf03518f3b72315c3bb5b8a5ff134b7fdfd4582095afb88e00e11930ad4f7a4e58100f7a6693a75f2e295b119d829d57e2faee3058209b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a5820135a7ffed19183854cead5c5fc23ca30b90a105f1a9b36c81b63d2d1e9072b3d",
+   "outcome": "exact",
+   "rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/d>",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p2>",
+     "\"y\"@en",
+     "<https://example.org/g>"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "2d311a4d883c331b36eda2cd4fcfdf03518f3b72315c3bb5b8a5ff134b7fdfd4"
+    },
+    {
+     "kind": "directory",
+     "identity": "95afb88e00e11930ad4f7a4e58100f7a6693a75f2e295b119d829d57e2faee30"
+    },
+    {
+     "kind": "page",
+     "identity": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    },
+    {
+     "kind": "page",
+     "identity": "135a7ffed19183854cead5c5fc23ca30b90a105f1a9b36c81b63d2d1e9072b3d"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1202,
+      33
+     ],
+     "http_range": "bytes=1202-1234",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1049,
+      153
+     ],
+     "http_range": "bytes=1049-1201",
+     "served": true,
+     "block": "2d311a4d883c331b36eda2cd4fcfdf03518f3b72315c3bb5b8a5ff134b7fdfd4"
+    },
+    {
+     "range": [
+      717,
+      332
+     ],
+     "http_range": "bytes=717-1048",
+     "served": true,
+     "block": "95afb88e00e11930ad4f7a4e58100f7a6693a75f2e295b119d829d57e2faee30"
+    },
+    {
+     "range": [
+      0,
+      253
+     ],
+     "http_range": "bytes=0-252",
+     "served": true,
+     "block": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    },
+    {
+     "range": [
+      253,
+      263
+     ],
+     "http_range": "bytes=253-515",
+     "served": true,
+     "block": "135a7ffed19183854cead5c5fc23ca30b90a105f1a9b36c81b63d2d1e9072b3d"
+    }
+   ],
+   "source_rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/d>",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p2>",
+     "\"y\"@en",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p3>",
+     "<https://example.org/e>",
+     "default"
+    ]
+   ]
+  },
+  {
+   "label": "non-deterministic-certify",
+   "note": "the snapshot whose second page is written with a two-byte head for its array of two items: the page decodes to the same value, its identity is that of the bytes written, and the encoding is not the deterministic one",
+   "source_file": "source.bin",
+   "snapshot_file": "hostile/non-deterministic.bin",
+   "inputs": {
+    "projection": "visible",
+    "audience": "public",
+    "page_rows": 3,
+    "fanout": 16
+   },
+   "result": {
+    "outcome": "not certified",
+    "snapshot_identity": "c6b62a8ae2adb737f5dc63afff0358962846b18c27ca487c21001ab91522fab2",
+    "construction_identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "blocks_not_constructed": [
+     {
+      "kind": "page",
+      "identity": "4bac8ba526f20dda9c8bb0eb0f6a7b342a55f302903f42be7982e9491d82f96b"
+     },
+     {
+      "kind": "directory",
+      "identity": "555b7a557d37d093d628d3ac50d8da4b7bbedc649a0f1b33c62e976d801d09d4"
+     },
+     {
+      "kind": "manifest",
+      "identity": "c6b62a8ae2adb737f5dc63afff0358962846b18c27ca487c21001ab91522fab2"
+     }
+    ]
+   }
+  },
+  {
+   "label": "non-deterministic-structure",
+   "note": "the subject b needs the second page: its identity verifies, its bytes are not one deterministic encoding, so the structure check fails and names it",
+   "input_file": "hostile/non-deterministic.bin",
+   "read": {
+    "pin": "c6b62a8ae2adb737f5dc63afff0358962846b18c27ca487c21001ab91522fab2",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8305820258204bac8ba526f20dda9c8bb0eb0f6a7b342a55f302903f42be7982e9491d82f96b03",
+   "outcome": "failed/structure",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "c6b62a8ae2adb737f5dc63afff0358962846b18c27ca487c21001ab91522fab2"
+    },
+    {
+     "kind": "directory",
+     "identity": "555b7a557d37d093d628d3ac50d8da4b7bbedc649a0f1b33c62e976d801d09d4"
+    },
+    {
+     "kind": "page",
+     "identity": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1258,
+      33
+     ],
+     "http_range": "bytes=1258-1290",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1105,
+      153
+     ],
+     "http_range": "bytes=1105-1257",
+     "served": true,
+     "block": "c6b62a8ae2adb737f5dc63afff0358962846b18c27ca487c21001ab91522fab2"
+    },
+    {
+     "range": [
+      794,
+      311
+     ],
+     "http_range": "bytes=794-1104",
+     "served": true,
+     "block": "555b7a557d37d093d628d3ac50d8da4b7bbedc649a0f1b33c62e976d801d09d4"
+    },
+    {
+     "range": [
+      0,
+      253
+     ],
+     "http_range": "bytes=0-252",
+     "served": true,
+     "block": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    },
+    {
+     "range": [
+      253,
+      264
+     ],
+     "http_range": "bytes=253-516",
+     "served": true,
+     "block": "4bac8ba526f20dda9c8bb0eb0f6a7b342a55f302903f42be7982e9491d82f96b"
+    }
+   ],
+   "source_rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/d>",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p2>",
+     "\"y\"@en",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p3>",
+     "<https://example.org/e>",
+     "default"
+    ]
+   ]
+  },
+  {
+   "label": "replaced-page",
+   "note": "the holder serves, for the second page, bytes of the same length with one changed text byte: the identity check fails and names the page, and no row of the replaced block is used",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [],
+    "replaced": {
+     "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611": "8203838482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f78820282017568747470733a2f2f6578616d706c652e6f72672f678482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f7032840261790262656e820282017568747470733a2f2f6578616d706c652e6f72672f678482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703382017568747470733a2f2f6578616d706c652e6f72672f658101"
+    }
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8305820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102",
+   "outcome": "failed/identity",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "kind": "directory",
+     "identity": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "kind": "page",
+     "identity": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=1257-1289",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "range": [
+      793,
+      311
+     ],
+     "http_range": "bytes=793-1103",
+     "served": true,
+     "block": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "range": [
+      0,
+      253
+     ],
+     "http_range": "bytes=0-252",
+     "served": true,
+     "block": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    },
+    {
+     "range": [
+      253,
+      263
+     ],
+     "http_range": "bytes=253-515",
+     "served": true,
+     "block": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+     "served_length": 263
+    }
+   ],
+   "source_rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/d>",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p2>",
+     "\"y\"@en",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p3>",
+     "<https://example.org/e>",
+     "default"
+    ]
+   ]
+  },
+  {
+   "label": "replaced-manifest",
+   "note": "the holder serves, for the manifest range, bytes with one changed byte of the state name: the identity check against the pin fails and names the pin",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [],
+    "replaced": {
+     "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8": "8901018201582086c9d39e2de2c6b63c9f949e4f6d3982e89aad132aea9441b1078e3ab5ad92408201018101820958204bba9ac6e7c0a39d5890eb1635ebd1816508d8c77a125702895a2ad6eaff3cd28182017568747470733a2f2f6578616d706c652e6f72672f68820310818301018358206a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624190319190137"
+    }
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "830582025820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f802",
+   "outcome": "failed/identity",
+   "rows_plain": [],
+   "evidence": [],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=1257-1289",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+     "served_length": 153
+    }
+   ],
+   "source_rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/d>",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p2>",
+     "\"y\"@en",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p3>",
+     "<https://example.org/e>",
+     "default"
+    ]
+   ]
+  },
+  {
+   "label": "trailer-tag",
+   "note": "the last 33 bytes carry another text than the tag: they are not a trailer, and the outcome is failed with the reason trailer and no block",
+   "input_file": "hostile/trailer-tag.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8305810101",
+   "outcome": "failed/trailer",
+   "rows_plain": [],
+   "evidence": [],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=1257-1289",
+     "served": true,
+     "block": null
+    }
+   ],
+   "source_rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/d>",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p2>",
+     "\"y\"@en",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p3>",
+     "<https://example.org/e>",
+     "default"
+    ]
+   ]
+  },
+  {
+   "label": "trailer-range",
+   "note": "the trailer is well formed but its manifest range ends one byte before the first byte of the trailer: the outcome is failed with the reason trailer and no block",
+   "input_file": "hostile/trailer-range.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8305810101",
+   "outcome": "failed/trailer",
+   "rows_plain": [],
+   "evidence": [],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=1257-1289",
+     "served": true,
+     "block": null
+    }
+   ],
+   "source_rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/d>",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p2>",
+     "\"y\"@en",
+     "<https://example.org/g>"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p3>",
+     "<https://example.org/e>",
+     "default"
+    ]
+   ]
+  }
+ ]
+}
