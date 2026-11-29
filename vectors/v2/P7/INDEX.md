@@ -88,7 +88,7 @@
 | `read/integrity/parity-ignored` | built and matches | a canonical file whose final parity frame has one byte of its table digest altered: the one finding of the frame is parity_damaged at position 7, its link state is broken, its payload state verified and its fold state not_content, the segment reports unprotected_tail with offset 12 and length 941, the stream after the header, and integrity is intact, since a transparent frame does not enter it; the canonical check stays verified at the structure and labelling levels and the storage level differs, with no canonical_violated |
 | `canonical/check/verified` | built and matches | 7.4, the first result: a canonical file read by a reader that holds the reference encoder (10 bytes) |
 | `canonical/check/no-encoder` | built and matches | 7.4, the second result: the same file, no reference encoder held (11 bytes) |
-| `canonical/check/where-it-stands` | built and matches | P7 4.6 WHERE A DIFFERENCE STANDS, P7-41: one file of two segments (2045 bytes); the other files that the case names are not stored |
+| `canonical/check/where-it-stands` | built and matches | P7 4.6 WHERE A DIFFERENCE STANDS, P7-41: one claimed segment of one file (2045 bytes), read by a reader that holds the reference encoder: the structure and labelling levels fail with the first difference at [frame_sequence, 4], and the storage level is verified by the per-frame rule of P7 4.4 |
 | `read/torn-tail` | built and matches | 7.2: the file of 7.1 followed by 8b 02 0e; the 256 bytes of the result |
 | `canonical/compaction/held` | built and matches | [2, opaque_term, absent]: a fold with an unreadable term in a row |
 | `canonical/compaction/refused` | built and matches | [2, labelling_refused, present(refusal_width)] |
