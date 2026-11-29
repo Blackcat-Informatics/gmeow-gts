@@ -6,7 +6,7 @@ import cbor2
 from zstandard import ZstdCompressor
 
 from ._zstd import ZSTD_CODEC, compressed_payload, reference_compressor
-from .frame import _PARITY, Frame, _stored_check
+from .frame import _COMMIT, _PARITY, Frame, _stored_check
 from .header import DecodedHeader
 from .items import Item, encode_locator, encode_offsets
 from .parity_write import _place_parity
@@ -15,6 +15,7 @@ from .reader import WireSegment
 _INDEX = 15
 _FRAME_HEAD = b"\x8b\x02"
 _PLAIN_STORAGE = b"\x81\x01"
+_NO_SIGNATURES = b"\x80"
 
 
 def storage_verified(data: bytes, segment: WireSegment) -> bool:
@@ -23,9 +24,11 @@ def storage_verified(data: bytes, segment: WireSegment) -> bool:
     The canonical bytes are those of steps 13 to 15 of P7 4.3 over the segment's own
     frames: each frame's storage and payload by the storage choice of P7 4.2 with the
     reference encoder, the parity frames of P5, the `offsets` item and the locator.
-    The identity fields, the identifier and the `signatures` list of each frame are
-    kept as stored. A frame whose payload is not verified has no decoded payload to
-    encode, so the level does not verify. The caller holds the reference encoder.
+    The identity fields and the identifier of each frame are kept as stored. The last
+    `commit` frame keeps its stored `signatures` list and every other frame has an
+    empty one, as steps 10 to 12 of P7 4.3 write them. A frame whose payload is not
+    verified has no decoded payload to encode, so the level does not verify. The
+    caller holds the reference encoder.
     """
     items = segment.items
     if not items or not all(isinstance(item, Item) for item in items):
@@ -40,6 +43,12 @@ def storage_verified(data: bytes, segment: WireSegment) -> bool:
     ):
         return False
     frames = {frame.position: frame for frame in segment.frames}
+    commits = [
+        position
+        for position, frame in frames.items()
+        if isinstance(frame.envelope, Frame) and frame.envelope.frame_type == _COMMIT
+    ]
+    last_commit = max(commits, default=None)
     compressor = reference_compressor()
     rebuilt = [data[header.offset : header.end]]
     closing_index: int | None = None
@@ -60,9 +69,15 @@ def storage_verified(data: bytes, segment: WireSegment) -> bool:
             return False
         if envelope.frame_type == _INDEX:
             closing_index = len(rebuilt)
-        stored = data[item.offset : item.end]
+        signatures = (
+            data[item.end - envelope.encoded_signatures_size : item.end]
+            if position == last_commit
+            else _NO_SIGNATURES
+        )
         rebuilt.append(
-            _canonical_frame(envelope, bytes(frame.payload.decoded), stored, compressor)
+            _canonical_frame(
+                envelope, bytes(frame.payload.decoded), signatures, compressor
+            )
         )
     if closing_index is None:
         return False
@@ -77,7 +92,7 @@ def storage_verified(data: bytes, segment: WireSegment) -> bool:
 
 
 def _canonical_frame(
-    envelope: Frame, decoded: bytes, stored: bytes, compressor: ZstdCompressor
+    envelope: Frame, decoded: bytes, signatures: bytes, compressor: ZstdCompressor
 ) -> bytes:
     """Encode one frame with the storage choice of P7 4.2 for its decoded payload."""
     compressed = compressed_payload(decoded, compressor)
@@ -86,7 +101,6 @@ def _canonical_frame(
         if compressed is None
         else cbor2.dumps([2, ZSTD_CODEC, _stored_check(ZSTD_CODEC, compressed)])
     )
-    signatures = stored[len(stored) - envelope.encoded_signatures_size :]
     return b"".join(
         (
             _FRAME_HEAD,
