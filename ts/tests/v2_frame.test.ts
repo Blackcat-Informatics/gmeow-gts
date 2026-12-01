@@ -34,6 +34,28 @@ test("every frame of a corpus input decodes and ends where its item ends", () =>
     }
 });
 
+test("the last compared signature octet decides envelope order", () => {
+    for (const octet of [3373, 3374]) {
+        const input = readFileSync(
+            new URL(`../P6/sig-order-prefix.byte-${octet}.bin`, P7),
+        );
+        const walk = new ItemWalk(input, Number.MAX_SAFE_INTEGER);
+        const header = walk.take();
+        assert.ok(header);
+        const start = header.end;
+        if (octet === 3373) {
+            assert.equal(decodeFrame(input, start, 1n).signatures.length, 3);
+        } else {
+            assert.throws(
+                () => decodeFrame(input, start, 1n),
+                (error: unknown) =>
+                    error instanceof FrameError &&
+                    error.reason === "unordered_or_repeated",
+            );
+        }
+    }
+});
+
 test("a frame cut short is refused as a wrong length where the bytes run out", () => {
     const [first] = frameBoundaries();
     assert.ok(first !== undefined);

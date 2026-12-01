@@ -77,6 +77,8 @@ test("frame envelope validation preserves the first field error", () => {
         ["P1/stored-check-short", "wrong_length"],
         ["P1/frame-unknown-content-bad-utf8", "wrong_type"],
         ["P1/frame-storage-tag-newer", undefined],
+        ["P6/sig-order-prefix.byte-3373", undefined],
+        ["P6/sig-order-prefix.byte-3374", "unordered_or_repeated"],
         ["P6/sig-list-grammar-first", "wrong_length"],
         ["P6/sig-list-unordered", "unordered_or_repeated"],
         ["P6/sig-duplicate-records", "unordered_or_repeated"],

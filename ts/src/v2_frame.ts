@@ -8,6 +8,7 @@ import {
     compareBytes,
     Decoder,
     HeaderError,
+    signatureOrderKey,
     type HeaderReason,
 } from "./v2_decoder.js";
 
@@ -158,7 +159,7 @@ export function readStorage(
     };
 }
 
-/** The signatures list: records of three fields in strictly increasing encoded order. */
+/** The signatures list, in strictly increasing P6 order. */
 export function readSignatures(decoder: Decoder, newer: boolean): Signature[] {
     let previous = decoder.bytes.subarray(0, 0);
     const signatures: Signature[] = [];
@@ -169,9 +170,12 @@ export function readSignatures(decoder: Decoder, newer: boolean): Signature[] {
         const algorithm = registryCode(decoder, 2n, newer);
         const keyId = decoder.byteString(32);
         const value = decoder.byteString();
-        const encoded = decoder.bytes.subarray(error.offset, decoder.offset);
-        if (compareBytes(encoded, previous) <= 0) throw error;
-        previous = encoded;
+        const orderKey = signatureOrderKey(
+            decoder.bytes.subarray(error.offset, decoder.offset),
+            value.length,
+        );
+        if (compareBytes(orderKey, previous) <= 0) throw error;
+        previous = orderKey;
         signatures.push({ algorithm, keyId, value });
     }
     return signatures;

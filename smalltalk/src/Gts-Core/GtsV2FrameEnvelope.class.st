@@ -186,7 +186,7 @@ GtsV2FrameEnvelope >> checkMediaOption: field [
 
 { #category : #validation }
 GtsV2FrameEnvelope >> checkSignatures: field newer: newer parity: parity [
-	| signatures previous record fields algorithm |
+	| signatures previous record fields algorithm valueStart orderKey |
 	signatures := field list.
 	[ signatures hasNext ] whileTrue: [
 		record := signatures next.
@@ -195,9 +195,10 @@ GtsV2FrameEnvelope >> checkSignatures: field newer: newer parity: parity [
 		(algorithm = 0 or: [ newer not and: [ algorithm > 2 ] ])
 			ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 		fields next byteBodyOfSize: 32.
-		fields next byteBodyOfSize: nil.
-		(previous isNotNil and: [ (previous compare: record) >= 0 ])
+		valueStart := fields next byteBodyOfSize: nil.
+		orderKey := record cappedAt: valueStart + 3373.
+		(previous isNotNil and: [ (previous compare: orderKey) >= 0 ])
 			ifTrue: [ GtsV2EnvelopeError signal: 'unordered_or_repeated' ].
-		previous := record ].
+		previous := orderKey ].
 	(parity and: [ previous isNotNil ]) ifTrue: [ GtsV2EnvelopeError signal: 'forbidden_combination' ]
 ]

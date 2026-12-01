@@ -1,9 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Derive the P6 negative composite input files from the corpus files they alter.
+"""Derive the P6 composite and signature order inputs from existing corpus files.
 
-Each derived file is the input of one recorded case. Its producer is this program, so
-the bytes of the file can be rebuilt from the file it alters.
+Each input can be rebuilt from the corpus file it alters.
 
 `composite-ed25519-zeroed.bin` is `composite-honest.bin` with the Ed25519 half of its
 composite signature value set to zero. The value is the only byte string of 3373 bytes
@@ -22,8 +21,11 @@ Usage, from `python/`:
 from __future__ import annotations
 
 import argparse
+import io
 import sys
 from pathlib import Path
+
+import cbor2
 
 P6_DIR = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P6"
 
@@ -65,12 +67,30 @@ def zeroed_ed25519_half(honest: bytes) -> bytes:
 def build(folder: Path) -> dict[str, bytes]:
     """Return every derived input file of the P6 corpus by name."""
     honest = (folder / "composite-honest.bin").read_bytes()
-    return {"composite-ed25519-zeroed.bin": zeroed_ed25519_half(honest)}
+    inputs = {"composite-ed25519-zeroed.bin": zeroed_ed25519_half(honest)}
+    source = io.BytesIO((folder / "sig-same-key-two-values.bin").read_bytes())
+    header, frame = cbor2.load(source), cbor2.load(source)
+    if source.read(1):
+        raise ValueError("expected one header and one signed frame")
+    algorithm, key, _ = frame[-1][0]
+    for octet in (3373, 3374):
+        value = bytearray(3374)
+        value[octet - 1] = 1
+        # The shorter record puts the deciding octets beyond the recovery prefix.
+        frame[-1] = [
+            [algorithm, key, bytes(3372)],
+            [algorithm, key, bytes(3374)],
+            [algorithm, key, bytes(value)],
+        ]
+        inputs[f"sig-order-prefix.byte-{octet}.bin"] = cbor2.dumps(
+            header, canonical=True
+        ) + cbor2.dumps(frame, canonical=True)
+    return inputs
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Derive the P6 negative composite input files from the corpus."
+        description="Derive the P6 composite and signature order inputs."
     )
     parser.add_argument(
         "--check",
@@ -79,7 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     differing = []
-    for name, data in build(P6_DIR).items():
+    inputs = build(P6_DIR)
+    for name, data in inputs.items():
         path = P6_DIR / name
         if not path.exists() or path.read_bytes() != data:
             differing.append(name)
@@ -87,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
                 path.write_bytes(data)
     for name in differing:
         print(("differs: " if args.check else "wrote: ") + name)
-    print(f"{len(build(P6_DIR))} derived input files, {len(differing)} differ")
+    print(f"{len(inputs)} derived input files, {len(differing)} differ")
     return 1 if args.check and differing else 0
 
 
