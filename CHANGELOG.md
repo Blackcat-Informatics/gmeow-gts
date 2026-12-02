@@ -190,6 +190,14 @@ Package release numbers below identify the software being released.
 
 ### Changed
 
+- P8-62 judges the layout of a sealed member index from a fixed amount of state per key index, so a forward reader holds
+  no per-pack member counts (P7 section 3.8 lists the state). A conforming writer's files are read as before. A reader
+  now reports `malformed_value` with `unordered_or_repeated` for an index whose `first` is the ordinal of its neighbour,
+  or is not the last admitted index, where the earlier text admitted it and a whole read reported
+  `index_claim_failed`; a forward read reports the finding that it did not make. A sealed frame with well-typed
+  content and no effective identifier now breaks the neighbour condition, and an unattributed sealed frame no longer
+  breaks it. The corpus entries `p8-members-first-names-neighbour` and `p8-members-first-below-boundary` are new, and
+  the recorded results of `p8-members` and `p8-members-lookup` are corrected: both of their indexes are admitted.
 - The Rust engine's zstd implementation was updated (`structured-zstd` 0.0.48 to 0.3.0) and now produces different compressed bytes for some inputs, all of which decode identically.
 - Because a frame id covers the stored, compressed payload, a head written through the Rust library with a zstd codec changes with the compressor version, so such a head must not be pinned or compared between versions; compare content instead.
 - The updates to `getrandom`, `aes-gcm`, `quick-xml`, `ed25519-dalek` and `visual-hashing` have no effect on written bytes.

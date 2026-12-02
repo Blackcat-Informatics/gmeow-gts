@@ -87,11 +87,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,330 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,334 files.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is: 6,185 files.
+A file of at most 1 MiB stands here as it is: 6,189 files.
 
 A larger input that compresses to at most 1 MiB stands here as `<name>.bin.zst`, a Zstandard frame of the input: 53 files,
 listed in `PACKED.md` with their expanded size and SHA-256. Expand one with `zstd -d` before use.
@@ -141,6 +141,11 @@ not entries of this corpus: `SHA256SUMS` above does not list them, and no claim 
 directory has its own `INDEX.md` and `SHA256SUMS`, and its descriptions use the keys above. There `built and matches` means
 that the program named in its `INDEX.md` built the value and that the value agrees with the text of the proposal. When a
 proposal is accepted, its vectors move into the directory of the part that adopts it.
+
+The proposal on [sealed member indexes](proposals/sealed-member-partial-reads/physical/cases.json) is in both places. The corpus
+entries `p8-members-first-names-neighbour` and `p8-members-first-below-boundary` of `P8` tell the adopted rule of `P8-62` from the
+rule it replaced, and are listed in `SHA256SUMS` above. The logical traces and the physical segments in the proposal directory
+check the proposal and its reading; they are not entries of this corpus and no claim of `docs/v2/P7.md` covers them.
 
 - [External-layout experiments](proposals/queryable-snapshots/INDEX.md) supply public source inputs and historical comparison cases for the [native snapshot GIP](../../docs/proposals/GIP-queryable-snapshots.md).
 - [Recipient-confined snapshots](proposals/snapshot-recipient/INDEX.md) cover source visibility, authorized range evidence, permitted disclosures and isolated caches.

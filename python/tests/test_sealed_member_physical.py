@@ -20,6 +20,7 @@ import pytest
 
 from _sealed_segment import read
 from gts.v2._zstd import reference_encoder_available
+from gts.v2.reader import read_wire
 from test_sealed_member_partial_reads import BY_NAME as TRACES
 from test_sealed_member_partial_reads import judge
 
@@ -47,11 +48,11 @@ def segment_bytes(case: dict[str, Any]) -> bytes:
 
 
 def schedules(case: dict[str, Any], data: bytes) -> dict[str, list[int]]:
+    """Cuts at every item boundary, inside every item, and a stride on small inputs."""
     ends = [end for _start, end in case["items"]]
     inside = []
-    for start, end in case["items"]:
-        if end - start > 400:  # a sealed frame or a larger item
-            inside += [start + 1, (start + end) // 2, end - 1]
+    for start, end in case["items"][1:]:  # the header is not a frame
+        inside += [start + 1, (start + end) // 2, end - 1]
     found = {"items": ends[:-1], "inside": sorted({*inside, *ends[:-1]})}
     if len(data) < 4096:
         found["stride"] = list(range(1, len(data), 7))
@@ -73,7 +74,7 @@ def test_whole_read_gives_the_expected_findings(case: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["name"])
-def test_forward_read_makes_no_claim_and_otherwise_equals_the_whole_read(
+def test_forward_read_equals_the_whole_read_but_for_its_claims(
     case: dict[str, Any],
 ) -> None:
     data = segment_bytes(case)
@@ -83,7 +84,6 @@ def test_forward_read_makes_no_claim_and_otherwise_equals_the_whole_read(
         assert got.opening == expect["opening"], name
         assert got.index == expect["index"], name
         assert got.admitted == expect["admitted"], name
-        assert got.claims == [], name
 
 
 def logical(case: dict[str, Any]) -> list[dict[str, Any]]:
@@ -111,6 +111,8 @@ EXISTING = [
     "p8-members-layout-missing-small",
     "p8-members-grammar",
     "p8-members-lookup",
+    "p8-members-first-names-neighbour",
+    "p8-members-first-below-boundary",
 ]
 # The codes of the typed result: 7 malformed_value, 18 index_claim_failed.
 REASONS = {6: "out_of_range", 8: "unordered_or_repeated", 95: "sealed_members"}
@@ -143,3 +145,28 @@ def test_recorded_member_index_findings_hold_under_the_adopted_rule(name: str) -
     ]
     claims = [(f["position"], f["reason"], 18) for f in got.claims]
     assert sorted(layout + claims) == recorded_index_findings(case)
+
+
+@pytest.mark.parametrize("name", EXISTING)
+def test_recorded_frame_extents_are_those_of_the_wire_reader(name: str) -> None:
+    """Each recorded frame result stands at the offset and length of its item."""
+    case = json.loads((P8 / f"{name}.json").read_bytes())["cases"][0]
+    cap = case["capacity"]
+    wire = read_wire(
+        (P8 / case["input_file"]).read_bytes(),
+        **{
+            k: cap[k]
+            for k in (
+                "items_per_read",
+                "stored_bytes_per_frame",
+                "decoded_bytes_per_frame",
+                "decoded_bytes_per_read",
+            )
+        },
+    )
+    items = wire.segments[0].items
+    recorded = cbor2.loads(bytes.fromhex(case["read_result"]))[6][1][0][16]
+    assert [(f[0], f[1], f[2]) for f in recorded] == [
+        (p, items[p].offset, items[p].end - items[p].offset)
+        for p in range(1, len(items))
+    ]

@@ -73,7 +73,10 @@ def open_sealed(
 ) -> Opened:
     """Open a sealed frame; `table` holds the (key_id, context) of the key entries."""
     frame = wf.envelope
-    assert isinstance(frame, Frame)
+    if not isinstance(frame, Frame):
+        # The envelope test failed, so the content gives no key index: the frame is
+        # unattributed and is not opened. The wire phase reports its finding.
+        return Opened(None, False)
     content, stored = bytes(frame.content), bytes(frame.stored_payload)
     cache_key = (ordinal, hashlib.sha256(stored).digest(), content, h0)
     if cache_key not in _OPENED:

@@ -67,14 +67,19 @@ def member(body: bytes) -> bytes:
 class Seg:
     """One segment under construction: items, ordinals and the P5 range."""
 
-    def __init__(self) -> None:
-        self.data = bytearray(HEADER)
-        self.items: list[tuple[int, int]] = [(0, len(HEADER))]
-        self.previous = OPENER
-        self.range = RangeAccumulator(OPENER)
+    def __init__(self, registry: int = REGISTRY) -> None:
+        header = cbor2.dumps([1, 2, registry, 1, [1], [1], [1]])
+        head = decode_header(header).identifier
+        assert head is not None
+        self.opener: bytes = head
+        self.data = bytearray(header)
+        self.items: list[tuple[int, int]] = [(0, len(header))]
+        self.previous = head
+        self.range = RangeAccumulator(head)
         self.ordinal = 0
         self.layout: list[str] = []
         self.positions: dict[int, int] = {}
+        self.pack_sizes: dict[int, int] = {}
 
     def _put(
         self,
@@ -176,7 +181,7 @@ class Seg:
             storage,
             stored,
         ]
-        ad = cbor2.dumps([OPENER, KEY_ID, CONTEXT, 0, ordinal])
+        ad = cbor2.dumps([self.opener, KEY_ID, CONTEXT, 0, ordinal])
         sv, ciphertext = seal(SEGMENT_KEY, ad, pad(cbor2.dumps(inner)))
         if tamper:
             ciphertext = bytes([ciphertext[0] ^ 1]) + ciphertext[1:]
@@ -197,7 +202,9 @@ class Seg:
         count = len(bodies) if claim is None else claim
         content = [count, sum(len(b) for b in bodies)]
         self.layout.append(label or f"pack of {len(bodies)} member(s)")
-        return self._seal(PACK, content, payload, compress=compress, tamper=tamper)
+        ordinal = self._seal(PACK, content, payload, compress=compress, tamper=tamper)
+        self.pack_sizes[ordinal] = len(bodies)
+        return ordinal
 
     def terms(self) -> int:
         """A valid sealed `terms` frame under the key (an inner frame, no pack)."""
@@ -599,6 +606,173 @@ def build(name: str) -> tuple[bytes, dict[str, Any], Seg]:
     return bytes(seg.data), case, seg
 
 
+P8 = Path(__file__).resolve().parents[2] / "vectors/v2/P8"
+# The empty fold: a segment whose frames are keys frames and sealed packs and indexes
+# folds to nothing, as in vectors/v2/P8/p8-members.
+EMPTY_FOLD = bytes.fromhex(
+    "287a5238decb71db5af2923d8c6e75845afe186c8827f88afd3ab3645df5c381"
+)
+WHOLE_CAPACITY = [67108864, 67108864, 0, 67108864, 68719476736, 67108864]
+WHOLE_CAPACITY += [137438953472] * 3 + [1]
+
+
+def corpus_result(seg: Seg, broken_ordinal: int, broken_claim: bool) -> bytes:
+    """The typed read result of a segment with one frame refused by `P8-62`.
+
+    `broken_claim` is false for the adopted rule: the refused index is opaque with
+    `unordered_or_repeated`, counted in `unopened_sealed` and `left_out`.
+    """
+    frames: list[list[Any]] = []
+    count = len(seg.items) - 1
+    for position in range(1, len(seg.items)):
+        start, end = seg.items[position]
+        kind = 17 if position == 1 else 18
+        fold: list[int] = [1]
+        findings: list[Any] = []
+        if position == 1:
+            findings = [[17, [1], [1], [2, 1], [1], [1], [2, count]]]
+        elif position - 1 in seg.pack_sizes:
+            findings = [[44, [1], [1], [2, position], [1], [1], [1]]] * seg.pack_sizes[
+                position - 1
+            ]
+        if position - 1 == broken_ordinal:
+            fold = [3, 2]
+            findings = [
+                [7, [2, 8], [1], [2, position], [2, start], [2, end - start], [1]]
+            ]
+        frames.append(
+            [
+                position,
+                start,
+                end - start,
+                [2, kind],
+                1,
+                [1],
+                [1],
+                [],
+                fold,
+                [],
+                findings,
+            ]
+        )
+    segment = [
+        0, 0, len(seg.data), [1], [2, seg.opener], [2, 2], [2, 1], [1],
+        3, 3, count, 0, 0, [], [False, [2, 5], [2, 5], [2, 5], [1]],
+        [2, EMPTY_FOLD], frames, [],
+    ]  # fmt: skip
+    result = [
+        1, 2, [], WHOLE_CAPACITY, [1], [[], []],
+        [2, [segment], [], [2, EMPTY_FOLD], [2, 0, 1, 0], 4, 1],
+    ]  # fmt: skip
+    return cbor2.dumps(result)
+
+
+def corpus_entry(
+    name: str, note: str, build: Callable[[Seg], int]
+) -> tuple[dict[str, bytes], Any]:
+    seg = Seg(registry=2)
+    seg.keys()
+    broken = build(seg)
+    result = corpus_result(seg, broken, False)
+    case = {
+        "label": "",
+        "input_file": f"{name}.bin",
+        "read_result": result.hex(),
+        "capacity": {
+            "stored_bytes_per_frame": 67108864,
+            "decoded_bytes_per_frame": 67108864,
+            "labelling_units": 0,
+            "labelled_lines": 67108864,
+            "decoded_bytes_per_read": 68719476736,
+            "items_per_read": 67108864,
+            "rebuilt_bytes_per_read": 137438953472,
+            "formed_bytes_per_read": 137438953472,
+            "labelled_bytes_per_read": 137438953472,
+            "access": "whole",
+        },
+        "read": {
+            "sealing_input": {
+                "segment_keys": [
+                    {"key_id": KEY_ID.hex(), "segment_key": SEGMENT_KEY.hex()}
+                ],
+                "recipient_keys": [],
+            }
+        },
+    }
+    document = {
+        "name": name,
+        "status": "derived from the text",
+        "note": note,
+        "cases": [case],
+    }
+    return {f"{name}.bin": bytes(seg.data)}, document
+
+
+def corpus_first_names_neighbour(seg: Seg) -> int:
+    seg.pack(ONE_A)
+    return seg.index(1, entries(1, ONE_A))
+
+
+def corpus_first_below_boundary(seg: Seg) -> int:
+    seg.pack(ONE_A)
+    seg.index(0, entries(1, ONE_A))
+    seg.pack(ONE_B)
+    return seg.index(0, [*entries(1, ONE_A), *entries(3, ONE_B)])
+
+
+def write_corpus() -> dict[str, str]:
+    """Write the two corpus entries that tell the adopted `P8-62` from the old one."""
+    written: dict[str, str] = {}
+    entries_ = [
+        (
+            "p8-members-first-names-neighbour",
+            "one sealed pack of one member and a sealed member index whose first is "
+            "the ordinal of the pack, which is the index's neighbour: the index "
+            "breaks the layout of P8-62, malformed_value unordered_or_repeated at "
+            "the index (position 3), opaque and counted in unopened_sealed; no "
+            "claim finding. The rule that P8-62 replaced admits it, and a whole "
+            "read then reports index_claim_failed with sealed_members at the "
+            "index, since its first names no member index (P8-44)",
+            corpus_first_names_neighbour,
+        ),
+        (
+            "p8-members-first-below-boundary",
+            "a sealed pack, a member index with first 0, a second pack and a "
+            "second member index with first 0 whose entries list both packs: the "
+            "second index breaks the layout of P8-62, malformed_value "
+            "unordered_or_repeated at position 5, since its first differs from the "
+            "last admitted index; the first index is admitted. The rule that "
+            "P8-62 replaced admits both and gives no finding",
+            corpus_first_below_boundary,
+        ),
+    ]
+    for name, note, build in entries_:
+        files, document = corpus_entry(name, note, build)
+        for filename, data in files.items():
+            (P8 / filename).write_bytes(data)
+            written[f"P8/{filename}"] = hashlib.sha256(data).hexdigest()
+        text = json.dumps(document, indent=1) + "\n"
+        (P8 / f"{name}.json").write_text(text)
+        written[f"P8/{name}.json"] = hashlib.sha256(text.encode()).hexdigest()
+    return written
+
+
+def update_corpus_sums(written: dict[str, str]) -> None:
+    """Put the digests of the corpus entries into `vectors/v2/SHA256SUMS`.
+
+    The file keeps its order: the entries stand before `P8/p8-members-grammar`.
+    """
+    path = OUT.parents[1] / "SHA256SUMS"
+    kept = [
+        line
+        for line in path.read_text().splitlines()
+        if line.split("  ", 1)[1] not in written
+    ]
+    at = next(i for i, ln in enumerate(kept) if "  P8/p8-members-grammar" in ln)
+    added = [f"{digest}  {name}" for name, digest in sorted(written.items())]
+    path.write_text("\n".join([*kept[:at], *added, *kept[at:]]) + "\n")
+
+
 def main() -> None:
     PHYSICAL.mkdir(exist_ok=True)
     sums: dict[str, str] = {}
@@ -638,6 +812,8 @@ def main() -> None:
     sums["physical/cases.json"] = hashlib.sha256(text.encode()).hexdigest()
     cases_path = OUT / "cases.json"
     sums["cases.json"] = hashlib.sha256(cases_path.read_bytes()).hexdigest()
+    corpus = write_corpus()
+    update_corpus_sums(corpus)
     (OUT / "SHA256SUMS").write_text(
         "".join(f"{digest}  {path}\n" for path, digest in sorted(sums.items()))
     )

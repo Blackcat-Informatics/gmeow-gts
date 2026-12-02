@@ -41,13 +41,14 @@ A conforming writer writes `first` equal to the ordinal of the previous member i
   7.2 (`P8` section 6.7), whether or not a rule of step 10 then leaves the inner frame unfolded. Every other sealed
   frame is UNRESOLVED, whatever step ended its opening: not opened at step 1, 2, 3 or 4, ended at steps 6 to 9, or
   `stopped`. What the reader may have decoded of an unresolved frame before its opening ended is not used.
-- A nontransparent frame with no effective identifier (`P1` section 3.4) has no ordinal (`P8` section 0) and is an ordinary frame for
-  every rule that is not a count. It is the NEIGHBOUR of the frame after it. It is no pack, no unresolved sealed frame
-  and no unattributed sealed frame, so as a neighbour it breaks the layout, as the unamended `P8-62` breaks it for a
-  frame that is not a sealed pack under the key index. No `first` names it, since a `first` is an ordinal, and it is no
-  candidate and changes no value of the state, the run counters included: the coverage of an index is a range of ordinals, so a frame with no
-  ordinal lies in no coverage and hides no pack. A transparent frame is passed over whether or not it has an
-  effective identifier.
+- A nontransparent frame with no effective identifier (`P1` section 3.4) has no ordinal (`P8` section 0) and is an
+  ordinary frame for every rule that is not a count. It is the NEIGHBOUR of the frame after it. It is no pack, no
+  unresolved sealed frame and no unattributed sealed frame, so as a neighbour it breaks the layout. No `first` names
+  it, since a `first` is an ordinal, and it is no candidate and changes no value of the state, the run counters
+  included: the coverage of an index is a range of ordinals, so a frame with no ordinal lies in no coverage and hides
+  no pack. A transparent frame is passed over whether or not it has an effective identifier. The unamended `P8-62`
+  judges such a frame on its envelope alone: a sealed frame whose `content` is well typed is under its key index and
+  counts as a pack, so the unamended rule admits an index after it (visible change 7).
 - A resolved sealed frame whose inner type is `pack` is a PACK. Its members are COUNTED when its inner frame passes
   the rules of step 10, so that its directory is known.
 
@@ -185,6 +186,13 @@ key index runs both.
    whole read therefore changes in `P8-44` findings as well as in layout findings. A refused frame still follows
    its run for the missing-run findings of `P8-62` ("one that breaks the layout included"), so no missing-run
    finding is added.
+
+7. A nontransparent frame with no effective identifier directly before an index. Under the unamended rules a sealed
+   frame of that kind whose `content` is well typed is judged on its envelope as a sealed frame under its key index, and
+   a frame that was not opened counts as a pack, so the index passes the neighbour condition. Under this proposal such a
+   frame is no pack and breaks it, with `malformed_value` and the reason `unordered_or_repeated` at the index in both
+   accesses. A frame of another type, or a sealed frame whose content is ill typed, broke the unamended condition and
+   breaks this one.
 
 Unchanged, against the unamended text:
 
@@ -364,9 +372,12 @@ SHA-256 are recorded and the test regenerates it. Each case lists the findings o
 those of `P8-43` and `P8-62`, and, for a whole read only, those of `P8-44` and the missing-run rule.
 
 A segment is read with the wire reader of `gts.v2.reader` and then judged: whole in one pass, and forward in pieces
-cut at every item boundary, inside every sealed frame and at a fixed stride. A forward reader delivers a frame when
-the item after it has arrived, and the delivered frames of every prefix are equal to those of the whole read. Both
-accesses give the same opening and index findings and the same admissions, and only the whole read gives claims.
+cut at every item boundary, at three places inside every frame (one byte after its start, its middle and one byte
+before its end), and, for an input of fewer than 4096 bytes, every 7 bytes. A forward reader delivers a frame when
+the item after it has arrived, and the delivered frames of every prefix are equal to those of the whole read. The two
+accesses share one judgment, so their agreement on the opening findings, the index findings and the admissions holds by
+construction once the delivered frames are shown identical to those of the whole read; the physical check is that
+identity, which is the wire classification that the transitions rely on. Only the whole read gives claims.
 
 The cases cover: a conforming two-run layout at `Nr`; an unattributed frame named by `first`; an unattributed
 frame with a bogus entry in an admitted index, which a whole read fails and a forward read does not; transparent
