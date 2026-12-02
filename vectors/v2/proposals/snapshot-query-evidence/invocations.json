@@ -1,7 +1,7 @@
 {
   "name": "invocations",
   "status": "derived from the text and composed from the authority and publication vectors; qualification of a proposal, not a conformance claim",
-  "note": "each entry names the vector row it reproduces by source and label. Authority rows pin the file by its SHA-256, its Git commit and its blob; the checker compares each row's inputs and expected outputs with that file. Publication rows pin the discovery file on main and are checked against it and its transport counts. An appended publication may follow a source history with no earlier snapshot. A withheld suffix is recorded by its requested length; the total length of the object is unknown until it is established, so no absolute offset is recorded.",
+  "note": "each entry names the vector row it reproduces by source and label. Authority rows pin the file by its SHA-256, its Git commit and its blob; the checker compares each row's inputs and expected outputs with that file. Publication rows pin the discovery file on main and are checked against it and its transport counts. An appended publication may follow a source history with no earlier snapshot. A withheld suffix is recorded by its requested length; the total length of the object is unknown until it is established, so no absolute offset is recorded. The authority file holds 29 derivations and 13 checkpoints; the rows of this file are examples selected from it, and they do not enumerate it.",
   "cases": [
     {
       "name": "local-rebuild-base",
