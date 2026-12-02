@@ -23,7 +23,7 @@ from gts.v2.signatures import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-CASES = ROOT / "vectors/v2/proposals/snapshot-authority"
+CASES = ROOT / "vectors/v2/P10/snapshot-authority"
 V = json.loads((CASES / "cases.json").read_bytes())
 V.update(json.loads((CASES / V["materials"]).read_bytes()))
 HISTORY = bytes.fromhex(V["history"])

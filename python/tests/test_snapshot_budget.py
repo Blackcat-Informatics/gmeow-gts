@@ -17,7 +17,7 @@ with pytest.MonkeyPatch.context() as patch:
 CASES = json.loads(
     (
         Path(__file__).resolve().parents[2]
-        / "vectors/v2/proposals/snapshot-budget/cases.json"
+        / "vectors/v2/P10/snapshot-budget/cases.json"
     ).read_bytes()
 )
 

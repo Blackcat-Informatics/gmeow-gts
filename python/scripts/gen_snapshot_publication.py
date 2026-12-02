@@ -40,7 +40,7 @@ from gts.v2.rows import QuadRow, encode_rows
 from gts.v2.terms import IriTerm, encode_terms
 from gts.v2.writer import SegmentWriter
 
-OUT = Path(__file__).resolve().parents[2] / "vectors/v2/proposals/snapshot-publication"
+OUT = Path(__file__).resolve().parents[2] / "vectors/v2/P10/snapshot-publication"
 BOUNDS = Bounds(128, 1048576, 65536, 1048576, 65536)
 ORDERS = ((0, 1, 2, 3), (1, 2, 0, 3), (2, 0, 1, 3), (3, 0, 1, 2))
 
@@ -421,5 +421,5 @@ if __name__ == "__main__":
     for filename, encoded in physical.items():
         (OUT / filename).write_bytes(encoded)
     (OUT / "discovery.json").write_text(
-        json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+        json.dumps(metadata, indent=2) + "\n", encoding="utf-8", newline="\n"
     )

@@ -21,6 +21,7 @@ GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auq
 - [P7 — Lecture et conformité](../../../v2/P7.md)
 - [P8 — Scellement](../../../v2/P8.md)
 - [P9 — Conversion](../../../v2/P9.md)
+- [P10 — Instantanés interrogeables](../../../v2/P10.md)
 - [L1 — Étiquetage canonique des nœuds anonymes](../../../v2/L1.md)
 
 Profils · [dist](../../../v2/PF-dist.md) · [evidence](../../../v2/PF-evidence.md) · [stream](../../../v2/PF-stream.md) · [bundle](../../../v2/PF-bundle.md) · [files](../../../v2/PF-files.md) · [container](../../../v2/PF-container.md)

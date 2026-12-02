@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Build the worked public native-layout proposal fixture and its source oracle."""
+"""Build the worked public native-layout fixture and its source oracle."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import gen_snapshot_vectors as base
 from _snapshot_frames import BLOCK, HEADER, REGISTRY, opener, snapshot_frame
 from gts.v2.frame import decode_frame
 
-OUT = base.OUT.parent / "snapshot-native-layout"
+OUT = base.ROOT / "vectors" / "v2" / "P10" / "snapshot-native-layout"
 PAGE_ROWS, FANOUT = 3, 2
 MAX = (1 << 64) - 1
 ORDERS = {
