@@ -44,3 +44,5 @@ julia/LICENSE-APACHE whitespace=trailing-space,space-before-tab
 # The raw-pinned inputs of the snapshot proposals are hashed as bytes; line endings are never converted.
 vectors/v2/proposals/snapshot-publication/discovery.json -text
 vectors/v2/proposals/snapshot-authority/cases.json -text
+# The descriptor proposal cases are compared against their SHA256SUMS byte for byte.
+vectors/v2/proposals/snapshot-descriptors/** -text
