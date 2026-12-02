@@ -99,10 +99,11 @@ After the ordering debit for `recipient_keys`, the reader traverses that list in
 P8's duplicate rule using the paid ordering result. A duplicate returns `sealing_input_refused` without a key derivation. For a
 non-duplicate entry, and before deriving its public key or identifier, it debits the applicable tag-9 primitive row. It then
 performs P8-56 and returns `sealing_input_refused` on the first mismatch. Thus the first invalid entry and the rule precedence
-remain those of P8 section 4.4, while later entries are neither inspected nor charged. Direct segment keys and trusted key
-identifiers need no primitive charge. A failed tag-9 debit returns `budget` before the corresponding scan, ordering, hash or key
-derivation. A zero or finite cryptographic credit therefore cannot be made to perform an unbounded caller-input prefix, even
-when the file holds no signature or sealed frame.
+remain those of P8 section 4.4. The paid scan and ordering prepass has already inspected the structure and sizes of the complete
+list; entries after the first invalid one undergo no validation or derivation and incur no primitive charge. Direct segment keys
+and trusted key identifiers need no primitive charge. A failed tag-9 debit returns `budget` before the corresponding scan,
+ordering, hash or key derivation. A zero or finite cryptographic credit therefore cannot be made to perform an unbounded
+caller-input prefix, even when the file holds no signature or sealed frame.
 
 **Logical sizes.** Every size in a charge is a logical size, computed from the structure of its value alone. Counts and integer
 slots are fixed-width, eight bytes each, so every logical size is an integer fixed by the structure:
@@ -122,9 +123,12 @@ or of the read that names it, and the debits of one operation are made before th
 size (Logical sizes) or a count that is known at the point of its debit. The walk makes its charges in its own order; the
 schedule below fixes when each is debited and from which sizes.
 
-0. GROUND-ORDER. Before the ground lines (the lines with no blank node) are ordered, debit
-   `R(g) · Σ_l (1 + ceil(b(l) / 8))`, where `g` is their count. A one-line order has zero rounds; its bytes are still charged by
-   CANONICAL-OUTPUT below. This debit is made once per L1 invocation, before SPLIT-INPUT.
+0. SOURCE-ID-RANK. Before the first source-identifier comparison, debit
+   `R(n) · Σ_b (1 + ceil(|b| / 8))`, where `b` ranges over the `n` blank nodes' source identifiers. Then sort the identifiers
+   bytewise and assign each its zero-based rank. Every later M1 or M2 comparison uses only these integer ranks. The operations
+   that obtain a component minimum already charge each candidate node in SPLIT-INPUT, FIX-SUM or SPLIT-REMAINDER; the M1 choice
+   is included in the paid FIX-SUM of each candidate child. SORT-CHILDREN and COMPONENT-ORDER below include the rank in their
+   ordering keys. The source identifiers themselves remain the keys of the canonical map; a rank is only a comparison aid.
 1. SPLIT-INPUT. Debited once for the input, before the top components are discovered: the total of the nodes and of the lines that hold a blank node
    of the input. This is the split of L1 8.1(c) with every component's size added and no subtraction of the largest one. The
    largest component is not known before discovery, and this total is at least the L1 figure, so the L1 bounds still hold for it.
@@ -150,7 +154,7 @@ schedule below fixes when each is debited and from which sizes.
    is made only if `w` is not in the class of `u` in `TW` when its turn comes, and a passing test updates `TW` before the next. So the
    debit of each test is made at the point where the walk decides to make it, from the `TW` that the earlier tests left.
 8. CERTIFICATE. At the completion of a call or a child (L1 6.3, item 5), debit `1 + ceil(λ(c) / 8)` before any comparison of certificates.
-9. SORT-CHILDREN. Debited whenever a completed fixing has at least two nested components, before they are ordered (L1 6.4, 6.3 item 4). The list is the nested components of the completed child, not of a selected branch; a fixing with one nested component pays no sort. The debit is `R(k) · Σ_c (1 + ceil(λ(c) / 8))`.
+9. SORT-CHILDREN. Debited whenever a completed fixing has at least two nested components, before they are ordered (L1 6.4, 6.3 item 4). The list is the nested components of the completed child, not of a selected branch; a fixing with one nested component pays no sort. Its ordering key is the certificate followed by the integer rank of the component's smallest source identifier, as M2 requires. The debit is `R(k) · Σ_c (1 + ceil((λ(c) + 8) / 8))`.
 10. SEARCH-WITNESSES (L1 8.3, step 5, relation (K2)). Before the certificate of a completed child is tested against the kept witnesses,
    debit `w · (1 + ceil(λ(c) / 8))`, with `w` the number of kept witnesses at that moment, at most `M`.
 11. MAP-CHECK (L1 8.3, step 5, relations (K2) and (K3)). Each map is checked once, when it is formed, and its check is debited before it
@@ -165,16 +169,18 @@ schedule below fixes when each is debited and from which sizes.
    on large inputs, and L1 Lemma A bounds only the units (a) to (d) and (f), so `A` is not a charge of this schedule.
    PASSES. The search-free pass is debited completely before the walk starts, and the walk's debits follow in walk order. SPLIT-INPUT (item 1) is debited once for the input. START (item 2) is debited once for each top component, in the first pass that discovers that component, which is the search-free pass; the walk does not debit SPLIT-INPUT or START again. Items 3 to 11 are debited in each pass that performs them, by the same formula.
 13. COMPONENT-ORDER. After every top-component identity has been formed and before the top components are ordered, debit
-   `R(k) · 5k`, where `k` is the number of top components. Each identity is 32 bytes, so its comparison term is
-   `1 + ceil(32 / 8) = 5`. Equal identities are copies under L1's stated collision-resistance assumption and need no
-   content-dependent tie-breaker.
-14. CANONICAL-OUTPUT. Before the canonical line sequence is formed or hashed, debit
-   `Σ_l (1 + ceil(b_c(l) / 8))` over every line of the final sequence, ground lines included, where `b_c(l)` is the encoded
-   length after its blank labels are fixed. The lengths are known from the completed result before emission. This debit covers
-   formation of the output sequence and its BLAKE3 input; an engine that streams either still makes the same debit.
+   `R(k) · 6k`, where `k` is the number of top components. Its ordering key is the 32-byte identity followed by the 8-byte rank
+   of the component's smallest source identifier, so its comparison term is `1 + ceil(40 / 8) = 6`. This is the M2 tie-breaker
+   of L1 7.3 and preserves the canonical map and copy indexes even when equal identities produce equal canonical line bytes.
+14. CANONICAL-LINE-SEQUENCE. After the final positions are known and before any final line encoding is formed, ordered or
+   hashed, debit `(1 + R(q)) · Σ_l (1 + ceil(b_c(l) / 8))` over all `q` input lines, where `b_c(l)` is the encoded length after
+   its blank leaves are fixed. The leading `1` covers forming and emitting each final encoding and its BLAKE3 input; the `R(q)`
+   term covers the one global bytewise merge sort of L1 7.6. Ground lines and relabelled component lines take part in this same
+   sort. No ground-only sort is performed or charged. The lengths are known from the completed result before the debit; an
+   engine that streams or uses a radix sort still makes the same debit.
 
-GROUND-ORDER is made once before the two passes. COMPONENT-ORDER and CANONICAL-OUTPUT are made once after the successful walk,
-not once per pass. The walk makes no other labelling charge. Its units (e) outside the sort bounds above are not debited.
+SOURCE-ID-RANK is made once before the two passes. COMPONENT-ORDER and CANONICAL-LINE-SEQUENCE are made once after the successful
+walk, not once per pass. The walk makes no other labelling charge. Its units (e) outside the sort bounds above are not debited.
 
 **Sort bound.** `R(k)` is the number of rounds of a merge sort of `k` items, which is `ceil(log2 k)` for `k ≥ 2` and `0` for `k ≤ 1`.
 A top-down merge sort of `k` items has exactly `R(k)` rounds, and each round outputs every item once. A comparison of two values
@@ -197,6 +203,15 @@ and the counts, and nothing of the key material. The access mode does not change
 The word `validated` above names the value that remains after the tag-9 schedule. The caller's original typed lists are inputs to
 that schedule and are not assumed bounded, sorted, deduplicated or prevalidated. A cache may avoid repeating the physical work,
 but it does not remove the deterministic debit from this invocation.
+
+**Raw invocation and canonical sets.** The tag-9 scan and ordering debits are functions of the lists exactly as the caller offers
+them, including repetitions and caller order. P6 forms its canonical sets only after those debits. This proposal therefore
+narrows P6-13's result-invariance rule: `budget` or `cancelled` during tag 9 is an outcome of the raw invocation, and a list with
+duplicates can require more credit than another list that forms the same set. Once tag 9 succeeds, the verifier inputs stored in
+the result and every file-stage debit and semantic outcome depend only on the canonical P6 sets; P6-13 and P6-14 retain their
+order and repetition invariance there. Reordering one multiset does not change its total charge or the stage of a budget refusal,
+although it can change the caller-controlled cancellation observation point. P8's duplicate inputs remain invalid and retain
+their first-invalid-entry result.
 
 **Event sequence.** The debits of a read are made in the order of its events. The access determines which operations are eligible and the sequence in which they run (P7, "Access: the steps by access"); the formula of a given operation is fixed and does not depend on the access:
 
@@ -289,29 +304,37 @@ same invocation.
 
 ## Worked examples
 
-**Cryptographic exact fit and one unit short.** A whole read of a file with one admitted recipient entry whose key the reader holds,
-one sealed frame whose ciphertext `C` is 112 bytes, and two ordinary frames each carrying one `ed25519` signature over the 32-byte
-`message`. The 112-byte ciphertext is the length that the padding rule gives the published P8 example: a 96-byte padded plaintext with
-its 16-byte tag. The debits, in the event order of the whole access, are:
+**Cryptographic exact fit and one unit short.** A whole read has empty `trusted_keys` and `segment_keys`; one held Ed25519 key,
+used by both signatures; and one held X-Wing recipient key. The deterministic encoding of each input entry is 70 bytes:
+`[digest32, ed25519, public_key32]` and `[hpke_base_xwing, digest32, seed32]`. Each entry's scan costs
+`1 + ceil(70 / 8) = 10`, and each singleton ordering charge is zero. The file has one admitted recipient entry, one sealed frame
+whose ciphertext `C` is 112 bytes, and two ordinary frames each carrying one `ed25519` signature over the 32-byte `message`. The
+112-byte ciphertext is the length that the padding rule gives the published P8 example: a 96-byte padded plaintext with its
+16-byte tag. The debits, in the event order of the whole access, are:
 
 | debit | tag | `n` | charge | running sum |
 |---|---|---|---|---|
-| unwrap of the entry | 1 | 48 | 32 + 6 = 38 | 38 |
-| opening of the frame | 2 | 112 | 8 + 14 = 22 | 60 |
-| verification of the first signature | 5 | 32 | 16 + 4 = 20 | 80 |
-| verification of the second signature | 5 | 32 | 16 + 4 = 20 | 100 |
+| scan of the held-key entry | 9 | 70 | 10 | 10 |
+| identifier of the held Ed25519 key | 9 | 32 | 8 + 4 = 12 | 22 |
+| scan of the recipient-key entry | 9 | 70 | 10 | 32 |
+| derivation and identifier of the X-Wing recipient key | 9 | 32 | 64 + 4 = 68 | 100 |
+| unwrap of the entry | 1 | 48 | 32 + 6 = 38 | 138 |
+| opening of the frame | 2 | 112 | 8 + 14 = 22 | 160 |
+| verification of the first signature | 5 | 32 | 16 + 4 = 20 | 180 |
+| verification of the second signature | 5 | 32 | 16 + 4 = 20 | 200 |
 
-The cryptographic total is `100`. With the credit `100` every debit succeeds and the remaining value is `0`. With the credit `99`,
-the first three debits succeed (remaining `19` after the verification of the first signature), and the fourth debit, whose running
-sum `100` is above `99`, fails. The read reports `budget` with resource `cryptographic` and tag `5`, and the second signature is
-not verified.
+The tag-9 total is `100`, the file-stage total is `100`, and the complete cryptographic total is `200`. With the credit `200`
+every debit succeeds and the remaining value is `0`. With the credit `199`, every debit through the first signature succeeds
+(remaining `19`), and the second-signature debit, whose running sum is `200`, fails. The read reports `budget` with resource
+`cryptographic` and tag `5`, and the second signature is not verified.
 
-**Cross-pass exact fit.** An empty L1 input has no line, component or output debit, so a labelling credit of `0` completes. A
-nonempty ground input pays GROUND-ORDER and CANONICAL-OUTPUT even though it has no blank vertex; zero credit therefore does not
+**Cross-pass exact fit.** An empty L1 input has no source identifier, line, component or output debit, so a labelling credit of
+`0` completes. A nonempty ground input pays CANONICAL-LINE-SEQUENCE even though it has no blank vertex; zero credit therefore does not
 admit its output bytes. With one blank node in one quad, `quad(blank(a), iri('urn:p'), iri('urn:o'), absent)`, whose encoding is 31 bytes under L1 3.7: the quad tag `0x40` (1 byte), the `free` tag `0x04` (1 byte), the subject; the predicate and the object, each an `iri` with tag `0x01` and `bytes(value)`, which is `1 + 8 + 5 = 14` bytes for `urn:p` and for `urn:o` (the value is five bytes); and the absent graph `0x20` (1 byte). The sum is `1 + 1 + 14 + 14 + 1 = 31`. The line with its leaf fixed has `31 + 8 = 39` bytes, since `fixed(q)` adds `u64(q)`. The case is in the segment's own fold (tag 3), and the debits are:
 
 | debit | item | charge |
 |---|---|---|
+| SOURCE-ID-RANK, one source identifier | 0 | `R(1) · (1 + ceil(1 / 8)) = 0` |
 | SPLIT-INPUT, once for the input (one node and one line) | 1 | `2` |
 | START, once for the component, `c = 1 + ceil(31 / 8) = 5` | 2 | `5` |
 | pass 1 REFINE: the node cell and the line cell are each popped, and each pop charges the one label element | 3 | `2` |
@@ -322,11 +345,11 @@ admit its output bytes. With one blank node in one quad, `quad(blank(a), iri('ur
 | pass 2 FIX-SUM | 5 | `9` |
 | pass 2 CERTIFICATE | 8 | `10` |
 | COMPONENT-ORDER, one component | 13 | `0` |
-| CANONICAL-OUTPUT, one 39-byte line | 14 | `1 + ceil(39 / 8) = 6` |
+| CANONICAL-LINE-SEQUENCE, one 39-byte line | 14 | `(1 + R(1)) · (1 + ceil(39 / 8)) = 6` |
 
 The labelling total is `2 + 5 + (2 + 9 + 10) + (2 + 9 + 10) + 6 = 55`. With the credit `55` every debit succeeds and the remaining value is `0`.
-With the credit `54` the walk completes with `5` units left, and the CANONICAL-OUTPUT debit of `6` fails before the sequence is
-formed or hashed. The read reports `budget` with resource `labelling` and tag `3`. The walk has no rule 3 call and no twin test
+With the credit `54` the walk completes with `5` units left, and the CANONICAL-LINE-SEQUENCE debit of `6` fails before the sequence is
+formed, ordered or hashed. The read reports `budget` with resource `labelling` and tag `3`. The walk has no rule 3 call and no twin test
 here, and no nested component, so the remainder and component-order charges are `0`.
 
 **Labelling sort.** One sort of `k = 5` keys whose logical sizes are `8, 24, 40, 40, 88` is charged `R(5) · Σ (1 + ceil(λ / 8))`:
@@ -358,6 +381,9 @@ makes the sort. The LABEL-SORT and ALLOCATION-KEYS debits are separate debits of
   the ones whose charges exceed a credit.
 - L1 (L1-3 and the walk's limit), P7 (capacity, refusals and the reader's limit), P9 (the converter) and their conformance
   vectors change together. The cryptographic constants are those of this text; P8 and P6 refer to them and add no table.
+- P6-13's order and repetition invariance applies after the tag-9 raw-input schedule. A tag-9 `budget` or `cancelled` outcome can
+  differ between offered lists that normalize to the same P6 set; a successful read and its stored verifier inputs remain
+  canonical-set invariant.
 
 ## Conformance vectors
 
@@ -382,10 +408,11 @@ what they must establish.
 - Twin tests: a passing test changes `TW`, and the debits of the later tests follow the changed `TW`.
 - Sparse split: a split of a cell with many vertices that have no incidence to the splitter is charged one bucket, not one item per
   vertex.
-- For each L1 invocation, GROUND-ORDER is charged once, the search-free pass pays the item 12 schedule before the walk,
-  SPLIT-INPUT is charged once, and START once for each top component. COMPONENT-ORDER and CANONICAL-OUTPUT are charged once after
-  the successful walk. In the worked one-quad invocation 55 succeeds. With 54 the read refuses the 6-unit CANONICAL-OUTPUT debit
-  at stage 3 before forming or hashing the sequence.
+- For each L1 invocation, SOURCE-ID-RANK is charged once, the search-free pass pays the item 12 schedule before the walk,
+  SPLIT-INPUT is charged once, and START once for each top component. COMPONENT-ORDER and CANONICAL-LINE-SEQUENCE are charged
+  once after the successful walk. Equal-identity components exercise the M2 rank tie-breaker. A mix of ground and relabelled
+  lines exercises one global order with no ground-only debit. In the worked one-quad invocation 55 succeeds. With 54 the read
+  refuses the 6-unit CANONICAL-LINE-SEQUENCE debit at stage 3 before forming, ordering or hashing the sequence.
 - Key formation: the LABEL-SORT and ALLOCATION-KEYS debits of a key are made before the key is formed.
 - Repeated signatures: a segment with many signatures reaches the cryptographic credit before the labelling credit when the
   verification charges are the dominant cost.
@@ -399,6 +426,9 @@ what they must establish.
   to reach its first invalid entry; a one-unit-short prefix yields `budget` first and performs no key derivation whose debit
   failed. A duplicate segment key refuses before `recipient_keys` is scanned, and a duplicate recipient entry performs no key
   derivation at that entry.
+- P6 raw forms: permutations of one offered multiset have the same tag-9 total and the same `budget` stage; adding duplicate
+  entries increases the raw-input charge and can produce tag-9 `budget`. When tag 9 succeeds, permutations and repetitions that
+  form the same set give equal verifier inputs, file-stage debits and semantic results.
 - Converter: every L1 run outside compaction debits at tag 7 and the L1 run inside compaction debits at tag 8; exact-fit and
   one-unit-short vectors cover both tags.
 - Trusted keys: a read with the same `held_keys` and different `trusted_keys` of the same count gives the same debits. Different
@@ -426,7 +456,7 @@ document.
 
 ## Security and privacy considerations
 
-The budget bounds the metered work: the labelling and cryptographic operations that this text debits, with the charges defined in units rather than measured. Caller key canonicalization and validation, ground-line ordering, top-component ordering, canonical-sequence formation and its hash input are metered. Work outside the meter is linear parsing and framing bounded by the existing finite P7 capacities of bytes, items and formed weight, which this text cites and does not change. The zero-credit vector refuses at the first non-zero debit. The refusal records the exhausted resource class and the stage tag only, not input content and not key material.
+The budget bounds the metered work: the labelling and cryptographic operations that this text debits, with the charges defined in units rather than measured. Caller key canonicalization and validation, source-identifier ranking, top-component ordering, global canonical-line ordering, sequence formation and its hash input are metered. Work outside the meter is linear parsing and framing bounded by the existing finite P7 capacities of bytes, items and formed weight, which this text cites and does not change. The zero-credit vector refuses at the first non-zero debit. The refusal records the exhausted resource class and the stage tag only, not input content and not key material.
 A caller's cancellation is not a property of the input, and the result it produces carries no content either.
 
 ## Migration and milestone
