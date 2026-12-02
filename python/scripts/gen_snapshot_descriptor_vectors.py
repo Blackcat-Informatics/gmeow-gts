@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 import unicodedata
 from pathlib import Path
@@ -34,33 +35,96 @@ def digest(text: str) -> bytes:
     return hashlib.sha256(text.encode("utf-8")).digest()
 
 
+UCD = json.loads(
+    (ROOT / "vectors/v2/proposals/snapshot-descriptors/ucd-17.0.0.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+def _member(table: list[list[int]], cp: int) -> bool:
+    """Return whether a code point lies in one of the sorted, disjoint ranges."""
+    lo, hi = 0, len(table)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        a, b = table[mid]
+        if cp < a:
+            hi = mid
+        elif cp > b:
+            lo = mid + 1
+        else:
+            return True
+    return False
+
+
+def is_white_space(cp: int) -> bool:
+    return _member(UCD["white_space"], cp)
+
+
+def is_alphanumeric(cp: int) -> bool:
+    """Alphabetic or General_Category N, as pinned for descriptor kind 2."""
+    return _member(UCD["alphabetic"], cp) or _member(UCD["number"], cp)
+
+
+def _final_sigma(text: str, i: int) -> bool:
+    """Final_Sigma: cased, then case-ignorable characters, before the sigma."""
+    before = i - 1
+    while before >= 0 and _member(UCD["case_ignorable"], ord(text[before])):
+        before -= 1
+    if before < 0 or not _member(UCD["cased"], ord(text[before])):
+        return False
+    after = i + 1
+    while after < len(text) and _member(UCD["case_ignorable"], ord(text[after])):
+        after += 1
+    return not (after < len(text) and _member(UCD["cased"], ord(text[after])))
+
+
+def lower_full(text: str) -> str:
+    """Full lowercase of UCD 17.0.0, locale-independent, with contextual Final_Sigma."""
+    lower = {cp: mapped for cp, mapped in UCD["lower"]}
+    sigma_cp, sigma_final = UCD["final_sigma"]
+    out: list[str] = []
+    for i, ch in enumerate(text):
+        cp = ord(ch)
+        if cp == sigma_cp and _final_sigma(text, i):
+            out.extend(chr(x) for x in sigma_final)
+        elif cp in lower:
+            out.extend(chr(x) for x in lower[cp])
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def label_form(value: str) -> tuple[str, str]:
-    """Return the label and its key under section 5 of the descriptor proposal."""
-    collapsed = " ".join(
-        value.split()
-    )  # whitespace is the Unicode White_Space property
-    label = unicodedata.normalize("NFC", collapsed)
-    encoded = label.encode("utf-8")
+    """Return the label and its key under section 5 of the descriptor proposal.
+
+    The White_Space runs collapse to one U+0020 and the value is trimmed. The collapsed
+    value is normalized to NFC once, then cut at the last scalar boundary within
+    LABEL_CAP UTF-8 bytes. The key is the NFC of the full lowercase of the label.
+    """
+    collapsed = "".join(" " if is_white_space(ord(ch)) else ch for ch in value)
+    collapsed = re.sub(" +", " ", collapsed).strip(" ")
+    normal = unicodedata.normalize("NFC", collapsed)
+    encoded = normal.encode("utf-8")
     if len(encoded) > LABEL_CAP:
-        cut = encoded[:LABEL_CAP].decode("utf-8", errors="ignore")
-        label = unicodedata.normalize("NFC", cut)
-    key = unicodedata.normalize("NFC", label.lower())
-    return label, key
+        normal = encoded[:LABEL_CAP].decode("utf-8", errors="ignore")
+    key = unicodedata.normalize("NFC", lower_full(normal))
+    return normal, key
 
 
 def tokens(text: str) -> list[str]:
-    """Split on non-alphanumeric runs, lowercase, keep runs of two or more."""
+    """Split on non-alphanumeric scalars; keep lowercased runs of two or more."""
     out: list[str] = []
     run: list[str] = []
     for ch in text:
-        if ch.isalnum():
-            run.append(ch.lower())
+        if is_alphanumeric(ord(ch)):
+            run.append(ch)
         else:
             if len(run) >= 2:
-                out.append("".join(run))
+                out.append(lower_full("".join(run)))
             run = []
     if len(run) >= 2:
-        out.append("".join(run))
+        out.append(lower_full("".join(run)))
     return out
 
 

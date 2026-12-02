@@ -98,16 +98,21 @@ disabled are equal whenever both are `exact`.
 
 Each kind's normalization is part of its payload revision. A reader implements a revision exactly or treats it as unsupported.
 
-- **Kind 1, label and prefix (revision 1).** Unicode behaviour is pinned as follows. The label is the lexical value of a labelling
-  literal with escapes resolved, in Unicode Normalization Form C. Each run of the Unicode White_Space property is collapsed to one
-  U+0020, the result is trimmed, and it is cut to at most 512 UTF-8 bytes at a scalar-value boundary, then normalized to NFC again.
-  The key is the full Unicode lowercase mapping of the label, normalized to NFC; it is not a case fold. The payload holds one
-  entry per (subject, key), keeping the smallest label, sorted by (key, subject). Refinement is the prefix range
-  of the key order. The exclusion law is that every labelled subject of the scope has an entry.
-- **Kind 2, full-text postings (revision 1).** The lexical value of a literal is split on non-alphanumeric boundaries, each run is
-  lowercased, and runs of fewer than two characters are dropped. A posting is the sorted distinct subject set of a token. The
-  payload carries a scope block. A reader that does not know the scope block's version treats the index as covering nothing, and
-  it never prunes a query with it.
+- **Kind 1, label and prefix (revision 1).** Unicode behaviour uses the Unicode 17.0.0 character database,
+  whose White_Space, Alphabetic, General_Category N, Cased, Case_Ignorable and full lowercase data are extracted in the
+  [UCD table](../../vectors/v2/proposals/snapshot-descriptors/ucd-17.0.0.json) (SHA-256 `7c2cb621a569c45d8924bb9500b93a9845f0deb15aaa44396ad0a95c70bc204a`). The label is the
+  lexical value of a labelling literal with escapes resolved. Each run of White_Space is replaced by one U+0020 and the
+  value is trimmed. The collapsed value is normalized to Unicode Normalization Form C once, and then cut to at most 512
+  UTF-8 bytes at a scalar-value boundary. The cut is not normalized again, so the stored label is a prefix of its NFC
+  form. The key is the Unicode NFC of the full lowercase mapping of the label, which applies Final_Sigma by its
+  context and is locale independent; it is not a case fold. The payload holds one entry per (subject, key), keeping the
+  smallest label, sorted by (key, subject). Refinement is the prefix range of the key order. The exclusion law is that
+  every labelled subject of the scope has an entry.
+- **Kind 2, full-text postings (revision 1).** The lexical value of a literal is split on the scalar values that are
+  not Alphabetic or General_Category N in Unicode 17.0.0. Each run is lowercased by the full mapping of kind 1, and runs
+  of fewer than two scalar values are dropped. A posting is the sorted distinct subject set of a token. The payload
+  carries a scope block. A reader that does not know the scope block's version treats the index as covering nothing,
+  and it never prunes a query with it.
 - **Kind 3, planner statistics (revision 1).** Estimate only. It orders plans and never excludes a row or answers a query.
 - **Kind 4, progressive graph summary (revision 1).** Count bounds per named graph and per predicate, with the bound's coverage
   law. A bound is reported under QM-5.

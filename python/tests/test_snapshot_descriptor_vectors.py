@@ -143,3 +143,31 @@ def test_label_cut_keeps_a_whole_character() -> None:
 
 def test_full_text_tokens_follow_the_tokenizer() -> None:
     assert gen.tokens("A b, GLUCOSE-levels x") == ["glucose", "levels"]
+
+
+def test_token_property_is_unicode_17_alphabetic_not_python_isalnum():
+    # U+0345 is Alphabetic in UCD 17.0.0 but is not str.isalnum in Python.
+    assert gen.is_alphanumeric(0x0345)
+    assert gen.tokens("glucoseͅx") == ["glucoseͅx"]
+
+
+def test_white_space_collapse_uses_unicode_white_space_not_str_isspace():
+    # U+001C is whitespace to Python but not White_Space in UCD 17.0.0, so it stays.
+    assert not gen.is_white_space(0x001C)
+    label, _ = gen.label_form("Alice\x1cExample")
+    assert label == "Alice\x1cExample"
+
+
+def test_final_sigma_is_contextual_and_other_sigma_is_not():
+    assert gen.lower_full("ΟΔΟΣ") == "οδος"
+    assert gen.lower_full("Σ") == "σ"
+    assert gen.lower_full("AΣ b") == "aς b"
+
+
+def test_label_cut_is_at_a_scalar_boundary_within_the_cap():
+    raw = "é" * 300
+    label, key = gen.label_form(raw)
+    encoded = label.encode("utf-8")
+    assert len(encoded) <= gen.LABEL_CAP
+    assert encoded.decode("utf-8") == label
+    assert key == gen.unicodedata.normalize("NFC", gen.lower_full(label))
