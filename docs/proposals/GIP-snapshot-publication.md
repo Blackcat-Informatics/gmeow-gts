@@ -58,9 +58,10 @@ header and root, with ordinary frame count 1. Neither the earlier source state n
 
 The snapshot locator is exactly `82 06 1b` followed by eight big-endian bytes giving the distance from the locator's
 first byte back to this segment's opener. The greatest four-field location occupies 62 bytes. With both options
-present, even three locations using maximal integers yield at most 230 decoded root payload bytes. The 311-byte
-maximum root envelope, 11-byte opener and 114-byte commit bound the pre-marker distance by **436 bytes** and the
-entire suffix by **447 bytes**. Fixed grammar gives this bound for every permitted publication. Larger inventories,
+present, the two directory lengths and the manifest decoded length are each at most 4096 and occupy at most three
+bytes. Even allowing every other integer its full nine-byte encoding gives at most 212 decoded root payload bytes.
+The 293-byte root envelope, 11-byte opener and 114-byte commit give a conservative pre-marker bound of **418 bytes**
+and a **429-byte** read window. Fixed grammar gives this bound for every permitted publication. Larger inventories,
 optional indexes, policies and signatures go in earlier located frames.
 
 **QD-4.** A selector key consists of a one-byte kind (1 state, 2 projected dataset, 3 manifest), its one-byte
@@ -79,10 +80,10 @@ after an existing native layout. Manifest, page, root and authority locations al
 ## Bounded discovery
 
 **QD-5.** For an extent shorter than 11 bytes return `not_published` without a request. Otherwise choose either
-the exact terminal 11 bytes or a single suffix of `min(length,447)` bytes. If the latter would exceed a byte limit,
+the exact terminal 11 bytes or a single suffix of `min(length,429)` bytes. If the latter would exceed a byte limit,
 the reader can select exact reads. Require the dedicated marker at that extent. An ordinary appended tail gives
 `not_published` at EOF. Do not seek backwards through arbitrary earlier segments. A recognized marker with
-a distance outside `1..min(436,locator_position)` fails `extent` before another request. In exact mode, fetch
+a distance outside `1..min(418,locator_position)` fails `extent` before another request. In exact mode, fetch
 the single bounded pre-marker range. In coalesced mode, take those bytes from the admitted suffix. Verify the
 header, root shape, link and payload, P5 count, range root, predecessor, commit identifier, marker and exact item
 boundaries. Compare the caller's pin when supplied. Return an appropriate failure for damaged recognized evidence.
@@ -151,10 +152,10 @@ Transport failure for a deciding block gives incomplete or failed query evidence
 The [frozen observations](../../vectors/v2/proposals/snapshot-publication/discovery.json) give the actual physical ranges,
 pins, decoded charges and results. The complete 1811-byte standalone publication and the same bytes appended after
 a source both select the same pinned manifest. Adding over one MiB of prefix leaves the cold bootstrap unchanged.
-Exact bootstrap costs two reads and 349 bytes. Coalescing costs one read and 447 bytes. The ordinary P1 closing
+Exact bootstrap costs two reads and 349 bytes. Coalescing costs one read and 429 bytes. The ordinary P1 closing
 index, offsets and locator alternative for the same root requires three exact reads and 560 bytes; one bounded
 prefetch is also possible with its larger upper bound. For an ordinary later tail, the exact probe costs 11 bytes and
-the coalesced probe 447. An extent under 11 costs zero. The root, offset and ordering checks are invariant under both
+the coalesced probe 429. An extent under 11 costs zero. The root, offset and ordering checks are invariant under both
 methods. No elapsed-time result is implied by those byte and request counts.
 
 For 3, 19 and 259 keys the explicit successful lookup including manifest makes respectively 4, 5 and 6 exact

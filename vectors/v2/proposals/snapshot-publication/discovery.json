@@ -106,13 +106,13 @@
   "default_prefetch": {
     "source_bytes": 1811,
     "requests": 2,
-    "physical_bytes": 830,
+    "physical_bytes": 812,
     "decoded_bytes": 432,
     "manifest": "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc",
     "ranges": [
       [
-        1364,
-        447
+        1382,
+        429
       ],
       [
         615,
@@ -288,11 +288,11 @@
         "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6",
         [
           [
-            1364,
-            447
+            1382,
+            429
           ]
         ],
-        447
+        429
       ]
     },
     "large": {
@@ -314,11 +314,11 @@
         "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6",
         [
           [
-            1050534,
-            447
+            1050552,
+            429
           ]
         ],
-        447
+        429
       ]
     },
     "ordinary_append": {
@@ -336,11 +336,11 @@
         "not_published",
         [
           [
-            2056,
-            447
+            2074,
+            429
           ]
         ],
-        447
+        429
       ]
     },
     "short": {
@@ -366,8 +366,8 @@
       11,
       338
     ],
-    "indexed_prefetch_max": 659,
-    "direct_prefetch_max": 447
+    "indexed_prefetch_max": 641,
+    "direct_prefetch_max": 429
   },
   "forward": {
     "start": 1462,

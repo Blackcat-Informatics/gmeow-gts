@@ -26,7 +26,7 @@ from gts.v2.range import RangeAccumulator
 
 LOCATOR = b"\x82\x06\x1b"
 LOCATOR_SIZE = 11
-CLOSE_LIMIT = 436  # 11-byte opener + 311-byte largest root + 114-byte commit.
+CLOSE_LIMIT = 418  # Opener + bounded root + ordinary commit (QD-3).
 PAGE_LIMIT = 4096
 FANOUT = 16
 UINT_MAX = (1 << 64) - 1
@@ -197,6 +197,10 @@ class Binding:
     variant: int
     manifest: Location
     authority: Location | None = None
+
+    def __post_init__(self) -> None:
+        if self.manifest.decoded > PAGE_LIMIT:
+            raise DiscoveryError("structure")
 
     def record(self, parent: int) -> list[object]:
         authority = (
@@ -396,6 +400,8 @@ class Catalog:
             parent = start + at
             default = dec.option(lambda: Binding.parse(dec, parent))
             root = Location.parse(dec, parent)
+            if max(root.encoded, root.decoded) > PAGE_LIMIT:
+                raise DiscoveryError("structure")
             if dec.offset != len(dec.data):
                 raise DiscoveryError("structure")
         except WireError as error:
@@ -506,7 +512,13 @@ def discover(
             if family <= previous:
                 raise DiscoveryError("structure")
             previous = family
-            Location.parse(dec, binding.manifest.start)
+            if dec.data[dec.offset : dec.offset + 1] == b"\x82":
+                dec.record(2)
+                dec.uint(minimum=3, maximum=3)
+                for _ in range(dec.array()):
+                    dec.closed_item()
+            else:
+                Location.parse(dec, binding.manifest.start)
         if dec.offset != len(dec.data):
             raise DiscoveryError("structure")
     except WireError as error:

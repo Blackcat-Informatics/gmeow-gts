@@ -355,8 +355,8 @@ def vectors() -> tuple[dict[str, bytes], dict[str, Any]]:
     cases["index_comparison"] = {
         "indexed_exact": [len(existing), len(idx) + len(offsets), len(close_body)],
         "direct_exact": [11, len(close_body)],
-        "indexed_prefetch_max": 436 + len(idx) + 11 + len(existing),
-        "direct_prefetch_max": 447,
+        "indexed_prefetch_max": 418 + len(idx) + 11 + len(existing),
+        "direct_prefetch_max": 429,
     }
     cases["forward"] = {
         "start": close_at,

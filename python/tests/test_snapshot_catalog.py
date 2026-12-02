@@ -108,6 +108,10 @@ def test_forward_and_cold_bootstraps_share_one_commit_check() -> None:
                 PIN,
                 prefetch=prefetch,
             )
+    # Every torn prefix of an appended close lacks a valid publication at EOF.
+    for n in (1, len(HEADER), len(raw) - start - 11, len(raw) - start - 1):
+        with pytest.raises(DiscoveryError, match="not_published"):
+            Catalog.open(holder(raw + raw[start : start + n]), PIN)
     with pytest.raises(DiscoveryError, match="extent"):
         Catalog.from_segment(whole, start, raw[start:-1] + bytes([raw[-1] ^ 1]), PIN)
     with pytest.raises(DiscoveryError, match="extent"):
@@ -116,8 +120,10 @@ def test_forward_and_cold_bootstraps_share_one_commit_check() -> None:
     # jointly occur. Both optional records present give the largest root.
     maximum = (1 << 64) - 1
     ref = [bytes(32), maximum, maximum, maximum]
-    binding = [bytes(32), 2, ref, [2, ref]]
-    frame = snapshot_frame(opener(), ROOT, [1, [2, binding], ref])
+    manifest = [bytes(32), maximum, maximum, 4096]
+    directory = [bytes(32), maximum, 4096, 4096]
+    binding = [bytes(32), 2, manifest, [2, ref]]
+    frame = snapshot_frame(opener(), ROOT, [1, [2, binding], directory])
     assert len(HEADER) + len(frame) + 114 == CLOSE_LIMIT
 
 
