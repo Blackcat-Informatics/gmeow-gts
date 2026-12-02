@@ -65,8 +65,7 @@ class ObjectRange:
             content = self._held[1]
         else:
             self._held = None
-            self.source.admit_decoded(loc.decoded)
-            raw = self.source.read(loc.start, loc.encoded)
+            raw = self.source.read(loc.start, loc.encoded, decoded=loc.decoded)
             frame = _frame(raw)
             if (
                 frame.next_offset != len(raw)
