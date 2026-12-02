@@ -330,10 +330,6 @@ def test_checksums_cover_every_vector_file() -> None:
 
 
 INVOCATIONS = json.loads((VECTORS / "invocations.json").read_text(encoding="utf-8"))
-SOURCE_CASES = {case["name"]: case for case in VECTOR["cases"]}
-
-
-INVOCATIONS = json.loads((VECTORS / "invocations.json").read_text(encoding="utf-8"))
 DISCOVERY = json.loads(
     (VECTORS.parent / "snapshot-publication" / "discovery.json").read_text(
         encoding="utf-8"
@@ -346,10 +342,20 @@ def test_invocation_names_are_unique() -> None:
     assert len(names) == len(set(names))
 
 
-@pytest.mark.parametrize("invocation", INVOCATIONS["cases"], ids=lambda c: c["name"])
-def test_invocation_pins_its_source_digest(invocation: dict[str, Any]) -> None:
-    digest = invocation["source_sha256"]
-    assert len(digest) == 64 and set(digest) <= set("0123456789abcdef")
+@pytest.mark.parametrize(
+    "invocation",
+    [
+        c
+        for c in INVOCATIONS["cases"]
+        if "source_row" in c and "case" in c["source_row"]
+    ],
+    ids=lambda c: c["name"],
+)
+def test_publication_pin_is_the_discovery_file_on_disk(
+    invocation: dict[str, Any],
+) -> None:
+    raw = (VECTORS.parent / "snapshot-publication" / "discovery.json").read_bytes()
+    assert invocation["source_sha256"] == hashlib.sha256(raw).hexdigest()
 
 
 @pytest.mark.parametrize(

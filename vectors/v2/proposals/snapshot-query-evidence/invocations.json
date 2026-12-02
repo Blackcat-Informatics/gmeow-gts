@@ -1,7 +1,7 @@
 {
   "name": "invocations",
   "status": "derived from the text and composed from the authority and publication vectors; qualification of a proposal, not a conformance claim",
-  "note": "each entry names the vector row it reproduces by source and label, with the source's SHA-256; the expected values are copied from that row. The authority rows are derived from the text by the authority proposal (QSA-1 to QSA-4). The cross-file check runs where the authority vectors are present, in the integration that lands them.",
+  "note": "each entry names the vector row it reproduces by source and label, with the SHA-256 of the source file. Authority rows pin the file at source_commit on source_branch, which is not on main; they are checked against that file in the integrated tree that carries it. Publication rows pin the discovery file on main and are checked against it. An appended publication may follow a source history that has no earlier snapshot. A withheld suffix of unknown length is recorded by its suffix length, with no absolute interval.",
   "cases": [
     {
       "name": "local-rebuild-base",
@@ -17,7 +17,9 @@
         "integrity": "verified",
         "derivation": "rebuilt",
         "reason": "local_construction"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "local-rebuild-repaginated",
@@ -33,7 +35,9 @@
         "integrity": "verified",
         "derivation": "rebuilt",
         "reason": "local_construction"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "delegated-attested-base",
@@ -49,7 +53,9 @@
         "integrity": "verified",
         "derivation": "attested",
         "reason": "delegated"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "delegated-attested-repaginated",
@@ -65,7 +71,9 @@
         "integrity": "verified",
         "derivation": "attested",
         "reason": "delegated"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "manifest-only-delegated",
@@ -81,7 +89,9 @@
         "integrity": "verified",
         "derivation": "attested",
         "reason": "delegated"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "missing-pages-unestablished",
@@ -97,7 +107,9 @@
         "integrity": "verified",
         "derivation": "unestablished",
         "reason": "reconstruction_unavailable"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "missing-pages-delegated",
@@ -113,7 +125,9 @@
         "integrity": "verified",
         "derivation": "attested",
         "reason": "delegated"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "ungranted-subset-refused",
@@ -129,7 +143,9 @@
         "integrity": "verified",
         "derivation": "unestablished",
         "reason": "unauthorized_certifier"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "withheld-manifest",
@@ -145,7 +161,9 @@
         "integrity": "unavailable",
         "derivation": "unestablished",
         "reason": "manifest_unavailable"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "substituted-manifest",
@@ -161,7 +179,9 @@
         "integrity": "mismatch",
         "derivation": "unestablished",
         "reason": "manifest_identity"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "unauthorized-certifier",
@@ -177,7 +197,9 @@
         "integrity": "verified",
         "derivation": "unestablished",
         "reason": "unauthorized_certifier"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "endorsed-fence-not-rechecked",
@@ -193,7 +215,9 @@
         "integrity": "verified",
         "derivation": "attested",
         "reason": "delegated"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "rechecked-fence-contradicted",
@@ -209,7 +233,9 @@
         "integrity": "verified",
         "derivation": "contradicted",
         "reason": "rebuild_mismatch"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "checkpoint-current",
@@ -226,7 +252,9 @@
       "expected": {
         "freshness": "current",
         "reason": "selected_state"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "checkpoint-historical",
@@ -244,7 +272,9 @@
       "expected": {
         "freshness": "historical",
         "reason": "earlier_release"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "checkpoint-replayed",
@@ -261,7 +291,9 @@
       "expected": {
         "freshness": "unavailable",
         "reason": "no_authorized_checkpoint"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "checkpoint-conflict",
@@ -280,7 +312,9 @@
       "expected": {
         "freshness": "conflict",
         "reason": "conflicting_checkpoints"
-      }
+      },
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "combined-historical-derivation",
@@ -295,7 +329,9 @@
         "verified",
         "attested",
         "historical"
-      ]
+      ],
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "combined-current-contradiction",
@@ -310,7 +346,9 @@
         "verified",
         "contradicted",
         "current"
-      ]
+      ],
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "combined-unavailable-freshness",
@@ -325,7 +363,9 @@
         "verified",
         "rebuilt",
         "unavailable"
-      ]
+      ],
+      "source_commit": "ae3309b2f008a12622c69354a055e18cb0b49c0f",
+      "source_branch": "origin/paudley/839-specify-portable-attestations-for"
     },
     {
       "name": "publication-standalone",
