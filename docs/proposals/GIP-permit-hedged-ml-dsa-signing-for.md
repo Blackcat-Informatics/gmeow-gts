@@ -21,12 +21,12 @@ reads operating-system randomness through `crypto/internal/sysrand`; in FIPS 140
 source as additional input and as its seed. Both paths fill the buffer entirely or terminate the process. The library's `Sign`
 method returns no error for this failure, so a writer cannot return it to its caller.
 
-No qualified recoverable provider exists for this path. The caller-visible alternative was to inject an entropy source whose
-failure is returned as an error. Go 1.27.4 offers no such entry point for `crypto/mldsa`, and the maintained alternatives,
-CIRCL and `filippo.io/mldsa`, both draw hedging entropy inside their signing functions. A pre-check of an entropy source does not
-prove that the later internal read succeeds, so it cannot substitute for a returned error. The recoverable path therefore cannot be
-built without a custom randomness implementation, which the reference engine does not carry. This GIP states the platform outcome
-as the normative rule instead.
+The caller-visible alternative was to inject an entropy source whose failure is returned as an error. In the review that
+prompted this text, no recoverable provider was qualified for this engine. Go 1.27.4 exposes no entry point for `crypto/mldsa`
+that accepts such a source, and the evaluated APIs did not establish a qualified recoverable path. A pre-check of an entropy
+source does not prove that the later internal read succeeds, so it cannot substitute for a returned error. This GIP therefore
+states the platform outcome as the normative rule. This is a bounded observation about this engine and this review, not a
+general statement about the ecosystem.
 
 ## Non-goals
 
@@ -93,8 +93,9 @@ only of availability.
 Reader outcomes: none change. A reader sees the same bytes as before the amendment, and a file written before termination ends at
 a complete frame.
 
-Failure diagnostics: the termination message of the platform source, which names the failed read. It contains no input content and no
-key material.
+Failure diagnostics: the format guarantees no caller-visible diagnostic for this outcome. Any diagnostic is platform-defined. For the
+reviewed Go toolchain, termination emits an implementation-specific runtime diagnostic. That diagnostic is not part of conformance
+and is not a safe logging contract: this text makes no guarantee that it omits input content or key material.
 
 Disclosure and release coordination: no vulnerability is fixed, and no integrity property changes, so no security advisory is
 required. The Go engine's changelog and documentation state the termination behaviour in the release that carries this text. The
@@ -109,9 +110,9 @@ Writers that meet the condition update their documentation in the same change as
 
 ## Alternatives considered
 
-- **A caller-visible error from the Go entropy path.** Rejected. It is the preferred recoverable path, and it is unavailable: no
-  qualified recoverable provider exists at Go 1.27.4 or among the maintained alternatives (CIRCL and `filippo.io/mldsa` both draw
-  hedging entropy internally). A pre-check of an entropy source does not prove that the later internal read succeeds.
+- **A caller-visible error from the Go entropy path.** Rejected. It is the preferred recoverable path, and the review did not
+  qualify a provider for it: Go 1.27.4 exposes no entry point that accepts an entropy source for `crypto/mldsa`. A pre-check of
+  an entropy source does not prove that the later internal read succeeds.
 - **An isolated signing worker in the reference engine.** Rejected for this engine. It adds a subprocess transport and key-custody
   requirements that the reference implementation does not carry.
 - **Deterministic fallback after a randomness failure.** Rejected. It is the substitution P6-28 forbids, and it removes the
