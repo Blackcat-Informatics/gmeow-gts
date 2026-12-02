@@ -239,14 +239,14 @@ The reader's typed result is in the `.json` beside each `.bin`.
 | `payload-total-order` | built and matches | two segments: the frames of the first segment are judged first, the frame of the second brings the total above the capacity, no frame of the first is refused |
 | `items-over-limit` | built and matches | H and three frames with items_per_read 3: the header and two frames are read and judged; the bytes of the third are named, count 4 |
 | `items-at-limit` | built and matches | H and two frames with items_per_read 3: all read, no finding |
-| `ser-deep-list` | built and matches | 1000000 heads 81 in the content of a frame of type 99 (critical false), registry_version 2, reader 1; the depth changes neither result |
+| `ser-deep-list` | built and matches | 1000000 heads 81 in the content of a frame of type 99 (critical false), registry_version 2, reader 1; a reader that declares registry version 1 or 2 gives the same result at every depth, and a reader that declares registry version 3 refuses the item at depth 1025 (P1 6.3a) |
 | `gen-record-tagged` | built and matches |  |
 | `locator-index-type-long-form` | built and matches | element 1 of the index frame is 18 0f: no value, so the frame has no frame type and the locator names no index frame |
 | `frame-field-outside-grammar` | built and matches |  |
 | `payload-ill-formed-head` | built and matches | the sixth: a text where a uint is expected, then 1c (the earlier violation is the type); the seventh: a text head of 5 announced bytes of which 2 are present |
-| `torn-deep` | built and matches |  |
-| `delimited-deep` | built and matches |  |
-| `undelimitable-deep` | built and matches |  |
+| `torn-deep` | built and matches | a reader that declares registry version 1 or 2 finds the item torn; a reader that declares registry version 3 refuses it at depth 1025 (P1 6.3a) |
+| `delimited-deep` | built and matches | a reader that declares registry version 1 or 2 delimits the item at any depth; a reader that declares registry version 3 refuses it at depth 1025 (P1 6.3a) |
+| `undelimitable-deep` | built and matches | a reader that declares registry version 1 or 2 reaches the byte that cannot be delimited; a reader that declares registry version 3 refuses the item at depth 1025 first (P1 6.3a) |
 | `append-after-canonical` | built and matches | a canonical file with a segment appended |
 | `append-after-recorded-cut` | built and matches | the writer recorded the length of H T Q and stopped after 10 bytes of the next segment; its holder cuts to the recorded length |
 | `append-after-torn-naive` | built and matches | the first file of append-after-torn-refused with a segment of fewer than m bytes appended after its incomplete frame, which no conforming writer writes |
@@ -472,5 +472,7 @@ The reader's typed result is in the `.json` beside each `.bin`.
 | `resync-refused-position-where-begins` | built and matches | an unreadable header, a frame at position 1 (11..716) holding an occurrence with a true offset at 700, then an incomplete item: the run of the incomplete item holds the occurrence, the total refuses its charge, and the finding has the `position` of the item in which the occurrence begins (1), not that of the item whose run is scanned (P1 6.7 part 4, P2-82) |
 | `resync-total-refused-no-occurrence-tested` | built and matches | a header, a frame whose `decoded_length` 698 the total of 600 refuses and which fails the framing test, holding an occurrence with a true offset at 700, then an incomplete item whose run covers the occurrence again: once the total is refused no occurrence is tested and none gives a finding, in the run of the frame or in the next; the one `exceeds_capacity` is the frame's, `count` 698 (P1 6.7 part 4, P1-104) |
 | `undelimitable-chunk-wrong-major-type-cut` | built and matches | an indefinite-length byte string whose chunk head is of another major type and whose argument bytes pass the end of the input is `undelimitable_input`, not `torn_tail` (P1 6.1, 6.3 item 4) |
+| `nesting-wire` | built and matches | items nested by arrays, tags, maps and indefinite-length arrays inside the wire framing of a header-led segment, read by a reader that declares registry version 3: the item at depth 1024 is read, the first item at depth 1025 ends the read at its first byte with length 1 and count 1025, a fragment that ends before that byte is torn_tail, and the refusal does not depend on the bytes after it; the one case of registry version 2 reads the same input without a bound |
+| `nesting-payload` | built and matches | a bindings frame whose decoded payload is a root of its own, read by a reader that declares registry version 3: the list is depth 1 and each nested triple leaf adds two levels, so the payload with its deepest item at depth 1024 is read and the one with an item at depth 1025 is a frame opaque with exceeds_capacity, payload unchecked, and the finding nesting_depth with the offset and length of the frame on the wire and count 1025, after which the read continues and the commit is valid; a compressed payload is measured after decompression; a blob of binary bytes nested like CBOR is walked by no reader |
 
-Totals: built and matches: 466; derived from the text: 1 (467 entries).
+Totals: built and matches: 469; derived from the text: 1 (470 entries).

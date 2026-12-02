@@ -52,6 +52,7 @@ from .fold_labelling import (
     folded_size,
 )
 from .frame import Frame, FrameError, Signature, _frame_field_offsets, _signatures
+from .framing import NESTING_LIMIT
 from .graph import GraphContent, GraphFold, GraphFrame
 from .index import ClosingIndex, IndexPayload, check_index_payload, check_prefix_claims
 from .index_claims import IndexStatistics
@@ -956,11 +957,24 @@ def _claims_canonical(segment: WireSegment) -> bool:
     )
 
 
+def _depth_stopped(wire: WireRead) -> bool:
+    """Whether a refusal of the wire framing ended the read (P1 6.3a)."""
+    return wire.depth_refusal is not None or wire.opening.decision == "nesting_depth"
+
+
+def _depth_finding(offset: int) -> ContentFinding:
+    """The terminal finding of a refusal in the wire framing: one byte, count 1025."""
+    return ContentFinding(
+        None, None, "exceeds_capacity", "nesting_depth", NESTING_LIMIT + 1, offset, 1
+    )
+
+
 def _payload_refused(frame: WireFrame) -> bool:
     return frame.payload.state == "unchecked" and frame.payload.reason in (
         "stored_size",
         "decoded_size",
         "total_decoded",
+        "nesting_depth",
     )
 
 
@@ -1228,6 +1242,7 @@ def read_content(
     verifier: SignatureVerifier | None = None,
     first_and_second: bool = True,
     holds_reference_encoder: bool = False,
+    registry_version: int = 1,
 ) -> ContentRead:
     """Read wire bytes and fold the supported graph and blob content.
 
@@ -1242,6 +1257,9 @@ def read_content(
     segment is then ``unchecked`` with ``encoder_not_held``. With true the reader
     compares the stored bytes of each claimed segment with the canonical bytes and
     reports ``verified`` or ``failed`` (the ``differs`` of P7 4.4).
+
+    ``registry_version`` is the registry version the reader declares; from version 3
+    it applies the nesting bound of P1 6.3a (see ``read_wire``).
 
     Raises ``ValueError`` when ``holds_reference_encoder`` is true and this runtime
     does not run the reference encoder of P7 4.4.
@@ -1258,6 +1276,7 @@ def read_content(
         decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
         decoded_bytes_per_read=capacity.decoded_bytes_per_read,
         first_and_second=first_and_second,
+        registry_version=registry_version,
     )
     lineages = check_lineages(wire.segments)
     formed = FormedBudget(capacity.formed_bytes_per_read)
@@ -1392,7 +1411,7 @@ def read_content(
             )
             for note in rebuilt.findings
         )
-        if wire.item_limit_offset is None:
+        if wire.item_limit_offset is None and not _depth_stopped(wire):
             report, canonical = _own_labelling(
                 wire,
                 ordinal,
@@ -1446,8 +1465,18 @@ def read_content(
                 len(data) - limit,
             )
         )
+    if wire.opening.decision == "nesting_depth":
+        # P1 6.3a form 1: the first item of the input is refused for its depth.
+        assert wire.opening.first_item is not None
+        findings.append(_depth_finding(wire.opening.first_item.end))
+    elif wire.depth_refusal is not None:
+        findings.append(_depth_finding(wire.depth_refusal))
     first_item = wire.opening.first_item
-    if first_item is not None and isinstance(wire.opening.decision, str):
+    if (
+        first_item is not None
+        and isinstance(wire.opening.decision, str)
+        and wire.opening.decision != "nesting_depth"
+    ):
         # P2 `not_this_format` and `unsupported_generation`: the first item is the
         # finding's subject, at offset 0 with its byte length.
         findings.append(
@@ -1459,7 +1488,7 @@ def read_content(
                 length=first_item.end - first_item.offset,
             )
         )
-    if not wire.segments or wire.item_limit_offset is not None:
+    if not wire.segments or wire.item_limit_offset is not None or _depth_stopped(wire):
         return ContentRead(
             wire,
             lineages,

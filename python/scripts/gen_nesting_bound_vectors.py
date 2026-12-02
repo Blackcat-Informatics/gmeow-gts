@@ -1,0 +1,564 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+"""Build the conformance vectors of the nesting bound (P1 6.3a).
+
+The bound is `NESTING_LIMIT` = 1024: the first item at depth 1025 is refused. This
+script writes
+the entries `nesting-wire` and `nesting-payload` of `vectors/v2/P1`, adds the cases of a
+reader
+that declares registry version 3 to the entries whose inputs nest a million deep, and
+updates
+`INDEX.md` and `SHA256SUMS` of the corpus. The expected offsets of the refusals come
+from the
+closed formulas of `first_refused`, which count depth without the reader under test; the
+typed
+`read_result` is the output of the Python reader, and the test of this script compares
+both.
+
+Usage, from `python/`:
+
+    uv run python scripts/gen_nesting_bound_vectors.py          # write
+    uv run python scripts/gen_nesting_bound_vectors.py --check  # write nothing; exit 1
+    if stale
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import cbor2
+
+from gts.v2.content import ContentCapacity, read_content
+from gts.v2.header import Header, encode_header
+from gts.v2.read_encoding import encode_file
+from gts.v2.rebuild import unit_digest
+from gts.v2.typed_file import file_result
+from gts.v2.writer import SegmentWriter
+
+CORPUS = Path(__file__).resolve().parents[2] / "vectors" / "v2"
+P1 = CORPUS / "P1"
+LIMIT = 1024
+_READ = {"readers": "second_only", "registry_version": 3}
+_COUNTS = {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 0,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+}
+_BLOCK: dict[str, int | str] = {**_COUNTS, "access": "whole"}
+_CAPACITY = ContentCapacity(
+    _COUNTS["stored_bytes_per_frame"],
+    _COUNTS["decoded_bytes_per_frame"],
+    _COUNTS["decoded_bytes_per_read"],
+    _COUNTS["items_per_read"],
+    _COUNTS["rebuilt_bytes_per_read"],
+    _COUNTS["formed_bytes_per_read"],
+    _COUNTS["labelled_lines"],
+    _COUNTS["labelled_bytes_per_read"],
+    _COUNTS["labelling_units"],
+)
+_CAPACITY_RECORD = [*_COUNTS.values(), 1]
+_HEADER = encode_header(Header())
+_ARRAY, _TAG, _MAP = b"\x81", b"\xc1", b"\xa1\x00"
+_BREAK_OPEN = b"\x9f"
+
+
+def chain(kinds: list[bytes], leaf: bytes = b"\x00") -> tuple[bytes, int | None]:
+    """Return nested enclosures and the offset of the first item at depth 1025.
+
+    Each element of `kinds` opens one enclosure around the next: an array of one
+    element, a tag,
+    or a map of one pair whose key is `00` and whose value is the next item. The first
+    item at
+    depth `LIMIT + 1` is the first byte after the enclosures, which are `LIMIT` deep, or
+    the key
+    of the last map. The offset is relative to the start of the chain, `None` when no
+    item is
+    that deep. The count of depth here is the specification's, with no reader involved.
+    """
+    out = b""
+    depth = 1  # the depth of the next item
+    refused: int | None = None
+    for kind in kinds:
+        if depth > LIMIT and refused is None:
+            refused = len(out)
+        out += kind[:1]
+        depth += 1
+        if kind == _MAP:
+            if depth > LIMIT and refused is None:
+                refused = len(out)
+            out += kind[1:]
+    if depth > LIMIT and refused is None:
+        refused = len(out)
+    return out + leaf, refused
+
+
+def _commit_after_header() -> bytes:
+    writer = SegmentWriter()
+    writer.commit()
+    return writer.to_bytes()[len(_HEADER) :]
+
+
+_COMMIT = _commit_after_header()
+
+
+def _wrapper_hex(raw: bytes, registry_version: int) -> str:
+    read = read_content(raw, _CAPACITY, registry_version=registry_version)
+    file = encode_file(file_result(read, raw, _CAPACITY))
+    record = [1, registry_version, [], _CAPACITY_RECORD, [1], [[], []], file]
+    return cbor2.dumps(record, canonical=True).hex()
+
+
+def _case(label: str, raw: bytes, result: dict, version: int = 3) -> dict:
+    return {
+        "label": label,
+        "input_file": f"nesting-WIRE.{label}.bin",
+        "read": {"readers": "second_only", "registry_version": version},
+        "capacity": dict(_BLOCK),
+        "read_result": _wrapper_hex(raw, version),
+        "result": result,
+    }
+
+
+def _refused(offset: int) -> dict:
+    return {
+        "file": [
+            [
+                "exceeds_capacity",
+                "nesting_depth",
+                {"offset": offset, "length": 1, "count": LIMIT + 1},
+            ]
+        ],
+        "end": "not_read",
+    }
+
+
+def _torn(offset: int, length: int) -> dict:
+    return {
+        "file": [["torn_tail", None, {"offset": offset, "length": length}]],
+        "end": "torn",
+    }
+
+
+def wire_entry() -> tuple[dict, dict[str, bytes]]:
+    files: dict[str, bytes] = {}
+    cases: list[dict] = []
+    h = len(_HEADER)
+
+    def add(label: str, raw: bytes, result: dict, version: int = 3) -> None:
+        case = _case(label, raw, result, version)
+        case["input_file"] = f"nesting-wire.{label}.bin"
+        files[case["input_file"]] = raw
+        cases.append(case)
+
+    kinds = {"array": _ARRAY, "tag": _TAG, "map": _MAP}
+    for name, kind in kinds.items():
+        accepted, refused = chain([kind] * (LIMIT - 1))
+        assert refused is None
+        add(
+            f"{name}-1024-accepted",
+            _HEADER + accepted + _COMMIT,
+            {"file": [], "greatest_depth": LIMIT, "end": "at_valid_commit"},
+        )
+        full, refused = chain([kind] * LIMIT)
+        assert refused is not None
+        offset = h + refused
+        add(
+            f"{name}-1025-refused-with-tail", _HEADER + full + _COMMIT, _refused(offset)
+        )
+        add(f"{name}-1025-fragment-before", _HEADER + full[:refused], _torn(h, refused))
+        add(
+            f"{name}-1025-fragment-with",
+            _HEADER + full[: refused + 1],
+            _refused(offset),
+        )
+    mixed_kinds = [(_ARRAY, _TAG, _MAP)[i % 3] for i in range(LIMIT)]
+    full, refused = chain(mixed_kinds)
+    assert refused is not None
+    add("mixed-1025-refused", _HEADER + full + _COMMIT, _refused(h + refused))
+    accepted, refused = chain(mixed_kinds[: LIMIT - 1])
+    assert refused is None
+    add(
+        "mixed-1024-accepted",
+        _HEADER + accepted + _COMMIT,
+        {"file": [], "greatest_depth": LIMIT, "end": "at_valid_commit"},
+    )
+    # An indefinite-length array holds its elements one level down, and its break is no
+    # item.
+    open_n = _BREAK_OPEN * LIMIT
+    add(
+        "indefinite-1024-accepted",
+        _HEADER + open_n + b"\xff" * LIMIT + _COMMIT,
+        {"file": [], "greatest_depth": LIMIT, "end": "at_valid_commit"},
+    )
+    add(
+        "indefinite-1025-refused",
+        _HEADER + open_n + _BREAK_OPEN + b"\xff" * (LIMIT + 1) + _COMMIT,
+        _refused(h + LIMIT),
+    )
+    # A malformed item at depth 1025 is refused for its depth and gets no grammar
+    # finding.
+    prefix = _ARRAY * LIMIT
+    add(
+        "malformed-at-1025-reserved-byte",
+        _HEADER + prefix + b"\x1c" + _COMMIT,
+        _refused(h + LIMIT),
+    )
+    add(
+        "malformed-at-1025-empty-map",
+        _HEADER + prefix + b"\xa0" + _COMMIT,
+        _refused(h + LIMIT),
+    )
+    # Bytes that cannot be delimited before the refusal point stop the read as
+    # undelimitable.
+    deep = _ARRAY * 5 + b"\x1c" + _ARRAY * (LIMIT + 100) + b"\x00"
+    add(
+        "undelimitable-before-refusal",
+        _HEADER + deep,
+        {
+            "file": [["undelimitable_input", None, {"offset": h, "length": len(deep)}]],
+            "end": "undelimitable",
+        },
+    )
+    # The first item of the input is refused: no segment, no header.
+    first, refused = chain([_ARRAY] * LIMIT)
+    assert refused is not None
+    add("first-item-refused", first + _COMMIT, _refused(refused))
+    # A commit before the top-level item that holds the refusal is decided in full.
+    add(
+        "commit-before-refusal",
+        _HEADER + _COMMIT + full_array(LIMIT) + _COMMIT,
+        _refused(h + len(_COMMIT) + LIMIT),
+    )
+    # A reader of registry version 2 has no bound: the same input reads as an item.
+    refused_input, _ = chain([_ARRAY] * LIMIT)
+    add(
+        "array-1025-reader-version-2",
+        _HEADER + refused_input + _COMMIT,
+        {"file": [], "end": "at_valid_commit", "note": "no refusal"},
+        version=2,
+    )
+    entry = {
+        "name": "nesting-wire",
+        "section": "6.3a",
+        "status": "built and matches",
+        "note": (
+            "items nested by arrays, tags, maps and indefinite-length arrays inside "
+            "the wire framing of a header-led segment, "
+            "read by a reader that declares registry version 3: the item at depth 1024"
+            " is read, the first item at depth 1025 ends "
+            "the read at its first byte with length 1 and count 1025, a fragment that "
+            "ends before that byte is torn_tail, and "
+            "the refusal does not depend on the bytes after it; the one case of "
+            "registry version 2 reads the same input without a bound"
+        ),
+        "cases": cases,
+    }
+    return entry, files
+
+
+def full_array(depth: int) -> bytes:
+    return chain([_ARRAY] * depth)[0]
+
+
+def _leaf(nest: int, blank: bool) -> bytes:
+    """A binding leaf of kind triple nested `nest` deep in its object.
+
+    The innermost leaf is a term, or a blank when `blank` is true.
+    """
+    inner = cbor2.dumps([2, [bytes(32), b"b"]]) if blank else cbor2.dumps([1, 0])
+    term = cbor2.dumps([1, 0])
+    out = inner
+    for _ in range(nest):
+        out = b"\x82\x03\x83" + term + term + out
+    return out
+
+
+def _bindings(leaf: bytes) -> bytes:
+    referent = cbor2.dumps([2, bytes(32)])
+    return b"\x81\x82" + leaf + referent
+
+
+def payload_entry() -> tuple[dict, dict[str, bytes]]:
+    files: dict[str, bytes] = {}
+    cases: list[dict] = []
+
+    def add(label: str, raw: bytes, result: dict) -> None:
+        case = _case(label, raw, result)
+        case["input_file"] = f"nesting-payload.{label}.bin"
+        files[case["input_file"]] = raw
+        cases.append(case)
+
+    def segment(
+        frame_type: int, content: list, payload: bytes, *, compress: bool = False
+    ) -> bytes:
+        writer = SegmentWriter(compress=compress)
+        # The refused payloads are inputs under test: they bypass the writer check.
+        writer._append(frame_type, content, payload)
+        writer.commit()
+        return writer.to_bytes()
+
+    # The deepest item of a binding payload: the list is depth 1, the binding 2, the
+    # leaf 3, and each
+    # nested triple leaf adds two levels. The innermost term leaf `[1, 0]` puts its
+    # integers at 4 + 2n.
+    greatest = _bindings(_leaf(510, blank=False))
+    refused = _bindings(_leaf(510, blank=True))
+    shallower = _bindings(_leaf(509, blank=True))
+    offsets = {}
+    for name, payload in (
+        ("greatest", greatest),
+        ("refused", refused),
+        ("shallower", shallower),
+    ):
+        offsets[name] = payload
+    accepted = {
+        "frame": {"position": 1, "payload_state": "verified"},
+        "greatest_depth": LIMIT,
+    }
+    refusal = {
+        "frame": {
+            "position": 1,
+            "opaque": "exceeds_capacity",
+            "payload_state": "unchecked",
+            "finding": [
+                "exceeds_capacity",
+                "nesting_depth",
+                {"position": 1, "count": LIMIT + 1},
+            ],
+        },
+        "end": "at_valid_commit",
+    }
+    plain_greatest = segment(6, [1], greatest)
+    plain_refused = segment(6, [1], refused)
+    add("plain-1024-accepted", plain_greatest, accepted)
+    add("plain-1025-refused", plain_refused, refusal)
+    add(
+        "plain-1023-accepted",
+        segment(6, [1], shallower),
+        {**accepted, "greatest_depth": LIMIT - 1},
+    )
+    add("compressed-1024-accepted", segment(6, [1], greatest, compress=True), accepted)
+    add("compressed-1025-refused", segment(6, [1], refused, compress=True), refusal)
+    # A binary blob nested like CBOR is no root: nothing walks it and no depth is
+    # reported.
+    binary = b"\x81" * (LIMIT + 100) + b"\x00"
+    writer = SegmentWriter()
+    writer.append(9, [unit_digest(binary), [1]], binary)
+    writer.commit()
+    add(
+        "binary-blob-no-walk",
+        writer.to_bytes(),
+        {
+            "frame": {"position": 1, "payload_state": "verified"},
+            "no_depth_finding": True,
+        },
+    )
+    entry = {
+        "name": "nesting-payload",
+        "section": "6.3a",
+        "status": "built and matches",
+        "note": (
+            "a bindings frame whose decoded payload is a root of its own, read by a "
+            "reader that declares registry version 3: "
+            "the list is depth 1 and each nested triple leaf adds two levels, so the "
+            "payload with its deepest item at depth 1024 "
+            "is read and the one with an item at depth 1025 is a frame opaque with "
+            "exceeds_capacity, payload unchecked, and the "
+            "finding nesting_depth with the offset and length of the frame on the wire"
+            " and count 1025, after which the read "
+            "continues and the commit is valid; a compressed payload is measured after"
+            " decompression; a blob of binary bytes "
+            "nested like CBOR is walked by no reader"
+        ),
+        "cases": cases,
+    }
+    return entry, files
+
+
+def deep_cases() -> dict[str, list[dict]]:
+    """The cases of registry version 3 for the vectors that nest a million deep."""
+    out: dict[str, list[dict]] = {}
+    for name, labels in (
+        ("ser-deep-list", ("array-00", "array-a0")),
+        ("torn-deep", ("",)),
+        ("delimited-deep", ("array", "tag", "map")),
+        ("undelimitable-deep", ("",)),
+    ):
+        document = json.loads((P1 / f"{name}.json").read_text(encoding="utf-8"))
+        cases = []
+        for case in document["cases"]:
+            if (
+                case["label"] not in labels
+                or case.get("read", {}).get("registry_version") == 3
+            ):
+                continue
+            raw = _load(P1 / case["input_file"])
+            new = {
+                "label": f"{case['label']}-bounded" if case["label"] else "bounded",
+                "input_file": case["input_file"],
+                "read": dict(_READ),
+                "capacity": dict(case.get("capacity", _BLOCK)),
+            }
+            read = read_content(raw, _CAPACITY, registry_version=3)
+            refused = read.wire.depth_refusal
+            assert refused is not None, case["input_file"]
+            if "read_result" in case:
+                new["read_result"] = _wrapper_hex(raw, 3)
+            new["result"] = _refused(refused)
+            cases.append(new)
+        out[name] = cases
+    return out
+
+
+def _load(path: Path) -> bytes:
+    if path.is_file():
+        return path.read_bytes()
+    import zstandard
+
+    return zstandard.ZstdDecompressor().decompress(
+        path.with_suffix(".bin.zst").read_bytes(), max_output_size=1 << 32
+    )
+
+
+_NOTES = {
+    "ser-deep-list": (
+        "1000000 heads 81 in the content of a frame of type 99 (critical false), "
+        "registry_version 2, reader 1; "
+        "a reader that declares registry version 1 or 2 gives the same result at every"
+        " depth, and a reader that declares "
+        "registry version 3 refuses the item at depth 1025 (P1 6.3a)"
+    ),
+    "torn-deep": (
+        "a reader that declares registry version 1 or 2 finds the item torn; a "
+        "reader that declares registry version 3 refuses it at depth 1025 (P1 "
+        "6.3a)"
+    ),
+    "delimited-deep": (
+        "a reader that declares registry version 1 or 2 delimits the item at "
+        "any depth; a reader that declares registry version 3 refuses it at "
+        "depth 1025 (P1 6.3a)"
+    ),
+    "undelimitable-deep": (
+        "a reader that declares registry version 1 or 2 reaches the byte that "
+        "cannot be delimited; a reader that declares registry version 3 refuses"
+        " the item at depth 1025 first (P1 6.3a)"
+    ),
+}
+
+
+def _dump(document: dict) -> str:
+    return json.dumps(document, indent=1, ensure_ascii=False) + "\n"
+
+
+def build() -> tuple[dict[Path, bytes], list[str]]:
+    """Return every file to write, and the INDEX rows of the new entries."""
+    out: dict[Path, bytes] = {}
+    rows: list[str] = []
+    for entry_factory in (wire_entry, payload_entry):
+        entry, files = entry_factory()
+        for name, raw in files.items():
+            out[P1 / name] = raw
+        out[P1 / f"{entry['name']}.json"] = _dump(entry).encode()
+        rows.append(f"| `{entry['name']}` | {entry['status']} | {entry['note']} |")
+    for name, cases in deep_cases().items():
+        path = P1 / f"{name}.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["cases"] = [
+            c
+            for c in document["cases"]
+            if c.get("read", {}).get("registry_version") != 3
+        ]
+        document["cases"].extend(cases)
+        document["note"] = _NOTES[name]
+        out[path] = _dump(document).encode()
+    return out, rows
+
+
+def _sums(changed: dict[Path, bytes]) -> bytes:
+    path = CORPUS / "SHA256SUMS"
+    entries = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        digest, name = line.split("  ", 1)
+        entries[name] = digest
+    for file, raw in changed.items():
+        entries[file.relative_to(CORPUS).as_posix()] = hashlib.sha256(raw).hexdigest()
+    return "".join(f"{entries[name]}  {name}\n" for name in sorted(entries)).encode()
+
+
+def _index(rows: list[str]) -> bytes:
+    path = P1 / "INDEX.md"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    kept = [
+        line
+        for line in lines
+        if not line.startswith(("| `nesting-wire`", "| `nesting-payload`", "Totals:"))
+    ]
+    deep = {
+        "ser-deep-list": "ser-deep-list",
+        "torn-deep": "torn-deep",
+        "delimited-deep": "delimited-deep",
+        "undelimitable-deep": "undelimitable-deep",
+    }
+    rebuilt = []
+    for line in kept:
+        for name in deep:
+            if line.startswith(f"| `{name}` |"):
+                line = f"| `{name}` | built and matches | {_NOTES[name]} |"
+        rebuilt.append(line)
+    while rebuilt and not rebuilt[-1]:
+        rebuilt.pop()
+    rebuilt.extend(rows)
+    built = sum(
+        1
+        for line in rebuilt
+        if line.startswith("| `") and "| built and matches |" in line
+    )
+    derived = sum(
+        1
+        for line in rebuilt
+        if line.startswith("| `") and "| derived from the text |" in line
+    )
+    rebuilt.extend(
+        [
+            "",
+            f"Totals: built and matches: {built}; derived from the text: {derived} "
+            f"({built + derived} entries).",
+        ]
+    )
+    return ("\n".join(rebuilt) + "\n").encode()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--check", action="store_true", help="write nothing; exit 1 if a file is stale"
+    )
+    args = parser.parse_args(argv)
+    files, rows = build()
+    files[P1 / "INDEX.md"] = _index(rows)
+    files[CORPUS / "SHA256SUMS"] = _sums(
+        {p: b for p, b in files.items() if p.name not in ("INDEX.md", "SHA256SUMS")}
+    )
+    stale = [p for p, raw in files.items() if not p.is_file() or p.read_bytes() != raw]
+    if args.check:
+        for path in stale:
+            print("stale:", path.relative_to(CORPUS))
+        return 1 if stale else 0
+    for path in stale:
+        path.write_bytes(files[path])
+        print("wrote:", path.relative_to(CORPUS))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

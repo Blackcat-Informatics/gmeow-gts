@@ -23,10 +23,12 @@ class SegmentCoverage:
 
 
 def _file_end(wire: WireRead, last: SegmentCoverage | None) -> FileEnd:
-    if wire.item_limit_offset is not None:
+    if wire.item_limit_offset is not None or wire.depth_refusal is not None:
         return FileEnd.NOT_READ
     decision = wire.opening.decision
     if not wire.segments:
+        if decision == "nesting_depth":
+            return FileEnd.NOT_READ
         if decision in ("torn_tail", "undelimitable_input"):
             return _FRAMING_ENDS[decision]
         return FileEnd.NO_COMMIT
