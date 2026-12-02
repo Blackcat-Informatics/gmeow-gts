@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Generate the physical vectors of GIP-snapshot-descriptors.md.
+"""Generate the physical vectors of the snapshot descriptors of P10 section 8.6.
 
 The segment is written by the publication Arena, so it begins with the segment
 header and every frame names the identifier of the frame before it. It holds a
@@ -29,11 +29,11 @@ from _snapshot_publication import Arena, Location  # noqa: E402
 FANOUT = 16
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "vectors" / "v2" / "proposals" / "snapshot-descriptors" / "physical"
-NATIVE = ROOT / "vectors" / "v2" / "proposals" / "snapshot-native-layout"
+OUT = ROOT / "vectors" / "v2" / "P10" / "snapshot-descriptors" / "physical"
+NATIVE = ROOT / "vectors" / "v2" / "P10" / "snapshot-native-layout"
 LABEL_CAP = 512
 ROLE_BLOCK = 2  # the role-2 layout tag of the native layout
-# The body tag of a descriptor catalog page (GIP-snapshot-descriptors.md, section 2).
+# The body tag of a descriptor catalog page (docs/v2/P10.md, section 8.6).
 TAG_DESCRIPTORS = 4
 
 
@@ -42,7 +42,7 @@ def digest(text: str) -> bytes:
 
 
 UCD = json.loads(
-    (ROOT / "vectors/v2/proposals/snapshot-descriptors/ucd-17.0.0.json").read_text(
+    (ROOT / "vectors/v2/P10/snapshot-descriptors/ucd-17.0.0.json").read_text(
         encoding="utf-8"
     )
 )
@@ -310,8 +310,26 @@ def native_families() -> tuple[list[object], list[object]]:
     return body[2:6], body[6]
 
 
-def build(pack: int = 1, extra_mask: int = 0) -> tuple[bytes, dict[str, object]]:
-    """Write the segment with the given leaf packing (1 to 16 entries per leaf)."""
+def skewed(record: list[object], skew: str) -> list[object]:
+    """Return a located record whose identity or decoded length no longer matches."""
+    digest_, distance, encoded, decoded = record
+    if skew == "length":
+        assert isinstance(decoded, int)
+        return [digest_, distance, encoded, decoded + 1]
+    if skew == "identity":
+        assert isinstance(digest_, bytes)
+        return [bytes([digest_[0] ^ 1]) + digest_[1:], distance, encoded, decoded]
+    raise ValueError(skew)
+
+
+def build(
+    pack: int = 1, extra_mask: int = 0, skew: str | None = None
+) -> tuple[bytes, dict[str, object]]:
+    """Write the segment with the given leaf packing (1 to 16 entries per leaf).
+
+    A skew changes the located reference of every secondary entry, so that it no
+    longer agrees with its primary entry on the payload identity or decoded length.
+    """
     if not 1 <= pack <= 16:
         raise ValueError("a leaf holds 1 to 16 entries")
     arena = Arena(0)
@@ -340,7 +358,10 @@ def build(pack: int = 1, extra_mask: int = 0) -> tuple[bytes, dict[str, object]]
         group = entries[off : off + pack]
         parent = arena.end
         children = [
-            [key, [cov, ref.record(parent)]]
+            [
+                key,
+                [cov, skewed(ref.record(parent), skew) if skew else ref.record(parent)],
+            ]
             if key[0] == SECONDARY
             else [key, [req, cov, serves, ref.record(parent)]]
             for key, req, cov, serves, ref in group
@@ -384,14 +405,166 @@ def build(pack: int = 1, extra_mask: int = 0) -> tuple[bytes, dict[str, object]]
         "manifest_length": manifest.encoded,
         "manifest_decoded": manifest.decoded,
         "manifest_digest": manifest.digest.hex(),
+        "label_payload": located[1].digest.hex(),
     }
+
+
+POSTINGS_KEY = [SECONDARY, 3, 2, 1]
+LABEL_KEY = [PRIMARY, 1, 1]
+BINDING = {
+    "source": digest("source-state").hex(),
+    "variant": 1,
+    "audience": 1,
+    "dataset": digest("projected-dataset").hex(),
+}
+
+
+def cases() -> list[dict[str, object]]:
+    """The expected results of the physical vectors, as the text derives them."""
+    stale_source = {**BINDING, "source": digest("earlier-source-state").hex()}
+    return [
+        {
+            "name": "packing-two-leaf",
+            "section": "P10 section 8.6, QS-12",
+            "note": "a label lookup reads the manifest, root, leaf and payload",
+            "segment": "segment.bin",
+            "key": LABEL_KEY,
+            "height": 2,
+            "requests": 4,
+            "outcome": "exact",
+        },
+        {
+            "name": "packing-single-leaf",
+            "section": "P10 section 8.6, QS-12",
+            "note": "the same entries in one leaf read one page fewer",
+            "segment": "segment-single-leaf.bin",
+            "key": LABEL_KEY,
+            "height": 1,
+            "requests": 3,
+            "outcome": "exact",
+        },
+        {
+            "name": "withheld-catalog",
+            "section": "P10 section 8.6, QS-12",
+            "note": (
+                "with every catalog page withheld, the lookup stops at the root: the "
+                "result is incomplete and no payload is read"
+            ),
+            "segment": "segment.bin",
+            "key": LABEL_KEY,
+            "withheld": "catalog",
+            "requests": 2,
+            "withheld_attempts": 1,
+            "outcome": "incomplete",
+        },
+        {
+            "name": "core-scan-fallback",
+            "section": "P10 section 8.6, QS-14",
+            "note": (
+                "a core scan reads the manifest only and returns the same rows "
+                "with the catalog served or withheld; it issues no catalog request"
+            ),
+            "segment": "segment.bin",
+            "family": 1,
+            "withheld": "catalog",
+            "requests": 1,
+            "outcome": "exact",
+        },
+        {
+            "name": "pruning-assertion-matches",
+            "section": "P10 section 8.6, QS-13",
+            "note": "the control: an assertion that matches prunes",
+            "segment": "segment.bin",
+            "binding": BINDING,
+            "authority": {"binding": BINDING, "segment": "segment.bin"},
+            "outcome": "exact",
+            "used": ["D1"],
+            "findings": [],
+        },
+        {
+            "name": "stale-binding-manifest",
+            "section": "P10 section 8.6, QS-13",
+            "note": (
+                "an assertion that names the manifest of the other packing does not "
+                "match the selected binding; the core result stands"
+            ),
+            "segment": "segment.bin",
+            "binding": BINDING,
+            "authority": {"binding": BINDING, "segment": "segment-single-leaf.bin"},
+            "outcome": "exact",
+            "used": [],
+            "findings": ["unverified"],
+        },
+        {
+            "name": "stale-binding-source",
+            "section": "P10 section 8.6, QS-13",
+            "note": (
+                "an assertion for an earlier source state of the same manifest does "
+                "not match the selected binding; the core result stands"
+            ),
+            "segment": "segment.bin",
+            "binding": BINDING,
+            "authority": {"binding": stale_source, "segment": "segment.bin"},
+            "outcome": "exact",
+            "used": [],
+            "findings": ["unverified"],
+        },
+        {
+            "name": "stale-binding-payload",
+            "section": "P10 section 8.6, QS-13",
+            "note": (
+                "an assertion that names another descriptor payload does not match; "
+                "the core result stands"
+            ),
+            "segment": "segment.bin",
+            "binding": BINDING,
+            "authority": {
+                "binding": BINDING,
+                "segment": "segment.bin",
+                "payload": "00" * 32,
+            },
+            "outcome": "exact",
+            "used": [],
+            "findings": ["unverified"],
+        },
+        {
+            "name": "catalog-agrees",
+            "section": "P10 section 8.6, QS-12",
+            "note": "the control: the secondary entry agrees with the primary entry",
+            "segment": "segment.bin",
+            "outcome": "exact",
+        },
+        {
+            "name": "secondary-length-mismatch",
+            "section": "P10 section 8.6, QS-12",
+            "note": (
+                "the secondary entry of the required descriptor gives another decoded "
+                "length than the primary entry; certification rejects the catalog"
+            ),
+            "segment": "segment-secondary-length.bin",
+            "outcome": "failed",
+            "failure": "catalog identity",
+        },
+        {
+            "name": "secondary-identity-mismatch",
+            "section": "P10 section 8.6, QS-12",
+            "note": (
+                "the secondary entry of the required descriptor gives another payload "
+                "digest than the primary entry; certification rejects the catalog"
+            ),
+            "segment": "segment-secondary-identity.bin",
+            "outcome": "failed",
+            "failure": "catalog identity",
+        },
+    ]
 
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     doc: dict[str, object] = {
         "name": "snapshot-descriptors/physical",
-        "status": "derived from the text; physical proposal vector, not conformance",
+        "status": "derived from the text",
+        "section": "P10 section 8.6",
         "note": (
             "A segment written by the publication arena: the header, a label "
             "descriptor (kind 1), a postings descriptor (kind 2), a paged "
@@ -400,16 +573,22 @@ def main() -> None:
             "Two packings are written: "
             "segment.bin with one entry per leaf (height 2) and "
             "segment-single-leaf.bin with all entries in one leaf (height 1). "
-            "Expected query results live in the tests."
+            "segment-secondary-length.bin and segment-secondary-identity.bin "
+            "give the secondary entry a decoded length and a payload digest "
+            "that differ from the primary entry. "
+            "The cases give the expected results."
         ),
+        "cases": cases(),
         "variants": [],
     }
-    for name, pack, extra in (
-        ("segment.bin", 1, 0),
-        ("segment-single-leaf.bin", 3, 0),
-        ("segment-mask-empty.bin", 1, 1 << 4),
+    for name, pack, extra, skew in (
+        ("segment.bin", 1, 0, None),
+        ("segment-single-leaf.bin", 3, 0, None),
+        ("segment-mask-empty.bin", 1, 1 << 4, None),
+        ("segment-secondary-length.bin", 1, 0, "length"),
+        ("segment-secondary-identity.bin", 1, 0, "identity"),
     ):
-        segment, info = build(pack, extra)
+        segment, info = build(pack, extra, skew)
         (OUT / name).write_bytes(segment)
         variants = doc["variants"]
         assert isinstance(variants, list)

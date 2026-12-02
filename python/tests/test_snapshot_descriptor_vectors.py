@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Check the paged descriptor vectors against GIP-snapshot-descriptors.md.
+"""Check the paged descriptor vectors against P10 section 4.7 and section 8.6.
 
 The reader starts from a pinned manifest locator and fetches byte ranges from a
 counted source. It never enumerates the segment. Full enumeration is a separate
@@ -24,11 +24,11 @@ from test_native_snapshot_vectors import CASES
 SNAPSHOT_FRAME = 19  # the native snapshot frame type of the proposal
 
 ROOT = Path(__file__).resolve().parents[2]
-PHYSICAL = ROOT / "vectors" / "v2" / "proposals" / "snapshot-descriptors" / "physical"
+PHYSICAL = ROOT / "vectors" / "v2" / "P10" / "snapshot-descriptors" / "physical"
 REGISTRY = 3
 HEADER = cbor2.dumps([1, 2, REGISTRY, 1, [1], [1], [1]])
 TAG_PAGE = 4
-MAX_HEIGHT = 64  # QM-8a: the root level is below this bound
+MAX_HEIGHT = 64  # QS-12: the root level is below this bound
 PRIMARY, SECONDARY = 1, 2
 MULTI, SINGLE, MASK_EMPTY = (
     "segment.bin",
@@ -167,7 +167,7 @@ class Reader:
         return offset, body
 
     def child(self, parent_offset: int, parent_level: int, ref: list) -> tuple:
-        """Fetch a child page one level below its parent (QM-8a)."""
+        """Fetch a child page one level below its parent (QS-12)."""
         offset, body = self.page(parent_offset, ref)
         if body[1] != parent_level - 1:
             raise Structure("catalog level")
@@ -211,7 +211,7 @@ class Reader:
         return self._scan(offset, body, prefix, upper)
 
     def root(self, manifest_offset: int, manifest: list) -> tuple:
-        """Fetch the catalog root, whose level must be below MAX_HEIGHT (QM-8a)."""
+        """Fetch the catalog root, whose level must be below MAX_HEIGHT (QS-12)."""
         offset, body = self.page(manifest_offset, manifest[7][1])
         if not 0 <= body[1] < MAX_HEIGHT:
             raise Structure("catalog level")
@@ -460,7 +460,7 @@ def test_scoped_evaluator_prunes_only_when_the_detached_authority_matches() -> N
 def test_catalog_level_chain_rejects_a_page_outside_the_height_rule(
     monkeypatch: pytest.MonkeyPatch, forged_level: str, entry: str
 ) -> None:
-    """QM-8a: the root is below 64 levels; each child is one level below its parent."""
+    """QS-12: the root is below 64 levels; each child is one level below its parent."""
     reader, _, manifest = opened(MULTI)
     real_page = reader.page
     calls = {"n": 0}

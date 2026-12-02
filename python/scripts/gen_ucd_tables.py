@@ -36,7 +36,7 @@ PINNED = {
 NEEDED = list(PINNED)
 OUT = (
     Path(__file__).resolve().parents[2]
-    / "vectors/v2/proposals/snapshot-descriptors/ucd-17.0.0.json"
+    / "vectors/v2/P10/snapshot-descriptors/ucd-17.0.0.json"
 )
 
 

@@ -1,7 +1,7 @@
 {
  "name": "snapshot-descriptors",
- "status": "derived from the text; logical qualification of a proposal, not a physical byte vector and not a conformance claim",
- "section": "GIP-snapshot-descriptors.md, QM-2 to QM-11, QM-C1 and QM-C2",
+ "status": "derived from the text",
+ "section": "P10 section 4.7 and section 8.6",
  "bindings": {
   "B1": {
    "source": "s1",
@@ -73,7 +73,7 @@
   },
   {
    "name": "label-prefix-disabled",
-   "note": "the same case disabled; exact rows equal (QM-C1)",
+   "note": "the same case disabled; exact rows equal (QS-14)",
    "binding": "B1",
    "descriptors": [
     {
@@ -170,7 +170,7 @@
   },
   {
    "name": "unknown-revision-required-unsupported",
-   "note": "an unknown revision is unsupported, not a mismatch (QM-2, QM-3)",
+   "note": "an unknown revision is unsupported, not a mismatch (QS-14)",
    "binding": "B1",
    "descriptors": [
     {
@@ -350,7 +350,7 @@
   },
   {
    "name": "authentic-exclusion-unverified",
-   "note": "an exclusion that is neither verified nor attested is not used (QM-4)",
+   "note": "an exclusion that is neither verified nor attested is not used (QS-15)",
    "binding": "B1",
    "descriptors": [
     {
@@ -446,7 +446,7 @@
   },
   {
    "name": "attested-exclusion-used",
-   "note": "a scoped attestation that covers the law is accepted (QM-4)",
+   "note": "a scoped attestation that covers the law is accepted (QS-15)",
    "binding": "B1",
    "descriptors": [
     {
@@ -493,7 +493,7 @@
   },
   {
    "name": "approximate-candidates-cannot-exclude",
-   "note": "candidates that miss r2 do not remove it (QM-4a)",
+   "note": "candidates that miss r2 do not remove it (QS-15)",
    "binding": "B1",
    "descriptors": [
     {
@@ -540,7 +540,7 @@
   },
   {
    "name": "planner-estimate-no-exclusion",
-   "note": "an estimate of zero rows does not exclude the row the core returns (QM-4a)",
+   "note": "an estimate of zero rows does not exclude the row the core returns (QS-15)",
    "binding": "B1",
    "descriptors": [
     {
@@ -629,7 +629,7 @@
   },
   {
    "name": "partial-core-disabled",
-   "note": "the same partial case without the accelerator has the same status (QM-C2)",
+   "note": "the same partial case without the accelerator has the same status (QS-15)",
    "binding": "B1",
    "descriptors": [
     {
@@ -678,7 +678,7 @@
   },
   {
    "name": "verified-witness-does-not-decide-partial",
-   "note": "a witness is a candidate only: it never decides existence on an incomplete scan (QM-C2, QM-4a)",
+   "note": "a witness is a candidate only: it never decides existence on an incomplete scan (QS-15)",
    "binding": "B1",
    "descriptors": [
     {
@@ -762,7 +762,7 @@
   },
   {
    "name": "verified-exclusion-absent-on-partial",
-   "note": "a verified exclusion covering the extent gives exact absence (QM-C2)",
+   "note": "a verified exclusion covering the extent gives exact absence (QS-15)",
    "binding": "B1",
    "descriptors": [
     {
@@ -803,7 +803,7 @@
   },
   {
    "name": "count-certified-bound-partial",
-   "note": "a certified bound gives the upper bound beside the verified lower bound (QM-5)",
+   "note": "a certified bound gives the upper bound beside the verified lower bound (QS-15)",
    "binding": "B1",
    "descriptors": [
     {
@@ -892,7 +892,7 @@
   },
   {
    "name": "payload-failure-advisory-falls-back",
-   "note": "a failed payload pin is not used; the core result stands (QM-6)",
+   "note": "a failed payload pin is not used; the core result stands (QS-14)",
    "binding": "B1",
    "descriptors": [
     {
@@ -939,7 +939,7 @@
   },
   {
    "name": "payload-failure-required-unsupported",
-   "note": "a required descriptor with a failed payload blocks its class (QM-6)",
+   "note": "a required descriptor with a failed payload blocks its class (QS-14)",
    "binding": "B1",
    "descriptors": [
     {
@@ -982,7 +982,7 @@
   },
   {
    "name": "release-card-foreign-ignored",
-   "note": "a card for another binding contributes nothing (QM-7)",
+   "note": "a card for another binding contributes nothing (QS-13)",
    "binding": "B1",
    "descriptors": [],
    "query": {
@@ -1033,7 +1033,7 @@
   },
   {
    "name": "release-card-matching-verified",
-   "note": "a card for this binding lists a descriptor that is then verified (QM-7)",
+   "note": "a card for this binding lists a descriptor that is then verified (QS-13)",
    "binding": "B1",
    "descriptors": [],
    "query": {

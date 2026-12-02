@@ -87,7 +87,7 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,330 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,340 files.
 
 ## Large inputs
 

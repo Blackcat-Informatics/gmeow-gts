@@ -1,0 +1,251 @@
+{
+ "cases": [
+  {
+   "height": 2,
+   "key": [
+    1,
+    1,
+    1
+   ],
+   "name": "packing-two-leaf",
+   "note": "a label lookup reads the manifest, root, leaf and payload",
+   "outcome": "exact",
+   "requests": 4,
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment.bin"
+  },
+  {
+   "height": 1,
+   "key": [
+    1,
+    1,
+    1
+   ],
+   "name": "packing-single-leaf",
+   "note": "the same entries in one leaf read one page fewer",
+   "outcome": "exact",
+   "requests": 3,
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-single-leaf.bin"
+  },
+  {
+   "key": [
+    1,
+    1,
+    1
+   ],
+   "name": "withheld-catalog",
+   "note": "with every catalog page withheld, the lookup stops at the root: the result is incomplete and no payload is read",
+   "outcome": "incomplete",
+   "requests": 2,
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment.bin",
+   "withheld": "catalog",
+   "withheld_attempts": 1
+  },
+  {
+   "family": 1,
+   "name": "core-scan-fallback",
+   "note": "a core scan reads the manifest only and returns the same rows with the catalog served or withheld; it issues no catalog request",
+   "outcome": "exact",
+   "requests": 1,
+   "section": "P10 section 8.6, QS-14",
+   "segment": "segment.bin",
+   "withheld": "catalog"
+  },
+  {
+   "authority": {
+    "binding": {
+     "audience": 1,
+     "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+     "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+     "variant": 1
+    },
+    "segment": "segment.bin"
+   },
+   "binding": {
+    "audience": 1,
+    "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+    "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+    "variant": 1
+   },
+   "findings": [],
+   "name": "pruning-assertion-matches",
+   "note": "the control: an assertion that matches prunes",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-13",
+   "segment": "segment.bin",
+   "used": [
+    "D1"
+   ]
+  },
+  {
+   "authority": {
+    "binding": {
+     "audience": 1,
+     "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+     "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+     "variant": 1
+    },
+    "segment": "segment-single-leaf.bin"
+   },
+   "binding": {
+    "audience": 1,
+    "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+    "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+    "variant": 1
+   },
+   "findings": [
+    "unverified"
+   ],
+   "name": "stale-binding-manifest",
+   "note": "an assertion that names the manifest of the other packing does not match the selected binding; the core result stands",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-13",
+   "segment": "segment.bin",
+   "used": []
+  },
+  {
+   "authority": {
+    "binding": {
+     "audience": 1,
+     "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+     "source": "4ea1f0be123179f3b2f807c069ea1f43fb47a9db8b2b35ba485e7a472b53881b",
+     "variant": 1
+    },
+    "segment": "segment.bin"
+   },
+   "binding": {
+    "audience": 1,
+    "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+    "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+    "variant": 1
+   },
+   "findings": [
+    "unverified"
+   ],
+   "name": "stale-binding-source",
+   "note": "an assertion for an earlier source state of the same manifest does not match the selected binding; the core result stands",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-13",
+   "segment": "segment.bin",
+   "used": []
+  },
+  {
+   "authority": {
+    "binding": {
+     "audience": 1,
+     "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+     "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+     "variant": 1
+    },
+    "payload": "0000000000000000000000000000000000000000000000000000000000000000",
+    "segment": "segment.bin"
+   },
+   "binding": {
+    "audience": 1,
+    "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+    "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+    "variant": 1
+   },
+   "findings": [
+    "unverified"
+   ],
+   "name": "stale-binding-payload",
+   "note": "an assertion that names another descriptor payload does not match; the core result stands",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-13",
+   "segment": "segment.bin",
+   "used": []
+  },
+  {
+   "name": "catalog-agrees",
+   "note": "the control: the secondary entry agrees with the primary entry",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment.bin"
+  },
+  {
+   "failure": "catalog identity",
+   "name": "secondary-length-mismatch",
+   "note": "the secondary entry of the required descriptor gives another decoded length than the primary entry; certification rejects the catalog",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-secondary-length.bin"
+  },
+  {
+   "failure": "catalog identity",
+   "name": "secondary-identity-mismatch",
+   "note": "the secondary entry of the required descriptor gives another payload digest than the primary entry; certification rejects the catalog",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-secondary-identity.bin"
+  }
+ ],
+ "name": "snapshot-descriptors/physical",
+ "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the native tiny dataset's six core families. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). segment-secondary-length.bin and segment-secondary-identity.bin give the secondary entry a decoded length and a payload digest that differ from the primary entry. The cases give the expected results.",
+ "section": "P10 section 8.6",
+ "status": "derived from the text",
+ "variants": [
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "de06fddee8001d04ba9af52b30675abec104802074aefc17b8bcc65cb2d46880",
+   "manifest_length": 321,
+   "manifest_offset": 960,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment.bin",
+   "segment_bytes": 1281
+  },
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "c9f1fedc6776f3e80bcba51a2e142a8a5723d01973d97278c00d2880e3e68076",
+   "manifest_length": 321,
+   "manifest_offset": 556,
+   "mask": 4,
+   "pack": 3,
+   "segment": "segment-single-leaf.bin",
+   "segment_bytes": 877
+  },
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "ad7100afd9accaaf01a98adbe44af2ec47a80659828af09f0d1c273988a801dd",
+   "manifest_length": 321,
+   "manifest_offset": 960,
+   "mask": 20,
+   "pack": 1,
+   "segment": "segment-mask-empty.bin",
+   "segment_bytes": 1281
+  },
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "953b910d6b331cfbbcfb86ced8589067a60e1e5156a45b24876a28cbcf2fa1b7",
+   "manifest_length": 321,
+   "manifest_offset": 960,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-secondary-length.bin",
+   "segment_bytes": 1281
+  },
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "07d68e0371a62f1b579be0d98411571691c273ad51c33035b96afb30286ea264",
+   "manifest_length": 321,
+   "manifest_offset": 960,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-secondary-identity.bin",
+   "segment_bytes": 1281
+  }
+ ]
+}

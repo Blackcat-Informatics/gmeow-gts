@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""The scoped descriptor evaluator of GIP-snapshot-descriptors.md, for the tests."""
+"""The scoped descriptor evaluator of P10 section 4.7 and section 8.6, for the tests."""
 
 from __future__ import annotations
 
@@ -14,27 +14,27 @@ CLASSES = {"pattern_scan": 1, "label_lookup": 2, "text_search": 3, "count": 4, "
 def _state(
     descriptor: dict[str, Any], snapshot: dict[str, Any], bindings: dict[str, Any]
 ) -> str:
-    """QM-2 and QM-6: classify one descriptor before any use."""
+    """QS-14: classify one descriptor before any use."""
     if descriptor["kind"] not in KNOWN_KINDS:
         return "unknown"
     if descriptor["revision"] not in KNOWN_REVISIONS.get(descriptor["kind"], set()):
         return "unsupported"
     if descriptor["payload"] != "ok":
         return "payload"
-    # QM-2: an unknown binding is a mismatch.
+    # QS-14: an unknown binding is a mismatch.
     if bindings.get(descriptor["binding"]) != snapshot:
         return "binding"
     return "accepted"
 
 
 def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
-    """Apply QM-2 to QM-C2 to one case."""
+    """Apply QS-14 to QS-15 to one case."""
     snapshot = bindings[case["binding"]]
     descriptors = list(case["descriptors"])
     findings: set[str] = set()
     card = case.get("card")
     if card is not None:
-        # QM-7: a card contributes only when it describes this binding.
+        # QS-13: a card contributes only when it describes this binding.
         if bindings[card["binding"]] == snapshot:
             descriptors += card["descriptors"]
         else:
@@ -48,14 +48,14 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
             findings.add(state)
             continue
         accepted.append(descriptor)
-        # QM-4: exclusion and witnesses count only when verified or attested.
+        # QS-15: exclusion and witnesses count only when verified or attested.
         trusted = descriptor["verified"] or descriptor["attested"]
         if descriptor["coverage"] == 1 and not trusted:
             findings.add("unverified")
         if descriptor["witnesses"] and not trusted:
             findings.add("unverified")
     query = CLASSES[case["query"]["class"]]
-    # QM-3: an unavailable required descriptor blocks only the classes it serves.
+    # QS-14: an unavailable required descriptor blocks only the classes it serves.
     for descriptor in live:
         if descriptor["requirement"] == 1 and query in descriptor["serves"]:
             if descriptor not in accepted:
@@ -65,7 +65,7 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
     core_rows = sorted(case["core_rows"])
     complete = case["core"] == "complete"
     if query == 6:
-        # QM-C2: a verified covering exclusion decides absence; witnesses do not.
+        # QS-15: a verified covering exclusion decides absence; witnesses do not.
         covering = [
             d["id"] for d in trusted_serving if d["covers_query"] and d["coverage"] == 1
         ]
@@ -86,7 +86,7 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
             upper=min(bounds) if bounds else None,
         )
     if complete:
-        # QM-4a: candidates verify against the core scan; they never add or remove rows.
+        # QS-15: candidates verify against the core scan; they never add or remove rows.
         used = sorted(d["id"] for d in trusted_serving if d["candidates"])
         return _result("exact", core_rows, None, used, findings)
     return _result("incomplete", core_rows, None, [], findings)
