@@ -1437,9 +1437,12 @@ other side. The second shows that the rule refuses no more than it says.
 - Cases: an accepted object with two required signers; the same commit with one required co-signature stripped; an intact earlier
   object checked against the checkpoint of a later object; a suffix after the authenticated commit; an appended unauthenticated
   suppression; unopened sealed content; a valid signature under a held but untrusted key; signatures whose algorithm the policy
-  does not accept; and a nonfinal forward stream point.
-- Result: every case reports integrity, cryptographic validity, deployment trust, visibility, sealed content and checkpoint
-  equality separately. Only the first is `accepted`. The nonfinal stream is `refused`; the others are `rejected` in the affected
-  dimensions. The earlier object remains cryptographically valid and trusted but its checkpoint differs.
+  does not accept; a nonfinal forward stream point; empty input; suppression-only incomplete visibility with no unopened sealed
+  frame; and an observation from different bytes of the same length.
+- Result: every evaluated case reports integrity, cryptographic validity, deployment trust, visibility, sealed content and
+  checkpoint equality separately. Only the first is `accepted`. The nonfinal stream and foreign observation are `refused`; the
+  others are `rejected` in the affected dimensions. Empty input fails integrity while cryptographic validity and deployment trust
+  meet vacuously. Suppression-only incomplete visibility leaves sealed content satisfied. The earlier object remains
+  cryptographically valid and trusted but its checkpoint differs.
 - Rule: `P7`, "Secure acceptance of an authenticated checkpoint".
 - Corpus: `P7/secure-acceptance` is the case.

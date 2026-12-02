@@ -27,8 +27,11 @@ Package release numbers below identify the software being released.
   planner and `PF-files/safe-extraction` cases cover traversal bytes, NUL, collisions, links and destination races.
 - P7 defines strict secure acceptance for an authenticated exact-byte checkpoint. The policy names required signers and
   acceptable algorithms; the result separately reports integrity, cryptographic validity, deployment trust, visibility, sealed
-  content and checkpoint equality. The Python v2 reference exposes `evaluate_secure_acceptance` and
-  `secure_acceptance_checkpoint` for the same contract.
+  content and checkpoint equality. The whole or forward reader binds its result and byte position to a digest computed in the
+  same session; equal lengths alone do not establish provenance. Empty-input and suppression-only cases keep each dimension
+  independent. Committed authentication applies the ordinary-position boundary before excluding index frames. The Python v2
+  `evaluate_secure_acceptance` reads the candidate itself rather than accepting an independently decoded result;
+  `secure_acceptance_checkpoint` implements the matching checkpoint construction.
 
 ### Breaking changes
 
