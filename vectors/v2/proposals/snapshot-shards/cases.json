@@ -107,8 +107,64 @@
       "any",
       "not certified",
       null
+    ],
+    [
+      "wrong-blank",
+      "right withheld",
+      "any",
+      "not certified",
+      null
     ]
   ],
+  "blank_queries": {
+    "shared_object": 10,
+    "shared_rows": [
+      [
+        1,
+        7,
+        10,
+        0
+      ],
+      [
+        2,
+        7,
+        10,
+        0
+      ]
+    ],
+    "object_order": [
+      [
+        10,
+        8,
+        9,
+        0
+      ],
+      [
+        1,
+        7,
+        10,
+        0
+      ],
+      [
+        2,
+        7,
+        10,
+        0
+      ],
+      [
+        6,
+        8,
+        11,
+        3
+      ],
+      [
+        1,
+        7,
+        12,
+        5
+      ]
+    ]
+  },
   "join": {
     "p": 7,
     "q": 8,

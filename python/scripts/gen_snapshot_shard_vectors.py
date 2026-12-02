@@ -213,7 +213,20 @@ def fixture() -> dict[str, bytes]:
             ["gap", "both", "any", "failed/structure", None],
             ["overlap", "both", "any", "failed/structure", None],
             ["wrong-blank", "both", "any", "not certified", None],
+            ["wrong-blank", "right withheld", "any", "not certified", None],
         ],
+        "blank_queries": {
+            "shared_object": whole.terms.index((3, cbor2.dumps(whole.blank["shared"])))
+            + 1,
+            "shared_rows": [
+                row
+                for row in whole.quads
+                if whole.terms[row[2] - 1] == (3, cbor2.dumps(whole.blank["shared"]))
+            ],
+            "object_order": sorted(
+                whole.quads, key=lambda row: (row[2], row[0], row[1], row[3])
+            ),
+        },
         "join": {
             **{
                 name: whole.terms.index(base.iri(name)) + 1
