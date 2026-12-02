@@ -1,0 +1,735 @@
+{
+  "name": "safe-extraction",
+  "status": "built and matches",
+  "note": "PF-files section 7 version 1 preflights portable names and links, orders private construction, and refuses handle or publication races",
+  "section": "PF-files section 7",
+  "cases": [
+    {
+      "label": "traversal-bytes-are-one-name",
+      "input": {
+        "path": [
+          "2e2e2f78"
+        ],
+        "mapping": "exact"
+      },
+      "result": {
+        "decision": "refused",
+        "refusals": [
+          {
+            "code": "host_forbidden_byte",
+            "path": [
+              "2e2e2f78"
+            ],
+            "detail": "2e2e2f78"
+          }
+        ]
+      }
+    },
+    {
+      "label": "nul-is-not-truncated",
+      "input": {
+        "path": [
+          "610062"
+        ],
+        "mapping": "exact"
+      },
+      "result": {
+        "decision": "refused",
+        "refusals": [
+          {
+            "code": "host_forbidden_byte",
+            "path": [
+              "610062"
+            ],
+            "detail": "610062"
+          }
+        ]
+      }
+    },
+    {
+      "label": "casefold-collision",
+      "input": {
+        "mapping": "exact"
+      },
+      "result": {
+        "decision": "refused",
+        "refusals": [
+          {
+            "code": "host_collision",
+            "path": [
+              "726561646d65"
+            ],
+            "detail": "casefold"
+          },
+          {
+            "code": "host_collision",
+            "path": [
+              "726561646d65"
+            ],
+            "detail": "nfc_casefold"
+          },
+          {
+            "code": "host_collision",
+            "path": [
+              "726561646d65"
+            ],
+            "detail": "nfd_casefold"
+          },
+          {
+            "code": "host_collision",
+            "path": [
+              "726561646d65"
+            ],
+            "detail": "windows"
+          }
+        ]
+      }
+    },
+    {
+      "label": "normalization-collision",
+      "input": {
+        "mapping": "exact"
+      },
+      "result": {
+        "decision": "refused",
+        "refusals": [
+          {
+            "code": "host_collision",
+            "path": [
+              "c3a9"
+            ],
+            "detail": "nfc"
+          },
+          {
+            "code": "host_collision",
+            "path": [
+              "c3a9"
+            ],
+            "detail": "nfc_casefold"
+          },
+          {
+            "code": "host_collision",
+            "path": [
+              "c3a9"
+            ],
+            "detail": "nfd"
+          },
+          {
+            "code": "host_collision",
+            "path": [
+              "c3a9"
+            ],
+            "detail": "nfd_casefold"
+          }
+        ]
+      }
+    },
+    {
+      "label": "portable-reserved-name",
+      "input": {
+        "path": [
+          "434f4e2e747874"
+        ],
+        "mapping": "exact"
+      },
+      "result": {
+        "decision": "refused",
+        "refusals": [
+          {
+            "code": "host_reserved_name",
+            "path": [
+              "434f4e2e747874"
+            ],
+            "detail": "434f4e2e747874"
+          }
+        ]
+      }
+    },
+    {
+      "label": "adapter-control-name-exact",
+      "input": {
+        "path": [
+          "2e677473322d636f6e74726f6c"
+        ],
+        "mapping": "exact"
+      },
+      "result": {
+        "decision": "refused",
+        "refusals": [
+          {
+            "code": "adapter_reserved_name",
+            "path": [
+              "2e677473322d636f6e74726f6c"
+            ],
+            "detail": "2e677473322d636f6e74726f6c"
+          }
+        ]
+      }
+    },
+    {
+      "label": "adapter-control-name-reversible",
+      "input": {
+        "path": [
+          "636f6e74726f6c"
+        ],
+        "mapping": "reversible",
+        "reserved_names": [
+          "gts2~636F6E74726F6C"
+        ]
+      },
+      "result": {
+        "decision": "refused",
+        "refusals": [
+          {
+            "code": "adapter_reserved_name",
+            "path": [
+              "636f6e74726f6c"
+            ],
+            "detail": "636f6e74726f6c"
+          }
+        ]
+      }
+    },
+    {
+      "label": "reversible-mapping-round-trip",
+      "input": {
+        "mapping": "reversible",
+        "paths": [
+          [
+            "612f62"
+          ],
+          [
+            "610062"
+          ],
+          [
+            "ff41"
+          ],
+          [
+            "677473327e363132463632"
+          ],
+          [
+            "526561646d65"
+          ],
+          [
+            "726561646d65"
+          ]
+        ]
+      },
+      "result": {
+        "decision": "planned",
+        "mapping": [
+          {
+            "stored": [
+              "526561646d65"
+            ],
+            "host": [
+              "gts2~526561646D65"
+            ]
+          },
+          {
+            "stored": [
+              "610062"
+            ],
+            "host": [
+              "gts2~610062"
+            ]
+          },
+          {
+            "stored": [
+              "612f62"
+            ],
+            "host": [
+              "gts2~612F62"
+            ]
+          },
+          {
+            "stored": [
+              "677473327e363132463632"
+            ],
+            "host": [
+              "gts2~677473327E363132463632"
+            ]
+          },
+          {
+            "stored": [
+              "726561646d65"
+            ],
+            "host": [
+              "gts2~726561646D65"
+            ]
+          },
+          {
+            "stored": [
+              "ff41"
+            ],
+            "host": [
+              "gts2~FF41"
+            ]
+          }
+        ],
+        "operations": [
+          {
+            "kind": "regular",
+            "path": [
+              "gts2~526561646D65"
+            ]
+          },
+          {
+            "kind": "regular",
+            "path": [
+              "gts2~610062"
+            ]
+          },
+          {
+            "kind": "regular",
+            "path": [
+              "gts2~612F62"
+            ]
+          },
+          {
+            "kind": "regular",
+            "path": [
+              "gts2~677473327E363132463632"
+            ]
+          },
+          {
+            "kind": "regular",
+            "path": [
+              "gts2~726561646D65"
+            ]
+          },
+          {
+            "kind": "regular",
+            "path": [
+              "gts2~FF41"
+            ]
+          },
+          {
+            "kind": "metadata",
+            "path": [
+              "gts2~526561646D65"
+            ]
+          },
+          {
+            "kind": "metadata",
+            "path": [
+              "gts2~610062"
+            ]
+          },
+          {
+            "kind": "metadata",
+            "path": [
+              "gts2~612F62"
+            ]
+          },
+          {
+            "kind": "metadata",
+            "path": [
+              "gts2~677473327E363132463632"
+            ]
+          },
+          {
+            "kind": "metadata",
+            "path": [
+              "gts2~726561646D65"
+            ]
+          },
+          {
+            "kind": "metadata",
+            "path": [
+              "gts2~FF41"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "safe-operation-order",
+      "input": {
+        "mapping": "exact",
+        "symlinks": true
+      },
+      "result": {
+        "decision": "planned",
+        "mapping": [
+          {
+            "stored": [
+              "646f6373"
+            ],
+            "host": [
+              "docs"
+            ]
+          },
+          {
+            "stored": [
+              "646f6373",
+              "61"
+            ],
+            "host": [
+              "docs",
+              "a"
+            ]
+          },
+          {
+            "stored": [
+              "646f6373",
+              "62"
+            ],
+            "host": [
+              "docs",
+              "b"
+            ]
+          },
+          {
+            "stored": [
+              "646f6373",
+              "63"
+            ],
+            "host": [
+              "docs",
+              "c"
+            ]
+          }
+        ],
+        "operations": [
+          {
+            "kind": "directory",
+            "path": [
+              "docs"
+            ]
+          },
+          {
+            "kind": "regular",
+            "path": [
+              "docs",
+              "a"
+            ]
+          },
+          {
+            "kind": "hardlink",
+            "path": [
+              "docs",
+              "b"
+            ],
+            "source": [
+              "docs",
+              "a"
+            ]
+          },
+          {
+            "kind": "symlink",
+            "path": [
+              "docs",
+              "c"
+            ]
+          },
+          {
+            "kind": "metadata",
+            "path": [
+              "docs",
+              "a"
+            ]
+          },
+          {
+            "kind": "metadata",
+            "path": [
+              "docs",
+              "c"
+            ]
+          },
+          {
+            "kind": "metadata",
+            "path": [
+              "docs"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "symbolic-link-escape",
+      "input": {
+        "target": "../../outside",
+        "symlinks": true
+      },
+      "result": {
+        "decision": "refused",
+        "refusals": [
+          {
+            "code": "symlink_escape",
+            "path": [
+              "646f6373",
+              "6c696e6b"
+            ],
+            "detail": ""
+          }
+        ]
+      }
+    },
+    {
+      "label": "symbolic-link-chain",
+      "input": {
+        "target": "l1",
+        "symlinks": true
+      },
+      "result": {
+        "decision": "refused",
+        "refusals": [
+          {
+            "code": "symlink_target_not_plain",
+            "path": [
+              "646f6373",
+              "6c32"
+            ],
+            "detail": ""
+          }
+        ]
+      }
+    },
+    {
+      "label": "hard-link-to-symbolic-link",
+      "input": {
+        "target": [
+          "646f6373",
+          "6c696e6b"
+        ],
+        "symlinks": true
+      },
+      "result": {
+        "decision": "refused",
+        "refusals": [
+          {
+            "code": "hardlink_target_not_regular",
+            "path": [
+              "646f6373",
+              "68617264"
+            ],
+            "detail": ""
+          }
+        ]
+      }
+    },
+    {
+      "label": "authority-bearing-metadata-defaults",
+      "input": {
+        "default_policy": true
+      },
+      "result": {
+        "decision": "refused",
+        "refusals": [
+          {
+            "code": "special_refused",
+            "path": [
+              "646576696365"
+            ],
+            "detail": "character_device"
+          },
+          {
+            "code": "acl_refused",
+            "path": [
+              "70726976696c65676564"
+            ],
+            "detail": ""
+          },
+          {
+            "code": "privileged_owner_refused",
+            "path": [
+              "70726976696c65676564"
+            ],
+            "detail": ""
+          },
+          {
+            "code": "security_xattr_refused",
+            "path": [
+              "70726976696c65676564"
+            ],
+            "detail": ""
+          },
+          {
+            "code": "setid_refused",
+            "path": [
+              "70726976696c65676564"
+            ],
+            "detail": ""
+          }
+        ]
+      }
+    },
+    {
+      "label": "directory-swapped-before-syscall",
+      "input": {
+        "expected": "dev1:ino1",
+        "observed": "dev1:ino2",
+        "child_is_symlink": false,
+        "handle_relative": true,
+        "no_follow": true
+      },
+      "result": {
+        "decision": "directory_changed"
+      }
+    },
+    {
+      "label": "component-swapped-to-symbolic-link",
+      "input": {
+        "expected": "dev1:ino1",
+        "observed": "dev1:ino1",
+        "child_is_symlink": true,
+        "handle_relative": true,
+        "no_follow": true
+      },
+      "result": {
+        "decision": "symlink_encountered"
+      }
+    },
+    {
+      "label": "destination-created-concurrently",
+      "input": {
+        "initial": "absent",
+        "publish": [
+          "dev1:ino9",
+          "tree9"
+        ],
+        "primitives": {
+          "no_replace": true,
+          "exchange": true
+        }
+      },
+      "result": {
+        "decision": "destination_changed"
+      }
+    },
+    {
+      "label": "replacement-authorized-before-exchange",
+      "input": {
+        "authority": [
+          "dev1:ino7",
+          "tree7"
+        ],
+        "exchange_performed": false,
+        "primitives": {
+          "no_replace": true,
+          "exchange": true
+        }
+      },
+      "result": {
+        "decision": "exchange_authorized"
+      }
+    },
+    {
+      "label": "replacement-verified-after-exchange",
+      "input": {
+        "authority": [
+          "dev1:ino7",
+          "tree7"
+        ],
+        "exchange_performed": true,
+        "post_destination": [
+          "stage",
+          "new-tree"
+        ],
+        "displaced": [
+          "dev1:ino7",
+          "tree7"
+        ],
+        "primitives": {
+          "no_replace": true,
+          "exchange": true
+        }
+      },
+      "result": {
+        "decision": "publish_exchange_retain_displaced"
+      }
+    },
+    {
+      "label": "replacement-displaced-tree-mismatch",
+      "input": {
+        "authority": [
+          "dev1:ino7",
+          "tree7"
+        ],
+        "exchange_performed": true,
+        "post_destination": [
+          "stage",
+          "new-tree"
+        ],
+        "displaced": [
+          "dev1:ino8",
+          "tree8"
+        ],
+        "primitives": {
+          "no_replace": true,
+          "exchange": true
+        }
+      },
+      "result": {
+        "decision": "reverse_exchange"
+      }
+    },
+    {
+      "label": "replacement-verification-omitted",
+      "input": {
+        "authority": [
+          "dev1:ino7",
+          "tree7"
+        ],
+        "exchange_performed": true,
+        "post_destination": [
+          "stage",
+          "new-tree"
+        ],
+        "displaced": null,
+        "primitives": {
+          "no_replace": true,
+          "exchange": true
+        }
+      },
+      "result": {
+        "decision": "reverse_exchange_verification_missing"
+      }
+    },
+    {
+      "label": "replacement-staged-tree-changed",
+      "input": {
+        "authority": [
+          "dev1:ino7",
+          "tree7"
+        ],
+        "exchange_performed": true,
+        "post_destination": [
+          "stage",
+          "changed-tree"
+        ],
+        "displaced": [
+          "dev1:ino7",
+          "tree7"
+        ],
+        "primitives": {
+          "no_replace": true,
+          "exchange": true
+        }
+      },
+      "result": {
+        "decision": "reverse_exchange"
+      }
+    },
+    {
+      "label": "replacement-staged-tree-changed-before-checkpoint",
+      "input": {
+        "planned_staging_tree_digest": "new-tree",
+        "observed_staging_tree_digest": "changed-tree",
+        "authority": [
+          "dev1:ino7",
+          "tree7"
+        ],
+        "exchange_performed": false,
+        "primitives": {
+          "no_replace": true,
+          "exchange": true
+        }
+      },
+      "result": {
+        "decision": "staged_tree_mismatch"
+      }
+    }
+  ]
+}

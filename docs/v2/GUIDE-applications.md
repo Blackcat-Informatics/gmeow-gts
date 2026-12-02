@@ -380,16 +380,17 @@ entries with that path, and the profile reports `files_duplicate_path`. That is 
 application keeps the relation between revisions as statements and resolves the conflict by a decision: a further segment that
 hides one of the two.
 
-Extraction. The profile defines the tree. Writing it to a file system is a projection with a result of its own, under a
-contract that has a version. A component is a name of bytes and can hold `/`, a zero byte or `../`; the profile judges none of
-that (`PF-files`, "Writer rules", A COMPONENT IS A NAME, NOT A PATH). An extractor never joins components into a path by
-concatenating bytes.
-By default it refuses, and for each entry it does not write as stored it reports which of these applies: a name the host cannot
-hold; two names that the host treats as one; a special file that the policy does not create; a link that would lead outside
-the destination; hard-link metadata that disagrees with its target; an attribute the host does not support. It does not write
-an entry under another name silently. Where a binding to a system interface cannot carry every byte string, it refuses the
-entry and reports it, or maps the name by a stated, reversible encoding and reports that it did, and it lists every name
-through an interface that carries a length.
+Extraction. The profile defines the tree. Safe host-extraction version `1` is the portable projection of `PF-files`, section 7.
+It preflights the complete tree without writing, selects exact names or the reversible mapping for every component, rejects the
+portable case, normalization and reserved-name collisions, and builds through no-follow directory handles in a private staging
+tree. Publication is one atomic no-replace operation. Replacing a tree requires authority bound to the exact prior identity and
+tree digest and an atomic exchange.
+
+A component is a name of bytes and can hold `/`, a zero byte or `../`; the archive profile judges none of that (`PF-files`,
+"Writer rules", A COMPONENT IS A NAME, NOT A PATH). The extractor never joins stored components into a path by concatenating
+bytes. It reports every refusal or reversible name and never silently truncates, normalises, drops or renames an entry. Links,
+special files, privileged ownership, set-user-ID bits, security attributes and ACLs are refused by default. A platform without
+handle-relative no-follow operations refuses the extraction instead of falling back to ambient paths.
 
 Layout. In a canonical file the packs stand before the terms, the paths and the bindings (`P7`, "The construction, from a fold
 to the item sequence"). An extractor that reads once holds or spools the units before it knows a path; a content-addressed

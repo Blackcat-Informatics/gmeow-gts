@@ -1348,11 +1348,15 @@ The sources of FX-075 to FX-080 are files of the first generation, written by th
   78`; two names that differ only in the case of a letter; and a name whose octets are not UTF-8.
 - Read: `profiles` holds `files` with its checks `1` to `11`.
 - Result: every check of `files` passes. Each component is valid: a component is refused only when it is empty, `2e` or `2e 2e`.
-- Application: under an extraction contract each entry that the host cannot hold as stored is refused, or mapped by a stated
-  rule, and reported: a name that the host cannot hold, or two names that the host treats as one. Nothing is written outside
-  the destination, and nothing under another name silently.
-- Rule: `PF-files`, "Paths" and "Writer rules" (A COMPONENT IS A NAME, NOT A PATH).
-- Corpus: `PF-files/files-names-host-cannot-hold` is the case.
+- Application: safe host-extraction exact mode refuses slash, NUL and non-UTF-8 before writing; it also refuses the case pair,
+  NFC/NFD pairs, trailing-dot or space aliases and portable device names on every host. Reversible mode maps every component,
+  including a literal `gts2~` prefix, to its distinct round-trippable ASCII name. Construction orders directories, regular
+  files, hard links, symbolic links and metadata in a private tree. A link escape, link chain, hard link to a symbolic link,
+  directory swapped before an operation, component swapped to a symbolic link and destination created before publication all
+  refuse without changing the destination. A mismatched tree after replacement exchange is exchanged back.
+- Rule: `PF-files`, "Paths", "Writer rules" (A COMPONENT IS A NAME, NOT A PATH) and "Safe host extraction".
+- Corpus: `PF-files/files-names-host-cannot-hold` holds the archive names. `PF-files/safe-extraction` holds the application
+  decisions and operation order.
 
 ### FX-105 A name outside the domain of an interface of NUL-terminated UTF-8 paths
 

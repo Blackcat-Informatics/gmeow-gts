@@ -18,6 +18,10 @@ Package release numbers below identify the software being released.
 
 ### Added
 
+- PF-files safe host-extraction version `1` preflights a complete tree under a portable exact or reversible component mapping,
+  rejects case, normalization, reserved-name, link and metadata hazards before writing, constructs through no-follow directory
+  handles in a private tree, and publishes by atomic no-replace or an explicitly authorized exchange. The Python v2 reference
+  planner and `PF-files/safe-extraction` cases cover traversal bytes, NUL, collisions, links and destination races.
 - P7 defines strict secure acceptance for an authenticated exact-byte checkpoint. The policy names required signers and
   acceptable algorithms; the result separately reports integrity, cryptographic validity, deployment trust, visibility, sealed
   content and checkpoint equality. The Python v2 reference exposes `evaluate_secure_acceptance` and

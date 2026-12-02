@@ -19,6 +19,21 @@ from .header import (
 )
 from .payload import PayloadBudget, PayloadCheck
 from .reader import WireFrame, WireRead, WireSegment, read_wire
+from .safe_extraction import (
+    EntryMetadata,
+    ExtractionEntry,
+    ExtractionOperation,
+    ExtractionPlan,
+    ExtractionPolicy,
+    ExtractionRefusal,
+    PreflightResult,
+    PublicationAuthority,
+    PublicationPrimitives,
+    PublicationSnapshot,
+    check_publication,
+    check_resolution_step,
+    preflight_extraction,
+)
 from .secure_acceptance import (
     AcceptanceFinding,
     SecureAcceptancePolicy,
@@ -39,6 +54,12 @@ __all__ = [
     "ConversionStop",
     "Converted",
     "DecodedHeader",
+    "EntryMetadata",
+    "ExtractionEntry",
+    "ExtractionOperation",
+    "ExtractionPlan",
+    "ExtractionPolicy",
+    "ExtractionRefusal",
     "Frame",
     "FrameError",
     "GenerationField",
@@ -48,6 +69,10 @@ __all__ = [
     "Lineage",
     "PayloadBudget",
     "PayloadCheck",
+    "PreflightResult",
+    "PublicationAuthority",
+    "PublicationPrimitives",
+    "PublicationSnapshot",
     "SecureAcceptancePolicy",
     "SecureAcceptanceResult",
     "SecureForwardObservation",
@@ -56,6 +81,8 @@ __all__ = [
     "WireRead",
     "WireSegment",
     "convert",
+    "check_publication",
+    "check_resolution_step",
     "decode_frame",
     "decode_header",
     "encode_header",
@@ -66,5 +93,6 @@ __all__ = [
     "item_end",
     "read_content",
     "read_wire",
+    "preflight_extraction",
     "secure_acceptance_checkpoint",
 ]
