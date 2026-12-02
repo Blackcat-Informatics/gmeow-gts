@@ -560,6 +560,7 @@ def cold_query(
         if (
             authority_ref[0] != 2
             or not 0 < authority_ref[1][2] <= authority_ref[1][1] <= root_ref[1]
+            or not authority_ref[1][4] < root_ref[4]
         ):
             raise Refused("authority")
         a_pin, a_back, a_encoded, a_decoded, a_ordinal, a_previous = authority_ref[1]

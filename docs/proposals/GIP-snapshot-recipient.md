@@ -93,7 +93,7 @@ and each response must have exactly the requested length. The chain is opener, t
 use at ordinal one, each predecessor checked. The root and the role-3 authority are checked against the caller's
 independently selected scope: audience, history, source state, variant, dataset, capabilities, certifier key and
 statement. Setup reuse is keyed by representation, keys identifier, opener, key context, audience, principal, policy
-and key generations, and authorization is checked before any hit. A cold query makes no P5 membership claim. Verify the
+and key generations, and authorization is checked before any hit. A delegated derivation adds one ranged read for the role-3 authority, whose ordinal is strictly below the root's and whose type and layout are checked as for the manifest. A cold query makes no P5 membership claim. Verify the
 commit and its covering P5 evidence before making that claim.
 
 A previously authenticated and admitted setup for the same representation, keys frame pin, opener, key context,
