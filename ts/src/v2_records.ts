@@ -6,9 +6,9 @@
 //! that need the whole payload (the count of records, the pairs of triple leaves) are decided
 //! after every byte and are not part of it.
 
-import { Decoder, HeaderError } from "./v2_decoder.js";
+import { Decoder, HeaderError, type HeaderReason } from "./v2_decoder.js";
 
-const BINDINGS = 6n;
+export const BINDINGS = 6n;
 const SUPPRESSION = 7n;
 
 /** A code that a later registry version registers: the walk stops without a finding. */
@@ -76,10 +76,16 @@ function suppression(decoder: Decoder): void {
     }
 }
 
+/** A typed failure of the grammar: its reason and the payload-relative offset where it is decided. */
+export interface TypedFailure {
+    reason: HeaderReason;
+    offset: number;
+}
+
 /**
- * The offset of the first typed failure that the grammar of a binding or suppression payload
+ * The first typed failure that the grammar of a binding or suppression payload
  * finds in byte order, among the bytes before `refused`, the offset of the first item deeper
- * than the nesting limit. The walk reads no byte at or after `refused`: a read that needs one
+ * than the nesting limit, or the payload length when there is none. The walk reads no byte at or after `refused`: a read that needs one
  * stops without a finding, as does a code of a later registry version. Other frame types have
  * no walk and give `undefined`.
  */
@@ -87,7 +93,7 @@ export function firstTypedFailure(
     frameType: bigint,
     payload: Uint8Array,
     refused: number,
-): number | undefined {
+): TypedFailure | undefined {
     if (frameType !== BINDINGS && frameType !== SUPPRESSION) return undefined;
     const decoder = new Decoder(payload, 0);
     decoder.readLimit = refused;
@@ -99,7 +105,9 @@ export function firstTypedFailure(
         }
     } catch (error) {
         if (error instanceof HeaderError) {
-            return error.reason === "out_of_range" ? undefined : error.offset;
+            return error.reason === "out_of_range"
+                ? undefined
+                : { reason: error.reason, offset: error.offset };
         }
         if (error instanceof UnknownCode) return undefined;
         throw error;

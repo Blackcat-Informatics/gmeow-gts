@@ -180,8 +180,10 @@ class PayloadBudget:
 
         if _payload_digest(decoded) != frame.payload_digest:
             return PayloadCheck("damaged", stored, "payload_digest")
-        if self.bound_nesting and getattr(frame, "frame_type", None) in (
-            CBOR_PAYLOAD_TYPES
+        if (
+            self.bound_nesting
+            and isinstance(frame, Frame)
+            and frame.frame_type in CBOR_PAYLOAD_TYPES
         ):
             refusal = depth_refusal(decoded, NESTING_LIMIT)
             # Imported here: the typed grammars import the reader, which imports us.

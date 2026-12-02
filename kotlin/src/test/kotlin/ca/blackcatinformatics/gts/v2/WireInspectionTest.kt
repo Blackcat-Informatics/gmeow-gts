@@ -333,6 +333,10 @@ class WireInspectionTest {
             assertTrue(events.none { it is WireEvent.Stop }, "registry $registry")
             val frame = events.filterIsInstance<WireEvent.Item>().single { it.kind == ItemKind.FRAME }
             assertEquals(PayloadState.VERIFIED, frame.payload?.state, "registry $registry")
+            // The frame is malformed: wrong_length at payload position 1, and no depth reason on the payload.
+            assertEquals("wrong_length", frame.problem, "registry $registry")
+            assertEquals(TypedFailure("wrong_length", 1), frame.payload?.finding, "registry $registry")
+            assertNull(frame.payload?.reason, "registry $registry")
         }
     }
 

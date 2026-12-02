@@ -248,7 +248,7 @@ private fun items(
                 // A parity frame at which reading resumes was charged to the total in the scan, and is not charged again.
                 val payload = resumption?.payload ?: budget.check(frame.payload, retainDecoded, frame.type)
                 spans.remember(frame, link.state, segmentRegistry > 1uL)
-                val problem = event.problem ?: payload.reason?.takeIf { it == "codec_constraint" }
+                val problem = event.problem ?: payload.reason?.takeIf { it == "codec_constraint" } ?: payload.finding?.reason
                 val claim =
                     frame.content.takeIf { event.frameType == 14uL && problem == null && frame.payload.contentSize.toULong() <= frameCapacity }
                         ?.readCommitClaim()

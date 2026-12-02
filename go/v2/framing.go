@@ -79,7 +79,7 @@ func itemEndWithin(data []byte, offset, depthLimit int) (int, Reason) {
 			return 0, TornTail
 		}
 		first := data[offset]
-		if depthLimit > 0 && !(first == 0xff && parent.indefinite && !parent.needsValue) {
+		if depthLimit > 0 && (first != 0xff || !parent.indefinite || parent.needsValue) {
 			depth := len(open)
 			if parent.indefinite && (parent.major == 2 || parent.major == 3) {
 				depth--

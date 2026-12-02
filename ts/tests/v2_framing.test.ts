@@ -285,7 +285,12 @@ interface NestingCase {
     result: {
         file?: [string, string | null, { offset: number; length: number }][];
         end?: string;
-        frame?: { payload_state: string; opaque?: string };
+        frame?: {
+            payload_state: string;
+            opaque?: string;
+            finding?: [string, string, { position: number }];
+            no_depth_finding?: boolean;
+        };
     };
 }
 
@@ -359,7 +364,27 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
                         id,
                     );
                 } else {
-                    assert.notDeepEqual(depthRefusal, { kind: "nesting_depth", count: 1025n }, id);
+                    assert.notDeepEqual(
+                        depthRefusal,
+                        { kind: "nesting_depth", count: 1025n },
+                        id,
+                    );
+                }
+                if (frame.opaque === "malformed") {
+                    const wire = read.segments[0].frames[0];
+                    const [, reason, where] = frame.finding as [
+                        string,
+                        string,
+                        { position: number },
+                    ];
+                    assert.equal(frame.finding?.[0], "malformed_value", id);
+                    assert.equal(wire.position, where.position, id);
+                    assert.equal(wire.typedFailure?.reason, reason, id);
+                    assert.equal(wire.typedFailure?.offset, 1, id);
+                    assert.equal(wire.payload.state.kind, "verified", id);
+                }
+                if (frame.no_depth_finding === true) {
+                    assert.notEqual(read.stop?.kind, "nesting_depth", id);
                 }
                 assert.equal(read.stop, undefined, id);
             }

@@ -162,7 +162,9 @@ func (b *payloadBudget) charge(length uint64) (Reason, uint64) {
 // holds an item deeper than the limit is refused for depth, unless the typed
 // grammar of the frame type, run over the bytes in order, fails at a byte
 // before that item: that failure stands, so the payload stays verified and the
-// frame is judged as malformed by its own grammar.
+// frame is judged as malformed by its own grammar. A bindings payload is judged
+// by its grammar whether or not it is deep; the failure is recorded on the
+// frame as PayloadFailure and its reason as Malformed.
 func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	f.checkStored()
 	if !f.payloadTyped {
@@ -199,10 +201,29 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	if !bytes.Equal(digest[:], f.payloadDigest) {
 		return Payload{State: Damaged, Reason: PayloadDigest}
 	}
+	refusal, deep := len(decoded), false
 	if limit := b.capacity.depthLimit(); limit != 0 && cborPayload(f.Type) {
-		if at, deep := firstDeepOffset(decoded, limit); deep && !s.typedFailureBefore(f, decoded, at) {
-			return Payload{State: Unchecked, Reason: NestingDepth, Count: nestingLimit + 1}
+		var at int
+		if at, deep = firstDeepOffset(decoded, limit); deep {
+			refusal = at
 		}
+	}
+	switch f.Type {
+	case bindingsType:
+		if failure := bindingsFailure(decoded, refusal); failure != nil {
+			f.PayloadFailure = failure
+			if f.Malformed == "" {
+				f.Malformed = failure.Reason
+			}
+			return Payload{State: Verified, Decoded: decoded}
+		}
+	case suppressType:
+		if deep && suppressionFailBefore(decoded, refusal) {
+			return Payload{State: Verified, Decoded: decoded}
+		}
+	}
+	if deep {
+		return Payload{State: Unchecked, Reason: NestingDepth, Count: nestingLimit + 1}
 	}
 	return Payload{State: Verified, Decoded: decoded}
 }

@@ -830,6 +830,7 @@ fn read_frame<'a>(
             Err(_) => PayloadCheck {
                 stored_matches,
                 state: PayloadState::Damaged(PayloadDamage::MalformedFields),
+                typed_failure: None,
             },
         }
     };

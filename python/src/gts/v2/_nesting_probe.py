@@ -93,6 +93,6 @@ def fails_before_refusal(
     first = _failure(grammar, bytes(decoded[:refusal]))
     if first is None:
         return False
-    if first[1] < refusal:
+    if first[1] is not None and first[1] < refusal:
         return True
     return _failure(grammar, b"") == first

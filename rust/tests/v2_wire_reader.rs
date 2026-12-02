@@ -17,7 +17,7 @@ use gmeow_gts::{
         },
         signature::{HeldKey, HeldKeys, SignatureReason, SignatureStatus},
         writer::SegmentWriter,
-        Header, MalformedReason,
+        Header, HeaderError, MalformedReason,
     },
     wire,
 };
@@ -1887,5 +1887,32 @@ fn assert_payload_state(
             "{label}"
         ),
         other => panic!("{label}: payload state {other}"),
+    }
+    // A frame with a finding is malformed at that finding and carries no depth finding: a typed
+    // failure decided before the refusal point replaces the refusal (P1 6.3a).
+    match frame
+        .get("finding")
+        .filter(|finding| finding[0] == "malformed_value")
+    {
+        Some(finding) => {
+            assert_eq!(frame["opaque"], "malformed", "{label}");
+            assert_eq!(frame["no_depth_finding"], true, "{label}");
+            let expected = match finding[1].as_str().expect("finding reason") {
+                "wrong_length" => MalformedReason::WrongLength,
+                other => panic!("{label}: finding reason {other}"),
+            };
+            let position =
+                usize::try_from(finding[2]["position"].as_u64().expect("finding offset"))
+                    .expect("finding offset");
+            assert_eq!(
+                observed.payload.typed_failure,
+                Some(HeaderError {
+                    reason: expected,
+                    offset: position
+                }),
+                "{label}"
+            );
+        }
+        None => assert_eq!(observed.payload.typed_failure, None, "{label}"),
     }
 }

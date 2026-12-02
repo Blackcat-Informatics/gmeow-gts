@@ -53,6 +53,11 @@ import {
 import { Decoder } from "./v2_decoder.js";
 import { decodeHeader, REGISTRY_VERSION, type Header } from "./v2_header.js";
 import { frameIdentifier } from "./v2_integrity.js";
+import {
+    BINDINGS,
+    firstTypedFailure,
+    type TypedFailure,
+} from "./v2_records.js";
 import { linkOf, type FrameLink } from "./v2_link.js";
 import {
     DEFAULT_CAPACITY,
@@ -90,6 +95,12 @@ export interface WireFrame {
     stored: Uint8Array | undefined;
     link: FrameLink;
     payload: PayloadCheck;
+    /**
+     * The first typed failure of the grammar of a bindings frame whose payload is verified. The
+     * frame is then opaque as `malformed` with a `malformed_value` finding of this reason (P1
+     * section 6.3a, shallow findings; P3 section 7.1). Absent for any other frame.
+     */
+    typedFailure: TypedFailure | undefined;
     /** Whether the frame is of a type a later registry introduces and the fold stops at. */
     unknownTypeStopsFold: boolean;
     /** The stage 1 judgement of a parity frame in order, absent for any other frame. */
@@ -329,6 +340,16 @@ function observeFrame(
             envelope = { error };
         }
     }
+    const typedFailure =
+        "frame" in envelope &&
+        envelope.frame.frameType === BINDINGS &&
+        payload.state.kind === "verified"
+            ? firstTypedFailure(
+                  BINDINGS,
+                  payload.state.decoded,
+                  payload.state.decoded.length,
+              )
+            : undefined;
     const newer = registryVersion > REGISTRY_VERSION;
     const unknownTypeStopsFold =
         newer &&
@@ -366,6 +387,7 @@ function observeFrame(
             stored: fields.stored,
             link,
             payload,
+            typedFailure,
         },
         malformed: decoded === undefined,
     };

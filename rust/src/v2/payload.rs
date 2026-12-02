@@ -13,7 +13,7 @@ use super::{
         byte_chunks, nesting_refusal, CBOR_PAYLOAD_TYPES, NESTING_LIMIT, NESTING_REFUSED_DEPTH,
         NESTING_REGISTRY_VERSION,
     },
-    Decoder, HeaderError,
+    Decoder, HeaderError, MalformedReason,
 };
 
 /// The frame type of a `bindings` frame.
@@ -114,6 +114,11 @@ pub struct PayloadCheck<'a> {
     pub stored_matches: Option<bool>,
     /// The check state of the payload.
     pub state: PayloadState<'a>,
+    /// The first typed failure of the payload of a `bindings` frame (P3 7.1), with its offset
+    /// relative to the start of the decoded payload. Set only for a [`PayloadState::Verified`]
+    /// payload, and also when a deeper item follows the failure (P1 6.3a, "Shallow findings"):
+    /// the frame is then malformed, not refused for its depth.
+    pub typed_failure: Option<HeaderError>,
 }
 
 pub(super) struct PayloadFields<'a> {
@@ -271,79 +276,97 @@ impl PayloadBudget {
         fields: &PayloadFields<'a>,
         stored_matches: Option<bool>,
     ) -> PayloadCheck<'a> {
-        let state = match self.admit(fields) {
+        let (state, typed_failure) = match self.admit(fields) {
             Ok(()) => check_payload(fields, self.bound_nesting),
-            Err(reason) => PayloadState::Unchecked(reason),
+            Err(reason) => (PayloadState::Unchecked(reason), None),
         };
         PayloadCheck {
             stored_matches,
             state,
+            typed_failure,
         }
     }
 }
 
-fn check_payload<'a>(fields: &PayloadFields<'a>, bound_nesting: bool) -> PayloadState<'a> {
-    use PayloadDamage::{CodecConstraint, DecodeFailed, DecodedLength, PayloadDigest};
+fn check_payload<'a>(
+    fields: &PayloadFields<'a>,
+    bound_nesting: bool,
+) -> (PayloadState<'a>, Option<HeaderError>) {
+    use PayloadDamage::{CodecConstraint, DecodeFailed, DecodedLength};
     let decoded = match fields.storage {
         Storage::Plain if fields.stored.len() as u64 == fields.decoded_length => {
             Cow::Borrowed(fields.stored)
         }
-        Storage::Plain => return PayloadState::Damaged(DecodedLength),
+        Storage::Plain => return (PayloadState::Damaged(DecodedLength), None),
         Storage::Compressed { codec: 1, .. } => {
             if fields.decoded_length == 0
                 || !fields
                     .stored
                     .starts_with(&zstd_header(fields.decoded_length))
             {
-                return PayloadState::Damaged(CodecConstraint);
+                return (PayloadState::Damaged(CodecConstraint), None);
             }
             let Some(decoded) = decompress(fields.stored, fields.decoded_length) else {
-                return PayloadState::Damaged(DecodeFailed);
+                return (PayloadState::Damaged(DecodeFailed), None);
             };
             Cow::Owned(decoded)
         }
-        _ => return PayloadState::Unchecked(PayloadRefusal::UnknownCodec),
+        _ => return (PayloadState::Unchecked(PayloadRefusal::UnknownCodec), None),
     };
     if &payload_digest(&decoded) != fields.digest {
-        return PayloadState::Damaged(PayloadDigest);
+        return (PayloadState::Damaged(PayloadDamage::PayloadDigest), None);
     }
-    if let Some(frame_type) = fields.cbor_type.filter(|_| bound_nesting) {
-        if let Some(offset) = nesting_refusal(&decoded, NESTING_LIMIT) {
-            // A typed failure decided before the first too-deep item stands in place of the
-            // refusal (P1 6.3a, "Shallow findings"): the payload stays verified and the typed
-            // reader reports the failure.
-            if !typed_failure_before(Some(frame_type), &decoded, offset) {
-                return PayloadState::Deep {
-                    payload: decoded,
-                    offset,
-                };
-            }
-        }
+    let nesting = fields
+        .cbor_type
+        .filter(|_| bound_nesting)
+        .and_then(|_| nesting_refusal(&decoded, NESTING_LIMIT));
+    // A typed failure decided before the first too-deep item stands in place of the refusal
+    // (P1 6.3a, "Shallow findings"): the payload stays verified and the frame is malformed.
+    // Without a too-deep item the walk covers the whole payload, which only a `bindings` frame
+    // reports; a too-deep `suppression` frame keeps its failure for the same decision.
+    let failure = match (fields.cbor_type, nesting) {
+        (Some(frame_type), Some(offset)) => typed_failure(frame_type, &decoded, offset),
+        (Some(BINDINGS), None) => typed_failure(BINDINGS, &decoded, decoded.len()),
+        _ => None,
+    };
+    match (nesting, failure) {
+        (Some(offset), None) => (
+            PayloadState::Deep {
+                payload: decoded,
+                offset,
+            },
+            None,
+        ),
+        (_, failure) => (PayloadState::Verified(decoded), failure),
     }
-    PayloadState::Verified(decoded)
 }
 
-/// Whether the grammar of a `bindings` (P3 7.1) or `suppression` (P3 9.1) payload has a typed
-/// failure at a byte offset before `refused`, the first item deeper than the limit. The walk reads
-/// the records only and stops at `refused`: a read that needs bytes at or after it, and a code that
-/// a later registry version registers, end the walk without a finding. The checks that need the
-/// whole payload (the count of records, trailing bytes, the pairs of triple leaves) are not part of it.
-fn typed_failure_before(frame_type: Option<u64>, decoded: &[u8], refused: usize) -> bool {
+/// The first typed failure of the grammar of a `bindings` (P3 7.1) or `suppression` (P3 9.1)
+/// payload at a byte offset before `cutoff`, with the reason and the payload-relative offset the
+/// grammar decides it at. The walk reads the records only and stops at `cutoff`: a read that needs
+/// bytes at or after it, and a code that a later registry version registers, end the walk without
+/// a finding. The checks that need the whole payload (the count of records, trailing bytes, the
+/// pairs of triple leaves) are not part of it.
+fn typed_failure(frame_type: u64, decoded: &[u8], cutoff: usize) -> Option<HeaderError> {
     let mut walk = RecordWalk {
-        data: &decoded[..refused.min(decoded.len())],
+        data: &decoded[..cutoff.min(decoded.len())],
         offset: 0,
     };
-    match frame_type {
-        Some(BINDINGS) => matches!(walk.bindings(), Err(WalkStop::Failure)),
-        Some(SUPPRESSION) => matches!(walk.suppressions(), Err(WalkStop::Failure)),
-        _ => false,
+    let walked = match frame_type {
+        BINDINGS => walk.bindings(),
+        SUPPRESSION => walk.suppressions(),
+        _ => return None,
+    };
+    match walked {
+        Err(WalkStop::Failure(failure)) => Some(failure),
+        Err(WalkStop::Silent) | Ok(()) => None,
     }
 }
 
 /// How the walk of a binding payload ends early.
 enum WalkStop {
     /// A typed failure (P1 6.3) at an offset before the end of the readable bytes.
-    Failure,
+    Failure(HeaderError),
     /// The walk needs a byte that it cannot read, or meets a code of a later registry version.
     Silent,
 }
@@ -351,6 +374,11 @@ enum WalkStop {
 struct RecordWalk<'a> {
     data: &'a [u8],
     offset: usize,
+}
+
+/// A typed failure of the walk at `offset`.
+fn stop(reason: MalformedReason, offset: usize) -> WalkStop {
+    WalkStop::Failure(HeaderError { reason, offset })
 }
 
 impl RecordWalk<'_> {
@@ -376,50 +404,52 @@ impl RecordWalk<'_> {
                 next += width;
                 // wrong_length: a simple value below 32 in the one-byte form.
                 if major == 7 && info == 24 && value < 32 {
-                    return Err(WalkStop::Failure);
+                    return Err(stop(MalformedReason::WrongLength, start));
                 }
                 // not_deterministic: an argument wider than its shortest form.
                 let shortest = [24_u64, 256, 65_536, 1 << 32][usize::from(info - 24)];
                 if major <= 4 && value < shortest {
-                    return Err(WalkStop::Failure);
+                    return Err(stop(MalformedReason::NotDeterministic, start));
                 }
                 Some(value)
             }
             // An indefinite length: not_deterministic for majors 0 to 4, wrong_length for 7.
             31 if (2..=5).contains(&major) || major == 7 => None,
             // wrong_length: additional information 28 to 30, or a break outside an item.
-            _ => return Err(WalkStop::Failure),
+            _ => return Err(stop(MalformedReason::WrongLength, start)),
         };
         if major <= 4 && argument.is_none() {
-            return Err(WalkStop::Failure);
+            return Err(stop(MalformedReason::NotDeterministic, start));
         }
         if major == 7 && argument.is_none() {
-            return Err(WalkStop::Failure);
+            return Err(stop(MalformedReason::WrongLength, start));
         }
         match argument {
             Some(value) if major == expected => {
                 self.offset = next;
                 Ok(value)
             }
-            _ => Err(WalkStop::Failure), // wrong_type
+            _ => Err(stop(MalformedReason::WrongType, start)),
         }
     }
 
     /// A record of `arity` fields: `wrong_length` at its head when the array has another length.
     fn record(&mut self, arity: u64) -> Result<(), WalkStop> {
+        let start = self.offset;
         if self.head(4)? == arity {
             Ok(())
         } else {
-            Err(WalkStop::Failure)
+            Err(stop(MalformedReason::WrongLength, start))
         }
     }
 
     /// A byte string of `length` bytes when given: `wrong_length` at its head for another length,
     /// and at its body when the payload ends inside it.
     fn byte_string(&mut self, length: Option<u64>) -> Result<(), WalkStop> {
+        let start = self.offset;
         let size = self.head(2)?;
         if length.is_some_and(|length| size != length) {
-            return Err(WalkStop::Failure);
+            return Err(stop(MalformedReason::WrongLength, start));
         }
         let body = self.offset;
         match usize::try_from(size)
@@ -438,9 +468,10 @@ impl RecordWalk<'_> {
     /// A content code from 1 to `last`: `unregistered_value` at the code for zero. A larger code
     /// belongs to a later registry version, which the walk does not judge.
     fn code(&mut self, last: u64) -> Result<u64, WalkStop> {
+        let start = self.offset;
         let code = self.head(0)?;
         if code < 1 {
-            return Err(WalkStop::Failure);
+            return Err(stop(MalformedReason::UnregisteredValue, start));
         }
         if code > last {
             return Err(WalkStop::Silent);
@@ -451,13 +482,14 @@ impl RecordWalk<'_> {
     /// The tag of a two-element record: `wrong_length` at the head for an empty array, then the
     /// code, then `wrong_length` at the head for any size other than two.
     fn tag(&mut self, last: u64) -> Result<u64, WalkStop> {
+        let start = self.offset;
         let size = self.head(4)?;
         if size == 0 {
-            return Err(WalkStop::Failure);
+            return Err(stop(MalformedReason::WrongLength, start));
         }
         let code = self.code(last)?;
         if size != 2 {
-            return Err(WalkStop::Failure);
+            return Err(stop(MalformedReason::WrongLength, start));
         }
         Ok(code)
     }
@@ -515,13 +547,18 @@ impl RecordWalk<'_> {
     /// The optional trailing leaf of a suppression: one field with the code 1, or two fields with
     /// the code 2 and a leaf. The code is judged against the arity, and no other code is registered.
     fn option(&mut self) -> Result<(), WalkStop> {
+        let start = self.offset;
         let arity = self.head(4)?;
         if arity == 0 {
-            return Err(WalkStop::Failure);
+            return Err(stop(MalformedReason::WrongLength, start));
         }
+        let at_code = self.offset;
         let code = self.head(0)?;
-        if !(1..=2).contains(&code) || code != arity {
-            return Err(WalkStop::Failure);
+        if !(1..=2).contains(&code) {
+            return Err(stop(MalformedReason::UnregisteredValue, at_code));
+        }
+        if code != arity {
+            return Err(stop(MalformedReason::WrongLength, start));
         }
         if code == 2 {
             self.leaf()?;

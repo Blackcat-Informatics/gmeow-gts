@@ -413,10 +413,11 @@ type nestingCase struct {
 	Result *struct {
 		File  [][]json.RawMessage `json:"file"`
 		Frame *struct {
-			Position     int    `json:"position"`
-			Opaque       string `json:"opaque"`
-			PayloadState string `json:"payload_state"`
-			NoDepth      bool   `json:"no_depth_finding"`
+			Position     int               `json:"position"`
+			Opaque       string            `json:"opaque"`
+			PayloadState string            `json:"payload_state"`
+			NoDepth      bool              `json:"no_depth_finding"`
+			Finding      []json.RawMessage `json:"finding"`
 		} `json:"frame"`
 		End string `json:"end"`
 	} `json:"result"`
@@ -480,7 +481,8 @@ func TestNestingBoundRefusesTheFirstItemDeeperThan1024(t *testing.T) {
 				}
 				result := v2.ReadWire(nestingInput(t, tc.InputFile), capacity)
 				if frame := tc.Result.Frame; frame != nil {
-					got := result.Segments[0].Items[frame.Position].Frame.Payload
+					decoded := result.Segments[0].Items[frame.Position].Frame
+					got := decoded.Payload
 					if got.State != v2.PayloadState(frame.PayloadState) {
 						t.Fatalf("payload = %+v, want %s", got, frame.PayloadState)
 					}
@@ -489,6 +491,23 @@ func TestNestingBoundRefusesTheFirstItemDeeperThan1024(t *testing.T) {
 					}
 					if frame.NoDepth && got.Reason == v2.NestingDepth {
 						t.Fatalf("payload = %+v, want no depth finding", got)
+					}
+					if frame.Opaque == "malformed" {
+						var class, reason string
+						var position struct {
+							Position int `json:"position"`
+						}
+						for i, target := range []any{&class, &reason, &position} {
+							if err := json.Unmarshal(frame.Finding[i], target); err != nil {
+								t.Fatal(err)
+							}
+						}
+						if class != "malformed_value" || decoded.Malformed != v2.Reason(reason) ||
+							decoded.PayloadFailure == nil || decoded.PayloadFailure.Reason != v2.Reason(reason) ||
+							decoded.PayloadFailure.Offset != position.Position {
+							t.Fatalf("frame = malformed %q failure %+v, want %s %s at %d",
+								decoded.Malformed, decoded.PayloadFailure, class, reason, position.Position)
+						}
 					}
 					if result.Stop != "" {
 						t.Fatalf("stopped %s at %d", result.Stop, result.StopOffset)

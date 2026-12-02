@@ -3,9 +3,6 @@
 
 package ca.blackcatinformatics.gts.v2
 
-/** A typed failure of a payload grammar: the reason of P1 section 6.3 and its offset from the start of the payload. */
-internal data class TypedFailure(val reason: String, val offset: Int)
-
 private class WalkFailure(val reason: String, val offset: Int) : RuntimeException(reason)
 
 /** A code that a later registry version registers: the walk stops without a finding. */

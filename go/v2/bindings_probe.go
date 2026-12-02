@@ -18,30 +18,54 @@ const (
 	walkSilent
 )
 
-// bindingsFailBefore reports whether the grammar of a bindings payload has a
-// typed failure at a byte offset before refused, the first item deeper than
-// the nesting limit. The walk reads the records of the bytes before refused
-// only. The checks that need the whole payload (the count of records,
-// trailing bytes, the pairs of triple leaves) are not part of it.
-func bindingsFailBefore(decoded []byte, refused int) bool {
-	walk := recordWalk{data: decoded[:min(refused, len(decoded))]}
-	return walk.bindings() == walkFailure
+// bindingsFailure returns the first typed failure of the grammar of a bindings
+// payload that is decided by bytes before cutoff, or nil. The walk reads the
+// records of the bytes before cutoff only; a cutoff at the payload end judges
+// the whole payload, where missing bytes and trailing bytes are failures too.
+// The checks that need more than the records (the count of records and the
+// pairs of triple leaves) are not part of it.
+func bindingsFailure(decoded []byte, cutoff int) *PayloadFailure {
+	walk := recordWalk{data: decoded[:min(cutoff, len(decoded))], complete: cutoff >= len(decoded)}
+	if walk.bindings() == walkDone && walk.complete && walk.offset != len(walk.data) {
+		walk.fail(WrongLength, walk.offset)
+	}
+	if walk.failure.Reason == "" {
+		return nil
+	}
+	return &walk.failure
 }
 
 type recordWalk struct {
 	data   []byte
 	offset int
+	// complete is true when data is the whole payload, so that a missing byte is
+	// a failure and not a decision left to later bytes.
+	complete bool
+	// failure is the first typed failure, set when a walk returns walkFailure.
+	failure PayloadFailure
+}
+
+func (w *recordWalk) fail(reason Reason, offset int) walkStop {
+	if w.failure.Reason == "" {
+		w.failure = PayloadFailure{reason, offset}
+	}
+	return walkFailure
 }
 
 // head returns the argument of the head at the cursor, which must have major
 // type expected, under the deterministic head rules of P1 1.1.
 func (w *recordWalk) head(expected byte) (uint64, walkStop) {
-	h, reason := readHead(w.data, w.offset)
+	start := w.offset
+	h, reason := readHead(w.data, start)
 	switch {
-	case reason == TornTail:
+	case reason == TornTail && !w.complete:
 		return 0, walkSilent
-	case reason != "", h.indefinite, h.major <= 4 && !h.shortest, h.major != expected:
-		return 0, walkFailure
+	case reason != "":
+		return 0, w.fail(WrongLength, min(start+1, len(w.data)))
+	case h.major <= 4 && (h.indefinite || !h.shortest):
+		return 0, w.fail(NotDeterministic, start)
+	case h.major != expected:
+		return 0, w.fail(WrongType, start)
 	}
 	w.offset = h.end
 	return h.value, walkDone
@@ -50,12 +74,13 @@ func (w *recordWalk) head(expected byte) (uint64, walkStop) {
 // record reads a record of arity fields: wrong_length at its head when the
 // array has another length.
 func (w *recordWalk) record(arity uint64) walkStop {
+	start := w.offset
 	size, stop := w.head(4)
 	if stop != walkDone {
 		return stop
 	}
 	if size != arity {
-		return walkFailure
+		return w.fail(WrongLength, start)
 	}
 	return walkDone
 }
@@ -63,14 +88,18 @@ func (w *recordWalk) record(arity uint64) walkStop {
 // byteString reads a byte string of length bytes when length is not negative:
 // wrong_length at its head for another length.
 func (w *recordWalk) byteString(length int64) walkStop {
+	start := w.offset
 	size, stop := w.head(2)
 	if stop != walkDone {
 		return stop
 	}
 	if length >= 0 && size != uint64(length) {
-		return walkFailure
+		return w.fail(WrongLength, start)
 	}
 	if size > uint64(len(w.data)-w.offset) {
+		if w.complete {
+			return w.fail(WrongLength, w.offset)
+		}
 		return walkSilent
 	}
 	w.offset += int(size)
@@ -81,12 +110,13 @@ func (w *recordWalk) byteString(length int64) walkStop {
 // larger code belongs to a later registry version, which the walk does not
 // judge.
 func (w *recordWalk) code(last uint64) (uint64, walkStop) {
+	start := w.offset
 	code, stop := w.head(0)
 	switch {
 	case stop != walkDone:
 		return 0, stop
 	case code < 1:
-		return 0, walkFailure
+		return 0, w.fail(UnregisteredValue, start)
 	case code > last:
 		return 0, walkSilent
 	}
@@ -97,19 +127,20 @@ func (w *recordWalk) code(last uint64) (uint64, walkStop) {
 // empty array, then the code, then wrong_length at the head for any size
 // other than two.
 func (w *recordWalk) tag(last uint64) (uint64, walkStop) {
+	start := w.offset
 	size, stop := w.head(4)
 	if stop != walkDone {
 		return 0, stop
 	}
 	if size == 0 {
-		return 0, walkFailure
+		return 0, w.fail(WrongLength, start)
 	}
 	code, stop := w.code(last)
 	if stop != walkDone {
 		return 0, stop
 	}
 	if size != 2 {
-		return 0, walkFailure
+		return 0, w.fail(WrongLength, start)
 	}
 	return code, walkDone
 }
