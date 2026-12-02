@@ -24,7 +24,7 @@ import cbor2
 from gts.v2.frame import decode_frame
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _snapshot_publication import Arena  # noqa: E402
+from _snapshot_publication import Arena, Location  # noqa: E402
 
 FANOUT = 16
 
@@ -316,7 +316,7 @@ def build(pack: int = 1, extra_mask: int = 0) -> tuple[bytes, dict[str, object]]
         raise ValueError("a leaf holds 1 to 16 entries")
     arena = Arena(0)
     located = {1: arena.put(label_body()), 2: arena.put(postings_body())}
-    entries: list[tuple[bytes, int, int, list[int], object]] = []
+    entries: list[tuple[bytes, int, int, list[int], Location]] = []
     for kind, revision, requirement, coverage, serves in SPECS:
         ref = located[kind]
         entries.append(
@@ -335,7 +335,7 @@ def build(pack: int = 1, extra_mask: int = 0) -> tuple[bytes, dict[str, object]]
                 )
     entries.sort(key=lambda e: e[0])
     level = 0
-    nodes: list[tuple[bytes, object]] = []
+    nodes: list[tuple[bytes, Location]] = []
     for off in range(0, len(entries), pack):
         group = entries[off : off + pack]
         parent = arena.end
@@ -349,13 +349,13 @@ def build(pack: int = 1, extra_mask: int = 0) -> tuple[bytes, dict[str, object]]
         nodes.append((group[0][0], page))
     while len(nodes) > 1:
         level += 1
-        parents: list[tuple[bytes, object]] = []
+        parents: list[tuple[bytes, Location]] = []
         for off in range(0, len(nodes), FANOUT):
-            group = nodes[off : off + FANOUT]
+            band = nodes[off : off + FANOUT]
             parent = arena.end
-            children = [[key, page.record(parent)] for key, page in group]
+            children = [[key, page.record(parent)] for key, page in band]
             page = arena.put([TAG_DESCRIPTORS, level, children])
-            parents.append((group[0][0], page))
+            parents.append((band[0][0], page))
         nodes = parents
     root = nodes[0][1]
     manifest_at = arena.end
