@@ -475,8 +475,7 @@ The following remain requirements of the capability and are not settled by this 
   bounded discovery, historical selection and physical range access for separately declared P4 objects. The
   [registry GIP](GIP-snapshot-registry.md) specifies the proposal labels and earlier-reader behavior. Freshness
   requires an independently trusted checkpoint for the selected history and audience.
-- THE NATIVE LAYOUT. The [native-layout proposal](GIP-queryable-snapshots-native.md) specifies version 2 of the
-  snapshot object, with a bidirectional dictionary, a paged graph inventory and four orders over compact term IDs.
+- THE NATIVE LAYOUT. The [native layout](GIP-queryable-snapshots-native.md) specifies the dictionary, named graph inventory and nine quad permutations.
 - ATTESTATION. A portable attestation binding the certification rules, the source selector, the projection identity, the
   snapshot identity and the scope, and its validation under caller-supplied trust.
 - IMMUTABLE SHARD SETS. Identification of a set of snapshots as shards of one dataset, snapshot pinning of the set and

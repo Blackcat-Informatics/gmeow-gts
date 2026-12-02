@@ -1,7 +1,7 @@
 {
   "source_state": "6bd587a6419d08be6fe2f864f2a8940def3291be63791d4984a24a5341e79571",
   "dataset_digest": "e7f8f239067bd9c985b9999b08d6f39983f6581cf607b93e7ef3359c0ad0beba",
-  "pin": "87fddb344eaf1b037d692dae05b51e32e485d68884a38c2214b951de6bf6ee27",
+  "pin": "4837f5e1337b0a7afd91a7454a81e19642f97c2c04847ce0246e292a6f755bdf",
   "dictionary": [
     [
       1,
@@ -998,6 +998,184 @@
       100
     ]
   ],
+  "tiny_packings": {
+    "source_state": "5bb6782fbb1214d82f7b7b4dd934e226dda3c10393d5885382bc66f0227723c8",
+    "dataset_digest": "8edb5485857cf90c17a35c3a6f46055688b99face5ec7e7bc76c0c5ded9f81a4",
+    "graph_id": 2,
+    "matching_row": [
+      1,
+      3,
+      4,
+      0
+    ],
+    "inline": {
+      "file": "tiny-inline.bin",
+      "manifest": "78df3bbcda6eb326c2b08eaade0408a876a479ad717c71ab06f3744cb7d90ae1",
+      "start": 11,
+      "encoded_length": 278,
+      "decoded_length": 197,
+      "empty_graph": {
+        "operation": "quad scan in the named graph",
+        "outcome": "absent",
+        "evidence": [
+          "78df3bbcda6eb326c2b08eaade0408a876a479ad717c71ab06f3744cb7d90ae1"
+        ],
+        "withheld": "78df3bbcda6eb326c2b08eaade0408a876a479ad717c71ab06f3744cb7d90ae1",
+        "withheld_outcome": "incomplete"
+      }
+    },
+    "located": {
+      "file": "tiny-located.bin",
+      "manifest": "4550204eca52cd173d0b9ebed2b3bf6dc414c3aad69aec21a4a7aa4e5207aee0",
+      "start": 647,
+      "encoded_length": 383,
+      "decoded_length": 300,
+      "empty_graph": {
+        "operation": "quad scan in the named graph",
+        "outcome": "absent",
+        "evidence": [
+          "4550204eca52cd173d0b9ebed2b3bf6dc414c3aad69aec21a4a7aa4e5207aee0",
+          "ab39f13f3f81990ad1bf924c75d9a43a83200155badcdf6905d39cc0e16d4b37"
+        ],
+        "withheld": "ab39f13f3f81990ad1bf924c75d9a43a83200155badcdf6905d39cc0e16d4b37",
+        "withheld_outcome": "incomplete"
+      }
+    }
+  },
+  "graph_scoped": {
+    "manifest": "2f47736e00e922413b188f45cc3134d737ccf4a0bb0b7d4f599ca7697dac8e68",
+    "start": 39226,
+    "encoded": 479,
+    "decoded": 396,
+    "queries": [
+      {
+        "order": 8,
+        "prefix": [
+          99,
+          101
+        ],
+        "rows": [
+          [
+            104,
+            101,
+            118,
+            99
+          ],
+          [
+            107,
+            101,
+            118,
+            99
+          ],
+          [
+            110,
+            101,
+            118,
+            99
+          ],
+          [
+            113,
+            101,
+            118,
+            99
+          ],
+          [
+            116,
+            101,
+            118,
+            99
+          ],
+          [
+            119,
+            101,
+            119,
+            99
+          ]
+        ],
+        "withheld": "d81668413ba5c7e6f20aaa83b5fb1af44934f1129ca2a15bad0a097e560b0a78",
+        "partial": [
+          [
+            104,
+            101,
+            118,
+            99
+          ],
+          [
+            107,
+            101,
+            118,
+            99
+          ],
+          [
+            110,
+            101,
+            118,
+            99
+          ]
+        ]
+      },
+      {
+        "order": 9,
+        "prefix": [
+          99,
+          118
+        ],
+        "rows": [
+          [
+            104,
+            101,
+            118,
+            99
+          ],
+          [
+            107,
+            101,
+            118,
+            99
+          ],
+          [
+            110,
+            101,
+            118,
+            99
+          ],
+          [
+            113,
+            101,
+            118,
+            99
+          ],
+          [
+            116,
+            101,
+            118,
+            99
+          ]
+        ],
+        "withheld": "ca8af0050f67aad0602395ba10c84cef0b343ffb15fb6fa81a52176b3d41cd08",
+        "partial": [
+          [
+            104,
+            101,
+            118,
+            99
+          ],
+          [
+            107,
+            101,
+            118,
+            99
+          ],
+          [
+            110,
+            101,
+            118,
+            99
+          ]
+        ]
+      }
+    ]
+  },
   "queries": [
     {
       "order": 3,
@@ -1103,7 +1281,7 @@
       "prefix": [
         118
       ],
-      "withheld": "aebc2f7a54f48a9f2b2cf5e3c304da7fe46242092bd676f2fb694de2f0ef1ef3",
+      "withheld": "131b754c40ff39614fb426e550a86629d209442fbeba993ebff8c8063af84b84",
       "outcome": "incomplete",
       "rows": [
         [
@@ -1384,39 +1562,54 @@
     },
     {
       "op": "lookup",
+      "term": "840482017568747470733a2f2f6578616d706c652e6f72672f7a82017568747470733a2f2f6578616d706c652e6f72672f7082017568747470733a2f2f6578616d706c652e6f72672f61",
+      "id": 121
+    },
+    {
+      "op": "resolve",
+      "id": 121,
+      "term": "840482017568747470733a2f2f6578616d706c652e6f72672f7a82017568747470733a2f2f6578616d706c652e6f72672f7082017568747470733a2f2f6578616d706c652e6f72672f61"
+    },
+    {
+      "op": "lookup",
       "term": "8201782568747470733a2f2f6578616d706c652e6f72672f6e6f742d696e2d64696374696f6e617279",
       "outcome": "absent"
     }
   ],
-  "extensions": [
-    [
-      "unknown-required.bin",
-      "33751b6ebe74a6b289eb38a8e290a6617329f5e78d53f95c3ca6d347a55e9929",
-      "unsupported/capability"
-    ],
-    [
-      "unknown-advisory.bin",
-      "e4067bab2c425a1630ec4684898603810253f75884e2b6a53e8fec456d1f0dec",
-      "exact"
-    ]
-  ],
+  "manifest": {
+    "start": 41355,
+    "encoded_length": 523,
+    "decoded_length": 440
+  },
   "certification": [
     [
       "snapshot.bin",
-      "87fddb344eaf1b037d692dae05b51e32e485d68884a38c2214b951de6bf6ee27",
+      "4837f5e1337b0a7afd91a7454a81e19642f97c2c04847ce0246e292a6f755bdf",
       "certified"
     ],
     [
       "false-order.bin",
-      "bac887b655e81a8bd8d182eef9b735adaada3570d5162268686975a040595ab9",
+      "2fea1ad593ecd70f65a16d31ded794fa250207264a11494531e08955672f2b04",
       "not certified"
     ]
   ],
   "uint_boundaries": {
     "full_width_quad_key": "841bffffffffffffffff1bffffffffffffffff1bffffffffffffffff1bffffffffffffffff",
-    "largest_block_offset": "18446744073709551581",
-    "block_length": 1,
-    "object_length": "18446744073709551615",
-    "extent_limit": "18446744073709551582"
+    "last_parent_start": "18446744073709551615",
+    "backward_distance": 1,
+    "encoded_length": 1,
+    "child_start": "18446744073709551614",
+    "invalid_extents": [
+      {
+        "parent": "18446744073709551614",
+        "back": "18446744073709551615",
+        "encoded": 1
+      },
+      {
+        "parent": "18446744073709551615",
+        "back": "1",
+        "encoded": 2
+      }
+    ]
   }
 }
