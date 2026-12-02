@@ -201,7 +201,7 @@ def _anchored(segment: WireSegment) -> int:
     """Count the ordinary frames before the first detached or unlinked one."""
     count = 0
     for frame in segment.frames:
-        if frame.transparent:
+        if frame.transparent or frame.link.effective_identifier is None:
             continue
         if frame.detached or frame.link.state not in ("linked", "healed"):
             break
