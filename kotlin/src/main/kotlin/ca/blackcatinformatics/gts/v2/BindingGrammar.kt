@@ -3,23 +3,28 @@
 
 package ca.blackcatinformatics.gts.v2
 
-private class WalkFailure(val reason: String, val offset: Int) : RuntimeException(reason)
+internal class WalkFailure(val reason: String, val offset: Int) : RuntimeException(reason)
 
 /** A code that a later registry version registers: the walk stops without a finding. */
-private class UnknownCode : RuntimeException()
+internal class UnknownCode : RuntimeException()
 
 /**
  * The first typed failure that the grammar of a binding payload (frame type 6; P3 sections 6.3 and 7.1) finds in byte
  * order in [data] before [end], the absolute offset of the first item deeper than the nesting limit, or null when the
  * walk reaches none. The walk reads no byte at or after [end]: a read that needs one stops without a finding, as does a
  * code of a later registry version. The walk reads the records only; the checks that need the whole payload (the count
- * of records, the pairs of triple leaves) are not part of it. Other frame types have no walk and give null.
+ * of records, the pairs of triple leaves) are not part of it. The other CBOR payload types are walked by [PayloadWalk]; with [complete], true when [end] is the payload end, bytes
+ * left after the last record are a `wrong_length` failure there.
  */
-internal fun firstTypedFailure(frameType: ULong, data: ByteArray, start: Int, end: Int): TypedFailure? {
-    if (frameType != 6uL && frameType != 7uL) return null
+internal fun firstTypedFailure(frameType: ULong, data: ByteArray, start: Int, end: Int, complete: Boolean = false): TypedFailure? {
+    if (frameType !in cborPayloadTypes) return null
     val walk = RecordWalk(data, start, end)
     return try {
-        if (frameType == 6uL) walk.bindings() else walk.suppressions()
+        when (frameType) {
+            6uL -> walk.bindings()
+            7uL -> walk.suppressions()
+            else -> PayloadWalk(walk).walk(frameType.toInt(), complete)
+        }
         null
     } catch (failure: WalkFailure) {
         TypedFailure(failure.reason, failure.offset - start)
@@ -28,13 +33,13 @@ internal fun firstTypedFailure(frameType: ULong, data: ByteArray, start: Int, en
     }
 }
 
-private class RecordWalk(private val data: ByteArray, start: Int, private val end: Int) {
-    private var offset = start
+internal class RecordWalk(private val data: ByteArray, start: Int, internal val end: Int) {
+    internal var offset = start
 
-    private fun fail(reason: String, at: Int): Nothing = throw WalkFailure(reason, at)
+    internal fun fail(reason: String, at: Int): Nothing = throw WalkFailure(reason, at)
 
     /** The argument of the head at the cursor, which must have major type [expected] (the deterministic head rules). */
-    private fun head(expected: Int): ULong {
+    internal fun head(expected: Int): ULong {
         val start = offset
         if (start == end) throw UnknownCode()
         val first = data.octet(start)
@@ -66,13 +71,16 @@ private class RecordWalk(private val data: ByteArray, start: Int, private val en
         return argument
     }
 
+    /** The major type of the item at the cursor, or null when no byte is readable. */
+    internal fun peekMajor(): Int? = if (offset < end) data.octet(offset) ushr 5 else null
+
     /** A record of [arity] fields: the head of an array of that length. */
-    private fun record(arity: Int) {
+    internal fun record(arity: Int) {
         val start = offset
         if (head(4) != arity.toULong()) fail("wrong_length", start)
     }
 
-    private fun byteString(length: Int? = null) {
+    internal fun byteString(length: Int? = null) {
         val start = offset
         val size = head(2)
         if (length != null && size != length.toULong()) fail("wrong_length", start)

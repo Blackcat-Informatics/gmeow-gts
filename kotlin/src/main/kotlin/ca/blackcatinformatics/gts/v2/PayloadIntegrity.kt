@@ -13,7 +13,7 @@ internal data class PayloadObservation(
     val reason: String? = null,
     val count: ULong? = null,
     val decoded: CborField? = null,
-    /** The typed failure of a binding payload that stands before a nesting refusal; the payload stays `verified` (P1 section 6.3a). */
+    /** The typed failure of a CBOR payload that stands before a nesting refusal; the payload stays `verified` (P1 section 6.3a). */
     val finding: TypedFailure? = null,
 )
 
@@ -86,7 +86,7 @@ private fun checkDigest(digest: CborField, decoded: CborField, check: PayloadChe
     // The typed walk reads no byte at or after the refused item, or the payload end when nothing is refused. A typed
     // failure decided before the refused item stands in place of the refusal.
     val failure =
-        check.frameType?.let { firstTypedFailure(it, decoded.data, decoded.start, refusal ?: decoded.end) }
+        check.frameType?.let { firstTypedFailure(it, decoded.data, decoded.start, refusal ?: decoded.end, complete = refusal == null) }
     if (refusal != null && failure == null) {
         return PayloadObservation(PayloadState.UNCHECKED, "nesting_depth", NESTING_REFUSED_DEPTH.toULong())
     }
