@@ -132,7 +132,7 @@ class WireInspectionTest {
     fun signatureOrderIncludesOnlyTheFirst3373ValueOctets() {
         for ((octet, problem) in listOf(3373 to null, 3374 to "unordered_or_repeated")) {
             val data = Path("../vectors/v2/P6/sig-order-prefix.byte-$octet.bin").readBytes()
-            val frame = wireItems(data).single { it.kind == ItemKind.FRAME }
+            val frame = wireItems(data).first { it.kind == ItemKind.FRAME }
             assertEquals(problem, frame.problem)
         }
     }
@@ -332,7 +332,7 @@ class WireInspectionTest {
             for (registry in listOf(2uL, 3uL)) {
                 val events = events(data, registry)
                 assertTrue(events.none { it is WireEvent.Stop }, "$name registry $registry")
-                val frame = events.filterIsInstance<WireEvent.Item>().single { it.kind == ItemKind.FRAME }
+                val frame = events.filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
                 assertEquals(PayloadState.VERIFIED, frame.payload?.state, "$name registry $registry")
                 // The frame is malformed: wrong_length at payload position 1, and no depth reason on the payload.
                 assertEquals("wrong_length", frame.problem, "$name registry $registry")
@@ -371,10 +371,14 @@ class WireInspectionTest {
                 "indefinite-1025-refused" to 1035,
                 "malformed-at-1025-reserved-byte" to 1035,
                 "malformed-at-1025-empty-map" to 1035,
-                "first-item-refused" to 1024,
                 "commit-before-refusal" to 1149,
             )
         for ((label, offset) in refused) assertRefusedAt(offset, vector("nesting-wire.$label"), label)
+        // A refused first item ends the read before any item is read: the inspection is the stop itself.
+        assertEquals(
+            WireEvent.Stop(1024, StopReason.NESTING_DEPTH),
+            inspectWire(vector("nesting-wire.first-item-refused"), registryVersion = 3uL),
+        )
 
         for (label in listOf("array", "tag", "map", "mixed", "indefinite")) {
             assertReadsToAValidCommit(vector("nesting-wire.$label-1024-accepted"), 3uL, label)

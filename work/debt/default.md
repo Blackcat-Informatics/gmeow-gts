@@ -3269,8 +3269,6 @@ lines:
     orphans: 13
   - item: gmeow_gts::test_crate::v2_frame::unknown_content_judges_the_head_before_the_type
     orphans: 19
-  - item: gmeow_gts::test_crate::v2_frame::vector
-    orphans: 6
   - item: gmeow_gts::test_crate::v2_from_nquads::deep_triple_objects_use_earlier_ids_without_recursive_parsing
     orphans: 30
   - item: gmeow_gts::test_crate::v2_header::array
