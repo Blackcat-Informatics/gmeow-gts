@@ -47,7 +47,10 @@ def edited_prefix(raw: bytes, kind: str, rows: list[Any]) -> tuple[bytes, Frame,
             start = frame.next_offset
             continue
         if kind == "layout" and node[0] == 0:
-            assert node[-1].pop()[0] == 8
+            if node[-1].pop()[0] != 8:
+                raise ValueError(
+                    "the subset fixture requires family 8 as its final root"
+                )
             changed = True
         extra = []
         if kind == "all-orders" and node[0] == 0:
