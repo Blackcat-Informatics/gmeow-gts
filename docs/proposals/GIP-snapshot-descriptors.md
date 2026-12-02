@@ -21,8 +21,9 @@ The requirements take the label `QM-n`. On adoption they move into the part that
 
 ## 2. Carriage and grammar
 
-**QM-8.** The P10 layout manifest of a publication carries an optional field `descriptors`, the located root of a paged descriptor
-catalog for that manifest's binding. The manifest is already read for every core scan, and its pin is checked by the binding of the
+**QM-8.** The P10 layout manifest of a publication carries the field `descriptors`: `[1]` when it has no catalog, and `[2, located]` with the
+located root of a paged descriptor catalog otherwise. The field has the discriminator shape of `blank_map` in P10. The catalog never
+contains the hash of the manifest that holds it, so the manifest hash is computed over a body whose descendants are already fixed. The manifest is already read for every core scan, and its pin is checked by the binding of the
 root, so the catalog pointer costs no read on the base path. A reader consults the catalog only for a query that a descriptor can
 serve. A core-only query performs zero metadata reads, and the bounded default close of the publication is unchanged. A manifest
 without the field is unchanged, so a publication without descriptors keeps its manifest bytes and its layout pin.
@@ -31,8 +32,10 @@ without the field is unchanged, so a publication without descriptors keeps its m
 page, keys in unsigned byte order, fences inherited from the parent, and a maximum height of 64. A page is at most 4096 bytes encoded
 and decoded. For a query that a descriptor can serve, the reader reads the root and then, at each level, one page: the child whose
 minimum is the greatest at or below the target key `[kind, revision]`. A missing key in a verified leaf, or below a verified
-first minimum, is a verified absence: no descriptor of that kind and revision is catalogued for the binding. A leaf entry whose
-binding differs from the manifest's binding is a true mismatch under QM-2. The located descriptor is then read and checked under
+first minimum, is a verified absence: no descriptor of that kind and revision is catalogued for the binding. A leaf descriptor
+inherits the binding of the manifest that the traversal authenticated: its source state, variant, audience and dataset are those of
+that manifest, and its manifest pin is that manifest's digest. A descriptor reached through a manifest other than the one it was
+built for fails the payload pin or the binding under QM-2. The located descriptor is then read and checked under
 QM-6. A descriptor lookup reads one page for each of the `h` levels, the leaf included, and then the payload. A catalog of at most 16
 entries is one leaf, so `h` is `1`.
 
@@ -47,13 +50,12 @@ frame, item or finding boundary.
 **QM-9a (grammar).** The catalog entry and the descriptor payloads have the following grammar. Every array is definite-length.
 
 ```text
-descriptors   = option(located)                             ; field of the P10 layout manifest; absent when none
-catalog page  = [4, level: uint, children]                  ; role-2 body tag 4, assigned at adoption in P10
+descriptors   = [1] / [2, located]                          ; field of the P10 layout manifest; [1] when no catalog
+catalog page  = [4, level: uint, children]                  ; role-2 body tag 4, registered by the P10 amendment of section 8
 children      = list([minimum: bytes2, target])             ; 1 to 16 entries, keys strictly ascending
-bytes2        = [kind: byte, revision: byte]                ; the key; kind and revision are one byte each
-target        = [binding, requirement: uint, coverage: uint, serves: list(uint), located]   ; level 0 only
+bytes2        = byte string of exactly 2 bytes: [kind, revision], each one byte
+target        = [requirement: uint, coverage: uint, serves: list(uint), located]   ; level 0 only
 target        = located                                     ; level above 0: a page one level lower
-binding       = [state: bytes32, variant: uint, audience: uint, dataset: bytes32, manifest: bytes32]
 label payload = [1, 1, entries]                             ; kind 1, revision 1
   entries     = list([key: text, subject: uint, label: text]) ; sorted by (key, subject), one entry per (subject, key)
 postings      = [2, 1, scope, postings]                     ; kind 2, revision 1
@@ -65,11 +67,13 @@ A located reference addresses its payload by backward distance from the start of
 distance is positive, that the encoded length fits before the catalog, and that the decoded length and payload digest match the
 frame that the distance addresses. The catalog frame is a role-2 frame whose predecessor chain is the publication's own.
 
-**QM-10.** A descriptor body is bounded: each nested located reference names a payload pin and the reference depth is at most
+**QM-10.** Payload refinement depth, the nesting of located references inside a descriptor body, is distinct from catalog depth, the
+levels of a descriptor catalog, which is at most 64 (QM-8a). A descriptor body is bounded: each nested located reference names a payload pin and the reference depth is at most
 two. A reader admits the encoded and decoded length of every body before it fetches or allocates for it.
 
 **QM-11.** An in-source card cannot contain the state that commits it or a later manifest pin, because the card is inside the
-content hash. A release publication or a verified association outside the snapshot binds the card to its binding.
+content hash. A release publication, a detached card or a scoped attestation binds to the full binding already built: source state,
+variant, audience, dataset, manifest digest, and, for a delegated pruning, the descriptor payload pin.
 
 ## 3. Acceptance
 
@@ -161,4 +165,21 @@ map lacks.
 A lookup of global position `g` in member `m` walks the inverse tree from its root, one page per level, to the leaf whose fences cover `g`.
 It is bounded by the tree height. A found record gives the local position; a verified leaf without `g` is negative evidence that no local
 blank of `m` maps to `g`. A reader without the inverse map translates candidate records under the operation limits, as P10 already
-permits. The two give the same result for every query: the inverse map changes cost and never the answer.
+permits. The two give the same result for every query: the inverse map changes cost and never the answer. A member's inverse tree covers only
+its own records. Another member may use the same global position for a different local blank, and the inverse of each member keeps
+its own mapping. An absent global position in a member is an exact absence in that member, not evidence about another member.
+
+## 8. P10 amendment (applied at adoption)
+
+This part states the amendment that the adopting change to P10 applies after governance acceptance (governance section 2.2). It is
+not applied to P10 by this proposal.
+
+- **Role 2 body tag 4.** A role-2 body whose decoded payload is `E([2, body])` with `body[0] = 4` is a descriptor catalog page. The
+  tag is registered in the P10 role-2 body table at adoption.
+- **Manifest field.** The layout manifest of section 6 of P10 gains the field `descriptors` of QM-8, appended after the existing
+  fields. A publication with no descriptors keeps its manifest bytes.
+- **Member blank map.** P10's member `blank_map` becomes one of `[1]` (no blank), `[2, count, located]` (forward tree only, as now) or
+  `[3, count, forward: located, inverse: located]` (forward and inverse trees, QM-12). A reader of revision 2 that does not implement
+  the inverse form reports the member's blank map as unsupported and does not guess.
+
+The P10 text changes only at adoption. Until then the physical vectors evidence only the proposal's logical rules.
