@@ -112,12 +112,13 @@ function startsWith(data: Uint8Array, prefix: Uint8Array): boolean {
 function nestingRefusal(
     frameType: bigint,
     decoded: Uint8Array,
+    content: Uint8Array | undefined,
 ): PayloadRefusal | undefined {
     if (!CBOR_PAYLOAD_TYPES.has(frameType)) return undefined;
     const refused = depthRefusal(decoded, NESTING_LIMIT);
     if (refused === undefined) return undefined;
     // A typed failure decided before the refused item stands; the payload is then not refused.
-    if (firstTypedFailure(frameType, decoded, refused) !== undefined) {
+    if (firstTypedFailure(frameType, decoded, refused, content) !== undefined) {
         return undefined;
     }
     return { kind: "nesting_depth", count: BigInt(NESTING_LIMIT + 1) };
@@ -151,7 +152,11 @@ function checkPayload(frame: PayloadFields, bounded: boolean): PayloadState {
         return { kind: "damaged", damage: "payload_digest" };
     }
     if (bounded && frame.frameType !== undefined) {
-        const refusal = nestingRefusal(frame.frameType, decoded);
+        const refusal = nestingRefusal(
+            frame.frameType,
+            decoded,
+            frame.content instanceof Uint8Array ? frame.content : undefined,
+        );
         if (refusal !== undefined) return { kind: "unchecked", refusal };
     }
     return { kind: "verified", decoded };

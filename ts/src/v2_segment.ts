@@ -10,6 +10,7 @@
 //! and payload are read from its raw fields, and it is lost.
 
 import {
+    CBOR_PAYLOAD_TYPES,
     FramingError,
     itemEnd,
     NESTING_LIMIT,
@@ -53,12 +54,7 @@ import {
 import { Decoder } from "./v2_decoder.js";
 import { decodeHeader, REGISTRY_VERSION, type Header } from "./v2_header.js";
 import { frameIdentifier } from "./v2_integrity.js";
-import {
-    BINDINGS,
-    SUPPRESSION,
-    firstTypedFailure,
-    type TypedFailure,
-} from "./v2_records.js";
+import { firstTypedFailure, type TypedFailure } from "./v2_records.js";
 import { linkOf, type FrameLink } from "./v2_link.js";
 import {
     DEFAULT_CAPACITY,
@@ -343,13 +339,13 @@ function observeFrame(
     }
     const typedFailure =
         "frame" in envelope &&
-        (envelope.frame.frameType === BINDINGS ||
-            envelope.frame.frameType === SUPPRESSION) &&
+        CBOR_PAYLOAD_TYPES.has(envelope.frame.frameType) &&
         payload.state.kind === "verified"
             ? firstTypedFailure(
                   envelope.frame.frameType,
                   payload.state.decoded,
                   payload.state.decoded.length,
+                  envelope.frame.content,
               )
             : undefined;
     const newer = registryVersion > REGISTRY_VERSION;

@@ -7,6 +7,7 @@
 //! after every byte and are not part of it.
 
 import { Decoder, HeaderError, type HeaderReason } from "./v2_decoder.js";
+import { firstPayloadFailure } from "./v2_typed_probe.js";
 
 export const BINDINGS = 6n;
 export const SUPPRESSION = 7n;
@@ -86,15 +87,19 @@ export interface TypedFailure {
  * The first typed failure that the grammar of a binding or suppression payload
  * finds in byte order, among the bytes before `refused`, the offset of the first item deeper
  * than the nesting limit, or the payload length when there is none. The walk reads no byte at or after `refused`: a read that needs one
- * stops without a finding, as does a code of a later registry version. Other frame types have
- * no walk and give `undefined`.
+ * stops without a finding, as does a code of a later registry version. The other frame types
+ * whose payload is CBOR are judged by the grammar of `v2_typed_probe.ts`, which also reads the
+ * content record when `content` is given; a frame type with no grammar gives `undefined`.
  */
 export function firstTypedFailure(
     frameType: bigint,
     payload: Uint8Array,
     refused: number,
+    content?: Uint8Array,
 ): TypedFailure | undefined {
-    if (frameType !== BINDINGS && frameType !== SUPPRESSION) return undefined;
+    if (frameType !== BINDINGS && frameType !== SUPPRESSION) {
+        return firstPayloadFailure(frameType, content, payload, refused);
+    }
     const decoder = new Decoder(payload, 0);
     decoder.readLimit = refused;
     try {

@@ -6,11 +6,13 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
 import {
+    depthRefusal,
     FramingError,
     inspectFraming,
     itemEnd,
     NESTING_LIMIT,
 } from "../src/v2_framing.js";
+import { firstTypedFailure } from "../src/v2_records.js";
 import { readWire } from "../src/v2_segment.js";
 import { V2SegmentWriter } from "../src/v2_writer.js";
 import { projectRdf, rdfNQuads } from "../src/v2_rdf_projection.js";
@@ -318,6 +320,9 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
         "undelimitable-deep",
         "nesting-precedence-shallow-typed-failure",
         "nesting-precedence-shallow-suppression-typed-failure",
+        "nesting-precedence-shallow-rows-typed-failure",
+        "nesting-precedence-shallow-terms-typed-failure",
+        "nesting-precedence-shallow-index-typed-failure",
     ];
     let checked = 0;
     for (const entry of entries) {
@@ -381,7 +386,10 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
                     assert.equal(frame.finding?.[0], "malformed_value", id);
                     assert.equal(wire.position, where.position, id);
                     assert.equal(wire.typedFailure?.reason, reason, id);
-                    assert.equal(wire.typedFailure?.offset, 1, id);
+                    // The finding's position is the frame's; the payload offset is 1 for the
+                    // bindings and suppression vectors and 2 for the others.
+                    const early = /rows|terms|index/.test(entry) ? 2 : 1;
+                    assert.equal(wire.typedFailure?.offset, early, id);
                     assert.equal(wire.payload.state.kind, "verified", id);
                 }
                 if (frame.no_depth_finding === true) {
@@ -393,6 +401,64 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
         }
     }
     assert.ok(checked > 30, "the corpus cases were read");
+});
+
+const ZEROS_32 = [0x58, 0x20, ...new Array<number>(32).fill(0)];
+const CHAIN = [...new Array<number>(1023).fill(0x81), 0x00];
+
+// Each payload fails its grammar at the second byte or the third, before an item at depth 1025.
+const SHALLOW_FAILURES: [string, bigint, number[], number[], number][] = [
+    [
+        "reifier bindings",
+        3n,
+        [0x82, 1, 1],
+        [0x83, 0x81, 0x80, ...CHAIN, 0x80],
+        2,
+    ],
+    [
+        "annotations",
+        4n,
+        [0x82, 1, 1],
+        [0x85, 0x81, 0x80, ...CHAIN, 0x80, 0x80, 0x80],
+        2,
+    ],
+    ["empty graphs", 5n, [0x81, 1], [0x81, 0x81, ...CHAIN], 2],
+    [
+        "recipe",
+        10n,
+        [0x84, ...ZEROS_32, 1, 0x81, 1, 2],
+        [0x82, 0x80, ...CHAIN],
+        1,
+    ],
+    ["value", 11n, [0x83, ...ZEROS_32, 1, 1], [0x82, 0x80, ...CHAIN], 1],
+    ["pack", 13n, [0x82, 1, 1], [0x82, 0x81, 0x80, ...CHAIN], 2],
+];
+
+test("a typed failure before the first item deeper than 1024 stands for every frame type with a CBOR payload", () => {
+    for (const [
+        name,
+        frameType,
+        content,
+        payload,
+        offset,
+    ] of SHALLOW_FAILURES) {
+        const bytes = Uint8Array.from(payload);
+        const refused = depthRefusal(bytes, NESTING_LIMIT);
+        assert.ok(refused !== undefined && refused > offset, name);
+        assert.deepEqual(
+            firstTypedFailure(
+                frameType,
+                bytes,
+                refused,
+                Uint8Array.from(content),
+            ),
+            {
+                reason: frameType === 5n ? "wrong_type" : "wrong_length",
+                offset,
+            },
+            name,
+        );
+    }
 });
 
 test("a reader below registry version 3 applies no bound to a million-deep item and version 3 refuses it without failing", () => {
