@@ -288,7 +288,7 @@ func checkQualifiedName(item []byte) Reason {
 }
 
 // decodeSignatures reads the signature records of a frame's signatures element
-// (P6 section 1). The records are ordered and unrepeated by their encoding.
+// (P6 section 1). The order key includes the full length head and a bounded value prefix.
 func decodeSignatures(item []byte, newer bool) ([]SignatureRecord, Reason) {
 	h, reason := typedHead(item, 4)
 	if reason != "" {
@@ -318,10 +318,12 @@ func decodeSignatures(item []byte, newer bool) ([]SignatureRecord, Reason) {
 		if reason != "" {
 			return nil, reason
 		}
-		if previous != nil && bytes.Compare(previous, encoded) >= 0 {
+		const orderPrefix = 3373
+		orderKey := encoded[:len(encoded)-max(0, len(value)-orderPrefix)]
+		if previous != nil && bytes.Compare(previous, orderKey) >= 0 {
 			return nil, UnorderedOrRepeated
 		}
-		previous = encoded
+		previous = orderKey
 		record := SignatureRecord{Algorithm: algorithm, Value: value}
 		copy(record.KeyID[:], keyID)
 		records = append(records, record)

@@ -377,6 +377,24 @@ func TestRepeatedRecordsAreRefusedOnceAndGiveNoResult(t *testing.T) {
 	}
 }
 
+// The order key includes the last prefix octet and ignores the following octet.
+func TestSignatureOrderPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want Reason
+	}{
+		{"sig-order-prefix.byte-3373.bin", ""},
+		{"sig-order-prefix.byte-3374.bin", UnorderedOrRepeated},
+	} {
+		result := ReadWire(vectorBytes(t, tc.name), DefaultReadCapacity())
+		items := result.Segments[0].Items
+		frame := items[len(items)-1].Frame
+		if frame == nil || frame.Malformed != tc.want {
+			t.Fatalf("%s: got frame %+v, want malformed %q", tc.name, frame, tc.want)
+		}
+	}
+}
+
 // TestRecordsOfOneKeyAreEachJudged: two records of one held key in one list give two results,
 // and each is judged alone (P6-5): a refused record does not change its neighbour's result.
 func TestRecordsOfOneKeyAreEachJudged(t *testing.T) {

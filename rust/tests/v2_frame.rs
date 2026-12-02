@@ -234,6 +234,22 @@ fn report_the_first_envelope_violation() {
 }
 
 #[test]
+fn signature_order_includes_only_the_first_3373_value_octets() {
+    for (name, reason) in [
+        ("P6/sig-order-prefix.byte-3373.bin", None),
+        (
+            "P6/sig-order-prefix.byte-3374.bin",
+            Some(MalformedReason::UnorderedOrRepeated),
+        ),
+    ] {
+        let data = vector(name);
+        let header = decode_header(&data, 0).expect("header");
+        let result = decode_frame(&data, header.next_offset, header.header.registry_version);
+        assert_eq!(result.err().map(|error| error.reason), reason, "{name}");
+    }
+}
+
+#[test]
 fn truncated_frame_is_bounded_by_the_input() {
     let data = vector("P1/frame-overhead-compressed.bin");
     let header = decode_header(&data, 0).expect("header");

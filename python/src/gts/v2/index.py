@@ -118,14 +118,16 @@ class ClosingIndex:
     position: int
     claim: IndexPayload
     directory_failed: bool
-    predicates: tuple[tuple[int, int], ...]
 
     def disagrees(
-        self, statistics: IndexStatistics, digest: bytes | None
+        self,
+        statistics: IndexStatistics,
+        predicates: tuple[tuple[int, int], ...],
+        digest: bytes | None,
     ) -> tuple[IndexReason, ...]:
         reasons: list[IndexReason] = []
         if not self.directory_failed and self.claim.statistics != cbor2.dumps(
-            statistics.record(self.predicates)
+            statistics.record(predicates)
         ):
             reasons.append("index_directory")
         if self.claim.content_digest != digest:
@@ -184,9 +186,7 @@ def check_prefix_claims(
             ):
                 findings.append((position, "index_members"))
             if position == last and fold_available:
-                closing = ClosingIndex(
-                    position, payload, directory_failed, claims.predicates()
-                )
+                closing = ClosingIndex(position, payload, directory_failed)
             if position == last_index:
                 break
         if not frame.transparent and position in opaque:

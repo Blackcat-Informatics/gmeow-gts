@@ -124,8 +124,11 @@ class TermResolution:
 
 @dataclass(frozen=True, slots=True)
 class RowResolution:
+    """The accepted rows of a frame, resolved, and as the frame numbers them."""
+
     rows: tuple[Row, ...]
     findings: frozenset[RowFinding]
+    accepted: tuple[Row, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,11 +486,13 @@ class TermDictionary:
         The caller applies the exception for frames before a valid commit.
         """
         rows = []
+        accepted = []
         findings = set()
         for source in batch.rows:
             row, problem = self._row(source, hidden_before, in_doubt)
             if row is not None:
                 rows.append(row)
+                accepted.append(source)
             if problem is not None:
                 findings.add(problem)
-        return RowResolution(tuple(rows), frozenset(findings))
+        return RowResolution(tuple(rows), frozenset(findings), tuple(accepted))

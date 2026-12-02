@@ -368,6 +368,8 @@ impl<'a> Decoder<'a> {
     }
 
     pub(super) fn signatures(&mut self, newer: bool) -> Result<Vec<Signature<'a>>, HeaderError> {
+        // P6 §1 includes the full value head and at most this many value octets.
+        const ORDER_PREFIX: usize = 3373;
         let mut previous: &[u8] = &[];
         let mut signatures = Vec::new();
         for _ in 0..self.head(4)? {
@@ -376,11 +378,12 @@ impl<'a> Decoder<'a> {
             let algorithm = self.registry_code(2, newer)?;
             let key_id = self.fixed::<32>()?;
             let value = self.byte_string(None)?;
-            let encoded = &self.bytes[error.offset..self.offset];
-            if encoded <= previous {
+            let key_end = self.offset - value.len().saturating_sub(ORDER_PREFIX);
+            let order_key = &self.bytes[error.offset..key_end];
+            if order_key <= previous {
                 return Err(error);
             }
-            previous = encoded;
+            previous = order_key;
             signatures.push(Signature {
                 algorithm,
                 key_id,

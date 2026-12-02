@@ -195,6 +195,9 @@ private fun readStorage(item: CborField, newer: Boolean): FrameStorage {
     return FrameStorage(tag)
 }
 
+// P6 section 1 fixes this bound across registry versions.
+private const val SIGNATURE_ORDER_PREFIX = 3373
+
 private fun readSignatures(item: CborField, newer: Boolean): List<SignatureRecord> {
     val signatures = item.list()
     val records = mutableListOf<SignatureRecord>()
@@ -208,8 +211,10 @@ private fun readSignatures(item: CborField, newer: Boolean): List<SignatureRecor
         val keyIdStart = keyId.bytes(32)
         val value = fields.next()
         val valueStart = value.bytes()
-        if (previous != null && previous.compare(record) >= 0) malformed("unordered_or_repeated")
-        previous = record
+        val prefixLength = minOf(SIGNATURE_ORDER_PREFIX, value.end - valueStart)
+        val orderKey = CborField(record.data, record.start, valueStart + prefixLength)
+        if (previous != null && previous.compare(orderKey) >= 0) malformed("unordered_or_repeated")
+        previous = orderKey
         records +=
             SignatureRecord(
                 algorithm,
