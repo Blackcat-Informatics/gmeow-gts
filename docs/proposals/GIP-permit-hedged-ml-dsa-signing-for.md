@@ -3,7 +3,7 @@
 
 # GIP — Hedged ML-DSA signing: failure of the randomness source
 
-**Decision status** — `proposed`. Change class: core (writer requirement of P6-30, the signing rule of P6 section 5).
+**Decision status** — `accepted`; P6-30 and the P6 signing-randomness rationale carry the amended text. Change class: core (writer requirement of P6-30, the signing rule of P6 section 5).
 The composite construction, the verification procedure and the byte format are not changed.
 
 ## Summary
