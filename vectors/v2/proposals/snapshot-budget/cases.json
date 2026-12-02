@@ -1,0 +1,29 @@
+{
+  "source": "../snapshot-publication/standalone.bin",
+  "publication": "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6",
+  "manifest": "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc",
+  "leaf": "ddf601226c90ba6e5ba8e2c7e59bc4ff70a7440b2352aab705281700de7d0117",
+  "row": [3, 2, 1, 0],
+  "ranges": {"locator": [1800, 11], "close": [1462, 338], "manifest": [615, 383], "leaf": [255, 90]},
+  "columns": ["name", "initial_evidence", "limits", "requests", "verified", "missing", "blocks", "decoded_bytes"],
+  "cases": [
+    ["cold-request-zero","cold",{"requests":0},[],[],"close",0,0],
+    ["cold-locator-only","cold",{"requests":1},["locator"],[],"close",0,0],
+    ["cold-exact-close","cold",{"requests":2},["locator","close"],["publication"],"manifest",0,132],
+    ["cold-block-zero","cold",{"blocks_per_query":0},["locator","close"],["publication"],"manifest",0,132],
+    ["cold-one-block","cold",{"blocks_per_query":1},["locator","close","manifest"],["publication","manifest"],"leaf",1,432],
+    ["cold-exact","cold",{"requests":4,"physical_bytes":822,"bytes_per_request":383,"blocks_per_query":2,"decoded_per_frame":300,"decoded_bytes":443},["locator","close","manifest","leaf"],["publication","manifest","leaf"],null,2,443],
+    ["cold-one-byte-under","cold",{"physical_bytes":821},["locator","close","manifest"],["publication","manifest"],"leaf",1,432],
+    ["cold-decoded-one-under","cold",{"decoded_bytes":442},["locator","close","manifest"],["publication","manifest"],"leaf",1,432],
+    ["cold-root-decoded-one-under","cold",{"decoded_bytes":131},["locator","close"],[],"close",0,0],
+    ["observed-zero","observed",{"blocks_per_query":0},[],["publication"],"manifest",0,0],
+    ["observed-one","observed",{"blocks_per_query":1},["manifest"],["publication","manifest"],"leaf",1,300],
+    ["observed-manifest-encoded-one-under","observed",{"bytes_per_request":382},[],["publication"],"manifest",0,0],
+    ["observed-manifest-decoded-one-under","observed",{"decoded_per_frame":299},[],["publication"],"manifest",0,0],
+    ["observed-two","observed",{"blocks_per_query":2,"requests":2,"physical_bytes":473,"decoded_bytes":311},["manifest","leaf"],["publication","manifest","leaf"],null,2,311],
+    ["cached-block-zero","cached",{"blocks_per_query":0},[],["publication","manifest"],"leaf",0,0],
+    ["cached-leaf-encoded-one-under","cached",{"bytes_per_request":89},[],["publication","manifest"],"leaf",0,0],
+    ["cached-leaf-decoded-one-under","cached",{"decoded_per_frame":10},[],["publication","manifest"],"leaf",0,0],
+    ["cached-leaf-exact","cached",{"blocks_per_query":1,"requests":1,"physical_bytes":90,"bytes_per_request":90,"decoded_per_frame":11,"decoded_bytes":11},["leaf"],["publication","manifest","leaf"],null,1,11]
+  ]
+}

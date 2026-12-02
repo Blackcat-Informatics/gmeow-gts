@@ -43,6 +43,8 @@ class Bounds:
     bytes_per_request: int
     decoded_bytes: int = UINT_MAX
     decoded_per_frame: int = UINT_MAX
+    blocks_per_query: int = UINT_MAX
+    encoded_per_frame: int = UINT_MAX
 
     def __post_init__(self) -> None:
         if any(
@@ -53,6 +55,8 @@ class Bounds:
                 self.bytes_per_request,
                 self.decoded_bytes,
                 self.decoded_per_frame,
+                self.blocks_per_query,
+                self.encoded_per_frame,
             )
         ):
             raise ValueError("range bounds must be unsigned 64-bit integers")
@@ -71,14 +75,14 @@ class RangeRead:
         self.bounds = bounds
         self.trace: list[tuple[int, int]] = []
         self._usage = [0, 0]  # Requests and bytes of this physical or logical view.
-        self._decoded = [0]
+        self._work = [0, 0]  # Decoded bytes and fetched role-2 blocks across all views.
 
     def related(
         self, fetch: Callable[[int, int], bytes | None], size: int
     ) -> RangeRead:
         child = RangeRead(fetch, size, self.bounds)
         child._usage = self._usage
-        child._decoded = self._decoded
+        child._work = self._work
         return child
 
     def logical(
@@ -91,7 +95,7 @@ class RangeRead:
             bytes_per_request=UINT_MAX,
         )
         child = RangeRead(fetch, size, limits)
-        child._decoded = self._decoded
+        child._work = self._work
         return child
 
     @property
@@ -100,21 +104,37 @@ class RangeRead:
 
     @property
     def decoded_bytes(self) -> int:
-        return self._decoded[0]
+        return self._work[0]
+
+    @property
+    def blocks(self) -> int:
+        return self._work[1]
 
     @property
     def requests(self) -> int:
         return self._usage[0]
 
-    def read(self, start: int, length: int) -> bytes:
+    def read(
+        self,
+        start: int,
+        length: int,
+        *,
+        decoded: int | None = None,
+        block: bool = False,
+    ) -> bytes:
         if start < 0 or length < 0 or start + length > self.size:
             raise DiscoveryError("extent")
         if (
             self.requests >= self.bounds.requests
             or length > self.bounds.bytes_per_request
             or self.physical_bytes + length > self.bounds.physical_bytes
+            or (block and self.blocks >= self.bounds.blocks_per_query)
+            or (decoded is not None and length > self.bounds.encoded_per_frame)
         ):
             raise DiscoveryError("capacity")
+        if decoded is not None:
+            self.admit_decoded(decoded)
+        self._work[1] += int(block)
         self.trace.append((start, length))
         self._usage[0] += 1
         self._usage[1] += length
@@ -131,7 +151,7 @@ class RangeRead:
             or self.decoded_bytes + length > self.bounds.decoded_bytes
         ):
             raise DiscoveryError("capacity")
-        self._decoded[0] += length
+        self._work[0] += length
 
 
 def _frame(data: bytes, at: int = 0) -> Frame:
@@ -194,8 +214,9 @@ class Location:
         return cls(digest, parent - back, size, length)
 
     def read(self, source: RangeRead, role: int) -> _Decoder:
-        source.admit_decoded(self.decoded)
-        raw = source.read(self.start, self.encoded)
+        raw = source.read(
+            self.start, self.encoded, decoded=self.decoded, block=role == BLOCK
+        )
         frame = _frame(raw)
         if (
             frame.next_offset != len(raw)
