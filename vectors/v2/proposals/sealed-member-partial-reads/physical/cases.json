@@ -568,6 +568,144 @@
    "name": "collision-with-pack-neighbour",
    "note": "a nonzero first equal to the ordinal of the neighbour pack: refused with unordered_or_repeated; the refused index still ends the pack's run, so there is no missing-run claim",
    "trace": "decided-pack-cannot-be-predecessor"
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "claims": [
+     {
+      "code": "index_claim_failed",
+      "ordinal": 1,
+      "position": 2,
+      "reason": "sealed_members"
+     }
+    ],
+    "index": [
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "position": 4,
+      "reason": "unordered_or_repeated"
+     }
+    ],
+    "opening": []
+   },
+   "input": {
+    "file": "frame-with-no-identifier-before-an-index.bin",
+    "length": 750,
+    "sha256": "6b26d85c7cbd11cf68b2d68787430fea4690e997764dfc11a6762370b550fc70"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     367
+    ],
+    [
+     367,
+     415
+    ],
+    [
+     415,
+     636
+    ],
+    [
+     636,
+     750
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 1 member(s)",
+    "2 frame with no effective identifier",
+    "3 member index, first 0",
+    "4 commit"
+   ],
+   "name": "frame-with-no-identifier-before-an-index",
+   "note": "a frame with no effective identifier between the last pack and its index has no ordinal and is the neighbour of the index, so the index breaks the layout; it also stands directly after the pack, so a whole read fails the missing-run claim at the pack and a forward read does not",
+   "trace": null
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "claims": [
+     {
+      "code": "index_claim_failed",
+      "ordinal": 2,
+      "position": 3,
+      "reason": "sealed_members"
+     }
+    ],
+    "index": [
+     {
+      "code": "malformed_value",
+      "ordinal": 4,
+      "position": 5,
+      "reason": "unordered_or_repeated"
+     }
+    ],
+    "opening": [
+     {
+      "code": "malformed_value",
+      "ordinal": 1,
+      "position": 2,
+      "reason": "wrong_length"
+     }
+    ]
+   },
+   "input": {
+    "file": "unattributed-frame-before-an-oversized-run.bin",
+    "length": 4746,
+    "sha256": "4ce535a843db90e0df98b254ecc0fbaba15eff43fc06d31c0bee5f2ce3bb70c2"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     259
+    ],
+    [
+     259,
+     4234
+    ],
+    [
+     4234,
+     4455
+    ],
+    [
+     4455,
+     4632
+    ],
+    [
+     4632,
+     4746
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 sealed, content gives no key_index",
+    "2 pack of 1048576 members (Nr)",
+    "3 pack of 1 member(s)",
+    "4 member index, first 0",
+    "5 commit"
+   ],
+   "name": "unattributed-frame-before-an-oversized-run",
+   "note": "an unattributed frame, a pack of Nr members, a pack of one member and an index with first 0 and no entry: the counted packs after the unattributed frame alone exceed Nr, so both accesses refuse the index for layout; a whole read also fails the missing-run claim at the pack of Nr members, whose run the next pack ends",
+   "trace": "certain-break-from-counted-packs-after-unattributed"
   }
  ],
  "name": "sealed-member-partial-reads/physical",

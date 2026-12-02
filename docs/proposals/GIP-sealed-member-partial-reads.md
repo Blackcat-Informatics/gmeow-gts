@@ -41,6 +41,12 @@ A conforming writer writes `first` equal to the ordinal of the previous member i
   7.2 (`P8` section 6.7), whether or not a rule of step 10 then leaves the inner frame unfolded. Every other sealed
   frame is UNRESOLVED, whatever step ended its opening: not opened at step 1, 2, 3 or 4, ended at steps 6 to 9, or
   `stopped`. What the reader may have decoded of an unresolved frame before its opening ended is not used.
+- A frame with no effective identifier (`P1` section 3.4) has no ordinal (`P8` section 0) and is an ordinary frame for
+  every rule that is not a count. It is the NEIGHBOUR of the frame after it. It is no pack, no unresolved sealed frame
+  and no unattributed sealed frame, so as a neighbour it breaks the layout, as the unamended `P8-62` breaks it for a
+  frame that is not a sealed pack under the key index. No `first` names it, since a `first` is an ordinal, and it is no
+  candidate and changes no value of the state: the coverage of an index is a range of ordinals, so a frame with no
+  ordinal lies in no coverage and hides no pack.
 - A resolved sealed frame whose inner type is `pack` is a PACK. Its members are COUNTED when its inner frame passes
   the rules of step 10, so that its directory is known.
 
@@ -234,7 +240,10 @@ Replacement:
 > alone as 4.3 states, whether or not that index names an entry; a sealed frame whose `content` gives no
 > `key_index` (`P8-19`) is UNATTRIBUTED. A sealed frame is RESOLVED when it was opened to an inner frame (6.7) and
 > UNRESOLVED otherwise, whatever step ended its opening. A resolved sealed frame of inner type `pack` is a PACK,
-> and its members are COUNTED when its inner frame passes the rules of step 10 of 7.2.
+> and its members are COUNTED when its inner frame passes the rules of step 10 of 7.2. A frame with no effective
+> identifier (`P1`, 3.4) has no ordinal; it is an ordinary frame for the neighbour rule, being the neighbour of the frame
+> after it, and it is no pack, no unresolved sealed frame and no unattributed sealed frame, so that as a neighbour it
+> breaks the layout. No `first` names it, and it changes none of the values held below.
 >
 > For each key index `K` of the segment the reader holds: `A`, the ordinal of the last `sealed_members` frame
 > under `K` that this rule admitted, `0` when there is none; `U`, the ordinal of the last unresolved sealed frame
@@ -344,13 +353,32 @@ rules and checks that the traces marked below detect them.
 29. `reason-precedence-counts-before-first`: a count mismatch is reported before an out-of-range `first`.
 30. `other-key-opacity-has-no-effect`: an unresolved frame under another key index does not affect a run under `K`.
 
-## What is not yet verified
+## Physical qualification
 
-The vectors are logical traces of frame kinds and claims. They do not check byte decoding, the claims of `P8-44`,
-the missing-run findings of `P8-62`, the run checks of `P8-45`, or the reset at an opener, since each trace is one
-segment. They have not been checked against a reference reader.
+The traces above are logical. `vectors/v2/proposals/sealed-member-partial-reads/physical/cases.json` holds eleven
+sealed segments under one segment key, written by `python/scripts/gen_sealed_member_vectors.py` and read by
+`python/tests/test_sealed_member_physical.py`. The input of a case of more than 1 MiB is not stored; its length and
+SHA-256 are recorded and the test regenerates it. Each case lists the findings of the opening of the sealed frames,
+those of `P8-43` and `P8-62`, and, for a whole read only, those of `P8-44` and the missing-run rule.
 
-Adoption requires physical fixtures: sealed segments, read through a real whole reader and a fragmented forward
-reader, that verify the distinctions above and the diagnostic precedence. They include a whole read of a segment with an
-unattributed frame present, an admitted index and a bogus entry in that index, paired with the same segment read forward:
-the whole reader reports the failed claim of `P8-44`, and the forward reader gives no layout finding for the admission.
+A segment is read with the wire reader of `gts.v2.reader` and then judged: whole in one pass, and forward in pieces
+cut at every item boundary, inside every sealed frame and at a fixed stride. A forward reader delivers a frame when
+the item after it has arrived, and the delivered frames of every prefix are equal to those of the whole read. Both
+accesses give the same opening and index findings and the same admissions, and only the whole read gives claims.
+
+The cases cover: a conforming two-run layout at `Nr`; an unattributed frame named by `first`; an unattributed
+frame with a bogus entry in an admitted index, which a whole read fails and a forward read does not; transparent
+frames before an index; a broken index that stays a non-boundary; an unresolved admission followed by a valid run; a
+collision with an unattributed predecessor; a count mismatch before a collision; a collision with the neighbour pack;
+a frame with no effective identifier before an index; and the certain cut by counted packs after an unattributed
+frame, whose pack of `Nr` members is compressed inside the seal.
+
+The stored member-index vectors of `P8` give their recorded layout and claim findings under the adopted rule.
+
+## What is not verified
+
+The wire reader of the repository does not open sealed frames and has no forward mode. The physical test therefore
+holds its own opening of a sealed frame, written from `P8` section 7.2, and drives the repository wire reader with
+growing prefixes for the forward access. No engine implements the adopted judgment, and the traces and the physical
+cases have not been checked against a second reader. A clear transparent frame (a parity frame) before an index is not
+written by any case.

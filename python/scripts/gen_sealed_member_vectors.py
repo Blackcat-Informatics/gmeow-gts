@@ -121,6 +121,17 @@ class Seg:
         self.layout.append("transparent frame of an unknown type")
         self._put(UNKNOWN_TYPE, False, True, [], b"")
 
+    def no_identifier(self) -> int:
+        """A frame with no effective identifier (`P1` section 3.4): no ordinal."""
+        self.layout.append("frame with no effective identifier")
+        encoded = cbor2.dumps(
+            [2, UNKNOWN_TYPE, False, False, [], "x", bytes(32), [1], b"", None, []]
+        )
+        start = len(self.data)
+        self.data.extend(encoded)
+        self.items.append((start, len(self.data)))
+        return len(self.items) - 1
+
     def unattributed(self) -> int:
         """A sealed frame whose `content` gives no `key_index` (`P8-19`)."""
         self.layout.append("sealed, content gives no key_index")
@@ -416,6 +427,56 @@ def case_collision_pack(seg: Seg) -> dict[str, Any]:
     }
 
 
+def case_no_identifier(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    pack = seg.pack(ONE_A)
+    seg.no_identifier()
+    index = seg.index(0, entries(1, ONE_A))
+    seg.commit()
+    return {
+        "trace": None,
+        "note": (
+            "a frame with no effective identifier between the last pack and "
+            "its index has no ordinal and is the neighbour of the index, so the "
+            "index breaks the layout; it also stands directly after the pack, so a "
+            "whole read fails the missing-run claim at the pack and a forward "
+            "read does not"
+        ),
+        "expect": {
+            "opening": [],
+            "index": [finding(seg, index, "malformed_value", "unordered_or_repeated")],
+            "admitted": [],
+            "claims": [finding(seg, pack, "index_claim_failed", "sealed_members")],
+        },
+    }
+
+
+def case_certain_cut(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    odd = seg.unattributed()
+    big = [b"a"] * NR
+    pack = seg.pack(big, compress=True, label=f"pack of {NR} members (Nr)")
+    seg.pack(ONE_B)
+    index = seg.index(0, [])
+    seg.commit()
+    return {
+        "trace": "certain-break-from-counted-packs-after-unattributed",
+        "note": (
+            "an unattributed frame, a pack of Nr members, a pack of one member and "
+            "an index with first 0 and no entry: the counted packs after the "
+            "unattributed frame alone exceed Nr, so both accesses refuse the index "
+            "for layout; a whole read also fails the missing-run claim at the "
+            "pack of Nr members, whose run the next pack ends"
+        ),
+        "expect": {
+            "opening": [finding(seg, odd, "malformed_value", "wrong_length")],
+            "index": [finding(seg, index, "malformed_value", "unordered_or_repeated")],
+            "admitted": [],
+            "claims": [finding(seg, pack, "index_claim_failed", "sealed_members")],
+        },
+    }
+
+
 CASES: dict[str, Callable[[Seg], dict[str, Any]]] = {
     "two-runs-at-the-bound": case_two_runs,
     "unattributed-frame-named-by-first": case_unattributed_names_first,
@@ -426,6 +487,8 @@ CASES: dict[str, Callable[[Seg], dict[str, Any]]] = {
     "collision-with-unattributed-predecessor": case_collision_unattributed,
     "count-mismatch-before-collision": case_precedence,
     "collision-with-pack-neighbour": case_collision_pack,
+    "frame-with-no-identifier-before-an-index": case_no_identifier,
+    "unattributed-frame-before-an-oversized-run": case_certain_cut,
 }
 
 

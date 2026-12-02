@@ -42,7 +42,7 @@
 | `p8-input-mismatch` | built and matches |  |
 | `p8-sealed-pack` | built and matches |  |
 | `p8-seal-scope` | built and matches |  |
-| `p8-members` | built and matches | 16.8, the printed chain of member indexes of sealed packs: malformed_value unordered_or_repeated at position 5 and index_claim_failed with sealed_members at position 10 (P8-44, P8-62); the files with a wrong ordinal, a member left out and a first that is not a member index are not stored |
+| `p8-members` | derived from the text | one sealed segment under one key: a clear frame at ordinal 0, the keys frame, six sealed packs of one member each, and two member indexes, at ordinal 4 with first 0 over the packs at ordinals 2 and 3 and at ordinal 9 with first 4 over the packs at ordinals 5 to 8; both indexes are admitted by P8-62, every entry is borne out (P8-44), and no layout or claim finding is made; the six members number at most Nr, so P8-45 gives the packs one run and a conforming writer writes one index, and a reader accepts the two as written; the files with a wrong ordinal, a member left out and a first that is not a member index are not stored |
 | `p8-members-grammar` | built and matches |  |
 | `p8-v1-reader` | built and matches |  |
 | `p8-16.5-mutations` | built and matches | 16.5, the bullet that changes byte 0 of the sealed value: seal_failed with reason aead at the sealed frame; the other bullets of 16.5 that no other entry builds are not stored |
