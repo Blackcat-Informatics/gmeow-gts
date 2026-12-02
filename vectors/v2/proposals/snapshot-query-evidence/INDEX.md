@@ -51,3 +51,11 @@ entries are opaque labels.
 | `unsupported-scan-propagates` | propagation of `unsupported` | `unsupported` |
 | `ask-compound-witness-spans-two-scans` | a compound witness proved by rows of two scans | `exact` true |
 | `ask-nested-negative-witness` | a NOT EXISTS witness carries its inner absence proof | `exact` true |
+
+`invocations.json` restates twelve of these cases as invocations. Each entry names its source case and gives the operation,
+the bindings of its scans, the audience, the trust inputs the caller supplies, the default selection, the scans withheld or
+refused in transport, the scans consulted, the scans deciding the outcome and the claim-specific outcome, kept apart as
+separate fields. A withheld scan does not by itself make a result `incomplete`: `ask-exact-under-partial-scan` is exact
+while its scan is withheld, because one verified row decides the existence. The file has no trust-input case: every entry
+supplies no pin, certification or checkpoint. `python/tests/test_snapshot_query_evidence.py` checks each entry against its
+source case. The entries are qualification of a proposal and state no conformance claim.

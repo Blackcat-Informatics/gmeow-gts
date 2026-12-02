@@ -1,0 +1,385 @@
+{
+  "name": "invocations",
+  "status": "proposal qualification: invocation inputs and results of the proposal's cases, not a conformance claim",
+  "note": "each case names a cases.json entry and restates its invocation: the operation, the binding of its scans, the audience, the trust inputs supplied (none here), the default selection, the transport withholding or refusal of each scan, the scans consulted, the scans deciding the outcome, and the claim-specific outcome",
+  "cases": [
+    {
+      "name": "ask-exact-under-partial-scan",
+      "source": "ask-witness-under-partial-scan",
+      "operation": "ask",
+      "variant_bindings": [
+        "visible"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [
+          "knows"
+        ],
+        "refused": []
+      },
+      "consulted": [
+        "knows"
+      ],
+      "deciding": [
+        "knows"
+      ],
+      "claim_outcome": {
+        "kind": "exact",
+        "value": true
+      }
+    },
+    {
+      "name": "ask-incomplete-without-witness",
+      "source": "ask-partial-scan-without-witness",
+      "operation": "ask",
+      "variant_bindings": [
+        "visible"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [
+          "knows"
+        ],
+        "refused": []
+      },
+      "consulted": [
+        "knows"
+      ],
+      "deciding": [],
+      "claim_outcome": {
+        "kind": "incomplete"
+      }
+    },
+    {
+      "name": "join-exact-two-layouts",
+      "source": "join-exact-shared-blank-node",
+      "operation": "join",
+      "variant_bindings": [
+        "visible",
+        "visible-other-layout"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [],
+        "refused": []
+      },
+      "consulted": [
+        "knows",
+        "names"
+      ],
+      "deciding": [
+        "knows",
+        "names"
+      ],
+      "claim_outcome": {
+        "kind": "exact"
+      }
+    },
+    {
+      "name": "join-incomplete-observed-witness",
+      "source": "join-partial-side-observed",
+      "operation": "join",
+      "variant_bindings": [
+        "visible"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [
+          "names"
+        ],
+        "refused": []
+      },
+      "consulted": [
+        "knows",
+        "names"
+      ],
+      "deciding": [],
+      "claim_outcome": {
+        "kind": "incomplete"
+      }
+    },
+    {
+      "name": "bind-join-incomplete-inner",
+      "source": "bind-join-partial-inner",
+      "operation": "bind_join",
+      "variant_bindings": [
+        "visible"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [
+          "name-carol"
+        ],
+        "refused": []
+      },
+      "consulted": [
+        "people",
+        "name-bob",
+        "name-carol"
+      ],
+      "deciding": [],
+      "claim_outcome": {
+        "kind": "incomplete"
+      }
+    },
+    {
+      "name": "not-exists-incomplete-undecided",
+      "source": "not-exists-correlated-undecided",
+      "operation": "not_exists",
+      "variant_bindings": [
+        "visible"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [
+          "name-carol"
+        ],
+        "refused": []
+      },
+      "consulted": [
+        "people",
+        "name-bob",
+        "name-carol"
+      ],
+      "deciding": [],
+      "claim_outcome": {
+        "kind": "incomplete"
+      }
+    },
+    {
+      "name": "count-exact-bag",
+      "source": "count-bag-of-witnesses",
+      "operation": "count",
+      "variant_bindings": [
+        "visible"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [],
+        "refused": []
+      },
+      "consulted": [
+        "knows-all"
+      ],
+      "deciding": [
+        "knows-all"
+      ],
+      "claim_outcome": {
+        "kind": "exact",
+        "count": 3
+      }
+    },
+    {
+      "name": "count-exact-distinct",
+      "source": "count-distinct-bindings",
+      "operation": "count",
+      "variant_bindings": [
+        "visible"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [],
+        "refused": []
+      },
+      "consulted": [
+        "knows-all"
+      ],
+      "deciding": [
+        "knows-all"
+      ],
+      "claim_outcome": {
+        "kind": "exact",
+        "count": 2
+      }
+    },
+    {
+      "name": "count-incomplete-lower-bound",
+      "source": "count-withheld-continuation-lower-bound",
+      "operation": "count",
+      "variant_bindings": [
+        "visible"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [
+          "knows-all"
+        ],
+        "refused": []
+      },
+      "consulted": [
+        "knows-all"
+      ],
+      "deciding": [],
+      "claim_outcome": {
+        "kind": "incomplete",
+        "lower_bound": 2
+      }
+    },
+    {
+      "name": "graph-variable-named-graphs",
+      "source": "graph-variable-ranges-over-named-graphs",
+      "operation": "project",
+      "variant_bindings": [
+        "visible"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [],
+        "refused": []
+      },
+      "consulted": [
+        "knows-graphs"
+      ],
+      "deciding": [
+        "knows-graphs"
+      ],
+      "claim_outcome": {
+        "kind": "exact"
+      }
+    },
+    {
+      "name": "join-failed-scan-propagates",
+      "source": "failed-scan-observed-propagates",
+      "operation": "join",
+      "variant_bindings": [
+        "visible"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [],
+        "refused": [
+          "names"
+        ]
+      },
+      "consulted": [
+        "knows",
+        "names"
+      ],
+      "deciding": [],
+      "claim_outcome": {
+        "kind": "failed",
+        "scan": "names"
+      }
+    },
+    {
+      "name": "join-unsupported-scan-propagates",
+      "source": "unsupported-scan-propagates",
+      "operation": "join",
+      "variant_bindings": [
+        "visible"
+      ],
+      "audience": "public",
+      "trust_inputs": {
+        "pin": false,
+        "certification": false,
+        "checkpoint": false
+      },
+      "selection": {
+        "selector": "default"
+      },
+      "transport": {
+        "withheld": [],
+        "refused": [
+          "names"
+        ]
+      },
+      "consulted": [
+        "knows",
+        "names"
+      ],
+      "deciding": [],
+      "claim_outcome": {
+        "kind": "unsupported",
+        "scan": "names"
+      }
+    }
+  ]
+}

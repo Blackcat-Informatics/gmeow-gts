@@ -327,3 +327,32 @@ def test_checksums_cover_every_vector_file() -> None:
     assert sorted(listed) == present
     for name, digest in listed.items():
         assert hashlib.sha256((VECTORS / name).read_bytes()).hexdigest() == digest
+
+
+INVOCATIONS = json.loads((VECTORS / "invocations.json").read_text(encoding="utf-8"))
+SOURCE_CASES = {case["name"]: case for case in VECTOR["cases"]}
+
+
+OUTCOME_KEYS = ("kind", "value", "count", "lower_bound", "scan")
+
+
+@pytest.mark.parametrize("invocation", INVOCATIONS["cases"], ids=lambda c: c["name"])
+def test_invocation_states_the_outcome_of_its_source_case(
+    invocation: dict[str, Any],
+) -> None:
+    source = SOURCE_CASES[invocation["source"]]
+    expected = source["expected"]
+    scans = source.get("scans", {})
+    scan_kinds = {name: scan["result"]["kind"] for name, scan in scans.items()}
+    outcome = {key: expected[key] for key in OUTCOME_KEYS if key in expected}
+    assert invocation["claim_outcome"] == outcome
+    assert invocation["consulted"] == expected["consulted"]
+    assert invocation["deciding"] == expected.get("decided_by", [])
+    # A withheld scan is a transport event: the outcome may still be exact, but
+    # an `incomplete` result must name the withheld scans it depends on.
+    withheld = sorted(name for name, kind in scan_kinds.items() if kind == "incomplete")
+    assert invocation["transport"]["withheld"] == withheld
+    if expected["kind"] == "exact":
+        assert invocation["deciding"], "an exact outcome names its deciding scans"
+    if expected["kind"] == "incomplete":
+        assert withheld, "an incomplete outcome names the withheld scan it depends on"
