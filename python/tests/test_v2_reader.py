@@ -856,6 +856,17 @@ def test_segment_results_give_each_opener_of_the_corpus(name: str, label: str) -
         )
 
 
+@pytest.mark.parametrize("label", ["ordinary", "transparent"])
+def test_identifierless_frame_preserves_anchored_count(label: str) -> None:
+    raw = _packed_corpus_input(
+        _VECTORS / "P7" / f"stream-parity-late-transparency.{label}.bin"
+    )
+    capacity = ContentCapacity(stored_bytes_per_frame=32768)
+    read = read_content(raw, capacity)
+    (segment,) = segment_results(read, raw, capacity)
+    assert segment.anchored_frames == 3  # Blob, commit and closing index.
+
+
 @pytest.mark.parametrize("name", ["payload-unknown-codec", "frame-storage-tag-newer"])
 def test_frame_with_unknown_codec_is_opaque_as_unknown_codec(name: str) -> None:
     """A frame of an unknown payload codec is opaque as `unknown_codec`."""
