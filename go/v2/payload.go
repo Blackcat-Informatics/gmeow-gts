@@ -19,13 +19,25 @@ type ReadCapacity struct {
 	DecodedBytesPerFrame uint64
 	DecodedBytesPerRead  uint64
 	ItemsPerRead         uint64
+	// RegistryVersion is the registry version the reader declares. From
+	// version 3 the reader refuses an item deeper than the nesting limit.
+	RegistryVersion uint64
+}
+
+// depthLimit returns the nesting limit the reader applies, or zero when the
+// declared registry version sets none.
+func (c ReadCapacity) depthLimit() int {
+	if c.RegistryVersion >= 3 {
+		return nestingLimit
+	}
+	return 0
 }
 
 // DefaultReadCapacity returns the P7 registry 1 capacity for these wire checks.
 func DefaultReadCapacity() ReadCapacity {
 	return ReadCapacity{
 		StoredBytesPerFrame: 1 << 26, DecodedBytesPerFrame: 1 << 26,
-		DecodedBytesPerRead: 1 << 36, ItemsPerRead: 1 << 26,
+		DecodedBytesPerRead: 1 << 36, ItemsPerRead: 1 << 26, RegistryVersion: 1,
 	}
 }
 
@@ -182,7 +194,20 @@ func (b *payloadBudget) check(f *frameFields) Payload {
 	if !bytes.Equal(digest[:], f.payloadDigest) {
 		return Payload{State: Damaged, Reason: PayloadDigest}
 	}
+	if limit := b.capacity.depthLimit(); limit != 0 && cborPayload(f.Type) && depthRefused(decoded, limit) {
+		return Payload{State: Unchecked, Reason: NestingDepth, Count: nestingLimit + 1}
+	}
 	return Payload{State: Verified, Decoded: decoded}
+}
+
+// cborPayload reports whether the decoded payload of a frame type is a CBOR
+// root. Chunk, blob and external payloads are not.
+func cborPayload(frameType uint64) bool {
+	switch frameType {
+	case 1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15:
+		return true
+	}
+	return false
 }
 
 func zstdHeader(size uint64) []byte {
