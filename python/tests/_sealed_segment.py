@@ -15,7 +15,7 @@ and the decided frames of every prefix are checked against the whole read.
 
 from __future__ import annotations
 
-import hashlib
+import functools
 import hmac
 import io
 from dataclasses import dataclass, field
@@ -61,27 +61,14 @@ def _derive(segment_key: bytes) -> tuple[bytes, bytes]:
     )
 
 
-_OPENED: dict[tuple[int, bytes, bytes, bytes], Opened] = {}
+def readable_key_index(content: Any) -> int | None:
+    """The `key_index` of a sealed `content`, from its first element alone (P8-49).
 
-
-def open_sealed(
-    wf: WireFrame,
-    ordinal: int,
-    table: list[tuple[bytes, bytes]],
-    segment_keys: dict[bytes, bytes],
-    h0: bytes,
-) -> Opened:
-    """Open a sealed frame; `table` holds the (key_id, context) of the key entries."""
-    frame = wf.envelope
-    if not isinstance(frame, Frame):
-        # The envelope test failed, so the content gives no key index: the frame is
-        # unattributed and is not opened. The wire phase reports its finding.
-        return Opened(None, False)
-    content, stored = bytes(frame.content), bytes(frame.stored_payload)
-    cache_key = (ordinal, hashlib.sha256(stored).digest(), content, h0)
-    if cache_key not in _OPENED:
-        _OPENED[cache_key] = _open(wf, frame, ordinal, table, segment_keys, h0)
-    return _OPENED[cache_key]
+    The other fields can fail their grammar without affecting the attribution.
+    """
+    if isinstance(content, list) and content and type(content[0]) is int:
+        return content[0] if content[0] >= 0 else None
+    return None
 
 
 def _typed(content: Any) -> bool:
@@ -94,20 +81,32 @@ def _typed(content: Any) -> bool:
     )
 
 
-def _open(
+def open_sealed(
     wf: WireFrame,
-    frame: Frame,
     ordinal: int,
     table: list[tuple[bytes, bytes]],
     segment_keys: dict[bytes, bytes],
     h0: bytes,
 ) -> Opened:
-    if wf.payload.state != "verified" or wf.link.state == "broken":
-        return Opened(None, False)  # step 1; no case here reaches it
+    """Open a sealed frame; `table` holds the (key_id, context) of the key entries.
+
+    Every check that depends on the read runs here, on each call: the wire status
+    of the frame, the grammar of its content, the admitted key table and the input
+    credential. Only the authenticated decryption and decoding, a pure function of
+    its arguments, is cached.
+    """
+    frame = wf.envelope
+    if not isinstance(frame, Frame):
+        # The envelope test failed, so the content gives no key index: the frame is
+        # unattributed and is not opened. The wire phase reports its finding.
+        return Opened(None, False)
     content = cbor2.loads(bytes(frame.content))
-    if not _typed(content):  # P8-19: unattributed
+    index = readable_key_index(content)
+    if wf.payload.state != "verified" or wf.link.state == "broken":
+        return Opened(index, False)  # step 1; no case here reaches it
+    if not _typed(content):  # P8-19: attributed when the key index is readable
         reason = "wrong_length" if isinstance(content, list) else "wrong_type"
-        return Opened(None, False, findings=(("malformed_value", reason),))
+        return Opened(index, False, findings=(("malformed_value", reason),))
     index, claimed, sv = content
     ciphertext = bytes(frame.stored_payload)
     if index >= len(table):  # P8-20
@@ -117,7 +116,24 @@ def _open(
     if not 17 <= len(ciphertext) <= (1 << 27) + 16:  # P8-22
         return Opened(index, False, findings=(("malformed_value", "out_of_range"),))
     key_id, context = table[index]
-    aead, commit = _derive(segment_keys[key_id])
+    return _authenticated(
+        segment_keys[key_id], h0, key_id, context, index, ordinal, sv, ciphertext
+    )
+
+
+@functools.cache
+def _authenticated(
+    segment_key: bytes,
+    h0: bytes,
+    key_id: bytes,
+    context: bytes,
+    index: int,
+    ordinal: int,
+    sv: bytes,
+    ciphertext: bytes,
+) -> Opened:
+    """Steps 5 to 10 of `P8` 7.2: a pure function of its arguments."""
+    aead, commit = _derive(segment_key)
     ad = cbor2.dumps([h0, key_id, context, index, ordinal])
     try:
         plain = AESGCMSIV(aead).decrypt(sv[:12], ciphertext, ad)
@@ -204,18 +220,20 @@ class Segment:
         self._judged = 0
         # A keys frame is judged and applied when the next item that is not a
         # transparent frame has arrived (P8-61; P7 section 3.8).
-        self._keys: tuple[WireFrame, int, list[tuple[bytes, bytes]]] | None = None
+        self._keys: (
+            tuple[WireFrame, int, list[tuple[bytes, bytes]], frozenset[int]] | None
+        ) = None
         self._sealed_indexes: set[int] = set()
 
     def _settle_keys(self, nxt: WireFrame | None) -> None:
         """Judge the layout of the pending keys frame before anything is opened."""
         if self._keys is None:
             return
-        keys, o, entries = self._keys
+        keys, o, entries, earlier = self._keys
         self._keys = None
         n = len(self.table)
         index = _envelope_key_index(nxt)
-        if len(entries) != 1 or index != n or n in self._sealed_indexes:
+        if len(entries) != 1 or index != n or n in earlier:
             self.result.opening.append(
                 _record(keys.position, o, "malformed_value", "unordered_or_repeated")
             )
@@ -228,9 +246,10 @@ class Segment:
     def deliver(self, wf: WireFrame) -> None:
         if not wf.transparent:
             self._settle_keys(wf)
-            index = _envelope_key_index(wf)
-            if index is not None:
-                self._sealed_indexes.add(index)
+        # An earlier use counts on a transparent sealed frame too (P8-61).
+        index = _envelope_key_index(wf)
+        if index is not None:
+            self._sealed_indexes.add(index)
         o = self.ordinal
         opened = None
         if wf.transparent:
@@ -245,7 +264,12 @@ class Segment:
                 frame = wf.envelope
                 assert isinstance(frame, Frame)
                 entries, _wraps = cbor2.loads(bytes(frame.stored_payload))
-                self._keys = (wf, o, [(e[0], e[2]) for e in entries])
+                self._keys = (
+                    wf,
+                    o,
+                    [(e[0], e[2]) for e in entries],
+                    frozenset(self._sealed_indexes),
+                )
             if wf.frame_type == SEALED:
                 opened = open_sealed(wf, o, self.table, self.segment_keys, self.h0)
                 logical = self._sealed(o, opened)
@@ -360,8 +384,7 @@ def _envelope_key_index(wf: WireFrame | None) -> int | None:
     """The `key_index` of a sealed frame, judged on the envelope alone (P8-49)."""
     if wf is None or wf.frame_type != SEALED or not isinstance(wf.envelope, Frame):
         return None
-    content = cbor2.loads(bytes(wf.envelope.content))
-    return content[0] if _typed(content) else None
+    return readable_key_index(cbor2.loads(bytes(wf.envelope.content)))
 
 
 def _segment_of(wire: Any) -> Any:
