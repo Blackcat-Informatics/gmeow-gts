@@ -4,119 +4,147 @@
 # GIP for judging sealed member indexes on partial reads
 
 Decision status: `proposed`. This proposal amends the judgment of a `sealed_members` frame in
-[P8](../v2/P8.md) section 8.3 (`P8-43` and `P8-62`). It keeps every conforming writer byte and
-changes only the decisions of a reader on frames that a conforming writer does not produce.
+[P8](../v2/P8.md) section 8.3 (`P8-43` and `P8-62`) for the accesses `whole` and `forward`. The
+access `sparse` keeps its own procedure of [P7](../v2/P7.md), and `forward` never runs the `R19`
+index check. The proposal keeps every conforming writer byte. It changes only the decisions of a
+reader on frames that a conforming writer does not produce.
+
+The paired logical traces are in
+[vectors/v2/proposals/sealed-member-partial-reads](../../vectors/v2/proposals/sealed-member-partial-reads/cases.json)
+and are checked by `python/tests/test_sealed_member_partial_reads.py`.
 
 ## Problem
 
-`P8-62` judges the coverage of a `sealed_members` frame at ordinal `o` from its `first` to `o - 1`. It
-breaks the layout when that coverage holds more than `Nr` members of more than one pack. A reader that
-reads with the access `forward` holds only the state of `P7` section 3.8: keyed stores, counters and a
-range stack. It holds no member count per pack. For a frame whose `first` is arbitrary, the coverage
-depends on the sizes of the packs at ordinals from `first` upward, so the rule needs a prefix summary
-of pack sizes over ordinals. The stated state does not hold one.
+`P8-62` judges the coverage of a `sealed_members` frame at ordinal `o` from its `first` to `o - 1`. It breaks
+the layout when that coverage holds more than `Nr` members of more than one pack. A reader that reads with
+the access `forward` holds the state of `P7` section 3.8: keyed stores, counters and a range stack. It holds
+no member count per pack. For an arbitrary `first`, the coverage depends on the sizes of the packs at ordinals
+from `first` upward, so the rule needs a prefix summary of pack sizes. The stated state does not hold one.
 
-A writer never produces such a frame. `P8-45` writes `first` equal to the ordinal of the previous
-member index under the same key index, or `0`. The rule must still give a decision for every frame a
-reader meets, so this proposal makes the decision depend on state that the reader does hold.
+A writer never produces such a frame. `P8-45` writes `first` equal to the ordinal of the previous member
+index under the same key index, or `0`. The rule must still give a decision for every frame a reader meets,
+so this proposal makes each decision depend only on state the reader holds.
 
 ## Per-key state
 
-For each key index `K`, a reader holds the following. Each value is O(1).
+For each key index `K`, a reader holds the following values. Each is O(1).
 
 - `A`: the ordinal of the last LAYOUT-ADMITTED `sealed_members` frame under `K`, initially `0`.
-- `U`: the ordinal of the latest CANDIDATE after `A`, or none. A candidate is a sealed frame under `K`
-  after `A` that is not proven to be a pack with counted members and not proven to be a non-index.
+- `U`: the ordinal of the latest CANDIDATE after `A`, or none. A candidate is an opaque sealed frame under `K`
+  after `A` whose inner type is not decided. It may be a member index.
 - `n`: the number of sealed packs under `K` after `A` whose members the reader counted, capped at `2`.
-- `s`: the sum of the `chunk` and `blob` members of those packs, capped at `Nr + 1`.
-- `S`: a flag, set when a sealed pack under `K` after `A` has members the reader did not count.
+- `s`: the sum of the `chunk` and `blob` members of those counted packs, capped at `Nr + 1`.
+- `S`: the UNCOUNTED-PACK bit, set when a sealed pack under `K` after `A` has members the reader did not count,
+  or when a candidate may be a pack.
+- `Q`: an AUDIT flag per admitted index, recording that its place, cut or neighbour was unresolved. `Q` never
+  enters `n`, `s`, `S` or `U`.
 
-A reader also holds the key and type of the last ordinary frame of the segment. It is used only for the
-neighbour check of `P8-62`, which the reader performs at the frame itself.
+The reader also holds the kind of the immediately preceding frame of the segment: a pack under a key (decided
+or not), a candidate under a key, another frame under a key, an unknown outer frame, or an ordinary frame.
 
-## Opaque frames and what they can hide
+## What an opaque or undecided frame can hide
 
-An opaque sealed frame hides an index unless its inner type is decided. The table gives each class.
+The inner type decides what a sealed frame can be. The table gives the class of each frame under a key `K`.
+A frame is filed under the key of its clear envelope.
 
-| Opaque reason of the frame | Key under which it is filed | Effect on `K` |
-|---|---|---|
-| `missing_key`, `segment_key_not_held`, `key_conflict` | `K`, from the clear envelope | candidate; `S` set |
-| `damaged`, `exceeds_capacity`, `unknown_codec`, `unsupported_critical`, `stopped`, `chain_break` | `K` | candidate; `S` set |
-| `malformed`, with the inner type not decoded | `K` | candidate; `S` set |
-| `malformed`, with the inner type decoded as a pack that fails a later check | `K` | not a candidate, since the frame is proven not an index; `S` set, since its members are not counted |
-| `malformed`, with the inner type decoded as `sealed_members` that breaks the layout | `K` | not a candidate, since `P8-62` makes it no member index; `A` is unchanged |
-| `unknown_frame_type` | none; the envelope names no key | affects no key; the neighbour check of `P8-62` for a run whose last pack or following frame it is gives no finding |
+| Frame as the reader holds it | Effect on `K` |
+|---|---|
+| Sealed under `K`, inner type not decided (`damaged`, `exceeds_capacity`, `unknown_codec`, `unsupported_critical`, `stopped`, `chain_break`, `missing_key`, `segment_key_not_held`, `key_conflict`, or `malformed` before the inner type is known) | candidate: `U` becomes its ordinal, and `S` is set, since it may be an uncounted pack |
+| Sealed under `K`, inner decoded as a pack, members counted | a pack: `n` and `s` advance |
+| Sealed under `K`, inner decoded as a pack whose members are not counted (`malformed` after the inner type is known to be a pack) | a pack: `S` is set; it is not a candidate |
+| Sealed under `K`, inner decoded as a registered non-pack, non-index type, or as an inner kind the reader does not hold | neither a pack nor a candidate; `S` is not set, because a non-pack cannot hold members of the coverage |
+| Sealed under `K`, inner decoded as `sealed_members` | judged by the rules below |
+| Outer type the reader does not hold (`unknown_frame_type`) | attributed to no key: no effect on any `K`, and the neighbour check of a frame that follows it is unresolved |
+| Sealed under another key `K2` | no effect on `K`; for a neighbour check of `K` it is not a sealed pack under `K`, so it breaks the layout |
 
-Other-key opacity has no effect on `K`, because a frame is filed under the key of its clear envelope.
-A proven malformed known non-index is never counted as affirmative evidence: it is not a candidate,
-and it only disables the size test through `S`. A proven breaking frame is not a member index, so it
-cannot advance `A`, and it counts its packs as packs of `K` after `A` only when those packs were opened.
+A frame whose inner type is decided as a non-index is never counted as affirmative evidence of an index. A
+malformed known non-pack does not set the uncounted-pack bit.
 
-## Amended judgment
+## Judgment of a decoded `sealed_members` frame
 
-`P8-43` gains one clause, and `P8-62` is replaced. Both apply to a `sealed_members` frame `F` at ordinal
-`o` with `first` `p`, under key index `K`, after the existing checks of `P8-43` on the entry count and
-the entry order.
+A decoded `sealed_members` frame `F` at ordinal `o` with `first` `p`, under key `K`, is judged in this order.
+The first failing step decides the finding. The steps before the place and the neighbour follow the precedence
+of `P8-43`.
 
-1. PLACE, decisive. If `p >= o`, the result is `out_of_range`, as before. Otherwise:
-   1. If `U` is none, `p` MUST equal `A`. Any other `p` is `malformed_value` with reason
-      `unordered_or_repeated`, and `F` breaks the layout.
-   2. If `U` exists, `p` MUST satisfy `A <= p <= U`. A `p` below `A` or above `U` is decisively
-      `malformed_value` with reason `unordered_or_repeated`, and `F` breaks the layout.
-   3. If `A <= p <= U`, the place is UNRESOLVED. No finding is given on the place of `F` now, and the
-      comparison is left to `P8-44`, which runs when the candidate is decided.
-2. CUT, when the place is decided and the neighbour is decided. The coverage of `F` is judged only when
-   `U` is none and `S` is clear. Then the coverage is exactly the packs under `K` after `A`, and `F`
-   breaks the layout when `n = 0`, or when `n >= 2` and `s >= Nr + 1`. A single pack holding more than
-   `Nr` members is not a break, because `P8-45` gives it a run of its own.
-   If `U` exists or `S` is set, the cut is UNRESOLVED and no size finding is given.
-3. NEIGHBOUR. The ordinary frame immediately before `F` MUST be a sealed pack under `K`, as `P8-62`
-   already requires, and it is judged with the last ordinary frame pointer alone.
-4. ADMISSION. `F` is LAYOUT-ADMITTED when its place and cut are decided as acceptable and its neighbour
-   check passes. Then `A` becomes `o`, and `U`, `n`, `s` and `S` are reset to none, `0`, `0` and clear.
-   `F` is not admitted when it breaks the layout, and then `A` is unchanged. When the place or the cut
-   is UNRESOLVED, `F` is a candidate: it becomes `U`, and `A` is unchanged.
-5. The decision of a frame depends only on the state above and on the frame, never on a `first` that
-   names a pack the reader did not hold, so every access (`whole`, `forward` and `sparse`) gives the same
-   decision for a segment, as `P7` requires. A reader on the access `whole` may compute the same
-   automaton from the whole input.
+1. COUNTS, ORDER, RANGE, as `P8-43`. An entry count that does not match gives `inconsistent_counts`. Otherwise
+   `p >= o` gives `out_of_range`. Otherwise an entry order violation gives `unordered_or_repeated`. A count
+   mismatch is reported before the range, and the range before the order.
+2. PREDECESSOR NON-COLLISION. A nonzero `p` that equals the ordinal of the immediately preceding frame, when that
+   frame is a DECIDED pack under `K`, gives `unordered_or_repeated`. The predecessor index and the last pack of
+   a run cannot be the same frame. A preceding frame that is an undecided candidate under `K` may be a pack, so
+   it is not rejected here; its place is judged in step 3.
+3. PLACE.
+   - If `U` is none, `p` MUST equal `A`. Any other `p` gives `unordered_or_repeated`.
+   - If `U` exists, `p` MUST satisfy `A <= p <= U`. A `p` below `A` or above `U` gives `unordered_or_repeated`.
+     A `p` in `[A, U]` leaves the place UNRESOLVED: it is compared under `P8-44` when the candidate is decided.
+4. NEIGHBOUR. The immediately preceding frame MUST be a sealed pack under `K`, as `P8-62` requires.
+   - A decided pack under `K` passes.
+   - An undecided candidate under `K` may be a pack, and `P8-62` counts a frame that was not opened to an inner
+     frame as a pack. It passes, and the neighbour is UNRESOLVED.
+   - An unknown outer frame gives an UNRESOLVED neighbour.
+   - Any other frame, including an ordinary frame, a frame under another key, or a non-pack under `K`, gives
+     `unordered_or_repeated`.
+5. CUT. The cut is judged only when `U` is none and `S` is clear. Then the coverage is exactly the packs under
+   `K` after `A`. It breaks the layout when `n = 0` (a coverage holding no sealed pack), or when `n >= 2` and
+   `s >= Nr + 1` (more than one pack holding more than `Nr` members). A single pack holding more than `Nr`
+   members is not a break, because `P8-45` gives it a run of its own. When `U` exists or `S` is set, the cut is
+   UNRESOLVED, and no size finding is given. A breaking cut gives `unordered_or_repeated`.
+6. RESULT.
+   - A frame that fails step 1, 2, 3, 4 or 5 gives `malformed_value` with the reason named above. Such a frame is
+     not admitted, is not a candidate and is no member index for `P8-44`. `A`, `U` and the counters stand. The
+     packs it covers remain counted, because they are packs after `A`.
+   - A frame that passes every step is LAYOUT-ADMITTED. It becomes the new boundary at once, even when its place,
+     cut or neighbour was UNRESOLVED. Then `A := o`, `U := none`, `n := 0`, `s := 0`, `S := clear`. `Q` records
+     whether any of the unresolved conditions held. `Q` is an audit result for the run ending at `o`, and it never
+     affects a later judgment.
 
-The `P8-45` writer rule is unchanged. A writer writes `first` equal to the previous member index.
+The absorbing state of an earlier draft is removed by step 6: an admitted index with an unresolved past is still
+the next boundary, and later runs are judged from it. A locally broken index never becomes the boundary.
 
 ## Conforming writers and the unopened predecessor
 
-A conforming `first` is the ordinal of the previous `sealed_members` frame under `K`, or `0`. When the
-reader has opened that predecessor and admitted it, `p = A` and the cut is judged on the state exactly.
-When the reader has not opened it, the predecessor is a candidate, so `U` is that ordinal or a later
-candidate, and `A <= p <= U` holds. The reader therefore accepts a conforming later index whose
-predecessor is unopened. The comparison within the window is left to `P8-44` and the size test is
-omitted, because the coverage then includes an unopened candidate.
-
-## Neighbouring cases
-
-1. Missing preceding index, with no candidate after `A`: `p != A` is decisively `unordered_or_repeated`.
-   The unamended rule gave `index_claim_failed` with reason `sealed_members` from `P8-44`. This is the one
-   visible change of neighbouring outcome, and it is a reader decision, so it needs this proposal's review.
-2. Lying `first` below `A` or above `U`: decisive `unordered_or_repeated`.
-3. Lying `first` between `A` and `U`: UNRESOLVED. If the stream ends with it unresolved, the frame gives
-   no finding, and `P8-44` gives none on the index alone.
-4. More than `Nr` members across two packs with no candidate and `S` clear: a break.
-5. One oversized pack alone, with no candidate and `S` clear: not a break.
-6. More than `Nr` members across two packs, one of them uncounted (`S` set): UNRESOLVED, no size finding.
-7. Opaque frames under another key, or an `unknown_frame_type` frame: no effect on `K`.
-8. A proven malformed known non-index pack: not a candidate; `S` is set, so the size test is not decided.
+A conforming `first` is the ordinal of the previous `sealed_members` frame under `K`, or `0`. When that predecessor
+is opened and admitted, `p = A`, and the cut is judged on exact state. When the predecessor is not opened, it is a
+candidate, so `U` is its ordinal or a later candidate, and `A <= p <= U` holds. The reader accepts the conforming
+index, and it records the unresolved place and cut in `Q`. The predecessor may be a pack for the neighbour check,
+because `P8-62` counts an unopened frame as a pack, and its members are not counted, so `S` is set.
 
 ## Resource argument
 
-The decision uses `A`, `U`, `n`, `s`, `S` and the last ordinary frame pointer, which is O(1) per key
-index. It needs no prefix summary, because the size test runs only when `U` is none and `S` is clear.
-Then the coverage is every pack after `A`, and `n` and `s` are running sums since `A`. An arbitrary
-`first` never requires the sum of packs at ordinals above it. Where `U` or `S` makes the size test
-unavailable, the window is not summed at all. A sliding-window rank or select over ordinals is therefore
-not needed, and neither is a bounded suffix alternative.
+The judgment uses `A`, `U`, `n`, `s`, `S`, `Q` and the kind of the immediately preceding frame. That is O(1) per key
+index, plus one audit bit per admitted index, which the reader may discard. The size test runs only when `U` is
+none and `S` is clear. Then the coverage is every pack after `A`, and `n` and `s` are running sums since `A`. An
+arbitrary `first` is never summed over: a `first` that is not `A` is decided by step 3 alone, or left unresolved
+when it lies in a candidate window. A sliding-window rank or select over ordinals is therefore not needed.
 
-## Verification
+## Neighbouring cases
 
-This proposal has no Rust change, and no corpus vector is added with it. Its cases are described, not
-pinned. It has not been checked against a reference reader. The reader change waits for the adopted
-semantics, and the P8 text is not merged until the proposal process accepts it.
+The traces in the vectors pin each of these outcomes.
+
+1. `conforming-two-runs`: a conforming writer's two runs are both admitted, with no finding.
+2. `unopened-predecessor-accepted`: an unopened same-key candidate followed by a pack and an index with `first`
+   equal to that candidate's ordinal is admitted and marked uncertain.
+3. `decided-pack-cannot-be-predecessor`: a nonzero `first` equal to the ordinal of the preceding decided pack is
+   `unordered_or_repeated`.
+4. `lying-first-below-boundary`: with no candidate, a `first` other than `A` is `unordered_or_repeated`.
+5. `lying-first-above-window`: a `first` above the candidate's ordinal is `unordered_or_repeated`.
+6. `opaque-then-index-then-oversized-two-pack-run`: an opaque candidate, then an index that is admitted with its
+   unresolved past recorded in `Q`, then a fully readable two-pack run above `Nr` on the same key, which is broken
+   at its index, and a neighbouring valid run on another key, which is admitted. The broken index does not become the
+   boundary.
+7. `two-packs-exactly-at-the-bound`: two packs whose members total exactly `Nr` are admitted.
+8. `two-packs-above-the-bound`: two packs above `Nr` are broken.
+9. `one-oversized-pack-alone`: a single pack above `Nr` is not a break.
+10. `other-inner-kind-sets-no-uncounted-bit`: a registered non-pack under `K` does not set `S`, so the cut is decided.
+11. `unknown-outer-neighbour-is-uncertain`: an unknown outer frame before the index leaves the neighbour unresolved.
+12. `locally-broken-index-is-never-a-boundary`: a broken index leaves `A` in place, so a later index with `first`
+    equal to `0` is still judged against the older boundary and is broken again.
+13. `reason-precedence-counts-before-first`: a count mismatch is reported before an out-of-range `first`.
+14. `other-key-opacity-has-no-effect`: an opaque frame under another key does not affect a run under `K`.
+
+## What the vectors do not check
+
+The vectors are logical traces of frame kinds and claims. They do not check byte decoding, the claims of `P8-44`,
+the run checks of `P8-45`, or the reasons of the opaque classes beyond the table above. They have not been checked
+against a reference reader. The reader change waits for the adopted semantics, and the P8 text is not merged until
+the proposal process accepts it.
