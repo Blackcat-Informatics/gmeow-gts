@@ -48,6 +48,18 @@ class Judge:
         self.findings: list[dict[str, Any]] = []
         self.admitted: list[int] = []
 
+    def open_segment(self) -> None:
+        """An opener starts a segment, and the segment-scoped state starts clean.
+
+        The keys, `L` and the neighbour belong to one segment. The findings and the
+        admissions already made stand, since they are results and not state.
+        """
+        if self.mutant == "no_reset_at_opener":
+            return
+        self.keys = {}
+        self.last_unattributed = None
+        self.neighbour = {"kind": "clear", "o": 0}
+
     def _apply_unattributed(self, key: Key) -> None:
         # A later L moves the counting start of every key; it is applied when
         # the reader next meets a frame under the key.
@@ -152,10 +164,17 @@ class Judge:
 
 
 def judge(frames: list[dict[str, Any]], mutant: str | None = None) -> dict[str, Any]:
-    """Apply the proposal rules to one segment of frames in ordinal order."""
+    """Apply the proposal rules to the frames in ordinal order.
+
+    A frame `{"opener": true}` marks the opener of a new segment; the frames after it
+    are judged with clean segment state and their ordinals count from its keys frame.
+    """
     judged = Judge(mutant)
     for f in frames:
-        judged.feed(f)
+        if f.get("opener"):
+            judged.open_segment()
+        else:
+            judged.feed(f)
     return {"findings": judged.findings, "admitted": judged.admitted}
 
 
@@ -180,6 +199,7 @@ PINNED = [
     ("broken-index-leaves-boundary-first-zero-admitted", "broken_sets_boundary"),
     ("counters-reset-at-candidate", "no_counter_reset_at_candidate"),
     ("unattributed-frame-loses-size-finding", "no_counter_reset_at_candidate"),
+    ("segment-reset-at-opener", "no_reset_at_opener"),
     ("transparent-frame-does-not-hide-neighbour-mismatch", "transparent_passes"),
     (
         "transparent-frames-are-skipped-by-the-neighbour-rule",
