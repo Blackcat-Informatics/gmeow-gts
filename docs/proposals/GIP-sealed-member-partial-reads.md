@@ -3,7 +3,7 @@
 
 # GIP for judging sealed member indexes on partial reads
 
-Decision status: `proposed`. This proposal replaces the layout judgment of a `sealed_members` frame, `P8-62` of
+Decision status: `accepted`. This proposal replaces the layout judgment of a `sealed_members` frame, `P8-62` of
 [P8](../v2/P8.md) section 8.3, for the accesses `whole` and `forward`, rewords the clause of `P8-44` on `first`,
 and amends the forward memory list of [P7](../v2/P7.md) section 3.8. It adds no finding code and no field of the
 result.
@@ -36,7 +36,7 @@ A conforming writer writes `first` equal to the ordinal of the previous member i
   is not a sealed frame.
 - A sealed frame is UNDER the key index that its `key_index` gives, judged on the envelope alone as `P8` section
   4.3 states, whatever its link, payload or outcome, and whether or not that index names an entry. A sealed frame
-  whose `content` gives no `key_index` (it breaks the typing of `sealed_content`, `P8-19`) is UNATTRIBUTED.
+  whose `content` gives no `key_index` is UNATTRIBUTED. Such a frame breaks the typing of `sealed_content` (`P8-19`); a frame is attributed whenever its `key_index` is readable.
 - A sealed frame is RESOLVED when it was opened to an inner frame: its opening passed steps 8 and 9 of `P8` section
   7.2 (`P8` section 6.7), whether or not a rule of step 10 then leaves the inner frame unfolded. Every other sealed
   frame is UNRESOLVED, whatever step ended its opening: not opened at step 1, 2, 3 or 4, ended at steps 6 to 9, or
@@ -300,8 +300,9 @@ Replacement:
 > ordinal `L` of `P8-62` and the kind, key index and ordinal of the last ordinary frame, emptied at the next opener;
 > and the KEY INDEX SET,
 
-The rest of the item is retained, so the key table, with the values under its entries, is emptied at the next
-opener. Whether a judgment was unresolved is not held.
+The retained tail of the item reads "the key table and the key index set both emptied at the next opener", so the
+key table, with the values under its entries, is emptied at the next opener, and the paragraph is retained word for
+word. Whether a judgment was unresolved is not held.
 
 ## Neighbouring cases
 

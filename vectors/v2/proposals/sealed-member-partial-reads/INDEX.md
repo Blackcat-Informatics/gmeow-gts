@@ -3,7 +3,7 @@
 
 # Vectors of the sealed member index proposal
 
-`cases.json` holds the logical traces of [the proposal](../../../../docs/proposals/GIP-sealed-member-partial-reads.md) and `physical/` holds sealed segments with the findings of a whole read and of a forward read. They are not entries of the corpus: they state findings by access, not the typed `read_result` that an entry records, and no reader of this repository produces a `read_result` for a sealed segment. The corpus entries `p8-members-first-names-neighbour` and `p8-members-first-below-boundary` of [P8](../../P8/INDEX.md) hold the rule in the typed form. The physical cases stay here because the text of `P8-62` lands before conformance vectors can state them, and the proposal is not accepted.
+`cases.json` holds the logical traces of [the proposal](../../../../docs/proposals/GIP-sealed-member-partial-reads.md) and `physical/` holds sealed segments with the findings of a whole read and of a forward read. They are not entries of the corpus: they state findings by access, not the typed `read_result` that an entry records. The corpus entries `p8-members-first-names-neighbour` and `p8-members-first-below-boundary` of [P8](../../P8/INDEX.md) hold the rule in the typed form. The physical cases stay here as an explicit exception to the rule that vectors move on acceptance: deriving full typed results for them is costly, and no independent producer exists to check such results.
 
 An input of more than 1 MiB is not stored; its length and SHA-256 are in `physical/cases.json` and the test regenerates it.
 
