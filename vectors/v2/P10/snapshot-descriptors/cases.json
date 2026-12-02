@@ -259,7 +259,7 @@
     "lower_bound": null,
     "upper_bound": null
    },
-   "invocation": "accelerator"
+   "invocation": "required"
   },
   {
    "name": "true-mismatch-required-unsupported",
@@ -1513,6 +1513,103 @@
     "upper_bound": null
    },
    "invocation": "required"
+  },
+  {
+   "name": "accelerator-skips-unsupported-required-serving-class",
+   "note": "an accelerator skips a required descriptor that serves its class, even an unsupported one, with no finding (QS-14)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D11",
+     "kind": 9,
+     "revision": 1,
+     "requirement": 1,
+     "serves": [
+      1
+     ],
+     "coverage": 2,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [
+      "r9"
+     ],
+     "witnesses": [],
+     "covers_query": false
+    }
+   ],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": null,
+    "rows": [
+     "r1",
+     "r2"
+    ],
+    "used": [],
+    "findings": [],
+    "lower_bound": null,
+    "upper_bound": null
+   },
+   "invocation": "accelerator"
+  },
+  {
+   "name": "accelerator-skips-withheld-required-serving-class",
+   "note": "an accelerator skips a withheld required descriptor that serves its class and returns the core result with no finding (QS-14)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D11",
+     "kind": 2,
+     "revision": 1,
+     "requirement": 1,
+     "serves": [
+      1
+     ],
+     "coverage": 2,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [
+      "r9"
+     ],
+     "witnesses": [],
+     "covers_query": false,
+     "withheld": true
+    }
+   ],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": null,
+    "rows": [
+     "r1",
+     "r2"
+    ],
+    "used": [],
+    "findings": [],
+    "lower_bound": null,
+    "upper_bound": null
+   },
+   "invocation": "accelerator"
   }
  ]
 }

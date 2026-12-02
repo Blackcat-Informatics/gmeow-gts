@@ -456,7 +456,10 @@ def build_fence(skew: str) -> tuple[bytes, dict[str, object]]:
     descriptor, an exact mask and correct payload digests. The skew "valid" routes
     the two entries through two leaves. The skew "minimum" raises the minimum of the
     second child from the class 3 key to the class 4 key and leaves its leaf alone.
-    The skew "duplicate" writes the secondary entry twice in one leaf.
+    The skew "duplicate" writes the secondary entry twice in one leaf. The skew
+    "lowered" lowers the minimum of the second child below the least key of its leaf.
+    The skew "upper" places the secondary entry in the first leaf, above the minimum
+    of the second child, whose leaf holds a lower advisory key.
     """
     arena = Arena(0)
     payload = arena.put(postings_body())
@@ -468,13 +471,23 @@ def build_fence(skew: str) -> tuple[bytes, dict[str, object]]:
         root = arena.put([TAG_DESCRIPTORS, 0, [primary, secondary, secondary]])
     else:
         left_at = arena.end
-        left = arena.put(
-            [TAG_DESCRIPTORS, 0, [[pkey, [1, 2, [3], payload.record(left_at)]]]]
-        )
+        left_entries = [[pkey, [1, 2, [3], payload.record(left_at)]]]
+        if skew == "upper":
+            left_entries.append([skey, [2, payload.record(left_at)]])
+        left = arena.put([TAG_DESCRIPTORS, 0, left_entries])
         right_at = arena.end
-        right = arena.put([TAG_DESCRIPTORS, 0, [[skey, [2, payload.record(right_at)]]]])
+        middle = primary_key(9, 1)
+        if skew == "upper":
+            right_entries = [[middle, [2, 2, [2], payload.record(right_at)]]]
+        else:
+            right_entries = [[skey, [2, payload.record(right_at)]]]
+        right = arena.put([TAG_DESCRIPTORS, 0, right_entries])
         parent = arena.end
-        second = secondary_key(4, 2, 1) if skew == "minimum" else skey
+        second = {
+            "minimum": secondary_key(4, 2, 1),
+            "lowered": secondary_key(2, 2, 1),
+            "upper": middle,
+        }.get(skew, skey)
         root = arena.put(
             [
                 TAG_DESCRIPTORS,
@@ -501,7 +514,7 @@ def build_fence(skew: str) -> tuple[bytes, dict[str, object]]:
         "pack": 1,
         "manifest_offset": manifest_at,
         "mask": required_mask(),
-        "entries": 2,
+        "entries": 3 if skew == "upper" else 2,
         "manifest_length": manifest.encoded,
         "manifest_decoded": manifest.decoded,
         "manifest_digest": manifest.digest.hex(),
@@ -861,6 +874,50 @@ def cases() -> list[dict[str, object]]:
             "served": 3,
             "outcome": "failed",
             "failure": "catalog fence",
+        },
+        {
+            "name": "fence-child-minimum-lowered",
+            "section": "P10 section 8.6, QS-12",
+            "note": (
+                "the second child's minimum is lowered below the least key of its "
+                "leaf while every key stays inside the inherited range; only the "
+                "exact-minimum check rejects it"
+            ),
+            "segment": "segment-fence-lowered.bin",
+            "served": 3,
+            "outcome": "failed",
+            "failure": "catalog fence",
+        },
+        {
+            "name": "fence-key-above-upper",
+            "section": "P10 section 8.6, QS-12",
+            "note": (
+                "a leaf key lies above the minimum of the next sibling: a lookup of "
+                "it would route to the sibling and return a false verified absence, "
+                "so certification rejects the upper fence"
+            ),
+            "segment": "segment-fence-upper.bin",
+            "served": 3,
+            "outcome": "failed",
+            "failure": "catalog fence",
+        },
+        {
+            "name": "certificate-of-another-catalog-not-used",
+            "section": "P10 section 8.6, QS-11",
+            "note": (
+                "a certificate is scoped to the exact manifest pin and catalog "
+                "digest: one from another catalog is not used, so discovery falls "
+                "back to the local traversal, which rejects a catalog the offered "
+                "certificate would have trusted"
+            ),
+            "segment": "segment-mask-clear.bin",
+            "certificate_segment": "segment.bin",
+            "served": 3,
+            "honest_segment": "segment-single-leaf.bin",
+            "honest_served": 5,
+            "honest_requests": 2,
+            "outcome": "failed",
+            "failure": "catalog mask",
         },
         {
             "name": "duplicate-full-key",
@@ -1236,7 +1293,8 @@ def main() -> None:
             "and clears the mask, and segment-secondary-partial.bin has two "
             "required descriptors "
             "of class 3 and one secondary entry. segment-fence-valid.bin, "
-            "segment-fence-minimum.bin and segment-fence-duplicate.bin hold exact "
+            "segment-fence-minimum.bin, segment-fence-lowered.bin, "
+            "segment-fence-upper.bin and segment-fence-duplicate.bin hold exact "
             "entries with correct digests: the second raises the minimum of the "
             "second child to the class 4 key, and the third repeats a full key. "
             "The cases give the expected results."
@@ -1270,6 +1328,8 @@ def main() -> None:
         ("segment-fence-valid.bin", "valid"),
         ("segment-fence-minimum.bin", "minimum"),
         ("segment-fence-duplicate.bin", "duplicate"),
+        ("segment-fence-lowered.bin", "lowered"),
+        ("segment-fence-upper.bin", "upper"),
     ):
         segment, info = build_fence(skew)
         (OUT / name).write_bytes(segment)

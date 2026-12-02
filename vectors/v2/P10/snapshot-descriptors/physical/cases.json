@@ -370,6 +370,37 @@
    "served": 3
   },
   {
+   "failure": "catalog fence",
+   "name": "fence-child-minimum-lowered",
+   "note": "the second child's minimum is lowered below the least key of its leaf while every key stays inside the inherited range; only the exact-minimum check rejects it",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-fence-lowered.bin",
+   "served": 3
+  },
+  {
+   "failure": "catalog fence",
+   "name": "fence-key-above-upper",
+   "note": "a leaf key lies above the minimum of the next sibling: a lookup of it would route to the sibling and return a false verified absence, so certification rejects the upper fence",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-fence-upper.bin",
+   "served": 3
+  },
+  {
+   "certificate_segment": "segment.bin",
+   "failure": "catalog mask",
+   "honest_requests": 2,
+   "honest_segment": "segment-single-leaf.bin",
+   "honest_served": 5,
+   "name": "certificate-of-another-catalog-not-used",
+   "note": "a certificate is scoped to the exact manifest pin and catalog digest: one from another catalog is not used, so discovery falls back to the local traversal, which rejects a catalog the offered certificate would have trusted",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment-mask-clear.bin",
+   "served": 3
+  },
+  {
    "failure": "catalog key",
    "name": "duplicate-full-key",
    "note": "a full key written twice is rejected before it enters a map",
@@ -411,7 +442,7 @@
   }
  ],
  "name": "snapshot-descriptors/physical",
- "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the native tiny dataset's six core families. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). segment-secondary-length.bin and segment-secondary-identity.bin give the secondary entry a decoded length and a payload digest that differ from the primary entry, and segment-secondary-coverage.bin gives it another coverage. segment-secondary-missing.bin omits the secondary entries of its required descriptor, and segment-mask-clear.bin clears the mask bit of a served class, segment-secondary-omitted-clear.bin omits the secondary entries and clears the mask, and segment-secondary-partial.bin has two required descriptors of class 3 and one secondary entry. segment-fence-valid.bin, segment-fence-minimum.bin and segment-fence-duplicate.bin hold exact entries with correct digests: the second raises the minimum of the second child to the class 4 key, and the third repeats a full key. The cases give the expected results.",
+ "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the native tiny dataset's six core families. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). segment-secondary-length.bin and segment-secondary-identity.bin give the secondary entry a decoded length and a payload digest that differ from the primary entry, and segment-secondary-coverage.bin gives it another coverage. segment-secondary-missing.bin omits the secondary entries of its required descriptor, and segment-mask-clear.bin clears the mask bit of a served class, segment-secondary-omitted-clear.bin omits the secondary entries and clears the mask, and segment-secondary-partial.bin has two required descriptors of class 3 and one secondary entry. segment-fence-valid.bin, segment-fence-minimum.bin, segment-fence-lowered.bin, segment-fence-upper.bin and segment-fence-duplicate.bin hold exact entries with correct digests: the second raises the minimum of the second child to the class 4 key, and the third repeats a full key. The cases give the expected results.",
  "section": "P10 section 8.6",
  "status": "derived from the text",
  "variants": [
@@ -567,6 +598,28 @@
    "pack": 1,
    "segment": "segment-fence-duplicate.bin",
    "segment_bytes": 707
+  },
+  {
+   "entries": 2,
+   "manifest_decoded": 240,
+   "manifest_digest": "af542e79ee05b728505c1b04adcb655147f8c50f08cc91a906a034ae73cdd4fd",
+   "manifest_length": 321,
+   "manifest_offset": 606,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-fence-lowered.bin",
+   "segment_bytes": 927
+  },
+  {
+   "entries": 3,
+   "manifest_decoded": 240,
+   "manifest_digest": "c2a684a2b8430e0f593b0157cd667564fe49659eca46a553d57a4c19a7e6a994",
+   "manifest_length": 321,
+   "manifest_offset": 656,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-fence-upper.bin",
+   "segment_bytes": 977
   }
  ]
 }

@@ -20,6 +20,8 @@ result, the query and the expected outcome. The byte vectors are in `physical/`.
 | `required-discovery-without-certification-incomplete` | `incomplete` | a required invocation without certificate or local verification is incomplete (QS-11, QS-14) |
 | `required-discovery-empty-class-core-result` | `exact` | a required invocation whose certified discovery finds nothing returns the core result |
 | `required-unverified-candidate-only` | `exact` | an unverified well-formed required descriptor is candidate-only and does not block the class (QS-15) |
+| `accelerator-skips-unsupported-required-serving-class` | `exact` | an accelerator skips a required descriptor that serves its class, with no finding (QS-14) |
+| `accelerator-skips-withheld-required-serving-class` | `exact` | the same for a withheld required descriptor |
 | `unknown-kind-advisory-ignored` | `exact` | an unimplemented kind is unsupported: the advisory descriptor is ignored and reported |
 | `unknown-revision-required-unsupported` | `unsupported` | an unknown revision is unsupported, not a mismatch (QS-14) |
 | `unknown-required-other-class-exact` | `exact` | the same required descriptor does not block a class it does not serve |
@@ -37,8 +39,8 @@ result, the query and the expected outcome. The byte vectors are in `physical/`.
 | `verified-exclusion-absent-on-partial` | `absent` | a verified exclusion covering the extent gives the `absent` result (QS-14, QS-15) |
 | `count-certified-bound-partial` | `incomplete` | a certified bound gives the upper bound beside the verified lower bound (QS-15) |
 | `count-complete-ignores-bound` | `exact` | a complete core count is exact and the bound is not used |
-| `payload-failure-advisory-falls-back` | `exact` | a failed payload pin is not used; the core result stands (QS-14) |
-| `payload-failure-required-unsupported` | `unsupported` | a required descriptor with a failed payload blocks its class (QS-14) |
+| `payload-failure-advisory-falls-back` | `exact` | a failed payload pin is not used; the core result stands (QS-14) (finding `payload`) |
+| `payload-failure-required-unsupported` | `unsupported` | a required descriptor with a failed payload blocks its class (QS-14) (finding `payload`) |
 | `release-card-foreign-ignored` | `exact` | a card for another binding contributes nothing (QS-13) |
 | `release-card-matching-verified` | `exact` | a card for this binding lists a descriptor that is then verified (QS-13) |
 
@@ -66,6 +68,8 @@ manifest locator of each segment and the expected results.
 | `segment-fence-valid.bin` | exact entries, mask and digests routed through two leaves |
 | `segment-fence-minimum.bin` | the same, with the second child's minimum raised to the class 4 key and its leaf unchanged |
 | `segment-fence-duplicate.bin` | a full key written twice in one leaf |
+| `segment-fence-lowered.bin` | the second child's minimum is lowered below the least key of its leaf, inside the inherited range |
+| `segment-fence-upper.bin` | a leaf key lies above the minimum of the next sibling |
 | `segment-mask-clear.bin` | the mask is clear while a required descriptor serves class 3 |
 | `segment-secondary-coverage.bin` | the secondary entry gives a coverage that differs from the primary entry |
 
@@ -96,6 +100,9 @@ manifest locator of each segment and the expected results.
 | `set-bit-uncertified-exact-budget` | `exact` | local certification returns its matches, so five requests suffice |
 | `fence-valid-neighbour` | `exact` | exact routing certifies and class 3 has its one entry |
 | `fence-child-minimum-raised` | `failed` | certification rejects a falsified child minimum although entries, mask and digests are exact |
+| `fence-child-minimum-lowered` | `failed` | certification rejects a lowered minimum: only the exact-minimum check catches it |
+| `fence-key-above-upper` | `failed` | certification rejects a key above its upper fence, which a lookup would route to a false absence |
+| `certificate-of-another-catalog-not-used` | `failed` | a certificate of another manifest and catalog is not used; the local traversal rejects the catalog |
 | `duplicate-full-key` | `failed` | certification rejects a repeated full key before map insertion |
 | `catalog-agrees` | `exact` | the secondary entry agrees with the primary entry |
 | `secondary-length-mismatch` | `failed` | certification rejects a decoded length that differs |
@@ -112,9 +119,8 @@ rule. The catalog and payload checks of the test reader are validators in `pytho
 `witnesses.json`. `python/tests/test_snapshot_descriptor_corpus.py` reads them through the paged catalog and checks the cases, and
 `python/tests/test_snapshot_descriptor_vectors.py` checks the pins, costs and the height rule.
 
-The schema and graph-summary deliverables of the descriptor work remain open. This corpus does not define kinds 3 and 4, a
-paged payload for a projection that exceeds one block, or the graph-summary requirements, and its completion does not close
-them.
+This corpus does not define kinds 3 and 4, a paged payload for a projection that exceeds one block, or the
+graph-summary requirements.
 
 ## Unexercised requirements
 
@@ -131,7 +137,6 @@ conformance rests on them.
   and the one postings payload of the segments hold subject numbers that no projection supplies. A certificate for the
   catalog is a test input, not a certificate over a projection.
 - The test reader does not implement the postings descriptor.
-- Kinds 3 and 4: P10 reserves them and defines no payload grammar, coverage law or summary requirement. The requirements
-  for statistics and graph summaries stay unmet.
+- Kinds 3 and 4: P10 reserves them and defines no payload grammar or coverage law.
 - Paged payloads. Revision 1 of kinds 1 and 2 is one block, so no vector holds a projection that exceeds a block, and the
   corpus makes no claim about one.

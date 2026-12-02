@@ -57,6 +57,9 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
             findings.add("binding")
     disabled = set(case["disabled"])
     live = [d for d in descriptors if d["id"] not in disabled]
+    if invocation == "accelerator":
+        # QS-14: an accelerator ignores required descriptors, silently.
+        live = [d for d in live if d["requirement"] != 1]
     accepted: list[dict[str, Any]] = []
     query = CLASSES[case["query"]["class"]]
     for descriptor in live:

@@ -46,6 +46,8 @@ class Certification:
     """A certified catalog: its entries, verified once, in ascending key order."""
 
     entries: list
+    manifest: str  # the manifest pin (payload digest) it certifies, in hexadecimal
+    catalog: str  # the catalog payload digest it certifies, in hexadecimal
 
     def matches(self, served: int) -> list:
         """The verified secondary entries of a class, from the pages already read."""
@@ -121,7 +123,9 @@ def certify(reader: Reader, manifest_offset: int, manifest: list) -> Certificati
         located = target[1]
         if target[0] != mine[1] or located[0] != mine[3][0] or located[3] != mine[3][3]:
             raise Structure("catalog identity")
-    return Certification(entries)
+    return Certification(
+        entries, reader.locator["digest"], bytes(manifest[7][1][0]).hex()
+    )
 
 
 def certificate_for(
@@ -334,6 +338,11 @@ def discover(
     """
     if isinstance(certificate, Structure):
         raise certificate
+    if isinstance(certificate, Certification) and (
+        certificate.manifest != reader.locator["digest"]
+        or certificate.catalog != bytes(manifest[7][1][0]).hex()
+    ):
+        certificate = None  # scoped to another manifest pin or catalog: not used
     if certificate is not None:
         if not manifest[7][0] & (1 << (served - 1)):
             return []
@@ -362,6 +371,28 @@ def test_clear_bit_with_a_certificate_needs_no_catalog_read() -> None:
     assert discover(reader, off, manifest, case["served"], certificate) == []
     assert source.requests == case["requests"]
     assert case["outcome"] == "absent"
+
+
+def test_a_certificate_of_another_catalog_is_not_used() -> None:
+    case = CASE["certificate-of-another-catalog-not-used"]
+    foreign = admitted(case["certificate_segment"])
+    assert isinstance(foreign, Certification)
+    segment = case["segment"]
+    reader, _, manifest = opened(segment)
+    with pytest.raises(Structure, match=case["failure"]):
+        discover(reader, pin(segment)["offset"], manifest, case["served"], foreign)
+    # On an honest catalog the foreign certificate buys no shortcut either.
+    honest = case["honest_segment"]
+    reader, source, manifest = opened(honest)
+    found = discover(
+        reader, pin(honest)["offset"], manifest, case["honest_served"], foreign
+    )
+    assert found == [] and source.requests == case["honest_requests"]
+    own = admitted(honest)
+    reader, source, manifest = opened(honest)
+    discover(reader, pin(honest)["offset"], manifest, case["honest_served"], own)
+    assert source.requests == 1  # its own certificate does
+    assert case["outcome"] == "failed"
 
 
 def test_set_bit_with_a_certificate_scans_only_the_class_prefix() -> None:
@@ -422,51 +453,60 @@ def test_one_withheld_page_is_ignored_by_an_accelerator_and_decides_required_mod
     )
     withheld = frozenset({leaf})
 
-    def evaluated(**fields: object) -> dict:
-        snapshot = {"binding": "current"}
-        descriptor = {
-            "id": "D1",
-            "kind": 1,
-            "revision": 1,
-            "requirement": 2,
-            "serves": [2],
-            "coverage": 2,
-            "binding": "current",
-            "payload": "ok",
-            "verified": True,
-            "attested": False,
-            "candidates": [],
-            "witnesses": [],
-            "covers_query": False,
-        }
-        descriptor.update(fields.pop("descriptor", {}))
+    advisory = {
+        "id": "D1",
+        "kind": 1,
+        "revision": 1,
+        "requirement": 2,
+        "serves": [2],
+        "coverage": 2,
+        "binding": "current",
+        "payload": "ok",
+        "verified": True,
+        "attested": False,
+        "candidates": [],
+        "witnesses": [],
+        "covers_query": False,
+    }
+
+    def evaluated(descriptor: dict, **fields: object) -> dict:
         return evaluate(
             {
                 "binding": "current",
-                "descriptors": [descriptor] if descriptor else [],
+                "descriptors": [descriptor],
                 "query": {"class": "label_lookup"},
                 "core": "complete",
                 "core_rows": ROWS,
                 "disabled": [],
                 **fields,
             },
-            {"current": snapshot},
+            {"current": {"binding": "current"}},
         )
 
-    # Accelerator: the lookup meets the withheld page and the descriptor is ignored.
+    # Accelerator: the lookup meets the withheld page, and the evaluator is told
+    # exactly what the reader met.
     reader, _, manifest = opened(name, withheld=withheld)
-    with pytest.raises(Withheld):
+    try:
         reader.lookup(off, manifest, key)
-    result = evaluated(invocation="accelerator", descriptor={"withheld": True})
+    except Withheld:
+        met = True
+    else:
+        met = False
+    assert met
+    result = evaluated({**advisory, "withheld": met}, invocation="accelerator")
     assert result["outcome"] == case["accelerator"]["outcome"]
     assert result["rows"] == case["accelerator"]["rows"] == ROWS
     assert result["findings"] == case["accelerator"]["findings"]
-    # Required: discovery without a certificate reads the same page and is incomplete.
+    # Required: discovery without a certificate reads the same page.
     reader, _, manifest = opened(name, withheld=withheld)
-    with pytest.raises(Incomplete) as caught:
+    try:
         discover(reader, off, manifest, case["served"], None)
-    assert caught.value.args == (leaf, "withheld")
-    result = evaluated(invocation="required", discovery="withheld", descriptor={})
+    except Incomplete as incomplete:
+        assert incomplete.args == (leaf, "withheld")
+        discovery = incomplete.args[1]
+    else:
+        raise AssertionError("discovery decided over a withheld page")
+    result = evaluated(advisory, invocation="required", discovery=discovery)
     assert result["outcome"] == case["required"]["outcome"]
     assert result["findings"] == case["required"]["findings"]
     assert result["rows"] is None
@@ -491,6 +531,8 @@ def test_local_certification_returns_its_matches_within_an_exact_budget() -> Non
         "omitted-secondary-with-clear-bit",
         "partial-secondary-with-set-bit",
         "fence-child-minimum-raised",
+        "fence-child-minimum-lowered",
+        "fence-key-above-upper",
         "duplicate-full-key",
     ],
 )
