@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import cbor2
-import gen_native_snapshot_vectors as native
-from _snapshot_frames import AUTHORITY, HEADER, REGISTRY, opener, snapshot_frame
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+import gen_native_snapshot_vectors as native
+from _snapshot_frames import AUTHORITY, HEADER, REGISTRY, opener, snapshot_frame
 from gts.v2.content import read_content
 from gts.v2.frame import Frame, decode_frame, encode_plain_frame
 from gts.v2.header import Header, Lineage
