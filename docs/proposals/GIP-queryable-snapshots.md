@@ -474,9 +474,8 @@ The following remain requirements of the capability and are not settled by this 
   compaction by dataset digest.
 - EMBEDDED DELIVERY. Carrying the blocks as blobs of a GTS segment, the logical byte ranges of inline blobs, recipes, packs
   and external objects, and the physical bytes to fetch or decrypt.
-- THE NATIVE LAYOUT. A term dictionary with lookup in both directions, index-local identifiers and widths, compression,
-  further orders (`posg`, `ospg`, `gspo` and the like) with their iterator guarantees, objects and predicates as bound
-  keys, graph enumeration with a variable graph name, and graph inventory blocks for a `G0` larger than a manifest.
+- THE NATIVE LAYOUT. The [native-layout proposal](GIP-queryable-snapshots-native.md) specifies version 2 of the
+  snapshot object, with a bidirectional dictionary, a paged graph inventory and four orders over compact term IDs.
 - ATTESTATION. A portable attestation binding the certification rules, the source selector, the projection identity, the
   snapshot identity and the scope, and its validation under caller-supplied trust.
 - IMMUTABLE SHARD SETS. Identification of a set of snapshots as shards of one dataset, snapshot pinning of the set and
