@@ -142,3 +142,5 @@ proposal is accepted, its vectors move into the directory of the part that adopt
 
 - [`proposals/queryable-snapshots`](proposals/queryable-snapshots/INDEX.md): certified, range-queryable snapshots of a graph
   state ([proposal](../../docs/proposals/GIP-queryable-snapshots.md)).
+- [`proposals/snapshot-authority`](proposals/snapshot-authority/INDEX.md) covers derivation attestations and release checkpoints
+  for public snapshots.

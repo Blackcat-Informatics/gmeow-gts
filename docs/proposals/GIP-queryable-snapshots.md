@@ -58,7 +58,7 @@ Non-goals of this proposal:
 - query parsing, planning and joins, which remain engine choices;
 - carriage of a snapshot inside a GTS file, and any registry assignment;
 - recipient audiences and sealed derived data;
-- a portable attestation format, discovery from a GTS file, and freshness;
+- discovery from a GTS file;
 - term dictionaries, compression and orders other than `spog`.
 
 ## 4. The normative change
@@ -223,9 +223,10 @@ snapshot whose blocks are authentic but whose fence, row or count is false fails
 
 A reader relies on derivation in one of two ways:
 
-- PINNED: the caller supplies the snapshot identity and accepts it as certified for the binding in its manifest. How the
-  caller came to accept it (a signed release, its own earlier certification) is the caller's trust decision; this proposal
-  defines no attestation record.
+- PINNED: the caller supplies the snapshot identity and accepts it as certified for the binding in its manifest.
+  It may rely on its own earlier certification or delegate the check to an authorized certifier.
+  The [snapshot authority addendum](GIP-snapshot-authority.md) specifies a portable P6 derivation attestation and a
+  separately authorized release checkpoint.
 - SELF-CERTIFIED: the reader certifies the snapshot itself before it queries it.
 
 The query procedure is the same in both. Integrity comes from the identity chain from the pinned manifest. Exactness needs
@@ -468,17 +469,15 @@ Implementer Draft 1.
 
 The following remain requirements of the capability and are not settled by this proposal.
 
-- DISCOVERY AND FRESHNESS. Discovery of a snapshot from a GTS file: a later commit can bind a term to the manifest by a
+- DISCOVERY. Discovery of a snapshot from a GTS file: a later commit can bind a term to the manifest by a
   `bindings` referent of kind `blob`, which keeps the construction acyclic; the term and its vocabulary are open. Resolving
-  several snapshots, a mismatched selector, an external checkpoint for freshness, and selection of a snapshot after
+  several snapshots, a mismatched selector, and selection of a snapshot after
   compaction by dataset digest.
 - EMBEDDED DELIVERY. Carrying the blocks as blobs of a GTS segment, the logical byte ranges of inline blobs, recipes, packs
   and external objects, and the physical bytes to fetch or decrypt.
 - THE NATIVE LAYOUT. A term dictionary with lookup in both directions, index-local identifiers and widths, compression,
   further orders (`posg`, `ospg`, `gspo` and the like) with their iterator guarantees, objects and predicates as bound
   keys, graph enumeration with a variable graph name, and graph inventory blocks for a `G0` larger than a manifest.
-- ATTESTATION. A portable attestation binding the certification rules, the source selector, the projection identity, the
-  snapshot identity and the scope, and its validation under caller-supplied trust.
 - IMMUTABLE SHARD SETS. Identification of a set of snapshots as shards of one dataset, snapshot pinning of the set and
   coverage of its partitions beyond the rule of 4.8.
 - TRANSPORT OUTCOMES. A truncated range, a stale cached block, a block obtained after a validator changed during the read
