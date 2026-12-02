@@ -358,16 +358,15 @@ class Refused(Exception):
     """A cold read refused before the block it guards was opened."""
 
 
-def _frame(reader, ref, identifier, length, max_read, max_decoded):
-    """Admit, read and decode one ranged frame.
+def _admit(ref, length, max_read, max_decoded):
+    """Admit a reference's physical and logical extent before any use of its bytes.
 
-    The extent is admitted against the immutable representation length with checked
-    integer
-    arithmetic before any request. The response must be exactly the requested length,
-    and the
-    decoded payload must match its declared digest.
+    The extent is checked against the immutable representation length with checked
+    integer arithmetic, and the declared decoded length against the caller's cap. A
+    frame that is already in hand, such as the first use reused as the manifest, passes
+    through the same admission as a frame that is about to be fetched.
     """
-    _, start, extent, decoded, _, previous = ref
+    _, start, extent, decoded, _, _ = ref
     if not (isinstance(start, int) and isinstance(extent, int)):
         raise Refused("extent")
     if not (0 <= start and 0 < extent and start + extent <= length):
@@ -376,6 +375,16 @@ def _frame(reader, ref, identifier, length, max_read, max_decoded):
         raise Refused("capacity")
     if max_decoded is not None and decoded > max_decoded:
         raise Refused("capacity")
+
+
+def _frame(reader, ref, identifier, length, max_read, max_decoded):
+    """Admit, read and decode one ranged frame.
+
+    The response must be exactly the requested length, and the decoded payload must
+    match its declared digest.
+    """
+    _admit(ref, length, max_read, max_decoded)
+    _, start, extent, _, _, previous = ref
     window = reader.read(start, extent)
     if len(window) != extent:
         raise Refused("short")
@@ -569,6 +578,7 @@ def cold_query(
         manifest_ref = [pin, start, encoded, decoded, ordinal, previous]
         if first is not None and start == first_ref[1] and encoded == first_ref[2]:
             manifest = first  # the first use is the requested manifest: fetched once
+            _admit(manifest_ref, length, max_read, max_decoded)
             if ordinal != first_ref[4] or previous != first_ref[5]:
                 raise Refused("manifest")
             _check_layout(manifest, first_ref, keys.identifier, outer=True)
@@ -1099,3 +1109,70 @@ def test_cold_keys_decoded_length_mismatch_is_refused_before_any_open():
             on_block=opened.append,
         )
     assert opened == []
+
+
+def _forged_publication(manifest_decoded):
+    """Re-emit the publication with only the root's manifest decoded claim changed."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    try:
+        import gen_snapshot_recipient_vectors as gen
+    finally:
+        sys.path.pop(0)
+    bootstrap = _bootstrap()
+    entry = [bootstrap[3], 1, bootstrap[4]]
+    key = KEYS[entry[0]][1]
+    plain = [
+        open_seal(frame, header, entry, key)
+        for _, _, _, _, header, frame in walk(RAW)
+        if frame.frame_type == 18
+    ]
+    out = gen.Segment()
+    keys = out.key("R")
+    manifest, authority = [out.sealed("R", t, c, d) for t, c, d in plain[:2]]
+    kind, content, data = plain[2]
+    role, root = cbor2.loads(data)
+    parent = len(out.data)
+    root[7] = manifest.record(parent)
+    if manifest_decoded is not None:
+        root[7][3] = manifest_decoded
+    root[8] = [2, authority.record(parent)]
+    root_location = out.sealed("R", kind, content, cbor2.dumps([role, root]))
+    bootstrap[6] = out.commit()
+    raw = bytes(out.data)
+    bootstrap[1] = hashlib.sha256(raw).digest()
+    bootstrap[7] = root_location.record()
+    bootstrap[8] = [gen.setup_ref(keys), gen.setup_ref(manifest)]
+    admission = _admission("reviewer")
+    admission.update(representation=bootstrap[1], length=len(raw))
+    return raw, bootstrap, admission, manifest.outer_decoded
+
+
+def _run_forged(manifest_decoded, monkeypatch):
+    raw, bootstrap, admission, outer = _forged_publication(manifest_decoded)
+    assert outer < 4096
+    opened = []
+    real = open_seal
+    monkeypatch.setitem(
+        globals(),
+        "open_seal",
+        lambda frame, *args: (
+            opened.append(cbor2.loads(bytes(frame.content))[1]) or real(frame, *args)
+        ),
+    )
+    reader = Ranges(raw)
+    try:
+        result = cold_query(
+            reader, bootstrap, "a", admission=admission, max_decoded=4096
+        )
+    except Refused as error:
+        result = str(error)
+    return result, opened, reader.calls
+
+
+def test_reused_first_use_manifest_admits_its_logical_decoded_claim(monkeypatch):
+    result, opened, calls = _run_forged(None, monkeypatch)
+    assert result == ("exact", 1) and opened == [3, 1, 2] and calls == 4
+    result, opened, _ = _run_forged(4097, monkeypatch)
+    assert result == "capacity" and opened == [3]
