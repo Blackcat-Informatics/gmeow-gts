@@ -24,11 +24,12 @@ The requirements take the label `QM-n`. On adoption they move into the part that
 **QM-8.** The P10 layout manifest of a publication carries the optional catalog reference as its eighth field: the single-layout manifest
 `[0, 1, projection_root, term_count, quad_count, named_graph_count, families, descriptors]` and the set manifest
 `[0, 2, projection_digest, term_count, quad_count, named_graph_count, [order, dictionary, graphs, inventory], descriptors]`.
-A manifest without a catalog has seven fields, and presence is carried by arity alone, so the reference is the bare `located`
-and no tag is added. The seven-field forms are P10's manifests unchanged. The catalog never
+A manifest without a catalog has seven fields, and presence is carried by arity alone. The eighth field is the two-element list
+`[required_class_mask, catalog_located]`, and no tag is added. The seven-field forms are P10's manifests unchanged. The catalog never
 contains the hash of the manifest that holds it, so the manifest hash is computed over a body whose descendants are already fixed. The manifest is already read for every core scan, and its pin is checked by the binding of the
 root, so the catalog pointer costs no read on the base path. A reader consults the catalog only for a query that a descriptor can
-serve. A core-only query performs zero metadata reads, and the bounded default close of the publication is unchanged. A manifest
+serve. A core-only query, which requests no metadata, performs zero catalog reads; a metadata-aware pattern query whose required class is 1
+reads the mask and, when bit 1 is set, the class-1 secondary family, so it is not core-only. The bounded default close of the publication is unchanged. A manifest
 without the field is unchanged, so a publication without descriptors keeps its manifest bytes and its layout pin.
 
 **QM-8a (paged lookup).** The catalog is a tree of role-2 pages, built as P10 builds its selector tree: at most 16 children per
@@ -37,16 +38,18 @@ and decoded. For a query that a descriptor can serve, the reader reads the root 
 minimum is the greatest at or below the target key `[kind, revision]`. A missing key in a verified leaf, or below a verified
 first minimum, is a verified absence: no descriptor of that kind and revision is catalogued for the binding. A leaf holds at most
 16 entries and may hold fewer: a writer chooses the packing within the 16-child and byte caps, and no packing is required to place
-every entry in one leaf. A prefix scan of the secondary family proves the required list for a class: the mask bit for the class
+every entry in one leaf, so a catalog of at most 16 entries may be one leaf or several. A prefix scan of the secondary family proves the required list for a class: the mask bit for the class
 is checked first, so a class whose bit is clear reads only the manifest. A set bit with no secondary entry is a structure failure, not
-an absence. A page whose fence range overlaps the scanned prefix is read even when it holds no matching entry, so a scan reads
-the manifest, the root, and every overlapping page, which is bounded by height plus the number of overlapping leaves. A catalog page holds no binding. Source state, variant and audience come from the authenticated enclosing publication selection, not
+an absence. A page whose fence range overlaps the scanned prefix is read even when it holds no matching entry. The exact cost of a prefix scan is
+the number of intersecting pages visited, each read once, the manifest and root included. Unary non-root pages are legal, so this count
+is bounded by height plus the number of intersecting leaves only under the premise that every non-root internal page has at least two
+children. A catalog page holds no binding. Source state, variant and audience come from the authenticated enclosing publication selection, not
 from the standalone layout bytes. A leaf descriptor
 inherits the binding of the manifest that the traversal authenticated: its source state, variant, audience and dataset are those of
 that manifest, and its manifest pin is that manifest's digest. A descriptor reached through a manifest other than the one it was
 built for fails the payload pin or the binding under QM-2. The located descriptor is then read and checked under
-QM-6. A descriptor lookup reads one page for each of the `h` levels, the leaf included, and then the payload. A catalog of at most 16
-entries is one leaf, so `h` is `1`.
+QM-6. A descriptor lookup reads one page for each of the `h` levels, the leaf included, and then the payload. The height `h` depends on
+the packing: a single-leaf catalog has `h` equal to `1`, and a catalog of the same entries packed into several leaves has a greater `h`.
 
 **QM-9.** A descriptor's fields are drawn from closed, versioned P10 code tables. The tables are: kind (`1` label and prefix,
 `2` full-text, `3` planner statistics, `4` graph summary, `5` registered additional family), requirement (`1` required,
@@ -57,6 +60,11 @@ an array of the wrong length or shape, is malformed. P2 assigns no value of thes
 frame, item or finding boundary.
 
 **QM-9a (grammar).** The catalog entry and the descriptor payloads have the following grammar. Every array is definite-length.
+
+Certification of a catalog checks two properties. The mask is the exact union of the classes served by its required descriptors, and the
+secondary entries are exactly the projection of the primary requirements. Secondary keys and values are compared by resolved payload
+identity (digest and decoded length), because relative distances can differ between packings. A shareable catalog can legitimately
+reopen under another binding. Stale detached authority, presented under a binding it does not describe, fails the full binding check.
 
 ```text
 descriptors   = [required_class_mask: uint, catalog: located]  ; the eighth field of the P10 layout manifest; absent with seven fields

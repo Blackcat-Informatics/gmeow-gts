@@ -17,7 +17,11 @@ from pathlib import Path
 import cbor2
 import pytest
 
+from _descriptor_evaluator import evaluate
 from gts.v2.frame import decode_frame
+from test_native_snapshot_vectors import CASES, VECTORS, deciding_inventory
+
+SNAPSHOT_FRAME = 19  # the native snapshot frame type of the proposal
 
 ROOT = Path(__file__).resolve().parents[2]
 PHYSICAL = ROOT / "vectors" / "v2" / "proposals" / "snapshot-descriptors" / "physical"
@@ -126,9 +130,17 @@ class Reader:
         frame = decode_frame(data, 0, registry_version=REGISTRY)
         if frame.next_offset != length or bytes(frame.payload_digest) != digest:
             raise Structure("located reference")
+        # Native frame checks run on the received bytes before a block is evidence.
+        if (
+            frame.frame_type != SNAPSHOT_FRAME
+            or frame.critical
+            or frame.transparent
+            or bytes(frame.content) != b"\x80"
+        ):
+            raise Structure("native frame")
         payload = bytes(frame.stored_payload)
-        if len(payload) != decoded:
-            raise Structure("decoded length")
+        if len(payload) != decoded or not frame.check_decoded_payload(payload):
+            raise Structure("decoded payload")
         role, body = cbor2.loads(payload)
         return offset, role, body
 
@@ -200,11 +212,6 @@ class Reader:
             child_offset, child_body = self.page(offset, child)
             found.extend(self._scan(child_offset, child_body, prefix, upper))
         return found
-
-
-def core_query(descriptor_source: Source) -> str:
-    """Answer a core-only query without any descriptor request."""
-    return "core"
 
 
 def load(name: str) -> bytes:
@@ -310,12 +317,20 @@ def test_withheld_leaf_is_counted_separately_and_leaves_the_lookup_incomplete() 
     assert source.withheld_bytes > 0
 
 
-def test_core_only_query_makes_no_descriptor_request_even_with_metadata_refused() -> (
-    None
-):
-    refused = Source(load(MULTI), refuse_metadata=True)
-    assert core_query(refused) == "core"
-    assert refused.requests == 0
+def test_one_row_core_scan_reads_only_native_pages_and_no_descriptor_source() -> None:
+    # The core scan runs on the native tiny packings: one graph row, read through the
+    # pinned root. Its reads are native-layout pages, never descriptor-source ranges.
+    tiny = CASES["tiny_packings"]
+    dataset = bytes.fromhex(tiny["dataset_digest"])
+    for packing, page_reads in (("inline", 1), ("located", 2)):
+        case = tiny[packing]
+        data = (VECTORS / case["file"]).read_bytes()
+        rows, evidence = deciding_inventory(data, case, dataset, None)
+        assert rows == [[tiny["graph_id"], 0]]
+        assert evidence[0] == case["manifest"]  # the manifest read
+        assert (
+            len(evidence) == page_reads
+        )  # no read beyond the manifest and its home page
 
 
 def test_half_open_bound_treats_a_minimum_equal_to_the_upper_bound_as_disjoint() -> (
@@ -340,3 +355,89 @@ def test_stale_attestation_cannot_prune_in_the_other_packing() -> None:
     current_multi = pin(MULTI)["digest"]
     assert issued_for_multi["manifest"] != current_single
     assert issued_for_multi["manifest"] == current_multi
+
+
+def _tampered(name: str) -> bytes:
+    """Change one letter in the label payload and keep the frame's claimed digest."""
+    segment = bytearray(load(name))
+    offset = variant_label_offset(name)
+    length = enumerate_frames(bytes(segment))[offset]["length"]
+    at = segment.index(b"Alice", offset, offset + length)
+    segment[at] = ord("B")
+    return bytes(segment)
+
+
+def variant_label_offset(name: str) -> int:
+    frames = enumerate_frames(load(name))
+    return next(
+        off for off, f in frames.items() if f["role"] == 2 and f["body"][:2] == [1, 1]
+    )
+
+
+def test_decoded_check_refuses_a_block_altered_under_its_located_digest() -> None:
+    # Control: the untouched segment reads its label block.
+    reader, _, manifest = opened(MULTI)
+    leaf, target = reader.lookup(pin(MULTI)["offset"], manifest, LABEL_KEY)
+    assert reader.payload(leaf, target)[0] == 2
+    # Tampered: the located digest still matches the frame's claim, so only the
+    # decoded-payload check can refuse it.
+    tampered = Source(_tampered(MULTI))
+    reader = Reader(tampered, pin(MULTI))
+    manifest = reader.manifest()
+    leaf, target = reader.lookup(pin(MULTI)["offset"], manifest, LABEL_KEY)
+    with pytest.raises(Structure, match="decoded payload"):
+        reader.payload(leaf, target)
+
+
+def _binding_of(name: str) -> dict:
+    return {"manifest": pin(name)["digest"]}
+
+
+def test_scoped_evaluator_prunes_on_same_packing_and_falls_back_when_stale() -> None:
+    # Both packings describe the same label row; only the pinned manifest differs.
+    reader, _, manifest = opened(MULTI)
+    leaf, target = reader.lookup(pin(MULTI)["offset"], manifest, LABEL_KEY)
+    located_payload = bytes(target[3][0]).hex()
+    current = _binding_of(MULTI)
+    other = _binding_of(SINGLE)
+    bindings = {"current": current, "other": other}
+
+    def case(descriptor_binding: str, attested_manifest: str) -> dict:
+        # The attestation counts only for the manifest and payload it names.
+        attested = (
+            attested_manifest == current["manifest"]
+            and located_payload == target[3][0].hex()
+        )
+        return {
+            "binding": "current",
+            "descriptors": [
+                {
+                    "id": "D1",
+                    "kind": 1,
+                    "revision": 1,
+                    "requirement": 2,
+                    "serves": [2],
+                    "coverage": 1,
+                    "binding": descriptor_binding,
+                    "payload": "ok",
+                    "verified": False,
+                    "attested": attested,
+                    "candidates": ["r1"],  # the label row the core scan also yields
+                    "witnesses": [],
+                    "covers_query": True,
+                }
+            ],
+            "query": {"class": "label_lookup"},
+            "core": "complete",
+            "core_rows": ["r1", "r2"],
+            "disabled": [],
+        }
+
+    same = evaluate(case("current", current["manifest"]), bindings)
+    assert same["outcome"] == "exact" and same["used"] == ["D1"]
+    stale = evaluate(case("other", other["manifest"]), bindings)
+    assert stale["used"] == [] and stale["findings"] == ["binding"]
+    assert stale["outcome"] == "exact" and stale["rows"] == [
+        "r1",
+        "r2",
+    ]  # core fallback
