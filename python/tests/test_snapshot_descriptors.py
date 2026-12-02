@@ -158,7 +158,11 @@ def test_checksums_cover_every_vector_file() -> None:
     for line in (VECTORS / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
         digest, name = line.split("  ", 1)
         listed[name] = digest
-    present = sorted(p.name for p in VECTORS.iterdir() if p.name != "SHA256SUMS")
+    present = sorted(
+        p.relative_to(VECTORS).as_posix()
+        for p in VECTORS.rglob("*")
+        if p.is_file() and p.name != "SHA256SUMS"
+    )
     assert sorted(listed) == present
     for name, digest in listed.items():
         assert hashlib.sha256((VECTORS / name).read_bytes()).hexdigest() == digest

@@ -1,0 +1,35 @@
+{
+ "name": "snapshot-descriptors/physical",
+ "status": "derived from the text; physical proposal vector, not conformance",
+ "note": "a segment of one label descriptor (kind 1), one postings descriptor (kind 2) and one catalog body, each a standalone role-2 frame whose predecessor is the opener. Payload pins are the P1 payload digests. Costs count the metadata bytes a query reads.",
+ "segment": "segment.bin",
+ "case": {
+  "frames": [
+   {
+    "name": "label",
+    "offset": 32,
+    "length": 167,
+    "payload_digest": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4"
+   },
+   {
+    "name": "postings",
+    "offset": 199,
+    "length": 139,
+    "payload_digest": "63ec46c373b009dd5e70f40a2ea965afe0acdd26b5a72e29876a280781ed4b0d"
+   },
+   {
+    "name": "catalog",
+    "offset": 338,
+    "length": 288,
+    "payload_digest": "cccfb3cb4ead9283e087ac830885b3da9716ed26a1a4289892fcb58bc72cf314"
+   }
+  ],
+  "cost": {
+   "core_only_metadata_bytes": 0,
+   "label_lookup_metadata_bytes": 455,
+   "text_search_metadata_bytes": 427,
+   "segment_bytes": 626,
+   "catalog_bytes": 288
+  }
+ }
+}

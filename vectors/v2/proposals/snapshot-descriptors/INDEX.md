@@ -35,3 +35,8 @@ and none is listed in the corpus.
 | `release-card-matching-verified` | `exact` | a card for this binding lists a descriptor that is then verified (QM-7) |
 
 `python/tests/test_snapshot_descriptors.py` evaluates each case and checks each accelerator pair.
+
+`physical/` holds the byte vectors: `segment.bin` is a segment of one label descriptor (kind 1), one postings
+descriptor (kind 2) and one catalog body, each a role-2 frame. `physical/cases.json` gives the frame offsets, lengths,
+payload pins and the metadata bytes of each query class. `python/scripts/gen_snapshot_descriptor_vectors.py` generates
+them, and `python/tests/test_snapshot_descriptor_vectors.py` reproduces them byte for byte and checks the pins and costs.
