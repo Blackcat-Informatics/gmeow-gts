@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
@@ -19,7 +20,10 @@ from gts.v2 import (
 from gts.v2 import (
     evaluate_secure_acceptance as evaluate_candidate,
 )
+from gts.v2.content import read_content
+from gts.v2.reader import read_wire
 from gts.v2.secure_acceptance import (
+    _counted_positions,
     _evaluate_secure_observation,
     _SecureObservation,
 )
@@ -74,6 +78,33 @@ def _reader_config(
     return capacity, verifier
 
 
+def _recorded_counted_positions(
+    data: bytes, read_result: list[object]
+) -> tuple[tuple[int, ...], ...]:
+    capacity = read_result[3]
+    assert isinstance(capacity, list)
+    wire = read_wire(
+        data,
+        items_per_read=capacity[5],
+        stored_bytes_per_frame=capacity[0],
+        decoded_bytes_per_frame=capacity[1],
+        decoded_bytes_per_read=capacity[4],
+        first_and_second=read_result[0] == 2,
+    )
+    result: list[tuple[int, ...]] = []
+    for segment in wire.segments:
+        ordinary_position = 0
+        counted: list[int] = []
+        for frame in segment.frames:
+            if frame.transparent or frame.link.effective_identifier is None:
+                continue
+            if frame.frame_type != 15:
+                counted.append(ordinary_position)
+            ordinary_position += 1
+        result.append(tuple(counted))
+    return tuple(result)
+
+
 def evaluate_secure_acceptance(
     data: bytes,
     read_result: object,
@@ -84,6 +115,7 @@ def evaluate_secure_acceptance(
     observed_length: int | None = None,
     observed_digest: bytes | None = None,
     observation_data: bytes | None = None,
+    counted_positions: tuple[tuple[int, ...], ...] | None = None,
 ):
     assert isinstance(read_result, list)
     bound_data = data if observation_data is None else observation_data
@@ -101,6 +133,11 @@ def evaluate_secure_acceptance(
             access=read_result[3][9],
             end=True if stream_end is None else stream_end,
             file_result=read_result[6],
+            counted_positions=(
+                _recorded_counted_positions(bound_data, read_result)
+                if counted_positions is None
+                else counted_positions
+            ),
         ),
         policy,
         checkpoint,
@@ -127,6 +164,56 @@ def test_complete_exact_checkpoint_and_two_required_signers_are_accepted() -> No
     assert result.visibility == "meets"
     assert result.sealed_content == "meets"
     assert result.checkpoint == "matches"
+    assert result.findings == ()
+
+
+def test_counted_positions_keep_index_ordinal_gap_before_commit() -> None:
+    data, read_result = _case("P1", "resync-cosigned-not-scanned")
+    capacity, verifier = _reader_config(read_result)
+
+    read = read_content(data, capacity, verifier=verifier)
+
+    assert _counted_positions(read) == ((0, 1, 3),)
+
+
+def test_counted_positions_exclude_frame_without_effective_identifier() -> None:
+    data, read_result = _case("P1", "identifier-ill-typed-identity-ill-typed")
+    capacity, verifier = _reader_config(read_result)
+
+    read = read_content(data, capacity, verifier=verifier)
+
+    assert _counted_positions(read) == ((0, 1, 2),)
+
+
+def test_intermediate_index_does_not_inflate_authenticated_frame_count() -> None:
+    data, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
+    read_result = copy.deepcopy(read_result)
+    segment = read_result[6][1][0]
+    frames = segment[16]
+    index = copy.deepcopy(frames[0])
+    index[0] = 2
+    index[3] = [2, 15]
+    index[7] = []
+    frames[1][0] = 3
+    for signature in frames[1][7]:
+        signature[5] = 3
+    frames.insert(1, index)
+    segment[10] = 3
+    segment[11] = 3
+    segment[12] = 2
+    policy = _policy(KEY_A, KEY_B)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+        counted_positions=((0, 2),),
+    )
+
+    assert result.decision == "accepted"
+    assert result.integrity == "meets"
+    assert result.deployment_trust == "meets"
     assert result.findings == ()
 
 

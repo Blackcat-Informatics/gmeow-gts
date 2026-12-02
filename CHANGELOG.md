@@ -29,8 +29,9 @@ Package release numbers below identify the software being released.
   acceptable algorithms; the result separately reports integrity, cryptographic validity, deployment trust, visibility, sealed
   content and checkpoint equality. The whole or forward reader binds its result and byte position to a digest computed in the
   same session; equal lengths alone do not establish provenance. Empty-input and suppression-only cases keep each dimension
-  independent. The Python v2 `evaluate_secure_acceptance` reads the candidate itself rather than accepting an independently
-  decoded result; `secure_acceptance_checkpoint` implements the matching checkpoint construction.
+  independent. Committed authentication applies the ordinary-position boundary before excluding index frames. The Python v2
+  `evaluate_secure_acceptance` reads the candidate itself rather than accepting an independently decoded result;
+  `secure_acceptance_checkpoint` implements the matching checkpoint construction.
 
 ### Breaking changes
 

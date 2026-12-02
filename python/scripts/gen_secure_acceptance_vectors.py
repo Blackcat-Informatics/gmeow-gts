@@ -17,6 +17,7 @@ from gts.v2 import (
     encode_secure_acceptance,
     secure_acceptance_checkpoint,
 )
+from gts.v2.reader import read_wire
 from gts.v2.secure_acceptance import _evaluate_secure_observation, _SecureObservation
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +52,34 @@ class Source:
         return data, read_result, relative
 
 
+def _counted_positions(
+    data: bytes, read_result: list[object]
+) -> tuple[tuple[int, ...], ...]:
+    capacity = read_result[3]
+    if not isinstance(capacity, list):
+        raise ValueError("source read_result has no capacity record")
+    wire = read_wire(
+        data,
+        items_per_read=capacity[5],
+        stored_bytes_per_frame=capacity[0],
+        decoded_bytes_per_frame=capacity[1],
+        decoded_bytes_per_read=capacity[4],
+        first_and_second=read_result[0] == 2,
+    )
+    result: list[tuple[int, ...]] = []
+    for segment in wire.segments:
+        ordinary_position = 0
+        counted: list[int] = []
+        for frame in segment.frames:
+            if frame.transparent or frame.link.effective_identifier is None:
+                continue
+            if frame.frame_type != 15:
+                counted.append(ordinary_position)
+            ordinary_position += 1
+        result.append(tuple(counted))
+    return tuple(result)
+
+
 def _case(
     label: str,
     source: Source,
@@ -83,6 +112,7 @@ def _case(
             access=capacity_record[9],
             end=True if stream_end is None else stream_end,
             file_result=read_result[6],
+            counted_positions=_counted_positions(observed_data, read_result),
         ),
         policy,
         checkpoint,

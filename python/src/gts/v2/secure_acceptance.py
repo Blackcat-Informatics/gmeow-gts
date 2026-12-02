@@ -11,7 +11,7 @@ from typing import Literal
 import cbor2
 from blake3 import blake3
 
-from .content import ContentCapacity, read_content
+from .content import ContentCapacity, ContentRead, read_content
 from .read_encoding import encode_file
 from .signatures import SignatureVerifier
 from .typed_file import file_result
@@ -98,6 +98,7 @@ class _SecureObservation:
     access: int
     end: bool
     file_result: object
+    counted_positions: tuple[tuple[int, ...], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +188,7 @@ def evaluate_secure_acceptance(
             access=1,
             end=True,
             file_result=encoded_file,
+            counted_positions=_counted_positions(read),
         ),
         policy,
         expected_checkpoint,
@@ -251,6 +253,8 @@ def _evaluate_secure_observation(
         end = _uint(encoded_file[5], "file_result.end")
         left_out = _uint(encoded_file[6], "file_result.left_out")
         visible = _sequence(encoded_file[4], "file_result.visible")
+        if len(observation.counted_positions) != len(segments):
+            raise ValueError("counted_positions")
     except (TypeError, ValueError):
         return _refusal("read_result_invalid")
 
@@ -275,10 +279,6 @@ def _evaluate_secure_observation(
             anchored = _uint(segment[10], "segment.anchored_frames")
             committed = _uint(segment[11], "segment.committed_frames")
             authenticated = _uint(segment[12], "segment.authenticated_frames")
-            transparent = frozenset(
-                _uint(position, "segment.transparent_frames")
-                for position in _sequence(segment[13], "segment.transparent_frames")
-            )
             frames = _sequence(segment[16], "segment.frames")
 
             if integrity != 1:
@@ -289,25 +289,23 @@ def _evaluate_secure_observation(
                 findings.append(
                     AcceptanceFinding("committed_history_detached", ordinal)
                 )
-            if authenticity != 1 or authenticated != committed:
+            counted_positions: list[int] = []
+            previous_position = -1
+            for raw_position in observation.counted_positions[ordinal]:
+                counted_position = _uint(raw_position, "counted_position")
+                if counted_position <= previous_position:
+                    raise ValueError("counted_positions")
+                counted_positions.append(counted_position)
+                previous_position = counted_position
+            required_positions = [
+                position for position in counted_positions if position < committed
+            ]
+            if authenticity != 1 or authenticated != len(required_positions):
                 trust_ok = False
                 findings.append(AcceptanceFinding("segment_not_authenticated", ordinal))
-
-            counted_positions: list[int] = []
-            ordinary_position = 0
-            for raw_frame in frames:
-                frame = _record(raw_frame, 11, "frame_result")
-                position = _uint(frame[0], "frame.position")
-                if position in transparent:
-                    continue
-                frame_type = _option_uint(frame[3], "frame.frame_type")
-                if frame_type != 15:
-                    counted_positions.append(ordinary_position)
-                ordinary_position += 1
-            if len(counted_positions) != committed:
+            if any(position >= committed for position in counted_positions):
                 integrity_ok = False
                 findings.append(AcceptanceFinding("uncommitted_tail", ordinal))
-            required_positions = counted_positions[:committed]
 
             valid_intervals: dict[bytes, list[tuple[int, int]]] = {
                 key_id: [] for key_id in required
@@ -408,6 +406,27 @@ def _evaluate_secure_observation(
         "matches" if checkpoint_ok else "differs",
         tuple(findings),
     )
+
+
+def _counted_positions(read: ContentRead) -> tuple[tuple[int, ...], ...]:
+    """Return counted ordinary positions from one live reader result.
+
+    ``committed_frames`` is an ordinary-position boundary, not the number of
+    counted frames: an intermediate index consumes a position but is omitted
+    from each returned tuple.
+    """
+    result: list[tuple[int, ...]] = []
+    for segment in read.wire.segments:
+        ordinary_position = 0
+        counted: list[int] = []
+        for frame in segment.frames:
+            if frame.transparent or frame.link.effective_identifier is None:
+                continue
+            if frame.frame_type != 15:
+                counted.append(ordinary_position)
+            ordinary_position += 1
+        result.append(tuple(counted))
+    return tuple(result)
 
 
 def encode_secure_acceptance(result: SecureAcceptanceResult) -> list[object]:
