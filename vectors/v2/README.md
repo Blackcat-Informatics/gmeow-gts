@@ -142,3 +142,5 @@ proposal is accepted, its vectors move into the directory of the part that adopt
 
 - [`proposals/queryable-snapshots`](proposals/queryable-snapshots/INDEX.md): certified, range-queryable snapshots of a graph
   state ([proposal](../../docs/proposals/GIP-queryable-snapshots.md)).
+- [Snapshot projection fidelity](proposals/snapshot-projection-fidelity/INDEX.md) covers the named source state, the bytewise
+  projection and strict RDF admission under the [fidelity proposal](../../docs/proposals/GIP-snapshot-projection-fidelity.md).

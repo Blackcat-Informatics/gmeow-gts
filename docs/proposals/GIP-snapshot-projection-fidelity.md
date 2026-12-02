@@ -1,5 +1,5 @@
 <!-- SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca> -->
-<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0 -->
 
 # GIP — Snapshot projection fidelity
 
@@ -7,11 +7,11 @@
 
 ## Source and projected identities
 
-The source of a view is the state selected under P3 §7.2, for the audience that can establish that state. A public consumer uses empty sealing input. A consumer seeking a richer result obtains the selected source under this same admission rule. A snapshot pin permits access to its projected rows. It cannot reconstruct an erased value or certify the fold's content digest.
+The source of a view is the state selected under P3 §7.2, for the audience that can establish that state. A public consumer uses empty sealing input. A consumer seeking a richer result obtains the selected source under this same admission rule. A snapshot pin permits access to its projected rows. Erased distinctions require access to the source.
 
 | View | Content and equality | Evidence returned with the view |
 | --- | --- | --- |
-| Selected source fold | The five components of P3 §5.1, including annotation counts, typed VALUES, bindings, the suppression set and the blob set. P3 §8.1 compares labelled sets up to a consistent blank-node renaming. | Source hash algorithm and commit identifier, audience, and the fold's content digest when available. An unavailable digest leaves digest equality undecided. The commit identifies the historical selection even when a different commit has equal content. |
+| Selected source fold | The five components of P3 §5.1, including annotation counts, typed VALUES, bindings, the suppression set and the blob set. Compare the components up to a consistent blank-node renaming. | Source hash algorithm, effective identifier of the naming commit and audience. P3 §7.2 leaves a state unlabelled. A separately reported P3 file-fold digest describes the file's fold at the recorded extent and coverage. Appending another segment can change it while preserving the selected state. |
 | Snapshot projection | The pair `(Q, G0)` from P3 §10a.1 for the selected `visible` or `whole` variant. Compare terms bytewise, including language texts and direction, and blank nodes up to consistent renaming across all graphs and nested terms. | Source selector, law, variant, audience and the P3 content digest of `IMPORT(Q, G0)`. Compute blank labels on this import. The snapshot identity additionally binds its physical layout. |
 | RDF 1.2 dataset | The admitted projection under RDF 1.2 dataset equality. Language tags compare ASCII case-insensitively, directions remain distinct, repeated equivalent quads coalesce, and explicitly empty named graphs remain present. | The input projection binding and the outcome of conversion below. The input digest still identifies the bytewise GTS projection. |
 
@@ -25,7 +25,7 @@ A publisher or local certifier producing a loss record MUST compute it from the 
 - Count selected reifier lines and annotation lines separately. Sum the counts on the selected annotation lines. Each line contributes one candidate quad. Count the candidate quads coalesced by set equality. The object of a reifier binding remains a triple term, even when nested. The conversion adds no assertion of that triple.
 - Count the source VALUES pairs, bindings, suppression entries and distinct folded blob entries. These components are available through the named source fold. Source dictionary IDs, original blank labels and encoding choices are outside projected equality.
 
-The counts describe the conversion. They are insufficient to invert it. For example, two states can differ in one annotation count and have different fold digests, equal projected datasets and different source selectors.
+The counts describe the conversion. They are insufficient to invert it. For example, two states can differ in one annotation count and have equal projected datasets and different source selectors. If separate complete files contain just those respective states, their file-fold digests distinguish the counts.
 
 ## Strict RDF conversion
 
@@ -35,6 +35,6 @@ The deterministic strict conversion chooses ASCII lowercase for each well-formed
 
 ## Conformance and implementation
 
-The [fidelity cases](../../vectors/v2/proposals/snapshot-projection-fidelity/cases.json) use committed GTS inputs. Their source and projection digests exercise the distinct equality laws. The shared-blank and nested-term cases also use the existing snapshot and P3 inputs. An implementation records the selected view with its outcome. Cross-engine verification compares a whole-state projection and its labelled import against each expected digest. The strict conversion cases additionally check normalization, refusal and named graph inventory. Rebuilding an import uses the caller's P3 labelling capacity. A refusal produces no certified digest.
+The [fidelity cases](../../vectors/v2/proposals/snapshot-projection-fidelity/cases.json) use committed GTS inputs. Each case names the selected commit and records a separate file-fold digest and projected dataset digest. The historical case appends a second segment and selects the original commit. The shared-blank and nested-term cases also use the existing snapshot and P3 inputs. An implementation records the selected view with its outcome. Cross-engine verification checks the labelled import of the named state against the dataset digest. Compare the file-fold digest only with a whole read covering the recorded file's complete content. The strict conversion cases additionally check normalization, refusal and named graph inventory. Rebuilding an import uses the caller's P3 labelling capacity. A refusal produces no certified digest.
 
 This proposal adds consumer rules and proposal cases. It leaves encoded snapshots, existing corpus expectations and package interfaces compatible. It changes neither the GTS wire grammar nor the P6 signature preimage. Promotion follows adoption of the corresponding snapshot claim. A second richer snapshot codec would duplicate the existing state fold and require independent proof that it preserves all five components.
