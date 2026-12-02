@@ -7,6 +7,8 @@
 
 P10 §9 defines shard membership and set-wide reconstruction. P10 §10 defines a P6 derivation assertion for the offered layout and a separate checkpoint for the caller-selected release. [Shard sets](../v2/P10.md#9-immutable-shard-sets) · [Authority](../v2/P10.md#10-derivation-and-release-checkpoints)
 
+The [recipient amendment](GIP-snapshot-recipient.md) specifies per-audience source visibility, private discovery, sealed query evidence and cache isolation under P8.
+
 ## Qualification
 
 The public native claim covers bounded discovery, dictionary lookup, graph inventory, ordered scans and the result rules above. Record the implemented revision, claim, capacity, audience, source selector and trust input. Qualify independently produced files in both directions for a match, a verified absence, and the same query with its deciding extent withheld. Cover a non-seekable output, fragmented input and an incomplete close. For release-scoped discovery, resolve an operation from its RDF card to the module asset bound in the selected P3 state. The physical transcript must show that this lookup completes before the host fetches any executable bytes. Recipient views additionally qualify the P8 disclosure boundary for authorized readers and outsiders.

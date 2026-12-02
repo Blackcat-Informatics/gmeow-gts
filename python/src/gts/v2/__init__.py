@@ -34,10 +34,21 @@ from .safe_extraction import (
     check_resolution_step,
     preflight_extraction,
 )
+from .secure_acceptance import (
+    AcceptanceFinding,
+    SecureAcceptancePolicy,
+    SecureAcceptanceResult,
+    SecureForwardObservation,
+    SecureWholeObservation,
+    encode_secure_acceptance,
+    evaluate_secure_acceptance,
+    secure_acceptance_checkpoint,
+)
 
 __all__ = [
     "ContentCapacity",
     "ContentRead",
+    "AcceptanceFinding",
     "ConversionCapacity",
     "ConversionProof",
     "ConversionStop",
@@ -62,6 +73,10 @@ __all__ = [
     "PublicationAuthority",
     "PublicationPrimitives",
     "PublicationSnapshot",
+    "SecureAcceptancePolicy",
+    "SecureAcceptanceResult",
+    "SecureForwardObservation",
+    "SecureWholeObservation",
     "WireFrame",
     "WireRead",
     "WireSegment",
@@ -72,9 +87,12 @@ __all__ = [
     "decode_header",
     "encode_header",
     "encode_plain_frame",
+    "encode_secure_acceptance",
+    "evaluate_secure_acceptance",
     "generation_field",
     "item_end",
     "read_content",
     "read_wire",
     "preflight_extraction",
+    "secure_acceptance_checkpoint",
 ]

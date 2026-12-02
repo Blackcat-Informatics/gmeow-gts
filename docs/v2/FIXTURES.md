@@ -1428,3 +1428,18 @@ other side. The second shows that the rule refuses no more than it says.
 | `P3`: an ill-typed literal is a literal of RDF | FX-018 | `P3/project/not-rdf-texts` |
 | `PF-container`: no status when no response was received | FX-085 | `PF-container/container-observation-status-typed` |
 | `P3`, `P7`: equal folds can differ in what the read holds | FX-016 | `P3/content-digest-lines-only` |
+
+## 21. Secure application acceptance
+
+### FX-108 Exact checkpoint and composed security dimensions
+
+- Input: the P7 `read_result`, exact candidate bytes, a version 1 secure policy and an externally supplied exact-byte checkpoint.
+- Cases: an accepted object with two required signers; the same commit with one required co-signature stripped; an intact earlier
+  object checked against the checkpoint of a later object; a suffix after the authenticated commit; an appended unauthenticated
+  suppression; unopened sealed content; a valid signature under a held but untrusted key; signatures whose algorithm the policy
+  does not accept; and a nonfinal forward stream point.
+- Result: every case reports integrity, cryptographic validity, deployment trust, visibility, sealed content and checkpoint
+  equality separately. Only the first is `accepted`. The nonfinal stream is `refused`; the others are `rejected` in the affected
+  dimensions. The earlier object remains cryptographically valid and trusted but its checkpoint differs.
+- Rule: `P7`, "Secure acceptance of an authenticated checkpoint".
+- Corpus: `P7/secure-acceptance` is the case.

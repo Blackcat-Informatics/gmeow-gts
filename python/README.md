@@ -50,15 +50,24 @@ parity results. Use `gts.v2.read_content` for the content fold and canonical
 checks. When parity repair succeeds, `repaired_copy` contains the repaired
 bytes and the findings describe the original input.
 
+Both functions take `first_and_second`, which defaults to true because readers keep
+reading older generations: first-generation input opens as a `first_generation`
+decision for the legacy reader. With `first_and_second=False` it is refused as
+`unsupported_generation`.
+
 Use `gts.v2.preflight_extraction` to build the filesystem-free reference plan for PF-files safe host-extraction version `1`.
 It accepts `ExtractionEntry` values and an `ExtractionPolicy`, returns either a complete ordered `ExtractionPlan` or typed
 refusals, and never touches a destination. Platform adapters implement the section 7 handle-relative construction rules;
 `check_resolution_step` and `check_publication` expose the identity and atomic-publication decisions for adapter tests.
 
-Both functions take `first_and_second`, which defaults to true because readers keep
-reading older generations: first-generation input opens as a `first_generation`
-decision for the legacy reader. With `first_and_second=False` it is refused as
-`unsupported_generation`.
+Use `gts.v2.evaluate_secure_acceptance` to apply the strict P7 application
+decision to the exact candidate bytes and a `SecureWholeObservation` or
+`SecureForwardObservation` from that same read. Each observation binds the
+result to the number of candidate bytes it read; a forward observation also
+carries the stream point's end declaration. Supply a `SecureAcceptancePolicy`
+and a checkpoint obtained from an external authority; never derive the expected
+checkpoint from the candidate being judged. `encode_secure_acceptance` produces
+the normative result record.
 
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.
 
