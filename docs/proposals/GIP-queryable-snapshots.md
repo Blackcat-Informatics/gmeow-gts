@@ -80,6 +80,8 @@ The revision-1 native layout is a role-2 manifest with pageable dictionary and g
 
 **QS-6.** A certifier MUST independently rebuild the selected projection and verify the complete native layout against it. Check the dataset digest, dictionary rank bijection, graph inventory including empty names, every advertised order, all fences and counts, and full coverage without omitted or repeated entries. Physical page cuts may vary. Certification checks the rows, partitions and extents of the offered layout. A reader can use a local certification or an authorized certification for this binding and manifest pin. A signature's mathematical validity alone supplies no authority for that scope. A Merkle path to authentic bytes alone supplies no derivation evidence.
 
+The [immutable shard set extension](GIP-snapshot-shards.md) defines independently pinned members, a global graph inventory and blank mapping, partition coverage and certification of the complete set.
+
 ### 4.6 Query evidence
 
 **QS-7.** The deciding extents for a scan are those whose certified half-open key intervals intersect the requested key range. For an inclusive range `[a,b]` with `a ≤ b`, visit `[lo,hi)` exactly when `lo ≤ b` and `a < hi`, treating missing ends as unbounded. An exact fence excludes the child ending there for a point query. An independently verified dictionary miss or certified zero graph count can decide a query earlier. Preserve graph scope and apply all residual slot constraints to returned rows.
