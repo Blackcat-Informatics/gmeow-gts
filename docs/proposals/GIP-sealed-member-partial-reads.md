@@ -36,7 +36,8 @@ A conforming writer writes `first` equal to the ordinal of the previous member i
   is not a sealed frame.
 - A sealed frame is UNDER the key index that its `key_index` gives, judged on the envelope alone as `P8` section
   4.3 states, whatever its link, payload or outcome, and whether or not that index names an entry. A sealed frame
-  whose `content` gives no `key_index` is UNATTRIBUTED. Such a frame breaks the typing of `sealed_content` (`P8-19`); a frame is attributed whenever its `key_index` is readable.
+  whose `content` gives no `key_index` is UNATTRIBUTED. Such a frame breaks the typing of `sealed_content` (`P8-19`);
+  a frame is attributed whenever its `key_index` is readable.
 - A sealed frame is RESOLVED when it was opened to an inner frame: its opening passed steps 8 and 9 of `P8` section
   7.2 (`P8` section 6.7), whether or not a rule of step 10 then leaves the inner frame unfolded. Every other sealed
   frame is UNRESOLVED, whatever step ended its opening: not opened at step 1, 2, 3 or 4, ended at steps 6 to 9, or
@@ -67,7 +68,11 @@ For the segment, a reader holds `L`, the ordinal of the last unattributed sealed
 the kind, key index and ordinal of the last ordinary frame.
 
 The CANDIDATE `C` of `K` is the later of `U` and `L`, where `L` counts only when it is above `A`; `C` is none when
-neither is present. The counting start of `K` is `C`, or `A` when `C` is none. A reader applies a new `L` to the
+neither is present. The CANDIDATE WINDOW of `K` is the range of ordinals from `A` to `C`, both included, and it exists
+only when `C`
+is present. A `first` is placed when it lies in the window; with no candidate the only place is `A`, and with a
+candidate a `first` below `A` or above `C` is refused. The counting start of `K` is `C`, or `A` when `C` is none. A
+reader applies a new `L` to the
 counters of `K` when it next meets a frame under `K`: when `L` is above the counting start it holds for `K`, it sets
 the counting start to `L` and sets `n` and `s` to `0`. The counting start is therefore one more value per key
 index.
@@ -124,8 +129,10 @@ When `C` is present or `S` is set, the place or the cut of an admitted frame was
 reader holds; it is UNRESOLVED. An unresolved layout judgment is no claim: it gives no layout finding, adds nothing
 to the result, makes no claim that the layout of the frame was checked, and is discarded when the judgment of that
 frame ends. It does not suspend `P8-44` or the missing-run rule: a whole reader that opens every sealed frame under
-`K` still compares the claims of the admitted frame and still reports missing runs, even while `L` is present. When the
-neighbour is unresolved under `K` or unattributed, it stands after `A`, so `C` is present. When `C` is none and `S` is clear, the coverage is exactly the packs under `K` after `A`, all
+`K` still compares the claims of the admitted frame and still reports missing runs, even while `L` is present. When
+the
+neighbour is unresolved under `K` or unattributed, it stands after `A`, so `C` is present. When `C` is none and `S` is
+clear, the coverage is exactly the packs under `K` after `A`, all
 counted, and the cut is decided exactly as the unamended `P8-62` decides it. The second condition of CUT then
 restates the unamended condition that the coverage holds no pack; after NEIGHBOUR has passed, the neighbour is a
 counted pack after `A`, so that condition does not arise, and it is kept so that the rule states every condition.
@@ -156,15 +163,18 @@ both run the layout of `P8-62` (`P7` section 3.7, `R11` LAYOUT); the forward acc
 `P8-44` and makes no missing-run finding (`P7` section 3.7, `R19`). A whole read that opens every sealed frame of a
 key index runs both.
 
-1. A `first` above `0` that names no member index, with no candidate: the neighbour pack (COLLISION), a pack
-   between `A` and `F`, or a frame above the candidate window. Under the unamended rules the layout passes when the
+1. A `first` above `0` that names no member index and lies outside the placement of `P8-62`: the neighbour pack
+   (COLLISION); with no candidate, a pack between `A` and `F`; with a candidate `C`, a frame above `C`. A `first`
+   that names a pack between `A` and `C` is placed in the candidate window, is admitted unresolved and is not part
+   of this change. Under the unamended rules the layout passes when the
    coverage, the neighbour and the size do; a whole read then reports `index_claim_failed` with reason
    `sealed_members` at the position of `F`, the member index whose claim fails (`P8-44`), and compares the entries
    of `F`; a forward read reports nothing. Under this proposal both report `malformed_value` with reason
    `unordered_or_repeated` at `F`, and `F` is no member index. The position is unchanged; the code changes for a
    whole read, and the finding is new for a forward read.
 2. A `first` that names an earlier member index other than `A`, or a `first` of `0` when `A` is above `0`, with no
-   candidate. Under the unamended rules neither the layout nor the `first` clause of `P8-44` reports it. Under this
+   candidate; with a candidate, a `first` below `A`. Under the unamended rules neither the layout nor the `first`
+   clause of `P8-44` reports it. Under this
    proposal both accesses report `malformed_value` with reason `unordered_or_repeated` at `F`.
 3. The cascade. A frame that breaks the layout leaves `A` in place. A later index whose `first` names the broken
    frame is therefore refused by PLACE, and so is each index after it whose `first` names a refused index, until a
@@ -188,8 +198,10 @@ key index runs both.
    finding is added.
 
 7. A nontransparent frame with no effective identifier directly before an index. Under the unamended rules a sealed
-   frame of that kind whose `content` is well typed is judged on its envelope as a sealed frame under its key index, and
-   a frame that was not opened counts as a pack, so the index passes the neighbour condition. Under this proposal such a
+   frame of that kind whose `content` is well typed is judged on its envelope as a sealed frame under its key index,
+   and
+   a frame that was not opened counts as a pack, so the index passes the neighbour condition. Under this proposal such
+   a
    frame is no pack and breaks it, with `malformed_value` and the reason `unordered_or_repeated` at the index in both
    accesses. A frame of another type, or a sealed frame whose content is ill typed, broke the unamended condition and
    breaks this one.
@@ -250,7 +262,8 @@ Replacement:
 > `key_index` (`P8-19`) is UNATTRIBUTED. A sealed frame is RESOLVED when it was opened to an inner frame (6.7) and
 > UNRESOLVED otherwise, whatever step ended its opening. A resolved sealed frame of inner type `pack` is a PACK,
 > and its members are COUNTED when its inner frame passes the rules of step 10 of 7.2. A nontransparent frame with no
-> effective identifier (`P1`, 3.4) has no ordinal; it is an ordinary frame for the neighbour rule, being the neighbour of
+> effective identifier (`P1`, 3.4) has no ordinal; it is an ordinary frame for the neighbour rule, being the neighbour
+> of
 > the frame after it, and it is no pack, no unresolved sealed frame and no unattributed sealed frame, so that as a
 > neighbour it breaks the layout. No `first` names it, and it changes none of the values held below, the run counters
 > included. A transparent frame is passed over whether or not it has an effective identifier.
@@ -300,9 +313,9 @@ Replacement:
 > ordinal `L` of `P8-62` and the kind, key index and ordinal of the last ordinary frame, emptied at the next opener;
 > and the KEY INDEX SET,
 
-The retained tail of the item reads "the key table and the key index set both emptied at the next opener", so the
-key table, with the values under its entries, is emptied at the next opener, and the paragraph is retained word for
-word. Whether a judgment was unresolved is not held.
+The tail of the item is reworded to read "the key table and the key index set both emptied at the next opener", so the
+key table, with the values under its entries, is emptied at the next opener, and that wording is the whole text
+of the tail. Whether a judgment was unresolved is not held.
 
 ## Neighbouring cases
 
@@ -366,7 +379,7 @@ rules and checks that the traces marked below detect them.
 
 ## Physical qualification
 
-The traces above are logical. `vectors/v2/proposals/sealed-member-partial-reads/physical/cases.json` holds fifteen
+The traces above are logical. `vectors/v2/proposals/sealed-member-partial-reads/physical/cases.json` holds seventeen
 sealed segments under one segment key, written by `python/scripts/gen_sealed_member_vectors.py` and read by
 `python/tests/test_sealed_member_physical.py`. The input of a case of more than 1 MiB is not stored; its length and
 SHA-256 are recorded and the test regenerates it. Each case lists the findings of the opening of the sealed frames,
@@ -376,7 +389,8 @@ A segment is read with the wire reader of `gts.v2.reader` and then judged: whole
 cut at every item boundary, at three places inside every frame (one byte after its start, its middle and one byte
 before its end), and, for an input of fewer than 4096 bytes, every 7 bytes. A forward reader delivers a frame when
 the item after it has arrived, and the delivered frames of every prefix are equal to those of the whole read. The two
-accesses share one judgment, so their agreement on the opening findings, the index findings and the admissions holds by
+accesses share one judgment, so their agreement on the opening findings, the index findings and the admissions holds
+by
 construction once the delivered frames are shown identical to those of the whole read; the physical check is that
 identity, which is the wire classification that the transitions rely on. Only the whole read gives claims.
 
@@ -385,22 +399,30 @@ frame with a bogus entry in an admitted index, which a whole read fails and a fo
 frames before an index; a broken index that stays a non-boundary; an unresolved admission followed by a valid run; a
 collision with an unattributed predecessor; a count mismatch before a collision; a collision with the neighbour pack;
 a nontransparent frame with no effective identifier before an index and directly after the last pack, and a
-transparent one before an index; a frame with no effective identifier between two packs that together exceed `Nr`, which changes no counter; a keys
+transparent one before an index; a frame with no effective identifier between two packs that together exceed `Nr`,
+which changes no counter; a keys
 frame followed by an unattributed frame, which `P8-61` refuses before anything is opened; and the certain
-cut by counted packs after an unattributed frame, whose pack of `Nr` members is compressed inside the seal.
+cut by counted packs after an unattributed frame, whose pack of `Nr` members is compressed inside the seal; the
+certain cut after an unresolved frame under the key
+whose `first` lies inside the candidate window; and an index naming an index that the size bound refused, which
+place refuses in turn (visible change 3).
 
-The stored member-index vectors of `P8` give their recorded layout and claim findings under the adopted rule.
+The stored member-index vectors of `P8` give their recorded layout and claim findings under the adopted rule, and
+the two entries `p8-members-first-names-neighbour` and `p8-members-first-below-boundary` are also read forward under
+the three cut schedules, where they give the recorded layout findings.
 
 ## What is not verified
 
 The physical test reads every segment with a held credential for each key entry, so it does not exercise the
-missing-key outcome of `P8` section 7.2, step 3. Its opening gives the reason `wrong_length` to any list `content` that is not a
+missing-key outcome of `P8` section 7.2, step 3. Its opening gives the reason `wrong_length` to any list `content`
+that is not a
 typed three-element array, so it does not tell a wrong-typed field from a wrong length (`P8-19`); no case holds either
 distinction.
 
 The wire reader of the repository does not open sealed frames and has no forward mode. The physical test therefore
 holds its own opening of a sealed frame, written from `P8` section 7.2, and drives the repository wire reader with
 growing prefixes for the forward access. No engine implements the adopted judgment, and the traces and the physical
-cases have not been checked against a second reader. The reset of every value at each opener is not verified: every case is one segment, and the test
+cases have not been checked against a second reader. The reset of every value at each opener is not verified: every
+case is one segment, and the test
 reader looks at the first segment only. A clear transparent frame (a parity frame) before an index is not
 written by any case.

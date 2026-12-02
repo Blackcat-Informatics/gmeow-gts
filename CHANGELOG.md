@@ -191,20 +191,27 @@ Package release numbers below identify the software being released.
 ### Changed
 
 - P8-62 judges the layout of a sealed member index from a fixed amount of state per key index, so a forward reader holds
-  no per-pack member counts (P7 section 3.8 lists the state). A conforming writer's files are read as before. A reader
-  now reports `malformed_value` with `unordered_or_repeated` at an index in these cases:
-  - a nonzero `first` that names no member index (the neighbour pack, a pack between the last admitted index and the
-    frame, or a frame above the candidate window): the earlier text admitted the index, a whole read reported
-    `index_claim_failed` at it and a forward read reported nothing;
-  - a `first` that names an earlier member index other than the last admitted one, or a `first` of `0` when an index was
-    admitted before: the earlier text reported nothing in either access.
-  - After a refused index, a later index that names it, or whose `first` is the last admitted index when the refused one
-    broke the size bound, is refused too, where the earlier text admitted it with a claim failure at most.
-  - A size break is now certain from the counted packs after the last unresolved frame, where the earlier text did not
+  no per-pack member counts (P7 section 3.8 lists the state). A conforming writer's files are read as before. The
+  earlier text made no finding on the `first` of an index itself: it counted every pack from `first` and judged that
+  coverage by size and, in a whole read, by its claims. Over more than `Nr` members spread over more than one pack, both
+  accesses reported `malformed_value` with `unordered_or_repeated`, and a whole read reported `index_claim_failed` for
+  members that the entries did not list. A reader now judges `first` itself, and it reports `malformed_value` with
+  `unordered_or_repeated` at an index in the first two cases below, where it names a candidate window `[A, C]` of the
+  ordinals from the last admitted index `A` to the last unresolved or unattributed frame `C`. With no candidate, a
+  `first` other than `A` is refused; with a candidate, a `first` below `A` or above `C` is refused, and a `first` inside
+  the window is admitted without a finding.
+  - A nonzero `first` that names no member index and lies outside the placement (the neighbour pack; with no
+    candidate, a pack between `A` and the frame; with a candidate, a frame above `C`): the earlier text admitted the
+    index, a whole read reported `index_claim_failed` at it and a forward read reported nothing.
+  - A `first` that names an earlier member index other than `A`, a `first` of `0` when an index was admitted before, or,
+    with a candidate, a `first` below `A`: the earlier text reported nothing in either access.
+  - A cascade after a refused index: a later index that names it, or whose `first` is `A` when the refused one broke
+    the size bound, is refused too, where the earlier text admitted it with a claim failure at most.
+  - A size break is certain from the counted packs after the last unresolved frame, where the earlier text did not
     judge the size while a frame under the key was not opened.
-  - An unattributed sealed frame is now a candidate for every key index, so a size finding that needs packs before it
-    is no longer made, and an unattributed neighbour no longer breaks the layout.
-  - A sealed frame with well-typed content and no effective identifier now breaks the neighbour condition.
+  - An unattributed sealed frame is a candidate for every key index, so a size finding that needs packs before it is
+    no longer made, and an unattributed neighbour no longer breaks the layout.
+  - A sealed frame with well-typed content and no effective identifier breaks the neighbour condition.
 
   The corpus entries `p8-members-first-names-neighbour` and `p8-members-first-below-boundary` are new, and the recorded
   results of `p8-members` and `p8-members-lookup` are corrected: both indexes of each are admitted.

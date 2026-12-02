@@ -170,3 +170,56 @@ def test_recorded_frame_extents_are_those_of_the_wire_reader(name: str) -> None:
         (p, items[p].offset, items[p].end - items[p].offset)
         for p in range(1, len(items))
     ]
+
+
+NEW_ENTRIES = ["p8-members-first-names-neighbour", "p8-members-first-below-boundary"]
+
+
+@pytest.mark.parametrize("name", NEW_ENTRIES)
+def test_new_corpus_entries_read_forward_give_their_recorded_layout_findings(
+    name: str,
+) -> None:
+    """A forward read refuses the same index as the whole read, at every cut.
+
+    The recorded result lists the refused index with `unordered_or_repeated`, and
+    only the whole read adds claims, so the forward findings are the recorded layout
+    findings. The cuts are the item boundaries, three places inside every item and a
+    stride of 7 bytes.
+    """
+    case = json.loads((P8 / f"{name}.json").read_bytes())["cases"][0]
+    keys = {
+        bytes.fromhex(k["key_id"]): bytes.fromhex(k["segment_key"])
+        for k in case["read"]["sealing_input"]["segment_keys"]
+    }
+    data = (P8 / case["input_file"]).read_bytes()
+    cap = case["capacity"]
+    wire = read_wire(
+        data,
+        **{
+            k: cap[k]
+            for k in (
+                "items_per_read",
+                "stored_bytes_per_frame",
+                "decoded_bytes_per_frame",
+                "decoded_bytes_per_read",
+            )
+        },
+    )
+    spans = [(i.offset, i.end) for i in wire.segments[0].items]
+    inside = []
+    for start, end in spans[1:]:
+        inside += [start + 1, (start + end) // 2, end - 1]
+    schedule = {
+        "items": [end for _start, end in spans[:-1]],
+        "inside": sorted({*inside, *(end for _start, end in spans[:-1])}),
+        "stride": list(range(1, len(data), 7)),
+    }
+    expected = [
+        (position, reason)
+        for position, reason, code in recorded_index_findings(case)
+        if code == 7
+    ]
+    assert expected, name
+    for label, cuts in schedule.items():
+        got = read(data, cap, keys, cuts)
+        assert [(f["position"], f["reason"]) for f in got.index] == expected, label

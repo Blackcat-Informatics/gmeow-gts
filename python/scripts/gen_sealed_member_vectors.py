@@ -605,6 +605,63 @@ def case_certain_cut(seg: Seg) -> dict[str, Any]:
     }
 
 
+def case_cascade_after_size(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    big = [b"a"] * NR
+    pack = seg.pack(big, compress=True, label=f"pack of {NR} members (Nr)")
+    seg.pack(ONE_B)
+    refused = seg.index(0, [])
+    named = seg.index(refused, [])
+    seg.commit()
+    return {
+        "trace": None,
+        "note": (
+            "a pack of Nr members, a pack of one member, an index with first 0 and "
+            "no entry, and an index whose first names the one before: the first "
+            "index is refused on the size bound and stays no boundary, so the second "
+            "names a frame that is not the last admitted index and is refused by "
+            "place; a whole read also fails the missing-run claim at the pack of Nr "
+            "members, whose run the next pack ends"
+        ),
+        "expect": {
+            "opening": [],
+            "index": [
+                finding(seg, refused, "malformed_value", "unordered_or_repeated"),
+                finding(seg, named, "malformed_value", "unordered_or_repeated"),
+            ],
+            "admitted": [],
+            "claims": [finding(seg, pack, "index_claim_failed", "sealed_members")],
+        },
+    }
+
+
+def case_certain_cut_after_unresolved(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    lost = seg.pack(ONE_A, tamper=True, label="pack, ciphertext changed")
+    big = [b"a"] * NR
+    seg.pack(big, compress=True, label=f"pack of {NR} members (Nr)")
+    seg.pack(ONE_B)
+    index = seg.index(0, [])
+    seg.commit()
+    return {
+        "trace": None,
+        "note": (
+            "a frame under the key that does not open, a pack of Nr members, a pack "
+            "of one member and an index with first 0 and no entry: first 0 lies in "
+            "the window from the last admitted index to the unresolved frame, but "
+            "the two counted packs after the unresolved frame exceed Nr, so both "
+            "accesses refuse the index for layout; a whole read makes no claim for "
+            "a key with a frame it did not open"
+        ),
+        "expect": {
+            "opening": [finding(seg, lost, "seal_failed", "aead")],
+            "index": [finding(seg, index, "malformed_value", "unordered_or_repeated")],
+            "admitted": [],
+            "claims": [],
+        },
+    }
+
+
 CASES: dict[str, Callable[[Seg], dict[str, Any]]] = {
     "two-runs-at-the-bound": case_two_runs,
     "unattributed-frame-named-by-first": case_unattributed_names_first,
@@ -625,6 +682,8 @@ CASES: dict[str, Callable[[Seg], dict[str, Any]]] = {
         case_no_identifier_between_packs
     ),
     "unattributed-frame-before-an-oversized-run": case_certain_cut,
+    "index-naming-an-index-refused-by-size": case_cascade_after_size,
+    "oversized-run-after-an-unresolved-frame": case_certain_cut_after_unresolved,
 }
 
 
@@ -647,11 +706,11 @@ WHOLE_CAPACITY = [67108864, 67108864, 0, 67108864, 68719476736, 67108864]
 WHOLE_CAPACITY += [137438953472] * 3 + [1]
 
 
-def corpus_result(seg: Seg, broken_ordinal: int, broken_claim: bool) -> bytes:
+def corpus_result(seg: Seg, broken_ordinal: int) -> bytes:
     """The typed read result of a segment with one frame refused by `P8-62`.
 
-    `broken_claim` is false for the adopted rule: the refused index is opaque with
-    `unordered_or_repeated`, counted in `unopened_sealed` and `left_out`.
+    The refused index is opaque with `unordered_or_repeated`, counted in
+    `unopened_sealed` and `left_out`.
     """
     frames: list[list[Any]] = []
     count = len(seg.items) - 1
@@ -704,7 +763,7 @@ def corpus_entry(
     seg = Seg(registry=2)
     seg.keys()
     broken = build(seg)
-    result = corpus_result(seg, broken, False)
+    result = corpus_result(seg, broken)
     case = {
         "label": "",
         "input_file": f"{name}.bin",

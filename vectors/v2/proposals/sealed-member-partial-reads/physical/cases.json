@@ -949,6 +949,148 @@
    "name": "unattributed-frame-before-an-oversized-run",
    "note": "an unattributed frame, a pack of Nr members, a pack of one member and an index with first 0 and no entry: the counted packs after the unattributed frame alone exceed Nr, so both accesses refuse the index for layout; a whole read also fails the missing-run claim at the pack of Nr members, whose run the next pack ends",
    "trace": "certain-break-from-counted-packs-after-unattributed"
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "claims": [
+     {
+      "code": "index_claim_failed",
+      "ordinal": 1,
+      "position": 2,
+      "reason": "sealed_members"
+     }
+    ],
+    "index": [
+     {
+      "code": "malformed_value",
+      "ordinal": 3,
+      "position": 4,
+      "reason": "unordered_or_repeated"
+     },
+     {
+      "code": "malformed_value",
+      "ordinal": 4,
+      "position": 5,
+      "reason": "unordered_or_repeated"
+     }
+    ],
+    "opening": []
+   },
+   "input": {
+    "file": "index-naming-an-index-refused-by-size.bin",
+    "length": 4810,
+    "sha256": "1532bbfc78b3222a9af00e672fb35f32488bcaffe3584984a5463195328843fe"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     4121
+    ],
+    [
+     4121,
+     4342
+    ],
+    [
+     4342,
+     4519
+    ],
+    [
+     4519,
+     4696
+    ],
+    [
+     4696,
+     4810
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 1048576 members (Nr)",
+    "2 pack of 1 member(s)",
+    "3 member index, first 0",
+    "4 member index, first 3",
+    "5 commit"
+   ],
+   "name": "index-naming-an-index-refused-by-size",
+   "note": "a pack of Nr members, a pack of one member, an index with first 0 and no entry, and an index whose first names the one before: the first index is refused on the size bound and stays no boundary, so the second names a frame that is not the last admitted index and is refused by place; a whole read also fails the missing-run claim at the pack of Nr members, whose run the next pack ends",
+   "trace": null
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "claims": [],
+    "index": [
+     {
+      "code": "malformed_value",
+      "ordinal": 4,
+      "position": 5,
+      "reason": "unordered_or_repeated"
+     }
+    ],
+    "opening": [
+     {
+      "code": "seal_failed",
+      "ordinal": 1,
+      "position": 2,
+      "reason": "aead"
+     }
+    ]
+   },
+   "input": {
+    "file": "oversized-run-after-an-unresolved-frame.bin",
+    "length": 4854,
+    "sha256": "e6dc11baa96f01e20ac9c1ad525c9d5ef5335504f9248d8381e37e21a2b8481c"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     367
+    ],
+    [
+     367,
+     4342
+    ],
+    [
+     4342,
+     4563
+    ],
+    [
+     4563,
+     4740
+    ],
+    [
+     4740,
+     4854
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack, ciphertext changed",
+    "2 pack of 1048576 members (Nr)",
+    "3 pack of 1 member(s)",
+    "4 member index, first 0",
+    "5 commit"
+   ],
+   "name": "oversized-run-after-an-unresolved-frame",
+   "note": "a frame under the key that does not open, a pack of Nr members, a pack of one member and an index with first 0 and no entry: first 0 lies in the window from the last admitted index to the unresolved frame, but the two counted packs after the unresolved frame exceed Nr, so both accesses refuse the index for layout; a whole read makes no claim for a key with a frame it did not open",
+   "trace": null
   }
  ],
  "name": "sealed-member-partial-reads/physical",
