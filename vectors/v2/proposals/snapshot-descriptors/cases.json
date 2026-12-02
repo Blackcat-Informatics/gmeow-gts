@@ -1,33 +1,34 @@
 {
  "name": "snapshot-descriptors",
- "status": "derived from the text; logical qualification of a proposal, not a byte vector and not a conformance claim",
- "section": "GIP-snapshot-descriptors.md, QM-1 to QM-7 and QM-C1, QM-C2",
+ "status": "derived from the text; logical qualification of a proposal, not a physical byte vector and not a conformance claim",
+ "section": "GIP-snapshot-descriptors.md, QM-2 to QM-11, QM-C1 and QM-C2",
  "bindings": {
   "B1": {
    "source": "s1",
-   "projection_root": "p1",
    "variant": 1,
    "audience": 1,
+   "dataset": "d1",
    "manifest": "m1"
   },
   "B2": {
    "source": "s1",
-   "projection_root": "p1",
    "variant": 1,
    "audience": 1,
+   "dataset": "d1",
    "manifest": "m2"
   }
  },
- "note": "each case states its descriptors, the card if any, the core scan result and the expected outcome. Coverage codes: 1 certified exclusion, 2 candidate only, 3 estimate only, 4 certified count bound. Query classes: 1 pattern scan, 2 label lookup, 3 text search, 4 count.",
+ "note": "coverage codes: 1 certified exclusion, 2 candidate only, 3 estimate only, 4 certified count bound. Query classes: 1 pattern scan, 2 label lookup, 3 text search, 4 count, 5 graph summary, 6 existence. verified and attested state that the coverage law was checked or is covered by a scoped attestation. covers_query states that a verified exclusion covers the whole queried extent.",
  "cases": [
   {
-   "name": "label-prefix-accepted",
-   "note": "an advisory label index whose candidates are verified against the complete core scan",
+   "name": "label-prefix-verified-candidates",
+   "note": "advisory candidates verified against a complete core scan",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D1",
      "kind": 1,
+     "revision": 1,
      "requirement": 2,
      "serves": [
       1,
@@ -36,10 +37,14 @@
      "coverage": 2,
      "binding": "B1",
      "payload": "ok",
+     "verified": true,
+     "attested": false,
      "candidates": [
       "r1",
       "r3"
-     ]
+     ],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -53,6 +58,7 @@
    "disabled": [],
    "expected": {
     "outcome": "exact",
+    "value": null,
     "rows": [
      "r1",
      "r2"
@@ -67,12 +73,13 @@
   },
   {
    "name": "label-prefix-disabled",
-   "note": "the same case with the accelerator disabled; the exact rows are equal (QM-C1)",
+   "note": "the same case disabled; exact rows equal (QM-C1)",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D1",
      "kind": 1,
+     "revision": 1,
      "requirement": 2,
      "serves": [
       1,
@@ -81,10 +88,14 @@
      "coverage": 2,
      "binding": "B1",
      "payload": "ok",
+     "verified": true,
+     "attested": false,
      "candidates": [
       "r1",
       "r3"
-     ]
+     ],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -100,6 +111,7 @@
    ],
    "expected": {
     "outcome": "exact",
+    "value": null,
     "rows": [
      "r1",
      "r2"
@@ -109,16 +121,17 @@
     "lower_bound": null,
     "upper_bound": null
    },
-   "compare_with": "label-prefix-accepted"
+   "compare_with": "label-prefix-verified-candidates"
   },
   {
-   "name": "unknown-advisory-ignored",
-   "note": "an unknown advisory kind is ignored and reported",
+   "name": "unknown-kind-advisory-ignored",
+   "note": "an unknown kind is ignored and reported",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D2",
      "kind": 9,
+     "revision": 1,
      "requirement": 2,
      "serves": [
       1
@@ -126,7 +139,11 @@
      "coverage": 2,
      "binding": "B1",
      "payload": "ok",
-     "candidates": []
+     "verified": false,
+     "attested": false,
+     "candidates": [],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -139,6 +156,7 @@
    "disabled": [],
    "expected": {
     "outcome": "exact",
+    "value": null,
     "rows": [
      "r1"
     ],
@@ -151,13 +169,14 @@
    }
   },
   {
-   "name": "unknown-required-text-unsupported",
-   "note": "an unknown required kind is unsupported for the classes it serves",
+   "name": "unknown-revision-required-unsupported",
+   "note": "an unknown revision is unsupported, not a mismatch (QM-2, QM-3)",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D2",
-     "kind": 9,
+     "kind": 1,
+     "revision": 9,
      "requirement": 1,
      "serves": [
       3
@@ -165,7 +184,11 @@
      "coverage": 2,
      "binding": "B1",
      "payload": "ok",
-     "candidates": []
+     "verified": false,
+     "attested": false,
+     "candidates": [],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -178,10 +201,11 @@
    "disabled": [],
    "expected": {
     "outcome": "unsupported",
+    "value": null,
     "rows": null,
     "used": [],
     "findings": [
-     "unknown"
+     "unsupported"
     ],
     "lower_bound": null,
     "upper_bound": null
@@ -189,12 +213,13 @@
   },
   {
    "name": "unknown-required-other-class-exact",
-   "note": "the same required kind does not block a class it does not serve",
+   "note": "the same required descriptor does not block a class it does not serve",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D2",
      "kind": 9,
+     "revision": 1,
      "requirement": 1,
      "serves": [
       3
@@ -202,7 +227,11 @@
      "coverage": 2,
      "binding": "B1",
      "payload": "ok",
-     "candidates": []
+     "verified": false,
+     "attested": false,
+     "candidates": [],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -215,6 +244,7 @@
    "disabled": [],
    "expected": {
     "outcome": "exact",
+    "value": null,
     "rows": [
      "r1"
     ],
@@ -227,13 +257,14 @@
    }
   },
   {
-   "name": "wrong-binding-required-unsupported",
-   "note": "a required descriptor bound to another manifest blocks its class",
+   "name": "true-mismatch-required-unsupported",
+   "note": "a binding that differs in a field is a mismatch that blocks its class",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D3",
      "kind": 2,
+     "revision": 1,
      "requirement": 1,
      "serves": [
       3
@@ -241,9 +272,13 @@
      "coverage": 2,
      "binding": "B2",
      "payload": "ok",
+     "verified": false,
+     "attested": false,
      "candidates": [
       "r9"
-     ]
+     ],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -256,6 +291,7 @@
    "disabled": [],
    "expected": {
     "outcome": "unsupported",
+    "value": null,
     "rows": null,
     "used": [],
     "findings": [
@@ -266,13 +302,14 @@
    }
   },
   {
-   "name": "wrong-binding-advisory-ignored",
+   "name": "true-mismatch-advisory-ignored",
    "note": "a foreign advisory descriptor is never used",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D3",
      "kind": 2,
+     "revision": 1,
      "requirement": 2,
      "serves": [
       3
@@ -280,9 +317,13 @@
      "coverage": 2,
      "binding": "B2",
      "payload": "ok",
+     "verified": false,
+     "attested": false,
      "candidates": [
       "r9"
-     ]
+     ],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -295,6 +336,7 @@
    "disabled": [],
    "expected": {
     "outcome": "exact",
+    "value": null,
     "rows": [
      "r1"
     ],
@@ -307,13 +349,157 @@
    }
   },
   {
+   "name": "authentic-exclusion-unverified",
+   "note": "an exclusion that is neither verified nor attested is not used (QM-4)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D5",
+     "kind": 1,
+     "revision": 1,
+     "requirement": 2,
+     "serves": [
+      1
+     ],
+     "coverage": 1,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": false,
+     "attested": false,
+     "candidates": [
+      "r1"
+     ],
+     "witnesses": [],
+     "covers_query": false
+    }
+   ],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": null,
+    "rows": [
+     "r1",
+     "r2"
+    ],
+    "used": [],
+    "findings": [
+     "unverified"
+    ],
+    "lower_bound": null,
+    "upper_bound": null
+   }
+  },
+  {
+   "name": "verified-exclusion-used",
+   "note": "a verified exclusion agrees with the core scan and prunes its candidates",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D5",
+     "kind": 1,
+     "revision": 1,
+     "requirement": 2,
+     "serves": [
+      1
+     ],
+     "coverage": 1,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [
+      "r1"
+     ],
+     "witnesses": [],
+     "covers_query": false
+    }
+   ],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": null,
+    "rows": [
+     "r1"
+    ],
+    "used": [
+     "D5"
+    ],
+    "findings": [],
+    "lower_bound": null,
+    "upper_bound": null
+   }
+  },
+  {
+   "name": "attested-exclusion-used",
+   "note": "a scoped attestation that covers the law is accepted (QM-4)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D5",
+     "kind": 1,
+     "revision": 1,
+     "requirement": 2,
+     "serves": [
+      1
+     ],
+     "coverage": 1,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": false,
+     "attested": true,
+     "candidates": [
+      "r1"
+     ],
+     "witnesses": [],
+     "covers_query": false
+    }
+   ],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": null,
+    "rows": [
+     "r1"
+    ],
+    "used": [
+     "D5"
+    ],
+    "findings": [],
+    "lower_bound": null,
+    "upper_bound": null
+   }
+  },
+  {
    "name": "approximate-candidates-cannot-exclude",
-   "note": "postings that miss r2 cannot remove it from the complete core result",
+   "note": "candidates that miss r2 do not remove it (QM-4a)",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D4",
      "kind": 2,
+     "revision": 1,
      "requirement": 2,
      "serves": [
       3
@@ -321,9 +507,13 @@
      "coverage": 2,
      "binding": "B1",
      "payload": "ok",
+     "verified": false,
+     "attested": false,
      "candidates": [
       "r1"
-     ]
+     ],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -337,54 +527,12 @@
    "disabled": [],
    "expected": {
     "outcome": "exact",
+    "value": null,
     "rows": [
      "r1",
      "r2"
     ],
-    "used": [
-     "D4"
-    ],
-    "findings": [],
-    "lower_bound": null,
-    "upper_bound": null
-   }
-  },
-  {
-   "name": "certified-exclusion-verified",
-   "note": "a certified exclusion agrees with the core scan and prunes its candidates",
-   "binding": "B1",
-   "descriptors": [
-    {
-     "id": "D5",
-     "kind": 1,
-     "requirement": 2,
-     "serves": [
-      1
-     ],
-     "coverage": 1,
-     "binding": "B1",
-     "payload": "ok",
-     "candidates": [
-      "r1"
-     ]
-    }
-   ],
-   "query": {
-    "class": "pattern_scan"
-   },
-   "core": "complete",
-   "core_rows": [
-    "r1"
-   ],
-   "disabled": [],
-   "expected": {
-    "outcome": "exact",
-    "rows": [
-     "r1"
-    ],
-    "used": [
-     "D5"
-    ],
+    "used": [],
     "findings": [],
     "lower_bound": null,
     "upper_bound": null
@@ -392,12 +540,13 @@
   },
   {
    "name": "planner-estimate-no-exclusion",
-   "note": "an estimate of zero rows does not exclude the row the core scan returns",
+   "note": "an estimate of zero rows does not exclude the row the core returns (QM-4a)",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D6",
      "kind": 3,
+     "revision": 1,
      "requirement": 2,
      "serves": [
       1
@@ -405,7 +554,11 @@
      "coverage": 3,
      "binding": "B1",
      "payload": "ok",
-     "candidates": []
+     "verified": false,
+     "attested": false,
+     "candidates": [],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -418,6 +571,7 @@
    "disabled": [],
    "expected": {
     "outcome": "exact",
+    "value": null,
     "rows": [
      "r1"
     ],
@@ -429,12 +583,13 @@
   },
   {
    "name": "partial-core-no-exact",
-   "note": "a partial core scan makes the result incomplete whatever the accelerator says",
+   "note": "a partial core scan is incomplete when nothing verified decides it",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D7",
      "kind": 1,
+     "revision": 1,
      "requirement": 2,
      "serves": [
       1
@@ -442,10 +597,14 @@
      "coverage": 2,
      "binding": "B1",
      "payload": "ok",
+     "verified": false,
+     "attested": false,
      "candidates": [
       "r1",
       "r2"
-     ]
+     ],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -458,6 +617,7 @@
    "disabled": [],
    "expected": {
     "outcome": "incomplete",
+    "value": null,
     "rows": [
      "r1"
     ],
@@ -468,13 +628,14 @@
    }
   },
   {
-   "name": "partial-core-accelerator-disabled",
+   "name": "partial-core-disabled",
    "note": "the same partial case without the accelerator has the same status (QM-C2)",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D7",
      "kind": 1,
+     "revision": 1,
      "requirement": 2,
      "serves": [
       1
@@ -482,10 +643,14 @@
      "coverage": 2,
      "binding": "B1",
      "payload": "ok",
+     "verified": false,
+     "attested": false,
      "candidates": [
       "r1",
       "r2"
-     ]
+     ],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -500,6 +665,7 @@
    ],
    "expected": {
     "outcome": "incomplete",
+    "value": null,
     "rows": [
      "r1"
     ],
@@ -511,13 +677,141 @@
    "compare_with": "partial-core-no-exact"
   },
   {
-   "name": "count-certified-bound-partial",
-   "note": "a certified bound gives an upper bound beside the verified lower bound",
+   "name": "verified-witness-exists-on-partial",
+   "note": "a verified positive witness gives exact existence on an incomplete scan (QM-C2)",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D8",
+     "kind": 2,
+     "revision": 1,
+     "requirement": 2,
+     "serves": [
+      6
+     ],
+     "coverage": 2,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [],
+     "witnesses": [
+      "r7"
+     ],
+     "covers_query": false
+    }
+   ],
+   "query": {
+    "class": "ask"
+   },
+   "core": "partial",
+   "core_rows": [],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": true,
+    "rows": null,
+    "used": [
+     "D8"
+    ],
+    "findings": [],
+    "lower_bound": null,
+    "upper_bound": null
+   }
+  },
+  {
+   "name": "unverified-witness-not-exists",
+   "note": "an unverified witness does not prove existence",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D8",
+     "kind": 2,
+     "revision": 1,
+     "requirement": 2,
+     "serves": [
+      6
+     ],
+     "coverage": 2,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": false,
+     "attested": false,
+     "candidates": [],
+     "witnesses": [
+      "r7"
+     ],
+     "covers_query": false
+    }
+   ],
+   "query": {
+    "class": "ask"
+   },
+   "core": "partial",
+   "core_rows": [],
+   "disabled": [],
+   "expected": {
+    "outcome": "incomplete",
+    "value": null,
+    "rows": null,
+    "used": [],
+    "findings": [
+     "unverified"
+    ],
+    "lower_bound": null,
+    "upper_bound": null
+   }
+  },
+  {
+   "name": "verified-exclusion-absent-on-partial",
+   "note": "a verified exclusion covering the extent gives exact absence (QM-C2)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D9",
+     "kind": 1,
+     "revision": 1,
+     "requirement": 2,
+     "serves": [
+      6
+     ],
+     "coverage": 1,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [],
+     "witnesses": [],
+     "covers_query": true
+    }
+   ],
+   "query": {
+    "class": "ask"
+   },
+   "core": "partial",
+   "core_rows": [],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": false,
+    "rows": null,
+    "used": [
+     "D9"
+    ],
+    "findings": [],
+    "lower_bound": null,
+    "upper_bound": null
+   }
+  },
+  {
+   "name": "count-certified-bound-partial",
+   "note": "a certified bound gives the upper bound beside the verified lower bound (QM-5)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D10",
      "kind": 4,
+     "revision": 1,
      "requirement": 2,
      "serves": [
       4
@@ -525,7 +819,11 @@
      "coverage": 4,
      "binding": "B1",
      "payload": "ok",
+     "verified": true,
+     "attested": false,
      "candidates": [],
+     "witnesses": [],
+     "covers_query": false,
      "bound": 5
     }
    ],
@@ -540,6 +838,7 @@
    "disabled": [],
    "expected": {
     "outcome": "incomplete",
+    "value": null,
     "rows": null,
     "used": [],
     "findings": [],
@@ -553,8 +852,9 @@
    "binding": "B1",
    "descriptors": [
     {
-     "id": "D8",
+     "id": "D10",
      "kind": 4,
+     "revision": 1,
      "requirement": 2,
      "serves": [
       4
@@ -562,7 +862,11 @@
      "coverage": 4,
      "binding": "B1",
      "payload": "ok",
+     "verified": true,
+     "attested": false,
      "candidates": [],
+     "witnesses": [],
+     "covers_query": false,
      "bound": 5
     }
    ],
@@ -577,6 +881,7 @@
    "disabled": [],
    "expected": {
     "outcome": "exact",
+    "value": null,
     "rows": [
      "r1",
      "r2"
@@ -589,12 +894,13 @@
   },
   {
    "name": "payload-failure-advisory-falls-back",
-   "note": "a descriptor whose payload digest fails is not used; the core result stands",
+   "note": "a failed payload pin is not used; the core result stands (QM-6)",
    "binding": "B1",
    "descriptors": [
     {
-     "id": "D9",
+     "id": "D11",
      "kind": 1,
+     "revision": 1,
      "requirement": 2,
      "serves": [
       1
@@ -602,9 +908,13 @@
      "coverage": 2,
      "binding": "B1",
      "payload": "digest_mismatch",
+     "verified": true,
+     "attested": false,
      "candidates": [
       "r9"
-     ]
+     ],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -617,6 +927,7 @@
    "disabled": [],
    "expected": {
     "outcome": "exact",
+    "value": null,
     "rows": [
      "r1"
     ],
@@ -630,12 +941,13 @@
   },
   {
    "name": "payload-failure-required-unsupported",
-   "note": "a required descriptor whose payload fails blocks its class",
+   "note": "a required descriptor with a failed payload blocks its class (QM-6)",
    "binding": "B1",
    "descriptors": [
     {
-     "id": "D9",
+     "id": "D11",
      "kind": 1,
+     "revision": 1,
      "requirement": 1,
      "serves": [
       3
@@ -643,7 +955,11 @@
      "coverage": 2,
      "binding": "B1",
      "payload": "digest_mismatch",
-     "candidates": []
+     "verified": false,
+     "attested": false,
+     "candidates": [],
+     "witnesses": [],
+     "covers_query": false
     }
    ],
    "query": {
@@ -656,6 +972,7 @@
    "disabled": [],
    "expected": {
     "outcome": "unsupported",
+    "value": null,
     "rows": null,
     "used": [],
     "findings": [
@@ -667,7 +984,7 @@
   },
   {
    "name": "release-card-foreign-ignored",
-   "note": "a release card for another manifest contributes nothing",
+   "note": "a card for another binding contributes nothing (QM-7)",
    "binding": "B1",
    "descriptors": [],
    "query": {
@@ -680,6 +997,7 @@
    "disabled": [],
    "expected": {
     "outcome": "exact",
+    "value": null,
     "rows": [
      "r1"
     ],
@@ -694,8 +1012,9 @@
     "binding": "B2",
     "descriptors": [
      {
-      "id": "D10",
+      "id": "D12",
       "kind": 1,
+      "revision": 1,
       "requirement": 2,
       "serves": [
        1
@@ -703,16 +1022,20 @@
       "coverage": 2,
       "binding": "B2",
       "payload": "ok",
+      "verified": true,
+      "attested": false,
       "candidates": [
        "r9"
-      ]
+      ],
+      "witnesses": [],
+      "covers_query": false
      }
     ]
    }
   },
   {
    "name": "release-card-matching-verified",
-   "note": "a release card for this manifest lists a descriptor that is then verified",
+   "note": "a card for this binding lists a descriptor that is then verified (QM-7)",
    "binding": "B1",
    "descriptors": [],
    "query": {
@@ -725,11 +1048,12 @@
    "disabled": [],
    "expected": {
     "outcome": "exact",
+    "value": null,
     "rows": [
      "r1"
     ],
     "used": [
-     "D11"
+     "D13"
     ],
     "findings": [],
     "lower_bound": null,
@@ -739,8 +1063,9 @@
     "binding": "B1",
     "descriptors": [
      {
-      "id": "D11",
+      "id": "D13",
       "kind": 1,
+      "revision": 1,
       "requirement": 2,
       "serves": [
        1
@@ -748,9 +1073,13 @@
       "coverage": 2,
       "binding": "B1",
       "payload": "ok",
+      "verified": true,
+      "attested": false,
       "candidates": [
        "r1"
-      ]
+      ],
+      "witnesses": [],
+      "covers_query": false
      }
     ]
    }

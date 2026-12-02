@@ -3,88 +3,96 @@
 
 # Scoped snapshot descriptors and optional index descriptors
 
-Decision status is `proposed`. This proposal defines optional descriptors that accompany a native snapshot. A descriptor
-may accelerate a query or describe a snapshot for discovery. It never changes a core scan, and it never supplies an exact
-answer by itself.
+Decision status is `proposed`. A descriptor is an optional metadata body that may accelerate a query, bound a count, or
+describe a snapshot for discovery. A descriptor never changes a core scan. It supplies an exact answer only through the
+verification rules below. Its tokenizers and key orders follow the [Rete specification](https://github.com/caviri/rete/blob/46ab34edb346e7cf3f120d4a72cc2278b0557e6e/docs/SPEC.md)
+where a kind names one, and they are restated here so that no reader needs that document.
 
-The requirements below take the label `QM-n`. On adoption they move into the part that holds snapshot metadata, with its own
-labels.
+The requirements take the label `QM-n`. On adoption they move into the part that holds snapshot metadata, with its own labels.
 
 ## 1. Terms
 
-- A **core scan** is a pattern scan over the families 0 to 5 of the native layout (`GIP-queryable-snapshots-native.md`, section
-  1). A core scan needs no descriptor.
-- A **descriptor** is an optional, separately addressed record that names one descriptor kind, its revision, its binding, the
-  query classes it serves, its coverage law and a located payload.
-- A **binding** is the tuple that identifies the snapshot the descriptor describes: the source state digest, the projection
-  root, the variant, the audience and the manifest digest of the native layout.
-- A **candidate set** is the set of rows, or of row identifiers, that a descriptor proposes for a query. It is advisory unless
-  its coverage law certifies exclusion.
+- A **core scan** is a pattern scan over families 0 to 5 of the native layout (`GIP-queryable-snapshots-native.md`, section 1).
+- A **binding** is the tuple of the existing grammar: source state, variant (`1` visible, `2` whole, per P3 section 10a),
+  audience, projected dataset digest and layout manifest pin. Two states that share a manifest pin are distinct bindings.
+- A **descriptor** is a role-2 located body with a kind, a revision, a requirement, a coverage law and a served query class set.
+- A **verified** descriptor is one whose payload the reader has checked against the descriptor's payload pin and whose
+  coverage law the reader has checked against the source projection, or one that a scoped attestation covers (QM-4).
 
-## 2. Wire shapes
+## 2. Carriage and grammar
 
-The shapes below are logical. Their deterministic encoding under P1 is fixed when the byte vectors are generated, and no byte
-encoding is claimed here.
+**QM-8.** The catalog of a publication holds an optional entry keyed by the complete binding. The entry locates each descriptor
+of that binding as a role-2 located body. A reader consults the catalog entry only for a query that a descriptor can serve. A
+core-only query performs zero metadata reads, and the bounded default close of the publication is unchanged.
 
-```text
-binding    = [source: digest, projection_root: digest, variant: uint, audience: uint, manifest: digest]
-descriptor = [kind: uint, revision: uint, requirement: uint, binding: binding,
-              serves: list(uint), coverage: uint, payload: located]
-card       = [binding: binding, descriptors: list(descriptor)]
-```
+**QM-9.** A descriptor's fields are drawn from closed, versioned P10 code tables. The tables are: kind (`1` label and prefix,
+`2` full-text, `3` planner statistics, `4` graph summary, `5` registered additional family), requirement (`1` required,
+`2` advisory), coverage (`1` certified exclusion, `2` candidate only, `3` estimate only, `4` certified count bound), and served
+query class (`1` pattern scan, `2` label lookup, `3` text search, `4` count, `5` graph summary, `6` existence). A value outside a
+table is malformed. P2 assigns no value of these tables, because none of them is consumed by the frame, item or finding
+boundary.
 
-Kind codes: `1` label and prefix lookup, `2` full-text postings, `3` schema and planner statistics, `4` progressive graph
-summary, `5` additional index family. A kind code above `5` is an additional index family only when a registered extension
-defines it.
+**QM-10.** A descriptor body is bounded: each nested located reference names a payload pin and the reference depth is at most
+two. A reader admits the encoded and decoded length of every body before it fetches or allocates for it.
 
-Requirement codes: `1` required, `2` advisory. Any other value is malformed.
+**QM-11.** An in-source card cannot contain the state that commits it or a later manifest pin, because the card is inside the
+content hash. A release publication or a verified association outside the snapshot binds the card to its binding.
 
-Coverage codes: `1` certified exclusion, `2` candidate only, `3` estimate only, `4` certified bound on a count.
+## 3. Acceptance
 
-Query class codes served by a descriptor: `1` pattern scan, `2` label lookup, `3` text search, `4` count, `5` graph summary.
+**QM-2.** A binding is checked field by field against the snapshot. A difference in any field is a true mismatch: the descriptor
+is rejected with the finding `binding` and is never used. A descriptor whose kind, revision or code the reader does not know is
+not a mismatch. It is an unsupported requirement, and it has the finding `unsupported`.
 
-`located` is the four-field reference of the native layout, section 1. The payload is `E([kind, body])` under the descriptor's
-revision.
+**QM-3.** An unsupported advisory descriptor is ignored with its finding. An unsupported required descriptor makes the result
+`unsupported` only for the query classes it serves. The core scans of other classes remain available.
 
-## 3. Requirements
+**QM-6.** A descriptor whose payload pin fails, or whose payload does not parse, is not used. It has the finding `payload`. The
+result is the core result, and a required descriptor that serves the class makes the result `unsupported`.
 
-**QM-1.** A reader MUST evaluate a core scan from the native layout alone. A descriptor, its absence, or its failure MUST NOT
-change the result of a core scan whose families it can read.
+**QM-7.** A descriptor that a release card or discovery supplies is advisory input. It is accepted only after QM-2 and QM-6. A
+card for another binding contributes nothing, with the finding `binding`.
 
-**QM-2.** A reader MUST bind each descriptor to the snapshot it describes before using it. A descriptor whose binding differs
-in any field from the manifest of the snapshot is rejected with the finding `binding`. It is a stale or foreign descriptor, and
-it is never used, including for a descriptor that names another revision of the same snapshot.
+## 4. Coverage and exclusion
 
-**QM-3.** A reader MUST treat a descriptor of an unknown kind or revision as follows. An advisory descriptor is ignored with the
-finding `unknown`. A required descriptor is unsupported only for the query classes that its `serves` list names; the core scans
-of other classes remain available.
+**QM-4.** Certified exclusion removes a row, or proves an absence, only when the reader has verified the coverage and refinement
+law of the descriptor independently, or holds an expressly granted scoped attestation that covers the law, the source, the
+variant, the audience, the manifest and the kind and revision. An authentic signature on the descriptor is not sufficient. A
+descriptor whose exclusion is not verified or attested is treated as a candidate-only descriptor, with the finding `unverified`.
 
-**QM-4.** A reader MUST NOT let a candidate set exclude a row unless the descriptor's coverage law is certified exclusion and
-the descriptor is accepted under QM-2. Candidates from a candidate-only descriptor, and estimates from an estimate-only
-descriptor, MUST be verified against the core scan before they contribute a row, and they MUST NOT remove a row that the core
-scan returns.
+**QM-4a.** Candidate-only candidates, and estimates of a coverage-3 descriptor, are verified against the core scan before they
+contribute a row. They never remove a row that the core scan returns. A planner estimate never excludes.
 
-**QM-5.** A reader MUST NOT report `exact` or `absent` from a descriptor's content alone. A count under a certified bound is
-reported with its bounds, and it is `incomplete` unless the core scan decides it.
+**QM-5.** A certified count bound is reported as a lower bound and an upper bound beside the verified lower bound. A count
+from a descriptor alone is never `exact`.
 
-**QM-6.** A reader MUST fall back to the core scan when a descriptor fails verification: a digest that does not match its
-payload, a payload that does not parse, or a binding that does not hold. The fallback result is the core result. The finding
-names the descriptor and its kind.
+**QM-C2.** When the core scan is incomplete, a verified deciding descriptor still decides. A verified positive witness yields
+`exact` for an existence query, even when the underlying scans are incomplete. A verified exclusion that covers the whole of
+the queried extent yields `exact` absence. Any other incomplete query remains `incomplete`.
 
-**QM-7.** A descriptor that discovery supplies, for example through a release card, is advisory input. A reader MUST verify
-its binding under QM-2 before it lists the descriptor, and a card that describes another snapshot MUST be ignored with the
-finding `binding`. A card grants no authority to a descriptor.
+**QM-C1.** For every query and every set of verified descriptors, the result with those descriptors and the result with all
+disabled are equal whenever both are `exact`.
 
-**QM-C1 (exact results are accelerator-invariant).** For every query and every set of accepted descriptors, the result with
-those descriptors and the result with all of them disabled are equal whenever both are `exact`. An accelerator MUST NOT change
-an exact row set, an exact count or an exact `absent`.
+## 5. Kinds: normalization, revision and refinement
 
-**QM-C2 (no exact answer from partial evidence).** When the core scan is incomplete, the result of a query is `incomplete` for
-every accelerator, and the candidates of an accelerator do not change that status.
+Each kind's normalization is part of its payload revision. A reader implements a revision exactly or treats it as unsupported.
 
-## 4. Vectors
+- **Kind 1, label and prefix (revision 1).** A label is the lexical value of a labelling literal with escapes resolved, whitespace
+  runs collapsed to one space, trimmed and cut to 512 bytes at a character boundary. Its key is its Unicode lowercase form. The
+  payload holds one entry per (subject, key), keeping the smallest label, sorted by (key, subject). Refinement is the prefix range
+  of the key order. The exclusion law is that every labelled subject of the scope has an entry.
+- **Kind 2, full-text postings (revision 1).** The lexical value of a literal is split on non-alphanumeric boundaries, each run is
+  lowercased, and runs of fewer than two characters are dropped. A posting is the sorted distinct subject set of a token. The
+  payload carries a scope block. A reader that does not know the scope block's version treats the index as covering nothing, and
+  it never prunes a query with it.
+- **Kind 3, planner statistics (revision 1).** Estimate only. It orders plans and never excludes a row or answers a query.
+- **Kind 4, progressive graph summary (revision 1).** Count bounds per named graph and per predicate, with the bound's coverage
+  law. A bound is reported under QM-5.
+- **Kind 5, registered additional family.** A family is defined by its own revision of this part. No family is defined here.
 
-`vectors/v2/proposals/snapshot-descriptors/cases.json` holds logical cases. Each case gives a binding, a set of descriptors with
-their acceptance inputs, a query, the core scan result, and the expected outcome, rows, the descriptors used and the findings.
-`python/tests/test_snapshot_descriptors.py` evaluates each case against these requirements. Byte vectors are not part of this
-proposal.
+## 6. Vectors
+
+`vectors/v2/proposals/snapshot-descriptors/cases.json` holds logical cases. Each case gives a binding, descriptors with their
+verification and attestation inputs, a card if any, the core scan result, the query, and the expected outcome, value, rows, used
+descriptors, findings and bounds. `python/tests/test_snapshot_descriptors.py` evaluates each case against these requirements.
+Physical byte vectors and cost qualification against the Rete features are not part of this revision.
