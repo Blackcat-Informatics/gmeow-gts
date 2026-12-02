@@ -329,8 +329,8 @@ search keys, counts and diagnostic output to that same view.
 Consider two independent custodians. The first signs a handling decision. The second receives the package after a policy
 change and asks what justified the earlier decision. The receipt identifies the operation and invocation, the selected
 release and prior state, the authenticated actor, the policy and contract revisions, the admitted inputs and observations,
-the result and any accepted effects. The covering commit identifies the resulting state. A later statement can cite that
-commit as in section 3.2. The receipt does not contain its own covering commit identifier.
+the result and any accepted effects. The covering commit identifies the resulting state for each reader that can establish
+the state under P3 §7.2, including the dependencies of its run. A later statement can cite that commit as in section 3.2.
 
 The receiving custodian verifies the signatures against its own authorized roles and reads the state named by the receipt.
 It can explain the recorded decision using those premises. Re-evaluation under a later policy yields a distinct assessment.
