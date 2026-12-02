@@ -196,6 +196,9 @@ _PRECEDENCE = [
     for name in (
         "nesting-precedence-shallow-typed-failure",
         "nesting-precedence-shallow-suppression-typed-failure",
+        "nesting-precedence-shallow-rows-typed-failure",
+        "nesting-precedence-shallow-terms-typed-failure",
+        "nesting-precedence-shallow-index-typed-failure",
     )
     for case in json.loads((gen.P1 / f"{name}.json").read_text(encoding="utf-8"))[
         "cases"

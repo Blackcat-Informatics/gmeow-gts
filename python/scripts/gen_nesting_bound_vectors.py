@@ -546,6 +546,93 @@ def suppression_precedence_entry() -> tuple[dict, dict[str, bytes]]:
     return entry, {f"{name}.bin": raw}
 
 
+def _typed_precedence_entry(
+    name: str, frame_type: int, content: list, payload: bytes, noun: str, why: str
+) -> tuple[dict, dict[str, bytes]]:
+    """A typed failure at payload byte 2 before the first item at depth 1025 stands.
+
+    The payload of every entry made here is a record whose first field fails the
+    grammar of its frame type at payload byte 2 and whose second field is a chain of
+    unary arrays that puts a scalar at depth 1025. A reader of registry version 2
+    has no bound, and a reader of version 3 gives the same finding and no refusal.
+    """
+    assert depth_refusal(payload) is not None
+    writer = SegmentWriter()
+    # The payload is an input under test: it bypasses the writer check.
+    writer._append(frame_type, content, payload)
+    writer.commit()
+    raw = writer.to_bytes()
+    result = {
+        "frame": {
+            "position": 1,
+            "opaque": "malformed",
+            "payload_state": "verified",
+            "finding": ["malformed_value", "wrong_length", {"position": 1}],
+            "no_depth_finding": True,
+        },
+        "end": "at_valid_commit",
+    }
+    cases = []
+    for version in (2, 3):
+        case = _case(f"reader-{version}", raw, result, version)
+        case["input_file"] = f"{name}.bin"
+        cases.append(case)
+    entry = {
+        "name": name,
+        "section": "6.3a",
+        "status": "built and matches",
+        "note": (
+            f"{noun} whose decoded payload {why} (`wrong_length` at payload byte 2) "
+            "before a chain of arrays that puts an item at depth 1025: a reader of "
+            "registry version 2 and a reader of registry version 3 give the same "
+            "`malformed_value` `wrong_length` at position 1, the frame opaque with "
+            "`malformed`, and no `nesting_depth` refusal, since a typed failure "
+            "decided before the refusal point stands (P1 6.3a, shallow findings)"
+        ),
+        "cases": cases,
+    }
+    return entry, {f"{name}.bin": raw}
+
+
+_CHAIN = _ARRAY * (LIMIT - 1) + b"\x00"
+
+
+def rows_precedence_entry() -> tuple[dict, dict[str, bytes]]:
+    """A quads frame whose first run is an empty array, then a chain."""
+    return _typed_precedence_entry(
+        "nesting-precedence-shallow-rows-typed-failure",
+        2,
+        [1, 1],
+        b"\x84\x81\x80" + _CHAIN + b"\x80\x80",
+        "a quads frame",
+        "holds a graph run that is an empty array",
+    )
+
+
+def terms_precedence_entry() -> tuple[dict, dict[str, bytes]]:
+    """A terms frame whose first block is an empty array, then a chain."""
+    return _typed_precedence_entry(
+        "nesting-precedence-shallow-terms-typed-failure",
+        1,
+        [0, [[1, 1]], 1, 1],
+        b"\x82\x81\x80" + _CHAIN,
+        "a terms frame",
+        "holds a block that is an empty array",
+    )
+
+
+def index_precedence_entry() -> tuple[dict, dict[str, bytes]]:
+    """An index frame whose first type run is an empty array, then a chain."""
+    return _typed_precedence_entry(
+        "nesting-precedence-shallow-index-typed-failure",
+        15,
+        [0, bytes(32)],
+        b"\x86\x81\x80" + _CHAIN + b"\x80" * 4,
+        "an index frame",
+        "holds a type run that is an empty array",
+    )
+
+
 def deep_cases() -> dict[str, list[dict]]:
     """The cases of registry version 3 for the vectors that nest a million deep."""
     out: dict[str, list[dict]] = {}
@@ -630,6 +717,9 @@ def build() -> tuple[dict[Path, bytes], list[str]]:
         payload_entry,
         precedence_entry,
         suppression_precedence_entry,
+        rows_precedence_entry,
+        terms_precedence_entry,
+        index_precedence_entry,
     ):
         entry, files = entry_factory()
         for name, raw in files.items():
@@ -682,6 +772,9 @@ def _index(rows: list[str]) -> bytes:
                 "| `nesting-payload`",
                 "| `nesting-precedence-shallow-typed-failure`",
                 "| `nesting-precedence-shallow-suppression-typed-failure`",
+                "| `nesting-precedence-shallow-rows-typed-failure`",
+                "| `nesting-precedence-shallow-terms-typed-failure`",
+                "| `nesting-precedence-shallow-index-typed-failure`",
                 "Totals:",
             )
         )
