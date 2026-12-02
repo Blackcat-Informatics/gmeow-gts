@@ -21,9 +21,20 @@ The requirements take the label `QM-n`. On adoption they move into the part that
 
 ## 2. Carriage and grammar
 
-**QM-8.** The catalog of a publication holds an optional entry keyed by the complete binding. The entry locates each descriptor
-of that binding as a role-2 located body. A reader consults the catalog entry only for a query that a descriptor can serve. A
-core-only query performs zero metadata reads, and the bounded default close of the publication is unchanged.
+**QM-8.** The P10 layout manifest of a publication carries an optional field `descriptors`, the located root of a paged descriptor
+catalog for that manifest's binding. The manifest is already read for every core scan, and its pin is checked by the binding of the
+root, so the catalog pointer costs no read on the base path. A reader consults the catalog only for a query that a descriptor can
+serve. A core-only query performs zero metadata reads, and the bounded default close of the publication is unchanged. A manifest
+without the field is unchanged, so a publication without descriptors keeps its manifest bytes and its layout pin.
+
+**QM-8a (paged lookup).** The catalog is a tree of role-2 pages, built as P10 builds its selector tree: at most 16 children per
+page, keys in unsigned byte order, fences inherited from the parent, and a maximum height of 64. A page is at most 4096 bytes encoded
+and decoded. For a query that a descriptor can serve, the reader reads the root and then, at each level, one page: the child whose
+minimum is the greatest at or below the target key `[kind, revision]`. A missing key in a verified leaf, or below a verified
+first minimum, is a verified absence: no descriptor of that kind and revision is catalogued for the binding. A leaf entry whose
+binding differs from the manifest's binding is a true mismatch under QM-2. The located descriptor is then read and checked under
+QM-6. A descriptor lookup reads one page for each of the `h` levels, the leaf included, and then the payload. A catalog of at most 16
+entries is one leaf, so `h` is `1`.
 
 **QM-9.** A descriptor's fields are drawn from closed, versioned P10 code tables. The tables are: kind (`1` label and prefix,
 `2` full-text, `3` planner statistics, `4` graph summary, `5` registered additional family), requirement (`1` required,
@@ -36,11 +47,13 @@ frame, item or finding boundary.
 **QM-9a (grammar).** The catalog entry and the descriptor payloads have the following grammar. Every array is definite-length.
 
 ```text
-catalog body  = [4, binding, entries]                       ; role-2 body tag 4
+descriptors   = option(located)                             ; field of the P10 layout manifest; absent when none
+catalog page  = [4, level: uint, children]                  ; role-2 body tag 4, assigned at adoption in P10
+children      = list([minimum: bytes2, target])             ; 1 to 16 entries, keys strictly ascending
+bytes2        = [kind: byte, revision: byte]                ; the key; kind and revision are one byte each
+target        = [binding, requirement: uint, coverage: uint, serves: list(uint), located]   ; level 0 only
+target        = located                                     ; level above 0: a page one level lower
 binding       = [state: bytes32, variant: uint, audience: uint, dataset: bytes32, manifest: bytes32]
-entries       = list(entry)                                   ; strictly ascending by (kind, revision)
-entry         = [kind: uint, revision: uint, requirement: uint, coverage: uint, serves: list(uint), located]
-located       = [payload_digest: bytes32, backward_distance: uint, encoded_length: uint, decoded_length: uint]
 label payload = [1, 1, entries]                             ; kind 1, revision 1
   entries     = list([key: text, subject: uint, label: text]) ; sorted by (key, subject), one entry per (subject, key)
 postings      = [2, 1, scope, postings]                     ; kind 2, revision 1
@@ -48,7 +61,7 @@ postings      = [2, 1, scope, postings]                     ; kind 2, revision 1
   postings    = list([token: text, subjects: list(uint)])   ; tokens ascending; subjects ascending and distinct
 ```
 
-A located reference addresses its payload by backward distance from the start of the catalog frame. The reader checks that the
+A located reference addresses its payload by backward distance from the start of the frame that holds the reference. The reader checks that the
 distance is positive, that the encoded length fits before the catalog, and that the decoded length and payload digest match the
 frame that the distance addresses. The catalog frame is a role-2 frame whose predecessor chain is the publication's own.
 
@@ -123,4 +136,29 @@ Each kind's normalization is part of its payload revision. A reader implements a
 `vectors/v2/proposals/snapshot-descriptors/cases.json` holds logical cases. Each case gives a binding, descriptors with their
 verification and attestation inputs, a card if any, the core scan result, the query, and the expected outcome, value, rows, used
 descriptors, findings and bounds. `python/tests/test_snapshot_descriptors.py` evaluates each case against these requirements.
-Physical byte vectors and cost qualification against the Rete features are not part of this revision.
+Physical vectors are in `vectors/v2/proposals/snapshot-descriptors/physical/` (`cases.json` and `segment.bin`). The generator is
+`python/scripts/gen_snapshot_descriptor_vectors.py`, and `python/tests/test_snapshot_descriptor_vectors.py` checks the segment against
+this part. They encode a flat catalog, a single list of every entry. That is the form QM-9a no longer allows: the catalog is paged by
+QM-8a, so the physical vectors are regenerated against QM-8a and the flat form is removed before this part is cited as evidence of
+the paged path. Until then, the physical vectors evidence only the flat form. The Rete pin is `docs/SPEC.md` at commit
+`46ab34edb346e7cf3f120d4a72cc2278b0557e6e` of the Rete repository, which is reachable and is the reference for the kind 1 and kind 2
+tokenizers where a kind names it; the requirements of section 5 restate what is used. The Rete source is not vendored in this
+repository. Cost qualification against the Rete features is not part of this revision.
+
+## 7. Inverse blank map (optional)
+
+**QM-12.** A revision-2 shard set (P10, "Blank nodes, joins and certification") may declare, beside each member's forward blank map,
+an inverse map from a global blank position to the member's local blank position. The inverse map is an optional acceleration under
+the same certification as the forward map. It belongs to that subsection's scope and is not a descriptor: it is not carried in the
+descriptor catalog.
+
+The inverse tree has the same shape as the forward tree: native directory and page bodies with family code 0, with records
+`[global_blank_position, local_blank_position]` sorted by global position and distinct within the member. The certifier checks that the
+inverse tree is exactly the transpose of the forward tree: each forward record `(l, g)` has the inverse record `(g, l)`, and the counts
+are equal. A member's inverse map is accepted only when that check holds, so a lookup through it never returns a row that the forward
+map lacks.
+
+A lookup of global position `g` in member `m` walks the inverse tree from its root, one page per level, to the leaf whose fences cover `g`.
+It is bounded by the tree height. A found record gives the local position; a verified leaf without `g` is negative evidence that no local
+blank of `m` maps to `g`. A reader without the inverse map translates candidate records under the operation limits, as P10 already
+permits. The two give the same result for every query: the inverse map changes cost and never the answer.
