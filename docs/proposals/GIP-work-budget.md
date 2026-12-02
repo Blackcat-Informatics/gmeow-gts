@@ -95,13 +95,13 @@ or of the read that names it, and the debits of one operation are made before th
 size (Logical sizes) or a count that is known at the point of its debit. The walk makes its charges in its own order; the
 schedule below fixes when each is debited and from which sizes.
 
-1. SPLIT-INPUT. Debited once for the input, before the top components are discovered: the total the total of the nodes and of the lines that hold a blank node
+1. SPLIT-INPUT. Debited once for the input, before the top components are discovered: the total of the nodes and of the lines that hold a blank node
    of the input. This is the split of L1 8.1(c) with every component's size added and no subtraction of the largest one. The
    largest component is not known before discovery, and this total is at least the L1 figure, so the L1 bounds still hold for it.
 2. START. Debited once for each top component, before it starts (L1 8.3, step 2): `c(l)` for every line of `K`. `c(l) = 1 + ceil(b(l) / 8)` (L1 8.1(a)).
 3. REFINE. Before a cell is popped (L1 5.4), debit, for each incidence of a member of the cell, the number of elements of its label
    (L1 8.1(b)). The debit precedes the reading of those incidences. An incidence is charged when either of its endpoint cells is popped (L1 8.1(b)), so a fresh REFINE pops the node cell and the line cell of each component, and an incidence whose opposite cell is already a singleton is still charged by the pop of its own cell.
-4. SPLIT OF A CELL. Debited in each pass that splits cells. For a split of a cell `X` by a splitter `W`, the items are the nonempty keys `KEY(x, W)` of the vertices of `X` that
+4. SPLIT OF A CELL. Debited for every actual SPLIT call of L1 5.3 that REFINE (L1 5.5) makes, even when the call yields one group, and in each pass that makes it. For a split of a cell `X` by a splitter `W`, the items are the nonempty keys `KEY(x, W)` of the vertices of `X` that
    have an incidence to `W`, and one bucket for the untouched vertices of `X` (those with no incidence to `W`), whose key is empty and whose logical size is `8`. The bucket is present only when at least one vertex of `X` is untouched. The bucket
    is one item however many vertices it holds, so a split is charged by its incidences and not by its cell size.
    (a) LABEL-SORT: for each nonempty key, its `t` labels are sorted ascending (L1 5.2) and debited `R(t) · Σ_i (1 + ceil(λ(L_i) / 8))`.
@@ -130,14 +130,10 @@ schedule below fixes when each is debited and from which sizes.
    completed children plus the number of nested calls of the call, so the checks of a call are bounded by these counts and by the
    line sizes of that call.
 12. SEARCH-FREE PASS (L1 7.10). The one-child traversal of L1 7.10 is a labelling pass of its own, run before the walk, and it is
-   debited by the events that name the same operations in the walk: its REFINE (item 3), its FIX-SUM and entry sort (item 5), its
-   remainder split (item 6), its CERTIFICATE (item 8) and its MAP-CHECK (item 11). It keeps no witnesses and compares none, so it
-   pays no SEARCH-WITNESSES (item 10) and no SORT-CHILDREN for a single child. Its twin tests are only the pairs that L1 7.10 tests,
+   debited by the events that name the same operations in the walk, wherever the pass performs them: its REFINE (item 3); each SPLIT that it makes (item 4); its FIX-SUM and entry sort (item 5); its remainder split (item 6); its CERTIFICATE (item 8); its SORT-CHILDREN (item 9) at each completed fixing with at least two nested components; and its MAP-CHECK (item 11). It keeps no witnesses, so it performs no SEARCH-WITNESSES (item 10). Its twin tests are only the pairs that L1 7.10 tests,
    in the order it tests them, each debited by item 7 with the `TW` of that pass. Its allowance `A` is not debited: `A` saturates
    on large inputs, and L1 Lemma A bounds only the units (a) to (d) and (f), so `A` is not a charge of this schedule.
-   PASSES. The search-free pass is debited completely before the walk starts, and the walk's debits follow in walk order. SPLIT-INPUT
-   and START (items 1 and 2) are debited once for each top component, in the first pass that discovers it, which is the search-free
-   pass; the walk does not debit them again. Every other item is debited in each pass that performs it.
+   PASSES. The search-free pass is debited completely before the walk starts, and the walk's debits follow in walk order. SPLIT-INPUT (item 1) is debited once for the input. START (item 2) is debited once for each top component, in the first pass that discovers that component, which is the search-free pass; the walk does not debit SPLIT-INPUT or START again. Every other item is debited in each pass that performs it, by the same formula.
 
 The walk makes no other labelling charge. Its units (e) are not debited.
 
@@ -159,8 +155,7 @@ the registry version and the profiles that the read declares; the access request
 and, for a converter, the inputs of P9. A secret key never enters a result: a charge or a refusal carries the tag, the resource
 and the counts, and nothing of the key material. The access mode does not change any charge. It determines when a charge is debited, because a charge waits for the bytes it measures to be present.
 
-**Event sequence.** The debits of a read are made in the order of its events, which depends on its access (P7, "Access: the steps
-by access"):
+**Event sequence.** The debits of a read are made in the order of its events. The access determines which operations are eligible and the sequence in which they run (P7, "Access: the steps by access"); the formula of a given operation is fixed and does not depend on the access:
 
 - Access `whole`: the phases of P7 in their order. Within each phase, the segments in file order and, within a segment, the frames
   in ascending position. Within a segment, the key resolution of each key entry (tag 1, the entries in the order of P8 9.3) comes
@@ -264,8 +259,7 @@ sum `100` is above `99`, fails. The read reports `budget` with resource `cryptog
 not verified.
 
 **Cross-pass exact fit.** With no blank vertex there is no component, every labelling debit is `0`, and a labelling credit of `0`
-completes. With one blank node in one quad, `quad(blank(a), iri('urn:p'), iri('urn:o'), absent)`, whose encoding is 31 bytes (the
-length of the P7 3.7 encoding of that quad, as the review computed it), in the segment's own fold (tag 3), the debits are:
+completes. With one blank node in one quad, `quad(blank(a), iri('urn:p'), iri('urn:o'), absent)`, whose encoding is 31 bytes under L1 3.7: the quad tag `0x40` (1 byte), the `free` tag `0x04` (1 byte), the subject; the predicate and the object, each an `iri` with tag `0x01` and `bytes(value)`, which is `1 + 8 + 5 = 14` bytes for `urn:p` and for `urn:o` (the value is five bytes); and the absent graph `0x20` (1 byte). The sum is `1 + 1 + 14 + 14 + 1 = 31`. The line with its leaf fixed has `31 + 8 = 39` bytes, since `fixed(q)` adds `u64(q)`. The case is in the segment's own fold (tag 3), and the debits are:
 
 | debit | item | charge |
 |---|---|---|
@@ -337,7 +331,7 @@ what they must establish.
 - Twin tests: a passing test changes `TW`, and the debits of the later tests follow the changed `TW`.
 - Sparse split: a split of a cell with many vertices that have no incidence to the splitter is charged one bucket, not one item per
   vertex.
-- Search-free run: the run is debited `A` before it starts and spends at most `A`.
+- Search-free pass: its operations are debited by items 3 to 9 and 11 as the walk debits them, its twin tests by item 7, and SPLIT-INPUT and START are debited once for the read. Two-pass vector: the cross-pass exact-fit case of the worked examples, with the search-free pass's debits first and the walk's after; credit 49 succeeds, and credit 48 refuses at the walk's second CERTIFICATE with tag 3.
 - Key formation: the LABEL-SORT and ALLOCATION-KEYS debits of a key are made before the key is formed.
 - Repeated signatures: a segment with many signatures reaches the cryptographic credit before the labelling credit when the
   verification charges are the dominant cost.
@@ -369,8 +363,7 @@ document.
 
 ## Security and privacy considerations
 
-The complete budget bounds attacker-controlled CPU, allocation and cryptographic work, with the charges defined in units rather
-than measured. The refusal records the exhausted resource class and the stage tag only, not input content and not key material.
+The budget bounds the metered work: the labelling and cryptographic operations that this text debits, with the charges defined in units rather than measured. Work outside the meter is bounded by the existing finite P7 capacities of bytes, items and formed weight, which this text cites and does not change. The zero-credit vector refuses at the first metered debit; work outside the meter that precedes it, such as sorting and hashing the ground lines of the canonical sequence, is finite under those capacities and is not charged. The refusal records the exhausted resource class and the stage tag only, not input content and not key material.
 A caller's cancellation is not a property of the input, and the result it produces carries no content either.
 
 ## Migration and milestone
