@@ -115,7 +115,7 @@ def build() -> tuple[bytes, dict[str, object]]:
         "segment_bytes": len(segment),
         "catalog_bytes": catalog.encoded,
     }
-    case = {
+    case: dict[str, object] = {
         "frames": [
             {
                 "name": "label",
