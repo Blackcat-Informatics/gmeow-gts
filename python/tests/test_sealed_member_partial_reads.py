@@ -31,45 +31,51 @@ class Key:
         self.S = False
 
 
-def judge(frames: list[dict[str, Any]], mutant: str | None = None) -> dict[str, Any]:
-    """Apply the proposal rules to one segment of frames in ordinal order.
+class Judge:
+    """The proposal rules as an incremental judge: one frame in, one decision out.
 
     `mutant` names one deliberate departure from the rules; the tests use it to
-    show that a trace pins the rule it claims to pin.
+    show that a trace pins the rule it claims to pin. The physical tests feed a
+    forward reader's frames to it one at a time.
     """
-    keys: dict[str, Key] = {}
-    last_unattributed: int | None = None  # L
-    # The neighbour: the nearest ordinary frame. Ordinal 0 is the keys frame.
-    neighbour: dict[str, Any] = {"kind": "clear", "o": 0}
-    findings: list[dict[str, Any]] = []
-    admitted: list[int] = []
 
-    def apply_unattributed(key: Key) -> None:
+    def __init__(self, mutant: str | None = None) -> None:
+        self.mutant = mutant
+        self.keys: dict[str, Key] = {}
+        self.last_unattributed: int | None = None  # L
+        # The neighbour: the nearest ordinary frame. Ordinal 0 is the keys frame.
+        self.neighbour: dict[str, Any] = {"kind": "clear", "o": 0}
+        self.findings: list[dict[str, Any]] = []
+        self.admitted: list[int] = []
+
+    def _apply_unattributed(self, key: Key) -> None:
         # A later L moves the counting start of every key; it is applied when
         # the reader next meets a frame under the key.
-        if mutant == "no_counter_reset_at_candidate":
+        if self.mutant == "no_counter_reset_at_candidate":
             return
-        if last_unattributed is not None and last_unattributed > key.start:
-            key.start = last_unattributed
+        last = self.last_unattributed
+        if last is not None and last > key.start:
+            key.start = last
             key.n = 0
             key.s = 0
 
-    for f in frames:
+    def feed(self, f: dict[str, Any]) -> None:
+        mutant = self.mutant
         o = f["o"]
         if f["outer"] != "sealed":
             if f["transparent"] and mutant == "transparent_passes":
-                neighbour = {"kind": "transparent", "o": o}
-                continue
+                self.neighbour = {"kind": "transparent", "o": o}
+                return
             if f["transparent"] and mutant != "transparent_is_neighbour":
-                continue  # a transparent frame is never the neighbour
-            neighbour = {"kind": f["outer"], "o": o}
-            continue
+                return  # a transparent frame is never the neighbour
+            self.neighbour = {"kind": f["outer"], "o": o}
+            return
         if f["key"] is None:  # a sealed frame whose content gives no key index
-            last_unattributed = o
-            neighbour = {"kind": "unattributed", "o": o}
-            continue
-        key = keys.setdefault(f["key"], Key())
-        apply_unattributed(key)
+            self.last_unattributed = o
+            self.neighbour = {"kind": "unattributed", "o": o}
+            return
+        key = self.keys.setdefault(f["key"], Key())
+        self._apply_unattributed(key)
         inner = f["inner"]
         if inner == "unresolved":  # not opened to an inner frame (section 6.7)
             key.U = o
@@ -77,23 +83,25 @@ def judge(frames: list[dict[str, Any]], mutant: str | None = None) -> dict[str, 
                 key.start = o
                 key.n = 0
                 key.s = 0
-            neighbour = {"kind": "unresolved", "key": f["key"], "o": o}
-            continue
+            self.neighbour = {"kind": "unresolved", "key": f["key"], "o": o}
+            return
         if inner == "pack":
             if f["counted"]:
                 key.n = min(key.n + 1, 2)
                 key.s = min(key.s + f["members"], NR + 1)
             else:
                 key.S = True
-            neighbour = {"kind": "pack", "key": f["key"], "o": o}
-            continue
+            self.neighbour = {"kind": "pack", "key": f["key"], "o": o}
+            return
         if inner == "other":
-            neighbour = {"kind": "other", "key": f["key"], "o": o}
-            continue
+            self.neighbour = {"kind": "other", "key": f["key"], "o": o}
+            return
         # A sealed_members inner frame under the key.
+        neighbour = self.neighbour
         cand = key.U
-        if last_unattributed is not None and last_unattributed > key.A:
-            cand = max(cand or 0, last_unattributed)
+        last = self.last_unattributed
+        if last is not None and last > key.A:
+            cand = max(cand or 0, last)
         p = f["first"]
         broken: str | None = None
         if not f["count_ok"]:
@@ -124,22 +132,31 @@ def judge(frames: list[dict[str, Any]], mutant: str | None = None) -> dict[str, 
             cand is None and not key.S and key.n == 0
         ):
             broken = "unordered_or_repeated"
-        neighbour = {"kind": "other", "key": f["key"], "o": o}
+        self.neighbour = {"kind": "other", "key": f["key"], "o": o}
         if broken is not None:
-            findings.append({"ordinal": o, "code": "malformed_value", "reason": broken})
+            self.findings.append(
+                {"ordinal": o, "code": "malformed_value", "reason": broken}
+            )
             if mutant == "broken_sets_boundary":
                 key.A = o
-            continue  # not admitted: the state stands
-        admitted.append(o)
+            return  # not admitted: the state stands
+        self.admitted.append(o)
         if mutant == "no_reset_on_admit":
-            continue
+            return
         key.A = o
         key.U = None
         key.start = o
         key.n = 0
         key.s = 0
         key.S = False
-    return {"findings": findings, "admitted": admitted}
+
+
+def judge(frames: list[dict[str, Any]], mutant: str | None = None) -> dict[str, Any]:
+    """Apply the proposal rules to one segment of frames in ordinal order."""
+    judged = Judge(mutant)
+    for f in frames:
+        judged.feed(f)
+    return {"findings": judged.findings, "admitted": judged.admitted}
 
 
 def expected(case: dict[str, Any]) -> dict[str, Any]:

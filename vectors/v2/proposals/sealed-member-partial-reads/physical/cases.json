@@ -1,0 +1,585 @@
+{
+ "capacity": {
+  "decoded_bytes_per_frame": 67108864,
+  "decoded_bytes_per_read": 68719476736,
+  "items_per_read": 67108864,
+  "stored_bytes_per_frame": 67108864
+ },
+ "cases": [
+  {
+   "expect": {
+    "admitted": [
+     2,
+     4
+    ],
+    "claims": [],
+    "index": [],
+    "opening": []
+   },
+   "input": {
+    "generated": true,
+    "length": 1217232,
+    "sha256": "b7c4d4e0adba1f99465263f045a6fc8565a15c8dde839448970b7af282b4cabd"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     4121
+    ],
+    [
+     4121,
+     1216676
+    ],
+    [
+     1216676,
+     1216897
+    ],
+    [
+     1216897,
+     1217118
+    ],
+    [
+     1217118,
+     1217232
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 1048576 members (Nr)",
+    "2 member index, first 0",
+    "3 pack of 1 member(s)",
+    "4 member index, first 2",
+    "5 commit"
+   ],
+   "name": "two-runs-at-the-bound",
+   "note": "two runs of a conforming writer: a pack of Nr members and its index, a pack of one member and its index, whose first is the ordinal of the previous index; both admitted, both claims borne out, both runs followed by their index",
+   "trace": "conforming-two-runs"
+  },
+  {
+   "expect": {
+    "admitted": [
+     4
+    ],
+    "claims": [
+     {
+      "code": "index_claim_failed",
+      "ordinal": 4,
+      "position": 5,
+      "reason": "sealed_members"
+     }
+    ],
+    "index": [],
+    "opening": [
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "position": 3,
+      "reason": "wrong_length"
+     }
+    ]
+   },
+   "input": {
+    "file": "unattributed-frame-named-by-first.bin",
+    "length": 1036,
+    "sha256": "35966c91bb33cd83a70a5e5c56eab6ff7b26f8a3e8d06ca87eafdc8bbc0fa5cd"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     367
+    ],
+    [
+     367,
+     480
+    ],
+    [
+     480,
+     701
+    ],
+    [
+     701,
+     922
+    ],
+    [
+     922,
+     1036
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 1 member(s)",
+    "2 sealed, content gives no key_index",
+    "3 pack of 1 member(s)",
+    "4 member index, first 2",
+    "5 commit"
+   ],
+   "name": "unattributed-frame-named-by-first",
+   "note": "an index whose first names the unattributed frame is admitted, so no layout finding; a whole read still fails the P8-44 clause on first, since the unattributed frame is no member index; the forward read makes no claim",
+   "trace": "unattributed-candidate-names-opaque-ordinal"
+  },
+  {
+   "expect": {
+    "admitted": [
+     3
+    ],
+    "claims": [
+     {
+      "code": "index_claim_failed",
+      "ordinal": 3,
+      "position": 4,
+      "reason": "sealed_members"
+     }
+    ],
+    "index": [],
+    "opening": [
+     {
+      "code": "malformed_value",
+      "ordinal": 1,
+      "position": 2,
+      "reason": "wrong_length"
+     }
+    ]
+   },
+   "input": {
+    "file": "unattributed-frame-with-bogus-entry.bin",
+    "length": 847,
+    "sha256": "a778f0b6a906bb305b34ca6eee7e291aae852269af2973157ad6421411daa6f2"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     259
+    ],
+    [
+     259,
+     480
+    ],
+    [
+     480,
+     733
+    ],
+    [
+     733,
+     847
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 sealed, content gives no key_index",
+    "2 pack of 1 member(s)",
+    "3 member index, first 0",
+    "4 commit"
+   ],
+   "name": "unattributed-frame-with-bogus-entry",
+   "note": "an unattributed frame, a pack and an index with first 0 and one entry that no pack bears out: admitted by both accesses, with no layout finding; the whole read reports the failed claim of P8-44 at the index, the forward read none",
+   "trace": "unattributed-candidate-applies-to-every-key"
+  },
+  {
+   "expect": {
+    "admitted": [
+     2
+    ],
+    "claims": [],
+    "index": [],
+    "opening": []
+   },
+   "input": {
+    "file": "transparent-frames-before-an-index.bin",
+    "length": 862,
+    "sha256": "7de0923faa13ff75ea7afd7e6e4c777f794fc4c55d943f52c4475b60e2651896"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     367
+    ],
+    [
+     367,
+     447
+    ],
+    [
+     447,
+     527
+    ],
+    [
+     527,
+     748
+    ],
+    [
+     748,
+     862
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 1 member(s)",
+    "2 transparent frame of an unknown type",
+    "3 transparent frame of an unknown type",
+    "4 member index, first 0",
+    "5 commit"
+   ],
+   "name": "transparent-frames-before-an-index",
+   "note": "two transparent frames of an unknown type between the last pack and its index: the neighbour is the pack, the index is admitted; the trace names a clear transparent frame (a parity frame) as well, which no case here writes",
+   "trace": "transparent-frames-are-skipped-by-the-neighbour-rule"
+  },
+  {
+   "expect": {
+    "admitted": [
+     4
+    ],
+    "claims": [],
+    "index": [
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "position": 3,
+      "reason": "unordered_or_repeated"
+     }
+    ],
+    "opening": []
+   },
+   "input": {
+    "file": "broken-index-is-no-boundary.bin",
+    "length": 1578,
+    "sha256": "b9055dec3081d437dbfbd21d5e9edfb3c451dd098fb77a17c79153dc43089ffd"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     455
+    ],
+    [
+     455,
+     748
+    ],
+    [
+     748,
+     1057
+    ],
+    [
+     1057,
+     1464
+    ],
+    [
+     1464,
+     1578
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 3 member(s)",
+    "2 member index, first 1",
+    "3 pack of 3 member(s)",
+    "4 member index, first 0",
+    "5 commit"
+   ],
+   "name": "broken-index-is-no-boundary",
+   "note": "an index whose first names its neighbour pack breaks the layout, is no boundary, and the later index with first 0 covers both packs and is admitted; the broken index still ends the first pack's run",
+   "trace": "broken-index-leaves-boundary-first-zero-admitted"
+  },
+  {
+   "expect": {
+    "admitted": [
+     4,
+     6
+    ],
+    "claims": [],
+    "index": [],
+    "opening": [
+     {
+      "code": "seal_failed",
+      "ordinal": 1,
+      "position": 2,
+      "reason": "aead"
+     },
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "position": 3,
+      "reason": "inconsistent_counts"
+     }
+    ]
+   },
+   "input": {
+    "file": "unresolved-admission-then-valid-run.bin",
+    "length": 1586,
+    "sha256": "3884f409a76e3ebee91444e12b3efa71d1437df504e4b670fd08cf7643e5a537"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     367
+    ],
+    [
+     367,
+     588
+    ],
+    [
+     588,
+     809
+    ],
+    [
+     809,
+     1030
+    ],
+    [
+     1030,
+     1251
+    ],
+    [
+     1251,
+     1472
+    ],
+    [
+     1472,
+     1586
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack, ciphertext changed",
+    "2 pack whose member_count is wrong",
+    "3 pack of 1 member(s)",
+    "4 member index, first 1",
+    "5 pack of 1 member(s)",
+    "6 member index, first 4",
+    "7 commit"
+   ],
+   "name": "unresolved-admission-then-valid-run",
+   "note": "a frame that does not open and a pack that is not counted, then an index whose first names the unopened frame: admitted without a layout claim; the next index names it, and is admitted; a whole read makes no claim for a key with a frame it did not open",
+   "trace": "unresolved-admission-resets-state-for-next-run"
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "claims": [
+     {
+      "code": "index_claim_failed",
+      "ordinal": 1,
+      "position": 2,
+      "reason": "sealed_members"
+     }
+    ],
+    "index": [
+     {
+      "code": "malformed_value",
+      "ordinal": 3,
+      "position": 4,
+      "reason": "unordered_or_repeated"
+     }
+    ],
+    "opening": [
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "position": 3,
+      "reason": "wrong_length"
+     }
+    ]
+   },
+   "input": {
+    "file": "collision-with-unattributed-predecessor.bin",
+    "length": 771,
+    "sha256": "ebaf1822062f35c984aa0022577b0e5a5d875adfbcd7f33668f72b4e876d9795"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     367
+    ],
+    [
+     367,
+     480
+    ],
+    [
+     480,
+     657
+    ],
+    [
+     657,
+     771
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 1 member(s)",
+    "2 sealed, content gives no key_index",
+    "3 member index, first 2",
+    "4 commit"
+   ],
+   "name": "collision-with-unattributed-predecessor",
+   "note": "an index whose first names its unattributed neighbour is refused; the pack's run has no index directly after it, so a whole read fails the missing-run claim at the pack and a forward read does not",
+   "trace": "collision-unattributed-neighbour-rejected"
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "claims": [],
+    "index": [
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "position": 3,
+      "reason": "inconsistent_counts"
+     }
+    ],
+    "opening": []
+   },
+   "input": {
+    "file": "count-mismatch-before-collision.bin",
+    "length": 862,
+    "sha256": "f7c0100471a8c2d60a49daa55ca7cf8816ef1047e13442e7732f43134acaabe4"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     455
+    ],
+    [
+     455,
+     748
+    ],
+    [
+     748,
+     862
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 3 member(s)",
+    "2 member index, first 2",
+    "3 commit"
+   ],
+   "name": "count-mismatch-before-collision",
+   "note": "an index with a wrong entry_count and a first equal to its own ordinal: the count mismatch is reported, and not out_of_range",
+   "trace": "reason-precedence-counts-before-first"
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "claims": [],
+    "index": [
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "position": 3,
+      "reason": "unordered_or_repeated"
+     }
+    ],
+    "opening": []
+   },
+   "input": {
+    "file": "collision-with-pack-neighbour.bin",
+    "length": 862,
+    "sha256": "5687c8db698a8998aa0cb7051a494297cce89ffb581ae417f1037ae4f478f193"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     455
+    ],
+    [
+     455,
+     748
+    ],
+    [
+     748,
+     862
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 3 member(s)",
+    "2 member index, first 1",
+    "3 commit"
+   ],
+   "name": "collision-with-pack-neighbour",
+   "note": "a nonzero first equal to the ordinal of the neighbour pack: refused with unordered_or_repeated; the refused index still ends the pack's run, so there is no missing-run claim",
+   "trace": "decided-pack-cannot-be-predecessor"
+  }
+ ],
+ "name": "sealed-member-partial-reads/physical",
+ "note": "Sealed segments of one key, read whole and forward. Findings are listed in item order. `opening` holds the findings of the opening procedure (P8 section 7.2, P4-21) and `index` those of P8-43 and P8-62, both of every access; `claims` holds the P8-44 and missing-run findings (P8-44, P8-62), which only the access whole makes. An input of more than 1 MiB is not stored: its length and SHA-256 are those of the generator's output where reference_encoder_available holds.",
+ "nr": 1048576,
+ "sealing_input": {
+  "segment_keys": [
+   {
+    "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+    "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+   }
+  ]
+ },
+ "status": "derived from the text; physical proposal vector, not conformance"
+}

@@ -1,0 +1,486 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+"""Build the physical sealed segments of GIP-sealed-member-partial-reads.md.
+
+Each case is one segment of sealed packs and sealed member indexes written under
+one segment key, with the layouts that the logical traces of the proposal
+describe. The expected findings are written here from the rules of `P8-43`,
+`P8-44`, `P8-62` and the opening procedure of `P8` section 7.2, not computed by a
+reader; `python/tests/test_sealed_member_physical.py` reads the segments and
+compares. A case whose input is larger than 1 MiB is not stored: the file records
+its length and SHA-256, and the test regenerates it.
+
+Run `python scripts/gen_sealed_member_vectors.py` from `python/`. The output is
+deterministic, with the zstd caveat that `reference_encoder_available` states.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+import cbor2
+
+from gen_snapshot_recipient_vectors import pad, seal
+from gts.v2._zstd import compressed_payload, reference_compressor
+from gts.v2.frame import _identifier, _payload_digest
+from gts.v2.header import decode_header
+from gts.v2.range import RangeAccumulator
+from gts.v2.rebuild import unit_digest
+
+OUT = (
+    Path(__file__).resolve().parents[2]
+    / "vectors/v2/proposals/sealed-member-partial-reads"
+)
+PHYSICAL = OUT / "physical"
+
+NR = 1 << 20
+REGISTRY = 3
+HEADER = cbor2.dumps([1, 2, REGISTRY, 1, [1], [1], [1]])
+_HEAD = decode_header(HEADER).identifier
+assert _HEAD is not None
+OPENER: bytes = _HEAD
+# The key material of vectors/v2/P8/p8-members.
+KEY_ID = bytes([0x11]) * 32
+SEGMENT_KEY = bytes(range(32))
+CONTEXT = bytes(range(0xA0, 0xAC))
+CAPACITY = {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+}
+STORE_LIMIT = 1 << 20
+
+# Inner type codes of `sealed_inner_type` (P8 section 3.2).
+PACK, MEMBERS = 9, 10
+UNKNOWN_TYPE = 200
+
+
+def member(body: bytes) -> bytes:
+    return unit_digest(body)
+
+
+class Seg:
+    """One segment under construction: items, ordinals and the P5 range."""
+
+    def __init__(self) -> None:
+        self.data = bytearray(HEADER)
+        self.items: list[tuple[int, int]] = [(0, len(HEADER))]
+        self.previous = OPENER
+        self.range = RangeAccumulator(OPENER)
+        self.ordinal = 0
+        self.layout: list[str] = []
+        self.positions: dict[int, int] = {}
+
+    def _put(
+        self,
+        kind: int,
+        critical: bool,
+        transparent: bool,
+        content: Sequence[object],
+        data: bytes,
+    ) -> int:
+        fields = [
+            kind,
+            critical,
+            transparent,
+            list(content),
+            len(data),
+            _payload_digest(data),
+        ]
+        fid = _identifier(self.previous, b"".join(cbor2.dumps(v) for v in fields))
+        encoded = cbor2.dumps([2, *fields, [1], data, fid, []])
+        start = len(self.data)
+        self.data.extend(encoded)
+        self.items.append((start, len(self.data)))
+        ordinal = self.ordinal
+        if not transparent:
+            self.positions[ordinal] = len(self.items) - 1
+            self.previous = fid
+            self.range.append(fid)
+            self.ordinal += 1
+        return ordinal
+
+    def keys(self) -> int:
+        payload = cbor2.dumps([[[KEY_ID, 1, CONTEXT]], []])
+        self.layout.append("keys")
+        return self._put(17, False, False, [1, 0], payload)
+
+    def commit(self) -> int:
+        self.layout.append("commit")
+        return self._put(
+            14, False, False, [self.ordinal, self.range.root().digest], b""
+        )
+
+    def transparent(self) -> None:
+        """A frame of a type no reader holds that is transparent."""
+        self.layout.append("transparent frame of an unknown type")
+        self._put(UNKNOWN_TYPE, False, True, [], b"")
+
+    def unattributed(self) -> int:
+        """A sealed frame whose `content` gives no `key_index` (`P8-19`)."""
+        self.layout.append("sealed, content gives no key_index")
+        return self._put(18, True, False, [], bytes(32))
+
+    def _seal(
+        self,
+        inner_type: int,
+        inner_content: Sequence[object],
+        payload: bytes,
+        *,
+        compress: bool,
+        tamper: bool,
+    ) -> int:
+        ordinal = self.ordinal
+        storage: list[int] = [1]
+        stored = payload
+        if compress:
+            packed = compressed_payload(payload, reference_compressor())
+            assert packed is not None
+            storage, stored = [2, 1], packed
+        inner = [
+            inner_type,
+            list(inner_content),
+            len(payload),
+            _payload_digest(payload),
+            storage,
+            stored,
+        ]
+        ad = cbor2.dumps([OPENER, KEY_ID, CONTEXT, 0, ordinal])
+        sv, ciphertext = seal(SEGMENT_KEY, ad, pad(cbor2.dumps(inner)))
+        if tamper:
+            ciphertext = bytes([ciphertext[0] ^ 1]) + ciphertext[1:]
+        return self._put(18, True, False, [0, ordinal, sv], ciphertext)
+
+    def pack(
+        self,
+        bodies: Sequence[bytes],
+        *,
+        claim: int | None = None,
+        compress: bool = False,
+        tamper: bool = False,
+        label: str = "",
+    ) -> int:
+        """A sealed pack of `chunk` members, one for each body."""
+        directory = [[1, [member(b)], len(b)] for b in bodies]
+        payload = cbor2.dumps([directory, b"".join(bodies)])
+        count = len(bodies) if claim is None else claim
+        content = [count, sum(len(b) for b in bodies)]
+        self.layout.append(label or f"pack of {len(bodies)} member(s)")
+        return self._seal(PACK, content, payload, compress=compress, tamper=tamper)
+
+    def index(
+        self,
+        first: int,
+        entries: Sequence[tuple[bytes, int, int]],
+        *,
+        count: int | None = None,
+        compress: bool = False,
+    ) -> int:
+        """A sealed member index; `entries` are sorted here (`P8-43`)."""
+        ordered = sorted(entries)
+        payload = cbor2.dumps([list(e) for e in ordered])
+        claimed = len(ordered) if count is None else count
+        self.layout.append(f"member index, first {first}")
+        return self._seal(
+            MEMBERS, [first, claimed], payload, compress=compress, tamper=False
+        )
+
+
+def entries(ordinal: int, bodies: Sequence[bytes]) -> list[tuple[bytes, int, int]]:
+    return [(member(b), ordinal, i) for i, b in enumerate(bodies)]
+
+
+A3, B3 = [b"a", b"b", b"c"], [b"d", b"e", b"f"]
+ONE_A, ONE_B, ONE_C, ONE_D = [b"a"], [b"b"], [b"c"], [b"d"]
+
+
+def finding(seg: Seg, ordinal: int, code: str, reason: str) -> dict[str, Any]:
+    return {
+        "ordinal": ordinal,
+        "position": seg.positions[ordinal],
+        "code": code,
+        "reason": reason,
+    }
+
+
+def case_two_runs(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    big = [b"a"] * NR
+    seg.pack(big, compress=True, label=f"pack of {NR} members (Nr)")
+    first = seg.index(0, entries(1, big), compress=True)
+    seg.pack(ONE_B)
+    second = seg.index(first, entries(3, ONE_B))
+    seg.commit()
+    return {
+        "trace": "conforming-two-runs",
+        "note": (
+            "two runs of a conforming writer: a pack of Nr members and its index, a "
+            "pack of one member and its index, whose first is the ordinal of the "
+            "previous index; both admitted, both claims borne out, both runs followed "
+            "by their index"
+        ),
+        "expect": {
+            "opening": [],
+            "index": [],
+            "admitted": [first, second],
+            "claims": [],
+        },
+    }
+
+
+def case_unattributed_names_first(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    seg.pack(ONE_A)
+    odd = seg.unattributed()
+    seg.pack(ONE_B)
+    index = seg.index(odd, entries(3, ONE_B))
+    seg.commit()
+    return {
+        "trace": "unattributed-candidate-names-opaque-ordinal",
+        "note": (
+            "an index whose first names the unattributed frame is admitted, so no "
+            "layout finding; a whole read still fails the P8-44 clause on first, "
+            "since the unattributed frame is no member index; the forward read makes "
+            "no claim"
+        ),
+        "expect": {
+            "opening": [finding(seg, odd, "malformed_value", "wrong_length")],
+            "index": [],
+            "admitted": [index],
+            "claims": [finding(seg, index, "index_claim_failed", "sealed_members")],
+        },
+    }
+
+
+def case_unattributed_bogus_entry(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    odd = seg.unattributed()
+    seg.pack(ONE_A)
+    bogus = (bytes(32), 2, 0)
+    index = seg.index(0, [*entries(2, ONE_A), bogus])
+    seg.commit()
+    return {
+        "trace": "unattributed-candidate-applies-to-every-key",
+        "note": (
+            "an unattributed frame, a pack and an index with first 0 and one entry "
+            "that no pack bears out: admitted by both accesses, with no layout "
+            "finding; the whole read reports the failed claim of P8-44 at the index, "
+            "the forward read none"
+        ),
+        "expect": {
+            "opening": [finding(seg, odd, "malformed_value", "wrong_length")],
+            "index": [],
+            "admitted": [index],
+            "claims": [finding(seg, index, "index_claim_failed", "sealed_members")],
+        },
+    }
+
+
+def case_transparent(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    seg.pack(ONE_A)
+    seg.transparent()
+    seg.transparent()
+    index = seg.index(0, entries(1, ONE_A))
+    seg.commit()
+    return {
+        "trace": "transparent-frames-are-skipped-by-the-neighbour-rule",
+        "note": (
+            "two transparent frames of an unknown type between the last pack and its "
+            "index: the neighbour is the pack, the index is admitted; the trace names "
+            "a clear transparent frame (a parity frame) as well, which no case here "
+            "writes"
+        ),
+        "expect": {"opening": [], "index": [], "admitted": [index], "claims": []},
+    }
+
+
+def case_broken_not_boundary(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    seg.pack(A3)
+    broken = seg.index(1, entries(1, A3))
+    seg.pack(B3)
+    index = seg.index(0, [*entries(1, A3), *entries(3, B3)])
+    seg.commit()
+    return {
+        "trace": "broken-index-leaves-boundary-first-zero-admitted",
+        "note": (
+            "an index whose first names its neighbour pack breaks the layout, is no "
+            "boundary, and the later index with first 0 covers both packs and is "
+            "admitted; the broken index still ends the first pack's run"
+        ),
+        "expect": {
+            "opening": [],
+            "index": [finding(seg, broken, "malformed_value", "unordered_or_repeated")],
+            "admitted": [index],
+            "claims": [],
+        },
+    }
+
+
+def case_unresolved_then_run(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    lost = seg.pack(ONE_A, tamper=True, label="pack, ciphertext changed")
+    seg.pack(ONE_B, claim=2, label="pack whose member_count is wrong")
+    bad = lost + 1
+    seg.pack(ONE_C)
+    first = seg.index(lost, entries(3, ONE_C))
+    seg.pack(ONE_D)
+    second = seg.index(first, entries(5, ONE_D))
+    seg.commit()
+    return {
+        "trace": "unresolved-admission-resets-state-for-next-run",
+        "note": (
+            "a frame that does not open and a pack that is not counted, then an index "
+            "whose first names the unopened frame: admitted without a layout claim; "
+            "the next index names it, and is admitted; a whole read makes no claim "
+            "for a key with a frame it did not open"
+        ),
+        "expect": {
+            "opening": [
+                finding(seg, lost, "seal_failed", "aead"),
+                finding(seg, bad, "malformed_value", "inconsistent_counts"),
+            ],
+            "index": [],
+            "admitted": [first, second],
+            "claims": [],
+        },
+    }
+
+
+def case_collision_unattributed(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    pack = seg.pack(ONE_A)
+    odd = seg.unattributed()
+    index = seg.index(odd, [])
+    seg.commit()
+    return {
+        "trace": "collision-unattributed-neighbour-rejected",
+        "note": (
+            "an index whose first names its unattributed neighbour is refused; the "
+            "pack's run has no index directly after it, so a whole read fails the "
+            "missing-run claim at the pack and a forward read does not"
+        ),
+        "expect": {
+            "opening": [finding(seg, odd, "malformed_value", "wrong_length")],
+            "index": [finding(seg, index, "malformed_value", "unordered_or_repeated")],
+            "admitted": [],
+            "claims": [finding(seg, pack, "index_claim_failed", "sealed_members")],
+        },
+    }
+
+
+def case_precedence(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    seg.pack(A3)
+    index = seg.index(2, entries(1, A3), count=99)
+    seg.commit()
+    return {
+        "trace": "reason-precedence-counts-before-first",
+        "note": (
+            "an index with a wrong entry_count and a first equal to its own ordinal: "
+            "the count mismatch is reported, and not out_of_range"
+        ),
+        "expect": {
+            "opening": [],
+            "index": [finding(seg, index, "malformed_value", "inconsistent_counts")],
+            "admitted": [],
+            "claims": [],
+        },
+    }
+
+
+def case_collision_pack(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    seg.pack(A3)
+    index = seg.index(1, entries(1, A3))
+    seg.commit()
+    return {
+        "trace": "decided-pack-cannot-be-predecessor",
+        "note": (
+            "a nonzero first equal to the ordinal of the neighbour pack: refused with "
+            "unordered_or_repeated; the refused index still ends the pack's run, so "
+            "there is no missing-run claim"
+        ),
+        "expect": {
+            "opening": [],
+            "index": [finding(seg, index, "malformed_value", "unordered_or_repeated")],
+            "admitted": [],
+            "claims": [],
+        },
+    }
+
+
+CASES: dict[str, Callable[[Seg], dict[str, Any]]] = {
+    "two-runs-at-the-bound": case_two_runs,
+    "unattributed-frame-named-by-first": case_unattributed_names_first,
+    "unattributed-frame-with-bogus-entry": case_unattributed_bogus_entry,
+    "transparent-frames-before-an-index": case_transparent,
+    "broken-index-is-no-boundary": case_broken_not_boundary,
+    "unresolved-admission-then-valid-run": case_unresolved_then_run,
+    "collision-with-unattributed-predecessor": case_collision_unattributed,
+    "count-mismatch-before-collision": case_precedence,
+    "collision-with-pack-neighbour": case_collision_pack,
+}
+
+
+def build(name: str) -> tuple[bytes, dict[str, Any], Seg]:
+    seg = Seg()
+    case = CASES[name](seg)
+    case["name"] = name
+    case["layout"] = [f"{i} {text}" for i, text in enumerate(seg.layout)]
+    case["items"] = seg.items
+    return bytes(seg.data), case, seg
+
+
+def main() -> None:
+    PHYSICAL.mkdir(exist_ok=True)
+    sums: dict[str, str] = {}
+    records = []
+    for name in CASES:
+        data, case, _ = build(name)
+        digest = hashlib.sha256(data).hexdigest()
+        if len(data) <= STORE_LIMIT:
+            (PHYSICAL / f"{name}.bin").write_bytes(data)
+            sums[f"physical/{name}.bin"] = digest
+            case["input"] = {"file": f"{name}.bin"}
+        else:
+            case["input"] = {"generated": True}
+        case["input"].update({"length": len(data), "sha256": digest})
+        records.append(case)
+    document = {
+        "name": "sealed-member-partial-reads/physical",
+        "status": "derived from the text; physical proposal vector, not conformance",
+        "note": (
+            "Sealed segments of one key, read whole and forward. Findings are listed "
+            "in item order. `opening` holds the findings of the opening procedure (P8 "
+            "section 7.2, P4-21) and `index` those of P8-43 and P8-62, both of every "
+            "access; `claims` holds the P8-44 and missing-run findings (P8-44, "
+            "P8-62), which only the access whole makes. An input of more than 1 MiB "
+            "is not stored: its length and SHA-256 are those of the generator's "
+            "output where reference_encoder_available holds."
+        ),
+        "nr": NR,
+        "capacity": CAPACITY,
+        "sealing_input": {
+            "segment_keys": [{"key_id": KEY_ID.hex(), "segment_key": SEGMENT_KEY.hex()}]
+        },
+        "cases": records,
+    }
+    text = json.dumps(document, indent=1, sort_keys=True) + "\n"
+    (PHYSICAL / "cases.json").write_text(text)
+    sums["physical/cases.json"] = hashlib.sha256(text.encode()).hexdigest()
+    cases_path = OUT / "cases.json"
+    sums["cases.json"] = hashlib.sha256(cases_path.read_bytes()).hexdigest()
+    (OUT / "SHA256SUMS").write_text(
+        "".join(f"{digest}  {path}\n" for path, digest in sorted(sums.items()))
+    )
+
+
+if __name__ == "__main__":
+    main()
