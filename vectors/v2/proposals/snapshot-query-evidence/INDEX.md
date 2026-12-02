@@ -14,7 +14,7 @@ which differs in variant and dataset digest. Each case gives its primitive scans
 scan result. It also gives a compound query and the expected result with the scans that decide it. A scan result is
 taken as input: the vectors assume the checks listed under `assumes`, and they test no block.
 
-Each expected result gives its `consulted` list: the scans read, in reading order. An exact result also gives `decided_by`, the scans that decide it. An incomplete result gives no `decided_by`. Scans are read left operand first and outer before inner, and an operation stops once a deciding result is known. A scan that is never read cannot fail the operation.
+Each expected result gives its `consulted` list: the scans read, in reading order. An exact result also gives `decided_by`, the scans that decide it. An incomplete result gives no `decided_by`; it gives `witnesses`, each observed solution with its proof, the scans whose verified rows make it a match. An existence answer reports the proof of its witness as `decided_by`, so a compound witness can name several scans. The reading order is the fixture policy; a production planner may read in another order under the same laws. Scans are read left operand first and outer before inner, and an operation stops once a deciding result is known. A scan that is never read cannot fail the operation.
 
 Terms are written in N-Triples form and compared as opaque strings. A blank node `_:b0` stands for a projected
 blank-node label. A `null` graph is the default graph. A slot that begins with `?` is a variable. Digests and evidence
@@ -49,3 +49,5 @@ entries are opaque labels.
 | `failed-scan-observed-propagates` | a failure that is read propagates | `failed` |
 | `ask-witness-ignores-unrelated-scan` | one witness reads no unrelated scan | `exact` true |
 | `unsupported-scan-propagates` | propagation of `unsupported` | `unsupported` |
+| `ask-compound-witness-spans-two-scans` | a compound witness proved by rows of two scans | `exact` true |
+| `ask-nested-negative-witness` | a NOT EXISTS witness carries its inner absence proof | `exact` true |

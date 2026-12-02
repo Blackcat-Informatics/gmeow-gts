@@ -41,12 +41,17 @@ class Stop(Exception):
 
 @dataclass
 class Result:
-    """A composed result. `decided_by` names the scans of an exact assertion."""
+    """A composed result.
+
+    `decided_by` names the scans of an exact assertion. `proofs[i]` is the proof of
+    `solutions[i]`: the scans whose verified rows make it a match.
+    """
 
     kind: str
     solutions: list[Solution] = field(default_factory=list)
     undecided: list[Solution] = field(default_factory=list)
     decided_by: list[str] = field(default_factory=list)
+    proofs: list[list[str]] = field(default_factory=list)
 
 
 def is_variable(slot: Any) -> bool:
@@ -132,7 +137,7 @@ class Run:
             s for s in (match(scan["pattern"], row) for row in rows) if s is not None
         ]
         kind = "exact" if result["kind"] in COMPLETE else "incomplete"
-        return Result(kind, solutions, [], [name])
+        return Result(kind, solutions, [], [name], [[name] for _ in solutions])
 
     def name_for(self, pattern: list[Any]) -> str:
         names = [
@@ -151,26 +156,31 @@ class Run:
             right = self.evaluate(expr["join"][1])
             if right.kind == "exact" and not right.solutions:
                 return Result("exact", [], [], right.decided_by)
-            merged = [
-                {**a, **b}
-                for a in left.solutions
-                for b in right.solutions
-                if compatible(a, b)
-            ]
+            merged: list[Solution] = []
+            proofs: list[list[str]] = []
+            for a, pa in zip(left.solutions, left.proofs, strict=True):
+                for b, pb in zip(right.solutions, right.proofs, strict=True):
+                    if compatible(a, b):
+                        merged.append({**a, **b})
+                        proofs.append(union(pa, pb))
             if left.kind == right.kind == "exact":
-                return Result(
-                    "exact", merged, [], union(left.decided_by, right.decided_by)
-                )
-            return Result("incomplete", merged)
+                decided = union(left.decided_by, right.decided_by)
+                return Result("exact", merged, [], decided, proofs)
+            return Result("incomplete", merged, [], [], proofs)
         for operator in ("bind_join", "exists", "not_exists"):
             if operator in expr:
                 return self.correlated(operator, expr[operator])
         if "project" in expr:
             inner = self.evaluate(expr["project"])
-            kept = [{name: s[name] for name in expr["vars"]} for s in inner.solutions]
-            if expr.get("distinct", False):
-                kept = distinct(kept)
-            return Result(inner.kind, kept, [], inner.decided_by)
+            kept: list[Solution] = []
+            kept_proofs: list[list[str]] = []
+            for s, proof in zip(inner.solutions, inner.proofs, strict=True):
+                projected = {name: s[name] for name in expr["vars"]}
+                if expr.get("distinct", False) and projected in kept:
+                    continue
+                kept.append(projected)
+                kept_proofs.append(proof)
+            return Result(inner.kind, kept, [], inner.decided_by, kept_proofs)
         raise AssertionError(f"unknown operator {sorted(expr)}")
 
     def correlated(self, operator: str, spec: dict[str, Any]) -> Result:
@@ -178,15 +188,22 @@ class Run:
         if operator == "bind_join" and outer.kind == "exact" and not outer.solutions:
             return Result("exact", [], [], outer.decided_by)
         kept: list[Solution] = []
+        kept_proofs: list[list[str]] = []
         undecided: list[Solution] = []
         decided = list(outer.decided_by)
         complete = outer.kind == "exact"
-        for mu in outer.solutions:
+        for mu, outer_proof in zip(outer.solutions, outer.proofs, strict=True):
             inner_name = self.name_for(substitute(spec["inner"], mu))
             run = self.read(inner_name)
-            witnesses = [nu for nu in run.solutions if compatible(mu, nu)]
+            witnesses = [
+                (nu, proof)
+                for nu, proof in zip(run.solutions, run.proofs, strict=True)
+                if compatible(mu, nu)
+            ]
             if operator == "bind_join":
-                kept.extend({**mu, **nu} for nu in witnesses)
+                for nu, proof in witnesses:
+                    kept.append({**mu, **nu})
+                    kept_proofs.append(union(outer_proof, proof))
                 if run.kind != "exact":
                     complete = False
                 else:
@@ -195,21 +212,33 @@ class Run:
                 decided = union(decided, [inner_name])
                 if operator == "exists":
                     kept.append(mu)
+                    kept_proofs.append(union(outer_proof, witnesses[0][1]))
             elif run.kind == "exact":
                 decided = union(decided, [inner_name])
                 if operator == "not_exists":
                     kept.append(mu)
+                    kept_proofs.append(union(outer_proof, [inner_name]))
             else:
                 undecided.append(mu)
         if undecided:
             complete = False
         if complete:
-            return Result("exact", kept, [], decided)
-        return Result("incomplete", kept, undecided)
+            return Result("exact", kept, [], decided, kept_proofs)
+        return Result("incomplete", kept, undecided, [], kept_proofs)
 
 
 def canonical(solutions: list[Solution]) -> list[Solution]:
     return sorted(solutions, key=lambda s: json.dumps(s, sort_keys=True))
+
+
+def witnesses(
+    solutions: list[Solution], proofs: list[list[str]]
+) -> list[dict[str, Any]]:
+    """Observed solutions of an incomplete result, each with its proof."""
+    pairs = [
+        {"solution": s, "proof": p} for s, p in zip(solutions, proofs, strict=True)
+    ]
+    return sorted(pairs, key=lambda w: json.dumps(w, sort_keys=True))
 
 
 def outcome(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
@@ -223,7 +252,7 @@ def outcome(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
                 return {
                     "kind": "exact",
                     "value": True,
-                    "decided_by": result.decided_by,
+                    "decided_by": result.proofs[0],
                     "consulted": run.consulted,
                 }
             if result.kind == "exact":
@@ -256,13 +285,12 @@ def outcome(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
         result = run.evaluate(query)
     except Stop as stop:
         return {**stop.payload, "consulted": run.consulted}
-    out: dict[str, Any] = {
-        "kind": result.kind,
-        "solutions": canonical(result.solutions),
-        "consulted": run.consulted,
-    }
+    out: dict[str, Any] = {"kind": result.kind, "consulted": run.consulted}
     if result.kind == "exact":
+        out["solutions"] = canonical(result.solutions)
         out["decided_by"] = result.decided_by
+    else:
+        out["witnesses"] = witnesses(result.solutions, result.proofs)
     if result.undecided:
         out["undecided"] = canonical(result.undecided)
     return out
@@ -278,6 +306,10 @@ def test_case_outcome_follows_the_composition_laws(case: dict[str, Any]) -> None
         expected["solutions"] = canonical(expected["solutions"])
     if "undecided" in expected:
         expected["undecided"] = canonical(expected["undecided"])
+    if "witnesses" in expected:
+        expected["witnesses"] = sorted(
+            expected["witnesses"], key=lambda w: json.dumps(w, sort_keys=True)
+        )
     assert outcome(case, VECTOR["bindings"]) == expected
 
 

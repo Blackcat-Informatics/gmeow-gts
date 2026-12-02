@@ -50,18 +50,29 @@ when they are the same snapshot term, compared as the base proposal compares ter
 literal is not equal to another lexical form of the same value, and a language text is compared byte for byte. A reader
 MUST NOT apply value equality, case folding or datatype promotion when it composes scans.
 
-A blank node in a row of a layout is a local dictionary rank of that layout. Before two scans of different layouts are compared,
-a reader resolves every rank to the canonical snapshot term it names. Equality is then decided on canonical terms only, and a rank
-of one layout never equals a rank of another.
+A blank node in a row of a layout is a local dictionary rank of that layout. Before a reader compares terms of scans of different
+layouts, it establishes the canonical term that each rank names. Equality is decided on canonical terms. A reader MAY compare
+local ranks numerically only after it has established that the two layouts share one canonical ranking of those terms. The row
+identity and the proof of a cross-layout row agree: a row is identified by its canonical terms, and its proof names the scans
+that supplied it whatever their layouts.
 
 **QE-2.** A reader MUST derive solutions from rows by the matching of this section, MUST keep one solution per witness, MUST
-resolve the local ranks of a layout to canonical terms before it compares scans of different layouts, and MUST compare terms by
-snapshot term equality.
+decide term equality on canonical terms, and MUST NOT compare local ranks of different layouts unless their canonical ranking is
+established.
+
+PROOF OF A SOLUTION. Each observed solution carries a PROOF: the set of scans whose verified rows together make the solution a
+match. A scan row proves its own solution. A join proves a merged solution by the union of the proofs of its two rows, so one
+compatible pair of verified rows from both scans is a derivation, and a compound witness is not in general one scan. A bind join
+or EXISTS keeps a solution by the union of the outer proof and the inner proof. A NOT EXISTS keeps a solution by the outer proof
+and the inner absence proof, a complete scan with no solution. A projection keeps the proof of each kept solution. A proof
+suffices when a verifier can check each scan it names, and it is what an existence answer reports.
 
 ## 3. Composition
 
-PROPAGATION. The operations of this section READ their scans in an order: a join reads its left operand first, and an outer
-scan is read before each inner scan. A scan that an operation reads is CONSULTED. When a consulted scan is `failed` or
+PROPAGATION. The evaluation order of the fixtures is a fixture policy only: a join reads its left operand first, and an outer scan is read
+before each inner scan. A production planner MAY read the scans in any order, interleave them or reuse an equivalent
+substitution. The laws of this section hold for the scans a planner reads: its result and its proofs follow the same rules, and
+a consulted failure propagates whatever the order. A scan that an operation reads is CONSULTED. When a consulted scan is `failed` or
 `unsupported`, the operation stops and reports that kind, naming the scan. A scan that is not consulted cannot fail the
 operation. A reader reports only failures it observes, and it does not read a scan that a deciding result of an earlier
 operand makes unnecessary.
@@ -141,12 +152,19 @@ scans, except at negation, which drops or keeps an outer solution only when its 
 CLAIM QE-C2 (exactness). A result reported `exact` equals the result of the same operators over the exact scans of the
 binding. The two kinds of assertion have different proofs, and a reader reports `exact` for each under its own condition:
 
-- A POSITIVE assertion (a solution exists, or a mapping is kept by EXISTS) is proved by one verified witness. Its proof
-  needs the witness's scan and no other scan, so a partial scan can prove it.
-- A NEGATIVE assertion (no solution exists, a mapping is dropped by EXISTS, a mapping is kept by NOT EXISTS, or a count is
-  exact) is proved only by complete coverage: a complete scan with no solution, or every scan the result relies on complete.
+- A POSITIVE assertion (a solution exists, or a mapping is kept by EXISTS) is proved by one verified solution and its proof.
+  Its proof names the scans that supplied the solution and no other scan, so partial scans can prove it.
+- A NEGATIVE assertion (no solution exists, a mapping is dropped by EXISTS, a mapping is kept by NOT EXISTS, or a set or count
+  is exact) is proved only by the operator's completeness proof, which never rests on a partial scan having no solution.
 
-The claim follows from QE-C1 for positive assertions and from the complete scans named as deciding for negative ones.
+A compound witness is a DERIVATION, not necessarily one scan: a positive assertion is proved by the proof of a verified solution
+(PROOF OF A SOLUTION), which may name several scans. A negative assertion is proved by the operator's own completeness proof: a
+complete scan with no solution, or every scan the operator relies on complete. An exact outer set, filter or count can be proved
+with a partial inner positive witness, because the operator's completeness proof does not need the inner scan to be complete. A
+nested negative witness carries its inner absence proof.
+
+The claim follows from QE-C1 for positive assertions, from the proof of each solution, and from the operator's completeness proof
+for negative ones.
 
 CLAIM QE-C3 (one dataset). Every scan of an evaluated compound query answers for one projected dataset, under QE-1.
 

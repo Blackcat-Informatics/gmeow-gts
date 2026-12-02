@@ -375,10 +375,16 @@
       },
       "expected": {
         "kind": "incomplete",
-        "solutions": [
+        "witnesses": [
           {
-            "?p": "<urn:ex:bob>",
-            "?n": "\"Bob\""
+            "solution": {
+              "?p": "<urn:ex:bob>",
+              "?n": "\"Bob\""
+            },
+            "proof": [
+              "knows",
+              "names"
+            ]
           }
         ],
         "consulted": [
@@ -727,7 +733,7 @@
       },
       "expected": {
         "kind": "incomplete",
-        "solutions": [],
+        "witnesses": [],
         "undecided": [
           {
             "?p": "<urn:ex:carol>"
@@ -808,9 +814,15 @@
       },
       "expected": {
         "kind": "incomplete",
-        "solutions": [
+        "witnesses": [
           {
-            "?p": "<urn:ex:carol>"
+            "solution": {
+              "?p": "<urn:ex:carol>"
+            },
+            "proof": [
+              "people",
+              "name-carol"
+            ]
           }
         ],
         "consulted": [
@@ -1080,10 +1092,16 @@
       },
       "expected": {
         "kind": "incomplete",
-        "solutions": [
+        "witnesses": [
           {
-            "?p": "<urn:ex:bob>",
-            "?n": "\"Bob\""
+            "solution": {
+              "?p": "<urn:ex:bob>",
+              "?n": "\"Bob\""
+            },
+            "proof": [
+              "people",
+              "name-bob"
+            ]
           }
         ],
         "consulted": [
@@ -2017,6 +2035,173 @@
         ],
         "consulted": [
           "knows"
+        ]
+      }
+    },
+    {
+      "name": "ask-compound-witness-spans-two-scans",
+      "note": "An existence test over a partial join is answered by one compatible pair of verified rows; its proof names both scans.",
+      "scans": {
+        "knows": {
+          "binding": "visible",
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
+        },
+        "names": {
+          "binding": "visible",
+          "pattern": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:name>",
+                "\"Bob\"",
+                null
+              ]
+            ],
+            "missing": [
+              {
+                "block": "page-5",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
+        }
+      },
+      "query": {
+        "ask": {
+          "join": [
+            {
+              "scan": "knows"
+            },
+            {
+              "scan": "names"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "kind": "exact",
+        "value": true,
+        "decided_by": [
+          "knows",
+          "names"
+        ],
+        "consulted": [
+          "knows",
+          "names"
+        ]
+      }
+    },
+    {
+      "name": "ask-nested-negative-witness",
+      "note": "An existence test over NOT EXISTS is answered by a kept solution; its proof carries the inner absence proof.",
+      "scans": {
+        "people": {
+          "binding": "visible",
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
+        },
+        "name-carol": {
+          "binding": "visible",
+          "pattern": [
+            "<urn:ex:carol>",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "absent",
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
+        }
+      },
+      "query": {
+        "ask": {
+          "not_exists": {
+            "outer": {
+              "scan": "people"
+            },
+            "inner": [
+              "?p",
+              "<urn:ex:name>",
+              "?n",
+              null
+            ]
+          }
+        }
+      },
+      "expected": {
+        "kind": "exact",
+        "value": true,
+        "decided_by": [
+          "people",
+          "name-carol"
+        ],
+        "consulted": [
+          "people",
+          "name-carol"
         ]
       }
     }
