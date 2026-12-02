@@ -1,10 +1,11 @@
-# Vectors of the queryable snapshot proposal
+# External-layout snapshot experiments
 
-These vectors belong to the proposal
-[queryable snapshots](../../../../docs/proposals/GIP-queryable-snapshots.md), whose
-decision status is `proposed`. Every file of this directory is a proposal vector: none
-is accepted conformance and none is listed in the corpus.
-`python/scripts/gen_snapshot_vectors.py` writes every file of this directory.
+These fixtures exercise a separately encoded snapshot and its P4 blob packing.
+Their public sources and queries support projection and evidence comparisons.
+Native wire conformance uses the frames in the
+[accepted GIP](../../../../docs/proposals/GIP-queryable-snapshots.md).
+The [external layout at its original revision](https://github.com/Blackcat-Informatics/gmeow-gts/blob/be9b027603f28a2a07c934d566ec6eb0514fbb77/docs/proposals/GIP-queryable-snapshots.md)
+describes the bytes. Run `python/scripts/gen_snapshot_vectors.py` to reproduce them.
 
 | vector | outcome | notes |
 |---|---|---|
