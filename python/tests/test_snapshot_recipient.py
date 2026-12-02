@@ -515,6 +515,8 @@ def cold_query(
                 raise Refused("setup")
         if admitted is None or cache_key not in admitted:
             keys = _frame(reader, keys_ref, keys_ref[0], length, max_read, max_decoded)
+            if keys_ref[3] != keys.decoded_length:
+                raise Refused("extent")
             if (
                 keys.frame_type != 17
                 or not _keys_content_ok(keys)
@@ -1080,3 +1082,20 @@ def test_warm_first_use_reference_mismatch_is_refused_not_bypassed():
             admitted=admitted,
         )
     assert reader.calls == 0
+
+
+def test_cold_keys_decoded_length_mismatch_is_refused_before_any_open():
+    bootstrap = _bootstrap()
+    keys = list(bootstrap[8][0])
+    keys[3] += 1
+    bootstrap[8] = [keys, bootstrap[8][1]]
+    opened = []
+    with pytest.raises(Refused, match="extent"):
+        cold_query(
+            Ranges(RAW),
+            bootstrap,
+            "a",
+            admission=_admission("reviewer"),
+            on_block=opened.append,
+        )
+    assert opened == []

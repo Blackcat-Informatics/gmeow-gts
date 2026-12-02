@@ -7,6 +7,8 @@ vectors/v2/**/*.zst -text -diff
 vectors/v2/P6/*.json -text
 # The P10 manifest binds descriptions and expected results byte for byte.
 vectors/v2/P10/** -text
+# The P8 recipient checksums cover every file byte for byte.
+vectors/v2/P8/snapshot-recipient/** -text
 vectors/tar/*.tar -text -diff
 vectors/tar/*.tar.gz -text -diff
 vectors/tar/*.tar.zst -text -diff
