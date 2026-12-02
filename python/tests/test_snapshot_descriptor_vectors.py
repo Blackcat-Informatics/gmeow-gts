@@ -175,9 +175,7 @@ class Reader:
 
     def lookup(self, manifest_offset: int, manifest: list, key: bytes):
         """Return (leaf offset, target) for a key, or None when a leaf lacks it."""
-        offset, body = self.page(manifest_offset, manifest[7][1])
-        if not 0 <= body[1] < MAX_HEIGHT:
-            raise Structure("catalog level")
+        offset, body = self.root(manifest_offset, manifest)
         while body[1] > 0:
             chosen = None
             for minimum, child in body[2]:
@@ -209,8 +207,15 @@ class Reader:
 
     def prefix_scan(self, manifest_offset: int, manifest: list, prefix: bytes) -> list:
         upper = prefix_upper(prefix)
-        offset, body = self.page(manifest_offset, manifest[7][1])
+        offset, body = self.root(manifest_offset, manifest)
         return self._scan(offset, body, prefix, upper)
+
+    def root(self, manifest_offset: int, manifest: list) -> tuple:
+        """Fetch the catalog root, whose level must be below MAX_HEIGHT (QM-8a)."""
+        offset, body = self.page(manifest_offset, manifest[7][1])
+        if not 0 <= body[1] < MAX_HEIGHT:
+            raise Structure("catalog level")
+        return offset, body
 
     def _scan(self, offset: int, body: list, prefix: bytes, upper: bytes) -> list:
         if body[1] == 0:
@@ -450,9 +455,10 @@ def test_scoped_evaluator_prunes_only_when_the_detached_authority_matches() -> N
         }  # the core scan answers alone, as in the exact result
 
 
+@pytest.mark.parametrize("entry", ["lookup", "prefix_scan"])
 @pytest.mark.parametrize("forged_level", ["root", "child"])
 def test_catalog_level_chain_rejects_a_page_outside_the_height_rule(
-    monkeypatch: pytest.MonkeyPatch, forged_level: str
+    monkeypatch: pytest.MonkeyPatch, forged_level: str, entry: str
 ) -> None:
     """QM-8a: the root is below 64 levels; each child is one level below its parent."""
     reader, _, manifest = opened(MULTI)
@@ -474,4 +480,7 @@ def test_catalog_level_chain_rejects_a_page_outside_the_height_rule(
 
     monkeypatch.setattr(reader, "page", forged)
     with pytest.raises(Structure, match="catalog level"):
-        reader.lookup(pin(MULTI)["offset"], manifest, LABEL_KEY)
+        if entry == "lookup":
+            reader.lookup(pin(MULTI)["offset"], manifest, LABEL_KEY)
+        else:
+            reader.prefix_scan(pin(MULTI)["offset"], manifest, POSTINGS_PREFIX)
