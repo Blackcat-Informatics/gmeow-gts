@@ -173,3 +173,19 @@ def test_a_writer_refuses_an_item_deeper_than_the_bound_and_writes_deepest() -> 
     writer.append(6, [1], gen._bindings(gen._leaf(510, blank=False)))
     with pytest.raises(ValueError, match="nests deeper"):
         writer.append(6, [1], gen._bindings(gen._leaf(510, blank=True)))
+
+
+def test_a_binding_nested_a_hundred_thousand_deep_refuses_its_frame_at_version_3() -> (
+    None
+):
+    document = json.loads(
+        (gen.P3 / "bindings-leaf-deep.json").read_text(encoding="utf-8")
+    )
+    case = next(c for c in document["cases"] if c["label"] == "bounded")
+    assert case["read_result"] == gen.p3_case()["read_result"]
+    frame = _recorded(case)[-1][1][1][-2][1]
+    code, reason, fields = _finding(frame[-1][0])
+    assert (code, reason) == ("exceeds_capacity", "nesting_depth")
+    assert fields["count"] == NESTING_LIMIT + 1
+    # The refused frame is opaque and the read goes on to its commit.
+    assert _recorded(case)[-1][-2] == 2

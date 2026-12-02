@@ -41,6 +41,7 @@ from gts.v2.writer import SegmentWriter
 
 CORPUS = Path(__file__).resolve().parents[2] / "vectors" / "v2"
 P1 = CORPUS / "P1"
+P3 = CORPUS / "P3"
 LIMIT = 1024
 _READ = {"readers": "second_only", "registry_version": 3}
 _COUNTS = {
@@ -116,6 +117,65 @@ def _wrapper_hex(raw: bytes, registry_version: int) -> str:
     file = encode_file(file_result(read, raw, _CAPACITY))
     record = [1, registry_version, [], _CAPACITY_RECORD, [1], [[], []], file]
     return cbor2.dumps(record, canonical=True).hex()
+
+
+_P3_NOTE = (
+    "; a reader that declares registry version 3 refuses the frame for its depth "
+    "(P1 6.3a), the payload standing deeper than 1024"
+)
+
+
+def p3_case() -> dict:
+    """The case of registry version 3 for the binding whose leaf nests 100000 deep."""
+    path = P3 / "bindings-leaf-deep.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    recorded = next(
+        c for c in document["cases"] if "registry_version" not in c.get("read", {})
+    )
+    counts = recorded["capacity"]
+    capacity = ContentCapacity(
+        counts["stored_bytes_per_frame"],
+        counts["decoded_bytes_per_frame"],
+        counts["decoded_bytes_per_read"],
+        counts["items_per_read"],
+        counts["rebuilt_bytes_per_read"],
+        counts["formed_bytes_per_read"],
+        counts["labelled_lines"],
+        counts["labelled_bytes_per_read"],
+        counts["labelling_units"],
+    )
+    raw = (P3 / recorded["input_file"]).read_bytes()
+    read = read_content(raw, capacity, registry_version=3)
+    file = encode_file(file_result(read, raw, capacity))
+    wrapper = cbor2.loads(bytes.fromhex(recorded["read_result"]))
+    wrapper[1], wrapper[-1] = 3, file
+    item = read.wire.segments[1].items[2]  # the bindings frame of the second segment
+    return {
+        "label": "bounded",
+        "input_file": recorded["input_file"],
+        "read": dict(_READ),
+        "capacity": dict(counts),
+        "read_result": cbor2.dumps(wrapper, canonical=True).hex(),
+        "result": {
+            "frame": {
+                "segment": 1,
+                "position": 2,
+                "opaque": "exceeds_capacity",
+                "payload_state": "unchecked",
+                "finding": [
+                    "exceeds_capacity",
+                    "nesting_depth",
+                    {
+                        "position": 2,
+                        "offset": item.offset,
+                        "length": item.end - item.offset,
+                        "count": LIMIT + 1,
+                    },
+                ],
+            },
+            "end": "at_valid_commit",
+        },
+    }
 
 
 def _case(label: str, raw: bytes, result: dict, version: int = 3) -> dict:
@@ -481,6 +541,15 @@ def build() -> tuple[dict[Path, bytes], list[str]]:
         document["cases"].extend(cases)
         document["note"] = _NOTES[name]
         out[path] = _dump(document).encode()
+    path = P3 / "bindings-leaf-deep.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["cases"] = [
+        c for c in document["cases"] if c.get("read", {}).get("registry_version") != 3
+    ]
+    document["cases"].append(p3_case())
+    if _P3_NOTE not in document["note"]:
+        document["note"] += _P3_NOTE
+    out[path] = _dump(document).encode()
     return out, rows
 
 
@@ -538,6 +607,17 @@ def _index(rows: list[str]) -> bytes:
     return ("\n".join(rebuilt) + "\n").encode()
 
 
+def _p3_index() -> bytes:
+    path = P3 / "INDEX.md"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    out = []
+    for line in lines:
+        if line.startswith("| `bindings-leaf-deep` |") and _P3_NOTE not in line:
+            line = line.rstrip(" |") + _P3_NOTE + " |"
+        out.append(line)
+    return ("\n".join(out) + "\n").encode()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -546,8 +626,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     files, rows = build()
     files[P1 / "INDEX.md"] = _index(rows)
+    files[P3 / "INDEX.md"] = _p3_index()
     files[CORPUS / "SHA256SUMS"] = _sums(
-        {p: b for p, b in files.items() if p.name not in ("INDEX.md", "SHA256SUMS")}
+        {p: b for p, b in files.items() if p.name != "SHA256SUMS"}
     )
     stale = [p for p, raw in files.items() if not p.is_file() or p.read_bytes() != raw]
     if args.check:
