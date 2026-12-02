@@ -54,6 +54,7 @@ entries are opaque labels.
 
 `invocations.json` composes the authority and publication vectors into invocation rows. Each row names the row it reproduces
 in `snapshot-authority/cases.json` (derivations, checkpoints and combined rows) or in `snapshot-publication/discovery.json`,
-with the SHA-256 of that source. The expected values are copied from the source row. The authority rows are derived from the
-text of the authority proposal. The composition in `invocations.json` checks the publication transport against
-`discovery.json` on this branch; the authority rows are checked against their source once that file is on the same branch.
+with the SHA-256 of that file. Authority rows also name the Git commit and blob of the file. The checker compares each row's
+inputs and expected outputs with the file, and it fails when the authority file is absent from the tree. It composes the
+authority file with this branch's corpus at the pinned commit in a temporary tree under `.stage/`. The publication rows are
+checked against `discovery.json` on this branch.

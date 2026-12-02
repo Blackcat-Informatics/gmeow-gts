@@ -371,3 +371,59 @@ def test_publication_transport_matches_its_discovery_case(
     assert transport["requests"] == case["requests"]
     assert transport["ranges"] == case["ranges"]
     assert transport["manifest"] == case["manifest"]
+
+
+AUTHORITY = VECTORS.parent / "snapshot-authority" / "cases.json"
+AUTHORITY_ROWS = [
+    c for c in INVOCATIONS["cases"] if c["source"] == "snapshot-authority/cases.json"
+]
+
+
+def _authority_row(auth: dict[str, Any], kind: str, label: str) -> list[Any]:
+    matches = [row for row in auth[kind] if row[0] == label]
+    assert len(matches) == 1, (
+        f"{kind}/{label} is not a single row of the authority vectors"
+    )
+    return matches[0]
+
+
+@pytest.mark.parametrize("invocation", AUTHORITY_ROWS, ids=lambda c: c["name"])
+def test_authority_row_matches_the_source_file(invocation: dict[str, Any]) -> None:
+    # A missing authority file fails here: the composed tree must carry it.
+    assert AUTHORITY.is_file(), f"missing authority vectors at {AUTHORITY}"
+    raw = AUTHORITY.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == invocation["source_sha256"]
+    auth = json.loads(raw)["cases"]
+    kind, label = invocation["row"].split("/")
+    row = _authority_row(auth, kind, label)
+    if kind == "derivations":
+        assert invocation["inputs"] == {
+            "snapshot": row[1],
+            "attestation": row[2],
+            "request_local_check": row[3],
+        }
+        assert invocation["expected"] == {
+            "integrity": row[4],
+            "derivation": row[5],
+            "reason": row[6],
+        }
+    elif kind == "checkpoints":
+        assert invocation["inputs"] == {
+            "state": row[1],
+            "selected_release": row[2],
+            "records": row[3],
+        }
+        assert invocation["expected"] == {"freshness": row[4], "reason": row[5]}
+    else:
+        assert kind == "combined", kind
+        assert invocation["inputs"] == {
+            "derivation": f"derivations/{row[1]}",
+            "checkpoint": f"checkpoints/{row[2]}",
+        }
+        _authority_row(auth, "derivations", row[1])
+        _authority_row(auth, "checkpoints", row[2])
+        assert invocation["expected"] == {
+            "integrity": row[3],
+            "derivation": row[4],
+            "freshness": row[5],
+        }
