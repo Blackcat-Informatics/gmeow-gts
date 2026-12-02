@@ -1,6 +1,6 @@
 {
  "name": "snapshot/spog-public/external",
- "status": "proposal vector; the proposal is `proposed`, so this is not accepted conformance",
+ "status": "external-layout experiment outside native snapshot conformance",
  "note": "the snapshot as a separate immutable object: the physical bytes are the whole file snapshot.bin, the blocks are its items in order and the trailer is its last 33 bytes. The logical rows, the projection and the snapshot identity equal those of snapshot-embedded.bin.",
  "object_file": "snapshot.bin",
  "physical": {
