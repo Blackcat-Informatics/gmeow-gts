@@ -6,15 +6,286 @@
     "findings": [
      {
       "code": "malformed_value",
-      "ordinal": 2,
+      "ordinal": 3,
+      "reason": "unordered_or_repeated"
+     },
+     {
+      "code": "malformed_value",
+      "ordinal": 5,
+      "reason": "unordered_or_repeated"
+     },
+     {
+      "code": "malformed_value",
+      "ordinal": 7,
       "reason": "unordered_or_repeated"
      }
-    ],
-    "uncertain": []
+    ]
    },
    "frames": [
     {
-     "inner": "undecided",
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1048576,
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1,
+     "o": 2,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 0,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 3,
+     "order_ok": true,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1,
+     "o": 4,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 3,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 5,
+     "order_ok": true,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1,
+     "o": 6,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 5,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 7,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "broken-index-cascades-to-later-indexes"
+  },
+  {
+   "expect": {
+    "admitted": [
+     4
+    ],
+    "findings": [
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "reason": "unordered_or_repeated"
+     }
+    ]
+   },
+   "frames": [
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 3,
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 1,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 2,
+     "order_ok": true,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 3,
+     "o": 3,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 0,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 4,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "broken-index-leaves-boundary-first-zero-admitted"
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "findings": [
+     {
+      "code": "malformed_value",
+      "ordinal": 4,
+      "reason": "unordered_or_repeated"
+     }
+    ]
+   },
+   "frames": [
+    {
+     "inner": "unattributed",
+     "key": null,
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1048576,
+     "o": 2,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1,
+     "o": 3,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 0,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 4,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "certain-break-from-counted-packs-after-unattributed"
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "findings": [
+     {
+      "code": "malformed_value",
+      "ordinal": 5,
+      "reason": "unordered_or_repeated"
+     }
+    ]
+   },
+   "frames": [
+    {
+     "counted": false,
+     "inner": "pack",
+     "key": "K",
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "inner": "unresolved",
+     "key": "K",
+     "o": 2,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1048576,
+     "o": 3,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1,
+     "o": 4,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 0,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 5,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "certain-break-with-unresolved-frame-before-candidate"
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "findings": [
+     {
+      "code": "malformed_value",
+      "ordinal": 3,
+      "reason": "unordered_or_repeated"
+     }
+    ]
+   },
+   "frames": [
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 3,
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "inner": "unattributed",
+     "key": null,
+     "o": 2,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 2,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 3,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "collision-unattributed-neighbour-rejected"
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "findings": [
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "reason": "unordered_or_repeated"
+     }
+    ]
+   },
+   "frames": [
+    {
+     "inner": "unresolved",
      "key": "K",
      "o": 1,
      "outer": "sealed"
@@ -37,8 +308,7 @@
      2,
      4
     ],
-    "findings": [],
-    "uncertain": []
+    "findings": []
    },
    "frames": [
     {
@@ -80,6 +350,48 @@
   },
   {
    "expect": {
+    "admitted": [
+     4
+    ],
+    "findings": []
+   },
+   "frames": [
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1048576,
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "inner": "unresolved",
+     "key": "K",
+     "o": 2,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1,
+     "o": 3,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 0,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 4,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "counters-reset-at-candidate"
+  },
+  {
+   "expect": {
     "admitted": [],
     "findings": [
      {
@@ -87,8 +399,7 @@
       "ordinal": 2,
       "reason": "unordered_or_repeated"
      }
-    ],
-    "uncertain": []
+    ]
    },
    "frames": [
     {
@@ -113,6 +424,41 @@
   },
   {
    "expect": {
+    "admitted": [
+     3
+    ],
+    "findings": []
+   },
+   "frames": [
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 3,
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "ended": "step 9, unknown_codec; inner_type terms",
+     "inner": "unresolved",
+     "key": "K",
+     "o": 2,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 0,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 3,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "known-non-pack-failing-step-9-counts-as-pack"
+  },
+  {
+   "expect": {
     "admitted": [],
     "findings": [
      {
@@ -125,8 +471,7 @@
       "ordinal": 5,
       "reason": "unordered_or_repeated"
      }
-    ],
-    "uncertain": []
+    ]
    },
    "frames": [
     {
@@ -183,12 +528,11 @@
       "ordinal": 4,
       "reason": "unordered_or_repeated"
      }
-    ],
-    "uncertain": []
+    ]
    },
    "frames": [
     {
-     "inner": "undecided",
+     "inner": "unresolved",
      "key": "K",
      "o": 1,
      "outer": "sealed"
@@ -232,8 +576,7 @@
       "ordinal": 4,
       "reason": "unordered_or_repeated"
      }
-    ],
-    "uncertain": []
+    ]
    },
    "frames": [
     {
@@ -278,8 +621,7 @@
     "admitted": [
      2
     ],
-    "findings": [],
-    "uncertain": []
+    "findings": []
    },
    "frames": [
     {
@@ -307,14 +649,11 @@
     "admitted": [
      2
     ],
-    "findings": [],
-    "uncertain": [
-     2
-    ]
+    "findings": []
    },
    "frames": [
     {
-     "inner": "undecided",
+     "inner": "unresolved",
      "key": "K",
      "o": 1,
      "outer": "sealed"
@@ -343,14 +682,11 @@
       "ordinal": 5,
       "reason": "unordered_or_repeated"
      }
-    ],
-    "uncertain": [
-     2
     ]
    },
    "frames": [
     {
-     "inner": "undecided",
+     "inner": "unresolved",
      "key": "K",
      "o": 1,
      "outer": "sealed"
@@ -422,12 +758,12 @@
     "admitted": [
      3
     ],
-    "findings": [],
-    "uncertain": []
+    "findings": []
    },
    "frames": [
     {
      "inner": "other",
+     "inner_type": "terms",
      "key": "K",
      "o": 1,
      "outer": "sealed"
@@ -457,12 +793,11 @@
     "admitted": [
      3
     ],
-    "findings": [],
-    "uncertain": []
+    "findings": []
    },
    "frames": [
     {
-     "inner": "undecided",
+     "inner": "unresolved",
      "key": "K2",
      "o": 1,
      "outer": "sealed"
@@ -496,8 +831,7 @@
       "ordinal": 2,
       "reason": "inconsistent_counts"
      }
-    ],
-    "uncertain": []
+    ]
    },
    "frames": [
     {
@@ -529,8 +863,90 @@
       "ordinal": 3,
       "reason": "unordered_or_repeated"
      }
+    ]
+   },
+   "frames": [
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 3,
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K2",
+     "members": 3,
+     "o": 2,
+     "outer": "sealed"
+    },
+    {
+     "o": 3,
+     "outer": "clear",
+     "transparent": true
+    },
+    {
+     "count_ok": true,
+     "first": 0,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 3,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "transparent-frame-does-not-hide-neighbour-mismatch"
+  },
+  {
+   "expect": {
+    "admitted": [
+     2
     ],
-    "uncertain": []
+    "findings": []
+   },
+   "frames": [
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 3,
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "o": 2,
+     "outer": "clear",
+     "transparent": true
+    },
+    {
+     "o": 2,
+     "outer": "unknown",
+     "transparent": true
+    },
+    {
+     "count_ok": true,
+     "first": 0,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 2,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "transparent-frames-are-skipped-by-the-neighbour-rule"
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "findings": [
+     {
+      "code": "malformed_value",
+      "ordinal": 3,
+      "reason": "unordered_or_repeated"
+     }
+    ]
    },
    "frames": [
     {
@@ -566,8 +982,7 @@
     "admitted": [
      3
     ],
-    "findings": [],
-    "uncertain": []
+    "findings": []
    },
    "frames": [
     {
@@ -603,10 +1018,7 @@
     "admitted": [
      3
     ],
-    "findings": [],
-    "uncertain": [
-     3
-    ]
+    "findings": []
    },
    "frames": [
     {
@@ -640,10 +1052,7 @@
     "admitted": [
      4
     ],
-    "findings": [],
-    "uncertain": [
-     4
-    ]
+    "findings": []
    },
    "frames": [
     {
@@ -682,6 +1091,75 @@
   },
   {
    "expect": {
+    "admitted": [
+     4
+    ],
+    "findings": []
+   },
+   "frames": [
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1048576,
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "inner": "unattributed",
+     "key": null,
+     "o": 2,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1,
+     "o": 3,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 0,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 4,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "unattributed-frame-loses-size-finding"
+  },
+  {
+   "expect": {
+    "admitted": [
+     2
+    ],
+    "findings": []
+   },
+   "frames": [
+    {
+     "counted": false,
+     "inner": "pack",
+     "key": "K",
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 0,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 2,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "uncounted-pack-leaves-cut-unresolved"
+  },
+  {
+   "expect": {
     "admitted": [],
     "findings": [
      {
@@ -689,8 +1167,7 @@
       "ordinal": 3,
       "reason": "unordered_or_repeated"
      }
-    ],
-    "uncertain": []
+    ]
    },
    "frames": [
     {
@@ -702,10 +1179,9 @@
      "outer": "sealed"
     },
     {
-     "inner": "undecided",
-     "key": "K",
      "o": 2,
-     "outer": "unknown"
+     "outer": "unknown",
+     "transparent": false
     },
     {
      "count_ok": true,
@@ -724,14 +1200,11 @@
     "admitted": [
      3
     ],
-    "findings": [],
-    "uncertain": [
-     3
-    ]
+    "findings": []
    },
    "frames": [
     {
-     "inner": "undecided",
+     "inner": "unresolved",
      "key": "K",
      "o": 1,
      "outer": "sealed"
@@ -755,10 +1228,69 @@
     }
    ],
    "name": "unopened-predecessor-accepted"
+  },
+  {
+   "expect": {
+    "admitted": [
+     4,
+     6
+    ],
+    "findings": []
+   },
+   "frames": [
+    {
+     "inner": "unresolved",
+     "key": "K",
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "counted": false,
+     "inner": "pack",
+     "key": "K",
+     "o": 2,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1048576,
+     "o": 3,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 1,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 4,
+     "order_ok": true,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1,
+     "o": 5,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 4,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 6,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "unresolved-admission-resets-state-for-next-run"
   }
  ],
  "name": "sealed-member-partial-reads",
- "note": "Each case lists the frames of one key-indexed segment in ordinal order, from ordinal 1. The expectation gives the judgments of sealed_members frames under the rules of GIP-sealed-member-partial-reads.md for the whole and forward accesses. It does not check P8-44 claims, P8-45 run checks or byte decoding.",
+ "note": "Each case lists the frames of one segment in ordinal order, from ordinal 1; the keys frame at ordinal 0 is not listed. A frame has outer 'sealed', 'clear' or 'unknown' (a frame type the reader does not hold); a clear or unknown frame carries its envelope bit 'transparent', and a transparent frame has the ordinal of the next ordinary frame. A sealed frame has 'key' (null when its content gives no key index) and 'inner': 'pack' (with 'counted' and, when counted, 'members'), 'other' (an inner frame of another type), 'unresolved' (not opened to an inner frame, section 6.7 of P8; 'ended' says where opening ended, for the reader of the trace only), 'unattributed', or 'sealed_members' (with 'first', 'count_ok' and 'order_ok'). The expectation gives, under the rules of GIP-sealed-member-partial-reads.md for the accesses whole and forward, the malformed_value findings of sealed_members frames, and the ordinals of the admitted ones. An admission whose place or cut is unresolved gives no output, so it is not listed apart. It does not check P8-44 claims, the missing-run findings of P8-62 or byte decoding.",
  "nr": 1048576,
  "status": "derived from the proposal text; logical traces, not physical segments"
 }
