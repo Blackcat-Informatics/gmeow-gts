@@ -224,6 +224,7 @@ def test_assertion_prunes_only_when_binding_manifest_and_payload_match(
                 }
             ],
             "query": {"class": "label_lookup"},
+            "invocation": "accelerator",
             "core": "complete",
             "core_rows": ROWS,
             "disabled": [],
@@ -341,6 +342,8 @@ def discover(
         local = certify(reader, offset, manifest)
     except OverBudget as exc:
         raise Incomplete(manifest[7][1][0]) from exc
+    except Withheld as exc:
+        raise Incomplete(exc.args[0], "withheld") from exc
     return local.matches(served)
 
 
@@ -386,6 +389,23 @@ def test_clear_bit_without_a_certificate_is_verified_locally_within_the_limit() 
     assert over["finding"] == "certification" and over["outcome"] == "incomplete"
 
 
+def test_withheld_page_without_a_certificate_leaves_discovery_incomplete() -> None:
+    case = CASE["uncertified-withheld-page"]
+    name = case["segment"]
+    leaf = next(
+        offset
+        for offset, frame in enumerate_frames(load(name)).items()
+        if frame["role"] == 2 and frame["body"][0] == 4 and frame["body"][1] == 0
+    )
+    reader, source, manifest = opened(name, withheld=frozenset({leaf}))
+    with pytest.raises(Incomplete) as caught:
+        discover(reader, pin(name)["offset"], manifest, case["served"], None)
+    assert caught.value.args == (leaf, case["finding"])
+    assert source.requests == case["requests"]
+    assert source.withheld_attempts == case["withheld_attempts"]
+    assert case["outcome"] == "incomplete"
+
+
 def test_local_certification_returns_its_matches_within_an_exact_budget() -> None:
     case = CASE["set-bit-uncertified-exact-budget"]
     reader, source, manifest = opened(case["segment"], limit=case["request_limit"])
@@ -399,6 +419,7 @@ def test_local_certification_returns_its_matches_within_an_exact_budget() -> Non
 @pytest.mark.parametrize(
     "name",
     [
+        "mask-mismatch",
         "mask-clear-with-secondary",
         "omitted-secondary-with-clear-bit",
         "partial-secondary-with-set-bit",
@@ -500,8 +521,12 @@ def validate_page(
         values = target[:2] if key[0] == PRIMARY else target[:1]
         if not all(is_uint(v) for v in values):
             raise Structure("target")
+        if key[0] == SECONDARY and key[1] > 6:
+            result = "unsupported"  # a class from 7 to 64 is unimplemented
         if key[0] == PRIMARY:
             check_serves(target[2])
+            if max(target[2]) > 6:
+                result = "unsupported"
         check_located(target[-1], parent)
         requirement = target[0] if key[0] == PRIMARY else 1
         coverage = target[1] if key[0] == PRIMARY else target[0]

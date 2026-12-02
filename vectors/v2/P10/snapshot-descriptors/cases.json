@@ -69,7 +69,8 @@
     "findings": [],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "label-prefix-disabled",
@@ -121,7 +122,8 @@
     "lower_bound": null,
     "upper_bound": null
    },
-   "compare_with": "label-prefix-verified-candidates"
+   "compare_with": "label-prefix-verified-candidates",
+   "invocation": "accelerator"
   },
   {
    "name": "unknown-kind-advisory-ignored",
@@ -166,7 +168,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "unknown-revision-required-unsupported",
@@ -209,7 +212,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "required"
   },
   {
    "name": "unknown-required-other-class-exact",
@@ -254,7 +258,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "true-mismatch-required-unsupported",
@@ -299,7 +304,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "required"
   },
   {
    "name": "true-mismatch-advisory-ignored",
@@ -346,7 +352,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "authentic-exclusion-unverified",
@@ -395,7 +402,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "verified-exclusion-used",
@@ -442,7 +450,8 @@
     "findings": [],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "attested-exclusion-used",
@@ -489,7 +498,8 @@
     "findings": [],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "approximate-candidates-cannot-exclude",
@@ -536,7 +546,8 @@
     "findings": [],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "planner-estimate-no-exclusion",
@@ -585,7 +596,8 @@
      3,
      1
     ]
-   ]
+   ],
+   "invocation": "accelerator"
   },
   {
    "name": "partial-core-no-exact",
@@ -631,7 +643,8 @@
     "findings": [],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "partial-core-disabled",
@@ -680,7 +693,8 @@
     "lower_bound": null,
     "upper_bound": null
    },
-   "compare_with": "partial-core-no-exact"
+   "compare_with": "partial-core-no-exact",
+   "invocation": "accelerator"
   },
   {
    "name": "verified-witness-does-not-decide-partial",
@@ -721,7 +735,8 @@
     "findings": [],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "unverified-witness-not-exists",
@@ -764,11 +779,12 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "verified-exclusion-absent-on-partial",
-   "note": "a verified exclusion covering the extent gives exact absence (QS-15)",
+   "note": "a verified exclusion covering the extent gives the `absent` result (QS-14, QS-15)",
    "binding": "B1",
    "descriptors": [
     {
@@ -805,7 +821,8 @@
     "findings": [],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "count-certified-bound-partial",
@@ -854,7 +871,8 @@
      4,
      1
     ]
-   ]
+   ],
+   "invocation": "accelerator"
   },
   {
    "name": "count-complete-ignores-bound",
@@ -906,7 +924,8 @@
      4,
      1
     ]
-   ]
+   ],
+   "invocation": "accelerator"
   },
   {
    "name": "payload-failure-advisory-falls-back",
@@ -953,7 +972,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "payload-failure-required-unsupported",
@@ -996,7 +1016,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "required"
   },
   {
    "name": "release-card-foreign-ignored",
@@ -1047,7 +1068,8 @@
       "covers_query": false
      }
     ]
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "release-card-matching-verified",
@@ -1098,7 +1120,8 @@
       "covers_query": false
      }
     ]
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "core-only-ignores-unsupported-required",
@@ -1195,7 +1218,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "reserved-kind-4-required-unsupported",
@@ -1241,7 +1265,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "required"
   },
   {
    "name": "required-withheld-incomplete",
@@ -1288,7 +1313,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "required"
   },
   {
    "name": "accelerator-withheld-falls-back",
@@ -1338,7 +1364,8 @@
     ],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "core-empty-is-absent",
@@ -1377,7 +1404,8 @@
     "findings": [],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "invocation": "accelerator"
   },
   {
    "name": "required-discovery-without-certification-incomplete",

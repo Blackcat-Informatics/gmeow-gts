@@ -679,6 +679,7 @@ def cases() -> list[dict[str, object]]:
                 "certification rejects the catalog"
             ),
             "segment": "segment-mask-empty.bin",
+            "served": 5,
             "outcome": "failed",
             "failure": "catalog mask",
         },
@@ -730,6 +731,22 @@ def cases() -> list[dict[str, object]]:
             "request_limit": 3,
             "outcome": "incomplete",
             "finding": "certification",
+        },
+        {
+            "name": "uncertified-withheld-page",
+            "section": "P10 section 8.6, QS-14",
+            "note": (
+                "without a certificate the pages of the local verification are "
+                "deciding extents: a withheld page leaves the discovery incomplete "
+                "with the finding withheld"
+            ),
+            "segment": "segment.bin",
+            "served": 5,
+            "withheld": "page",
+            "requests": 3,
+            "withheld_attempts": 1,
+            "outcome": "incomplete",
+            "finding": "withheld",
         },
         {
             "name": "mask-clear-with-secondary",
@@ -1020,7 +1037,11 @@ def shapes() -> dict[str, object]:
         ),
         page("secondary-class-zero", "structure:key", [[key(2, 0, 2, 1), [1, ok]]]),
         page("secondary-class-65", "structure:key", [[key(2, 65, 2, 1), [1, ok]]]),
-        page("secondary-class-64-accepted", "ok", [[key(2, 64, 2, 1), [1, ok]]]),
+        page(
+            "secondary-class-64-unsupported",
+            "unsupported",
+            [[key(2, 64, 2, 1), [1, ok]]],
+        ),
         page(
             "serves-descending",
             "structure:serves",
@@ -1038,6 +1059,11 @@ def shapes() -> dict[str, object]:
             "requirement-not-an-integer",
             "structure:target",
             [[key(1, 1, 1), ["1", 1, [2], ok]]],
+        ),
+        page(
+            "serves-class-7-unsupported",
+            "unsupported",
+            [[key(1, 1, 1), [2, 1, [7], ok]]],
         ),
         page(
             "primary-target-missing-serves",

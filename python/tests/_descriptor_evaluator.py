@@ -35,10 +35,11 @@ def _state(
 def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
     """Apply QS-14 to QS-15 to one case."""
     snapshot = bindings[case["binding"]]
-    if case.get("invocation") == "core_only":
+    invocation = case["invocation"]  # core_only, accelerator or required
+    if invocation == "core_only":
         # QS-14: a core-only invocation consults no descriptor and reports no finding.
         case = {**case, "descriptors": [], "card": None}
-    if case.get("invocation") == "required" and case.get("discovery") == "unavailable":
+    if invocation == "required" and case.get("discovery") == "unavailable":
         # QS-11, QS-14: discovery needs a certificate or a local verification.
         return _result("incomplete", None, None, [], {"certification"})
     extension = {tuple(pair) for pair in case.get("extension", [])}
@@ -60,7 +61,11 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
             # QS-14: a withheld deciding extent decides a required invocation as
             # incomplete. An accelerator falls back to the core scan.
             findings.add("withheld")
-            if descriptor["requirement"] == 1 and query in descriptor["serves"]:
+            if (
+                invocation == "required"
+                and descriptor["requirement"] == 1
+                and query in descriptor["serves"]
+            ):
                 return _result("incomplete", None, None, [], findings)
             continue
         state = _state(descriptor, snapshot, bindings, extension)
@@ -76,7 +81,11 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
             findings.add("unverified")
     # QS-14: an unavailable required descriptor blocks only the classes it serves.
     for descriptor in live:
-        if descriptor["requirement"] == 1 and query in descriptor["serves"]:
+        if (
+            invocation == "required"
+            and descriptor["requirement"] == 1
+            and query in descriptor["serves"]
+        ):
             if descriptor not in accepted:
                 return _result("unsupported", None, None, [], findings)
     serving = [d for d in accepted if query in d["serves"]]

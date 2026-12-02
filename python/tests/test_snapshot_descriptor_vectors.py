@@ -201,17 +201,6 @@ class Reader:
         _, role, body = self._located(leaf_offset, target[3])
         return role, body
 
-    def query_required(self, manifest_offset: int, manifest: list, served: int) -> list:
-        """Scan the required family for a class. A set mask bit must find an entry."""
-        mask = manifest[7][0]
-        if not mask & (1 << (served - 1)):
-            return []
-        prefix = bytes([SECONDARY, served])
-        found = self.prefix_scan(manifest_offset, manifest, prefix)
-        if not found:
-            raise Structure("mask promises a required descriptor")
-        return found
-
     def prefix_scan(self, manifest_offset: int, manifest: list, prefix: bytes) -> list:
         upper = prefix_upper(prefix)
         offset, body = self.root(manifest_offset, manifest)
@@ -310,14 +299,6 @@ def test_required_scan_decides_unsupported_from_fetched_key_bytes_before_payload
     assert (
         source.requests == 4
     )  # manifest, root, the two overlapping leaves; no payload
-
-
-def test_mask_set_with_empty_secondary_is_a_structure_failure_not_an_absence() -> None:
-    reader, source, manifest = opened(MASK_EMPTY)
-    assert manifest[7][0] & (1 << (5 - 1))
-    with pytest.raises(Structure, match="mask promises"):
-        reader.query_required(pin(MASK_EMPTY)["offset"], manifest, served=5)
-    assert source.requests == 3  # manifest, root, and the one leaf the prefix overlaps
 
 
 def test_withheld_leaf_is_counted_separately_and_leaves_the_lookup_incomplete() -> None:
@@ -427,6 +408,7 @@ def test_scoped_evaluator_prunes_only_when_the_detached_authority_matches() -> N
                 }
             ],
             "query": {"class": "label_lookup"},
+            "invocation": "accelerator",
             "core": "complete",
             "core_rows": core_rows,
             "disabled": [],

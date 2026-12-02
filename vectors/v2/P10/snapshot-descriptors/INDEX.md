@@ -34,7 +34,7 @@ result, the query and the expected outcome. The byte vectors are in `physical/`.
 | `partial-core-disabled` | `incomplete` | the same partial case without the accelerator has the same status (QS-14, QS-15) |
 | `verified-witness-does-not-decide-partial` | `incomplete` | a witness is a candidate only and never decides existence on an incomplete scan (QS-15) |
 | `unverified-witness-not-exists` | `incomplete` | an unverified witness does not prove existence |
-| `verified-exclusion-absent-on-partial` | `exact` | a verified exclusion covering the extent gives exact absence (QS-14, QS-15) |
+| `verified-exclusion-absent-on-partial` | `absent` | a verified exclusion covering the extent gives the `absent` result (QS-14, QS-15) |
 | `count-certified-bound-partial` | `incomplete` | a certified bound gives the upper bound beside the verified lower bound (QS-15) |
 | `count-complete-ignores-bound` | `exact` | a complete core count is exact and the bound is not used |
 | `payload-failure-advisory-falls-back` | `exact` | a failed payload pin is not used; the core result stands (QS-14) |
@@ -42,7 +42,7 @@ result, the query and the expected outcome. The byte vectors are in `physical/`.
 | `release-card-foreign-ignored` | `exact` | a card for another binding contributes nothing (QS-13) |
 | `release-card-matching-verified` | `exact` | a card for this binding lists a descriptor that is then verified (QS-13) |
 
-`python/tests/test_snapshot_descriptors.py` evaluates each logical case and checks each accelerator pair. A case names its
+`python/tests/test_snapshot_descriptors.py` evaluates each logical case and checks each accelerator pair. Every case names its
 invocation: core-only, accelerator or required. The cases for the coverage rules of the reserved kinds 3 and 4 model a reader
 that implements an extension revision, and are not payload vectors.
 
@@ -87,6 +87,7 @@ manifest locator of each segment and the expected results.
 | `clear-bit-with-certificate` | `absent` | under a catalog certificate a clear bit settles discovery with one request, the manifest |
 | `clear-bit-verified-locally` | `absent` | without a certificate the reader reads every page once, certifies, then settles the bit |
 | `clear-bit-uncertified-over-budget` | `incomplete` | the local verification does not fit the limit: incomplete with the finding `certification` |
+| `uncertified-withheld-page` | `incomplete` | without a certificate a withheld page of the local verification leaves discovery incomplete with the finding `withheld` |
 | `mask-clear-with-secondary` | `failed` | a clear bit over a served class: no certificate exists, local verification rejects the catalog |
 | `omitted-secondary-with-clear-bit` | `failed` | the class prefix alone finds nothing, so it cannot decide; local verification rejects the catalog |
 | `partial-secondary-with-set-bit` | `failed` | the class prefix alone finds one of two descriptors, so it cannot decide; local verification rejects the catalog |
@@ -119,7 +120,6 @@ them.
 No vector or test exercises the following requirements of P10 section 4.7 and section 8.6. They are gaps, and no claim of
 conformance rests on them.
 
-- A served class from 7 through 64 is unsupported. The shape cases cover an unimplemented requirement and coverage value only.
 - A descriptor payload that does not parse has the finding `payload`. The logical cases mark a payload as failed, and no
   byte vector holds an unparsable payload. A payload pin that fails is covered by the altered-block test.
 - That a detached assertion covers the coverage law of the descriptor. The logical cases take the result of that check as

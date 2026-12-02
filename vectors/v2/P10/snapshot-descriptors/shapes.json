@@ -790,9 +790,9 @@
    ],
    "decoded": 200,
    "encoded": 300,
-   "expected": "ok",
+   "expected": "unsupported",
    "level": 0,
-   "name": "secondary-class-64-accepted",
+   "name": "secondary-class-64-unsupported",
    "parent_offset": 1000,
    "type": "page"
   },
@@ -955,6 +955,33 @@
    "expected": "structure:target",
    "level": 0,
    "name": "requirement-not-an-integer",
+   "parent_offset": 1000,
+   "type": "page"
+  },
+  {
+   "children": [
+    [
+     "010101",
+     [
+      2,
+      1,
+      [
+       7
+      ],
+      [
+       "0000000000000000000000000000000000000000000000000000000000000000",
+       100,
+       50,
+       10
+      ]
+     ]
+    ]
+   ],
+   "decoded": 200,
+   "encoded": 300,
+   "expected": "unsupported",
+   "level": 0,
+   "name": "serves-class-7-unsupported",
    "parent_offset": 1000,
    "type": "page"
   },

@@ -220,7 +220,8 @@
    "note": "the mask sets the bit of a class that no required descriptor serves; certification rejects the catalog",
    "outcome": "failed",
    "section": "P10 section 8.6, QS-12",
-   "segment": "segment-mask-empty.bin"
+   "segment": "segment-mask-empty.bin",
+   "served": 5
   },
   {
    "failure": "catalog projection",
@@ -257,6 +258,18 @@
    "section": "P10 section 8.6, QS-11",
    "segment": "segment.bin",
    "served": 5
+  },
+  {
+   "finding": "withheld",
+   "name": "uncertified-withheld-page",
+   "note": "without a certificate the pages of the local verification are deciding extents: a withheld page leaves the discovery incomplete with the finding withheld",
+   "outcome": "incomplete",
+   "requests": 3,
+   "section": "P10 section 8.6, QS-14",
+   "segment": "segment.bin",
+   "served": 5,
+   "withheld": "page",
+   "withheld_attempts": 1
   },
   {
    "failure": "catalog mask",
