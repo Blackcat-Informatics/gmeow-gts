@@ -632,7 +632,7 @@ Writers. One writer holds a file at a time. Producers that work at once publish 
 
 ### 6.2 A read that did not complete
 
-A read ends in one of two ways.
+A read ends in one of three ways.
 
 A RESULT. The reader returns the typed result of `P7`. Everything that a limit of the reader refused is in it: a frame beyond a
 limit is `unchecked` with `exceeds_capacity`, a fold beyond one has `labelling_refused`, and the `capacity` that the result
@@ -640,25 +640,33 @@ records explains each. P7-10 defines the comparison between readers. A source th
 deliver bytes at an offset is an input of the read and gives a result with the finding `read_failed` (`P1`, "A failed read is not
 the end of the input").
 
-NO RESULT. The process was stopped by something that is not a rule of the format: a time limit, the exhaustion of memory, a
-cancellation by the caller, the loss of the host. The reader then returns no result of any kind, no answer, no further stream
-point, and no part of one (`P7`, "Conformance").
+A STOPPED READ. The reader returns the `read_stopped` of `P7`, "The work budget": `budget`, which names the exhausted credit
+(`labelling` or `cryptographic`) and the stage that could not be paid, or `cancelled`, when the caller's signal was observed. It
+carries no content, no digest and no partial labelling. For the access `forward`, the stream points already handed over stay as
+they were handed over, and no later point follows; for the access `sparse`, an answer already returned stays returned. A refusal
+`budget` is repeatable: the same invocation with the same credits ends at the same resource and stage. Cancellation is not: it
+depends on when the caller's signal is observed.
+
+NO RESULT. The process was stopped by something that is not a rule of the format: a time limit, the exhaustion of memory, the
+loss of the host. The reader then returns no result of any kind, no answer, no further stream point, and no part of one (`P7`,
+"Conformance").
 
 An application keeps the two apart:
 
-- it reports a stopped read in words of its own ("the read did not complete") and never with a finding code, a refusal reason
-  or a state of the format;
+- it reports a read with no result in words of its own ("the read did not complete") and never with a finding code, a refusal
+  reason or a state of the format; it reports a `read_stopped` by its variant, the resource and the stage;
 - it does not keep, show or pass on the content that the reader had delivered before the stop as if it were the content of
   the file;
 - it does not retry with a "smaller" read in the hope of a partial result. To bound the work of a read, it selects a smaller
-  `capacity` before the read. The refusals that follow are typed and repeatable;
-- it does not treat a stopped read as evidence about the file: the file is neither verified nor refuted.
+  `capacity` and smaller credits before the read. The refusals that follow are typed and repeatable;
+- it does not treat a stopped read, or a read with no result, as evidence about the file: the file is neither verified nor
+  refuted.
 
 An application that has a budget in bytes or in items states it as the `capacity` of the read. A budget in time has no field:
-it is met by choosing `labelled_lines`, `labelled_bytes_per_read`, `labelling_units` and the byte totals so that the largest
+it is met by choosing `labelled_lines`, `labelled_bytes_per_read`, the two credits `labelling_units` and `cryptographic_units`, and the byte totals so that the largest
 admitted read fits the time (`GUIDE-adoption.md`, the measurements of the capacity of a reader are to give the relation), and a
 read that still
-overruns is a stopped read.
+overruns is a read with no result.
 
 ### 6.3 Reading by range from a remote object
 
