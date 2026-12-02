@@ -17,9 +17,10 @@ declares the capability accepts and refuses the same inputs.
 
 P1 states that nesting has no limit (P1-84 forbids a decoder from rejecting an item on the ground of its depth). The corpus
 makes this concrete: `ser-deep-list` requires the same result for an item enclosed by one million array heads, an input of
-about one megabyte. Knowing the depth of an item requires an entry for each enclosure that is open at its first byte, since the
-reader must know when each enclosure closes. The one-megabyte input therefore drives about one million entries of state, a
-recursive decoder can exhaust its stack, and an iterative decoder must still accept attacker-selected linear depth.
+about one megabyte. Knowing the depth of an item requires state for each enclosure that is open at its first byte, since the reader must know
+when each enclosure closes. Without a bound, the one-megabyte input drives state that grows with its depth: a recursive decoder
+can exhaust its stack, and an iterative decoder must still accept attacker-selected linear depth. A bound on depth bounds that
+state, whatever representation a reader chooses (see Depth tracking).
 
 Delimiting an item is a separate cost. A walk over definite-length items needs one pending count for the whole walk (`P7`,
 "The memory of a forward reader"), and that count does not give the depth of an item. A defensive refusal is currently
@@ -49,13 +50,15 @@ every item that the read decodes, including the items of segments written under 
 a closed version (`1` or `2`) applies the rules of that version: it does not apply the bound, it has no `nesting_depth` reason, and
 its result for an item deeper than `NESTING_LIMIT` is the result that its version gives. Such a reader does not claim this capability.
 
-**Depth and roots.** A CBOR root is one sequence of items that the grammar interprets as CBOR: the wire items of the file, and each
-CBOR item that a language rule of the format embeds in a decoded payload (for example the leaves of `P3`, which are held inside
-decoded payload bytes). Each root starts at depth `1` for its top-level items. Bytes that the grammar does not interpret as CBOR,
-such as an opaque binary blob, belong to no root: they incur no CBOR walk and no depth. An item at depth `d` is enclosed by
-`d - 1` items of its root. Arrays, tags and maps all count as enclosing items. A CBOR break that closes an indefinite-length
-enclosure is not an item and is not a deeper child. The depth of an item is fixed by the heads of its enclosing items, so a reader
-knows the depth of an item when it reaches the item's first byte.
+**Depth and roots.** A CBOR root is one sequence of items that the grammar interprets as CBOR: the wire items of the file, and
+the items of a payload that the grammar delimits on a byte boundary, namely the complete decoded payload of a frame, a complete
+binding payload, or an authenticated inner record. A new root begins only across such a boundary. Nested `P3` leaves inside a
+payload remain children of that root and never reset depth; a production call does not begin a root. Each root starts at depth
+`1` for its top-level items. Bytes that the grammar does not interpret as CBOR, such as an opaque binary blob, belong to no root:
+they incur no CBOR walk and no depth. An item at depth `d` is enclosed by `d - 1` items of its root. Arrays, tags and maps all
+count as enclosing items. A CBOR break that closes an indefinite-length enclosure is not an item and is not a deeper child. The
+depth of an item is fixed by the heads of its enclosing items, so a reader knows the depth of an item when it reaches the item's
+first byte.
 
 **The bound.** `NESTING_LIMIT` is `1024`. A decoder MUST give an item at depth `d` at most `NESTING_LIMIT` the result that its bytes
 have under the grammar. A decoder MUST NOT decode, judge or delimit an item at depth `NESTING_LIMIT + 1` (`1025`) or deeper. It
@@ -78,8 +81,9 @@ MUST report the first such item by the refusal of "Refusals" below. The refusal 
    deepest item actually present in its decoded bytes is at depth `1024` is accepted; a frame that holds an item at depth `1025` is
    refused, and a frame whose declared heads would be deeper but whose bytes stop earlier is not refused for depth.
 
-Where a frame is refused for depth as a decoded payload, its items are not delivered, and the frame has no finding of its grammar
-(see "Shallow findings"). The wire framing rule of form 1 applies to every item that is not inside such a payload.
+A frame refused for depth as a decoded payload delivers none of its items. Any typed finding that the bytes before the refusal
+point decide keeps its finding (see Shallow findings); the refused item itself gets no grammar finding. The wire framing rule of
+form 1 applies to every item that is not inside such a payload.
 
 **Stop rule.** When a reader reaches the first byte of an item at depth `1025` in a root of wire framing, it MUST end the logical
 consumption of the input at that byte. It MUST NOT read, delimit, decode, count, hold or report any later byte, and it MUST NOT
@@ -97,22 +101,28 @@ bound does not cap those markers. A walk that does not keep them has no trustwor
   holding the refused item and every later frame receive no link judgement and are not decided;
 - the fold of the file is not formed, the content digests are `absent`, and nothing is folded, digested, proven or repaired from
   the input after the refusal point (the outcome `not_read` of `P7`, "The result of a read");
-- a frame that is PENDING (`P7`, "Reading as a stream") when the read stops is not decided. It enters no arrival listing, and the
-  terminal result states that the read stopped for a depth refusal, as P7 states for a read that fails;
+- a frame that is PENDING (`P7`, "Reading as a stream") when the read stops is decided as `P7`, "Reading as a stream", section 3.8,
+  gives for a failed read: a pending ordinary frame whose only witness is the refused item has no witness and is `broken` in the
+  result; a pending `keys` frame takes the outcome that `P8-61` gives a `keys` frame with no qualifying successor. Neither enters
+  the arrival listing;
 - the refusal is the terminal finding of the read. It is not an arrival item. A stream read ends with the result, and the items it
   delivered before the refusal point are not taken back.
 
-**Shallow findings.** Decisions are made in byte order. A finding about an item is made only when every byte that decides it lies
-before the refusal point. Consequently:
+**Shallow findings.** Decisions are made in byte order. A typed finding about an item is made only when every byte that decides
+it lies before the refusal point.
 
-- an item at depth at most `NESTING_LIMIT` that is malformed by a decision made before the refusal point keeps its finding: for
-  example an empty map (`wrong_type`), or an array of length `10` whose first element is `2` (`wrong_length`), when the bytes before
-  the refusal point decide the finding;
-- an item whose finding depends on a byte at or after the refusal point gets no finding. For example, an array whose first element
-  is the refused item gets no "first element is not a `uint`" finding, since that decision reads the refused item's first byte;
-- the refused item is refused for depth whatever bytes it holds, and no grammar finding is made for it. The depth check runs before
-  any grammar of the item is examined;
-- bytes that cannot be delimited (`P1`, 6.3) before the refusal point stop the read as `undelimitable_input`. The depth refusal does
+- An item at depth at most `NESTING_LIMIT` that is malformed by a decision made before the refusal point keeps its finding: for
+  example an empty map (`wrong_type`), or an array of length `10` whose first element is `2` (`wrong_length`).
+- An item whose finding depends on a byte at or after the refusal point gets no finding. For example, an array whose first element
+  is the refused item gets no "first element is not a `uint`" finding, since that decision reads the refused item's first byte.
+- The refused item is refused for depth whatever bytes it holds, and no grammar finding is made for it. The depth check runs
+  before any grammar of the item is examined.
+- In a known-extent decoded payload, a shallower typed-grammar failure decided before the refusal point keeps its first typed
+  finding under the check order of the part that owns the type. The frame then has that failure's opaque reason, and no depth
+  refusal is made for it.
+- Raw framing that stops before the extent of the containing top-level item is known cannot report a P2 finding that needs that
+  item's complete length. The file-level finding of form 1 is then its only finding.
+- Bytes that cannot be delimited (`P1`, 6.3) before the refusal point stop the read as `undelimitable_input`. The depth refusal does
   not occur in that read.
 
 **Depth tracking.** Exact depth tracking holds, for each open enclosure of the current root, the number of elements that the
@@ -188,8 +198,9 @@ These vectors land with adoption. Each states its expected result.
   decompression.
 - Sealed wrapper: a sealed frame whose decrypted inner payload holds an item at depth `1025` is refused at the sealed frame's wire
   extent; the outer read continues.
-- Embedded root: a `P3` leaf inside a decoded payload starts its root at depth `1`; a leaf at depth `1024` of the payload is accepted
-  even when the wire item around the payload is deep.
+- Embedded root: a complete binding payload starts its root at depth `1`; a nested leaf at depth `1024` of that payload is accepted
+  even when the wire item around the payload is deep; a leaf at depth `1025` within the payload is refused, with no reset at any
+  nested production.
 - Binary bytes: an uninterpreted binary blob at any nesting incurs no CBOR walk and produces no depth finding.
 - Break: a CBOR break closing an indefinite enclosure does not count as a deeper child.
 - Registry: a reader declaring registry version `2` reads the deep input without the refusal; a reader declaring `3` refuses it.
