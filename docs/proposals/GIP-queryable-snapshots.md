@@ -209,6 +209,9 @@ The manifest binds the snapshot to one source state, one projection and one audi
 **QS-5.** A writer MUST give `source`, `projection`, `audience` and `dataset` the values of the state, the variant and the
 projected dataset from which the construction wrote the blocks.
 
+The [projection fidelity companion](GIP-snapshot-projection-fidelity.md) defines source-fold equality, the projection loss
+record and conversion of the bytewise projection to a strict RDF 1.2 dataset.
+
 ### 4.7 Certification
 
 A snapshot object is CERTIFIED for a source state, a variant, the audience `public` and a layout when the construction of 4.5
@@ -468,12 +471,10 @@ Implementer Draft 1.
 
 The following remain requirements of the capability and are not settled by this proposal.
 
-- DISCOVERY AND FRESHNESS. Discovery of a snapshot from a GTS file: a later commit can bind a term to the manifest by a
-  `bindings` referent of kind `blob`, which keeps the construction acyclic; the term and its vocabulary are open. Resolving
-  several snapshots, a mismatched selector, an external checkpoint for freshness, and selection of a snapshot after
-  compaction by dataset digest.
-- EMBEDDED DELIVERY. Carrying the blocks as blobs of a GTS segment, the logical byte ranges of inline blobs, recipes, packs
-  and external objects, and the physical bytes to fetch or decrypt.
+- DISCOVERY AND DELIVERY. The [publication amendment](GIP-snapshot-publication.md) specifies native frame carriage,
+  bounded discovery, historical selection and physical range access for separately declared P4 objects. The
+  [registry GIP](GIP-snapshot-registry.md) specifies the proposal labels and earlier-reader behavior. Freshness
+  requires an independently trusted checkpoint for the selected history and audience.
 - THE NATIVE LAYOUT. The [native-layout proposal](GIP-queryable-snapshots-native.md) specifies version 2 of the
   snapshot object, with a bidirectional dictionary, a paged graph inventory and four orders over compact term IDs.
 - ATTESTATION. A portable attestation binding the certification rules, the source selector, the projection identity, the
@@ -485,8 +486,7 @@ The following remain requirements of the capability and are not settled by this 
   (4.9, step 4).
 - RECIPIENT AUDIENCES. Sealed snapshots: bootstrap and range access for recipients, a sealed inner type for derived data,
   one index per key index, and the clear metadata that P8 10.2 and P8-53 now forbid. Each needs an explicit amendment of P8.
-- RICHER VIEWS AND METADATA. Annotation counts, typed values, blob and state bindings, suppression history, a dataset
-  description, label and full-text lookup, statistics and summaries. An approximate summary may guide planning but may
+- METADATA. A dataset description, label and full-text lookup, statistics and summaries. An approximate summary may guide planning but may
   exclude a candidate from an exact answer only under certified conservative bounds.
 
 ## 12. Review findings this proposal settles
