@@ -102,19 +102,19 @@ schedule below fixes when each is debited and from which sizes.
 3. REFINE. Before a cell is popped (L1 5.4), debit, for each incidence of a member of the cell, the number of elements of its label
    (L1 8.1(b)). The debit precedes the reading of those incidences.
 4. SPLIT OF A CELL. For a split of a cell `X` by a splitter `W`, the items are the nonempty keys `KEY(x, W)` of the vertices of `X` that
-   have an incidence to `W`, and one bucket for every other vertex of `X`, whose key is empty and whose logical size is `8`. The bucket
+   have an incidence to `W`, and one bucket for the untouched vertices of `X` (those with no incidence to `W`), whose key is empty and whose logical size is `8`. The bucket is present only when at least one vertex of `X` is untouched. The bucket
    is one item however many vertices it holds, so a split is charged by its incidences and not by its cell size.
    (a) LABEL-SORT: for each nonempty key, its `t` labels are sorted ascending (L1 5.2) and debited `R(t) · Σ_i (1 + ceil(λ(L_i) / 8))`.
    (b) ALLOCATION-KEYS: each key is debited `1 + ceil(λ(KEY) / 8)` before it is formed; the bucket is debited `2`.
    (c) KEY-SORT: the items of the split are sorted, debited `R(k) · Σ_x (1 + ceil(λ(x) / 8))`, with `k` the number of items.
    The debits of a split are aggregated: no order among the vertices of a cell is used, since the sums are order-independent.
-5. FIX-SUM OF A CHILD. Before a child is fixed (L1 8.3, step 3(b)(iii); for a rule 1 or 2 call, step 3(a)), debit its FIX-SUM: the
-   units (c) of L1 8.1 for the fixing without the split of the remainder, plus the units (d) of its entries. Both are functions of the
-   refined partition: the removed vertices and incidences, and the lines of `E` with their fixed encodings. Then the entries are sorted,
-   debited `R(|E|) · Σ_e (1 + ceil(λ(e) / 8))` (SORT-ENTRIES), and only after that are they formed. A stopped child pays this FIX-SUM alone.
-6. SPLIT-REMAINDER. A surviving child (L1 8.3, step 3(b)(vi)) pays, after the stop tests and before its nested components are
-   discovered, the total of the nodes and lines of its free remainder, from the counts of the fixed partition. This is the figure of
-   item 1 applied to the remainder.
+5. FIX-SUM AND ENTRIES OF A CHILD. Before a child is fixed (L1 8.3, step 3(b)(iii); for a rule 1 or 2 call, step 3(a)), debit its
+   FIX-SUM: the units (c) of L1 8.1 for the fixing without the split of the remainder, plus the units (d) of its entries. Both are
+   functions of the refined partition. Then debit the sort of its list `E`, `R(|E|) · Σ_e (1 + ceil(λ(e) / 8))` (SORT-ENTRIES), and only
+   then form the entries. Every fixed child pays this, whether it is later stopped or survives; a stopped child pays nothing further.
+6. SPLIT-REMAINDER. A rule 1 or 2 call, and a surviving rule 3 child (L1 8.3, step 3(b)(vi)), pays, whenever it discovers nested
+   components, the total of the nodes and lines of its free remainder, computed from the counts of the fixed partition before the
+   discovery. A call that discovers no nested component pays nothing for the remainder.
 7. TWIN TEST (L1 8.3, step 4). Before each test of a pair `(u, w)` that the walk makes, debit the start charges `c(l)` of every line
    of the top component that holds `u` or `w`, whether the test passes or fails. The tests of one rule 3 call are sequential: each one
    is made only if `w` is not in the class of `u` in `TW` when its turn comes, and a passing test updates `TW` before the next. So the
@@ -129,8 +129,15 @@ schedule below fixes when each is debited and from which sizes.
    certificates. A carried map is not checked again when it is inherited. The number of maps is therefore at most the number of
    completed children plus the number of nested calls of the call, so the checks of a call are bounded by these counts and by the
    line sizes of that call.
-12. SEARCH-FREE RUN (L1 7.10). Before the search-free run starts, debit the allowance `A` of L1 7.10. `A` is computed from the input
-   before any search (L1 Lemma A), and the run spends at most `A`, so the debit is an upper bound on the run's units and precedes them.
+12. SEARCH-FREE PASS (L1 7.10). The one-child traversal of L1 7.10 is a labelling pass of its own, run before the walk, and it is
+   debited by the events that name the same operations in the walk: its REFINE (item 3), its FIX-SUM and entry sort (item 5), its
+   remainder split (item 6), its CERTIFICATE (item 8) and its MAP-CHECK (item 11). It keeps no witnesses and compares none, so it
+   pays no SEARCH-WITNESSES (item 10) and no SORT-CHILDREN for a single child. Its twin tests are only the pairs that L1 7.10 tests,
+   in the order it tests them, each debited by item 7 with the `TW` of that pass. Its allowance `A` is not debited: `A` saturates
+   on large inputs, and L1 Lemma A bounds only the units (a) to (d) and (f), so `A` is not a charge of this schedule.
+   PASSES. The search-free pass is debited completely before the walk starts, and the walk's debits follow in walk order. SPLIT-INPUT
+   and START (items 1 and 2) are debited once for each top component, in the first pass that discovers it, which is the search-free
+   pass; the walk does not debit them again. Every other item is debited in each pass that performs it.
 
 The walk makes no other labelling charge. Its units (e) are not debited.
 
@@ -144,6 +151,30 @@ It is a function of the logical sizes, which are fixed before the sort starts.
 
 **Search bound.** The only lookup of the walk is the witness test of item 10, whose charge is a formula of the count `w` and of the
 logical size of the certificate. No comparison count of an engine enters a charge.
+
+**Key inputs and access mode.** The charges of a read are a function of exactly these inputs: the file bytes; the capacity,
+with both credits and its `access` (P7); the validated `sealing_input` of P8 4.4, every entry with its key bytes, because the
+resolution of 9.4 (candidates and conflicts) and the first use decide which operations are performed; the validated verifier inputs of P6 3.3, `held_keys` in the canonical order and `trusted_keys`. `trusted_keys` affects no charge, since P6-37 forbids it to affect a status; it does affect the `authenticated` and authenticity results and the encoded inputs (P6-14), so two reads that differ only in it have the same debits and may differ in their results;
+the registry version and the profiles that the read declares; the access request and any observation supplied by the caller;
+and, for a converter, the inputs of P9. A secret key never enters a result: a charge or a refusal carries the tag, the resource
+and the counts, and nothing of the key material. The access mode does not change any charge. It determines when a charge is debited, because a charge waits for the bytes it measures to be present.
+
+**Event sequence.** The debits of a read are made in the order of its events, which depends on its access (P7, "Access: the steps
+by access"):
+
+- Access `whole`: the phases of P7 in their order. Within each phase, the segments in file order and, within a segment, the frames
+  in ascending position. Within a segment, the key resolution of each key entry (tag 1, the entries in the order of P8 9.3) comes
+  before the first opening under that key (tag 2); openings run in ascending position. The verifications (tag 5) run at the
+  SIGNATURES step, in the order of the signatures of each segment. The L1 runs (tags 3, 4, 6) run at the steps that P7 gives them,
+  and the events inside each run follow the walk of L1 8.3.
+- Access `forward`: a debit is made when the stage that decides a frame runs, at the item boundary at which P7 3.8 decides it, in the
+  order in which P7 3.8 delivers the items. The debits of an observation point are complete before its items are delivered.
+- Access `sparse`: the operations that the query requests, in the order in which the query needs them (P7 3.9). An operation that the
+  query does not request is not debited.
+- The converter of P9: its L1 and compaction calls (tags 7 and 8), in the order in which P9 makes them.
+
+Chunking invariance: for the same input and the same observation points, a forward read gives the same debits and the same
+results whatever the chunk boundaries of its delivery. An observation point is an item boundary of P7 3.8.
 
 **Event sequence.** The debits of a read are made in the order of its events, which depends on its access (P7, "Access: the steps
 by access"):
@@ -248,6 +279,28 @@ The cryptographic total is `100`. With the credit `100` every debit succeeds and
 the first three debits succeed (remaining `19` after the verification of the first signature), and the fourth debit, whose running
 sum `100` is above `99`, fails. The read reports `budget` with resource `cryptographic` and tag `5`, and the second signature is
 not verified.
+
+**Cross-pass exact fit.** Two cases. With no blank vertex there is no component, every labelling debit is `0`, and a labelling credit
+of `0` completes. With one blank vertex in one line, the encoding of the line with every leaf free being `b(l) = 24` bytes (an assumed
+figure; the adoption vectors fix the encodings), the vertex having one incidence whose label has one element, and the fold being the
+segment's own fold (tag 3), the debits are, in order:
+
+| debit | item | charge |
+|---|---|---|
+| SPLIT-INPUT (one node and one line) | 1 | `2` |
+| START of the component, `c = 1 + ceil(24 / 8)` | 2 | `4` |
+| pass 1 REFINE (one label element) | 3 | `1` |
+| pass 1 FIX-SUM: (c) three units (the node, the line in `E`, their pair); (d) the entry of `1 + ceil(32 / 8) = 5` | 5 | `8` |
+| pass 1 SORT-ENTRIES, `R(1) = 0` | 5 | `0` |
+| pass 1 CERTIFICATE, `λ(c) = 24 + λ(entry) = 24 + 40 = 64`, so `1 + 8` | 8 | `9` |
+| pass 2 REFINE | 3 | `1` |
+| pass 2 FIX-SUM | 5 | `8` |
+| pass 2 CERTIFICATE | 8 | `9` |
+
+The labelling total is `2 + 4 + (1 + 8 + 9) + (1 + 8 + 9) = 42`. With the credit `42` every debit succeeds and the remaining value is `0`.
+With the credit `41` the running sum reaches `33` after the pass 2 FIX-SUM, the remaining value is `8`, and the pass 2 CERTIFICATE debit
+of `9` fails. The read reports `budget` with resource `labelling` and tag `3`. The walk has no rule 3 call and no twin test here, and
+no nested component, so the remainder charge is `0`.
 
 **Labelling sort.** One sort of `k = 5` keys whose logical sizes are `8, 24, 40, 40, 88` is charged `R(5) · Σ (1 + ceil(λ / 8))`:
 `R(5) = 3`, and the per-key terms are `2, 4, 6, 6, 12`, summing to `30`. The charge is `3 · 30 = 90`. The largest-size figure
