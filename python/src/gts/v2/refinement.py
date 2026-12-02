@@ -6,7 +6,9 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from heapq import heapify, heappop, heappush
+from typing import Protocol
 
+from .budget import rounds
 from .labelling import LabellingInput
 
 type _Label = tuple[int, ...]
@@ -14,6 +16,42 @@ type _Key = tuple[_Label, ...]
 type _Cell = tuple[int, int]
 type _ByNode = dict[bytes, dict[int, _Label]]
 type _ByLine = dict[int, dict[bytes, _Label]]
+
+
+class Meter(Protocol):
+    """The debits of one labelling pass: each is made before the work it measures."""
+
+    def debit(self, item: str, units: int) -> None: ...
+
+
+def _split_debits[Vertex](
+    keys: Mapping[Vertex, _Key], cell_size: int, meter: Meter
+) -> None:
+    """Debit the label sort, key allocation and key sort of one SPLIT (L1 8.6).
+
+    The items of the split are the keys of the vertices that have an incidence to the
+    splitter and one bucket for the vertices that have none. All sizes are logical:
+    a label of `m` integers is `8 + 8m` bytes and a key of `t` labels is `8 + 8t + 8
+    (m_1 + .. + m_t)`.
+    """
+    label_sort = allocation = key_sizes = 0
+    for key in keys.values():
+        label_blocks = 0
+        elements = 0
+        for label in key:
+            label_blocks += 2 + len(label)
+            elements += len(label)
+        label_sort += rounds(len(key)) * label_blocks
+        size = 2 + len(key) + elements
+        allocation += size
+        key_sizes += size
+    bucket = len(keys) < cell_size
+    if bucket:
+        allocation += 2
+        key_sizes += 2
+    meter.debit("label_sort", label_sort)
+    meter.debit("allocation_keys", allocation)
+    meter.debit("key_sort", rounds(len(keys) + bucket) * key_sizes)
 
 
 class _Partition[Vertex]:
@@ -58,17 +96,23 @@ def _refine_from[Source, Target](
     target_side: int,
     queue: list[tuple[int, int]],
     queued: set[tuple[int, int]],
+    meter: Meter | None = None,
 ) -> int:
-    units = 0
+    units = sum(
+        len(label) for vertex in vertices for label in incidences[vertex].values()
+    )
+    if meter is not None:
+        meter.debit("refine", units)
     labels: dict[int, dict[Target, list[_Label]]] = {}
     for vertex in vertices:
         for neighbour, label in incidences[vertex].items():
-            units += len(label)
             colour = target.colours[neighbour]
             if len(target.cells[colour]) > 1:
                 labels.setdefault(colour, {}).setdefault(neighbour, []).append(label)
     for colour in sorted(labels):
         keys = {vertex: tuple(sorted(key)) for vertex, key in labels[colour].items()}
+        if meter is not None:
+            _split_debits(keys, len(target.cells[colour]), meter)
         fragments = target.split(colour, keys)
         if not fragments:
             continue
@@ -98,6 +142,7 @@ def _refine_component(
     component_lines: set[int],
     by_node: Mapping[bytes, Mapping[int, _Label]],
     by_line: Mapping[int, Mapping[bytes, _Label]],
+    meter: Meter | None = None,
 ) -> RefinedComponent:
     initial: dict[bytes, set[int]] = {}
     start_units = 0
@@ -108,7 +153,7 @@ def _refine_component(
     nodes = _Partition((component_nodes,))
     lines = _Partition(initial[encoded] for encoded in sorted(initial))
     queue = [(0, 0), *((1, colour) for colour in lines.cells)]
-    return _refine(nodes, lines, by_node, by_line, queue, start_units)
+    return _refine(nodes, lines, by_node, by_line, queue, start_units, meter)
 
 
 def _refine(
@@ -118,6 +163,7 @@ def _refine(
     by_line: Mapping[int, Mapping[bytes, _Label]],
     queue: list[tuple[int, int]],
     start_units: int,
+    meter: Meter | None = None,
 ) -> RefinedComponent:
     heapify(queue)
     queued = set(queue)
@@ -127,11 +173,11 @@ def _refine(
         queued.remove((side, colour))
         if side == 0:
             refinement_units += _refine_from(
-                nodes.cells[colour], lines, by_node, 1, queue, queued
+                nodes.cells[colour], lines, by_node, 1, queue, queued, meter
             )
         else:
             refinement_units += _refine_from(
-                lines.cells[colour], nodes, by_line, 0, queue, queued
+                lines.cells[colour], nodes, by_line, 0, queue, queued, meter
             )
     return RefinedComponent(
         nodes.ordered(), lines.ordered(), start_units, refinement_units
@@ -192,6 +238,7 @@ def individualize(
     component: RefinedComponent,
     fixed: Mapping[bytes, int],
     vertex: bytes,
+    meter: Meter | None = None,
 ) -> RefinedComponent:
     """Split one node from its stable cell and refine the resulting partitions."""
     nodes = _Partition(set(cell) for cell in component.node_cells)
@@ -206,7 +253,7 @@ def individualize(
     nodes.colours.update((other, colour + 1) for other in cell)
     lines = _Partition(set(cell) for cell in component.line_cells)
     by_node, by_line = _incidences(source, _line_vertices(component), fixed)
-    return _refine(nodes, lines, by_node, by_line, [(0, queued_colour)], 0)
+    return _refine(nodes, lines, by_node, by_line, [(0, queued_colour)], 0, meter)
 
 
 def inherit_components(

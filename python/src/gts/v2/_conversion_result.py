@@ -15,6 +15,7 @@ from ._conversion_output import (
     prepare_conversion,
 )
 from ._decode import WireError, _Decoder
+from .budget import WorkBudget
 from .conversion_fold import ConversionStop
 
 
@@ -123,9 +124,10 @@ def _convert(
     read: Callable[[], bytes],
     read_result: Callable[[bytes, ConversionCapacity], ResultRead],
     capacity: ConversionCapacity = _DEFAULT_CAPACITY,
+    budget: WorkBudget | None = None,
 ) -> Converted | ConversionStop:
     """Run P9 conversion with a whole result reader at the same capacity."""
-    candidate = prepare_conversion(read, capacity)
+    candidate = prepare_conversion(read, capacity, budget)
     if isinstance(candidate, ConversionStop):
         return candidate
     observed = read_result(candidate.file, capacity)

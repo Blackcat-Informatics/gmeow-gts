@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import ConversionStop, Converted, convert
+from .budget import RESOURCES, BudgetRefusal, Cancelled
 
 
 def _publish(result: Converted, output: Path, proof: Path) -> None:
@@ -47,6 +48,16 @@ def main(argv: list[str] | None = None) -> int:
                 f"conversion_stopped: {result.reason} at {result.offset}",
                 file=sys.stderr,
             )
+            return 1
+        if isinstance(result, BudgetRefusal):
+            print(
+                f"budget: {RESOURCES[result.resource]} credit exhausted at stage "
+                f"{result.stage}",
+                file=sys.stderr,
+            )
+            return 1
+        if isinstance(result, Cancelled):
+            print("cancelled", file=sys.stderr)
             return 1
         _publish(result, args.output, args.proof)
     except OSError as error:

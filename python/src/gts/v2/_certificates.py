@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import cmp_to_key
 from itertools import groupby, zip_longest
+from typing import cast
 
 from blake3 import blake3
 
@@ -44,6 +45,7 @@ class Call:
     fix_units: int
     target_size: int = 0
     attaining: int = 0
+    weight: int = 0
 
     def prefix(self) -> tuple[int, _Entries]:
         return len(self.fixed), self.entries
@@ -131,8 +133,7 @@ def drive_calls[Result](
         # A refusal can leave ancestor frames suspended inside a fixing.
         for frame in reversed(stack):
             frame.close()
-    assert nested is not None
-    return nested
+    return cast(Result, nested)
 
 
 class _Search:
@@ -295,6 +296,27 @@ class _Search:
             for node in fixed:
                 del self.positions[node]
 
+    def plan(self, component: RefinedComponent, fixed: tuple[bytes, ...]) -> _Plan:
+        """Size a fixing from the partition alone, before its entries are formed.
+
+        The call must stand inside ``_positioned(fixed)``.
+        """
+        removed = frozenset(fixed)
+        known = self.positions.keys()
+        units = len(fixed)
+        lengths: list[int] = []
+        for cell in component.line_cells:
+            for index in cell:
+                nodes = self.line_nodes[index]
+                units += len(nodes & removed)
+                if nodes <= known:
+                    length, occurrences = self.source.free_shape(index)
+                    lengths.append(length + 8 * occurrences)
+                    units += 1
+        free = sum(map(len, component.node_cells)) - len(fixed)
+        lines = sum(map(len, component.line_cells)) - len(lengths)
+        return _Plan(units, tuple(lengths), free + lines if free else 0)
+
     def _entries(
         self, component: RefinedComponent, fixed: tuple[bytes, ...]
     ) -> tuple[_Entries, int]:
@@ -311,6 +333,19 @@ class _Search:
                     entries.append((maximum, self.source.mask(index, self.positions)))
                     units += 1
         return tuple(sorted(entries)), units
+
+
+@dataclass(frozen=True, slots=True)
+class _Plan:
+    """The sizes of one fixing (L1 8.1 (c), (d) and 8.6 items 5 and 6)."""
+
+    fix_units: int
+    entry_lengths: tuple[int, ...]
+    remainder: int
+
+    @property
+    def entry_units(self) -> int:
+        return sum(1 + (length + 7) // 8 for length in self.entry_lengths)
 
 
 def _smallest_source(component: RefinedComponent) -> bytes:

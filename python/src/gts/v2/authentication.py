@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
+from .budget import WorkBudget
 from .frame import Signature
 from .link import FrameLink
 from .signatures import SignatureOutcome, SignatureVerifier
@@ -46,6 +47,7 @@ def authenticate_segment(
     opener: bytes,
     frames: Iterable[AuthenticationFrame],
     verifier: SignatureVerifier,
+    budget: WorkBudget | None = None,
 ) -> SegmentAuthentication:
     """Judge frame signatures and compute authentication in one segment.
 
@@ -72,7 +74,7 @@ def authenticate_segment(
         ordinary.append((frame, run_first))
         results: list[SignatureResult] = []
         for signature in frame.signatures:
-            outcome = verifier.verify(signature, opener, identifier)
+            outcome = verifier.verify(signature, opener, identifier, budget)
             covered = holds and outcome.status == "valid"
             trusted = covered and verifier.trusts(signature.key_id)
             authenticated = trusted and (frame.frame_type != 14 or frame.valid_commit)

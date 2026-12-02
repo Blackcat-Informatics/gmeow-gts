@@ -29,6 +29,7 @@ from .blobs import (
     blob_set,
     decode_blob_content,
 )
+from .budget import FOLD_LABELLING, OWN_FOLD_LABELLING, UINT_MAX, WorkBudget
 from .canonical_check import (
     ITEM_LIMIT,
     NOT_CLAIMED,
@@ -118,7 +119,8 @@ class ContentCapacity:
     formed_bytes_per_read: int = 1 << 37
     labelled_lines: int = 1 << 26
     labelled_bytes_per_read: int = 1 << 37
-    labelling_units: int = 0
+    labelling_units: int = UINT_MAX
+    cryptographic_units: int = UINT_MAX
 
 
 _DEFAULT_CAPACITY = ContentCapacity()
@@ -939,7 +941,13 @@ def _label_fold(
 ) -> LabelledFold | None:
     try:
         return budget.label_fold(
-            graph.pool, graph.lines, records, blobs, graph.values, folded_size=size
+            graph.pool,
+            graph.lines,
+            records,
+            blobs,
+            graph.values,
+            folded_size=size,
+            stage=OWN_FOLD_LABELLING if ordinal is not None else FOLD_LABELLING,
         )
     except FoldLabellingRefused as exc:
         findings.append(ContentFinding(ordinal, None, "labelling_refused", exc.reason))
@@ -1218,6 +1226,9 @@ def _own_labelling(
         own_findings,
         encoded,
     )
+    if labelled is not None and canonical.labelling.state != "unchecked":
+        # The check ran L1 on the own fold; its debit is made in the closing phase.
+        budget.defer_canonical(labelled)
     return report, canonical
 
 
@@ -1228,8 +1239,14 @@ def read_content(
     verifier: SignatureVerifier | None = None,
     first_and_second: bool = True,
     holds_reference_encoder: bool = False,
+    budget: WorkBudget | None = None,
 ) -> ContentRead:
     """Read wire bytes and fold the supported graph and blob content.
+
+    ``budget`` holds the two credits of the read (P7 2.2). It defaults to a budget
+    of the credits of ``capacity``. A debit that a credit cannot cover raises
+    ``BudgetExhausted`` and an observed caller signal raises ``ReadCancelled``; the
+    read then has no result.
 
     The result retains generation dispatch, damage, and graph states named by
     resolved bindings, and reports authentication and suppression separately.
@@ -1262,12 +1279,15 @@ def read_content(
     lineages = check_lineages(wire.segments)
     formed = FormedBudget(capacity.formed_bytes_per_read)
     blob_read = BlobRead(capacity.rebuilt_bytes_per_read)
+    if budget is None:
+        budget = WorkBudget(capacity.labelling_units, capacity.cryptographic_units)
     labelling_budget = FoldLabellingBudget(
         labelled_lines=capacity.labelled_lines,
         labelled_bytes_per_read=capacity.labelled_bytes_per_read,
-        labelling_units=capacity.labelling_units,
+        budget=budget,
     )
     verifier = SignatureVerifier() if verifier is None else verifier
+    verifier.charge_inputs(budget)
     segments: dict[int, _SegmentContent] = {}
     coverage_observations: dict[int, SegmentCoverage] = {}
     blob_segments: list[BlobSegment | None] = []
@@ -1342,6 +1362,7 @@ def read_content(
                 for frame in segment.frames
             ),
             verifier,
+            budget,
         )
         authentication.append(authenticity)
         coverage_observations[ordinal] = SegmentCoverage(
@@ -1460,6 +1481,7 @@ def read_content(
             )
         )
     if not wire.segments or wire.item_limit_offset is not None:
+        labelling_budget.flush_canonical()
         return ContentRead(
             wire,
             lineages,
@@ -1573,6 +1595,7 @@ def read_content(
         if file_size_admitted
         else None
     )
+    labelling_budget.flush_canonical()
     return ContentRead(
         wire,
         lineages,

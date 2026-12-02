@@ -31,6 +31,12 @@ class TwinIndex:
             self._charges[line] = 1 + (length + 7) // 8
         self._encoded.update(source.mask(line, self._names) for line in self._charges)
 
+    def charge(self, left: bytes, right: bytes) -> int:
+        """Return the twin units of a test of the pair, before it is made."""
+        return sum(
+            self._charges[line] for line in self._incident[left] | self._incident[right]
+        )
+
     def test(self, left: bytes, right: bytes) -> tuple[bool, int]:
         """Check the transposition and return the charge for all affected lines."""
         affected = self._incident[left] | self._incident[right]

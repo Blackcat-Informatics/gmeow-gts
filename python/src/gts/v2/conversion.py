@@ -4,10 +4,21 @@
 
 from collections.abc import Callable
 
-from ._conversion_output import _DEFAULT_CAPACITY, ConversionCapacity
+from ._conversion_output import (
+    _DEFAULT_CAPACITY,
+    ConversionCapacity,
+    conversion_budget,
+)
 from ._conversion_result import Converted, ResultRead, ResultSegment, _convert
 from ._decode import WireError
 from .blobs import BlobLocation
+from .budget import (
+    BudgetExhausted,
+    BudgetRefusal,
+    Cancelled,
+    ReadCancelled,
+    WorkBudget,
+)
 from .content import ContentCapacity, ContentRead, read_content
 from .conversion_fold import ConversionStop
 from .items import DamagedRegion
@@ -114,7 +125,9 @@ def _intact(read: ContentRead, segment: WireSegment, ordinal: int) -> bool:
     )
 
 
-def _read_result(data: bytes, capacity: ConversionCapacity) -> ResultRead:
+def _read_result(
+    data: bytes, capacity: ConversionCapacity, budget: WorkBudget | None = None
+) -> ResultRead:
     """Project the independent reader's observations for P9 result admission."""
     read = read_content(
         data,
@@ -128,7 +141,9 @@ def _read_result(data: bytes, capacity: ConversionCapacity) -> ResultRead:
             labelled_lines=capacity.labelled_lines,
             labelled_bytes_per_read=capacity.labelled_bytes_per_read,
             labelling_units=capacity.labelling_units,
+            cryptographic_units=capacity.cryptographic_units,
         ),
+        budget=budget,
     )
     refused = _capacity_refused(read)
     if refused or read.wire.opening.decision == "first_generation":
@@ -179,7 +194,27 @@ def _read_result(data: bytes, capacity: ConversionCapacity) -> ResultRead:
 
 
 def convert(
-    read: Callable[[], bytes], capacity: ConversionCapacity = _DEFAULT_CAPACITY
-) -> Converted | ConversionStop:
-    """Read the source twice and return verified canonical v2 bytes and a proof."""
-    return _convert(read, _read_result, capacity)
+    read: Callable[[], bytes],
+    capacity: ConversionCapacity = _DEFAULT_CAPACITY,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> Converted | ConversionStop | BudgetRefusal | Cancelled:
+    """Read the source twice and return verified canonical v2 bytes and a proof.
+
+    Every L1 run debits the labelling credit of ``capacity`` (P9 6): the runs outside
+    compaction at tag 7 and the run of compaction at tag 8. A debit that the credit
+    cannot cover returns the refusal ``BudgetRefusal``; a signal of ``cancelled``
+    observed at an observation point returns ``Cancelled``. Neither is a conversion
+    result or a ``ConversionStop``.
+    """
+    budget = conversion_budget(capacity, cancelled)
+
+    def read_result(data: bytes, observed: ConversionCapacity) -> ResultRead:
+        return _read_result(data, observed, budget)
+
+    try:
+        return _convert(read, read_result, capacity, budget)
+    except BudgetExhausted as exhausted:
+        return exhausted.refusal
+    except ReadCancelled:
+        return Cancelled()

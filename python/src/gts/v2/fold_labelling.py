@@ -8,8 +8,15 @@ from typing import Literal
 
 from ._fold_record_lines import record_bodies, record_line, record_weight
 from ._fold_terms import FoldTerms, TermNodeCollision
-from ._labelling_result import LabellingResult, label
+from ._labelling_budget import label_budgeted
+from ._labelling_result import LabellingResult
 from .blobs import BlobSet
+from .budget import (
+    CANONICAL_CHECK,
+    OWN_FOLD_LABELLING,
+    UINT_MAX,
+    WorkBudget,
+)
 from .dictionary import TermPool
 from .graph import GraphFrame
 from .labelling import LabellingInput, LabellingRefused, Line, RecordLine, _slots
@@ -24,7 +31,6 @@ type RefusalReason = Literal[
     "refusal_weight",
     "refusal_term_node",
     "refusal_width",
-    "refusal_limit",
 ]
 
 
@@ -42,6 +48,7 @@ class LabelledFold:
     content_digest: bytes | None
     blank_positions: Mapping[int, int]
     term_node_positions: Mapping[int, int]
+    debits: tuple[tuple[str, int], ...] = ()
 
 
 def folded_size(
@@ -92,13 +99,32 @@ class FoldLabellingBudget:
     """Keep P3 size and total labelled weight limits across the folds of one read."""
 
     def __init__(
-        self, *, labelled_lines: int, labelled_bytes_per_read: int, labelling_units: int
+        self,
+        *,
+        labelled_lines: int,
+        labelled_bytes_per_read: int,
+        labelling_units: int = UINT_MAX,
+        budget: WorkBudget | None = None,
     ) -> None:
         self.labelled_lines = labelled_lines
         self.labelled_bytes_per_read = labelled_bytes_per_read
-        self.labelling_units = labelling_units
+        # The labelling credit of the read: every L1 run debits it (P7 2.2).
+        self.budget = (
+            WorkBudget(labelling_units, UINT_MAX) if budget is None else budget
+        )
         self.used_weight = 0
         self._weight_refused = False
+        self._canonical: list[LabelledFold] = []
+
+    def defer_canonical(self, labelled: LabelledFold) -> None:
+        """Keep an own fold whose canonical check ran, to be debited in its phase."""
+        self._canonical.append(labelled)
+
+    def flush_canonical(self) -> None:
+        """Debit the L1 run of each canonical check, in segment order (P7 3.x)."""
+        pending, self._canonical = self._canonical, []
+        for labelled in pending:
+            self.budget.labelling(CANONICAL_CHECK).replay(labelled.debits)
 
     def check_size(self, folded_size: int) -> None:
         """Use the folded-frame counts before forming the union of resolved lines."""
@@ -114,6 +140,7 @@ class FoldLabellingBudget:
         values: Iterable[tuple[int, TypedValue]],
         *,
         folded_size: int,
+        stage: int = OWN_FOLD_LABELLING,
     ) -> LabelledFold:
         """Weigh one resolved fold and label all of its content in a single run."""
         self.check_size(folded_size)
@@ -150,14 +177,13 @@ class FoldLabellingBudget:
                 yield record_line(body, records.ground_terms, terms)
             yield from terms.records()
 
+        meter = self.budget.labelling(stage)
         try:
             source = LabellingInput(lowered, _fold_lines(lines, record_lines(), terms))
-            result = label(source, work_limit=self.labelling_units)
+            result = label_budgeted(source, meter)
         except LabellingRefused as exc:
             if exc.kind == "width":
                 raise FoldLabellingRefused("refusal_width") from exc
-            if exc.kind == "limit":
-                raise FoldLabellingRefused("refusal_limit") from exc
             raise
         missing = lines.held_rows or records.held_records
         return LabelledFold(
@@ -171,4 +197,5 @@ class FoldLabellingBudget:
                 ref: result.labels[name].position
                 for ref, name in terms.node_sources.items()
             },
+            tuple(meter.entries),
         )

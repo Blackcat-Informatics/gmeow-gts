@@ -4,6 +4,7 @@
 
 from ._conversion_output import ConversionCapacity
 from ._conversion_result import ConversionProof, Converted
+from .budget import BudgetExhausted, BudgetRefusal, Cancelled, ReadCancelled, WorkBudget
 from .content import ContentCapacity, ContentRead, read_content
 from .conversion import convert
 from .conversion_fold import ConversionStop
@@ -44,6 +45,11 @@ from .secure_acceptance import (
 )
 
 __all__ = [
+    "BudgetExhausted",
+    "BudgetRefusal",
+    "Cancelled",
+    "ReadCancelled",
+    "WorkBudget",
     "ContentCapacity",
     "ContentRead",
     "AcceptanceFinding",
