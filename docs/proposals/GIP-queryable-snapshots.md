@@ -327,14 +327,16 @@ identity, and MUST NOT report `exact` or `absent` for that query, whatever rows 
 snapshot_result = [1, rows: list(quad), evidence: list(digest)]                         ; exact
                 / [2, evidence: list(digest)]                                           ; absent
                 / [3, rows: list(quad), missing: list(missing), evidence: list(digest)] ; incomplete
-                / [4, reason: uint]                                                     ; unsupported
-                / [5, block: option(digest), reason: uint]                              ; failed
+                / [4, reason: uint, evidence: list(digest)]                             ; unsupported
+                / [5, block: option(digest), reason: uint, evidence: list(digest)]      ; failed
 missing         = [block: digest, reason: uint]       ; 1 withheld, 2 capacity
 ```
 
 The reasons of `unsupported` are `version` (`1`), `projection` (`2`), `audience` (`3`), `order` (`4`) and `pattern` (`5`). The
 reasons of `failed` are `trailer` (`1`), `identity` (`2`), `structure` (`3`), `fence` (`4`) and `count` (`5`); `block` names
-the block whose check failed and is absent for `trailer`. The record is a new result type. It is not the `answer` of a read
+the block whose check failed and is absent for `trailer`. The evidence of `unsupported` and `failed` is the blocks obtained
+and verified before the procedure stopped, in the order of 4.9: the manifest counts once it has passed its identity and the array
+check of step 2, and a block that failed identity or the array check is not evidence. The record is a new result type. It is not the `answer` of a read
 by range ([P7 3.9](../v2/P7.md#39-reading-by-range)), whose meaning stays unchanged: an `answer` with no items is still no
 absence.
 
