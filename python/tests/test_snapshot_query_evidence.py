@@ -1,13 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""The compound query evidence vectors hold the outcomes of the proposal's laws.
-
-These are proposal vectors under vectors/v2/proposals/; the proposal is `proposed`.
-This module implements the reading order, propagation, short-circuit and
-composition laws
-of the proposal text. It shares no code with a generator: every expected result in
-cases.json is written by hand.
-"""
+"""Check compound snapshot results and their deciding evidence against P10 section 7."""
 
 from __future__ import annotations
 
@@ -23,7 +16,7 @@ VECTORS = (
     Path(__file__).resolve().parents[2]
     / "vectors"
     / "v2"
-    / "proposals"
+    / "P10"
     / "snapshot-query-evidence"
 )
 COMPLETE = ("exact", "absent")

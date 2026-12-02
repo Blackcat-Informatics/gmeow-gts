@@ -3,7 +3,7 @@
 
 # GTS v2
 
-The [GTS v2 specification](../GTS-SPEC.md) lists all sixteen normative parts and their review status.
+The [GTS v2 specification](../GTS-SPEC.md) lists all seventeen normative parts and their review status.
 Start with [model and wire](P1.md) to read the bytes or [canonical form and reading](P7.md) to compare reader results.
 
 ## Informative documents

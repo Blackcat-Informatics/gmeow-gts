@@ -19,5 +19,24 @@
     "r",
     "julia"
   ],
-  "spec_document_version": "2.0"
+  "spec_document_version": "2.0",
+  "normative_parts": [
+    "P1",
+    "P2",
+    "P3",
+    "P4",
+    "P5",
+    "P6",
+    "P7",
+    "P8",
+    "P9",
+    "P10",
+    "L1",
+    "PF-dist",
+    "PF-evidence",
+    "PF-stream",
+    "PF-bundle",
+    "PF-files",
+    "PF-container"
+  ]
 }
