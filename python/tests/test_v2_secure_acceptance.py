@@ -8,17 +8,22 @@ import json
 from pathlib import Path
 
 import cbor2
+from blake3 import blake3
 
 from gts.v2 import (
+    ContentCapacity,
     SecureAcceptancePolicy,
-    SecureForwardObservation,
-    SecureWholeObservation,
     encode_secure_acceptance,
     secure_acceptance_checkpoint,
 )
 from gts.v2 import (
-    evaluate_secure_acceptance as _evaluate_observation,
+    evaluate_secure_acceptance as evaluate_candidate,
 )
+from gts.v2.secure_acceptance import (
+    _evaluate_secure_observation,
+    _SecureObservation,
+)
+from gts.v2.signatures import HeldKey, SignatureVerifier
 
 VECTORS = Path(__file__).resolve().parents[2] / "vectors" / "v2"
 KEY_A = bytes.fromhex(
@@ -43,6 +48,32 @@ def _policy(
     return SecureAcceptancePolicy(key_ids, algorithms)
 
 
+def _reader_config(
+    read_result: list[object],
+) -> tuple[ContentCapacity, SignatureVerifier]:
+    recorded = read_result[3]
+    assert isinstance(recorded, list)
+    inputs = read_result[5]
+    assert isinstance(inputs, list)
+    trusted, held = inputs
+    capacity = ContentCapacity(
+        stored_bytes_per_frame=recorded[0],
+        decoded_bytes_per_frame=recorded[1],
+        decoded_bytes_per_read=recorded[4],
+        items_per_read=recorded[5],
+        rebuilt_bytes_per_read=recorded[6],
+        formed_bytes_per_read=recorded[7],
+        labelled_lines=recorded[3],
+        labelled_bytes_per_read=recorded[8],
+        labelling_units=recorded[2],
+    )
+    verifier = SignatureVerifier(
+        trusted_keys=trusted,
+        held_keys=[HeldKey(*key) for key in held],
+    )
+    return capacity, verifier
+
+
 def evaluate_secure_acceptance(
     data: bytes,
     read_result: object,
@@ -51,25 +82,42 @@ def evaluate_secure_acceptance(
     *,
     stream_end: bool | None = None,
     observed_length: int | None = None,
+    observed_digest: bytes | None = None,
+    observation_data: bytes | None = None,
 ):
-    length = len(data) if observed_length is None else observed_length
-    observation = (
-        SecureForwardObservation(length, stream_end, read_result)
-        if stream_end is not None
-        else SecureWholeObservation(length, read_result)
+    assert isinstance(read_result, list)
+    bound_data = data if observation_data is None else observation_data
+    return _evaluate_secure_observation(
+        data,
+        _SecureObservation(
+            input_length=(
+                len(bound_data) if observed_length is None else observed_length
+            ),
+            input_digest=(
+                blake3(bound_data).digest()
+                if observed_digest is None
+                else observed_digest
+            ),
+            access=read_result[3][9],
+            end=True if stream_end is None else stream_end,
+            file_result=read_result[6],
+        ),
+        policy,
+        checkpoint,
     )
-    return _evaluate_observation(data, observation, policy, checkpoint)
 
 
 def test_complete_exact_checkpoint_and_two_required_signers_are_accepted() -> None:
     data, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
     policy = _policy(KEY_A, KEY_B)
+    capacity, verifier = _reader_config(read_result)
 
-    result = evaluate_secure_acceptance(
+    result = evaluate_candidate(
         data,
-        read_result,
         policy,
         secure_acceptance_checkpoint(data, policy),
+        capacity=capacity,
+        verifier=verifier,
     )
 
     assert result.decision == "accepted"
@@ -174,6 +222,50 @@ def test_unopened_sealed_content_is_never_a_complete_accepted_view() -> None:
     assert any(finding.code == "sealed_content_unopened" for finding in result.findings)
 
 
+def test_empty_input_fails_only_dimensions_with_unsatisfied_conditions() -> None:
+    data, read_result = _case("P7", "read__empty")
+    policy = _policy(KEY_A)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+    )
+
+    assert result.decision == "rejected"
+    assert result.integrity == "does_not_meet"
+    assert result.cryptographic_validity == "meets"
+    assert result.deployment_trust == "meets"
+    assert result.visibility == "meets"
+    assert result.sealed_content == "meets"
+    assert result.checkpoint == "matches"
+    assert tuple(finding.code for finding in result.findings) == (
+        "segment_required",
+        "end_not_authenticated_commit",
+    )
+
+
+def test_unfolded_suppress_does_not_fail_sealed_content_without_sealed_frames() -> None:
+    data, read_result = _case("P3", "suppress-not-folded")
+    policy = _policy(KEY_A)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+    )
+
+    assert result.visibility == "does_not_meet"
+    assert result.sealed_content == "meets"
+    assert any(finding.code == "visibility_incomplete" for finding in result.findings)
+    assert any(finding.code == "suppress_not_folded" for finding in result.findings)
+    assert not any(
+        finding.code == "sealed_content_unopened" for finding in result.findings
+    )
+
+
 def test_cryptographic_validity_does_not_imply_deployment_trust() -> None:
     data, read_result = _case("P6", "key-held-not-trusted")
     signature = read_result[-1][1][0][16][-1][7][0]
@@ -241,6 +333,29 @@ def test_forward_observation_length_must_equal_the_checkpointed_bytes() -> None:
     assert result.decision == "refused"
     assert result.checkpoint == "not_evaluated"
     assert result.findings[0].code == "input_not_complete"
+
+
+def test_same_length_observation_from_other_bytes_is_refused() -> None:
+    data, _ = _case("P1", "identifier-ill-typed-identity-well-typed")
+    other, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
+    policy = _policy(KEY_A, KEY_B)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+        observation_data=other,
+    )
+
+    assert len(other) == len(data)
+    assert other != data
+    assert result.decision == "refused"
+    assert result.integrity == "not_evaluated"
+    assert result.checkpoint == "not_evaluated"
+    assert tuple(finding.code for finding in result.findings) == (
+        "observation_not_bound",
+    )
 
 
 def test_sparse_observation_refuses_without_a_partial_security_decision() -> None:
@@ -314,6 +429,7 @@ def test_recorded_secure_acceptance_cases_match_the_algorithm() -> None:
             expected_checkpoint,
             stream_end=case.get("stream_end"),
             observed_length=case["observed_length"],
+            observed_digest=bytes.fromhex(case["observed_digest"]),
         )
 
         assert cbor2.dumps(encode_secure_acceptance(result), canonical=True) == (

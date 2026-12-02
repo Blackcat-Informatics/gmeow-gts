@@ -760,8 +760,9 @@ checkpoint system, not the file, supplies its currency.
 
 Use that algorithm directly when those rules fit. In particular, do not replace its checkpoint with the digest of the candidate
 computed during the same decision: that comparison proves only that the candidate equals itself. A forward reader may compute
-the whole-byte digest incrementally, but it decides only at a stream point whose end is declared. A range answer is not a whole
-object.
+the whole-byte digest incrementally, but the acceptor invokes the reader on the candidate and the reader returns that digest,
+its byte position and its result together from the same session. It decides only at a stream point whose end is declared. Equal
+lengths do not prove that a separately obtained result describes the checkpointed bytes. A range answer is not a whole object.
 
 A use that needs different conditions from the strict algorithm (a signed, offline-complete tool capsule with a file tree, for
 example) defines another APPLICATION ACCEPTANCE CONTRACT: a document with a name and a version that states

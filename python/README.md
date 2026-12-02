@@ -61,13 +61,16 @@ refusals, and never touches a destination. Platform adapters implement the secti
 `check_resolution_step` and `check_publication` expose the identity and atomic-publication decisions for adapter tests.
 
 Use `gts.v2.evaluate_secure_acceptance` to apply the strict P7 application
-decision to the exact candidate bytes and a `SecureWholeObservation` or
-`SecureForwardObservation` from that same read. Each observation binds the
-result to the number of candidate bytes it read; a forward observation also
-carries the stream point's end declaration. Supply a `SecureAcceptancePolicy`
-and a checkpoint obtained from an external authority; never derive the expected
-checkpoint from the candidate being judged. `encode_secure_acceptance` produces
-the normative result record.
+decision to exact candidate bytes. The function accepts no decoded result or
+reader callback: it runs the Python whole-input reader on the candidate and
+evaluates the result from that same call. Configure its `ContentCapacity` and
+`SignatureVerifier` when the defaults do not describe the intended read.
+The Python engine has no forward reader, so this helper does not expose the
+specification's forward-acceptance form; it never accepts a caller-supplied
+forward observation as a substitute.
+Supply a `SecureAcceptancePolicy` and a checkpoint obtained from an external
+authority; never derive the expected checkpoint from the candidate being
+judged. `encode_secure_acceptance` produces the normative result record.
 
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.
 

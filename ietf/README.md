@@ -29,4 +29,5 @@ construction, conservative metadata defaults and atomic publication or replaceme
 [P7](../docs/v2/P7.md) defines a strict application acceptance algorithm for an exact object issued at an external checkpoint.
 It combines, without conflating, intact committed history, named-signer coverage, deployment trust, complete visibility, opened
 sealed content and exact-byte checkpoint equality. The file does not claim that its checkpoint is current; that authority and
-custody remain external.
+custody remain external. A whole or forward observation binds its result to a digest produced by the same reader session, not
+to length alone. Empty input and incomplete visibility retain independent values for every acceptance dimension.

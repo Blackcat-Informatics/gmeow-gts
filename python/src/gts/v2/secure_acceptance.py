@@ -11,6 +11,11 @@ from typing import Literal
 import cbor2
 from blake3 import blake3
 
+from .content import ContentCapacity, read_content
+from .read_encoding import encode_file
+from .signatures import SignatureVerifier
+from .typed_file import file_result
+
 type Decision = Literal["accepted", "rejected", "refused"]
 type Dimension = Literal["meets", "does_not_meet", "not_evaluated"]
 type CheckpointDimension = Literal["matches", "differs", "not_evaluated"]
@@ -42,6 +47,7 @@ _FINDING = {
     "access_not_supported": 17,
     "input_not_complete": 18,
     "checkpoint_invalid": 19,
+    "observation_not_bound": 20,
 }
 _POLICY_FINDINGS = frozenset(
     (
@@ -84,20 +90,14 @@ class SecureAcceptancePolicy:
 
 
 @dataclass(frozen=True, slots=True)
-class SecureWholeObservation:
-    """A whole-read result bound to the number of candidate bytes it observed."""
+class _SecureObservation:
+    """Private conformance input; not an application trust boundary."""
 
     input_length: int
-    result: object
-
-
-@dataclass(frozen=True, slots=True)
-class SecureForwardObservation:
-    """A P7 forward stream point bound to its input point and end declaration."""
-
-    input_length: int
+    input_digest: bytes
+    access: int
     end: bool
-    result: object
+    file_result: object
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +130,13 @@ def secure_acceptance_checkpoint(data: bytes, policy: SecureAcceptancePolicy) ->
     external authority. Computing both sides from the candidate proves nothing
     about whether that candidate is the authority's current object.
     """
-    whole_file_digest = blake3(data).digest()
+    return _checkpoint_from_digest(blake3(data).digest(), policy)
+
+
+def _checkpoint_from_digest(
+    whole_file_digest: bytes, policy: SecureAcceptancePolicy
+) -> bytes:
+    """Return the checkpoint for one already computed whole-file digest."""
     preimage = cbor2.dumps(
         [_POLICY_VERSION, policy.record(), whole_file_digest], canonical=True
     )
@@ -139,15 +145,19 @@ def secure_acceptance_checkpoint(data: bytes, policy: SecureAcceptancePolicy) ->
 
 def evaluate_secure_acceptance(
     data: bytes,
-    observation: SecureWholeObservation | SecureForwardObservation,
     policy: SecureAcceptancePolicy,
     expected_checkpoint: bytes,
+    *,
+    capacity: ContentCapacity | None = None,
+    verifier: SignatureVerifier | None = None,
+    first_and_second: bool = True,
+    holds_reference_encoder: bool = False,
 ) -> SecureAcceptanceResult:
-    """Judge one complete P7 observation against the strict acceptance policy.
+    """Read and judge ``data`` against the strict acceptance policy.
 
-    The observation binds the decoded P7 result to the exact number of bytes
-    read. A forward observation additionally carries the stream point's ``end``
-    field. Sparse, nonfinal and length-mismatched observations refuse.
+    The public security boundary accepts no decoded result or reader callback. It
+    runs this package's whole-input reader on ``data`` and evaluates the file result
+    from that same call, so a result from different bytes cannot be substituted.
     """
     policy_failure = _policy_error(policy)
     if policy_failure is not None:
@@ -155,30 +165,80 @@ def evaluate_secure_acceptance(
     if not isinstance(expected_checkpoint, bytes) or len(expected_checkpoint) != 32:
         return _refusal("checkpoint_invalid")
 
-    if isinstance(observation, SecureWholeObservation):
-        expected_access = 1
-    elif isinstance(observation, SecureForwardObservation):
-        expected_access = 2
-        if observation.end is not True:
-            return _refusal("input_not_complete")
-    else:
+    try:
+        read_capacity = ContentCapacity() if capacity is None else capacity
+        read = read_content(
+            data,
+            read_capacity,
+            verifier=verifier,
+            first_and_second=first_and_second,
+            holds_reference_encoder=holds_reference_encoder,
+        )
+        encoded_file = encode_file(file_result(read, data, read_capacity))
+    except (TypeError, ValueError):
         return _refusal("read_result_invalid")
+
+    candidate_digest = blake3(data).digest()
+    return _evaluate_secure_observation(
+        data,
+        _SecureObservation(
+            input_length=len(data),
+            input_digest=candidate_digest,
+            access=1,
+            end=True,
+            file_result=encoded_file,
+        ),
+        policy,
+        expected_checkpoint,
+        candidate_digest=candidate_digest,
+    )
+
+
+def _evaluate_secure_observation(
+    data: bytes,
+    observation: _SecureObservation,
+    policy: SecureAcceptancePolicy,
+    expected_checkpoint: bytes,
+    *,
+    candidate_digest: bytes | None = None,
+) -> SecureAcceptanceResult:
+    """Evaluate a recorded observation for conformance tests and corpus generation.
+
+    Application code uses :func:`evaluate_secure_acceptance`, which performs the
+    read itself. This private entry point deliberately is not a trust boundary.
+    """
+    policy_failure = _policy_error(policy)
+    if policy_failure is not None:
+        return _refusal(policy_failure)
+    if not isinstance(expected_checkpoint, bytes) or len(expected_checkpoint) != 32:
+        return _refusal("checkpoint_invalid")
+
+    if observation.access not in (1, 2):
+        return _refusal("access_not_supported")
+    if observation.access == 2 and observation.end is not True:
+        return _refusal("input_not_complete")
     if (
         not isinstance(observation.input_length, int)
         or isinstance(observation.input_length, bool)
         or observation.input_length != len(data)
     ):
         return _refusal("input_not_complete")
-    read_result = observation.result
+    if (
+        not isinstance(observation.input_digest, bytes)
+        or len(observation.input_digest) != 32
+    ):
+        return _refusal("observation_not_bound")
+    candidate_digest = (
+        blake3(data).digest() if candidate_digest is None else candidate_digest
+    )
+    if observation.input_digest != candidate_digest:
+        return _refusal("observation_not_bound")
 
     try:
-        record = _record(read_result, 7, "read_result")
-        capacity = _record(record[3], 10, "capacity")
-        access = _uint(capacity[9], "capacity.access")
-        file_result = _record(record[6], 7, "file_result")
-        if _uint(file_result[0], "file_result.tag") != 2:
+        encoded_file = _record(observation.file_result, 7, "file_result")
+        if _uint(encoded_file[0], "file_result.tag") != 2:
             raise ValueError("first_generation")
-        segments = _sequence(file_result[1], "segments")
+        segments = _sequence(encoded_file[1], "segments")
         observed_end = 0
         ranges_contiguous = True
         for raw_segment in segments:
@@ -188,23 +248,19 @@ def evaluate_secure_acceptance(
             if segment_offset != observed_end or segment_length == 0:
                 ranges_contiguous = False
             observed_end = segment_offset + segment_length
-        end = _uint(file_result[5], "file_result.end")
-        left_out = _uint(file_result[6], "file_result.left_out")
-        visible = _sequence(file_result[4], "file_result.visible")
+        end = _uint(encoded_file[5], "file_result.end")
+        left_out = _uint(encoded_file[6], "file_result.left_out")
+        visible = _sequence(encoded_file[4], "file_result.visible")
     except (TypeError, ValueError):
         return _refusal("read_result_invalid")
 
-    if access not in (1, 2):
-        return _refusal("access_not_supported")
-    if access != expected_access:
-        return _refusal("read_result_invalid")
     if not ranges_contiguous or observed_end != observation.input_length:
         return _refusal("input_not_complete")
 
     findings: list[AcceptanceFinding] = []
     integrity_ok = bool(segments)
-    cryptographic_ok = bool(segments)
-    trust_ok = bool(segments)
+    cryptographic_ok = True
+    trust_ok = True
     required = tuple(sorted(set(policy.required_key_ids)))
     algorithms = frozenset(policy.acceptable_algorithms)
 
@@ -315,6 +371,7 @@ def evaluate_secure_acceptance(
             unfolded = _uint(visible[1], "unfolded_suppress")
             unopened = _uint(visible[2], "unopened_sealed")
             unauthenticated = _uint(visible[3], "unauthenticated_suppress")
+            sealed_ok = unopened == 0
             findings.append(AcceptanceFinding("visibility_incomplete"))
             if unopened:
                 findings.append(AcceptanceFinding("sealed_content_unopened"))
@@ -327,7 +384,9 @@ def evaluate_secure_acceptance(
     except (TypeError, ValueError):
         return _refusal("read_result_invalid")
 
-    checkpoint_ok = secure_acceptance_checkpoint(data, policy) == expected_checkpoint
+    checkpoint_ok = (
+        _checkpoint_from_digest(candidate_digest, policy) == expected_checkpoint
+    )
     if not checkpoint_ok:
         findings.append(AcceptanceFinding("checkpoint_mismatch"))
 
