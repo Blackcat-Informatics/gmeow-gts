@@ -99,7 +99,7 @@ A case states every further input of its read or judgement:
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is: 6,198 files.
+A file of at most 1 MiB stands here as it is: 6,281 files.
 
 A larger input that compresses to at most 1 MiB stands here as `<name>.bin.zst`, a Zstandard frame of the input: 53 files,
 listed in `PACKED.md` with their expanded size and SHA-256. Expand one with `zstd -d` before use.
