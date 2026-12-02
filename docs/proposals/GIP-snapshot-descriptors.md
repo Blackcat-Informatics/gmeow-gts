@@ -21,8 +21,11 @@ The requirements take the label `QM-n`. On adoption they move into the part that
 
 ## 2. Carriage and grammar
 
-**QM-8.** The P10 layout manifest of a publication carries the field `descriptors`: `[1]` when it has no catalog, and `[2, located]` with the
-located root of a paged descriptor catalog otherwise. The field has the discriminator shape of `blank_map` in P10. The catalog never
+**QM-8.** The P10 layout manifest of a publication carries the optional catalog reference as its eighth field: the single-layout manifest
+`[0, 1, projection_root, term_count, quad_count, named_graph_count, families, descriptors]` and the set manifest
+`[0, 2, projection_digest, term_count, quad_count, named_graph_count, [order, dictionary, graphs, inventory], descriptors]`.
+A manifest without a catalog has seven fields, and presence is carried by arity alone, so the reference is the bare `located`
+and no tag is added. The seven-field forms are P10's manifests unchanged. The catalog never
 contains the hash of the manifest that holds it, so the manifest hash is computed over a body whose descendants are already fixed. The manifest is already read for every core scan, and its pin is checked by the binding of the
 root, so the catalog pointer costs no read on the base path. A reader consults the catalog only for a query that a descriptor can
 serve. A core-only query performs zero metadata reads, and the bounded default close of the publication is unchanged. A manifest
@@ -32,7 +35,8 @@ without the field is unchanged, so a publication without descriptors keeps its m
 page, keys in unsigned byte order, fences inherited from the parent, and a maximum height of 64. A page is at most 4096 bytes encoded
 and decoded. For a query that a descriptor can serve, the reader reads the root and then, at each level, one page: the child whose
 minimum is the greatest at or below the target key `[kind, revision]`. A missing key in a verified leaf, or below a verified
-first minimum, is a verified absence: no descriptor of that kind and revision is catalogued for the binding. A leaf descriptor
+first minimum, is a verified absence: no descriptor of that kind and revision is catalogued for the binding. A catalog page holds no binding. Source state, variant and audience come from the authenticated enclosing publication selection, not
+from the standalone layout bytes. A leaf descriptor
 inherits the binding of the manifest that the traversal authenticated: its source state, variant, audience and dataset are those of
 that manifest, and its manifest pin is that manifest's digest. A descriptor reached through a manifest other than the one it was
 built for fails the payload pin or the binding under QM-2. The located descriptor is then read and checked under
@@ -176,8 +180,8 @@ not applied to P10 by this proposal.
 
 - **Role 2 body tag 4.** A role-2 body whose decoded payload is `E([2, body])` with `body[0] = 4` is a descriptor catalog page. The
   tag is registered in the P10 role-2 body table at adoption.
-- **Manifest field.** The layout manifest of section 6 of P10 gains the field `descriptors` of QM-8, appended after the existing
-  fields. A publication with no descriptors keeps its manifest bytes.
+- **Manifest field.** The single-layout manifest and the set manifest of P10 section 6 and section 9 gain an eighth field, the bare
+  `located` reference of the catalog, appended after the seven existing fields. A manifest with seven fields is unchanged.
 - **Member blank map.** P10's member `blank_map` becomes one of `[1]` (no blank), `[2, count, located]` (forward tree only, as now) or
   `[3, count, forward: located, inverse: located]` (forward and inverse trees, QM-12). A reader of revision 2 that does not implement
   the inverse form reports the member's blank map as unsupported and does not guess.
