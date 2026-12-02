@@ -106,13 +106,16 @@ func (s Segment) judgeSuppressAt(content, payload []byte) (suppressVerdict, int)
 
 // typedFailureBefore reports whether the typed grammar of the frame type finds
 // a violation decided by bytes before the offset refusal of its decoded
-// payload. Only the suppress frame has a grammar judged in the reader.
+// payload. The bindings and suppress frames have such grammars.
 func (s *Segment) typedFailureBefore(f *frameFields, decoded []byte, refusal int) bool {
-	if f.Type != suppressType {
+	switch f.Type {
+	case bindingsType:
+		return bindingsFailBefore(decoded, refusal)
+	case suppressType:
+		return suppressionFailBefore(decoded, refusal)
+	default:
 		return false
 	}
-	verdict, at := s.judgeSuppressAt(f.Content, decoded)
-	return verdict != suppressFolds && at < refusal
 }
 
 // entry judges the suppression_entry at the start of data (P3 section 9.1) and

@@ -311,6 +311,7 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
         "torn-deep",
         "delimited-deep",
         "undelimitable-deep",
+        "nesting-precedence-shallow-typed-failure",
     ];
     let checked = 0;
     for (const entry of entries) {
@@ -349,12 +350,16 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
             if (frame !== undefined) {
                 const state = read.segments[0].frames[0].payload.state;
                 assert.equal(state.kind, frame.payload_state, id);
+                const depthRefusal =
+                    state.kind === "unchecked" && state.refusal;
                 if (frame.opaque === "exceeds_capacity") {
                     assert.deepEqual(
-                        state.kind === "unchecked" && state.refusal,
+                        depthRefusal,
                         { kind: "nesting_depth", count: 1025n },
                         id,
                     );
+                } else {
+                    assert.notDeepEqual(depthRefusal, { kind: "nesting_depth", count: 1025n }, id);
                 }
                 assert.equal(read.stop, undefined, id);
             }

@@ -46,9 +46,9 @@ function leaf(decoder: Decoder): void {
 function blob(decoder: Decoder): void {
     decoder.record(2);
     const start = decoder.offset;
-    if (decoder.uint() !== 1n) {
-        throw new HeaderError("unregistered_value", start);
-    }
+    const code = decoder.uint();
+    if (code < 1n) throw new HeaderError("unregistered_value", start);
+    if (code > 1n) throw new UnknownCode();
     decoder.byteString(32);
 }
 
@@ -78,15 +78,19 @@ function suppression(decoder: Decoder): void {
 
 /**
  * The offset of the first typed failure that the grammar of a binding or suppression payload
- * finds in byte order, or `undefined` when the walk reaches no failure or stops at a code of a
- * later registry version. Other frame types have no walk and give `undefined`.
+ * finds in byte order, among the bytes before `refused`, the offset of the first item deeper
+ * than the nesting limit. The walk reads no byte at or after `refused`: a read that needs one
+ * stops without a finding, as does a code of a later registry version. Other frame types have
+ * no walk and give `undefined`.
  */
 export function firstTypedFailure(
     frameType: bigint,
     payload: Uint8Array,
+    refused: number,
 ): number | undefined {
     if (frameType !== BINDINGS && frameType !== SUPPRESSION) return undefined;
     const decoder = new Decoder(payload, 0);
+    decoder.readLimit = refused;
     try {
         const count = decoder.head(4);
         for (let index = 0n; index < count; index++) {
@@ -94,7 +98,9 @@ export function firstTypedFailure(
             else suppression(decoder);
         }
     } catch (error) {
-        if (error instanceof HeaderError) return error.offset;
+        if (error instanceof HeaderError) {
+            return error.reason === "out_of_range" ? undefined : error.offset;
+        }
         if (error instanceof UnknownCode) return undefined;
         throw error;
     }

@@ -83,8 +83,9 @@ private fun checkDigest(
     if (!digest.matchesBytes(payloadDigest(decoded.data, decoded.start, decoded.end))) return damaged("payload_digest")
     val refusal = depthLimit?.let { depthRefusal(decoded.data, decoded.start, decoded.end, it) }
     if (refusal != null) {
-        val failure = frameType?.let { firstTypedFailure(it, decoded.data, decoded.start, decoded.end) }
-        if (failure == null || failure.offset >= refusal - decoded.start) {
+        // A typed failure decided before the refused item stands; the walk reads no byte at or after it.
+        val failure = frameType?.let { firstTypedFailure(it, decoded.data, decoded.start, refusal) }
+        if (failure == null) {
             return PayloadObservation(PayloadState.UNCHECKED, "nesting_depth", NESTING_REFUSED_DEPTH.toULong())
         }
     }

@@ -323,6 +323,19 @@ class WireInspectionTest {
         assertEquals(region.size, resumed.single { it.kind == ItemKind.DAMAGED }.let { it.end - it.offset })
     }
 
+    @Test
+    fun aShallowTypedFailureStandsBeforeTheNestingRefusal() {
+        // The bindings payload holds an empty first binding before an item at depth 1025: both registry versions keep
+        // the payload verified and read to a valid commit, with no depth refusal.
+        val data = vector("nesting-precedence-shallow-typed-failure")
+        for (registry in listOf(2uL, 3uL)) {
+            val events = events(data, registry)
+            assertTrue(events.none { it is WireEvent.Stop }, "registry $registry")
+            val frame = events.filterIsInstance<WireEvent.Item>().single { it.kind == ItemKind.FRAME }
+            assertEquals(PayloadState.VERIFIED, frame.payload?.state, "registry $registry")
+        }
+    }
+
     private fun events(data: ByteArray, registry: ULong): List<WireEvent> =
         assertIs<WireInspection.VersionTwo>(inspectWire(data, registryVersion = registry)).events.toList()
 

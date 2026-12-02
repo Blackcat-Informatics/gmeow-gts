@@ -13,15 +13,16 @@ private class UnknownCode : RuntimeException()
 
 /**
  * The first typed failure that the grammar of a binding payload (frame type 6; P3 sections 6.3 and 7.1) finds in byte
- * order in [data] from [start] to [end], or null when the walk reaches none or stops at a code of a later registry
- * version. The walk reads the records only; the checks that need the whole payload (the count of records, the pairs of
- * triple leaves) are decided after every byte and are not part of it. Other frame types have no walk and give null.
+ * order in [data] before [end], the absolute offset of the first item deeper than the nesting limit, or null when the
+ * walk reaches none. The walk reads no byte at or after [end]: a read that needs one stops without a finding, as does a
+ * code of a later registry version. The walk reads the records only; the checks that need the whole payload (the count
+ * of records, the pairs of triple leaves) are not part of it. Other frame types have no walk and give null.
  */
 internal fun firstTypedFailure(frameType: ULong, data: ByteArray, start: Int, end: Int): TypedFailure? {
-    if (frameType != 6uL) return null
+    if (frameType != 6uL && frameType != 7uL) return null
     val walk = RecordWalk(data, start, end)
     return try {
-        walk.bindings()
+        if (frameType == 6uL) walk.bindings() else walk.suppressions()
         null
     } catch (failure: WalkFailure) {
         TypedFailure(failure.reason, failure.offset - start)
@@ -38,7 +39,7 @@ private class RecordWalk(private val data: ByteArray, start: Int, private val en
     /** The argument of the head at the cursor, which must have major type [expected] (the deterministic head rules). */
     private fun head(expected: Int): ULong {
         val start = offset
-        if (start == end) fail("wrong_length", start)
+        if (start == end) throw UnknownCode()
         val first = data.octet(start)
         val major = first ushr 5
         val info = first and 31
@@ -48,7 +49,7 @@ private class RecordWalk(private val data: ByteArray, start: Int, private val en
                 info < 24 -> info.toULong()
                 info <= 27 -> {
                     val width = 1 shl (info - 24)
-                    if (width > end - next) fail("wrong_length", start + 1)
+                    if (width > end - next) throw UnknownCode()
                     var value = 0uL
                     for (index in next until next + width) {
                         value = (value shl 8) or data.octet(index).toULong()
@@ -79,7 +80,7 @@ private class RecordWalk(private val data: ByteArray, start: Int, private val en
         val size = head(2)
         if (length != null && size != length.toULong()) fail("wrong_length", start)
         val body = offset
-        if (size > (end - body).toULong()) fail("wrong_length", body)
+        if (size > (end - body).toULong()) throw UnknownCode()
         offset = body + size.toInt()
     }
 
@@ -139,6 +140,41 @@ private class RecordWalk(private val data: ByteArray, start: Int, private val en
         var index = 0uL
         while (index < count) {
             binding()
+            index++
+        }
+    }
+
+    /** The optional trailing leaf of a suppression: one field with the code 1, or two fields with the code 2 and a leaf. */
+    private fun option() {
+        val start = offset
+        val arity = head(4)
+        if (arity == 0uL) fail("wrong_length", start)
+        val at = offset
+        val code = head(0)
+        if (code < 1uL || code > 2uL || code != arity) fail("wrong_length", at)
+        if (code == 2uL) leaf()
+    }
+
+    /** The entry of a suppression payload (P3 section 9.1). */
+    private fun suppression() {
+        when (val kind = tag(8)) {
+            1, 3, 4 -> leaf()
+            5 -> blob()
+            8 -> binding()
+            else -> {
+                val width = if (kind == 6) 2 else 3
+                record(width + 1)
+                repeat(width) { leaf() }
+                option()
+            }
+        }
+    }
+
+    fun suppressions() {
+        val count = head(4)
+        var index = 0uL
+        while (index < count) {
+            suppression()
             index++
         }
     }

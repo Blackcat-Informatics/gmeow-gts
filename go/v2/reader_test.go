@@ -416,6 +416,7 @@ type nestingCase struct {
 			Position     int    `json:"position"`
 			Opaque       string `json:"opaque"`
 			PayloadState string `json:"payload_state"`
+			NoDepth      bool   `json:"no_depth_finding"`
 		} `json:"frame"`
 		End string `json:"end"`
 	} `json:"result"`
@@ -483,8 +484,11 @@ func TestNestingBoundRefusesTheFirstItemDeeperThan1024(t *testing.T) {
 					if got.State != v2.PayloadState(frame.PayloadState) {
 						t.Fatalf("payload = %+v, want %s", got, frame.PayloadState)
 					}
-					if frame.Opaque != "" && (got.Reason != v2.NestingDepth || got.Count != 1025) {
+					if frame.Opaque == "exceeds_capacity" && (got.Reason != v2.NestingDepth || got.Count != 1025) {
 						t.Fatalf("payload = %+v, want nesting_depth at 1025", got)
+					}
+					if frame.NoDepth && got.Reason == v2.NestingDepth {
+						t.Fatalf("payload = %+v, want no depth finding", got)
 					}
 					if result.Stop != "" {
 						t.Fatalf("stopped %s at %d", result.Stop, result.StopOffset)

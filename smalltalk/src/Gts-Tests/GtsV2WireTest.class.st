@@ -1046,6 +1046,24 @@ GtsV2WireTest >> testNestingBoundRefusesTheFirstItemAtDepth1025AndEndsTheRead [
 				ifTrue: [ self assertNestingWireCase: entry registry: version ] ] ]
 ]
 
+{ #category : #tests }
+GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
+	"The bindings payload holds an empty first binding before an item at depth 1025: both registry versions keep the
+	payload verified and read to a valid commit, with no depth refusal."
+	| input |
+	input := self nestingInput: 'nesting-precedence-shallow-typed-failure.bin'.
+	#(2 3) do: [ :version |
+		| events frames report |
+		events := self events: input budget: (GtsV2PayloadBudget new registryVersion: version).
+		frames := events select: [ :event | event kind = #frame ].
+		self assert: frames size equals: 1 description: version printString.
+		self assert: frames first payload state equals: #verified description: version printString.
+		report := (GtsV2Wire inspect: input budget: (GtsV2PayloadBudget new registryVersion: version))
+			typedWireFindings.
+		self assert: report fileFindings isEmpty description: version printString.
+		self assert: report fileEnd equals: 2 description: version printString ]
+]
+
 { #category : #private }
 GtsV2WireTest >> assertNestingWireCase: entry registry: version [
 	| input report expected result option codes ends |

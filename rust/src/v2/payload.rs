@@ -18,6 +18,7 @@ use super::{
 
 /// The frame type of a `bindings` frame.
 const BINDINGS: u64 = 6;
+const SUPPRESSION: u64 = 7;
 
 /// The byte and item limits that bound one read, and the registry version the reader declares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -311,7 +312,7 @@ fn check_payload<'a>(fields: &PayloadFields<'a>, bound_nesting: bool) -> Payload
             // A typed failure decided before the first too-deep item stands in place of the
             // refusal (P1 6.3a, "Shallow findings"): the payload stays verified and the typed
             // reader reports the failure.
-            if frame_type != BINDINGS || !binding_fails_before(&decoded, offset) {
+            if !typed_failure_before(Some(frame_type), &decoded, offset) {
                 return PayloadState::Deep {
                     payload: decoded,
                     offset,
@@ -322,17 +323,21 @@ fn check_payload<'a>(fields: &PayloadFields<'a>, bound_nesting: bool) -> Payload
     PayloadState::Verified(decoded)
 }
 
-/// Whether the grammar of the `bindings` payload (P3 7.1) has a typed failure at a byte offset
-/// before `refused`, the first item deeper than the limit. The walk reads the records only and
-/// stops at `refused`: a read that needs bytes at or after it, and a code that a later registry
-/// version registers, end the walk without a finding. The checks that need the whole payload (the
-/// count of records, trailing bytes, the pairs of triple leaves) are not part of it.
-fn binding_fails_before(decoded: &[u8], refused: usize) -> bool {
+/// Whether the grammar of a `bindings` (P3 7.1) or `suppression` (P3 9.1) payload has a typed
+/// failure at a byte offset before `refused`, the first item deeper than the limit. The walk reads
+/// the records only and stops at `refused`: a read that needs bytes at or after it, and a code that
+/// a later registry version registers, end the walk without a finding. The checks that need the
+/// whole payload (the count of records, trailing bytes, the pairs of triple leaves) are not part of it.
+fn typed_failure_before(frame_type: Option<u64>, decoded: &[u8], refused: usize) -> bool {
     let mut walk = RecordWalk {
         data: &decoded[..refused.min(decoded.len())],
         offset: 0,
     };
-    matches!(walk.bindings(), Err(WalkStop::Failure))
+    match frame_type {
+        Some(BINDINGS) => matches!(walk.bindings(), Err(WalkStop::Failure)),
+        Some(SUPPRESSION) => matches!(walk.suppressions(), Err(WalkStop::Failure)),
+        _ => false,
+    }
 }
 
 /// How the walk of a binding payload ends early.
@@ -494,11 +499,56 @@ impl RecordWalk<'_> {
         }
     }
 
+    fn binding(&mut self) -> Result<(), WalkStop> {
+        self.record(2)?;
+        self.leaf()?;
+        self.referent()
+    }
+
     fn bindings(&mut self) -> Result<(), WalkStop> {
         for _ in 0..self.head(4)? {
-            self.record(2)?;
+            self.binding()?;
+        }
+        Ok(())
+    }
+
+    /// The optional trailing leaf of a suppression: one field with the code 1, or two fields with
+    /// the code 2 and a leaf. The code is judged against the arity, and no other code is registered.
+    fn option(&mut self) -> Result<(), WalkStop> {
+        let arity = self.head(4)?;
+        if arity == 0 {
+            return Err(WalkStop::Failure);
+        }
+        let code = self.head(0)?;
+        if !(1..=2).contains(&code) || code != arity {
+            return Err(WalkStop::Failure);
+        }
+        if code == 2 {
             self.leaf()?;
-            self.referent()?;
+        }
+        Ok(())
+    }
+
+    /// The entry of a suppression payload (P3 section 9.1).
+    fn suppression(&mut self) -> Result<(), WalkStop> {
+        match self.tag(8)? {
+            1 | 3 | 4 => self.leaf(),
+            5 => self.blob(),
+            8 => self.binding(),
+            kind => {
+                let width = if kind == 6 { 2 } else { 3 };
+                self.record(width + 1)?;
+                for _ in 0..width {
+                    self.leaf()?;
+                }
+                self.option()
+            }
+        }
+    }
+
+    fn suppressions(&mut self) -> Result<(), WalkStop> {
+        for _ in 0..self.head(4)? {
+            self.suppression()?;
         }
         Ok(())
     }

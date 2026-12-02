@@ -116,8 +116,10 @@ function nestingRefusal(
     if (!CBOR_PAYLOAD_TYPES.has(frameType)) return undefined;
     const refused = depthRefusal(decoded, NESTING_LIMIT);
     if (refused === undefined) return undefined;
-    const failure = firstTypedFailure(frameType, decoded);
-    if (failure !== undefined && failure < refused) return undefined;
+    // A typed failure decided before the refused item stands; the payload is then not refused.
+    if (firstTypedFailure(frameType, decoded, refused) !== undefined) {
+        return undefined;
+    }
     return { kind: "nesting_depth", count: BigInt(NESTING_LIMIT + 1) };
 }
 
