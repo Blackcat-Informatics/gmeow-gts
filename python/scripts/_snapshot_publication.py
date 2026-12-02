@@ -16,7 +16,7 @@ from gts.v2._decode import WireError, _Decoder
 from gts.v2.content import GraphState, read_content
 from gts.v2.frame import decode_frame
 from gts.v2.framing import ItemFramingError
-from gts.v2.header import decode_header
+from gts.v2.header import Header, decode_header
 from gts.v2.rebuild import unit_digest
 from gts.v2.terms import IriTerm, encode_terms
 from gts.v2.writer import SegmentWriter
@@ -102,7 +102,10 @@ class Location:
     @classmethod
     def decode(cls, dec: _Decoder) -> Location:
         dec.record(3)
-        return cls(bytes(dec.bytes(32)), dec.uint(), dec.uint(minimum=1))
+        located = cls(bytes(dec.bytes(32)), dec.uint(), dec.uint())
+        if located.length == 0:
+            raise DiscoveryError("extent")
+        return located
 
 
 def _capsule(payload: bytes) -> tuple[bytes, bytes]:
@@ -157,7 +160,12 @@ class Catalog:
         start = source.size - CAPSULE_SIZE
         raw = source.read(start, CAPSULE_SIZE)
         try:
-            frame = decode_frame(raw, decode_header(raw).next_offset)
+            header = decode_header(raw)
+            if header.header != Header():
+                raise DiscoveryError("not_published")
+            frame = decode_frame(raw, header.next_offset)
+            if frame.frame_type != 9:
+                raise DiscoveryError("not_published")
             payload = bytes(frame.stored_payload)
             if len(payload) != _ANCHOR.size:
                 raise DiscoveryError("not_published")
@@ -197,12 +205,20 @@ class Catalog:
                     boundary = bytes(dec.bytes())
                     child = Location.decode(dec)
                     if (
-                        len(boundary) != len(key)
+                        len(boundary) != 34
+                        or (
+                            boundary != bytes(34)
+                            and (
+                                boundary[0] not in (1, 2, 3)
+                                or boundary[1] not in (1, 2)
+                            )
+                        )
                         or (keys and keys[-1] >= boundary)
                         or (high is not None and boundary >= high)
-                        or child.offset + child.length > ref.offset
                     ):
                         raise DiscoveryError("structure")
+                    if child.offset + child.length > ref.offset:
+                        raise DiscoveryError("extent")
                     keys.append(boundary)
                     refs.append(child)
             except WireError as exc:

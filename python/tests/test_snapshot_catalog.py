@@ -8,15 +8,20 @@ from pathlib import Path
 import cbor2
 import pytest
 
+from gts.v2.frame import decode_frame
 from gts.v2.header import decode_header
+from gts.v2.rebuild import unit_digest
+from gts.v2.writer import SegmentWriter
 
 with pytest.MonkeyPatch.context() as patch:
     patch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     from _snapshot_publication import (
         CAPSULE_SIZE,
+        Arena,
         Bounds,
         Catalog,
         DiscoveryError,
+        Location,
         RangeRead,
         Selector,
         discover,
@@ -117,3 +122,35 @@ def test_absence_needs_a_complete_authenticated_lookup() -> None:
     with pytest.raises(DiscoveryError, match="not_published"):
         discover(read, selector)
     assert read.requests == 1
+
+
+def test_directory_keys_and_backward_extents_have_distinct_failures() -> None:
+    key = Selector("state", bytes(32)).key()
+    for candidate, offset, reason in (
+        (key, 0, None),
+        (bytes(34), 0, None),
+        (bytes([0, 1]) + bytes(32), 0, "structure"),
+        (bytes([4, 1]) + bytes(32), 0, "structure"),
+        (bytes([1, 3]) + bytes(32), 0, "structure"),
+        (key, 1, "extent"),
+    ):
+        arena = Arena()
+        value = arena.put(b"v")
+        root = arena.tree({candidate: Location(value.digest, offset, 1)})
+        catalog = Catalog(bytes(32), 0, len(arena.data), root)
+        if reason is None:
+            assert catalog.lookup(holder(bytes(arena.data)), candidate) == value
+        else:
+            with pytest.raises(DiscoveryError, match=reason):
+                catalog.lookup(holder(bytes(arena.data)), key)
+
+
+def test_an_ordinary_chunk_with_the_descriptor_tag_is_not_a_publication() -> None:
+    raw = (VECTORS / "published.bin").read_bytes()[-CAPSULE_SIZE:]
+    descriptor = bytes(decode_frame(raw, decode_header(raw).next_offset).stored_payload)
+    other = SegmentWriter()
+    other.append(8, [unit_digest(descriptor)], descriptor)
+    other.commit()
+    file = other.to_bytes().ljust(CAPSULE_SIZE, b"\0")
+    with pytest.raises(DiscoveryError, match="not_published"):
+        Catalog.open(holder(file))
