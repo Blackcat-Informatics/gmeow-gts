@@ -5,7 +5,7 @@ Class {
 	#superclass : #Object,
 	#instVars : [ 'bytes', 'walker', 'format', 'generation', 'stopReason',
 		'initialBudget', 'firstOpener', 'initialGap', 'initialItemCount', 'initialResyncRefusal', 'firstScanEnd',
-		'initialLookahead', 'initialHeldItems', 'dispatchEnd' ],
+		'initialLookahead', 'initialHeldItems', 'dispatchEnd', 'framingWalker', 'depthRefusals' ],
 	#category : #'Gts-Core'
 }
 
@@ -29,15 +29,24 @@ GtsV2Wire >> initializeOn: aByteArray budget: budget [
 	firstScanEnd := 1.
 	initialHeldItems := Dictionary new.
 	walker := GtsV2CborWalker on: bytes.
+	framingWalker := initialBudget boundsNesting
+		ifTrue: [ GtsV2CborWalker on: bytes depthLimit: GtsV2CborWalker nestingLimit ]
+		ifFalse: [ walker ].
+	depthRefusals := Dictionary new.
 	initialBudget itemLimit = 0 ifTrue: [
 		format := #framingError.
 		stopReason := 'items_per_read'.
 		^ self ].
-	[ firstEnd := walker itemEndAt: 1 limit: bytes size + 1 ]
+	[ firstEnd := framingWalker itemEndAt: 1 limit: bytes size + 1 ]
 		on: GtsV2FramingError
 		do: [ :error |
 			format := #framingError.
 			stopReason := error messageText.
+			stopReason = 'nesting_depth' ifTrue: [
+				"The refusal ends the read at that byte: no recovery scan, no later item."
+				initialItemCount := 1.
+				depthRefusals at: 1 put: error refusedAt.
+				^ self ].
 			stopReason = 'undelimitable_input' ifTrue: [ initialItemCount := 1 ].
 			self recoverFirstBefore: bytes size + 1.
 			^ self ].
@@ -145,7 +154,9 @@ GtsV2Wire >> typedWireFindingsHeld: held trusted: trusted [
 		report finishOpeners.
 		^ report ].
 	format = #framingError
-		ifTrue: [ report framingStoppedAt: 0 reason: stopReason ]
+		ifTrue: [
+			report framingStoppedAt: (stopReason = 'nesting_depth' ifTrue: [ depthRefusals at: 1 ] ifFalse: [ 0 ])
+				reason: stopReason ]
 		ifFalse: [ report rejectedGeneration: format firstLength: dispatchEnd ].
 	initialResyncRefusal ifNotNil: [ report observe: initialResyncRefusal ].
 	report finishOpeners.
@@ -353,6 +364,10 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 		[ finish := self endAt: offset limit: limit held: held ]
 			on: GtsV2FramingError
 			do: [ :error |
+				error messageText = 'nesting_depth' ifTrue: [
+					"The first item at depth 1025 ends the read at its first byte: no recovery scan."
+					aBlock value: (self stopAt: error refusedAt + 1 reason: error messageText).
+					^ self ].
 				(error messageText = 'undelimitable_input' and: [ count + 1 = itemLimit ]) ifTrue: [
 					aBlock value: (self stopAt: offset reason: error messageText).
 					^ self ].
@@ -444,21 +459,24 @@ GtsV2Wire >> finalize: event following: next predecessor: predecessor [
 { #category : #enumerating }
 GtsV2Wire >> endAt: offset limit: limit held: held [
 	| finish |
-	held at: offset ifAbsent: [ ^ walker itemEndAt: offset limit: limit ].
+	held at: offset ifAbsent: [ ^ framingWalker itemEndAt: offset limit: limit ].
 	finish := self heldEndAt: offset limit: limit held: held.
 	held removeKey: offset.
-	finish isString ifTrue: [ GtsV2FramingError signal: finish ].
+	finish isString ifTrue: [
+		^ GtsV2FramingError new refusedAt: (depthRefusals at: offset ifAbsent: [ nil ]); signal: finish ].
 	^ finish ifNil: [ GtsV2FramingError signal: 'torn_tail' ]
 ]
 
 { #category : #enumerating }
 GtsV2Wire >> heldEndAt: offset limit: limit held: held [
 	| state finish |
-	state := held at: offset ifAbsentPut: [ walker itemAt: offset ].
+	state := held at: offset ifAbsentPut: [ framingWalker itemAt: offset ].
 	(state isInteger or: [ state isString ]) ifTrue: [ ^ state ].
 	finish := [ state endUpTo: limit ]
 		on: GtsV2FramingError
-		do: [ :error | error messageText ].
+		do: [ :error |
+			error refusedAt ifNotNil: [ :at | depthRefusals at: offset put: at ].
+			error messageText ].
 	finish ifNotNil: [ held at: offset put: finish ].
 	^ finish
 ]

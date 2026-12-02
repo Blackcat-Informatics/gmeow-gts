@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2PayloadBudget,
 	#superclass : #Object,
-	#instVars : [ 'storedLimit', 'frameLimit', 'readLimit', 'itemLimit', 'total', 'exhausted', 'formedLimit', 'formed', 'formedExhausted' ],
+	#instVars : [ 'storedLimit', 'frameLimit', 'readLimit', 'itemLimit', 'total', 'exhausted', 'formedLimit', 'formed', 'formedExhausted', 'registryVersion' ],
 	#category : #'Gts-Core'
 }
 
@@ -23,7 +23,8 @@ GtsV2PayloadBudget >> initialize [
 	exhausted := false.
 	formedLimit := 1 bitShift: 37.
 	formed := 0.
-	formedExhausted := false
+	formedExhausted := false.
+	registryVersion := 1
 ]
 
 { #category : #initialization }
@@ -59,6 +60,17 @@ GtsV2PayloadBudget >> storedLimit: stored frameLimit: decoded [
 GtsV2PayloadBudget >> formedLimit: limit [
 	formedLimit := limit.
 	^ self
+]
+
+{ #category : #initialization }
+GtsV2PayloadBudget >> registryVersion: version [
+	"The registry version the reader declares. From version 3 the nesting bound applies."
+	registryVersion := version
+]
+
+{ #category : #testing }
+GtsV2PayloadBudget >> boundsNesting [
+	^ registryVersion >= 3
 ]
 
 { #category : #validation }

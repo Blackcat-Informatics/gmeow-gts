@@ -38,6 +38,11 @@ GtsV2SegmentWriter >> writeType: type content: content payload: payload [
 	(range leafCount < 67108864 and: [ decodedBytes + payload size <= 68719476736 ])
 		ifFalse: [ GtsArchiveError signal: 'GTS v2 segment exceeds reader capacity' ].
 	encoded := GtsCborWriter encode: content.
+	"The content record stands at depth 2 of the envelope. A CBOR payload is a root of its own."
+	((GtsV2CborWalker hasItemDeeperThan: GtsV2CborWalker nestingLimit - 1 in: encoded) or: [
+		(#(1 2 3 4 5 6 7 10 11 13 15) includes: type) and: [
+			GtsV2CborWalker hasItemDeeperThan: GtsV2CborWalker nestingLimit in: payload ] ])
+		ifTrue: [ GtsArchiveError signal: 'GTS v2 item nests deeper than ', GtsV2CborWalker nestingLimit printString ].
 	(payload size <= 67108864 and: [ encoded size <= 67108864 ])
 		ifFalse: [ GtsArchiveError signal: 'GTS v2 frame exceeds reader capacity' ].
 	digest := GtsBlake3 deriveWith: 'gts2 payload' bytes: payload.
