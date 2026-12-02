@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Generate the physical vectors of GIP-snapshot-descriptors.md.
 
-The segment holds one label descriptor, one postings descriptor and one catalog body,
-each a standalone role-2 snapshot frame whose predecessor is the opener. Each
-descriptor's payload pin is the P1 payload digest of its decoded payload. The catalog
-locates the descriptors by backward distance and encoded length, as the native layout
-does for its own children. The script writes the segment and a case file; the test
-regenerates both and checks that they are reproduced exactly.
+The segment is written by the publication Arena, so it begins with the segment
+header and every frame names the identifier of the frame before it. It holds a
+label descriptor (kind 1), a postings descriptor (kind 2) and a descriptor
+catalog body keyed by the complete binding. Each descriptor is located from the
+catalog by backward distance, encoded length and decoded length, and each
+payload pin is the P1 payload digest of the decoded payload.
 """
 
 from __future__ import annotations
@@ -18,39 +18,40 @@ import sys
 import unicodedata
 from pathlib import Path
 
-import cbor2
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _snapshot_frames import BLOCK, opener, snapshot_frame  # noqa: E402
-from gts.v2.frame import _payload_digest  # noqa: E402
+from _snapshot_publication import Arena  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "vectors" / "v2" / "proposals" / "snapshot-descriptors" / "physical"
 LABEL_CAP = 512
+ROLE_BLOCK = 2  # the role-2 layout tag of the native layout
+TAG_DESCRIPTORS = (
+    4  # the body tag of a descriptor catalog (GIP-snapshot-descriptors.md, section 2)
+)
 
 
 def digest(text: str) -> bytes:
     return hashlib.sha256(text.encode("utf-8")).digest()
 
 
-def label_key(label: str) -> tuple[str, str]:
-    """Apply the Rete label rules: collapse, trim, cut to 512 bytes, lowercase."""
-    collapsed = " ".join(label.split())
-    raw = collapsed.encode("utf-8")
-    if len(raw) > LABEL_CAP:
-        raw = raw[:LABEL_CAP]
-        while True:
-            try:
-                collapsed = raw.decode("utf-8")
-                break
-            except UnicodeDecodeError:
-                raw = raw[:-1]
-    return collapsed, unicodedata.normalize("NFC", collapsed.lower())
+def label_form(value: str) -> tuple[str, str]:
+    """Return the label and its key under section 5 of the descriptor proposal."""
+    collapsed = " ".join(
+        value.split()
+    )  # whitespace is the Unicode White_Space property
+    label = unicodedata.normalize("NFC", collapsed)
+    encoded = label.encode("utf-8")
+    if len(encoded) > LABEL_CAP:
+        cut = encoded[:LABEL_CAP].decode("utf-8", errors="ignore")
+        label = unicodedata.normalize("NFC", cut)
+    key = unicodedata.normalize("NFC", label.lower())
+    return label, key
 
 
 def tokens(text: str) -> list[str]:
-    """Apply the Rete full-text rules: split, lowercase, keep runs of two or more."""
-    out, run = [], []
+    """Split on non-alphanumeric runs, lowercase, keep runs of two or more."""
+    out: list[str] = []
+    run: list[str] = []
     for ch in text:
         if ch.isalnum():
             run.append(ch.lower())
@@ -64,31 +65,29 @@ def tokens(text: str) -> list[str]:
 
 
 def label_body() -> list[object]:
+    """Kind 1, revision 1: [1, 1, entries], entries sorted by key then subject."""
     labelled = {1: "Alice  Example", 2: "alicia", 3: "Bob", 4: "  Carol   Dodd "}
     entries = []
     for subject, raw in labelled.items():
-        label, key = label_key(raw)
+        label, key = label_form(raw)
         entries.append([key, subject, label])
     entries.sort(key=lambda e: (e[0], e[1]))
     return [1, 1, entries]
 
 
 def postings_body() -> list[object]:
+    """Kind 2, revision 1: [2, 1, scope, postings]; scope [] names the default scope."""
     literals = {1: "Alice Example likes glucose", 3: "glucose levels"}
     index: dict[str, set[int]] = {}
     for subject, text in literals.items():
         for token in tokens(text):
             index.setdefault(token, set()).add(subject)
     postings = [[token, sorted(index[token])] for token in sorted(index)]
-    return [
-        2,
-        1,
-        None,
-        postings,
-    ]  # the default scope writes no scope block (Rete section 6.3)
+    return [2, 1, [], postings]
 
 
 def binding() -> list[object]:
+    """The complete binding: state, variant, audience, dataset, manifest pin."""
     return [
         digest("source-state"),
         1,
@@ -99,73 +98,47 @@ def binding() -> list[object]:
 
 
 def build() -> tuple[bytes, dict[str, object]]:
-    head = opener()
-    descriptors = [
-        ("label", label_body(), 1, 1, 2),
-        ("postings", postings_body(), 2, 1, 2),
+    arena = Arena(0)
+    label = arena.put(label_body())
+    postings = arena.put(postings_body())
+    parent = arena.end
+    entries = [
+        [1, 1, 2, 1, [2], label.record(parent)],
+        [2, 1, 2, 2, [3], postings.record(parent)],
     ]
-    segment = bytearray(head)
-    placed = []
-    for name, body, kind, coverage, requirement in descriptors:
-        frame = snapshot_frame(head, BLOCK, body)
-        payload = cbor2.dumps([BLOCK, body], canonical=True)
-        placed.append(
-            {
-                "name": name,
-                "kind": kind,
-                "coverage": coverage,
-                "requirement": requirement,
-                "start": len(segment),
-                "frame": frame,
-                "payload": payload,
-                "body": body,
-            }
-        )
-        segment += frame
-    catalog_start = len(segment)
-    entries = []
-    for p in placed:
-        located = [
-            _payload_digest(p["payload"]),
-            catalog_start - p["start"],
-            len(p["frame"]),
-            len(p["payload"]),
-        ]
-        serves = {"label": [2], "postings": [3]}[p["name"]]
-        entries.append([p["kind"], 1, p["requirement"], p["coverage"], serves, located])
-    catalog_body = [4, binding(), entries]
-    catalog = snapshot_frame(head, BLOCK, catalog_body)
-    segment += catalog
+    catalog = arena.put([TAG_DESCRIPTORS, binding(), entries])
+    segment = bytes(arena.data)
     cost = {
         "core_only_metadata_bytes": 0,
-        "label_lookup_metadata_bytes": len(catalog) + len(placed[0]["frame"]),
-        "text_search_metadata_bytes": len(catalog) + len(placed[1]["frame"]),
+        "label_lookup_metadata_bytes": catalog.encoded + label.encoded,
+        "text_search_metadata_bytes": catalog.encoded + postings.encoded,
         "segment_bytes": len(segment),
-        "catalog_bytes": len(catalog),
+        "catalog_bytes": catalog.encoded,
     }
     case = {
         "frames": [
             {
-                "name": p["name"],
-                "offset": p["start"],
-                "length": len(p["frame"]),
-                "payload_digest": _payload_digest(p["payload"]).hex(),
-            }
-            for p in placed
-        ]
-        + [
+                "name": "label",
+                "offset": label.start,
+                "length": label.encoded,
+                "payload_digest": label.digest.hex(),
+            },
+            {
+                "name": "postings",
+                "offset": postings.start,
+                "length": postings.encoded,
+                "payload_digest": postings.digest.hex(),
+            },
             {
                 "name": "catalog",
-                "offset": catalog_start,
-                "length": len(catalog),
-                "payload_digest": _payload_digest(
-                    cbor2.dumps([BLOCK, catalog_body], canonical=True)
-                ).hex(),
-            }
+                "offset": catalog.start,
+                "length": catalog.encoded,
+                "payload_digest": catalog.digest.hex(),
+            },
         ],
         "cost": cost,
     }
-    return bytes(segment), case
+    return segment, case
 
 
 def main() -> None:
@@ -176,10 +149,12 @@ def main() -> None:
         "name": "snapshot-descriptors/physical",
         "status": "derived from the text; physical proposal vector, not conformance",
         "note": (
-            "a segment of one label descriptor (kind 1), one postings descriptor "
-            "(kind 2) and one catalog body, each a standalone role-2 frame whose "
-            "predecessor is the opener. Payload pins are the P1 payload digests. Costs "
-            "count the metadata bytes a query reads."
+            "a segment written by the publication arena: the header, a label "
+            "descriptor (kind 1), a postings descriptor (kind 2) and a catalog "
+            "body (tag 4) keyed by the binding. Each frame names the identifier "
+            "of the frame before it. Payload pins are P1 payload digests. Costs "
+            "count "
+            "the metadata bytes a query reads."
         ),
         "segment": "segment.bin",
         "case": case,

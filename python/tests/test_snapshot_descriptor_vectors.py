@@ -1,72 +1,145 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Check the physical descriptor vectors against GIP-snapshot-descriptors.md."""
+"""Check the physical descriptor vectors against GIP-snapshot-descriptors.md.
+
+The reader in this file parses the segment with the library decoder and
+recomputes each identifier from its predecessor. It shares no code with the
+generator except the registry constants.
+"""
 
 from __future__ import annotations
 
 import json
 import sys
+import unicodedata
 from pathlib import Path
 
 import cbor2
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python" / "scripts"))
 import gen_snapshot_descriptor_vectors as gen  # noqa: E402
-from gts.v2.frame import _payload_digest  # noqa: E402
+from _snapshot_frames import HEADER, opener  # noqa: E402
+from gts.v2.frame import _identifier, decode_frame  # noqa: E402
 
 PHYSICAL = ROOT / "vectors" / "v2" / "proposals" / "snapshot-descriptors" / "physical"
 DOC = json.loads((PHYSICAL / "cases.json").read_text(encoding="utf-8"))
+SEGMENT = (PHYSICAL / "segment.bin").read_bytes()
+REGISTRY = 3
 
 
-def test_vectors_are_reproduced_byte_for_byte() -> None:
+def _walk() -> list[dict]:
+    """Decode each frame after the header; recompute identifiers from predecessors."""
+    offset = len(HEADER)
+    predecessor = opener()
+    frames = []
+    while offset < len(SEGMENT):
+        frame = decode_frame(SEGMENT, offset, registry_version=REGISTRY)
+        assert frame.identifier == _identifier(predecessor, frame.identity_fields)
+        frames.append(
+            {
+                "offset": offset,
+                "length": frame.next_offset - offset,
+                "identifier": frame.identifier,
+                "predecessor": predecessor,
+                "payload_digest": bytes(frame.payload_digest),
+                "stored": bytes(frame.stored_payload),
+            }
+        )
+        predecessor = frame.identifier
+        offset = frame.next_offset
+    return frames
+
+
+FRAMES = _walk()
+
+
+def test_segment_is_reproduced_byte_for_byte() -> None:
     segment, case = gen.build()
-    assert segment == (PHYSICAL / "segment.bin").read_bytes()
+    assert segment == SEGMENT
     assert case == DOC["case"]
 
 
-def test_each_payload_pin_is_the_digest_of_its_decoded_payload() -> None:
-    # QM-6: a descriptor is used only when its payload matches the pin it names.
-    segment = (PHYSICAL / "segment.bin").read_bytes()
-    bodies = {"label": gen.label_body(), "postings": gen.postings_body()}
-    for frame in DOC["case"]["frames"][:2]:
-        payload = cbor2.dumps([gen.BLOCK, bodies[frame["name"]]], canonical=True)
-        assert frame["payload_digest"] == _payload_digest(payload).hex()
-        assert (
-            cbor2.dumps(payload)
-            in segment[frame["offset"] : frame["offset"] + frame["length"]]
-        )
+def test_every_frame_names_the_identifier_before_it() -> None:
+    assert FRAMES[0]["predecessor"] == opener()
+    assert len(FRAMES) == 3
+    assert FRAMES[1]["predecessor"] == FRAMES[0]["identifier"]
+    assert FRAMES[2]["predecessor"] == FRAMES[1]["identifier"]
 
 
-def test_catalog_locates_each_descriptor_by_backward_distance() -> None:
-    # QM-8 and the native layout's located reference: a child lies `backward_distance`
-    # bytes before the catalog and occupies `encoded_length` bytes.
-    catalog_start = DOC["case"]["frames"][2]["offset"]
-    for frame in DOC["case"]["frames"][:2]:
-        assert catalog_start - frame["offset"] > 0
-        assert frame["length"] <= catalog_start - frame["offset"]
+def test_catalog_locates_each_descriptor_and_pins_its_payload() -> None:
+    catalog = FRAMES[2]
+    _, body = _role_and_body(catalog["stored"])
+    assert body[0] == gen.TAG_DESCRIPTORS
+    descriptors = {}
+    for kind, revision, requirement, _coverage, _serves, (
+        digest,
+        distance,
+        encoded,
+        _decoded,
+    ) in body[2]:
+        start = catalog["offset"] - distance
+        frame = next(f for f in FRAMES if f["offset"] == start)
+        assert frame["length"] == encoded
+        assert frame["payload_digest"] == digest
+        descriptors[kind] = frame
+        assert kind in (1, 2) and revision == 1 and requirement in (1, 2)
+    assert set(descriptors) == {1, 2}
+
+
+def _role_and_body(payload: bytes) -> tuple[int, list]:
+    role, body = cbor2.loads(payload)
+    return role, body
+
+
+def test_label_payload_follows_the_label_grammar() -> None:
+    _, body = _role_and_body(FRAMES[0]["stored"])
+    assert body[:2] == [1, 1]
+    entries = body[2]
+    assert entries == sorted(entries, key=lambda e: (e[0], e[1]))
+    for key, _subject, label in entries:
+        assert key == unicodedata.normalize("NFC", label.lower())
+        assert label == unicodedata.normalize("NFC", label)
+
+
+def test_postings_payload_follows_the_postings_grammar() -> None:
+    _, body = _role_and_body(FRAMES[1]["stored"])
+    assert body[:3] == [2, 1, []]
+    tokens = [token for token, _ in body[3]]
+    assert tokens == sorted(tokens)
+    for _, subjects in body[3]:
+        assert subjects == sorted(set(subjects))
 
 
 def test_core_only_query_reads_no_metadata() -> None:
-    # QM-8: a core-only query incurs zero metadata reads.
     assert DOC["case"]["cost"]["core_only_metadata_bytes"] == 0
 
 
-def test_descriptor_lookup_reads_catalog_and_one_frame() -> None:
+def test_descriptor_queries_read_catalog_and_one_descriptor() -> None:
     cost = DOC["case"]["cost"]
-    frames = {f["name"]: f["length"] for f in DOC["case"]["frames"]}
-    assert cost["label_lookup_metadata_bytes"] == frames["catalog"] + frames["label"]
-    assert cost["text_search_metadata_bytes"] == frames["catalog"] + frames["postings"]
+    catalog = FRAMES[2]["length"]
+    assert cost["label_lookup_metadata_bytes"] == catalog + FRAMES[0]["length"]
+    assert cost["text_search_metadata_bytes"] == catalog + FRAMES[1]["length"]
 
 
-def test_label_is_cut_to_the_rete_limit() -> None:
-    # Rete section 6.4: a label is cut to 512 bytes at a character boundary.
-    label, key = gen.label_key("é" * 400)
+@pytest.mark.parametrize(
+    ("raw", "label", "key"),
+    [
+        ("école", "école", "école"),  # decomposed input is stored in NFC
+        ("  Alice   Example ", "Alice Example", "alice example"),
+        ("STRASSE", "STRASSE", "strasse"),  # full lowercase mapping, not casefolding
+    ],
+)
+def test_label_form_normalises_as_specified(raw: str, label: str, key: str) -> None:
+    assert gen.label_form(raw) == (label, key)
+
+
+def test_label_cut_keeps_a_whole_character() -> None:
+    label, key = gen.label_form("é" * 400)
     assert len(label.encode("utf-8")) <= gen.LABEL_CAP
-    assert key == label.lower()
+    assert label == "é" * (gen.LABEL_CAP // 2)
 
 
-def test_full_text_tokens_follow_the_rete_tokenizer() -> None:
-    # Rete section 6.3: split on non-alphanumeric runs, lowercase, keep runs of two
-    # or more.
+def test_full_text_tokens_follow_the_tokenizer() -> None:
     assert gen.tokens("A b, GLUCOSE-levels x") == ["glucose", "levels"]

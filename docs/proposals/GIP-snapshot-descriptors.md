@@ -28,9 +28,29 @@ core-only query performs zero metadata reads, and the bounded default close of t
 **QM-9.** A descriptor's fields are drawn from closed, versioned P10 code tables. The tables are: kind (`1` label and prefix,
 `2` full-text, `3` planner statistics, `4` graph summary, `5` registered additional family), requirement (`1` required,
 `2` advisory), coverage (`1` certified exclusion, `2` candidate only, `3` estimate only, `4` certified count bound), and served
-query class (`1` pattern scan, `2` label lookup, `3` text search, `4` count, `5` graph summary, `6` existence). A value outside a
-table is malformed. P2 assigns no value of these tables, because none of them is consumed by the frame, item or finding
-boundary.
+query class (`1` pattern scan, `2` label lookup, `3` text search, `4` count, `5` graph summary, `6` existence). A table value that
+a reader does not implement is unsupported under QM-3, and it is never malformed. A value that is not a non-negative integer, or
+an array of the wrong length or shape, is malformed. P2 assigns no value of these tables, because none of them is consumed by the
+frame, item or finding boundary.
+
+**QM-9a (grammar).** The catalog entry and the descriptor payloads have the following grammar. Every array is definite-length.
+
+```text
+catalog body  = [4, binding, entries]                       ; role-2 body tag 4
+binding       = [state: bytes32, variant: uint, audience: uint, dataset: bytes32, manifest: bytes32]
+entries       = list(entry)                                   ; strictly ascending by (kind, revision)
+entry         = [kind: uint, revision: uint, requirement: uint, coverage: uint, serves: list(uint), located]
+located       = [payload_digest: bytes32, backward_distance: uint, encoded_length: uint, decoded_length: uint]
+label payload = [1, 1, entries]                             ; kind 1, revision 1
+  entries     = list([key: text, subject: uint, label: text]) ; sorted by (key, subject), one entry per (subject, key)
+postings      = [2, 1, scope, postings]                     ; kind 2, revision 1
+  scope       = []                                          ; only the default scope is defined in revision 1
+  postings    = list([token: text, subjects: list(uint)])   ; tokens ascending; subjects ascending and distinct
+```
+
+A located reference addresses its payload by backward distance from the start of the catalog frame. The reader checks that the
+distance is positive, that the encoded length fits before the catalog, and that the decoded length and payload digest match the
+frame that the distance addresses. The catalog frame is a role-2 frame whose predecessor chain is the publication's own.
 
 **QM-10.** A descriptor body is bounded: each nested located reference names a payload pin and the reference depth is at most
 two. A reader admits the encoded and decoded length of every body before it fetches or allocates for it.
@@ -55,7 +75,8 @@ card for another binding contributes nothing, with the finding `binding`.
 
 ## 4. Coverage and exclusion
 
-**QM-4.** Certified exclusion removes a row, or proves an absence, only when the reader has verified the coverage and refinement
+**QM-4.** A delegated certification of a descriptor, where one is used, names the descriptor's payload digest and its binding;
+it covers only that payload and that binding. Certified exclusion removes a row, or proves an absence, only when the reader has verified the coverage and refinement
 law of the descriptor independently, or holds an expressly granted scoped attestation that covers the law, the source, the
 variant, the audience, the manifest and the kind and revision. An authentic signature on the descriptor is not sufficient. A
 descriptor whose exclusion is not verified or attested is treated as a candidate-only descriptor, with the finding `unverified`.
@@ -77,9 +98,11 @@ disabled are equal whenever both are `exact`.
 
 Each kind's normalization is part of its payload revision. A reader implements a revision exactly or treats it as unsupported.
 
-- **Kind 1, label and prefix (revision 1).** A label is the lexical value of a labelling literal with escapes resolved, whitespace
-  runs collapsed to one space, trimmed and cut to 512 bytes at a character boundary. Its key is its Unicode lowercase form. The
-  payload holds one entry per (subject, key), keeping the smallest label, sorted by (key, subject). Refinement is the prefix range
+- **Kind 1, label and prefix (revision 1).** Unicode behaviour is pinned as follows. The label is the lexical value of a labelling
+  literal with escapes resolved, in Unicode Normalization Form C. Each run of the Unicode White_Space property is collapsed to one
+  U+0020, the result is trimmed, and it is cut to at most 512 UTF-8 bytes at a scalar-value boundary, then normalized to NFC again.
+  The key is the full Unicode lowercase mapping of the label, normalized to NFC; it is not a case fold. The payload holds one
+  entry per (subject, key), keeping the smallest label, sorted by (key, subject). Refinement is the prefix range
   of the key order. The exclusion law is that every labelled subject of the scope has an entry.
 - **Kind 2, full-text postings (revision 1).** The lexical value of a literal is split on non-alphanumeric boundaries, each run is
   lowercased, and runs of fewer than two characters are dropped. A posting is the sorted distinct subject set of a token. The
