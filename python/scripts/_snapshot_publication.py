@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from _snapshot_frames import (
@@ -70,13 +70,28 @@ class RangeRead:
         self.size = size
         self.bounds = bounds
         self.trace: list[tuple[int, int]] = []
-        self._usage = [0, 0, 0]  # Requests, requested bytes and decoded bytes.
+        self._usage = [0, 0]  # Requests and bytes of this physical or logical view.
+        self._decoded = [0]
 
     def related(
         self, fetch: Callable[[int, int], bytes | None], size: int
     ) -> RangeRead:
         child = RangeRead(fetch, size, self.bounds)
         child._usage = self._usage
+        child._decoded = self._decoded
+        return child
+
+    def logical(
+        self, fetch: Callable[[int, int], bytes | None], size: int
+    ) -> RangeRead:
+        limits = replace(
+            self.bounds,
+            requests=UINT_MAX,
+            physical_bytes=UINT_MAX,
+            bytes_per_request=UINT_MAX,
+        )
+        child = RangeRead(fetch, size, limits)
+        child._decoded = self._decoded
         return child
 
     @property
@@ -85,7 +100,7 @@ class RangeRead:
 
     @property
     def decoded_bytes(self) -> int:
-        return self._usage[2]
+        return self._decoded[0]
 
     @property
     def requests(self) -> int:
@@ -116,7 +131,7 @@ class RangeRead:
             or self.decoded_bytes + length > self.bounds.decoded_bytes
         ):
             raise DiscoveryError("capacity")
-        self._usage[2] += length
+        self._decoded[0] += length
 
 
 def _frame(data: bytes, at: int = 0) -> Frame:
@@ -307,12 +322,21 @@ def closing(
     ).identifier
 
 
+def preference(
+    binding: Binding,
+) -> tuple[bytes, bytes, int, int, int, tuple[int, bytes, int, int, int]]:
+    m = binding.manifest
+    a = binding.authority
+    authority = (
+        (1, b"", 0, 0, 0) if a is None else (0, a.digest, a.start, a.encoded, a.decoded)
+    )
+    return m.digest, binding.state, m.start, m.encoded, m.decoded, authority
+
+
 def publish(start: int, offers: Iterable[Offer]) -> tuple[bytes, bytes]:
     """Return appendable publication bytes and its pin; start is the prior length."""
     arena = Arena(start)
-    inventory = sorted(
-        offers, key=lambda o: (o.binding.manifest.digest, o.binding.state)
-    )
+    inventory = sorted(offers, key=lambda o: preference(o.binding))
     entries: dict[bytes, Binding] = {}
     default: Binding | None = None
     if inventory:
@@ -320,7 +344,7 @@ def publish(start: int, offers: Iterable[Offer]) -> tuple[bytes, bytes]:
         position = max(o.position for o in inventory)
         default = min(
             (o.binding for o in inventory if o.position == position),
-            key=lambda b: (b.variant, b.manifest.digest, b.state),
+            key=lambda b: (b.variant, preference(b)),
         )
     for offer in inventory:
         b = offer.binding

@@ -31,7 +31,11 @@ with pytest.MonkeyPatch.context() as patch:
     from gen_snapshot_publication import (
         BOUNDS,
         holder,
+        layout,
         object_carrier,
+        projected_row,
+        read_source,
+        source_file,
         vectors,
     )
 
@@ -260,3 +264,29 @@ def test_external_without_a_location_and_changed_coalesced_unit() -> None:
     with pytest.raises(DiscoveryError, match="identity"):
         changed.read(len(raw) // 2, 1)
     assert _payload_digest(raw) != unit_digest(raw)
+
+
+def test_packed_native_decodes_share_the_physical_read_budget() -> None:
+    raw = (VECTORS / "standalone.bin").read_bytes()
+    data, decl, units = object_carrier(raw, "pack")
+    total = CASES["transport"]["mappings"]["pack"]["decoded_bytes"]
+    assert total > decl.frame.decoded
+    for limit in (total - 1, total):
+        physical = holder(data, replace(BOUNDS, decoded_bytes=limit))
+        obj = ObjectRange(physical, decl, unit_digest(raw), len(raw), units)
+        if limit == total:
+            assert projected_row(obj.native_reader(), PIN)[0] == [3, 2, 1, 0]
+            assert physical.decoded_bytes == total
+        else:
+            with pytest.raises(DiscoveryError, match="capacity"):
+                projected_row(obj.native_reader(), PIN)
+            assert physical.decoded_bytes < total
+
+
+def test_identical_manifest_occurrences_have_one_publication_order() -> None:
+    source = read_source(source_file())
+    first, a = layout(0, source)
+    later, b = layout(len(first), source)
+    assert a.binding.manifest.digest == b.binding.manifest.digest
+    n = len(first) + len(later)
+    assert publish(n, [a, b]) == publish(n, [b, a])

@@ -65,8 +65,9 @@ and a **429-byte** read window. Fixed grammar gives this bound for every permitt
 optional indexes, policies and signatures go in earlier located frames.
 
 **QD-4.** A selector key consists of a one-byte kind (1 state, 2 projected dataset, 3 manifest), its one-byte
-variant and a 32-byte name. At a fixed key select the least pair `(manifest_digest, source_state)` in unsigned
-byte order. For the default, take the latest offered state's first eligible P3 position, prefer visible over whole,
+variant and a 32-byte name. At a fixed key choose the least manifest digest, then source name in unsigned byte order.
+Break ties by the least manifest position, encoded length and decoded length, in that order. For the same occurrence
+prefer a present authority, then compare its digest, position, encoded length and decoded length in that order. For the default, take the latest offered state's first eligible P3 position, prefer visible over whole,
 then apply the same tie-break. The direct default is absent exactly for an empty inventory. A compactor can offer
 a newly certified binding of the same dataset at a different actual source commit. Looking up the removed name
 in that replacement inventory gives absence.
@@ -138,8 +139,9 @@ operation verifies the requested role, payload pin and path.
 **QT-3.** For P4 `external`, verify the declaration then resolve the exact algorithm, digest and extent through an
 authorized caller mapping. Without a retrievable location return `no_location`. A qualified name does not imply
 reachability, a byte validator or an interval proof. If relying on native range checks, the caller supplies the
-expected publication or equivalent trusted native pin. Preserve the immutable representation binding across requests
-and handle a validator change or inconsistent range as identity failure. P1 section 7 governs HTTP validators.
+expected publication or equivalent trusted native pin. If the caller pins an HTTP representation or validator, its change fails identity. With independently verified
+native payloads, a changed validator alone neither proves nor disproves that the pinned bytes were obtained. Verify
+all required bytes under their native pins and bind the extent and lookup to the immutable object the caller selected. P1 section 7 governs HTTP validators.
 
 Shared caches must bind physical bytes to the immutable representation, extent and validator or independently check
 the complete authenticated decode unit. Bind verified native payload reuse to its role, expected digest and length.

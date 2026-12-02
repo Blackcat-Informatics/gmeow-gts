@@ -452,7 +452,7 @@
         "units": {},
         "logical_bytes": 822,
         "physical_bytes": 1930,
-        "decoded_bytes": 1811,
+        "decoded_bytes": 2254,
         "requests": 1,
         "ranges": [
           [
@@ -504,7 +504,7 @@
         },
         "logical_bytes": 822,
         "physical_bytes": 4288,
-        "decoded_bytes": 3699,
+        "decoded_bytes": 4142,
         "requests": 5,
         "ranges": [
           [
@@ -572,7 +572,7 @@
         },
         "logical_bytes": 822,
         "physical_bytes": 1357,
-        "decoded_bytes": 2018,
+        "decoded_bytes": 2461,
         "requests": 1,
         "ranges": [
           [
@@ -603,7 +603,7 @@
         "units": {},
         "logical_bytes": 822,
         "physical_bytes": 942,
-        "decoded_bytes": 0,
+        "decoded_bytes": 443,
         "requests": 5,
         "ranges": [
           [

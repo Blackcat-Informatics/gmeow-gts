@@ -56,6 +56,9 @@ class ObjectRange:
         self._declaration: PackMember | ExternalBlob | None = None
         self._held: tuple[PhysicalFrame, BlobContent] | None = None
 
+    def native_reader(self) -> RangeRead:
+        return self.source.logical(self.read, self.length)
+
     def _member(self, target: Member) -> PackMember | ExternalBlob:
         loc = target.frame
         if self._held is not None and self._held[0] == loc:

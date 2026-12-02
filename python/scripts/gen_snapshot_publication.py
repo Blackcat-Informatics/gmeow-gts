@@ -395,9 +395,7 @@ def vectors() -> tuple[dict[str, bytes], dict[str, Any]]:
         mapped = ObjectRange(
             phys, decl, unit_digest(standalone), len(standalone), units, external=ext
         )
-        row, digest = projected_row(
-            RangeRead(mapped.read, len(standalone), BOUNDS), pin
-        )
+        row, digest = projected_row(mapped.native_reader(), pin)
         carriers[kind] = {
             "declaration": mapping_json(decl),
             "units": {k.hex(): mapping_json(v) for k, v in units.items()},
