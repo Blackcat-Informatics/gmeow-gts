@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Check the native proposal's physical indexes against the public source oracle."""
+"""Check the native layout's physical indexes against the public source oracle."""
 
 import json
 from bisect import bisect_right
@@ -21,9 +21,7 @@ with pytest.MonkeyPatch.context() as patch:
     from _snapshot_publication import DiscoveryError, Location
     from gen_snapshot_publication import holder
 
-VECTORS = (
-    Path(__file__).resolve().parents[2] / "vectors/v2/proposals/snapshot-native-layout"
-)
+VECTORS = Path(__file__).resolve().parents[2] / "vectors/v2/P10/snapshot-native-layout"
 CASES = json.loads((VECTORS / "cases.json").read_bytes())
 
 

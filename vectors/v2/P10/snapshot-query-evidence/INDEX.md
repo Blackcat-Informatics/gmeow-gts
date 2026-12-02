@@ -1,13 +1,10 @@
 <!-- SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca> -->
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0 -->
 
-# Vectors of the compound query evidence proposal
+# Compound query evidence
 
-These vectors belong to the proposal
-[evidence for compound snapshot queries](../../../../docs/proposals/GIP-snapshot-query-evidence.md), whose decision status
-is `proposed`. Every file of this directory is a proposal vector: none is accepted conformance and none is listed in the
-corpus. Each expected result is written by hand from the proposal's laws, and
-`python/tests/test_snapshot_query_evidence.py` checks the cases against an implementation of those laws.
+Each expected result follows from the composition laws of [P10 §7](../../../../docs/v2/P10.md#7-compound-query-evidence).
+The independent evaluator in `python/tests/test_snapshot_query_evidence.py` checks the recorded rows and deciding evidence.
 
 `cases.json` names three bindings: `visible`, the same dataset in a second layout as `visible-other-layout`, and `whole`,
 which differs in variant and dataset digest. Each case gives its primitive scans, each with a binding, a pattern and a

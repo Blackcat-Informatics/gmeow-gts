@@ -3,7 +3,7 @@
 
 # Snapshot projection fidelity vectors
 
-The ten cases in `cases.json` accompany the proposed [fidelity rules](../../../../docs/proposals/GIP-snapshot-projection-fidelity.md). Resolve each input path relative to this directory. The read uses the recorded capacity, public access with empty sealing input and the named commit. Use the same labelling limits on each projected import.
+The ten cases in `cases.json` accompany [P10 §6](../../../../docs/v2/P10.md#6-projection-fidelity). Resolve each input path relative to this directory. The read uses the recorded capacity, public access with empty sealing input and the named commit. Use the same labelling limits on each projected import.
 
 | Entry | Status | Inputs and expected results |
 |---|---|---|

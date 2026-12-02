@@ -16,7 +16,7 @@ import cbor2
 import gen_snapshot_vectors as base
 from _snapshot_publication import Arena, Binding, Location, Offer, publish
 
-OUT = base.OUT.parent / "snapshot-shards"
+OUT = base.ROOT / "vectors" / "v2" / "P10" / "snapshot-shards"
 ORDERS = ((0, 1, 2, 3), (1, 2, 0, 3), (2, 0, 1, 3), (3, 0, 1, 2))
 SHARED: base.Spec = ("blank", "shared")
 OTHER: base.Spec = ("blank", "other")

@@ -1,7 +1,7 @@
-# Snapshot authority proposal vectors
+# Snapshot authority vectors
 
-[QSA-1 through QSA-4](../../../../docs/proposals/GIP-snapshot-authority.md) define the signed records
-and their verification. Decision status is `proposed`.
+[QSA-1 through QSA-4](../../../../docs/v2/P10.md#10-derivation-and-release-checkpoints) define the signed records
+and their verification.
 
 | Entry | Status | What to check |
 | --- | --- | --- |
