@@ -505,11 +505,11 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
 - Rule: `P6`, "Coverage" (the run begins at the detached frame).
 - Corpus: `P6/sig-two-after-detached-frame` is the case.
 
-### FX-040 Deterministic signing
+### FX-040 Explicit deterministic signing
 
-- Input: one fixed composite key and one fixed `ed25519` key, and one subject: a frame identifier, with the header identifier of
-  its segment, as the worked example "The subject and its bytes" of `P6` forms one. Each of two writers makes the signature twice
-  with each key.
+- Input: one fixed composite key in the explicit deterministic writer mode, one fixed `ed25519` key and one subject: a frame
+  identifier, with the header identifier of its segment, as the worked example "The subject and its bytes" of `P6` forms one.
+  Each of two writers makes the signature twice with each key.
 - Result: four equal signature values for each key. The ML-DSA half is the output of the deterministic variant of FIPS 204,
   with `rnd` of 32 zero bytes. A writer that is given the signature a second time for the same frame leaves its `signatures`
   list unchanged.
@@ -521,8 +521,9 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
 
 - Input: a file whose commit carries one `mldsa65_ed25519` signature whose ML-DSA half was made with a random `rnd`. A second
   input: the same file, whose commit's `signatures` list holds the deterministic and the hedged record of that key.
-- Built: by the generator of test inputs. A writer writes neither input: it signs deterministically, and it writes no two
-  signatures of one `algorithm` and `key_id` in one list.
+- Built: by the generator of test inputs with a recorded `rnd`, so that the bytes reproduce. A production writer makes the first
+  form with fresh randomness but does not reproduce its signature bytes. A writer writes no two signatures of one `algorithm`
+  and `key_id` in one list, so it does not write the second input.
 - Read: `trusted_keys` and `held_keys` hold the key.
 - Result: the status is `valid`, and `authenticated` is as for the deterministic signature. No finding is made. The second
   input has two `signature_result` records of one `key_id`, each reported by itself.

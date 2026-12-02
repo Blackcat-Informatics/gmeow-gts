@@ -423,7 +423,7 @@ func TestCraftedSignatureFilesAreDerivedFromWrittenSegments(t *testing.T) {
 	for i := range seed {
 		seed[i] = byte(0x40 + i)
 	}
-	compositeKey, err := NewCompositeKey(seed)
+	compositeKey, err := NewDeterministicCompositeKey(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
