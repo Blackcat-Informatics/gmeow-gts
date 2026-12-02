@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Evaluate the logical descriptor cases against GIP-snapshot-descriptors.md."""
+"""Evaluate the logical descriptor cases against P10 section 4.7 and section 8.6."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ VECTORS = (
     Path(__file__).resolve().parents[2]
     / "vectors"
     / "v2"
-    / "proposals"
+    / "P10"
     / "snapshot-descriptors"
 )
 DOC = json.loads((VECTORS / "cases.json").read_text(encoding="utf-8"))
@@ -34,13 +34,14 @@ def test_case_follows_the_descriptor_requirements(case: dict[str, Any]) -> None:
     ids=lambda c: c["name"],
 )
 def test_accelerator_does_not_change_the_result(case: dict[str, Any]) -> None:
-    # QM-C1 and QM-C2: enabled and disabled runs agree on the outcome and on
+    # QS-14 and QS-15: enabled and disabled runs agree on the outcome and on
     # exact results.
     other = next(c for c in DOC["cases"] if c["name"] == case["compare_with"])
     left = evaluate(case, DOC["bindings"])
     right = evaluate(other, DOC["bindings"])
     assert left["outcome"] == right["outcome"]
-    if left["outcome"] == "exact":
+    # QS-14: any two decided results (`exact` or `absent`) are equal.
+    if {left["outcome"], right["outcome"]} <= {"exact", "absent"}:
         assert (left["rows"], left["value"]) == (right["rows"], right["value"])
 
 

@@ -1,0 +1,157 @@
+{
+ "entries": {
+  "expected": [
+   [
+    "alpha",
+    1,
+    "Alpha"
+   ],
+   [
+    "alpha",
+    2,
+    "Alpha"
+   ],
+   [
+    "bob",
+    1,
+    "BOB"
+   ],
+   [
+    "zoo",
+    2,
+    "Zoo"
+   ]
+  ],
+  "input": [
+   [
+    2,
+    "Zoo"
+   ],
+   [
+    1,
+    "Alpha"
+   ],
+   [
+    2,
+    "Alpha"
+   ],
+   [
+    1,
+    "BOB"
+   ],
+   [
+    1,
+    "Bob"
+   ],
+   [
+    1,
+    "bob"
+   ]
+  ],
+  "note": "subject 2 has two keys, and both pairs are present; the three labels of subject 1 that share a key keep the smallest"
+ },
+ "labels": [
+  {
+   "input": "  Alice \t Example  ",
+   "key": "alice example",
+   "label": "Alice Example",
+   "name": "whitespace-collapse-and-trim"
+  },
+  {
+   "input": "A B",
+   "key": "a b",
+   "label": "A B",
+   "name": "no-break-space-is-white-space"
+  },
+  {
+   "input": "Café",
+   "key": "café",
+   "label": "Café",
+   "name": "normalization-form-c"
+  },
+  {
+   "input": "ΟΔΥΣΣΕΥΣ",
+   "key": "οδυσσευς",
+   "label": "ΟΔΥΣΣΕΥΣ",
+   "name": "final-sigma"
+  },
+  {
+   "input": "aéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "key": "aééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "label": "aééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "name": "cut-at-512-bytes-on-a-scalar-boundary"
+  }
+ ],
+ "name": "snapshot-descriptors/witnesses",
+ "note": "Each label witness gives a lexical value and the label and key that the kind 1 rules produce. Each token witness gives a literal and its tokens in order. The entry and posting witnesses give the complete payload lists.",
+ "postings": {
+  "expected": [
+   [
+    "alice",
+    [
+     1
+    ]
+   ],
+   [
+    "glucose",
+    [
+     1,
+     3
+    ]
+   ],
+   [
+    "levels",
+    [
+     3
+    ]
+   ],
+   [
+    "likes",
+    [
+     1
+    ]
+   ]
+  ],
+  "input": [
+   [
+    3,
+    "Glucose levels"
+   ],
+   [
+    1,
+    "Alice likes glucose"
+   ],
+   [
+    3,
+    "glucose glucose"
+   ]
+  ]
+ },
+ "scopes": [
+  {
+   "covers": true,
+   "scope": []
+  },
+  {
+   "covers": false,
+   "scope": [
+    1
+   ]
+  }
+ ],
+ "section": "P10 section 8.6",
+ "status": "derived from the text",
+ "tokens": [
+  {
+   "input": "Ünïcode naïve 日本語 x 42 ½ ΣΑΣ",
+   "name": "non-ascii-runs-numbers-and-short-runs",
+   "tokens": [
+    "ünïcode",
+    "naïve",
+    "日本語",
+    "42",
+    "σας"
+   ]
+  }
+ ]
+}

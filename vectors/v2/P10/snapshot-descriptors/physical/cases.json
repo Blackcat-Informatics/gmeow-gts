@@ -1,0 +1,625 @@
+{
+ "cases": [
+  {
+   "height": 2,
+   "key": [
+    1,
+    1,
+    1
+   ],
+   "name": "packing-two-leaf",
+   "note": "a label lookup reads the manifest, root, leaf and payload",
+   "outcome": "exact",
+   "requests": 4,
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment.bin"
+  },
+  {
+   "height": 1,
+   "key": [
+    1,
+    1,
+    1
+   ],
+   "name": "packing-single-leaf",
+   "note": "the same entries in one leaf read one page fewer",
+   "outcome": "exact",
+   "requests": 3,
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-single-leaf.bin"
+  },
+  {
+   "key": [
+    1,
+    1,
+    1
+   ],
+   "name": "withheld-catalog",
+   "note": "with every catalog page withheld, the lookup stops at the root: the result is incomplete and no payload is read",
+   "outcome": "incomplete",
+   "requests": 2,
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment.bin",
+   "withheld": "catalog",
+   "withheld_attempts": 1
+  },
+  {
+   "family": 1,
+   "name": "core-scan-fallback",
+   "note": "a core scan reads the manifest only and returns the same rows with the catalog served or withheld; it issues no catalog request",
+   "outcome": "exact",
+   "requests": 1,
+   "section": "P10 section 8.6, QS-14",
+   "segment": "segment.bin",
+   "withheld": "catalog"
+  },
+  {
+   "authority": {
+    "binding": {
+     "audience": 1,
+     "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+     "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+     "variant": 1
+    },
+    "segment": "segment.bin"
+   },
+   "binding": {
+    "audience": 1,
+    "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+    "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+    "variant": 1
+   },
+   "findings": [],
+   "name": "pruning-assertion-matches",
+   "note": "the control: an assertion that matches prunes",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-13",
+   "segment": "segment.bin",
+   "used": [
+    "D1"
+   ]
+  },
+  {
+   "authority": {
+    "binding": {
+     "audience": 1,
+     "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+     "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+     "variant": 1
+    },
+    "segment": "segment-single-leaf.bin"
+   },
+   "binding": {
+    "audience": 1,
+    "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+    "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+    "variant": 1
+   },
+   "findings": [
+    "unverified"
+   ],
+   "name": "stale-binding-manifest",
+   "note": "an assertion that names the manifest of the other packing does not match the selected binding; the core result stands",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-13",
+   "segment": "segment.bin",
+   "used": []
+  },
+  {
+   "authority": {
+    "binding": {
+     "audience": 1,
+     "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+     "source": "4ea1f0be123179f3b2f807c069ea1f43fb47a9db8b2b35ba485e7a472b53881b",
+     "variant": 1
+    },
+    "segment": "segment.bin"
+   },
+   "binding": {
+    "audience": 1,
+    "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+    "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+    "variant": 1
+   },
+   "findings": [
+    "unverified"
+   ],
+   "name": "stale-binding-source",
+   "note": "an assertion for an earlier source state of the same manifest does not match the selected binding; the core result stands",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-13",
+   "segment": "segment.bin",
+   "used": []
+  },
+  {
+   "authority": {
+    "binding": {
+     "audience": 1,
+     "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+     "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+     "variant": 1
+    },
+    "kind": 2,
+    "revision": 1,
+    "segment": "segment.bin"
+   },
+   "binding": {
+    "audience": 1,
+    "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+    "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+    "variant": 1
+   },
+   "findings": [
+    "unverified"
+   ],
+   "name": "stale-binding-kind",
+   "note": "an assertion that names another kind does not match the descriptor; the core result stands",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-13",
+   "segment": "segment.bin",
+   "used": []
+  },
+  {
+   "authority": {
+    "binding": {
+     "audience": 1,
+     "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+     "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+     "variant": 1
+    },
+    "payload": "0000000000000000000000000000000000000000000000000000000000000000",
+    "segment": "segment.bin"
+   },
+   "binding": {
+    "audience": 1,
+    "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+    "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+    "variant": 1
+   },
+   "findings": [
+    "unverified"
+   ],
+   "name": "stale-binding-payload",
+   "note": "an assertion that names another descriptor payload does not match; the core result stands",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-13",
+   "segment": "segment.bin",
+   "used": []
+  },
+  {
+   "key": [
+    1,
+    1,
+    0
+   ],
+   "name": "absence-below-first-minimum",
+   "note": "a key below the first minimum of the verified root is a verified absence after the manifest and the root",
+   "outcome": "absent",
+   "requests": 2,
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment.bin"
+  },
+  {
+   "key": [
+    1,
+    1,
+    1
+   ],
+   "name": "withheld-payload",
+   "note": "a withheld descriptor payload leaves the lookup incomplete; the expected identity is the payload digest the leaf locates",
+   "outcome": "incomplete",
+   "requests": 4,
+   "section": "P10 section 8.6, QS-14",
+   "segment": "segment.bin",
+   "withheld": "payload",
+   "withheld_attempts": 1
+  },
+  {
+   "failure": "catalog mask",
+   "name": "mask-mismatch",
+   "note": "the mask sets the bit of a class that no required descriptor serves; certification rejects the catalog",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-mask-empty.bin",
+   "served": 5
+  },
+  {
+   "failure": "catalog projection",
+   "name": "projection-mismatch",
+   "note": "the secondary entries are not the projection of the primary entries of required descriptors; certification rejects the catalog",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-secondary-missing.bin"
+  },
+  {
+   "name": "clear-bit-with-certificate",
+   "note": "under a catalog certificate a clear bit settles discovery with no catalog read; the certificate exists because the catalog certifies",
+   "outcome": "absent",
+   "requests": 1,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment.bin",
+   "served": 5
+  },
+  {
+   "name": "clear-bit-verified-locally",
+   "note": "without a certificate the reader reads every page of the primary and secondary entries, certifies the catalog within its limits, and only then settles a clear bit",
+   "outcome": "absent",
+   "requests": 5,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment.bin",
+   "served": 5
+  },
+  {
+   "finding": "certification",
+   "name": "clear-bit-uncertified-over-budget",
+   "note": "when the local verification does not fit the request limit the discovery is incomplete with the finding certification",
+   "outcome": "incomplete",
+   "request_limit": 3,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment.bin",
+   "served": 5
+  },
+  {
+   "finding": "withheld",
+   "name": "uncertified-withheld-page",
+   "note": "without a certificate the pages of the local verification are deciding extents: a withheld page leaves the discovery incomplete with the finding withheld",
+   "outcome": "incomplete",
+   "requests": 3,
+   "section": "P10 section 8.6, QS-14",
+   "segment": "segment.bin",
+   "served": 5,
+   "withheld": "page",
+   "withheld_attempts": 1
+  },
+  {
+   "accelerator": {
+    "findings": [
+     "withheld"
+    ],
+    "outcome": "exact",
+    "rows": [
+     "r1",
+     "r2"
+    ]
+   },
+   "key": [
+    1,
+    1,
+    1
+   ],
+   "name": "withheld-page-accelerator-and-required",
+   "note": "over one catalog and one withheld leaf, an accelerator label lookup ignores the descriptor with the finding withheld and returns the core result, and required discovery of class 5 without a certificate reads that leaf, so it is incomplete with the finding withheld",
+   "outcome": "incomplete",
+   "required": {
+    "findings": [
+     "withheld"
+    ],
+    "outcome": "incomplete"
+   },
+   "section": "P10 section 8.6, QS-14",
+   "segment": "segment.bin",
+   "served": 5,
+   "withheld": "leaf of the key"
+  },
+  {
+   "failure": "catalog mask",
+   "name": "mask-clear-with-secondary",
+   "note": "the mask is clear while a required descriptor and its secondary entry serve class 3: no certificate can exist, and local verification rejects the catalog",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment-mask-clear.bin",
+   "served": 3
+  },
+  {
+   "failure": "catalog mask",
+   "name": "omitted-secondary-with-clear-bit",
+   "note": "the secondary entries are omitted and the bit is clear: the scan of the class prefix alone finds nothing, like an empty class, so the reader must not decide from it; local verification rejects the catalog",
+   "outcome": "failed",
+   "prefix_scan_rows": 0,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment-secondary-omitted-clear.bin",
+   "served": 3
+  },
+  {
+   "failure": "catalog projection",
+   "name": "partial-secondary-with-set-bit",
+   "note": "two required descriptors serve class 3 and one secondary entry exists: the scan of the class prefix alone finds one descriptor and hides the other, so the reader must not decide from it; local verification rejects the catalog",
+   "outcome": "failed",
+   "prefix_scan_rows": 1,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment-secondary-partial.bin",
+   "served": 3
+  },
+  {
+   "matches": 1,
+   "name": "set-bit-with-certificate",
+   "note": "under a catalog certificate a set bit allows the scan of the class prefix, which reads only the pages that overlap it",
+   "outcome": "exact",
+   "requests": 4,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment.bin",
+   "served": 3
+  },
+  {
+   "matches": 1,
+   "name": "set-bit-uncertified-exact-budget",
+   "note": "local certification returns the matches it verified, so a limit equal to the number of pages of the catalog plus the manifest is sufficient",
+   "outcome": "exact",
+   "request_limit": 5,
+   "requests": 5,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment.bin",
+   "served": 3
+  },
+  {
+   "matches": 1,
+   "name": "fence-valid-neighbour",
+   "note": "the control: exact routing certifies and class 3 has one entry",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-fence-valid.bin",
+   "served": 3
+  },
+  {
+   "failure": "catalog fence",
+   "name": "fence-child-minimum-raised",
+   "note": "the second child's minimum is raised from the class 3 key to the class 4 key with its leaf unchanged; entries, mask and digests are exact, and certification rejects the routing",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-fence-minimum.bin",
+   "served": 3
+  },
+  {
+   "failure": "catalog fence",
+   "name": "fence-child-minimum-lowered",
+   "note": "the second child's minimum is lowered below the least key of its leaf while every key stays inside the inherited range; only the exact-minimum check rejects it",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-fence-lowered.bin",
+   "served": 3
+  },
+  {
+   "failure": "catalog fence",
+   "name": "fence-key-above-upper",
+   "note": "a leaf key lies above the minimum of the next sibling: a lookup of it would route to the sibling and return a false verified absence, so certification rejects the upper fence",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-fence-upper.bin",
+   "served": 3
+  },
+  {
+   "certificate_segment": "segment.bin",
+   "failure": "catalog mask",
+   "honest_requests": 2,
+   "honest_segment": "segment-single-leaf.bin",
+   "honest_served": 5,
+   "name": "certificate-of-another-catalog-not-used",
+   "note": "a certificate is scoped to the exact manifest pin and catalog digest: one from another catalog is not used, so discovery falls back to the local traversal, which rejects a catalog the offered certificate would have trusted",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment-mask-clear.bin",
+   "served": 3
+  },
+  {
+   "failure": "catalog key",
+   "name": "duplicate-full-key",
+   "note": "a full key written twice is rejected before it enters a map",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-fence-duplicate.bin",
+   "served": 3
+  },
+  {
+   "name": "catalog-agrees",
+   "note": "the control: the secondary entry agrees with the primary entry",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment.bin"
+  },
+  {
+   "failure": "catalog identity",
+   "name": "secondary-length-mismatch",
+   "note": "the secondary entry of the required descriptor gives another decoded length than the primary entry; certification rejects the catalog",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-secondary-length.bin"
+  },
+  {
+   "failure": "catalog identity",
+   "name": "secondary-coverage-mismatch",
+   "note": "the secondary entry of the required descriptor gives another coverage than the primary entry; certification rejects the catalog",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-secondary-coverage.bin"
+  },
+  {
+   "failure": "catalog identity",
+   "name": "secondary-identity-mismatch",
+   "note": "the secondary entry of the required descriptor gives another payload digest than the primary entry; certification rejects the catalog",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-secondary-identity.bin"
+  }
+ ],
+ "name": "snapshot-descriptors/physical",
+ "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the native tiny dataset's six core families. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). segment-secondary-length.bin and segment-secondary-identity.bin give the secondary entry a decoded length and a payload digest that differ from the primary entry, and segment-secondary-coverage.bin gives it another coverage. segment-secondary-missing.bin omits the secondary entries of its required descriptor, and segment-mask-clear.bin clears the mask bit of a served class, segment-secondary-omitted-clear.bin omits the secondary entries and clears the mask, and segment-secondary-partial.bin has two required descriptors of class 3 and one secondary entry. segment-fence-valid.bin, segment-fence-minimum.bin, segment-fence-lowered.bin, segment-fence-upper.bin and segment-fence-duplicate.bin hold exact entries with correct digests: the second raises the minimum of the second child to the class 4 key, and the third repeats a full key. The cases give the expected results.",
+ "section": "P10 section 8.6",
+ "status": "derived from the text",
+ "variants": [
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "de06fddee8001d04ba9af52b30675abec104802074aefc17b8bcc65cb2d46880",
+   "manifest_length": 321,
+   "manifest_offset": 960,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment.bin",
+   "segment_bytes": 1281
+  },
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "c9f1fedc6776f3e80bcba51a2e142a8a5723d01973d97278c00d2880e3e68076",
+   "manifest_length": 321,
+   "manifest_offset": 556,
+   "mask": 4,
+   "pack": 3,
+   "segment": "segment-single-leaf.bin",
+   "segment_bytes": 877
+  },
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "ad7100afd9accaaf01a98adbe44af2ec47a80659828af09f0d1c273988a801dd",
+   "manifest_length": 321,
+   "manifest_offset": 960,
+   "mask": 20,
+   "pack": 1,
+   "segment": "segment-mask-empty.bin",
+   "segment_bytes": 1281
+  },
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "953b910d6b331cfbbcfb86ced8589067a60e1e5156a45b24876a28cbcf2fa1b7",
+   "manifest_length": 321,
+   "manifest_offset": 960,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-secondary-length.bin",
+   "segment_bytes": 1281
+  },
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "07d68e0371a62f1b579be0d98411571691c273ad51c33035b96afb30286ea264",
+   "manifest_length": 321,
+   "manifest_offset": 960,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-secondary-identity.bin",
+   "segment_bytes": 1281
+  },
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "b3cb80d32feda8303897826c14bd9b57f95c87fb296750e79a9db5a83fb76210",
+   "manifest_length": 321,
+   "manifest_offset": 960,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-secondary-coverage.bin",
+   "segment_bytes": 1281
+  },
+  {
+   "entries": 2,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "1c995d8b92048093b3497b62fb18ff93281a4a9a8932222b7f2a7b9d1184a8a3",
+   "manifest_length": 321,
+   "manifest_offset": 775,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-secondary-missing.bin",
+   "segment_bytes": 1096
+  },
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "96979aa920eac9230523f613c634d9f0a0175d8878606a1832da1068129fb157",
+   "manifest_length": 321,
+   "manifest_offset": 960,
+   "mask": 0,
+   "pack": 1,
+   "segment": "segment-mask-clear.bin",
+   "segment_bytes": 1281
+  },
+  {
+   "entries": 2,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "bc4910059c283bc4c22a00509971dba8844a8a784cf9519988d92ca449e3890c",
+   "manifest_length": 321,
+   "manifest_offset": 775,
+   "mask": 0,
+   "pack": 1,
+   "segment": "segment-secondary-omitted-clear.bin",
+   "segment_bytes": 1096
+  },
+  {
+   "entries": 4,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 242,
+   "manifest_digest": "eec4d919a8e6e3078ef2544066c77f204c92d88d928dbbcea18de41746751805",
+   "manifest_length": 323,
+   "manifest_offset": 1146,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-secondary-partial.bin",
+   "segment_bytes": 1469
+  },
+  {
+   "entries": 2,
+   "manifest_decoded": 240,
+   "manifest_digest": "2443221d457ece0e5c9e69d792920610af6572a61cd17767ac5055a79a75a758",
+   "manifest_length": 321,
+   "manifest_offset": 606,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-fence-valid.bin",
+   "segment_bytes": 927
+  },
+  {
+   "entries": 2,
+   "manifest_decoded": 240,
+   "manifest_digest": "5715b840d940ef6b9e16164038fa5259397f85c9a1db4f3ae4c069ac16224b8d",
+   "manifest_length": 321,
+   "manifest_offset": 606,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-fence-minimum.bin",
+   "segment_bytes": 927
+  },
+  {
+   "entries": 2,
+   "manifest_decoded": 240,
+   "manifest_digest": "1b8ac12c2b46681706c925d7916c8d77f06adeed2d603dfc00546e2ccc8e3d63",
+   "manifest_length": 321,
+   "manifest_offset": 386,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-fence-duplicate.bin",
+   "segment_bytes": 707
+  },
+  {
+   "entries": 2,
+   "manifest_decoded": 240,
+   "manifest_digest": "af542e79ee05b728505c1b04adcb655147f8c50f08cc91a906a034ae73cdd4fd",
+   "manifest_length": 321,
+   "manifest_offset": 606,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-fence-lowered.bin",
+   "segment_bytes": 927
+  },
+  {
+   "entries": 3,
+   "manifest_decoded": 240,
+   "manifest_digest": "c2a684a2b8430e0f593b0157cd667564fe49659eca46a553d57a4c19a7e6a994",
+   "manifest_length": 321,
+   "manifest_offset": 656,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-fence-upper.bin",
+   "segment_bytes": 977
+  }
+ ]
+}
