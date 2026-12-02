@@ -10,12 +10,17 @@ The [GTS v2 specification](../docs/GTS-SPEC.md) is the project's normative revie
 and [P7](../docs/v2/P7.md) defines reader results and conformance claims. [P3](../docs/v2/P3.md)
 defines the RDF dataset projection. [P10](../docs/v2/P10.md) defines native publication, bounded range access
 and the evidence for answers about a selected state. Registry version 3 is open under P2 §9a.
+[P8](../docs/v2/P8.md) §6.8 to §6.10 and §10.3 define, under registry version 3, the sealed snapshot inner type: a private
+publication answers range queries for one audience with disclosure authority, authenticated setup and cache confinement stated
+by the part. They add no cipher, key derivation or wrap suite.
 
 The project publishes [Implementer Draft 1](https://github.com/Blackcat-Informatics/gmeow-gts/releases/tag/spec-v2-draft-1)
 for public review. Cite the part, requirement or section and commit in feedback.
 [P6](../docs/v2/P6.md) uses hedged ML-DSA as the default composite signing mode, following the default of FIPS 204. It keeps an
 explicit deterministic mode for reproducible vectors and controlled deployments. The modes have the same signature format and
-verification procedure; a writer never falls back to deterministic signing after a random-source failure.
+verification procedure; a writer never falls back to deterministic signing after a random-source failure. A writer whose
+randomness is an approved platform CSPRNG that terminates the process on failure may end at that failure, and the process-fatal
+outcome is not reported to the caller; the file then keeps its last completely emitted frame (P6-30).
 
 [P2](../docs/v2/P2.md) and [P8](../docs/v2/P8.md) label registry version `2` as an intentional forward-looking suite. Its
 X-Wing meaning is pinned to the exact pre-standard revision `draft-connolly-cfrg-xwing-kem-11`; the stable GTS assignment does

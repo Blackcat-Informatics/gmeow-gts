@@ -67,7 +67,9 @@ type CompositeKey struct {
 
 // NewCompositeKey returns a hedged composite signing key of a 64-byte seed: the first 32 bytes
 // seed the ML-DSA-65 key and the last 32 bytes seed the Ed25519 key. Each signature obtains fresh
-// randomness through crypto/mldsa. It fails unless the seed is 64 bytes.
+// randomness from the Go runtime's CSPRNG; an operating-system randomness failure terminates the
+// process irrecoverably (P6-30), and no error is returned for it. It fails unless the seed is 64
+// bytes.
 func NewCompositeKey(seed []byte) (CompositeKey, error) {
 	return newCompositeKey(seed, false)
 }
@@ -114,8 +116,11 @@ func (k CompositeKey) sign(message []byte) ([]byte, error) {
 	if k.deterministic {
 		mlHalf, err = k.ml.SignDeterministic(representative, options)
 	} else {
-		// crypto/mldsa obtains hedging randomness internally; its Sign method ignores the
-		// rand argument required by crypto.Signer and returns any random-source failure.
+		// The hedging randomness of the ML-DSA half is drawn inside crypto/mldsa from the Go
+		// runtime's CSPRNG, which reads operating-system randomness through crypto/internal/sysrand.
+		// An operating-system randomness failure terminates the process irrecoverably (the
+		// sysrand contract); Sign returns no error for it, and the writer does not report it to
+		// its caller. The rand argument is unused.
 		mlHalf, err = k.ml.Sign(nil, representative, options)
 	}
 	if err != nil {
