@@ -209,6 +209,9 @@ The manifest binds the snapshot to one source state, one projection and one audi
 **QS-5.** A writer MUST give `source`, `projection`, `audience` and `dataset` the values of the state, the variant and the
 projected dataset from which the construction wrote the blocks.
 
+The [projection fidelity companion](GIP-snapshot-projection-fidelity.md) defines source-fold equality, the projection loss
+record and conversion of the bytewise projection to a strict RDF 1.2 dataset.
+
 ### 4.7 Certification
 
 A snapshot object is CERTIFIED for a source state, a variant, the audience `public` and a layout when the construction of 4.5
@@ -486,8 +489,7 @@ The following remain requirements of the capability and are not settled by this 
   (4.9, step 4).
 - RECIPIENT AUDIENCES. Sealed snapshots: bootstrap and range access for recipients, a sealed inner type for derived data,
   one index per key index, and the clear metadata that P8 10.2 and P8-53 now forbid. Each needs an explicit amendment of P8.
-- RICHER VIEWS AND METADATA. Annotation counts, typed values, blob and state bindings, suppression history, a dataset
-  description, label and full-text lookup, statistics and summaries. An approximate summary may guide planning but may
+- METADATA. A dataset description, label and full-text lookup, statistics and summaries. An approximate summary may guide planning but may
   exclude a candidate from an exact answer only under certified conservative bounds.
 
 ## 12. Review findings this proposal settles
