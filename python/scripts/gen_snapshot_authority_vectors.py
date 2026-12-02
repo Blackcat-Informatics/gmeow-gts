@@ -164,6 +164,7 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
     derivation("publisher", "base", role="publisher")
     derivation("other-state", "base", edits={4: [1, later]})
     derivation("other-audience", "base", edits={6: [2]})
+    derivation("unknown-required", "base", edits={8: [1, list(range(9)), [1]]})
 
     def checkpoint(
         label: str,

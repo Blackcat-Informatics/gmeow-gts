@@ -52,8 +52,10 @@ Revision `1` names the native manifest construction and QS-6 certification, incl
 A change to the meaning of certification requires a new revision. The source is the P3 state name under BLAKE3-256.
 Projection law `1` is P3 10a with variant `1` visible or `2` whole. The audience is public. Coverage `[1]` claims
 the whole projected quad set and explicit empty named graphs. The capabilities field repeats the native manifest's
-layout revision and all its family codes in manifest order. It also includes the selected publication's
-required capability codes in strictly increasing order. This revision assigns no extension capabilities.
+layout revision and all its family codes in manifest order. Its third element MUST be the empty list.
+The revision-one publication binding carries no extension-code field. The verifier derives the empty list
+from the revision's grammar. A later revision assigning a required capability must define where its
+expected codes are recovered from the selected publication.
 Certification covers each advertised order, dictionary and graph inventory. Advisory extensions acquire no new
 authority from their presence. An unknown required capability prevents certification.
 The representation is the P1 payload digest of the deterministic native manifest payload,
@@ -70,7 +72,7 @@ explicitly. A grant authorizes certification of all states within its specified 
 sealing input, rebuild the declared projection and layout by QS-6, and check the manifest identity before signing. The reconstruction covers the dictionary, graph inventory and every advertised scan order.
 The certifier MUST withhold its assertion whenever it cannot establish any of these facts.
 The verifier MUST compare the complete statement with its independently selected publication, including the source,
-projection, audience and required capabilities. It MUST verify the manifest pin and compare the manifest's
+projection, audience, layout revision, family codes and required empty list. It MUST verify the manifest pin and compare the manifest's
 projected dataset digest, quad count, layout revision and families with the assertion. It MUST require a valid P6
 signature from a caller-trusted key with a matching derivation grant to report `attested`.
 An unsupported scope, including a recipient audience, cannot yield certification under this revision.
