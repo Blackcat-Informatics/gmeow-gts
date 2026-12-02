@@ -190,21 +190,23 @@ Package release numbers below identify the software being released.
 
 ### Changed
 
-- P8-62 judges the layout of a sealed member index from a fixed amount of state per key index, so a forward reader holds
-  no per-pack member counts (P7 section 3.8 lists the state). A conforming writer's files are read as before. The
-  earlier text made no layout finding on the `first` of an index itself: it counted every pack from `first` and judged
-  that coverage by size, when every counted pack was opened, and in a whole read by its claims. Over more than `Nr` members spread over more than one pack, both
-  accesses reported `malformed_value` with `unordered_or_repeated`, and a whole read reported `index_claim_failed` for
-  members that the entries did not list. A reader now judges `first` itself, and it reports `malformed_value` with
-  `unordered_or_repeated` at an index in the first two cases below. The CANDIDATE `C` of a key index is the later of the
-  last unresolved sealed frame under that key after the last admitted index `A` and the last unattributed sealed frame
-  above `A`; an unresolved frame under another key has no effect. With no candidate, a `first` other than `A` is
-  refused. With a candidate, a `first` below `A` or above `C` is refused, and a `first` in the window `[A, C]` passes
-  the placement rule; the neighbour and size rules then decide the index, and an admission with a candidate gives no
-  layout finding.
+- P8-62 judges the layout of a sealed member index from a fixed amount of state per key index, so a forward reader
+  holds no per-pack member counts (P7 section 3.8 lists the state). A conforming writer's files are read as before.
+  The earlier text made no layout finding on the `first` of an index itself: it counted every pack from `first` and
+  judged that coverage by size, when every counted pack was opened, and in a whole read by its claims. Over more than
+  `Nr` members spread over more than one pack, both accesses reported `malformed_value` with `unordered_or_repeated`,
+  and a whole read reported `index_claim_failed` for members that the entries did not list. A reader now judges
+  `first` itself, and it reports `malformed_value` with `unordered_or_repeated` at an index in the first two cases
+  below. The CANDIDATE `C` of a key index is the later of the last unresolved sealed frame under that key after the
+  last admitted index `A` and the last unattributed sealed frame above `A`; an unresolved frame under another key has
+  no effect. With no candidate, a `first` other than `A` is refused. With a candidate, a `first` below `A` or above
+  `C` is refused, and a `first` in the window `[A, C]` passes the placement rule; the collision, neighbour and size
+  rules then decide the index, and an admission with a candidate gives no layout finding.
   - A nonzero `first` that names no member index and lies outside the placement (the neighbour pack; with no
     candidate, a pack between `A` and the frame; with a candidate, a frame above `C`): the earlier text admitted the
     index, a whole read reported `index_claim_failed` at it and a forward read reported nothing.
+  - A `first` that names the unresolved neighbour of the index under the key, inside the candidate window: both
+    accesses refuse it by collision, where the earlier text admitted it with no finding.
   - A `first` that names an earlier member index other than `A`, a `first` of `0` when an index was admitted before, or,
     with a candidate, a `first` below `A`: the earlier text reported nothing in either access.
   - A cascade after a refused index: a later index that names the refused index with a pack between them is refused,

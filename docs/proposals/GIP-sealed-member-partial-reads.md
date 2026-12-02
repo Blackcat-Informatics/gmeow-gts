@@ -162,8 +162,10 @@ key index runs both.
 
 1. A `first` above `0` that names no member index and lies outside the placement of `P8-62`: the neighbour pack
    (COLLISION); with no candidate, a pack between `A` and `F`; with a candidate `C`, a frame above `C`. A `first`
-   that names a pack between `A` and `C` is placed in the candidate window, is admitted unresolved and is not part
-   of this change. Under the unamended rules the layout passes when the
+   that names a pack other than the neighbour, between `A` and `C`, is placed in the candidate window, is admitted
+   unresolved and is not part of this change. A `first` that names the neighbour of `F` when that neighbour is an
+   unresolved frame under `K` inside the window is refused by COLLISION in both accesses; the unamended rules admit
+   it with no finding. Under the unamended rules the layout passes when the
    coverage, the neighbour and the size do; a whole read then reports `index_claim_failed` with reason
    `sealed_members` at the position of `F`, the member index whose claim fails (`P8-44`), and compares the entries
    of `F`; a forward read reports nothing. Under this proposal both report `malformed_value` with reason
@@ -258,10 +260,9 @@ Replacement:
 > UNRESOLVED otherwise, whatever step ended its opening. A resolved sealed frame of inner type `pack` is a PACK,
 > and its members are COUNTED when its inner frame passes the rules of step 10 of 7.2. A nontransparent frame with no
 > effective identifier (`P1`, 3.4) has no ordinal; it is an ordinary frame for the neighbour rule, being the neighbour
-> of
-> the frame after it, and it is no pack, no unresolved sealed frame and no unattributed sealed frame, so that as a
-> neighbour it breaks the layout. No `first` names it, and it changes none of the values held below, the run counters
-> included. A transparent frame is passed over whether or not it has an effective identifier.
+> of the frame after it, and it is no pack, no unresolved sealed frame and no unattributed sealed frame, so that as a
+> neighbour it breaks the layout. No `first` names it, and it changes none of the values held below, the run
+> counters included. A transparent frame is passed over whether or not it has an effective identifier.
 >
 > For each key index `K` of the segment the reader holds: `A`, the ordinal of the last `sealed_members` frame
 > under `K` that this rule admitted, `0` when there is none; `U`, the ordinal of the last unresolved sealed frame
@@ -416,6 +417,5 @@ The wire reader of the repository does not open sealed frames and has no forward
 holds its own opening of a sealed frame, written from `P8` section 7.2, and drives the repository wire reader with
 growing prefixes for the forward access. No engine implements the adopted judgment, and the traces and the physical
 cases have not been checked against a second reader. The reset of every value at each opener is not verified: every
-case is one segment, and the test
-reader looks at the first segment only. A clear transparent frame (a parity frame) before an index is not
-written by any case.
+case is one segment, and the test reader looks at the first segment only. A clear transparent frame (a parity frame)
+before an index is not written by any case.
