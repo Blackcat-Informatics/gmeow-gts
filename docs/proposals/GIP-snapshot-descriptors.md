@@ -41,8 +41,7 @@ first minimum, is a verified absence: no descriptor of that kind and revision is
 every entry in one leaf, so a catalog of at most 16 entries may be one leaf or several. A prefix scan of the secondary family proves the required list for a class: the mask bit for the class
 is checked first, so a class whose bit is clear reads only the manifest. A set bit with no secondary entry is a structure failure, not
 an absence. A page whose fence range overlaps the scanned prefix is read even when it holds no matching entry. The exact cost of a prefix scan is
-the number of intersecting pages visited, each read once, the manifest and root included. Unary non-root pages are legal, so the count is not
-bounded by height and leaves alone: the exact count is the cost. A catalog page holds no binding. Source state, variant and audience come from the authenticated enclosing publication selection, not
+the number of intersecting pages visited, each read once, the manifest and root included. A catalog page holds no binding. Source state, variant and audience come from the authenticated enclosing publication selection, not
 from the standalone layout bytes. A leaf descriptor
 inherits the binding of the manifest that the traversal authenticated: its source state, variant, audience and dataset are those of
 that manifest, and its manifest pin is that manifest's digest. A descriptor is accepted only when its binding and manifest pin match the
@@ -158,11 +157,7 @@ Each kind's normalization is part of its payload revision. A reader implements a
 `vectors/v2/proposals/snapshot-descriptors/cases.json` holds logical cases. Each case gives a binding, descriptors with their
 verification and attestation inputs, a card if any, the core scan result, the query, and the expected outcome, value, rows, used
 descriptors, findings and bounds. `python/tests/test_snapshot_descriptors.py` evaluates each case against these requirements.
-Physical vectors are in `vectors/v2/proposals/snapshot-descriptors/physical/` (`cases.json` and `segment.bin`). The generator is
-`python/scripts/gen_snapshot_descriptor_vectors.py`, and `python/tests/test_snapshot_descriptor_vectors.py` checks the segment against
-this part. They encode a flat catalog, a single list of every entry. That is the form QM-9a no longer allows: the catalog is paged by
-QM-8a, so the physical vectors are regenerated against QM-8a and the flat form is removed before this part is cited as evidence of
-the paged path. Until then, the physical vectors evidence only the flat form. The Rete pin is `docs/SPEC.md` at commit
+Physical vectors are in `vectors/v2/proposals/snapshot-descriptors/physical/`: three segments, each a paged catalog of role-2 pages (body tag 4) of height 2 or 1, and an eight-field manifest whose families are the six core families of the native tiny dataset. The generator is `python/scripts/gen_snapshot_descriptor_vectors.py`, and `python/tests/test_snapshot_descriptor_vectors.py` reads the segments along the paged path. The Rete pin is `docs/SPEC.md` at commit
 `46ab34edb346e7cf3f120d4a72cc2278b0557e6e` of the Rete repository, which is reachable and is the reference for the kind 1 and kind 2
 tokenizers where a kind names it; the requirements of section 5 restate what is used. The Rete source is not vendored in this
 repository. Cost qualification against the Rete features is not part of this revision.
@@ -194,10 +189,10 @@ not applied to P10 by this proposal.
 
 - **Role 2 body tag 4.** A role-2 body whose decoded payload is `E([2, body])` with `body[0] = 4` is a descriptor catalog page. The
   tag is registered in the P10 role-2 body table at adoption.
-- **Manifest field.** The single-layout manifest and the set manifest of P10 section 6 and section 9 gain an eighth field, the bare
-  `located` reference of the catalog, appended after the seven existing fields. A manifest with seven fields is unchanged.
+- **Manifest field.** The single-layout manifest and the set manifest of P10 section 6 and section 9 gain an eighth field, the two-element list
+  `[required_class_mask, catalog_located]`, appended after the seven existing fields. A manifest with seven fields is unchanged.
 - **Member blank map.** P10's member `blank_map` becomes one of `[1]` (no blank), `[2, count, located]` (forward tree only, as now) or
   `[3, count, forward: located, inverse: located]` (forward and inverse trees, QM-12). A reader of revision 2 that does not implement
   the inverse form reports the member's blank map as unsupported and does not guess.
 
-The P10 text changes only at adoption. Until then the physical vectors evidence only the proposal's logical rules.
+The P10 text changes only at adoption. The physical vectors evidence the paged path of this proposal, not P10 conformance.

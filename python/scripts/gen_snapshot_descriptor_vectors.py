@@ -4,10 +4,11 @@
 
 The segment is written by the publication Arena, so it begins with the segment
 header and every frame names the identifier of the frame before it. It holds a
-label descriptor (kind 1), a postings descriptor (kind 2) and a descriptor
-catalog body keyed by the complete binding. Each descriptor is located from the
-catalog by backward distance, encoded length and decoded length, and each
-payload pin is the P1 payload digest of the decoded payload.
+label descriptor (kind 1), a postings descriptor (kind 2) and a paged catalog
+of role-2 pages. The catalog keys are primary and secondary descriptor keys, and
+its pages hold no binding. Each descriptor is located from the catalog by
+backward distance, encoded length and decoded length, and each payload pin is the
+P1 payload digest of the decoded payload.
 """
 
 from __future__ import annotations

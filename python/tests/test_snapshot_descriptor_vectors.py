@@ -429,6 +429,12 @@ def test_scoped_evaluator_prunes_only_when_the_detached_authority_matches() -> N
         {"manifest": current, "payload": "00" * 32},
     ):
         fallback = evaluate(case(authority), bindings)
-        assert fallback["used"] == []
-        assert fallback["findings"] == ["unverified"]
-        assert fallback["rows"] == core_rows  # the core scan answers alone
+        assert fallback == {
+            "outcome": "exact",
+            "value": None,
+            "rows": core_rows,
+            "used": [],
+            "findings": ["unverified"],
+            "lower_bound": None,
+            "upper_bound": None,
+        }  # the core scan answers alone, as in the exact result
