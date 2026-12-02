@@ -159,6 +159,31 @@ def test_assertion_prunes_only_when_binding_manifest_and_payload_match(
     assert result["findings"] == case["findings"]
 
 
+def test_key_below_the_first_minimum_is_a_verified_absence() -> None:
+    case = CASE["absence-below-first-minimum"]
+    name = case["segment"]
+    reader, source, manifest = opened(name)
+    assert reader.lookup(pin(name)["offset"], manifest, bytes(case["key"])) is None
+    assert source.requests == case["requests"]
+    assert case["outcome"] == "absent"
+
+
+def test_withheld_payload_is_incomplete_and_names_the_expected_identity() -> None:
+    case = CASE["withheld-payload"]
+    name = case["segment"]
+    probe, _, manifest = opened(name)
+    leaf, target = probe.lookup(pin(name)["offset"], manifest, bytes(case["key"]))
+    payload_offset = leaf - target[3][1]
+    reader, source, manifest = opened(name, withheld=frozenset({payload_offset}))
+    leaf, target = reader.lookup(pin(name)["offset"], manifest, bytes(case["key"]))
+    with pytest.raises(Withheld):
+        reader.payload(leaf, target)
+    assert bytes(target[3][0]).hex() == LABEL_PAYLOAD  # the identity still owed
+    assert source.requests == case["requests"]
+    assert source.withheld_attempts == case["withheld_attempts"]
+    assert case["outcome"] == "incomplete"
+
+
 def test_catalog_that_agrees_certifies_on_both_packings() -> None:
     for name in ("segment.bin", "segment-single-leaf.bin"):
         reader, _, manifest = opened(name)
@@ -167,7 +192,12 @@ def test_catalog_that_agrees_certifies_on_both_packings() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["secondary-length-mismatch", "secondary-identity-mismatch"]
+    "name",
+    [
+        "secondary-length-mismatch",
+        "secondary-identity-mismatch",
+        "secondary-coverage-mismatch",
+    ],
 )
 def test_certification_rejects_a_secondary_entry_that_disagrees_with_its_primary(
     name: str,

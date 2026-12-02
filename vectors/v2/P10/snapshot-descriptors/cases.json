@@ -125,7 +125,7 @@
   },
   {
    "name": "unknown-kind-advisory-ignored",
-   "note": "an unknown kind is ignored and reported",
+   "note": "an unimplemented kind is unsupported: the advisory descriptor is ignored and reported",
    "binding": "B1",
    "descriptors": [
     {
@@ -162,7 +162,7 @@
     ],
     "used": [],
     "findings": [
-     "unknown"
+     "unsupported"
     ],
     "lower_bound": null,
     "upper_bound": null
@@ -250,7 +250,7 @@
     ],
     "used": [],
     "findings": [
-     "unknown"
+     "unsupported"
     ],
     "lower_bound": null,
     "upper_bound": null

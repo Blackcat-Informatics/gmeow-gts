@@ -188,7 +188,7 @@ def lower_full(text: str) -> str:
 
 
 def label_form(value: str) -> tuple[str, str]:
-    """Return the label and its key under section 5 of the descriptor proposal.
+    """Return the label and its key under P10 section 8.6.
 
     The White_Space runs collapse to one U+0020 and the value is trimmed. The collapsed
     value is normalized to NFC once, then cut at the last scalar boundary within
@@ -327,8 +327,8 @@ def build(
 ) -> tuple[bytes, dict[str, object]]:
     """Write the segment with the given leaf packing (1 to 16 entries per leaf).
 
-    A skew changes the located reference of every secondary entry, so that it no
-    longer agrees with its primary entry on the payload identity or decoded length.
+    A skew changes every secondary entry, so that it no longer agrees with its primary
+    entry on the payload identity, the decoded length or the coverage.
     """
     if not 1 <= pack <= 16:
         raise ValueError("a leaf holds 1 to 16 entries")
@@ -360,7 +360,12 @@ def build(
         children = [
             [
                 key,
-                [cov, skewed(ref.record(parent), skew) if skew else ref.record(parent)],
+                [
+                    cov + 1 if skew == "coverage" else cov,
+                    skewed(ref.record(parent), skew)
+                    if skew in ("length", "identity")
+                    else ref.record(parent),
+                ],
             ]
             if key[0] == SECONDARY
             else [key, [req, cov, serves, ref.record(parent)]]
@@ -528,6 +533,32 @@ def cases() -> list[dict[str, object]]:
             "findings": ["unverified"],
         },
         {
+            "name": "absence-below-first-minimum",
+            "section": "P10 section 8.6, QS-12",
+            "note": (
+                "a key below the first minimum of the verified root is a verified "
+                "absence after the manifest and the root"
+            ),
+            "segment": "segment.bin",
+            "key": [0, 9, 9],
+            "requests": 2,
+            "outcome": "absent",
+        },
+        {
+            "name": "withheld-payload",
+            "section": "P10 section 8.6, QS-14",
+            "note": (
+                "a withheld descriptor payload leaves the lookup incomplete; the "
+                "expected identity is the payload digest the leaf locates"
+            ),
+            "segment": "segment.bin",
+            "key": LABEL_KEY,
+            "withheld": "payload",
+            "requests": 4,
+            "withheld_attempts": 1,
+            "outcome": "incomplete",
+        },
+        {
             "name": "catalog-agrees",
             "section": "P10 section 8.6, QS-12",
             "note": "the control: the secondary entry agrees with the primary entry",
@@ -542,6 +573,17 @@ def cases() -> list[dict[str, object]]:
                 "length than the primary entry; certification rejects the catalog"
             ),
             "segment": "segment-secondary-length.bin",
+            "outcome": "failed",
+            "failure": "catalog identity",
+        },
+        {
+            "name": "secondary-coverage-mismatch",
+            "section": "P10 section 8.6, QS-12",
+            "note": (
+                "the secondary entry of the required descriptor gives another coverage "
+                "than the primary entry; certification rejects the catalog"
+            ),
+            "segment": "segment-secondary-coverage.bin",
             "outcome": "failed",
             "failure": "catalog identity",
         },
@@ -575,7 +617,8 @@ def main() -> None:
             "segment-single-leaf.bin with all entries in one leaf (height 1). "
             "segment-secondary-length.bin and segment-secondary-identity.bin "
             "give the secondary entry a decoded length and a payload digest "
-            "that differ from the primary entry. "
+            "that differ from the primary entry, and segment-secondary-coverage.bin "
+            "gives it another coverage. "
             "The cases give the expected results."
         ),
         "cases": cases(),
@@ -587,6 +630,7 @@ def main() -> None:
         ("segment-mask-empty.bin", 1, 1 << 4, None),
         ("segment-secondary-length.bin", 1, 0, "length"),
         ("segment-secondary-identity.bin", 1, 0, "identity"),
+        ("segment-secondary-coverage.bin", 1, 0, "coverage"),
     ):
         segment, info = build(pack, extra, skew)
         (OUT / name).write_bytes(segment)

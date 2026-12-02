@@ -11,7 +11,7 @@ result, the query and the expected outcome. The byte vectors are in `physical/`.
 | --- | --- | --- |
 | `label-prefix-verified-candidates` | `exact` | advisory candidates verified against a complete core scan |
 | `label-prefix-disabled` | `exact` | the same case disabled; exact rows equal (QS-14) |
-| `unknown-kind-advisory-ignored` | `exact` | an unknown kind is ignored and reported |
+| `unknown-kind-advisory-ignored` | `exact` | an unimplemented kind is unsupported: the advisory descriptor is ignored and reported |
 | `unknown-revision-required-unsupported` | `unsupported` | an unknown revision is unsupported, not a mismatch (QS-14) |
 | `unknown-required-other-class-exact` | `exact` | the same required descriptor does not block a class it does not serve |
 | `true-mismatch-required-unsupported` | `unsupported` | a binding that differs in a field is a mismatch that blocks its class |
@@ -49,6 +49,7 @@ manifest locator of each segment and the expected results.
 | `segment-mask-empty.bin` | a mask bit set for a class that has no secondary entry |
 | `segment-secondary-length.bin` | the secondary entry gives a decoded length that differs from the primary entry |
 | `segment-secondary-identity.bin` | the secondary entry gives a payload digest that differs from the primary entry |
+| `segment-secondary-coverage.bin` | the secondary entry gives a coverage that differs from the primary entry |
 
 | case | outcome | note |
 | --- | --- | --- |
@@ -60,10 +61,29 @@ manifest locator of each segment and the expected results.
 | `stale-binding-manifest` | `exact` | an assertion for another manifest does not prune; the core result stands |
 | `stale-binding-source` | `exact` | an assertion for another source state does not prune |
 | `stale-binding-payload` | `exact` | an assertion for another payload does not prune |
+| `absence-below-first-minimum` | `absent` | a key below the first minimum of the verified root is a verified absence |
+| `withheld-payload` | `incomplete` | a withheld payload leaves the lookup incomplete with the located digest still owed |
 | `catalog-agrees` | `exact` | the secondary entry agrees with the primary entry |
 | `secondary-length-mismatch` | `failed` | certification rejects a decoded length that differs |
+| `secondary-coverage-mismatch` | `failed` | certification rejects a coverage that differs |
 | `secondary-identity-mismatch` | `failed` | certification rejects a payload digest that differs |
 
 `python/scripts/gen_snapshot_descriptor_vectors.py` generates the segments and `physical/cases.json`.
 `python/tests/test_snapshot_descriptor_corpus.py` reads them through the paged catalog and checks the cases, and
 `python/tests/test_snapshot_descriptor_vectors.py` checks the pins, costs and the height rule.
+
+## Unexercised requirements
+
+No vector or test exercises the following requirements of P10 section 4.7 and section 8.6. They are gaps, and no claim of
+conformance rests on them.
+
+- A manifest whose arity is neither 7 nor 8 fails structure.
+- The optional eighth field of the set manifest of P10 section 9.
+- The limits of a catalog page: 1 to 16 children, strictly ascending keys, the 4,096-byte encoded and decoded cap and the
+  inherited fences.
+- A malformed table value, or a target of the wrong shape, fails structure.
+- A payload whose nested located references are more than two deep.
+- Revision-1 normalization of kind 1 and kind 2 beyond the ASCII labels and tokens of the vectors: Normalization Form C,
+  the 512-byte cut, Final_Sigma and non-ASCII tokenization. The generator implements them from the pinned UCD table,
+  and no case compares a payload with an independent computation.
+- Kinds 3 and 4 payloads.

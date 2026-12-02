@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from typing import Any
 
-KNOWN_KINDS = {1, 2, 3, 4, 5}
 KNOWN_REVISIONS = {1: {1}, 2: {1}, 3: {1}, 4: {1}}
 CLASSES = {"pattern_scan": 1, "label_lookup": 2, "text_search": 3, "count": 4, "ask": 6}
 
@@ -15,13 +14,11 @@ def _state(
     descriptor: dict[str, Any], snapshot: dict[str, Any], bindings: dict[str, Any]
 ) -> str:
     """QS-14: classify one descriptor before any use."""
-    if descriptor["kind"] not in KNOWN_KINDS:
-        return "unknown"
     if descriptor["revision"] not in KNOWN_REVISIONS.get(descriptor["kind"], set()):
         return "unsupported"
     if descriptor["payload"] != "ok":
         return "payload"
-    # QS-14: an unknown binding is a mismatch.
+    # QS-13: an unknown binding is a mismatch.
     if bindings.get(descriptor["binding"]) != snapshot:
         return "binding"
     return "accepted"
