@@ -16,8 +16,31 @@ Package release numbers below identify the software being released.
 
 ## [Unreleased]
 
+### Added
+
+- Registry version `2` is labelled as an intentional forward-looking suite pinned to
+  `draft-connolly-cfrg-xwing-kem-11`. P2 defines the comparison with a future final X-Wing specification: exact equivalence can
+  be documented in place, while any difference requires a new registry version and leaves version `2` semantics unchanged.
+- PF-files safe host-extraction version `1` preflights a complete tree under a portable exact or reversible component mapping,
+  rejects case, normalization, reserved-name, link and metadata hazards before writing, constructs through no-follow directory
+  handles in a private tree, and publishes by atomic no-replace or an explicitly authorized exchange. The Python v2 reference
+  planner and `PF-files/safe-extraction` cases cover traversal bytes, NUL, collisions, links and destination races.
+- P7 defines strict secure acceptance for an authenticated exact-byte checkpoint. The policy names required signers and
+  acceptable algorithms; the result separately reports integrity, cryptographic validity, deployment trust, visibility, sealed
+  content and checkpoint equality. The whole or forward reader binds its result and byte position to a digest computed in the
+  same session; equal lengths alone do not establish provenance. Empty-input and suppression-only cases keep each dimension
+  independent. Committed authentication applies the ordinary-position boundary before excluding index frames. The Python v2
+  `evaluate_secure_acceptance` reads the candidate itself rather than accepting an independently decoded result;
+  `secure_acceptance_checkpoint` implements the matching checkpoint construction.
+
 ### Breaking changes
 
+- `v2.NewCompositeKey` now makes hedged ML-DSA signatures by default. Their wire
+  format and verification are unchanged, but repeated signatures of one subject
+  normally have different bytes. Callers that require byte-reproducible vectors
+  or controlled deterministic signing must use
+  `v2.NewDeterministicCompositeKey` explicitly. A random-source failure is
+  returned as a signing failure and never selects deterministic signing.
 - The Go module requires Go 1.27.4 (was 1.26.6). The Go engine uses the standard
   `crypto/mldsa` package for the ML-DSA half of the §9.2 composite signature, which
   the Go 1.27 toolchain provides. Consumers of the Go module must build with Go 1.27 or later.

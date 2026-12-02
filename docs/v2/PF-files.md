@@ -276,9 +276,9 @@ header declares; the `profile` value changes the header and what is computed fro
 header's
 `profile` `present(files)`: the profile changes no step of its construction.
 
-Whether a tool that extracts a tree follows a symbolic link, creates a device,
-sets an owner or writes outside a destination is the tool's behaviour and outside the specification; this document defines the
-archive, the checks on it and the order of every listing of it (PF-files-12, PF-files-13).
+The archive and an extraction of it are separate contracts. Section 7 defines the safe host-extraction contract version `1`.
+An extractor that does not claim that contract states its own behaviour; conformance with the archive profile alone makes no
+claim that host extraction is safe.
 
 A COMPONENT IS A NAME, NOT A PATH. A file that passes every check of this profile can hold a component whose octets hold the
 byte `2f`, the byte `00`, or the bytes `2e 2e 2f`: the profile judges a component whole (2.3) and refuses only the empty name,
@@ -395,3 +395,139 @@ A file name of the two bytes `ff 41` is the component written as the typed value
 are valid components, and the form of the second does not depend on its bytes being text. The text literal `"A1"` is not an
 octets literal, and neither is the literal `"FF41"^^xsd:hexBinary` written as text, which VALUES does not hold: each fails
 `files_component`.
+
+## 7. Safe host extraction
+
+This section defines SAFE HOST EXTRACTION version `1`, an application contract over a fold under this profile. It changes no
+stored component, vocabulary term, check, hash or signature. An implementation claims this contract only when it performs every
+step below. A tool MAY list a tree without implementing extraction.
+
+The INPUT TREE is the visible tree of a completed whole read for which every implemented `files` check passes. Every regular
+file's binding and blob MUST be present and verified before preflight accepts it. Authentication, deployment trust, freshness
+and authority to use the tree are application decisions separate from this extraction contract; `P7`, "Secure acceptance of an
+authenticated checkpoint", gives one strict decision. Safe extraction confines an untrusted tree but does not make it trusted.
+
+### 7.1 Portable component mapping
+
+An extractor selects exactly one of these modes for the whole tree and reports it.
+
+- EXACT maps a component to its UTF-8 text unchanged. It refuses a component that is not UTF-8; contains an octet from `00`
+  through `1f` or any of `2f`, `5c`, `3c`, `3e`, `3a`, `22`, `7c`, `3f`, `2a`; ends in space or dot; exceeds 255 UTF-8 bytes; or has,
+  before its first dot and without trailing spaces or dots, an ASCII-case-insensitive spelling `CON`, `PRN`, `AUX`, `NUL`,
+  `COM1` through `COM9`, or `LPT1` through `LPT9`.
+- REVERSIBLE maps every component, including an otherwise portable component, to the ASCII string `gts2~` followed by the
+  upper-case hexadecimal of every component byte in order. It refuses a result over 255 bytes. The inverse removes the prefix
+  and decodes the hexadecimal. Because every component is mapped, a stored name beginning `gts2~` cannot alias an encoded name.
+
+The 255-byte bound and the exclusions above are the portable baseline on every host, not facts discovered from the host running
+the extraction. A host adapter MUST additionally refuse a mapped name that its actual interface cannot represent; it MUST NOT
+accept a name that the baseline refuses. It never truncates, replaces or normalises a name.
+
+For each directory, preflight computes these keys of every mapped child name: the name unchanged; Unicode full case-folding;
+NFC; NFD; case-folded NFC; case-folded NFD; and the name after removing trailing spaces and dots and case-folding. Two different
+stored child names MUST NOT have an equal key of any one kind. Preflight also refuses an equal mapped name, a reserved name and
+a name reserved by the adapter for its own control data. The contract reserves `.gts2-control` in every directory for exclusive
+temporary-file construction. The adapter supplies every additional mapped control name before preflight; each is compared under
+all seven keys. These comparisons run in REVERSIBLE mode too.
+
+An adapter MAY provide another documented mapping only as a different extraction-contract version. Such a mapping is injective
+after every escape, has a deterministic inverse for every accepted component, maps every component rather than only exceptional
+ones, and passes the same portable keys.
+
+### 7.2 Preflight
+
+Preflight reads the whole input tree and produces one immutable PLAN before it opens or writes a destination. It MUST:
+
+1. map each component independently by 7.1 and retain the relation between every stored path and mapped host path;
+2. run every collision check of 7.1 among siblings, check every proper parent against the visible `Directory` entry, and refuse
+   duplicate stored paths;
+3. verify every regular-file blob and its binding, and verify that each hard link names a regular file in the plan;
+4. decide every link, special-file and metadata policy below; and
+5. fix the complete operation order and every expected parent, target and source identity; and
+6. fix the identifier and rules of a collision-resistant tree-digest algorithm, one canonical byte encoding of the complete
+   staged tree, and the expected digest of that encoding from the ordered plan, verified file bytes, entry types, link content
+   and every metadata value that the construction applies.
+
+No preflight refusal writes a member, creates the destination or changes an existing object. The contract never merges members
+into an existing directory. An existing destination is either refused or replaced as one tree by 7.5, so its children do not
+participate in component mapping.
+
+### 7.3 Private construction
+
+The extractor opens the destination parent first and pins its host identity. It creates a new staging name in that parent from
+at least 128 bits of operating-system cryptographic randomness by an exclusive handle-relative operation, with permissions that
+admit only the extracting principal, and pins the staging directory's identity. Random-source failure refuses the extraction.
+An existing staging name is a failure; it is never opened or reused.
+
+Every later operation is relative to an already-open directory handle. For each component the adapter uses the host equivalent
+of `openat` or `mkdirat` with no-follow semantics; where present it also uses constraints equivalent to `RESOLVE_BENEATH` and
+`RESOLVE_NO_SYMLINKS`. It verifies the expected type and identity of every directory before the operation. It never resolves a
+plan entry by an ambient path, string concatenation, a current working directory or a path-based fallback. A platform that
+cannot supply these properties is refused as unsupported.
+
+The extractor orders construction as follows:
+
+1. directories, shallowest first, initially with restrictive permissions;
+2. regular files, each by exclusive temporary creation in its opened parent, complete verified bytes, flush and an atomic
+   no-replace rename;
+3. hard links, then explicitly authorized special files, then explicitly authorized symbolic links; and
+4. metadata only after all entries exist, with directory metadata deepest first and the extraction root last.
+
+A failed construction is not published. It can leave only the private staging tree. Cleanup is handle-relative and never
+traverses a link; failure to clean up is reported, not hidden as success.
+
+For a hard link, the named regular file is already created by this plan. The extractor opens its source without following a
+link, creates the link without replacement, and checks that source and destination have the expected shared identity and link
+count. A directory, symbolic link, pre-existing object or object from another plan is never a hard-link source. Metadata that
+belongs to the shared inode MUST agree between the regular-file and hard-link entries and is applied once, through the regular
+file, after every link exists.
+
+Symbolic links are refused by default. When explicitly enabled, EXACT mode alone admits one: its content is nonempty UTF-8,
+contains neither NUL nor backslash, and is a relative host path without a drive or UNC prefix. Preflight interprets `/`, `.` and
+`..` as path syntax, starting at the link's mapped parent. Every remaining target component exactly equals a mapped component;
+host case or normalization equivalence never chooses a target. The result names an existing non-symbolic-link entry in the plan,
+every intermediate entry is a planned directory, no step passes through a symbolic link, and the target is not the root or an
+ancestor of the link. A symbolic-link chain is refused. Links are created last and never traversed during extraction.
+REVERSIBLE mode refuses symbolic links because opaque `f:linkTarget` bytes do not unambiguously name mapped components.
+
+FIFOs, sockets, character devices and block devices are refused by default. Creating one requires separate explicit authority
+and an adapter that fixes its safe operation; device creation is never implied by accepting the archive. Privileged ownership,
+set-user-ID, set-group-ID, security or capability extended-attribute namespaces, and ACLs are refused by default and each
+requires separate explicit authority. Unknown attributes are refused, not silently dropped. Ordinary mode and time metadata is
+applied without following a link. Metadata of a symbolic link is either refused or applied through a link handle with explicit
+no-follow semantics. Directory metadata comes last because creating children changes directory times.
+
+### 7.4 Concurrent change
+
+Immediately before every filesystem operation, the adapter checks the opened parent identity against the plan and refuses a
+different identity, an unexpected type or a symbolic link. It checks the staging root identity before every publication step.
+A swap between preflight and an operation, including a destination component changed to a link, therefore cannot redirect an
+operation. No check authorizes a retry through a path name.
+
+### 7.5 Publication and replacement
+
+A fresh extraction requires the destination to be absent at preflight and publication. The extractor publishes only with an
+atomic no-replace operation relative to the pinned parent, equivalent to `RENAME_NOREPLACE`. After construction and immediately
+before publication it encodes the staged tree through the pinned staging handle with the exact canonical encoding fixed by the
+plan, recomputes its digest and requires equality with the independently computed expected digest in the plan. If the destination
+appears, the operation refuses and leaves it unchanged. An implementation MUST NOT emulate no-replace with a check followed by
+an ordinary rename.
+
+Replacement is disabled by default. Replacement authority binds the exact destination identity and a digest of its complete
+tree as observed before construction, together with the identifier and rules of the collision-resistant tree-digest algorithm.
+The digest walk is handle-relative, does not follow links and includes every name, type, byte content, link content and metadata
+that the algorithm covers. Publication rechecks the identity and digest through the pinned parent, then atomically exchanges the
+staging and destination trees, equivalent to `RENAME_EXCHANGE`. It verifies that the displaced tree has the authorized identity
+and digest after the exchange. The pre-exchange authority decision and the post-exchange verification are distinct operations;
+only the latter can report replacement success or require reversal. After construction and immediately before the exchange, the
+staged tree is encoded and digested through its pinned handle by the same algorithm and canonical byte encoding as the plan; its
+identity and digest MUST equal the pinned staging identity and the plan's independently computed expected digest. After the
+exchange, the destination identity MUST be the pinned staging identity, its complete tree digest under that same encoding MUST
+equal the plan's expected digest, and the staging name MUST hold the authorized old destination identity and tree digest. Missing
+post-exchange evidence or any identity or digest mismatch requires reversing the exchange before reporting refusal; none can
+produce a publication-success verdict. The displaced tree is retained for rollback until the caller
+explicitly commits the replacement; it is never traversed or reused as a staging name. A platform without atomic exchange
+refuses replacement.
+
+Success reports the mapping mode, every mapped path, every refused optional property, the pinned identities and the publication
+operation. Refusal reports its reason and whether a private staging tree remains. Neither outcome changes the PF-files fold.

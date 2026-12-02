@@ -13,3 +13,21 @@ and the evidence for answers about a selected state. Registry version 3 is open 
 
 The project publishes [Implementer Draft 1](https://github.com/Blackcat-Informatics/gmeow-gts/releases/tag/spec-v2-draft-1)
 for public review. Cite the part, requirement or section and commit in feedback.
+[P6](../docs/v2/P6.md) uses hedged ML-DSA as the default composite signing mode, following the default of FIPS 204. It keeps an
+explicit deterministic mode for reproducible vectors and controlled deployments. The modes have the same signature format and
+verification procedure; a writer never falls back to deterministic signing after a random-source failure.
+
+[P2](../docs/v2/P2.md) and [P8](../docs/v2/P8.md) label registry version `2` as an intentional forward-looking suite. Its
+X-Wing meaning is pinned to the exact pre-standard revision `draft-connolly-cfrg-xwing-kem-11`; the stable GTS assignment does
+not claim completion of the external standards process. A final X-Wing publication triggers an exact operation-and-parameter
+comparison. Equivalence can be recorded without changing existing files; any difference belongs in a new registry version.
+
+[PF-files](../docs/v2/PF-files.md) section 7 defines safe host-extraction version `1` without narrowing the archived component
+model. It fixes portable exact and reversible name mappings, collision and link preflight, handle-relative no-follow
+construction, conservative metadata defaults and atomic publication or replacement.
+
+[P7](../docs/v2/P7.md) defines a strict application acceptance algorithm for an exact object issued at an external checkpoint.
+It combines, without conflating, intact committed history, named-signer coverage, deployment trust, complete visibility, opened
+sealed content and exact-byte checkpoint equality. The file does not claim that its checkpoint is current; that authority and
+custody remain external. A whole or forward observation binds its result to a digest produced by the same reader session, not
+to length alone. Empty input and incomplete visibility retain independent values for every acceptance dimension.

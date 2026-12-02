@@ -505,11 +505,11 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
 - Rule: `P6`, "Coverage" (the run begins at the detached frame).
 - Corpus: `P6/sig-two-after-detached-frame` is the case.
 
-### FX-040 Deterministic signing
+### FX-040 Explicit deterministic signing
 
-- Input: one fixed composite key and one fixed `ed25519` key, and one subject: a frame identifier, with the header identifier of
-  its segment, as the worked example "The subject and its bytes" of `P6` forms one. Each of two writers makes the signature twice
-  with each key.
+- Input: one fixed composite key in the explicit deterministic writer mode, one fixed `ed25519` key and one subject: a frame
+  identifier, with the header identifier of its segment, as the worked example "The subject and its bytes" of `P6` forms one.
+  Each of two writers makes the signature twice with each key.
 - Result: four equal signature values for each key. The ML-DSA half is the output of the deterministic variant of FIPS 204,
   with `rnd` of 32 zero bytes. A writer that is given the signature a second time for the same frame leaves its `signatures`
   list unchanged.
@@ -521,8 +521,9 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
 
 - Input: a file whose commit carries one `mldsa65_ed25519` signature whose ML-DSA half was made with a random `rnd`. A second
   input: the same file, whose commit's `signatures` list holds the deterministic and the hedged record of that key.
-- Built: by the generator of test inputs. A writer writes neither input: it signs deterministically, and it writes no two
-  signatures of one `algorithm` and `key_id` in one list.
+- Built: by the generator of test inputs with a recorded `rnd`, so that the bytes reproduce. A production writer makes the first
+  form with fresh randomness but does not reproduce its signature bytes. A writer writes no two signatures of one `algorithm`
+  and `key_id` in one list, so it does not write the second input.
 - Read: `trusted_keys` and `held_keys` hold the key.
 - Result: the status is `valid`, and `authenticated` is as for the deterministic signature. No finding is made. The second
   input has two `signature_result` records of one `key_id`, each reported by itself.
@@ -1347,11 +1348,15 @@ The sources of FX-075 to FX-080 are files of the first generation, written by th
   78`; two names that differ only in the case of a letter; and a name whose octets are not UTF-8.
 - Read: `profiles` holds `files` with its checks `1` to `11`.
 - Result: every check of `files` passes. Each component is valid: a component is refused only when it is empty, `2e` or `2e 2e`.
-- Application: under an extraction contract each entry that the host cannot hold as stored is refused, or mapped by a stated
-  rule, and reported: a name that the host cannot hold, or two names that the host treats as one. Nothing is written outside
-  the destination, and nothing under another name silently.
-- Rule: `PF-files`, "Paths" and "Writer rules" (A COMPONENT IS A NAME, NOT A PATH).
-- Corpus: `PF-files/files-names-host-cannot-hold` is the case.
+- Application: safe host-extraction exact mode refuses slash, NUL and non-UTF-8 before writing; it also refuses the case pair,
+  NFC/NFD pairs, trailing-dot or space aliases and portable device names on every host. Reversible mode maps every component,
+  including a literal `gts2~` prefix, to its distinct round-trippable ASCII name. Construction orders directories, regular
+  files, hard links, symbolic links and metadata in a private tree. A link escape, link chain, hard link to a symbolic link,
+  directory swapped before an operation, component swapped to a symbolic link and destination created before publication all
+  refuse without changing the destination. A mismatched tree after replacement exchange is exchanged back.
+- Rule: `PF-files`, "Paths", "Writer rules" (A COMPONENT IS A NAME, NOT A PATH) and "Safe host extraction".
+- Corpus: `PF-files/files-names-host-cannot-hold` holds the archive names. `PF-files/safe-extraction` holds the application
+  decisions and operation order.
 
 ### FX-105 A name outside the domain of an interface of NUL-terminated UTF-8 paths
 
@@ -1423,3 +1428,21 @@ other side. The second shows that the rule refuses no more than it says.
 | `P3`: an ill-typed literal is a literal of RDF | FX-018 | `P3/project/not-rdf-texts` |
 | `PF-container`: no status when no response was received | FX-085 | `PF-container/container-observation-status-typed` |
 | `P3`, `P7`: equal folds can differ in what the read holds | FX-016 | `P3/content-digest-lines-only` |
+
+## 21. Secure application acceptance
+
+### FX-108 Exact checkpoint and composed security dimensions
+
+- Input: the P7 `read_result`, exact candidate bytes, a version 1 secure policy and an externally supplied exact-byte checkpoint.
+- Cases: an accepted object with two required signers; the same commit with one required co-signature stripped; an intact earlier
+  object checked against the checkpoint of a later object; a suffix after the authenticated commit; an appended unauthenticated
+  suppression; unopened sealed content; a valid signature under a held but untrusted key; signatures whose algorithm the policy
+  does not accept; a nonfinal forward stream point; empty input; suppression-only incomplete visibility with no unopened sealed
+  frame; and an observation from different bytes of the same length.
+- Result: every evaluated case reports integrity, cryptographic validity, deployment trust, visibility, sealed content and
+  checkpoint equality separately. Only the first is `accepted`. The nonfinal stream and foreign observation are `refused`; the
+  others are `rejected` in the affected dimensions. Empty input fails integrity while cryptographic validity and deployment trust
+  meet vacuously. Suppression-only incomplete visibility leaves sealed content satisfied. The earlier object remains
+  cryptographically valid and trusted but its checkpoint differs.
+- Rule: `P7`, "Secure acceptance of an authenticated checkpoint".
+- Corpus: `P7/secure-acceptance` is the case.

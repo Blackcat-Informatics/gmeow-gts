@@ -55,6 +55,23 @@ reading older generations: first-generation input opens as a `first_generation`
 decision for the legacy reader. With `first_and_second=False` it is refused as
 `unsupported_generation`.
 
+Use `gts.v2.preflight_extraction` to build the filesystem-free reference plan for PF-files safe host-extraction version `1`.
+It accepts `ExtractionEntry` values and an `ExtractionPolicy`, returns either a complete ordered `ExtractionPlan` or typed
+refusals, and never touches a destination. Platform adapters implement the section 7 handle-relative construction rules;
+`check_resolution_step` and `check_publication` expose the identity and atomic-publication decisions for adapter tests.
+
+Use `gts.v2.evaluate_secure_acceptance` to apply the strict P7 application
+decision to exact candidate bytes. The function accepts no decoded result or
+reader callback: it runs the Python whole-input reader on the candidate and
+evaluates the result from that same call. Configure its `ContentCapacity` and
+`SignatureVerifier` when the defaults do not describe the intended read.
+The Python engine has no forward reader, so this helper does not expose the
+specification's forward-acceptance form; it never accepts a caller-supplied
+forward observation as a substitute.
+Supply a `SecureAcceptancePolicy` and a checkpoint obtained from an external
+authority; never derive the expected checkpoint from the candidate being
+judged. `encode_secure_acceptance` produces the normative result record.
+
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.
 
 ## Convert to v2

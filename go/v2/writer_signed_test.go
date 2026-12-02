@@ -6,6 +6,7 @@ package v2
 import (
 	"bytes"
 	"crypto/ed25519"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -141,6 +142,81 @@ func TestCompositePublicKeyIsACopy(t *testing.T) {
 	first[0] ^= 0xff
 	if !bytes.Equal(key.PublicKey(), want) {
 		t.Fatal("changing the returned public key changed the key")
+	}
+}
+
+// TestCompositeSigningIsHedgedByDefault: the production constructor makes two different valid
+// signatures of one subject. The explicit deterministic constructor reproduces one value.
+func TestCompositeSigningIsHedgedByDefault(t *testing.T) {
+	seed := bytes.Repeat([]byte{0x05}, 64)
+	key, err := NewCompositeKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deterministic, err := NewDeterministicCompositeKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := SignatureRecord{Algorithm: CompositeAlgorithm, KeyID: KeyIdentifier(CompositeAlgorithm, key.PublicKey())}
+	message := SignedMessage(record, Digest{}, Digest{})
+	first, err := key.sign(message[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := key.sign(message[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(first, second) {
+		t.Fatal("the default composite signatures are equal")
+	}
+	held := []HeldKey{{KeyID: record.KeyID, Algorithm: record.Algorithm, PublicKey: key.PublicKey()}}
+	for i, value := range [][]byte{first, second} {
+		record.Value = value
+		if result := VerifySignature(record, Digest{}, Digest{}, held); result.Status != SignatureValid {
+			t.Fatalf("hedged signature %d: %s %s", i, result.Status, result.Reason)
+		}
+	}
+	left, err := deterministic.sign(message[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := deterministic.sign(message[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(left, right) {
+		t.Fatal("the explicit deterministic signatures differ")
+	}
+}
+
+type failingSigningKey struct{}
+
+func (failingSigningKey) Algorithm() uint64 { return CompositeAlgorithm }
+func (failingSigningKey) PublicKey() []byte { return make([]byte, 1984) }
+func (failingSigningKey) check() error      { return nil }
+func (failingSigningKey) sign([]byte) ([]byte, error) {
+	return nil, errors.New("random source failed")
+}
+
+// TestWriterBoundarySigningFailureWritesNothing: a signing failure returned by a key is returned
+// to the caller and never retried through another signing mode. crypto/mldsa owns its random
+// source internally, so this test exercises the writer boundary rather than replacing that source.
+func TestWriterBoundarySigningFailureWritesNothing(t *testing.T) {
+	writer, err := NewSegmentWriter(SegmentOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := append(append([]byte{0x82, 0x58, 0x20}, bytes.Repeat([]byte{0x07}, 32)...), 0x81, 0x01)
+	if _, err := writer.Append(9, content, []byte("ab")); err != nil {
+		t.Fatal(err)
+	}
+	before := writer.Bytes()
+	if _, err := writer.CommitSignedWith(failingSigningKey{}); err == nil || !strings.Contains(err.Error(), "random source failed") {
+		t.Fatalf("the signing failure was not returned: %v", err)
+	}
+	if !bytes.Equal(writer.Bytes(), before) {
+		t.Fatal("a signing failure changed the segment")
 	}
 }
 

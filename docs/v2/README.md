@@ -6,6 +6,11 @@
 The [GTS v2 specification](../GTS-SPEC.md) lists all seventeen normative parts and their review status.
 Start with [model and wire](P1.md) to read the bytes or [canonical form and reading](P7.md) to compare reader results.
 
+Registry version `2` is intentionally forward-looking. Its X-Wing suite pins the exact pre-standard revision
+`draft-connolly-cfrg-xwing-kem-11`; this gives implementations stable bytes and parameters without claiming that the external
+document completed the IETF standards process. [P2](P2.md) defines the lifecycle when a final specification is published or the
+pinned suite is withdrawn.
+
 ## Informative documents
 
 The [application guide](GUIDE-applications.md) explains which results a caller needs. The
