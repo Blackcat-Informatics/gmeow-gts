@@ -62,9 +62,10 @@ type Frame struct {
 	// Malformed is the first envelope field violation or codec constraint.
 	Malformed Reason
 	// PayloadFailure is the first typed failure of the grammar of a verified
-	// bindings payload, with its reason and its offset in the decoded payload.
-	// It is nil for a payload without one and for every other frame type; when it
-	// is set and no envelope field is malformed, Malformed holds its reason.
+	// payload that holds CBOR, with its reason and its offset in the decoded
+	// payload (offset 0 for a failure of the content record). It is nil for a
+	// payload without one and for a frame whose payload is not CBOR; when it is
+	// set and no envelope field is malformed, Malformed holds its reason.
 	PayloadFailure        *PayloadFailure
 	contentWithinCapacity bool
 }

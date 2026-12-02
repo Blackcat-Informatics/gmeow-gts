@@ -443,6 +443,16 @@ func nestingInput(t *testing.T, name string) []byte {
 	return data
 }
 
+// The position of a finding in the corpus is the position of the frame; the
+// payload byte that decides a typed failure is recorded here.
+func failureOffset(entry string) int {
+	if strings.HasSuffix(entry, "rows-typed-failure") || strings.HasSuffix(entry, "terms-typed-failure") ||
+		strings.HasSuffix(entry, "index-typed-failure") {
+		return 2
+	}
+	return 1
+}
+
 // A reader that declares registry version 3 refuses the first item deeper than
 // 1024 at its first byte, before any other check of it and without reading,
 // scanning or counting what follows. A frame whose decoded CBOR payload nests
@@ -504,9 +514,9 @@ func TestNestingBoundRefusesTheFirstItemDeeperThan1024(t *testing.T) {
 						}
 						if class != "malformed_value" || decoded.Malformed != v2.Reason(reason) ||
 							decoded.PayloadFailure == nil || decoded.PayloadFailure.Reason != v2.Reason(reason) ||
-							decoded.PayloadFailure.Offset != position.Position {
-							t.Fatalf("frame = malformed %q failure %+v, want %s %s at %d",
-								decoded.Malformed, decoded.PayloadFailure, class, reason, position.Position)
+							decoded.PayloadFailure.Offset != failureOffset(file) {
+							t.Fatalf("frame = malformed %q failure %+v, want %s %s at payload byte %d",
+								decoded.Malformed, decoded.PayloadFailure, class, reason, failureOffset(file))
 						}
 					}
 					if result.Stop != "" {

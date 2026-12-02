@@ -162,9 +162,10 @@ func (b *payloadBudget) charge(length uint64) (Reason, uint64) {
 // holds an item deeper than the limit is refused for depth, unless the typed
 // grammar of the frame type, run over the bytes in order, fails at a byte
 // before that item: that failure stands, so the payload stays verified and the
-// frame is judged as malformed by its own grammar. A bindings payload is judged
-// by its grammar whether or not it is deep; the failure is recorded on the
-// frame as PayloadFailure and its reason as Malformed.
+// frame is judged as malformed by its own grammar. The payload of every frame
+// type that holds CBOR is judged by its grammar whether or not it is deep; the
+// failure is recorded on the frame as PayloadFailure and its reason as
+// Malformed.
 func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	f.checkStored()
 	if !f.payloadTyped {
@@ -208,17 +209,8 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 			refusal = at
 		}
 	}
-	switch f.Type {
-	case bindingsType:
-		if failure := bindingsFailure(decoded, refusal); failure != nil {
-			f.PayloadFailure = failure
-			if f.Malformed == "" {
-				f.Malformed = failure.Reason
-			}
-			return Payload{State: Verified, Decoded: decoded}
-		}
-	case suppressType:
-		if failure := suppressionFailure(decoded, refusal); failure != nil {
+	if cborPayload(f.Type) {
+		if failure := firstTypedFailure(f.Type, f.Content, decoded, refusal, b.capacity.RegistryVersion); failure != nil {
 			f.PayloadFailure = failure
 			if f.Malformed == "" {
 				f.Malformed = failure.Reason
