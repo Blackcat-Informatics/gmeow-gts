@@ -540,7 +540,7 @@
   },
   {
    "name": "planner-estimate-no-exclusion",
-   "note": "an estimate of zero rows does not exclude the row the core returns (QS-15)",
+   "note": "an estimate of zero rows does not exclude the row the core returns (QS-15); the case models a reader that implements the extension revision of a reserved kind",
    "binding": "B1",
    "descriptors": [
     {
@@ -579,7 +579,13 @@
     "findings": [],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "extension": [
+    [
+     3,
+     1
+    ]
+   ]
   },
   {
    "name": "partial-core-no-exact",
@@ -790,7 +796,7 @@
    "core_rows": [],
    "disabled": [],
    "expected": {
-    "outcome": "exact",
+    "outcome": "absent",
     "value": false,
     "rows": null,
     "used": [
@@ -803,7 +809,7 @@
   },
   {
    "name": "count-certified-bound-partial",
-   "note": "a certified bound gives the upper bound beside the verified lower bound (QS-15)",
+   "note": "a certified bound gives the upper bound beside the verified lower bound (QS-15); the case models a reader that implements the extension revision of a reserved kind",
    "binding": "B1",
    "descriptors": [
     {
@@ -842,11 +848,17 @@
     "findings": [],
     "lower_bound": 2,
     "upper_bound": 5
-   }
+   },
+   "extension": [
+    [
+     4,
+     1
+    ]
+   ]
   },
   {
    "name": "count-complete-ignores-bound",
-   "note": "a complete core count is exact and the bound is not used",
+   "note": "a complete core count is exact and the bound is not used; the case models a reader that implements the extension revision of a reserved kind",
    "binding": "B1",
    "descriptors": [
     {
@@ -888,7 +900,13 @@
     "findings": [],
     "lower_bound": null,
     "upper_bound": null
-   }
+   },
+   "extension": [
+    [
+     4,
+     1
+    ]
+   ]
   },
   {
    "name": "payload-failure-advisory-falls-back",
@@ -1080,6 +1098,285 @@
       "covers_query": false
      }
     ]
+   }
+  },
+  {
+   "name": "core-only-ignores-unsupported-required",
+   "note": "a core-only invocation consults no descriptor, so an unsupported required descriptor changes nothing (QS-14)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D11",
+     "kind": 9,
+     "revision": 1,
+     "requirement": 1,
+     "serves": [
+      1
+     ],
+     "coverage": 2,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [
+      "r9"
+     ],
+     "witnesses": [],
+     "covers_query": false
+    }
+   ],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": null,
+    "rows": [
+     "r1",
+     "r2"
+    ],
+    "used": [],
+    "findings": [],
+    "lower_bound": null,
+    "upper_bound": null
+   },
+   "invocation": "core_only"
+  },
+  {
+   "name": "reserved-kind-3-unsupported-advisory",
+   "note": "kind 3 is reserved: its descriptor is unsupported and the core result stands (QS-14)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D11",
+     "kind": 3,
+     "revision": 1,
+     "requirement": 2,
+     "serves": [
+      1
+     ],
+     "coverage": 3,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [
+      "r9"
+     ],
+     "witnesses": [],
+     "covers_query": false
+    }
+   ],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": null,
+    "rows": [
+     "r1",
+     "r2"
+    ],
+    "used": [],
+    "findings": [
+     "unsupported"
+    ],
+    "lower_bound": null,
+    "upper_bound": null
+   }
+  },
+  {
+   "name": "reserved-kind-4-required-unsupported",
+   "note": "kind 4 is reserved: a required descriptor of it makes its class unsupported (QS-14)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D11",
+     "kind": 4,
+     "revision": 1,
+     "requirement": 1,
+     "serves": [
+      4
+     ],
+     "coverage": 4,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [
+      "r9"
+     ],
+     "witnesses": [],
+     "covers_query": false
+    }
+   ],
+   "query": {
+    "class": "count"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "unsupported",
+    "value": null,
+    "rows": null,
+    "used": [],
+    "findings": [
+     "unsupported"
+    ],
+    "lower_bound": null,
+    "upper_bound": null
+   }
+  },
+  {
+   "name": "required-withheld-incomplete",
+   "note": "a withheld deciding extent of a required descriptor leaves the query incomplete, not the core result (QS-14)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D11",
+     "kind": 2,
+     "revision": 1,
+     "requirement": 1,
+     "serves": [
+      3
+     ],
+     "coverage": 2,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [
+      "r9"
+     ],
+     "witnesses": [],
+     "covers_query": false,
+     "withheld": true
+    }
+   ],
+   "query": {
+    "class": "text_search"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "incomplete",
+    "value": null,
+    "rows": null,
+    "used": [],
+    "findings": [
+     "withheld"
+    ],
+    "lower_bound": null,
+    "upper_bound": null
+   }
+  },
+  {
+   "name": "accelerator-withheld-falls-back",
+   "note": "a withheld extent of an optional accelerator falls back to the core scan (QS-14)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D11",
+     "kind": 1,
+     "revision": 1,
+     "requirement": 2,
+     "serves": [
+      1
+     ],
+     "coverage": 2,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [
+      "r9"
+     ],
+     "witnesses": [],
+     "covers_query": false,
+     "withheld": true
+    }
+   ],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": null,
+    "rows": [
+     "r1",
+     "r2"
+    ],
+    "used": [],
+    "findings": [
+     "withheld"
+    ],
+    "lower_bound": null,
+    "upper_bound": null
+   }
+  },
+  {
+   "name": "core-empty-is-absent",
+   "note": "a complete core scan with no row is verified nonmembership, the `absent` result of QS-9",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D11",
+     "kind": 1,
+     "revision": 1,
+     "requirement": 2,
+     "serves": [
+      1
+     ],
+     "coverage": 2,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [],
+     "witnesses": [],
+     "covers_query": false
+    }
+   ],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [],
+   "disabled": [],
+   "expected": {
+    "outcome": "absent",
+    "value": null,
+    "rows": [],
+    "used": [],
+    "findings": [],
+    "lower_bound": null,
+    "upper_bound": null
    }
   }
  ]

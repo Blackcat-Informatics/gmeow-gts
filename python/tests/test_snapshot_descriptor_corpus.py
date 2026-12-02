@@ -8,6 +8,10 @@ Each segment is opened from its pinned manifest through a counted byte-range sou
 
 from __future__ import annotations
 
+import json
+import sys
+from pathlib import Path
+
 import pytest
 
 from _descriptor_evaluator import evaluate
@@ -15,9 +19,11 @@ from test_native_snapshot_vectors import CASES as NATIVE
 from test_snapshot_descriptor_vectors import (
     DOC,
     LABEL_PAYLOAD,
+    MULTI,
     PHYSICAL,
     PRIMARY,
     SECONDARY,
+    SINGLE,
     Reader,
     Structure,
     Withheld,
@@ -27,6 +33,8 @@ from test_snapshot_descriptor_vectors import (
     pin,
 )
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+LABEL_KEY_BYTES = bytes([PRIMARY, 1, 1])
 CASE = {case["name"]: case for case in DOC["cases"]}
 ROWS = ["r1", "r2"]
 
@@ -227,3 +235,212 @@ def test_corpus_names_each_segment_it_uses() -> None:
     used |= {c["authority"]["segment"] for c in DOC["cases"] if "authority" in c}
     assert used <= {v["segment"] for v in DOC["variants"]}
     assert all((PHYSICAL / name).is_file() for name in used)
+
+
+# The remaining checks follow P10 section 8.6: a certificate before a clear bit is
+# trusted, the shape of pages and manifests, admission, and the payload rules.
+FOLDER = PHYSICAL.parent
+SHAPES = json.loads((FOLDER / "shapes.json").read_text(encoding="utf-8"))
+WITNESSES = json.loads((FOLDER / "witnesses.json").read_text(encoding="utf-8"))
+PAGE_CAP = 4096
+
+
+def discover(
+    reader: Reader, offset: int, manifest: list, served: int, certified: bool
+) -> list:
+    """Discover the required descriptors of a class (QS-11 and QS-12)."""
+    bit = bool(manifest[7][0] & (1 << (served - 1)))
+    if certified and not bit:
+        return []  # the certificate proves the mask, so a clear bit needs no read
+    found = reader.prefix_scan(offset, manifest, bytes([SECONDARY, served]))
+    if found and not bit:
+        raise Structure("catalog mask")
+    if bit and not found:
+        raise Structure("mask promises a required descriptor")
+    return found
+
+
+def test_clear_mask_bit_settles_discovery_only_under_a_certificate() -> None:
+    case = CASE["clear-bit-without-certificate"]
+    name = case["segment"]
+    off = pin(name)["offset"]
+    reader, source, manifest = opened(name)
+    assert discover(reader, off, manifest, case["served"], certified=True) == []
+    assert source.requests == case["certified_requests"]
+    reader, source, manifest = opened(name)
+    with pytest.raises(Structure, match=case["failure"]):
+        discover(reader, off, manifest, case["served"], certified=False)
+    assert source.requests == case["uncertified_requests"]
+    # An honest catalog with a certificate reads the manifest only for a clear bit.
+    reader, source, manifest = opened(MULTI)
+    assert discover(reader, pin(MULTI)["offset"], manifest, 5, certified=True) == []
+    assert source.requests == 1
+
+
+def is_uint(value: object) -> bool:
+    return type(value) is int and 0 <= value < 1 << 64
+
+
+def as_bytes(value: object) -> bytes:
+    return bytes.fromhex(value) if isinstance(value, str) else bytes(value)
+
+
+def check_located(ref: object, parent: int) -> None:
+    ok = isinstance(ref, list) and len(ref) == 4
+    ok = ok and len(as_bytes(ref[0])) == 32 and all(is_uint(v) for v in ref[1:])
+    if not ok:
+        raise Structure("target")
+    _, distance, encoded, _ = ref
+    if not 0 < encoded <= distance <= parent:
+        raise Structure("located")
+
+
+def check_key(key: bytes) -> None:
+    if key[:1] == b"\x01":
+        ok = len(key) == 3 and key[1] >= 1 and key[2] >= 1
+    elif key[:1] == b"\x02":
+        ok = len(key) == 4 and 1 <= key[1] <= 64 and key[2] >= 1 and key[3] >= 1
+    else:
+        ok = False
+    if not ok:
+        raise Structure("key")
+
+
+def check_serves(serves: object) -> None:
+    ok = isinstance(serves, list) and serves and all(is_uint(v) for v in serves)
+    if not ok or any(not 1 <= v <= 64 for v in serves) or serves != sorted(set(serves)):
+        raise Structure("serves")
+
+
+def validate_page(
+    level: int, encoded: int, decoded: int, children: list, parent: int
+) -> str:
+    """Check a catalog page. Return `ok` or `unsupported`, or raise Structure."""
+    if encoded > PAGE_CAP or decoded > PAGE_CAP:
+        raise Structure("size")
+    if not 1 <= len(children) <= 16:
+        raise Structure("children")
+    result, previous = "ok", None
+    for raw_key, target in children:
+        key = as_bytes(raw_key)
+        check_key(key)
+        if previous is not None and key <= previous:
+            raise Structure("order")
+        previous = key
+        if level > 0:
+            check_located(target, parent)
+            continue
+        want = 4 if key[0] == PRIMARY else 2
+        if not isinstance(target, list) or len(target) != want:
+            raise Structure("target")
+        values = target[:2] if key[0] == PRIMARY else target[:1]
+        if not all(is_uint(v) for v in values):
+            raise Structure("target")
+        if key[0] == PRIMARY:
+            check_serves(target[2])
+        check_located(target[-1], parent)
+        requirement = target[0] if key[0] == PRIMARY else 1
+        coverage = target[1] if key[0] == PRIMARY else target[0]
+        if requirement not in (1, 2) or coverage not in (1, 2, 3, 4):
+            result = "unsupported"
+    return result
+
+
+def check_manifest(arity: int, mask: int | None) -> str:
+    if arity not in (7, 8):
+        raise Structure("arity")
+    if arity == 8 and mask is not None and not is_uint(mask):
+        raise Structure("mask")
+    return "ok"
+
+
+def check_nesting(depth: int) -> str:
+    if depth > 2:
+        raise Structure("nesting")
+    return "ok"
+
+
+def admit(encoded: int, decoded: int, caller: int, page: bool = False) -> str:
+    """Admit a body from its reference alone, before any read (QS-8)."""
+    if page and (decoded > PAGE_CAP or encoded > PAGE_CAP):
+        raise Structure("size")
+    return "incomplete" if decoded > caller else "ok"
+
+
+def run_shape(case: dict) -> str:
+    kind = case["type"]
+    if kind == "page":
+        return validate_page(
+            case["level"],
+            case["encoded"],
+            case["decoded"],
+            case["children"],
+            case["parent_offset"],
+        )
+    if kind == "manifest":
+        return check_manifest(case["arity"], case.get("mask"))
+    if kind == "nesting":
+        return check_nesting(case["depth"])
+    return admit(
+        case["encoded"],
+        case["decoded"],
+        case["caller_decoded"],
+        case.get("page", False),
+    )
+
+
+@pytest.mark.parametrize("case", SHAPES["cases"], ids=lambda c: c["name"])
+def test_shape_cases_give_the_recorded_result(case: dict) -> None:
+    expected = case["expected"]
+    if expected.startswith("structure:"):
+        with pytest.raises(Structure, match=expected.split(":", 1)[1]):
+            run_shape(case)
+    else:
+        assert run_shape(case) == expected
+
+
+@pytest.mark.parametrize("name", [MULTI, SINGLE])
+def test_every_page_of_a_written_catalog_passes_the_shape_rules(name: str) -> None:
+    pages = [
+        (offset, frame)
+        for offset, frame in enumerate_frames(load(name)).items()
+        if frame["role"] == 2 and frame["body"][0] == 4
+    ]
+    assert pages
+    for offset, frame in pages:
+        body = frame["body"]
+        assert (
+            validate_page(body[1], frame["length"], frame["decoded"], body[2], offset)
+            == "ok"
+        )
+
+
+def test_an_over_limit_payload_is_refused_before_any_request() -> None:
+    reader, source, manifest = opened(MULTI)
+    leaf, target = reader.lookup(pin(MULTI)["offset"], manifest, LABEL_KEY_BYTES)
+    ref = target[3]
+    before = source.requests
+    assert admit(ref[2], ref[3], ref[3] - 1) == "incomplete"
+    assert source.requests == before  # refused from the reference alone
+    assert admit(ref[2], ref[3], ref[3]) == "ok"
+    assert reader.payload(leaf, target)[0] == 2
+    assert source.requests == before + 1
+
+
+def test_label_and_token_rules_give_the_witnessed_results() -> None:
+    import gen_snapshot_descriptor_vectors as gen
+
+    for case in WITNESSES["labels"]:
+        assert gen.label_form(case["input"]) == (case["label"], case["key"]), case[
+            "name"
+        ]
+    entries = WITNESSES["entries"]
+    pairs = [tuple(pair) for pair in entries["input"]]
+    assert gen.label_entries(pairs) == entries["expected"]
+    for case in WITNESSES["tokens"]:
+        assert gen.tokens(case["input"]) == case["tokens"], case["name"]
+    postings = WITNESSES["postings"]
+    literals = [tuple(pair) for pair in postings["input"]]
+    assert gen.postings_from(literals) == postings["expected"]
+    for case in WITNESSES["scopes"]:
+        assert gen.scope_covers(case["scope"]) is case["covers"]

@@ -220,26 +220,51 @@ def tokens(text: str) -> list[str]:
     return out
 
 
+def label_entries(pairs: list[tuple[int, str]]) -> list[list[object]]:
+    """The complete (key, subject) pairs of the labels, each with its smallest label.
+
+    A pair is one normalized key of one subject. Two labels of a subject that share a
+    key keep the smaller label in unsigned UTF-8 byte order. Entries sort by key then
+    subject.
+    """
+    best: dict[tuple[str, int], str] = {}
+    for subject, raw in pairs:
+        label, key = label_form(raw)
+        held = best.get((key, subject))
+        if held is None or label.encode("utf-8") < held.encode("utf-8"):
+            best[(key, subject)] = label
+    return [[key, subject, best[(key, subject)]] for key, subject in sorted(best)]
+
+
 def label_body() -> list[object]:
     """Kind 1, revision 1: [1, 1, entries], entries sorted by key then subject."""
-    labelled = {1: "Alice  Example", 2: "alicia", 3: "Bob", 4: "  Carol   Dodd "}
-    entries = []
-    for subject, raw in labelled.items():
-        label, key = label_form(raw)
-        entries.append([key, subject, label])
-    entries.sort(key=lambda e: (e[0], e[1]))
-    return [1, 1, entries]
+    labelled = [
+        (1, "Alice  Example"),
+        (2, "alicia"),
+        (3, "Bob"),
+        (4, "  Carol   Dodd "),
+    ]
+    return [1, 1, label_entries(labelled)]
+
+
+def postings_from(literals: list[tuple[int, str]]) -> list[list[object]]:
+    """Posting lists: tokens ascending, each with its ascending distinct subjects."""
+    index: dict[str, set[int]] = {}
+    for subject, text in literals:
+        for token in tokens(text):
+            index.setdefault(token, set()).add(subject)
+    return [[token, sorted(index[token])] for token in sorted(index)]
+
+
+def scope_covers(scope: list[object]) -> bool:
+    """Revision 1 knows the empty scope only; any other scope covers nothing."""
+    return scope == []
 
 
 def postings_body() -> list[object]:
     """Kind 2, revision 1: [2, 1, scope, postings]; scope [] names the default scope."""
-    literals = {1: "Alice Example likes glucose", 3: "glucose levels"}
-    index: dict[str, set[int]] = {}
-    for subject, text in literals.items():
-        for token in tokens(text):
-            index.setdefault(token, set()).add(subject)
-    postings = [[token, sorted(index[token])] for token in sorted(index)]
-    return [2, 1, [], postings]
+    literals = [(1, "Alice Example likes glucose"), (3, "glucose levels")]
+    return [2, 1, [], postings_from(literals)]
 
 
 def binding() -> list[object]:
@@ -330,7 +355,8 @@ def build(
     A skew changes every secondary entry, so that it no longer agrees with its primary
     entry on the payload identity, the decoded length or the coverage. The skew
     "missing" omits the secondary entries, so they are not the projection of the
-    primary entries.
+    primary entries. The skew "maskclear" clears the mask while a required descriptor
+    serves a class.
     """
     if not 1 <= pack <= 16:
         raise ValueError("a leaf holds 1 to 16 entries")
@@ -386,6 +412,7 @@ def build(
             parents.append((band[0][0], page))
         nodes = parents
     root = nodes[0][1]
+    mask = 0 if skew == "maskclear" else required_mask() | extra_mask
     manifest_at = arena.end
     catalog = root.record(manifest_at)
     # Eight fields: the seven fields of P10 section 6 and the catalog reference. The
@@ -400,14 +427,14 @@ def build(
             quads,
             graphs,
             families,
-            [required_mask() | extra_mask, catalog],
+            [mask, catalog],
         ]
     )
     segment = bytes(arena.data)
     return segment, {
         "pack": pack,
         "manifest_offset": manifest_at,
-        "mask": required_mask() | extra_mask,
+        "mask": mask,
         "entries": len(entries),
         "manifest_length": manifest.encoded,
         "manifest_decoded": manifest.decoded,
@@ -602,6 +629,22 @@ def cases() -> list[dict[str, object]]:
             "failure": "catalog projection",
         },
         {
+            "name": "clear-bit-without-certificate",
+            "section": "P10 section 8.6, QS-12",
+            "note": (
+                "a clear mask bit settles discovery without I/O only under a catalog "
+                "certificate for this manifest; without one the reader scans the "
+                "secondary entries, finds the descriptor the mask denies and rejects "
+                "the catalog"
+            ),
+            "segment": "segment-mask-clear.bin",
+            "served": 3,
+            "uncertified_requests": 4,
+            "certified_requests": 1,
+            "outcome": "failed",
+            "failure": "catalog mask",
+        },
+        {
             "name": "catalog-agrees",
             "section": "P10 section 8.6, QS-12",
             "note": "the control: the secondary entry agrees with the primary entry",
@@ -644,6 +687,295 @@ def cases() -> list[dict[str, object]]:
     ]
 
 
+def witnesses() -> dict[str, object]:
+    """Hand-derived results of the kind 1 and kind 2 rules, from P10 section 8.6."""
+    sigma = "ΟΔΥΣΣΕΥΣ"
+    return {
+        "name": "snapshot-descriptors/witnesses",
+        "status": "derived from the text",
+        "section": "P10 section 8.6",
+        "note": (
+            "Each label witness gives a lexical value and the label and key that the "
+            "kind 1 rules produce. Each token witness gives a literal and its tokens "
+            "in order. The entry and posting witnesses give the complete payload lists."
+        ),
+        "labels": [
+            {
+                "name": "whitespace-collapse-and-trim",
+                "input": "  Alice \\t Example  ".replace("\\t", "\t"),
+                "label": "Alice Example",
+                "key": "alice example",
+            },
+            {
+                "name": "no-break-space-is-white-space",
+                "input": "A B",
+                "label": "A B",
+                "key": "a b",
+            },
+            {
+                "name": "normalization-form-c",
+                "input": "Café",
+                "label": "Café",
+                "key": "café",
+            },
+            {
+                "name": "final-sigma",
+                "input": sigma,
+                "label": sigma,
+                "key": "οδυσσευς",
+            },
+            {
+                "name": "cut-at-512-bytes-on-a-scalar-boundary",
+                "input": "a" + "é" * 300,
+                "label": "a" + "é" * 255,
+                "key": "a" + "é" * 255,
+            },
+        ],
+        "entries": {
+            "input": [
+                [2, "Zoo"],
+                [1, "Alpha"],
+                [2, "Alpha"],
+                [1, "BOB"],
+                [1, "Bob"],
+                [1, "bob"],
+            ],
+            "expected": [
+                ["alpha", 1, "Alpha"],
+                ["alpha", 2, "Alpha"],
+                ["bob", 1, "BOB"],
+                ["zoo", 2, "Zoo"],
+            ],
+            "note": (
+                "subject 2 has two keys, and both pairs are present; the three "
+                "labels of subject 1 that share a key keep the smallest"
+            ),
+        },
+        "tokens": [
+            {
+                "name": "non-ascii-runs-numbers-and-short-runs",
+                "input": "Ünïcode naïve 日本語 x 42 ½ ΣΑΣ",
+                "tokens": [
+                    "ünïcode",
+                    "naïve",
+                    "日本語",
+                    "42",
+                    "σας",
+                ],
+            }
+        ],
+        "postings": {
+            "input": [
+                [3, "Glucose levels"],
+                [1, "Alice likes glucose"],
+                [3, "glucose glucose"],
+            ],
+            "expected": [
+                ["alice", [1]],
+                ["glucose", [1, 3]],
+                ["levels", [3]],
+                ["likes", [1]],
+            ],
+        },
+        "scopes": [
+            {"scope": [], "covers": True},
+            {"scope": [1], "covers": False},
+        ],
+    }
+
+
+def _located(distance: int, encoded: int, decoded: int = 10) -> list[object]:
+    return ["00" * 32, distance, encoded, decoded]
+
+
+def shapes() -> dict[str, object]:
+    """Pages, references, manifests and bodies that a reader accepts or refuses."""
+    ok = _located(100, 50)
+    leaf = [[bytes([1, 1, 1]).hex(), [2, 1, [2], ok]]]
+
+    def page(name: str, expected: str, children: list[object], **extra: object):
+        case: dict[str, object] = {
+            "type": "page",
+            "name": name,
+            "level": 0,
+            "encoded": 300,
+            "decoded": 200,
+            "parent_offset": 1000,
+            "children": children,
+            "expected": expected,
+        }
+        case.update(extra)
+        return case
+
+    def key(*parts: int) -> str:
+        return bytes(parts).hex()
+
+    sixteen = [[key(1, kind, 1), [2, 1, [2], ok]] for kind in range(1, 17)]
+    cases: list[dict[str, object]] = [
+        page("leaf-accepted", "ok", leaf),
+        page("sixteen-children-accepted", "ok", sixteen),
+        page(
+            "seventeen-children",
+            "structure:children",
+            sixteen + [[key(1, 17, 1), [2, 1, [2], ok]]],
+        ),
+        page("no-children", "structure:children", []),
+        page("duplicate-keys", "structure:order", leaf + leaf),
+        page(
+            "descending-keys",
+            "structure:order",
+            [[key(1, 2, 1), [2, 1, [2], ok]], [key(1, 1, 1), [2, 1, [2], ok]]],
+        ),
+        page("key-family-zero", "structure:key", [[key(0, 1, 1), [2, 1, [2], ok]]]),
+        page(
+            "primary-key-kind-zero", "structure:key", [[key(1, 0, 1), [2, 1, [2], ok]]]
+        ),
+        page("secondary-class-zero", "structure:key", [[key(2, 0, 2, 1), [1, ok]]]),
+        page("secondary-class-65", "structure:key", [[key(2, 65, 2, 1), [1, ok]]]),
+        page("secondary-class-64-accepted", "ok", [[key(2, 64, 2, 1), [1, ok]]]),
+        page(
+            "serves-descending",
+            "structure:serves",
+            [[key(1, 1, 1), [2, 1, [3, 2], ok]]],
+        ),
+        page(
+            "serves-repeated", "structure:serves", [[key(1, 1, 1), [2, 1, [2, 2], ok]]]
+        ),
+        page(
+            "serves-class-zero", "structure:serves", [[key(1, 1, 1), [2, 1, [0], ok]]]
+        ),
+        page("serves-class-65", "structure:serves", [[key(1, 1, 1), [2, 1, [65], ok]]]),
+        page("serves-empty", "structure:serves", [[key(1, 1, 1), [2, 1, [], ok]]]),
+        page(
+            "requirement-not-an-integer",
+            "structure:target",
+            [[key(1, 1, 1), ["1", 1, [2], ok]]],
+        ),
+        page(
+            "primary-target-missing-serves",
+            "structure:target",
+            [[key(1, 1, 1), [2, 1, ok]]],
+        ),
+        page(
+            "secondary-target-has-primary-shape",
+            "structure:target",
+            [[key(2, 3, 2, 1), [1, 1, [3], ok]]],
+        ),
+        page(
+            "requirement-unimplemented",
+            "unsupported",
+            [[key(1, 1, 1), [3, 1, [2], ok]]],
+        ),
+        page(
+            "coverage-unimplemented", "unsupported", [[key(1, 1, 1), [2, 9, [2], ok]]]
+        ),
+        page("page-at-4096-accepted", "ok", leaf, encoded=4096, decoded=4096),
+        page("encoded-above-4096", "structure:size", leaf, encoded=4097),
+        page("decoded-above-4096", "structure:size", leaf, decoded=4097),
+        page(
+            "distance-zero",
+            "structure:located",
+            [[key(1, 1, 1), [2, 1, [2], _located(0, 50)]]],
+        ),
+        page(
+            "encoded-zero",
+            "structure:located",
+            [[key(1, 1, 1), [2, 1, [2], _located(100, 0)]]],
+        ),
+        page(
+            "encoded-exceeds-distance",
+            "structure:located",
+            [[key(1, 1, 1), [2, 1, [2], _located(40, 50)]]],
+        ),
+        page(
+            "distance-before-segment-start",
+            "structure:located",
+            [[key(1, 1, 1), [2, 1, [2], _located(1001, 50)]]],
+        ),
+    ]
+    for arity, version, expected in (
+        (7, 1, "ok"),
+        (8, 1, "ok"),
+        (6, 1, "structure:arity"),
+        (9, 1, "structure:arity"),
+        (7, 2, "ok"),
+        (8, 2, "ok"),
+        (9, 2, "structure:arity"),
+    ):
+        cases.append(
+            {
+                "type": "manifest",
+                "name": f"manifest-version-{version}-arity-{arity}",
+                "version": version,
+                "arity": arity,
+                "expected": expected,
+            }
+        )
+    cases += [
+        {
+            "type": "manifest",
+            "name": "mask-below-2-64",
+            "version": 1,
+            "arity": 8,
+            "mask": (1 << 64) - 1,
+            "expected": "ok",
+        },
+        {
+            "type": "manifest",
+            "name": "mask-2-64",
+            "version": 1,
+            "arity": 8,
+            "mask": 1 << 64,
+            "expected": "structure:mask",
+        },
+        {"type": "nesting", "name": "nesting-two", "depth": 2, "expected": "ok"},
+        {
+            "type": "nesting",
+            "name": "nesting-three",
+            "depth": 3,
+            "expected": "structure:nesting",
+        },
+        {
+            "type": "admit",
+            "name": "payload-within-caller-limit",
+            "encoded": 500,
+            "decoded": 900,
+            "caller_decoded": 1000,
+            "expected": "ok",
+        },
+        {
+            "type": "admit",
+            "name": "payload-above-caller-limit",
+            "encoded": 500,
+            "decoded": 1001,
+            "caller_decoded": 1000,
+            "expected": "incomplete",
+        },
+        {
+            "type": "admit",
+            "name": "page-above-format-maximum",
+            "encoded": 500,
+            "decoded": 4097,
+            "caller_decoded": 10000,
+            "page": True,
+            "expected": "structure:size",
+        },
+    ]
+    return {
+        "name": "snapshot-descriptors/shapes",
+        "status": "derived from the text",
+        "section": "P10 section 8.6",
+        "note": (
+            "Catalog pages, located references, manifests, nesting depths and "
+            "admissions with the result that P10 section 8.6 gives. A key or a child "
+            "target is hexadecimal where it is a byte string. A refusal before any "
+            "read is `structure`, or `incomplete` when only the caller limit is "
+            "exceeded."
+        ),
+        "cases": cases,
+    }
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     doc: dict[str, object] = {
@@ -662,7 +994,8 @@ def main() -> None:
             "give the secondary entry a decoded length and a payload digest "
             "that differ from the primary entry, and segment-secondary-coverage.bin "
             "gives it another coverage. segment-secondary-missing.bin omits "
-            "the secondary entries of its required descriptor. "
+            "the secondary entries of its required descriptor, and "
+            "segment-mask-clear.bin clears the mask bit of a served class. "
             "The cases give the expected results."
         ),
         "cases": cases(),
@@ -676,12 +1009,18 @@ def main() -> None:
         ("segment-secondary-identity.bin", 1, 0, "identity"),
         ("segment-secondary-coverage.bin", 1, 0, "coverage"),
         ("segment-secondary-missing.bin", 1, 0, "missing"),
+        ("segment-mask-clear.bin", 1, 0, "maskclear"),
     ):
         segment, info = build(pack, extra, skew)
         (OUT / name).write_bytes(segment)
         variants = doc["variants"]
         assert isinstance(variants, list)
         variants.append({"segment": name, **info, "segment_bytes": len(segment)})
+    for name, document in (("witnesses.json", witnesses()), ("shapes.json", shapes())):
+        (OUT.parent / name).write_text(
+            json.dumps(document, indent=1, sort_keys=True, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
     (OUT / "cases.json").write_text(
         json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8"
     )

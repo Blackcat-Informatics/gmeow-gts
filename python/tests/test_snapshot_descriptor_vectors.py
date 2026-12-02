@@ -303,12 +303,6 @@ def test_required_scan_decides_unsupported_from_fetched_key_bytes_before_payload
     )  # manifest, root, the two overlapping leaves; no payload
 
 
-def test_unrelated_class_with_its_mask_bit_clear_reads_the_manifest_only() -> None:
-    reader, source, manifest = opened(MULTI)
-    assert not manifest[7][0] & (1 << (5 - 1))
-    assert source.requests == 1
-
-
 def test_mask_set_with_empty_secondary_is_a_structure_failure_not_an_absence() -> None:
     reader, source, manifest = opened(MASK_EMPTY)
     assert manifest[7][0] & (1 << (5 - 1))

@@ -11,6 +11,12 @@ result, the query and the expected outcome. The byte vectors are in `physical/`.
 | --- | --- | --- |
 | `label-prefix-verified-candidates` | `exact` | advisory candidates verified against a complete core scan |
 | `label-prefix-disabled` | `exact` | the same case disabled; exact rows equal (QS-14) |
+| `core-only-ignores-unsupported-required` | `exact` | a core-only invocation consults no descriptor (QS-14) |
+| `core-empty-is-absent` | `absent` | a complete core scan with no row is `absent` (QS-9) |
+| `required-withheld-incomplete` | `incomplete` | a withheld extent of a required descriptor is incomplete, not the core result (QS-14) |
+| `accelerator-withheld-falls-back` | `exact` | a withheld extent of an optional accelerator falls back to the core scan (QS-14) |
+| `reserved-kind-3-unsupported-advisory` | `exact` | kind 3 is reserved and unsupported (QS-14) |
+| `reserved-kind-4-required-unsupported` | `unsupported` | kind 4 is reserved; a required descriptor of it blocks its class (QS-14) |
 | `unknown-kind-advisory-ignored` | `exact` | an unimplemented kind is unsupported: the advisory descriptor is ignored and reported |
 | `unknown-revision-required-unsupported` | `unsupported` | an unknown revision is unsupported, not a mismatch (QS-14) |
 | `unknown-required-other-class-exact` | `exact` | the same required descriptor does not block a class it does not serve |
@@ -33,7 +39,9 @@ result, the query and the expected outcome. The byte vectors are in `physical/`.
 | `release-card-foreign-ignored` | `exact` | a card for another binding contributes nothing (QS-13) |
 | `release-card-matching-verified` | `exact` | a card for this binding lists a descriptor that is then verified (QS-13) |
 
-`python/tests/test_snapshot_descriptors.py` evaluates each logical case and checks each accelerator pair.
+`python/tests/test_snapshot_descriptors.py` evaluates each logical case and checks each accelerator pair. A case names its
+invocation: core-only, accelerator or required. The cases for the coverage rules of the reserved kinds 3 and 4 model a reader
+that implements an extension revision, and are not payload vectors.
 
 ## Byte vectors
 
@@ -50,6 +58,7 @@ manifest locator of each segment and the expected results.
 | `segment-secondary-length.bin` | the secondary entry gives a decoded length that differs from the primary entry |
 | `segment-secondary-identity.bin` | the secondary entry gives a payload digest that differs from the primary entry |
 | `segment-secondary-missing.bin` | the secondary entries of the required descriptor are omitted |
+| `segment-mask-clear.bin` | the mask is clear while a required descriptor serves class 3 |
 | `segment-secondary-coverage.bin` | the secondary entry gives a coverage that differs from the primary entry |
 
 | case | outcome | note |
@@ -67,13 +76,20 @@ manifest locator of each segment and the expected results.
 | `withheld-payload` | `incomplete` | a withheld payload leaves the lookup incomplete with the located digest still owed |
 | `mask-mismatch` | `failed` | certification rejects a mask that is not the union of the classes of required descriptors |
 | `projection-mismatch` | `failed` | certification rejects secondary entries that are not the projection of the primary entries |
+| `clear-bit-without-certificate` | `failed` | a clear bit settles discovery without I/O only under a catalog certificate; otherwise the secondary scan finds the descriptor the mask denies |
 | `catalog-agrees` | `exact` | the secondary entry agrees with the primary entry |
 | `secondary-length-mismatch` | `failed` | certification rejects a decoded length that differs |
 | `secondary-coverage-mismatch` | `failed` | certification rejects a coverage that differs |
 | `secondary-identity-mismatch` | `failed` | certification rejects a payload digest that differs |
 
-`python/scripts/gen_snapshot_descriptor_vectors.py` generates the segments and `physical/cases.json`.
-`python/tests/test_snapshot_descriptor_corpus.py` reads them through the paged catalog and checks the cases, and
+`shapes.json` records catalog pages, located references, manifest arities and masks, nesting depths and admissions, each with
+the result that P10 section 8.6 gives: `ok`, `unsupported`, `structure` with its cause, or `incomplete`. `witnesses.json` records
+label and token witnesses derived by hand: whitespace collapse, Normalization Form C, Final_Sigma, the 512-byte cut,
+non-ASCII tokenization, the complete (key, subject) entries with the smallest label kept, the posting lists and the scope
+rule. The catalog and payload checks of the test reader are validators in `python/tests/test_snapshot_descriptor_corpus.py`.
+
+`python/scripts/gen_snapshot_descriptor_vectors.py` generates the segments, `physical/cases.json`, `shapes.json` and
+`witnesses.json`. `python/tests/test_snapshot_descriptor_corpus.py` reads them through the paged catalog and checks the cases, and
 `python/tests/test_snapshot_descriptor_vectors.py` checks the pins, costs and the height rule.
 
 ## Unexercised requirements
@@ -81,26 +97,16 @@ manifest locator of each segment and the expected results.
 No vector or test exercises the following requirements of P10 section 4.7 and section 8.6. They are gaps, and no claim of
 conformance rests on them.
 
-- A manifest whose arity is neither 7 nor 8 fails structure.
-- The optional eighth field of the set manifest of P10 section 9.
-- The located-reference checks of a catalog child or payload: a positive backward distance and an encoded length that
-  fits before the leaf. The test reader does not apply them, and the vectors hold no reference that breaks them.
-- The admission of the encoded and decoded length of every body before it is fetched or allocated. The 4,096-byte cap
-  applies to catalog pages only, and no vector holds a page above it.
-- The other limits of a catalog page: 1 to 16 children, strictly ascending keys and the inherited fences.
-- A malformed table value, or a target of the wrong shape, fails structure.
-- A well-formed requirement, coverage or served-class value that the reader does not implement is unsupported. Only an
-  unimplemented kind and revision are covered, by the logical cases.
+- A served class from 7 through 64 is unsupported. The shape cases cover an unimplemented requirement and coverage value only.
 - A descriptor payload that does not parse has the finding `payload`. The logical cases mark a payload as failed, and no
   byte vector holds an unparsable payload. A payload pin that fails is covered by the altered-block test.
 - That a detached assertion covers the coverage law of the descriptor. The logical cases take the result of that check as
   an input.
-- A payload whose nested located references are more than two deep.
-- The content rules of the kind 1 payload: entries sorted by key then subject, one entry per subject and key, the
-  smallest label kept, White_Space collapse and trim, Normalization Form C, the 512-byte cut and Final_Sigma. The one
-  label payload of the vectors is not compared with an independent computation.
-- The content rules of the kind 2 payload: the split on scalar values that are not Alphabetic or General_Category N,
-  dropping runs of fewer than two scalar values, lowercasing, the empty scope list, and an unknown scope version covering
-  nothing. The one postings payload is not compared with an independent computation, and the postings descriptor is
-  unimplemented by the test reader.
-- Kinds 3 and 4 payloads.
+- The nesting rule is checked on a depth number. No payload holds nested located references.
+- The derivation of the kind 1 entries and the kind 2 postings from a selected projection, with its label predicate and graph
+  scope, and their comparison with a payload. The witnesses derive the lists from lexical inputs, and the one label payload
+  and the one postings payload of the segments hold subject numbers that no projection supplies. A certificate for the
+  catalog is a test input, not a certificate over a projection.
+- The test reader does not implement the postings descriptor.
+- Kinds 3 and 4: P10 reserves them and defines no payload grammar, coverage law or summary requirement. The requirements
+  for statistics and graph summaries stay unmet.

@@ -231,6 +231,17 @@
    "segment": "segment-secondary-missing.bin"
   },
   {
+   "certified_requests": 1,
+   "failure": "catalog mask",
+   "name": "clear-bit-without-certificate",
+   "note": "a clear mask bit settles discovery without I/O only under a catalog certificate for this manifest; without one the reader scans the secondary entries, finds the descriptor the mask denies and rejects the catalog",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-mask-clear.bin",
+   "served": 3,
+   "uncertified_requests": 4
+  },
+  {
    "name": "catalog-agrees",
    "note": "the control: the secondary entry agrees with the primary entry",
    "outcome": "exact",
@@ -263,7 +274,7 @@
   }
  ],
  "name": "snapshot-descriptors/physical",
- "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the native tiny dataset's six core families. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). segment-secondary-length.bin and segment-secondary-identity.bin give the secondary entry a decoded length and a payload digest that differ from the primary entry, and segment-secondary-coverage.bin gives it another coverage. segment-secondary-missing.bin omits the secondary entries of its required descriptor. The cases give the expected results.",
+ "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the native tiny dataset's six core families. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). segment-secondary-length.bin and segment-secondary-identity.bin give the secondary entry a decoded length and a payload digest that differ from the primary entry, and segment-secondary-coverage.bin gives it another coverage. segment-secondary-missing.bin omits the secondary entries of its required descriptor, and segment-mask-clear.bin clears the mask bit of a served class. The cases give the expected results.",
  "section": "P10 section 8.6",
  "status": "derived from the text",
  "variants": [
@@ -350,6 +361,18 @@
    "pack": 1,
    "segment": "segment-secondary-missing.bin",
    "segment_bytes": 1096
+  },
+  {
+   "entries": 3,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "96979aa920eac9230523f613c634d9f0a0175d8878606a1832da1068129fb157",
+   "manifest_length": 321,
+   "manifest_offset": 960,
+   "mask": 0,
+   "pack": 1,
+   "segment": "segment-mask-clear.bin",
+   "segment_bytes": 1281
   }
  ]
 }

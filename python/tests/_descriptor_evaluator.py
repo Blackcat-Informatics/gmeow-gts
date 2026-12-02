@@ -6,15 +6,23 @@ from __future__ import annotations
 
 from typing import Any
 
-KNOWN_REVISIONS = {1: {1}, 2: {1}, 3: {1}, 4: {1}}
+# P10 section 8.6 defines kinds 1 and 2. Kinds 3 and 4 are reserved, so a reader
+# treats every revision of them as unsupported unless a case models an extension.
+KNOWN_REVISIONS = {1: {1}, 2: {1}}
 CLASSES = {"pattern_scan": 1, "label_lookup": 2, "text_search": 3, "count": 4, "ask": 6}
 
 
 def _state(
-    descriptor: dict[str, Any], snapshot: dict[str, Any], bindings: dict[str, Any]
+    descriptor: dict[str, Any],
+    snapshot: dict[str, Any],
+    bindings: dict[str, Any],
+    extension: set[tuple[int, int]],
 ) -> str:
     """QS-14: classify one descriptor before any use."""
-    if descriptor["revision"] not in KNOWN_REVISIONS.get(descriptor["kind"], set()):
+    kind, revision = descriptor["kind"], descriptor["revision"]
+    if (kind, revision) not in extension and revision not in KNOWN_REVISIONS.get(
+        kind, set()
+    ):
         return "unsupported"
     if descriptor["payload"] != "ok":
         return "payload"
@@ -27,6 +35,10 @@ def _state(
 def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
     """Apply QS-14 to QS-15 to one case."""
     snapshot = bindings[case["binding"]]
+    if case.get("invocation") == "core_only":
+        # QS-14: a core-only invocation consults no descriptor and reports no finding.
+        case = {**case, "descriptors": [], "card": None}
+    extension = {tuple(pair) for pair in case.get("extension", [])}
     descriptors = list(case["descriptors"])
     findings: set[str] = set()
     card = case.get("card")
@@ -39,8 +51,16 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
     disabled = set(case["disabled"])
     live = [d for d in descriptors if d["id"] not in disabled]
     accepted: list[dict[str, Any]] = []
+    query = CLASSES[case["query"]["class"]]
     for descriptor in live:
-        state = _state(descriptor, snapshot, bindings)
+        if descriptor.get("withheld"):
+            # QS-14: a withheld deciding extent decides a required invocation as
+            # incomplete. An accelerator falls back to the core scan.
+            findings.add("withheld")
+            if descriptor["requirement"] == 1 and query in descriptor["serves"]:
+                return _result("incomplete", None, None, [], findings)
+            continue
+        state = _state(descriptor, snapshot, bindings, extension)
         if state != "accepted":
             findings.add(state)
             continue
@@ -51,7 +71,6 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
             findings.add("unverified")
         if descriptor["witnesses"] and not trusted:
             findings.add("unverified")
-    query = CLASSES[case["query"]["class"]]
     # QS-14: an unavailable required descriptor blocks only the classes it serves.
     for descriptor in live:
         if descriptor["requirement"] == 1 and query in descriptor["serves"]:
@@ -98,6 +117,8 @@ def _result(
     lower: int | None = None,
     upper: int | None = None,
 ) -> dict[str, Any]:
+    if outcome == "exact" and (rows == [] or value is False):
+        outcome = "absent"  # QS-9: verified nonmembership is `absent`
     return {
         "outcome": outcome,
         "value": value,
