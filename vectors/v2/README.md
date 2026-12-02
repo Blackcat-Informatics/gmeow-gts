@@ -140,9 +140,9 @@ directory has its own `INDEX.md` and `SHA256SUMS`, and its descriptions use the 
 that the program named in its `INDEX.md` built the value and that the value agrees with the text of the proposal. When a
 proposal is accepted, its vectors move into the directory of the part that adopts it.
 
-- [`proposals/queryable-snapshots`](proposals/queryable-snapshots/INDEX.md): certified, range-queryable snapshots of a graph
-  state ([proposal](../../docs/proposals/GIP-queryable-snapshots.md)).
+- [External-layout experiments](proposals/queryable-snapshots/INDEX.md) supply public source inputs and historical comparison cases for the [native snapshot GIP](../../docs/proposals/GIP-queryable-snapshots.md).
+- [Recipient-confined snapshots](proposals/snapshot-recipient/INDEX.md) cover source visibility, authorized range evidence, permitted disclosures and isolated caches.
 - [Snapshot projection fidelity](proposals/snapshot-projection-fidelity/INDEX.md) covers the named source state, the bytewise
   projection and strict RDF admission under the [fidelity proposal](../../docs/proposals/GIP-snapshot-projection-fidelity.md).
-- [Recipient-confined snapshots](proposals/snapshot-recipient/INDEX.md) exercise named public and private source states,
-  encrypted native snapshots, authorized range evidence and cache isolation.
+- [Snapshot query evidence](proposals/snapshot-query-evidence/INDEX.md) covers joins, correlated existence and negation,
+  counts and graph scope composed from primitive scans under the [evidence proposal](../../docs/proposals/GIP-snapshot-query-evidence.md).
