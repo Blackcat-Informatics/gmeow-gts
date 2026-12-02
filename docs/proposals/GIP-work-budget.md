@@ -4,7 +4,7 @@
 # GIP — Complete work budget for generation 2 reads
 
 **Decision status** — `proposed`. Change class: core (reader requirements of L1 and P7, the converter of P9, the cryptographic
-processing of P8 and their conformance corpus).
+processing of P8, the verification of P6 and their conformance corpus).
 
 ## Summary
 
@@ -27,10 +27,12 @@ bytes per read and 128 GiB of rebuilt, formed or labelled weight, so the exposur
 ## Non-goals
 
 - Changing the deterministic label of an input. The label must not depend on engine scheduling or on the implementation.
-- Changing the grammar of any frame or item.
+- Changing the grammar of any frame or item, or the outcome of any P6 or P8 operation on an input the reader can perform.
 - Converting existing files. Existing files need no conversion.
 - Charging time, memory or the machine's instructions. Charges are abstract units defined by this text, so that no
   measurement of an engine enters a result.
+- Bounding the caller's own key material or the number of keys a caller supplies. The charges depend on the keys as
+  supplied; they do not limit them.
 
 ## Normative change
 
@@ -44,63 +46,118 @@ bytes per read and 128 GiB of rebuilt, formed or labelled weight, so the exposur
 A unit is an abstract count fixed by this section and by L1 (8.1). No time, byte count or instruction count of an engine is a
 unit. Every charge is a non-negative integer. A charge of one class is debited only from the credit of that class.
 
-**Labelling charges.** The following are debited from the labelling credit:
+**Stage tags.** Every debit names the stage in which it is made by a stage tag. The tags below are assigned here and are
+never renumbered. A later stage receives the next unused tag, appended at the end of the table. The table is the one place where tags are
+defined. P7 and P9 refer to these tags at adoption and assign no numbers of their own. The table order is the canonical order
+of the stages.
 
-1. the units (a), (b), (c), (d) and (f) of L1 8.1, each charged as the walk performs the operation to which it belongs. The
-   units (e) of L1 8.1 are not debited (see item 2);
-2. SORT: a sort of `k` items is charged `k · bitlen(k) · (1 + ceil(e / 8))` units, where `bitlen(k)` is the number of binary
-   digits of `k`, `e` is the largest encoded length in bytes among the items as L1 8.1(d) counts them, and the charge is `0`
-   when `k` is `0` or `1`. This charge is debited for every sort the walk performs, whatever algorithm the engine uses;
-3. SEARCH: a lookup in an ordered set of `k` items is charged `bitlen(k) · (1 + ceil(e / 8))` units, with `e` the largest
-   encoded length among the items of that set;
-4. CERTIFICATE: each certificate constructed is charged `1 + ceil(b / 8)` units, `b` its encoded length in bytes;
-5. ALLOCATION: each encoded value that the walk holds in working storage and whose length depends on input bytes is charged
-   `1 + ceil(b / 8)` units, `b` its encoded length in bytes, once, when it is formed. Entries formed are charged by L1 8.1(d)
-   and are not charged again by this item. The charge depends on the encoding, not on the number of storage objects or on the
-   allocator: an arena and individually allocated records charge identically.
+| tag | name | stage of the read | resource |
+|---|---|---|---|
+| 1 | `sealed_key_resolution` | the resolution of a key entry's segment key (P8 9.4, step 1), in CONTENT | cryptographic |
+| 2 | `sealed_opening` | the decryption and the commitment check of a sealed frame (P8 7.2, steps 6 and 7), in CONTENT | cryptographic |
+| 3 | `own_fold_labelling` | the L1 run of the segment's own fold, in OWN FOLD | labelling |
+| 4 | `fold_labelling` | the L1 run of the labelled set of the file, in FOLD | labelling |
+| 5 | `signature_verification` | the check of one signature (P6 6.2, step 6), in SIGNATURES | cryptographic |
+| 6 | `canonical_check` | the L1 run of the canonical check, in CANONICAL CHECK | labelling |
+| 7 | `converter_labelling` | each L1 run that the converter of P9 performs | labelling |
+| 8 | `converter_compaction` | each compaction run (P7 4.5) that the converter of P9 performs | labelling |
 
-The comparison count, radix passes, byte operations and bookkeeping of an engine's own algorithm play no part in these
-charges. A comparison sort and a radix sort of the same keys therefore debit the same units, and an engine MAY use any
-algorithm whose result equals the one the charges describe.
+**Cryptographic constants.** A cryptographic charge has the form `base(tag, suite) + per_block(tag, suite) · ceil(n / 8)`,
+with `n` the length in bytes named for the operation. The constants are fixed by this table. The reader performs only the
+suites listed here; the rule of "Eligibility" below governs every other suite.
 
-**Cryptographic charges.** The following are debited from the cryptographic credit. Each is charged whether its operation
-succeeds or fails, and before the operation starts:
+| tag | suite | operation | `n` | `base` | `per_block` |
+|---|---|---|---|---|---|
+| 1 | `hpke_base_xwing` | unwrap of one recipient entry (P8 9.4) | the length of `wrapped`, which is `48` for every admitted entry (P8 9.3) | `32` | `1` |
+| 2 | `aes256_gcm_siv` | opening of one sealed frame (P8 7.2) | the length of the ciphertext `C` of the frame, tag included | `8` | `1` |
+| 5 | `ed25519` | verification of one signature (P6 4.1) | the length of the `message` (P6 2), which is `32` | `16` | `1` |
+| 5 | `mldsa65_ed25519` | verification of one signature (P6 4.2) | the length of the `message` (P6 2), which is `32` | `64` | `1` |
 
-- each UNWRAP attempt of P8 (9.4, step 1), for each admitted recipient entry for which the reader holds a recipient key, in the
-  order of entries of P8 9.3, charged `U(s, n)`, `s` the suite of the entry and `n` the length in bytes of its wrapped key;
-- each SIGNATURE VERIFICATION performed by the read, charged `V(s, n)`, `s` the signature suite and `n` the length in bytes of
-  the preimage that the verification hashes;
-- each SEALED-FRAME OPENING, charged `O(s, n)`, `s` the cipher of the frame and `n` the length in bytes of its sealed ciphertext.
+A suite that a later revision adds receives its row in this table at its registration. Until then the reader does not perform
+it, and the rule of "Eligibility" applies.
 
-Each function has the form `base(s, op) + per_byte(s, op) · ceil(n / 8)`. The constants are defined per suite and operation by
-a table that P8 carries and that the change adopting this GIP fixes. A suite absent from the table is an input refusal of the
-capacity check, decided before any unwrap or opening of that suite.
+**Labelling events.** Each event below is debited at the point of the L1 walk (L1 8.3) or of the read that it names, and only
+then. The debits are made in the order in which the walk makes the events. `k` and `|x|` are counts and encoded lengths in bytes
+of L1 (3.7), and every length in a charge is known before the operation it charges starts.
+
+1. L1 units (a), (b), (c), (d) and (f) of L1 8.1, each charged at the walk charge that L1 8.3 gives it. The units (e) of L1 8.1
+   are not debited.
+2. SORT-KEYS. Each SPLIT of a cell `X` of `k = |X|` vertices (L1 5.3, step 1), in the REFINE charge that makes it, is debited
+   after the keys `KEY(x, W)` of the vertices of `X` are formed and before they are sorted. Its charge is `bitlen(k) · Σ_x (1 + ceil(|x| / 8))`
+   over the keys `x`, `|x|` the length of `E(KEY(x, W))`.
+3. ALLOCATION-KEYS. Each key value `KEY(x, W)` formed by a split is debited `1 + ceil(|x| / 8)` at the same point as item 2.
+   A key formed for a split that is not performed is not debited.
+4. SORT-ENTRIES. For each child whose FIX is performed (L1 8.3, step 3(b)(iii); for a rule 1 or 2 call, step 3(a)), the sort of its
+   list `E` of `k = |E|` entries is debited before the sort, `bitlen(k) · Σ_e (1 + ceil(|e| / 8))`, with `|e| = 8 + |line|` the
+   encoded length of the entry `(m, line)`. The entries of `E` are sorted once; their formation is the charge of L1 8.1(d).
+5. CERTIFICATE. Each certificate formed for a completed call or child (L1 6.3, item 5) is debited `1 + ceil(b / 8)` at the
+   completion of that call or child, before any comparison of certificates, with `b = |cert(c)|` (L1 7.8).
+6. SORT-CHILDREN. For each completed call, the list `C` of the certificates of its nested calls, `k = |C|`, is debited before the
+   nested calls are ordered (L1 6.4, 6.3 item 4), `bitlen(k) · Σ_c (1 + ceil(|cert(c)| / 8))`.
+7. SEARCH-WITNESSES. For each completed child of a rule 3 call, the equality test of its certificate against the kept witnesses
+   (L1 8.3, step 5, relation (K2)) is debited before the test, `w · (1 + ceil(|cert| / 8))`, with `w` the number of kept witnesses
+   at that moment (at most `M` of L1 8.3, step 5). The test is a formula of `w`, so it does not depend on where an equal witness is
+   found.
+8. The events above that the reference method (below) performs are the only labelling charges besides item 1. An engine MUST
+   debit each of them at the point named and with the figure given, whatever algorithm it uses.
+
+*Sort bound.* A sort is charged by the sum of its items' own lengths, not by the largest. The reference method is a merge sort
+on the encodings, which are prefix-free (L1 8.1(e)). In each merge round every item is output once, and the comparison that
+outputs an item `x` reads at most `min(|a|, |b|) ≤ |x|` bytes, since the first differing byte lies within both encodings. A
+comparison outputting `x` therefore costs at most `1 + ceil(|x| / 8)`. A merge sort of `k` items has `ceil(log2 k) ≤ bitlen(k)`
+rounds, so its comparison work is at most `bitlen(k) · Σ_x (1 + ceil(|x| / 8))`. The charge is this figure. It is a
+function of the item lengths, which are known before the sort starts. Since `1 + ceil(|x| / 8) ≤ 2 + |x| / 8`, it is at most
+`bitlen(k) · (2k + T / 8)`, with `T` the total encoded length of the items, whatever their largest item.
+
+*Search bound.* A binary search over `k` items would make at most `bitlen(k)` comparisons, each reading at most `|x|` bytes of
+the probe `x`. The walk has no binary search of this kind: its only lookup is the witness test of item 7, whose charge is a
+formula of the count `w` and of the certificate length. The formulas of items 2, 4, 6 and 7 are formulas of the counts and
+lengths named; no engine count enters them.
 
 **Key inputs and access mode.** The charges of a read are a function of exactly these inputs: the file bytes; the capacity,
-with both credits and its `access` (P7); and the set of recipient key identifiers the reader holds, each with its suite (P8).
-Seeds and other key material are not inputs to any charge. Two readers that hold different recipient keys for the same bytes
-and capacity may therefore debit different cryptographic charges and reach different results; each is deterministic for its
-own key set. The access mode does not change any charge. It determines when a charge is debited, because a charge waits for
-the bytes it measures to be present, and it never changes the order of the debits.
+with both credits and its `access` (P7); the validated `sealing_input` of P8 4.4, every entry with its key bytes, because the
+resolution of 9.4 (candidates and conflicts) and the first use decide which operations are performed; the validated verifier
+inputs of P6 3.3, `held_keys` in the canonical order (`trusted_keys` affects no charge, since P6-37 forbids it to affect a status);
+the registry version and the profiles that the read declares; the access request and any observation supplied by the caller;
+and, for a converter, the inputs of P9. A secret key never enters a result: a charge or a refusal carries the tag, the resource
+and the counts, and nothing of the key material. The access mode does not change any charge. It determines when a charge is
+debited, because a charge waits for the bytes it measures to be present, and it never changes the order of the debits.
+
+**Eligibility and the canonical entry.** Each debit is made at the canonical entry of its operation, after the operation is
+known to be eligible and before the operation starts. The eligibility of each operation is the test that the stage below
+makes before it:
+
+- a sealed frame is opened (tag 2) only after its steps 1 to 5 of P8 7.2 pass; its opening is debited at step 6, before the
+  decryption;
+- an unwrap (tag 1) is debited for each recipient entry that P8 9.3 admits and for which the reader holds a recipient key, in the
+  order of entries of P8 9.3, and not for an entry that is not admitted;
+- a signature verification (tag 5) is debited at step 6 of P6 6.2, after the algorithm, key-held, key-consistent and length
+  steps pass. A signature whose algorithm the reader does not perform, or whose key it does not hold, is not verified and
+  debits nothing;
+- a segment key that the reader holds directly (P8 4.4, `segment_keys`) is a candidate of P8 9.4 without any unwrap, so it debits
+  no tag-1 charge; the tag-1 charges of the recipient entries of that key are unchanged by it.
+
+Outcomes of an algorithm, suite or cipher that the reader cannot perform keep their outcomes of P2 (the unknown-suite, unknown
+algorithm and unknown cipher outcomes). Such an operation is not performed, so it debits nothing and it is not an input refusal.
 
 **Debit order and refusal.** The read holds one remaining value for each credit, initially the credit. Debits are made in this
 order:
 
-1. The canonical order of the read: the stages of P7 and P8 in the order those documents state, and within the labelling of a
-   stage the order of L1 8.3. Each charge is debited immediately before the operation it charges begins.
-2. Within one operation, labelling charges are debited in the order of items 1 to 5 above, and cryptographic charges follow in
-   the order of P8 9.4 and of P8's frame processing.
+1. The stage order of the table above. Within one stage, the charges are debited in the order of the operations of that
+   stage, and a labelling stage debits its events in the order of the walk of L1 8.3.
+2. Within one operation, its debits are made in the order the entry list of that operation gives: the unwraps of P8 9.4, then
+   the opening of P8 7.2, then the verification of P6 6.2.
 3. A debit of `c` units against a remaining value `r` succeeds when `c ≤ r`, and then `r` becomes `r − c`. The arithmetic is
    checked: a charge, or a running sum of charges of one credit, above `2^64 − 1` is a failed debit, because no credit can hold
    it.
 4. A failed debit stops the read before its operation starts. No part of that operation runs. The read reports the refusal
-   `budget` (P7, "Refusals of the read") with the resource of the failed credit (`labelling` or `cryptographic`) and the stage
-   of the operation.
+   `budget` (P7, "Refusals of the read") with the resource of the failed credit (`labelling` or `cryptographic`) and the tag of
+   the stage of the operation.
 5. The exact credit succeeds. A read whose total charge of a class equals that class's credit completes, and a total one unit
    above it fails at the debit whose charge first carries the running sum above the credit. Charges of zero never fail.
 
 An engine MAY compute the same first failing debit without executing every operation, from the charge totals of each stage and
-the canonical prefix sums, provided the refusal, its resource and its stage are the ones that the debit order gives.
+the canonical prefix sums, provided the refusal, its resource and its tag are the ones that the debit order gives.
 
 **Caller cancellation.** The caller's signal is an external event, and the read observes it at two kinds of observation points:
 immediately before each debit, and at each stage boundary of the canonical order. A read that observes the signal stops at that
@@ -117,23 +174,47 @@ with a limit `L` of `2^64 − 1` and enforces its credits through this section. 
 by a read. That refusal keeps its meaning and its requirement of a non-empty `broken_by` for an engine that declares its own `L`.
 
 **Refusal `budget` and partial information.** The refusal `budget` carries exactly two fields: `resource` (`labelling` `0`,
-`cryptographic` `1`) and `stage` (the number of the stage in the canonical order of P7 or P9). It carries no labelling
-result, no digest, no canonical map, no guarantee and no `broken_by`, and it does not wait for the search-free run of L1 (8.3).
-For a read with access `whole` it is the only result of the read after the capacity check. For a read with access `forward` or
-`sparse`, the observations the read has already reported stay as they were reported, when each of their charges was debited
-before the stop; a sparse answer already returned is one of them. Every final claim is unavailable: the labelling result, the
-content digest, the canonical map, the guarantee, the fold, the compaction and any read success. The read reports none of them,
-and it reports no partial labelling as complete.
+`cryptographic` `1`) and `stage` (the tag of the table above). It carries no labelling result, no digest, no canonical map, no
+guarantee and no `broken_by`, and it does not wait for the search-free run of L1 (8.3). For a read with access `whole` it is the
+only result of the read after the capacity check. For a read with access `forward` or `sparse`, the observations the read has
+already reported stay as they were reported, when each of their charges was debited before the stop; a sparse answer already
+returned is one of them. Every final claim is unavailable: the labelling result, the content digest, the canonical map, the
+guarantee, the fold, the compaction and any read success. The read reports none of them, and it reports no partial labelling as
+complete.
 
-**Converter.** The converter of P9 debits the same two credits, in the same order, for every labelling, compaction and read it
-performs, and it refuses with `budget` in place of the converter's `limit` and `refusal_limit`. It does not use an effectively
-unlimited L1 limit as its budget.
+**Converter.** The converter of P9 debits the same two credits, in the same order, for every labelling and compaction it
+performs, at tags 7 and 8, and it refuses with `budget` in place of the converter's `limit` and `refusal_limit`. It does not use
+an effectively unlimited L1 limit as its budget.
 
-**Determinism.** Given the file bytes, the capacity (both credits and `access`) and the set of held recipient key identifiers,
-and with no caller signal observed, every engine computes the same debits in the same order and the same first failing debit,
-and so reports the same result. The result does not depend on the algorithm, data structures, allocator, parallelism or memory
-layout of the engine. An engine that stops at a different operation under a different schedule still reports the same `budget`
-refusal with the same resource and stage for the same input and credits.
+**Determinism.** Given the inputs listed under "Key inputs and access mode", and with no caller signal observed, every engine
+computes the same debits in the same order and the same first failing debit, and so reports the same result. The result does not
+depend on the algorithm, data structures, allocator, parallelism or memory layout of the engine. An engine that stops at a
+different operation under a different schedule still reports the same `budget` refusal with the same resource and tag for the
+same invocation.
+
+## Worked examples
+
+**Cryptographic exact fit and one unit short.** A whole read of a file with one admitted recipient entry whose key the reader holds,
+one sealed frame whose ciphertext `C` is 100 bytes, and two ordinary frames each carrying one `ed25519` signature over the
+32-byte `message`. The debits, in the stage order, are:
+
+| debit | tag | `n` | charge | running sum |
+|---|---|---|---|---|
+| unwrap of the entry | 1 | 48 | 32 + 6 = 38 | 38 |
+| opening of the frame | 2 | 100 | 8 + 13 = 21 | 59 |
+| verification of the first signature | 5 | 32 | 16 + 4 = 20 | 79 |
+| verification of the second signature | 5 | 32 | 16 + 4 = 20 | 99 |
+
+The cryptographic total is `99`. With the credit `99` every debit succeeds and the remaining value is `0`. With the credit `98`,
+the first three debits succeed (remaining `19` after the verification of the first signature), and the fourth debit, whose running
+sum `99` is above `98`, fails. The read reports `budget` with resource `cryptographic` and tag `5`, and the second signature is
+not verified.
+
+**Labelling sort.** One sort of `k = 5` keys with encoded lengths `3, 9, 20, 1, 8` bytes is charged `bitlen(5) · Σ (1 + ceil(|x| / 8))`:
+`bitlen(5) = 3`, and the per-item terms are `2, 3, 4, 2, 2`, summing to `13`. The charge is `3 · 13 = 39`. The largest-length
+figure `k · bitlen(k) · (1 + ceil(20 / 8)) = 5 · 3 · 4 = 60` is not used. With a labelling credit of `39` the sort is debited and
+completes; with `38` its debit fails, and the read reports `budget` with resource `labelling` and the tag of the stage that makes the
+sort.
 
 ## Compatibility
 
@@ -144,48 +225,54 @@ refusal with the same resource and stage for the same input and credits.
   read keeps no total of limited units is replaced: a read keeps the remaining value of each credit.
 - Some reads that could previously complete under an unlimited labelling cost may acquire the refusal `budget`. Those reads are
   the ones whose charges exceed a credit.
-- L1 (L1-3 and the walk's limit), P7 (capacity, refusals and the reader's limit), P8 (the cryptographic constants table) and P9
-  (the converter), and their conformance vectors, change together.
+- L1 (L1-3 and the walk's limit), P7 (capacity, refusals and the reader's limit), P9 (the converter) and their conformance
+  vectors change together. The cryptographic constants are those of this text; P8 and P6 refer to them and add no table.
 
 ## Conformance vectors
 
 Every vector states the credits it is run under, the total charge of each class that its input requires, and, for a credit one
-unit short, the resource and stage of the refusal. The vectors are defined by the changes that adopt this GIP; this text states
+unit short, the tag and resource of the refusal. The vectors are defined by the changes that adopt this GIP; this text states
 what they must establish.
 
 - Zero credit: a guaranteed graph and a non-guaranteed graph each yield `budget` with resource `labelling` at the first debit
   that carries a non-zero charge, and neither yields a partial labelling.
 - Exact fit and one unit short: for each graph, the labelling credit equal to its total labelling charge succeeds with the
   labelled result, and the credit one unit less yields `budget`, resource `labelling`, at the stage of the first debit that
-  exceeds it. The same holds for the cryptographic credit.
+  exceeds it. The same holds for the cryptographic credit. The worked example above is one such vector.
 - Two paths: every exact-fit and one-unit-short vector is computed on a reference path that performs every debit and on an
-  optimized path that may use any faster algorithm. Both paths MUST report the same totals and the same refused stage. The
+  optimized path that may use any faster algorithm. Both paths MUST report the same totals and the same refused tag. The
   optimized path is valid only when it reproduces the figures of the schedule, not when it reproduces the result alone.
 - Algorithm invariance: a comparison sort and a radix sort of the same keys, and an arena and an individually allocated
   representation of the same entries, debit identical totals and give identical results.
+- Sort bound: a set with one large encoded value and many small ones is charged by the item lengths; its charge is at most
+  `bitlen(k)` times the sum of the items' `1 + ceil(|x| / 8)`.
 - Repeated signatures: a segment with many signatures reaches the cryptographic credit before the labelling credit when the
   verification charges are the dominant cost.
 - Sealed frames: a segment with many sealed-frame openings reaches the cryptographic credit.
-- Held keys: the same file read with two different held recipient key sets gives the totals that the schedule gives for each
-  set, and failed unwraps are included in the totals.
+- Held keys: the same file read with two different validated `sealing_input` values gives the totals that the schedule gives for
+  each, including the candidates that a conflict or an unwrap failure produces. A direct segment key that is held turns zero
+  openings into one, and the tag-2 charges show it.
+- Trusted keys: a read with the same `held_keys` and different `trusted_keys` gives the same debits and the same result.
+- Unknown suites: an unknown wrap suite, sealing cipher or signature algorithm debits nothing and keeps its P2 outcome.
 - Cancellation: a caller signal at each observation point yields `cancelled` with no labelling result; a signal observed at the
   point of a failed debit yields `cancelled`; a failed debit with no signal observed at or before its point yields `budget`.
 - Forward and sparse reads: an early `budget` refusal keeps the observations whose charges were debited before the stop and
   reports every final claim as unavailable.
 - Minimum-capacity claim: the claim is reviewed against the worst-case charge that its credits permit, by the schedule of this
-  section and not by a measurement of an engine.
+  section and not by a measurement of an engine. The claim is bounded by the charged costs; the decoded-byte and labelled-weight
+  figures are those of P7's capacity, which this GIP cites and does not change.
 
 ## Affected engines and implementation plan
 
 All six reference engines implement the charge schedule, the debit order and the refusal `budget`, and exercise the vectors above.
-The engines agree on every result, on every debit total and on every refused stage, and no engine reports a partial labelling
-as complete. The implementation lands as a normal pull request after acceptance of this GIP, and that pull request links this
+The engines agree on every result, on every debit total and on every refused tag, and no engine reports a partial labelling as
+complete. The implementation lands as a normal pull request after acceptance of this GIP, and that pull request links this
 document.
 
 ## Security and privacy considerations
 
 The complete budget bounds attacker-controlled CPU, allocation and cryptographic work, with the charges defined in units rather
-than measured. The refusal records the exhausted resource class and the stage only, not input content and not key material.
+than measured. The refusal records the exhausted resource class and the stage tag only, not input content and not key material.
 A caller's cancellation is not a property of the input, and the result it produces carries no content either.
 
 ## Migration and milestone
@@ -201,3 +288,5 @@ A reader that predates this GIP keeps its previous behaviour until it adopts the
   two engines cannot compute the same refusal.
 - **Charging the comparisons of each engine's own sort.** Rejected. A comparison sort and a radix sort of the same keys would
   debit different totals for the same input.
+- **Charging a sort by its largest item.** Rejected. One large encoded value would multiply the charge of every item in the set
+  by an arbitrarily large factor relative to the total encoded bytes.
