@@ -13,6 +13,8 @@ import cbor2
 
 from gts.v2 import (
     SecureAcceptancePolicy,
+    SecureForwardObservation,
+    SecureWholeObservation,
     encode_secure_acceptance,
     evaluate_secure_acceptance,
     secure_acceptance_checkpoint,
@@ -64,10 +66,13 @@ def _case(
     checkpoint = secure_acceptance_checkpoint(checkpoint_data, policy)
     result = evaluate_secure_acceptance(
         data,
-        read_result,
+        (
+            SecureForwardObservation(len(data), stream_end, read_result)
+            if stream_end is not None
+            else SecureWholeObservation(len(data), read_result)
+        ),
         policy,
         checkpoint,
-        stream_end=stream_end,
     )
     case: dict[str, object] = {
         "label": label,
@@ -83,6 +88,7 @@ def _case(
             "checkpoint_kind": 1,
         },
         "checkpoint": checkpoint.hex(),
+        "observed_length": len(data),
         "acceptance_result": cbor2.dumps(
             encode_secure_acceptance(result), canonical=True
         ).hex(),

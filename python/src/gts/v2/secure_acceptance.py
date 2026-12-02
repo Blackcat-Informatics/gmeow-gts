@@ -41,10 +41,10 @@ _FINDING = {
     "read_result_invalid": 16,
     "access_not_supported": 17,
     "input_not_complete": 18,
+    "checkpoint_invalid": 19,
 }
 _POLICY_FINDINGS = frozenset(
     (
-        "checkpoint_invalid",
         "required_signer_missing",
         "required_key_id_invalid",
         "required_key_id_repeated",
@@ -81,6 +81,23 @@ class SecureAcceptancePolicy:
             _FIXED_RULE,  # require the end at an authenticated commit
             _FIXED_RULE,  # exact-byte checkpoint
         ]
+
+
+@dataclass(frozen=True, slots=True)
+class SecureWholeObservation:
+    """A whole-read result bound to the number of candidate bytes it observed."""
+
+    input_length: int
+    result: object
+
+
+@dataclass(frozen=True, slots=True)
+class SecureForwardObservation:
+    """A P7 forward stream point bound to its input point and end declaration."""
+
+    input_length: int
+    end: bool
+    result: object
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,24 +139,37 @@ def secure_acceptance_checkpoint(data: bytes, policy: SecureAcceptancePolicy) ->
 
 def evaluate_secure_acceptance(
     data: bytes,
-    read_result: object,
+    observation: SecureWholeObservation | SecureForwardObservation,
     policy: SecureAcceptancePolicy,
     expected_checkpoint: bytes,
-    *,
-    stream_end: bool | None = None,
 ) -> SecureAcceptanceResult:
     """Judge one complete P7 observation against the strict acceptance policy.
 
-    ``read_result`` is the decoded P7 record. For access ``whole``, ``data`` is
-    the complete input. For access ``forward``, the record must come from a
-    stream point whose ``end`` is true and ``stream_end`` must therefore be
-    true. Sparse and nonfinal observations refuse.
+    The observation binds the decoded P7 result to the exact number of bytes
+    read. A forward observation additionally carries the stream point's ``end``
+    field. Sparse, nonfinal and length-mismatched observations refuse.
     """
     policy_failure = _policy_error(policy)
     if policy_failure is not None:
         return _refusal(policy_failure)
     if not isinstance(expected_checkpoint, bytes) or len(expected_checkpoint) != 32:
         return _refusal("checkpoint_invalid")
+
+    if isinstance(observation, SecureWholeObservation):
+        expected_access = 1
+    elif isinstance(observation, SecureForwardObservation):
+        expected_access = 2
+        if observation.end is not True:
+            return _refusal("input_not_complete")
+    else:
+        return _refusal("read_result_invalid")
+    if (
+        not isinstance(observation.input_length, int)
+        or isinstance(observation.input_length, bool)
+        or observation.input_length != len(data)
+    ):
+        return _refusal("input_not_complete")
+    read_result = observation.result
 
     try:
         record = _record(read_result, 7, "read_result")
@@ -155,14 +185,10 @@ def evaluate_secure_acceptance(
     except (TypeError, ValueError):
         return _refusal("read_result_invalid")
 
-    if access == 2:
-        if stream_end is not True:
-            return _refusal("input_not_complete")
-    elif access == 1:
-        if stream_end is False:
-            return _refusal("input_not_complete")
-    else:
+    if access not in (1, 2):
         return _refusal("access_not_supported")
+    if access != expected_access:
+        return _refusal("read_result_invalid")
 
     findings: list[AcceptanceFinding] = []
     integrity_ok = bool(segments)

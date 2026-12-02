@@ -23,6 +23,7 @@
         "checkpoint_kind": 1
       },
       "checkpoint": "9996fa3df7d1a45e0e192826ea84ee8ac32f4a043e0fb8a83335bd1b6b672664",
+      "observed_length": 446,
       "acceptance_result": "880181018101810181018101810180",
       "note": "both required signers cover every committed counted frame"
     },
@@ -45,6 +46,7 @@
         "checkpoint_kind": 1
       },
       "checkpoint": "75d7b7a54d40899003ee99d471c63ea5906e622aa38753fbb05451b25007e39d",
+      "observed_length": 344,
       "acceptance_result": "8802810181028102810181018101828307820200820258200b79463c662fe28d890dfbe7b32d86575c87ea6caa17891d3b37cbbffc3b905c8309820200820258200b79463c662fe28d890dfbe7b32d86575c87ea6caa17891d3b37cbbffc3b905c",
       "note": "the exact stripped object matches its checkpoint but one required signer is absent"
     },
@@ -67,6 +69,7 @@
         "checkpoint_kind": 1
       },
       "checkpoint": "6a58bb5adee54af470bc3f80f2ce4361d8876344ef8146effed05684d97e5897",
+      "observed_length": 446,
       "acceptance_result": "880281018101810181018101810281830e81018101",
       "note": "the earlier object remains intact and trusted but differs from the later object's checkpoint",
       "checkpoint_file": "../P6/cosign-append-commit.bin"
@@ -89,6 +92,7 @@
         "checkpoint_kind": 1
       },
       "checkpoint": "98665acd29df37d5364df99252e39cb4e1a512e796a732d250995c31aeaf6f9f",
+      "observed_length": 461,
       "acceptance_result": "8802810281018102810181018101838308820200810183048202008101830581018101",
       "note": "an ordinary frame after the authenticated commit is an uncommitted tail"
     },
@@ -110,6 +114,7 @@
         "checkpoint_kind": 1
       },
       "checkpoint": "9ca0bec19bb7806c52c9ad7cfb4788eb67a71192fd256ab9b77d55f22c22a032",
+      "observed_length": 474,
       "acceptance_result": "880281028102810281028101810185830882020081018307820200820258200b79463c662fe28d890dfbe7b32d86575c87ea6caa17891d3b37cbbffc3b905c8309820200820258200b79463c662fe28d890dfbe7b32d86575c87ea6caa17891d3b37cbbffc3b905c830581018101830c81018101",
       "note": "complete visibility with a nonzero unauthenticated suppression count is rejected"
     },
@@ -131,6 +136,7 @@
         "checkpoint_kind": 1
       },
       "checkpoint": "2a8bbd59c300177d21a349b3e5ffb1b1a3b585fbfa97a1bac584804c1f8554a9",
+      "observed_length": 9057,
       "acceptance_result": "88028102810281028102810281018d830882020181018307820201820258201290d295d2fef28b2ff25bc0eff89458de9896310a29775d72c03ca9126625e58309820201820258201290d295d2fef28b2ff25bc0eff89458de9896310a29775d72c03ca9126625e5830882020281018307820202820258201290d295d2fef28b2ff25bc0eff89458de9896310a29775d72c03ca9126625e58309820202820258201290d295d2fef28b2ff25bc0eff89458de9896310a29775d72c03ca9126625e5830882020381018307820203820258201290d295d2fef28b2ff25bc0eff89458de9896310a29775d72c03ca9126625e58309820203820258201290d295d2fef28b2ff25bc0eff89458de9896310a29775d72c03ca9126625e5830581018101830681018101830a81018101830d81018101",
       "note": "the strict policy rejects unopened sealed content and reports that dimension"
     },
@@ -153,6 +159,7 @@
         "checkpoint_kind": 1
       },
       "checkpoint": "d729cdb87ac2b6bd5e8fc199d8442906fdff9f66ac987be3cef5526bb0332f6f",
+      "observed_length": 446,
       "acceptance_result": "88028101810281028101810181018483078202008202582003ea0025b1cbede566170a260b343bf295214555cd3cbcfbc369f5cb32857d2783098202008202582003ea0025b1cbede566170a260b343bf295214555cd3cbcfbc369f5cb32857d278307820200820258200b79463c662fe28d890dfbe7b32d86575c87ea6caa17891d3b37cbbffc3b905c8309820200820258200b79463c662fe28d890dfbe7b32d86575c87ea6caa17891d3b37cbbffc3b905c",
       "note": "valid Ed25519 signatures do not satisfy a policy that permits only the composite algorithm"
     },
@@ -174,6 +181,7 @@
         "checkpoint_kind": 1
       },
       "checkpoint": "cfd11eb65a4fa88f04365f5f42031957dae5435c259dbd780c6872d2c5d29740",
+      "observed_length": 344,
       "acceptance_result": "880281028101810281018101810183830882020081018309820200820258200b79463c662fe28d890dfbe7b32d86575c87ea6caa17891d3b37cbbffc3b905c830581018101",
       "note": "cryptographic validity meets while deployment trust does not"
     },
@@ -195,6 +203,7 @@
         "checkpoint_kind": 1
       },
       "checkpoint": "eccfc7aabd2ebd51f9076e5635545a10f990f29670c5569fd31431377ec10375",
+      "observed_length": 2788,
       "acceptance_result": "880381038103810381038103810381831281018101",
       "note": "a nonfinal forward stream refuses before evaluating any security dimension",
       "stream_end": false

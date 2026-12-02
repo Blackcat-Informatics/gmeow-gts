@@ -11,9 +11,13 @@ import cbor2
 
 from gts.v2 import (
     SecureAcceptancePolicy,
+    SecureForwardObservation,
+    SecureWholeObservation,
     encode_secure_acceptance,
-    evaluate_secure_acceptance,
     secure_acceptance_checkpoint,
+)
+from gts.v2 import (
+    evaluate_secure_acceptance as _evaluate_observation,
 )
 
 VECTORS = Path(__file__).resolve().parents[2] / "vectors" / "v2"
@@ -37,6 +41,24 @@ def _policy(
     *key_ids: bytes, algorithms: tuple[int, ...] = (1,)
 ) -> SecureAcceptancePolicy:
     return SecureAcceptancePolicy(key_ids, algorithms)
+
+
+def evaluate_secure_acceptance(
+    data: bytes,
+    read_result: object,
+    policy: SecureAcceptancePolicy,
+    checkpoint: bytes,
+    *,
+    stream_end: bool | None = None,
+    observed_length: int | None = None,
+):
+    length = len(data) if observed_length is None else observed_length
+    observation = (
+        SecureForwardObservation(length, stream_end, read_result)
+        if stream_end is not None
+        else SecureWholeObservation(length, read_result)
+    )
+    return _evaluate_observation(data, observation, policy, checkpoint)
 
 
 def test_complete_exact_checkpoint_and_two_required_signers_are_accepted() -> None:
@@ -202,6 +224,24 @@ def test_nonfinal_forward_observation_refuses_before_any_security_decision() -> 
     assert result.findings[0].code == "input_not_complete"
 
 
+def test_forward_observation_length_must_equal_the_checkpointed_bytes() -> None:
+    data, read_result = _case("P7", "stream-forward-and-whole", "forward")
+    policy = _policy(KEY_B)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+        stream_end=True,
+        observed_length=len(data) - 1,
+    )
+
+    assert result.decision == "refused"
+    assert result.checkpoint == "not_evaluated"
+    assert result.findings[0].code == "input_not_complete"
+
+
 def test_sparse_observation_refuses_without_a_partial_security_decision() -> None:
     data, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
     read_result[3][-1] = 3
@@ -228,6 +268,17 @@ def test_unsupported_policy_algorithm_refuses_instead_of_failing_open() -> None:
     assert result.decision == "refused"
     assert result.cryptographic_validity == "not_evaluated"
     assert result.findings[0].code == "acceptable_algorithm_unknown"
+
+
+def test_invalid_checkpoint_input_has_its_own_refusal_finding() -> None:
+    data, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
+    policy = _policy(KEY_A, KEY_B)
+
+    result = evaluate_secure_acceptance(data, read_result, policy, b"")
+
+    assert result.decision == "refused"
+    assert result.findings[0].code == "checkpoint_invalid"
+    assert encode_secure_acceptance(result)[-1][0][0] == 19
 
 
 def test_checkpoint_preimage_is_stable() -> None:
@@ -261,6 +312,7 @@ def test_recorded_secure_acceptance_cases_match_the_algorithm() -> None:
             policy,
             expected_checkpoint,
             stream_end=case.get("stream_end"),
+            observed_length=case["observed_length"],
         )
 
         assert cbor2.dumps(encode_secure_acceptance(result), canonical=True) == (
