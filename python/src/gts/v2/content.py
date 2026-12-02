@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Whole-input graph and blob content reading for GTS v2."""
 
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal, cast
@@ -12,6 +13,7 @@ from ._fold_record_lines import record_bodies
 from ._labelling_result import ComponentStatistics, InputStatistics
 from ._labelling_structure import Diagnostic
 from ._read_coverage import SegmentCoverage, file_coverage
+from ._zstd import reference_encoder_available
 from .authentication import (
     AuthenticationFrame,
     SegmentAuthentication,
@@ -37,10 +39,11 @@ from .canonical_check import (
     checked,
 )
 from .canonical_labelling import BlankOrigin, check_canonical_labelling
+from .canonical_storage import storage_verified
 from .canonical_structure import StructureFold, StructureItem, check_structure
 from .compaction import CompactionResult, CompactionSource, ReadCoverage
 from .compaction import compact as compact_fold
-from .dictionary import TermDictionary, TermPool, TermResolution
+from .dictionary import RowResolution, TermDictionary, TermPool, TermResolution
 from .fold_labelling import (
     FoldLabellingBudget,
     FoldLabellingRefused,
@@ -66,7 +69,7 @@ from .record_fold import (
     fold_records,
 )
 from .records import BlobReference, decode_bindings, decode_suppression
-from .rows import DecodedRows, Row
+from .rows import DecodedRows, QuadRow, Row
 from .signatures import SignatureVerifier
 from .terms import (
     BlankTerm,
@@ -315,6 +318,7 @@ class _GraphResult:
     dictionaries: dict[int, TermDictionary]
     lines: LineResult
     values: frozenset[tuple[int, TypedValue]]
+    predicates: tuple[tuple[int, int], ...]
 
     def with_records(
         self,
@@ -847,6 +851,7 @@ def _fold_graph(
     pool = TermPool()
     lines = LineFold()
     typed_values: set[tuple[int, TypedValue]] = set()
+    occurrences: Counter[int] = Counter()
     missing: set[ValueReference] = set()
     dictionaries: dict[int, TermDictionary] = {}
     state = (
@@ -876,6 +881,10 @@ def _fold_graph(
                     ContentFinding(ordinal, event.position, code)
                     for code in sorted(result.findings)
                 )
+            if isinstance(result, RowResolution):
+                occurrences.update(
+                    row.predicate for row in result.accepted if isinstance(row, QuadRow)
+                )
             if not isinstance(result, TermResolution):
                 continue
             typed_values.update(result.values)
@@ -903,7 +912,13 @@ def _fold_graph(
                             ordinal, event.position, "missing_dependency", "value"
                         )
                     )
-    return _GraphResult(pool, dictionaries, lines.result(), frozenset(typed_values))
+    return _GraphResult(
+        pool,
+        dictionaries,
+        lines.result(),
+        frozenset(typed_values),
+        tuple(sorted(occurrences.items())),
+    )
 
 
 def _labelling_report(labelled: LabelledFold) -> LabellingReport:
@@ -984,6 +999,7 @@ def _canonical_levels(
     labelled: LabelledFold | None,
     origins: Iterable[BlankOrigin],
     findings: Iterable[ContentFinding],
+    encoded: bytes | None,
 ) -> CanonicalResult:
     opener = wire.opener.value
     assert not isinstance(opener, WireError)
@@ -1095,11 +1111,28 @@ def _canonical_levels(
         True,
         checked(structure, structure_reason),
         checked(labelling, labelling_reason),
-        CheckState(
-            "unchecked", "exceeds_capacity" if refused_payloads else "encoder_not_held"
-        ),
+        _storage_state(wire, encoded, refused_payloads=bool(refused_payloads)),
         difference,
     )
+
+
+def _storage_state(
+    segment: WireSegment, encoded: bytes | None, *, refused_payloads: bool
+) -> CheckState:
+    """The storage level of a claimed segment read whole (P7-19, P7-20).
+
+    ``encoded`` is the input of the read when the reader holds the reference
+    encoder, and ``None`` when it does not. A capacity rule gives ``unchecked`` with
+    ``exceeds_capacity``. A stored form that differs from its canonical bytes is the
+    check state ``failed``, which ``read_encoding`` writes as ``differs``.
+    """
+    if refused_payloads:
+        return CheckState("unchecked", "exceeds_capacity")
+    if encoded is None:
+        return CheckState("unchecked", "encoder_not_held")
+    if storage_verified(encoded, segment):
+        return CheckState("verified")
+    return CheckState("failed")
 
 
 def _own_labelling(
@@ -1112,6 +1145,7 @@ def _own_labelling(
     budget: FoldLabellingBudget,
     findings: list[ContentFinding],
     segment_findings_at: int,
+    encoded: bytes | None,
 ) -> tuple[LabellingReport | None, CanonicalResult]:
     wire_segment = wire.segments[ordinal]
     claimed = _claims_canonical(wire_segment)
@@ -1161,7 +1195,11 @@ def _own_labelling(
         )
         findings.extend(
             ContentFinding(ordinal, closing.position, "index_claim_failed", reason)
-            for reason in closing.disagrees(statistics, labelled.content_digest)
+            for reason in closing.disagrees(
+                statistics,
+                graph.predicates,
+                labelled.content_digest,
+            )
         )
     if not claimed:
         return report, NOT_CLAIMED
@@ -1178,6 +1216,7 @@ def _own_labelling(
         labelled,
         _blank_origins(segment, graph.dictionaries[ordinal]),
         own_findings,
+        encoded,
     )
     return report, canonical
 
@@ -1188,6 +1227,7 @@ def read_content(
     *,
     verifier: SignatureVerifier | None = None,
     first_and_second: bool = True,
+    holds_reference_encoder: bool = False,
 ) -> ContentRead:
     """Read wire bytes and fold the supported graph and blob content.
 
@@ -1197,7 +1237,20 @@ def read_content(
     ``first_and_second`` is passed to ``read_wire`` and defaults to true: a
     first-generation input is reported as a ``first_generation`` decision for
     the legacy reader. With false it is refused as ``unsupported_generation``.
+
+    ``holds_reference_encoder`` defaults to false: the storage level of a claimed
+    segment is then ``unchecked`` with ``encoder_not_held``. With true the reader
+    compares the stored bytes of each claimed segment with the canonical bytes and
+    reports ``verified`` or ``failed`` (the ``differs`` of P7 4.4).
+
+    Raises ``ValueError`` when ``holds_reference_encoder`` is true and this runtime
+    does not run the reference encoder of P7 4.4.
     """
+    if holds_reference_encoder and not reference_encoder_available():
+        raise ValueError(
+            "holds_reference_encoder requires the reference encoder of P7 4.4: "
+            "libzstd 1.5.7 on x86-64"
+        )
     wire = read_wire(
         data,
         items_per_read=capacity.items_per_read,
@@ -1350,6 +1403,7 @@ def read_content(
                 labelling_budget,
                 findings,
                 segment_findings_at,
+                data if holds_reference_encoder else None,
             )
             own_reports[ordinal] = report
             canonical_reports[ordinal] = canonical

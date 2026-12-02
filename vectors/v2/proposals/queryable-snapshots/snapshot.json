@@ -2,7 +2,7 @@
  "name": "snapshot/spog-public",
  "section": "GIP queryable snapshots",
  "status": "built and matches",
- "note": "one public state, one snapshot of its visible projection in the order spog, and the strongest result of three subject lookups; blocks are named by their unit digest",
+ "note": "one public state, one snapshot of its visible projection in the order spog, and the strongest result of four subject lookups; blocks are named by their unit digest",
  "cases": [
   {
    "label": "certify",
@@ -201,7 +201,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -279,7 +279,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -346,7 +346,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -376,6 +376,40 @@
      "http_range": "bytes=253-515",
      "served": false,
      "block": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611"
+    }
+   ]
+  },
+  {
+   "label": "withheld-trailer",
+   "note": "the holder withholds the trailer: the reader cannot read the last 33 bytes, so the result is incomplete with no row, names the pin as the one missing block with the reason withheld, and has no evidence; the transcript records the suffix request with served false and no offset",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [],
+    "trailer_withheld": true
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "84038081825820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f80180",
+   "outcome": "incomplete/withheld",
+   "rows_plain": [],
+   "evidence": [],
+   "transcript": [
+    {
+     "range": [
+      null,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": false,
+     "block": null
     }
    ]
   }

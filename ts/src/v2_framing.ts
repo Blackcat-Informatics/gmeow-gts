@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 import { isUtf8 } from "node:buffer";
+import { signatureOrderKey } from "./v2_decoder.js";
 import {
     checkLink,
     checkStored,
@@ -627,6 +628,7 @@ function checkSignatures(
     const h = typedHead(item, 0, 4);
     let previous: Uint8Array | undefined;
     for (const signature of children(item, h.end)) {
+        let valueLength = 0;
         checkRecord(
             signature,
             (field) => {
@@ -636,12 +638,15 @@ function checkSignatures(
                 }
             },
             digestField,
-            bytesField,
+            (field) => {
+                valueLength = bytesField(field).length;
+            },
         );
-        if (previous !== undefined && compareBytes(previous, signature) >= 0) {
+        const orderKey = signatureOrderKey(signature, valueLength);
+        if (previous !== undefined && compareBytes(previous, orderKey) >= 0) {
             throw new EnvelopeError("unordered_or_repeated");
         }
-        previous = signature;
+        previous = orderKey;
     }
     if (parity && h.value !== 0n)
         throw new EnvelopeError("forbidden_combination");

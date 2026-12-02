@@ -6,7 +6,7 @@
 ## 0. Scope
 
 This is an informative document of the specification of format generation `2`. It states no requirement of the format. The
-sixteen normative documents govern, and where this document and they differ, they are right.
+seventeen normative documents govern, and where this document and they differ, they are right.
 
 The document says what adoption of the generation needs beyond the text: the measurements to make, the register of the
 evidence, the evidence that programs written apart from one another give, the review of the cryptography, the order of
@@ -250,7 +250,7 @@ smaller stated capacity conforms, and a program publishes its `capacity` in its 
 
 ## 3. The evidence register
 
-The sixteen documents hold rules, definitions, registries and worked examples. They hold no proof, rationale or measurement.
+The seventeen documents hold rules, definitions, registries and worked examples. They hold no proof, rationale or measurement.
 The evidence for their claims is kept beside them, with its version, and each record is traceable.
 
 A record of the register has:
@@ -289,7 +289,7 @@ It is the program that builds the corpus and gives the expected result of every 
 
 ### 4.2 Two readers and one writer
 
-- Write two readers, each from the text of the sixteen documents alone. Neither author reads the source of the other
+- Write two readers, each from the text of the seventeen documents alone. Neither author reads the source of the other
   program or of the program that builds the corpus.
 - Write one canonical writer (the construction and the compaction of `P7`, "The canonical form") from the text alone, by an
   author who did not write the program that builds the corpus.
@@ -390,7 +390,7 @@ What it informs: whether a consumer can rely on the name of an access for what a
 ### 4.8 The values of the worked examples
 
 Compute again every value that a worked example prints, with a program that shares no code with the program that produced
-it: every digest and identifier (BLAKE3 under each context); every byte string of `P1` to `P9` and of the profiles; the
+it: every digest and identifier (BLAKE3 under each context); every byte string of `P1` to `P10` and of the profiles; the
 signatures of `P6`; the conversion of `P9` with its proof; the key schedule, the ciphertext and the padding of `P8`; and one
 complete encapsulation and decapsulation of the key wrap from a recipient seed. Record for each example which program
 computed it again, and list the examples that only one program has produced.
@@ -399,7 +399,7 @@ What it informs: whether an author of a program can use an example as a test.
 
 ### 4.9 A complete reading of every part
 
-Have every one of the sixteen documents read in full by a person who did not write it, with the other parts at hand. A
+Have every one of the seventeen documents read in full by a person who did not write it, with the other parts at hand. A
 reading by search finds the passages that a question names; it does not find a second statement of one rule in another part.
 The reading records, for each part, that it was read whole and by whom, and each pair of passages that state one rule in two
 ways.
@@ -475,12 +475,23 @@ primitives alone:
 The review states, for each claim of `P6` and `P8` and for each assumption that they name, whether the argument is complete.
 Its record enters the evidence register.
 
+Registry version `2` is deliberately forward-looking: its X-Wing operations are pinned to the pre-standard revision
+`draft-connolly-cfrg-xwing-kem-11`. Adoption records that maturity explicitly and does not present the stable GTS assignment as
+evidence that the external standards process is complete. When a final X-Wing specification appears, the evidence register
+records the byte-and-parameter comparison required by `P2`. Exact equivalence preserves the meaning of version `2`; any
+difference is evaluated only through a new registry version. A security defect in revision 11 instead invokes an accepted
+withdrawal proposal under `P2` section 9a: writers implementing that later registry version stop producing the affected suite,
+while readers retain revision 11 semantics for existing version `2` files. Stable interpretation of those files is not
+permission for new writes after withdrawal. A deployment checks the assignment log in `P2` section 9a for the authoritative
+withdrawn status. Before that row lands, the deployment's security-response policy decides whether to suspend new writes; an
+interim suspension changes neither the registry status nor the interpretation of existing files.
+
 What it informs: whether the assurances that the text states are those that the construction gives.
 
 ## 6. The order of implementation
 
 The roadmap is derived from the identifiers of the requirements. It is a table with one row for each numbered requirement
-of the sixteen documents. A row holds:
+of the seventeen documents. A row holds:
 
 - the requirement: its identifier;
 - the actor that the requirement names (a reader, a writer, a verifier, a consumer, an implementation and the others);
@@ -513,38 +524,26 @@ and closed before the stage ends.
 
 ## 7. Decisions kept, and their reasons
 
-### 7.1 Deterministic signing
+### 7.1 Signing modes
 
-The format has one signing rule: a writer signs deterministically (`P6`, "Signing"). A verifier cannot tell a deterministic
-signature from a hedged one, and no result of reading depends on the rule.
+The writer defaults to hedged composite signing (`P6`, "Signing"). Its ML-DSA half uses fresh randomness for each signature,
+which facilitates fault-attack and side-channel countermeasures. Ed25519 remains deterministic by its algorithm. Verification,
+identifiers, roots and content digests do not depend on the signing mode.
 
-What the rule gives:
+Deterministic composite signing is an explicit writer configuration for byte-reproducible fixtures, controlled rebuilds and
+deployments that deliberately do not use an approved random-bit generator. It is never selected because the random source
+failed. A byte-reproducible caller chooses that mode before signing; a caller that uses the ordinary production configuration
+receives hedged signatures and does not compare their bytes between runs.
 
-- a key that signs the same frame again makes the same record. A `signatures` list holds no record twice, and a writer adds
-  no signature equal to one already present (`P6`, "The signature record" and "Co-signing and pinning"), so signing again in
-  a storage rewrite or after a restore does not grow the list. Under hedged signing each act of signing gives another record
-  of the same key;
-- a signature can be reproduced from the key and the file, so a signer, an auditor that holds the key and a test vector
-  agree byte for byte;
-- signing needs no random source, so a weak or repeated one cannot leak the key;
-- one rule serves production and test vectors, so the format has one signing procedure and not a second one that exists
-  only for vectors.
+A deployment records the selected configuration in its signing audit when that fact matters. The file cannot prove it: the
+signature has no mode marker and the verifier accepts both forms by the same procedure. An external record of the mode has only
+the authority and custody that its own system supplies.
 
-What it costs: FIPS 204, section 3.4, states that fault attacks and side channels are harder to mitigate without randomness
-(`P6`, "What a signature binds and authenticates"). Identity does not need the rule: no identifier, root or content digest
-holds a signature.
-
-What a deployment does:
-
-- it relies on the verification before writing that the format requires of a writer (`P6`, "Signing"): a signature that a
-  fault makes invalid is not written;
-- a signer that an adversary can reach physically, or whose power or timing the adversary can observe, runs in hardware that
-  has its own countermeasures (a security module with masked or redundant arithmetic) and that is validated for the
-  deterministic variant;
-- a deployment that cannot meet that, and has to sign hedged, is outside the signing rule and says so where it states its
-  claim. Its signatures verify, and its files differ from those of a conforming writer only in the signature bytes.
-
-A change to a hedged rule is a change of the one signing rule, by proposal, in a later registry version.
+A repeated deterministic signature of one key and subject has the same bytes. Repeated hedged signatures normally differ, but
+each remains a signature of the same subject and key. A writer still writes at most one record of an algorithm and key identifier
+on a frame (`P6`, "The signature record"). A writer whose hedged signing fails writes nothing for that frame and never produces a deterministic signature
+instead. Where the randomness source is an approved platform CSPRNG that terminates the process on failure (`P6`, P6-30), that
+termination is the failure outcome: the file keeps its last completely emitted frame, and the writer's documentation states it.
 
 ### 7.2 Recipe units stay in their segment
 

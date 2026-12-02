@@ -1,0 +1,178 @@
+{
+ "name": "snapshot/spog-public/ranges",
+ "status": "external-layout experiment outside native snapshot conformance",
+ "note": "the byte ranges each query reads, one request per block in the order of the procedure (4.9, 4.11), kept apart from the result and the evidence. Coalescing requests is a transport choice and changes this file, never the evidence. The trailer is a suffix range; `resolved` is its offset and length in the object, or null when a withheld trailer leaves the offset unknown.",
+ "snapshot_file": "snapshot.bin",
+ "snapshot_length": 1290,
+ "cases": [
+  {
+   "label": "hit",
+   "reads": [
+    {
+     "kind": "trailer",
+     "http_range": "bytes=-33",
+     "resolved": [
+      1257,
+      33
+     ],
+     "block": null,
+     "served": true
+    },
+    {
+     "kind": "manifest",
+     "http_range": "bytes=1104-1256",
+     "resolved": [
+      1104,
+      153
+     ],
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+     "served": true
+    },
+    {
+     "kind": "directory",
+     "http_range": "bytes=793-1103",
+     "resolved": [
+      793,
+      311
+     ],
+     "block": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624",
+     "served": true
+    },
+    {
+     "kind": "page",
+     "http_range": "bytes=0-252",
+     "resolved": [
+      0,
+      253
+     ],
+     "block": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a",
+     "served": true
+    },
+    {
+     "kind": "page",
+     "http_range": "bytes=253-515",
+     "resolved": [
+      253,
+      263
+     ],
+     "block": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+     "served": true
+    }
+   ],
+   "requests": 5,
+   "bytes_requested": 1013,
+   "bytes_served": 1013
+  },
+  {
+   "label": "absent-neighbour",
+   "reads": [
+    {
+     "kind": "trailer",
+     "http_range": "bytes=-33",
+     "resolved": [
+      1257,
+      33
+     ],
+     "block": null,
+     "served": true
+    },
+    {
+     "kind": "manifest",
+     "http_range": "bytes=1104-1256",
+     "resolved": [
+      1104,
+      153
+     ],
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+     "served": true
+    },
+    {
+     "kind": "directory",
+     "http_range": "bytes=793-1103",
+     "resolved": [
+      793,
+      311
+     ],
+     "block": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624",
+     "served": true
+    },
+    {
+     "kind": "page",
+     "http_range": "bytes=253-515",
+     "resolved": [
+      253,
+      263
+     ],
+     "block": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+     "served": true
+    }
+   ],
+   "requests": 4,
+   "bytes_requested": 760,
+   "bytes_served": 760
+  },
+  {
+   "label": "absent-withheld",
+   "reads": [
+    {
+     "kind": "trailer",
+     "http_range": "bytes=-33",
+     "resolved": [
+      1257,
+      33
+     ],
+     "block": null,
+     "served": true
+    },
+    {
+     "kind": "manifest",
+     "http_range": "bytes=1104-1256",
+     "resolved": [
+      1104,
+      153
+     ],
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+     "served": true
+    },
+    {
+     "kind": "directory",
+     "http_range": "bytes=793-1103",
+     "resolved": [
+      793,
+      311
+     ],
+     "block": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624",
+     "served": true
+    },
+    {
+     "kind": "page",
+     "http_range": "bytes=253-515",
+     "resolved": [
+      253,
+      263
+     ],
+     "block": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+     "served": false
+    }
+   ],
+   "requests": 4,
+   "bytes_requested": 760,
+   "bytes_served": 497
+  },
+  {
+   "label": "withheld-trailer",
+   "reads": [
+    {
+     "kind": "trailer",
+     "http_range": "bytes=-33",
+     "resolved": null,
+     "block": null,
+     "served": false
+    }
+   ],
+   "requests": 1,
+   "bytes_requested": 33,
+   "bytes_served": 0
+  }
+ ]
+}

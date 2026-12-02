@@ -1,0 +1,454 @@
+{
+ "name": "snapshot/blank-nodes",
+ "section": "GIP queryable snapshots",
+ "status": "built and matches",
+ "note": "a source with blank nodes, nested triple terms and two named graphs: the blank node x occurs in the default graph and in the graphs g1 and g2, as a subject and as an object, and inside a nested triple term; the label of a blank node is the label of the canonical source, so one node has one label in every graph",
+ "cases": [
+  {
+   "label": "certify",
+   "note": "the construction applied to the state of blank-nodes/source.bin with the projection visible, the audience public and the layout [2, 16]",
+   "source_file": "blank-nodes/source.bin",
+   "snapshot_file": "blank-nodes/snapshot.bin",
+   "inputs": {
+    "projection": "visible",
+    "audience": "public",
+    "page_rows": 2,
+    "fanout": 16
+   },
+   "result": {
+    "outcome": "certified",
+    "source_state": "95f37b284259fa8208aaafa368b71f5aa90c569f5537af2d55718346968f543b",
+    "dataset_digest": "6593a73bd35c8d029af1730a3bd6a791660ace10b3b53da98defa3dffcfdad64",
+    "quad_count": 8,
+    "empty_graphs_plain": [
+     "<https://example.org/h>"
+    ],
+    "snapshot_identity": "d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87",
+    "snapshot_length": 1366,
+    "manifest": "8901018201582095f37b284259fa8208aaafa368b71f5aa90c569f5537af2d55718346968f543b8201018101820858206593a73bd35c8d029af1730a3bd6a791660ace10b3b53da98defa3dffcfdad648182017568747470733a2f2f6578616d706c652e6f72672f688202108183010183582091a829bcd24a8f5dc8e970ba05205c9bd9218ea834594c51938109dbba3aa3d81902c41901d8"
+   },
+   "blocks": [
+    {
+     "kind": "page",
+     "identity": "e57082bdd94001609e4422ec3c1f252ec83670bfc36d0a9eb724a2b3bf2fb277",
+     "offset": 0,
+     "length": 186,
+     "rows": 2,
+     "lower_plain": null
+    },
+    {
+     "kind": "page",
+     "identity": "91180bf488aca99172c5ffe53dd8b6b3a75026c6fbbf73b9384c8e1d40ac327c",
+     "offset": 186,
+     "length": 242,
+     "rows": 2,
+     "lower_plain": [
+      "<https://example.org/a>",
+      "<https://example.org/p3>",
+      "<<( _:02 <https://example.org/p1> <<( <https://example.org/b> <https://example.org/p1> <https://example.org/c> )>> )>>",
+      "default"
+     ]
+    },
+    {
+     "kind": "page",
+     "identity": "5583293883ae6ff01ffa51a9a789d72c140d2460e6a4a20fa09445f475e01f46",
+     "offset": 428,
+     "length": 115,
+     "rows": 2,
+     "lower_plain": [
+      "_:00",
+      "<https://example.org/p1>",
+      "<https://example.org/a>",
+      "default"
+     ]
+    },
+    {
+     "kind": "page",
+     "identity": "92dd2598733028601a8608cbd13ba5d044c77fcdde4658a74d2008dc707df15d",
+     "offset": 543,
+     "length": 165,
+     "rows": 2,
+     "lower_plain": [
+      "_:02",
+      "<https://example.org/p2>",
+      "<https://example.org/c>",
+      "<https://example.org/g1>"
+     ]
+    },
+    {
+     "kind": "directory",
+     "identity": "91a829bcd24a8f5dc8e970ba05205c9bd9218ea834594c51938109dbba3aa3d8",
+     "offset": 708,
+     "length": 472,
+     "rows": 8,
+     "lower_plain": null
+    },
+    {
+     "kind": "manifest",
+     "identity": "d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87",
+     "offset": 1180,
+     "length": 153,
+     "rows": 8,
+     "lower_plain": null
+    }
+   ],
+   "quads_plain": [
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p1>",
+     "_:02",
+     "default"
+    ],
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p3>",
+     "<<( <https://example.org/b> <https://example.org/p1> <https://example.org/c> )>>",
+     "default"
+    ],
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p3>",
+     "<<( _:02 <https://example.org/p1> <<( <https://example.org/b> <https://example.org/p1> <https://example.org/c> )>> )>>",
+     "default"
+    ],
+    [
+     "<https://example.org/s>",
+     "<https://example.org/p2>",
+     "_:02",
+     "<https://example.org/g2>"
+    ],
+    [
+     "_:00",
+     "<https://example.org/p1>",
+     "<https://example.org/a>",
+     "default"
+    ],
+    [
+     "_:02",
+     "<https://example.org/p1>",
+     "<https://example.org/e>",
+     "default"
+    ],
+    [
+     "_:02",
+     "<https://example.org/p2>",
+     "<https://example.org/c>",
+     "<https://example.org/g1>"
+    ],
+    [
+     "_:02",
+     "<https://example.org/p2>",
+     "<https://example.org/d>",
+     "<https://example.org/g2>"
+    ]
+   ]
+  },
+  {
+   "label": "hit-iri",
+   "note": "the subject a: its rows hold a blank node as an object, a triple term and a triple term that holds a blank node and another triple term, and the result is exact",
+   "input_file": "blank-nodes/snapshot.bin",
+   "read": {
+    "pin": "d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f61810181018101",
+    "bound_plain": [
+     "<https://example.org/a>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8301838482017568747470733a2f2f6578616d706c652e6f72672f6182017668747470733a2f2f6578616d706c652e6f72672f70318203410281018482017568747470733a2f2f6578616d706c652e6f72672f6182017668747470733a2f2f6578616d706c652e6f72672f7033840482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f6381018482017568747470733a2f2f6578616d706c652e6f72672f6182017668747470733a2f2f6578616d706c652e6f72672f703384048203410282017668747470733a2f2f6578616d706c652e6f72672f7031840482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f638101845820d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87582091a829bcd24a8f5dc8e970ba05205c9bd9218ea834594c51938109dbba3aa3d85820e57082bdd94001609e4422ec3c1f252ec83670bfc36d0a9eb724a2b3bf2fb277582091180bf488aca99172c5ffe53dd8b6b3a75026c6fbbf73b9384c8e1d40ac327c",
+   "outcome": "exact",
+   "rows_plain": [
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p1>",
+     "_:02",
+     "default"
+    ],
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p3>",
+     "<<( <https://example.org/b> <https://example.org/p1> <https://example.org/c> )>>",
+     "default"
+    ],
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p3>",
+     "<<( _:02 <https://example.org/p1> <<( <https://example.org/b> <https://example.org/p1> <https://example.org/c> )>> )>>",
+     "default"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87"
+    },
+    {
+     "kind": "directory",
+     "identity": "91a829bcd24a8f5dc8e970ba05205c9bd9218ea834594c51938109dbba3aa3d8"
+    },
+    {
+     "kind": "page",
+     "identity": "e57082bdd94001609e4422ec3c1f252ec83670bfc36d0a9eb724a2b3bf2fb277"
+    },
+    {
+     "kind": "page",
+     "identity": "91180bf488aca99172c5ffe53dd8b6b3a75026c6fbbf73b9384c8e1d40ac327c"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1333,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1180,
+      153
+     ],
+     "http_range": "bytes=1180-1332",
+     "served": true,
+     "block": "d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87"
+    },
+    {
+     "range": [
+      708,
+      472
+     ],
+     "http_range": "bytes=708-1179",
+     "served": true,
+     "block": "91a829bcd24a8f5dc8e970ba05205c9bd9218ea834594c51938109dbba3aa3d8"
+    },
+    {
+     "range": [
+      0,
+      186
+     ],
+     "http_range": "bytes=0-185",
+     "served": true,
+     "block": "e57082bdd94001609e4422ec3c1f252ec83670bfc36d0a9eb724a2b3bf2fb277"
+    },
+    {
+     "range": [
+      186,
+      242
+     ],
+     "http_range": "bytes=186-427",
+     "served": true,
+     "block": "91180bf488aca99172c5ffe53dd8b6b3a75026c6fbbf73b9384c8e1d40ac327c"
+    }
+   ]
+  },
+  {
+   "label": "hit-blank",
+   "note": "the subject is the blank node x, which stands in three graphs: the rows from the default graph and from g1 and g2 are returned once each",
+   "input_file": "blank-nodes/snapshot.bin",
+   "read": {
+    "pin": "d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282034102810181018101",
+    "bound_plain": [
+     "_:02"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "830183848203410282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f658101848203410282017668747470733a2f2f6578616d706c652e6f72672f703282017568747470733a2f2f6578616d706c652e6f72672f63820282017668747470733a2f2f6578616d706c652e6f72672f6731848203410282017668747470733a2f2f6578616d706c652e6f72672f703282017568747470733a2f2f6578616d706c652e6f72672f64820282017668747470733a2f2f6578616d706c652e6f72672f6732845820d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87582091a829bcd24a8f5dc8e970ba05205c9bd9218ea834594c51938109dbba3aa3d858205583293883ae6ff01ffa51a9a789d72c140d2460e6a4a20fa09445f475e01f46582092dd2598733028601a8608cbd13ba5d044c77fcdde4658a74d2008dc707df15d",
+   "outcome": "exact",
+   "rows_plain": [
+    [
+     "_:02",
+     "<https://example.org/p1>",
+     "<https://example.org/e>",
+     "default"
+    ],
+    [
+     "_:02",
+     "<https://example.org/p2>",
+     "<https://example.org/c>",
+     "<https://example.org/g1>"
+    ],
+    [
+     "_:02",
+     "<https://example.org/p2>",
+     "<https://example.org/d>",
+     "<https://example.org/g2>"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87"
+    },
+    {
+     "kind": "directory",
+     "identity": "91a829bcd24a8f5dc8e970ba05205c9bd9218ea834594c51938109dbba3aa3d8"
+    },
+    {
+     "kind": "page",
+     "identity": "5583293883ae6ff01ffa51a9a789d72c140d2460e6a4a20fa09445f475e01f46"
+    },
+    {
+     "kind": "page",
+     "identity": "92dd2598733028601a8608cbd13ba5d044c77fcdde4658a74d2008dc707df15d"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1333,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1180,
+      153
+     ],
+     "http_range": "bytes=1180-1332",
+     "served": true,
+     "block": "d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87"
+    },
+    {
+     "range": [
+      708,
+      472
+     ],
+     "http_range": "bytes=708-1179",
+     "served": true,
+     "block": "91a829bcd24a8f5dc8e970ba05205c9bd9218ea834594c51938109dbba3aa3d8"
+    },
+    {
+     "range": [
+      428,
+      115
+     ],
+     "http_range": "bytes=428-542",
+     "served": true,
+     "block": "5583293883ae6ff01ffa51a9a789d72c140d2460e6a4a20fa09445f475e01f46"
+    },
+    {
+     "range": [
+      543,
+      165
+     ],
+     "http_range": "bytes=543-707",
+     "served": true,
+     "block": "92dd2598733028601a8608cbd13ba5d044c77fcdde4658a74d2008dc707df15d"
+    }
+   ]
+  },
+  {
+   "label": "hit-nested-triple",
+   "note": "the subject a, the predicate p3 and the object the nested triple term that holds a blank node: a bound term of tag 4 and depth 2 selects exactly one row",
+   "input_file": "blank-nodes/snapshot.bin",
+   "read": {
+    "pin": "d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f61820282017668747470733a2f2f6578616d706c652e6f72672f7033820284048203410282017668747470733a2f2f6578616d706c652e6f72672f7031840482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f638101",
+    "bound_plain": [
+     "<https://example.org/a>",
+     "<https://example.org/p3>",
+     "<<( _:02 <https://example.org/p1> <<( <https://example.org/b> <https://example.org/p1> <https://example.org/c> )>> )>>"
+    ],
+    "bound_slots": [
+     "subject",
+     "predicate",
+     "object"
+    ]
+   },
+   "result": "8301818482017568747470733a2f2f6578616d706c652e6f72672f6182017668747470733a2f2f6578616d706c652e6f72672f703384048203410282017668747470733a2f2f6578616d706c652e6f72672f7031840482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f638101845820d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87582091a829bcd24a8f5dc8e970ba05205c9bd9218ea834594c51938109dbba3aa3d85820e57082bdd94001609e4422ec3c1f252ec83670bfc36d0a9eb724a2b3bf2fb277582091180bf488aca99172c5ffe53dd8b6b3a75026c6fbbf73b9384c8e1d40ac327c",
+   "outcome": "exact",
+   "rows_plain": [
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p3>",
+     "<<( _:02 <https://example.org/p1> <<( <https://example.org/b> <https://example.org/p1> <https://example.org/c> )>> )>>",
+     "default"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87"
+    },
+    {
+     "kind": "directory",
+     "identity": "91a829bcd24a8f5dc8e970ba05205c9bd9218ea834594c51938109dbba3aa3d8"
+    },
+    {
+     "kind": "page",
+     "identity": "e57082bdd94001609e4422ec3c1f252ec83670bfc36d0a9eb724a2b3bf2fb277"
+    },
+    {
+     "kind": "page",
+     "identity": "91180bf488aca99172c5ffe53dd8b6b3a75026c6fbbf73b9384c8e1d40ac327c"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1333,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1180,
+      153
+     ],
+     "http_range": "bytes=1180-1332",
+     "served": true,
+     "block": "d8a6d9a60e40bf407b29189784afd96356b308ff102c12f68b06ab5e189f6b87"
+    },
+    {
+     "range": [
+      708,
+      472
+     ],
+     "http_range": "bytes=708-1179",
+     "served": true,
+     "block": "91a829bcd24a8f5dc8e970ba05205c9bd9218ea834594c51938109dbba3aa3d8"
+    },
+    {
+     "range": [
+      0,
+      186
+     ],
+     "http_range": "bytes=0-185",
+     "served": true,
+     "block": "e57082bdd94001609e4422ec3c1f252ec83670bfc36d0a9eb724a2b3bf2fb277"
+    },
+    {
+     "range": [
+      186,
+      242
+     ],
+     "http_range": "bytes=186-427",
+     "served": true,
+     "block": "91180bf488aca99172c5ffe53dd8b6b3a75026c6fbbf73b9384c8e1d40ac327c"
+    }
+   ]
+  }
+ ]
+}

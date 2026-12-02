@@ -11,10 +11,13 @@ import cbor2
 import pytest
 import zstandard
 
+from gts.v2 import typed_file
 from gts.v2._content import ContentError
+from gts.v2._zstd import reference_encoder_available
 from gts.v2.content import ContentCapacity, read_content
 from gts.v2.dictionary import Blank
 from gts.v2.frame import (
+    _PARITY,
     Frame,
     _identifier,
     _payload_digest,
@@ -23,7 +26,12 @@ from gts.v2.frame import (
 )
 from gts.v2.header import Header, Lineage, decode_header
 from gts.v2.index import check_index_payload
+from gts.v2.index_claims import IndexStatistics
+from gts.v2.items import encode_locator, encode_offsets
+from gts.v2.parity_write import _place_parity
 from gts.v2.range import RangeAccumulator
+from gts.v2.read_encoding import encode_file
+from gts.v2.reader import read_wire
 from gts.v2.rebuild import unit_digest
 from gts.v2.rows import QuadRow, encode_rows
 from gts.v2.signatures import HeldKey, SignatureVerifier
@@ -130,6 +138,33 @@ def _labelling_refusals(file_result: list):
 
 
 @pytest.mark.parametrize(
+    "name",
+    [
+        "finding__exceeds_capacity__total_rebuilt",
+        "finding__exceeds_capacity__total_formed",
+    ],
+)
+def test_a_refusal_by_a_read_total_carries_the_bytes_of_its_frame(name: str) -> None:
+    # P2 5.2: the `offset` and `length` of the frame at the finding's position.
+    for raw, expected, capacity in _read_results("P2", name):
+        read = read_content(raw, capacity)
+        result = encode_file(typed_file.file_result(read, raw, capacity))
+        assert [
+            finding
+            for segment in result[1]
+            for frame in segment[-2]
+            for finding in frame[-1]
+            if finding[0] == 20
+        ] == [
+            finding
+            for segment in expected[1]
+            for frame in segment[-2]
+            for finding in frame[-1]
+            if finding[0] == 20
+        ]
+
+
+@pytest.mark.parametrize(
     ("name", "check", "position"),
     [
         ("canonical__labels-automorphic", None, None),
@@ -167,6 +202,99 @@ def test_reader_reports_both_canonical_levels(
             assert [(finding.reason, finding.position) for finding in violations] == [
                 (check, position)
             ]
+
+
+_STORAGE_STATES = {1: "verified", 2: "unchecked", 3: "failed"}
+_NEEDS_REFERENCE_ENCODER = pytest.mark.skipif(
+    not reference_encoder_available(),
+    reason="the reference encoder of P7 4.4 is libzstd 1.5.7 on x86-64",
+)
+
+
+def _encoder_declared_cases():
+    """The P7 canonical check cases whose reader holds the reference encoder."""
+    for path in sorted((_VECTORS / "P7").glob("canonical__check__*.json")):
+        for case in json.loads(path.read_text())["cases"]:
+            if case.get("read", {}).get("holds_reference_encoder") is True:
+                yield pytest.param(path.stem, case, id=f"{path.stem}:{case['label']}")
+
+
+@_NEEDS_REFERENCE_ENCODER
+@pytest.mark.parametrize(("name", "case"), list(_encoder_declared_cases()))
+def test_reader_holding_the_encoder_reports_the_recorded_storage_level(
+    name: str, case: dict
+) -> None:
+    """A reader holding the reference encoder reports the recorded storage level.
+
+    A claimed segment is `verified` when its stored bytes are the canonical bytes of
+    its own frames, and `failed` (`differs`) when they are not (P7-19, P7-20).
+    """
+    recorded = cbor2.loads(bytes.fromhex(case["read_result"]))
+    expected = [
+        _STORAGE_STATES[segment[14][3][0]]
+        for segment in recorded[6][1]
+        if segment[14][0]
+    ]
+    capacity = ContentCapacity(
+        **{key: value for key, value in case["capacity"].items() if key != "access"}
+    )
+    raw = (_VECTORS / "P7" / case["input_file"]).read_bytes()
+    result = read_content(raw, capacity, holds_reference_encoder=True)
+    assert [
+        canonical.storage.state for canonical in result.canonical if canonical.claimed
+    ] == expected
+
+
+@_NEEDS_REFERENCE_ENCODER
+def test_a_signature_on_a_frame_other_than_the_commit_makes_storage_differ() -> None:
+    """Only the last `commit` frame keeps its signatures in the canonical bytes.
+
+    Steps 10 to 12 of P7 4.3 give every other frame an empty `signatures` list, so a
+    signature on any other frame changes that frame's bytes and the storage level
+    differs while structure and labelling stay verified (P7-20).
+    """
+    path = _VECTORS / "P7" / "canonical__check__verified-and-no-encoder.bin"
+    raw = path.read_bytes()
+    capacity = ContentCapacity()
+    segment = read_wire(
+        raw,
+        items_per_read=capacity.items_per_read,
+        stored_bytes_per_frame=capacity.stored_bytes_per_frame,
+        decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
+        decoded_bytes_per_read=capacity.decoded_bytes_per_read,
+    ).segments[0]
+    frames = {frame.position: frame for frame in segment.frames}
+    signature = cbor2.dumps([1, b"\x01" * 32, b"\x02" * 64])
+    items = [raw[segment.items[0].offset : segment.items[0].end]]
+    closing = None
+    signed = False
+    for position, item in enumerate(segment.items[1:], start=1):
+        if item.kind != "frame" or frames[position].envelope.frame_type == _PARITY:
+            continue
+        stored = raw[item.offset : item.end]
+        frame_type = frames[position].envelope.frame_type
+        if frame_type == 15:
+            closing = len(items)
+        if not signed and frame_type not in (14, 15, 16):
+            assert stored.endswith(b"\x80")
+            stored = stored[:-1] + b"\x81" + signature
+            signed = True
+        items.append(stored)
+    assert signed
+    placed, index = _place_parity(items, segment.opener.value.identifier, closing)
+    offsets = encode_offsets([len(item) for item in placed])
+    locator = encode_locator(sum(map(len, placed[index:])) + len(offsets))
+    rewritten = b"".join([*placed, offsets, locator])
+
+    (canonical,) = read_content(
+        rewritten, capacity, holds_reference_encoder=True
+    ).canonical
+    assert (
+        canonical.claimed,
+        canonical.structure.state,
+        canonical.labelling.state,
+        canonical.storage.state,
+    ) == (True, "verified", "verified", "failed")
 
 
 def test_bad_index_prefix_claim_precedes_a_later_opaque_index() -> None:
@@ -232,18 +360,43 @@ def test_read_index_claims_match_p5_findings(name: str) -> None:
         )
 
 
-def test_index_statistics_count_predicates_of_held_quads() -> None:
-    # P5 counts rows in their decoded frames even when the fold holds them.
+def test_index_statistics_leave_held_quads_out_of_the_predicates() -> None:
+    # P5 counts the rows the fold accepts, so a quad the fold holds adds no predicate
+    # entry: the index agrees on `statistics`; the held row fails its digest only.
     for raw, _, capacity in _contents("P5", "index-digest-absent"):
         result = read_content(raw, capacity)
         assert result.fold is not None
         assert not result.fold.lines.lines
         assert result.fold.content_digest is None
-        assert any(
-            (finding.code, finding.reason, finding.position)
-            == ("index_claim_failed", "index_directory", 3)
+        assert not any(
+            (finding.code, finding.reason) == ("index_claim_failed", "index_directory")
             for finding in result.findings
         )
+        assert {
+            (finding.position, finding.reason)
+            for finding in result.findings
+            if finding.code == "index_claim_failed"
+        } <= {(3, "index_digest")}
+
+
+def test_index_statistics_key_predicates_by_the_segments_term_ids() -> None:
+    # A repeated term takes one pool entry but two ids of the segment, so the
+    # predicate is counted under the id its row carries, as the writer keys it.
+    writer = SegmentWriter(collect_index=True)
+    writer.append(
+        1,
+        *encode_terms(
+            [IriTerm(text) for text in (b"urn:s", b"urn:s", b"urn:p", b"urn:o")]
+        ),
+    )
+    writer.append(*encode_rows([QuadRow(0, 2, 3)]))
+    writer.commit()
+    writer.append_index(IndexStatistics(1, 0, 0), content_digest=None)
+    result = read_content(writer.to_bytes())
+    assert not any(
+        (finding.code, finding.reason) == ("index_claim_failed", "index_directory")
+        for finding in result.findings
+    )
 
 
 def test_closing_index_checks_digest_claims_after_a_transparent_stop() -> None:

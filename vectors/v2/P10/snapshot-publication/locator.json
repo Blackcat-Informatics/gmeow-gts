@@ -1,0 +1,119 @@
+{
+  "name": "snapshot-publication/locator",
+  "section": "P1 §2.6a, P2 §9b, P7 §§1.4 and 3, P10 §5",
+  "status": "derived from the text",
+  "input_file": "standalone.bin",
+  "prefix_length": 1800,
+  "segment_ordinal": 2,
+  "access": [
+    "whole",
+    "forward"
+  ],
+  "note": "Append suffix_hex to the first prefix_length octets. Read through EOF under registry 3, with other limits sufficient. Compare publication for the final extent, all code 20 findings of the closing root, all findings attached to closing items of the named segment, and file framing findings. Each finding is the hexadecimal deterministic P2 record. At each earlier_verified_extents point a forward reader has verified the first_publication of discovery.json for that prefix. Feed the suffix across item boundaries. Continuing either torn input with the omitted marker bytes gives the complete-at-decode-limit case.",
+  "cases": [
+    {
+      "label": "complete-at-decode-limit",
+      "suffix_hex": "82061b0000000000000152",
+      "decoded_bytes_per_frame": 132,
+      "publication": "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6",
+      "root_capacity_findings": [],
+      "closing_item_findings": [],
+      "file_framing_findings": []
+    },
+    {
+      "label": "capacity-withholds-root",
+      "suffix_hex": "82061b0000000000000152",
+      "decoded_bytes_per_frame": 131,
+      "publication": null,
+      "root_capacity_findings": [
+        "87148202181e810182020182021905c1820218d582021884"
+      ],
+      "closing_item_findings": [],
+      "file_framing_findings": []
+    },
+    {
+      "label": "wrong-distance",
+      "suffix_hex": "82061b0000000000000153",
+      "decoded_bytes_per_frame": 132,
+      "publication": null,
+      "root_capacity_findings": [],
+      "closing_item_findings": [
+        "8712820218638101820203810181018101"
+      ],
+      "file_framing_findings": []
+    },
+    {
+      "label": "wrong-distance-with-root-withheld",
+      "suffix_hex": "82061b0000000000000153",
+      "decoded_bytes_per_frame": 131,
+      "publication": null,
+      "root_capacity_findings": [
+        "87148202181e810182020182021905c1820218d582021884"
+      ],
+      "closing_item_findings": [
+        "8712820218638101820203810181018101"
+      ],
+      "file_framing_findings": []
+    },
+    {
+      "label": "shortest-width-distance",
+      "suffix_hex": "8206190152",
+      "decoded_bytes_per_frame": 132,
+      "publication": null,
+      "root_capacity_findings": [],
+      "closing_item_findings": [
+        "8707820203810182020382021907088202058101"
+      ],
+      "file_framing_findings": []
+    },
+    {
+      "label": "snapshot-then-index-locator",
+      "suffix_hex": "82061b000000000000015282031b0000000000000152",
+      "decoded_bytes_per_frame": 132,
+      "publication": null,
+      "root_capacity_findings": [],
+      "closing_item_findings": [
+        "87078202088101820203820219070882020b8101",
+        "87078202088101820204820219071382020b8101"
+      ],
+      "file_framing_findings": [],
+      "earlier_verified_extents": [
+        1811
+      ]
+    },
+    {
+      "label": "index-then-snapshot-locator",
+      "suffix_hex": "82031b000000000000015282061b0000000000000152",
+      "decoded_bytes_per_frame": 132,
+      "publication": null,
+      "root_capacity_findings": [],
+      "closing_item_findings": [
+        "87078202088101820203820219070882020b8101",
+        "87078202088101820204820219071382020b8101"
+      ],
+      "file_framing_findings": []
+    },
+    {
+      "label": "torn-after-1",
+      "suffix_hex": "82",
+      "decoded_bytes_per_frame": 132,
+      "publication": null,
+      "root_capacity_findings": [],
+      "closing_item_findings": [],
+      "file_framing_findings": [
+        "870981018101810182021907088202018101"
+      ]
+    },
+    {
+      "label": "torn-after-10",
+      "suffix_hex": "82061b00000000000001",
+      "decoded_bytes_per_frame": 132,
+      "publication": null,
+      "root_capacity_findings": [],
+      "closing_item_findings": [],
+      "file_framing_findings": [
+        "8709810181018101820219070882020a8101"
+      ]
+    }
+  ]
+}

@@ -55,18 +55,33 @@ func (k Ed25519Key) sign(message []byte) ([]byte, error) {
 	return ed25519.Sign(k.key, message), nil
 }
 
-// CompositeKey is a composite ML-DSA-65 and Ed25519 signing key (P6 section 4.2). Its signatures
-// are deterministic: the ML-DSA-65 half is made with the composite label as its context and a
-// randomiser of 32 zero bytes (P6-28), and the Ed25519 half is made over the same representative.
+// CompositeKey is a composite ML-DSA-65 and Ed25519 signing key (P6 section 4.2). The ML-DSA-65
+// half is hedged by default and uses the composite label as its context. The Ed25519 half is made
+// over the same representative.
 type CompositeKey struct {
-	ml     *mldsa.PrivateKey
-	ed     ed25519.PrivateKey
-	public []byte
+	ml            *mldsa.PrivateKey
+	ed            ed25519.PrivateKey
+	public        []byte
+	deterministic bool
 }
 
-// NewCompositeKey returns the composite signing key of a 64-byte seed: the first 32 bytes seed the
-// ML-DSA-65 key and the last 32 bytes seed the Ed25519 key. It fails unless the seed is 64 bytes.
+// NewCompositeKey returns a hedged composite signing key of a 64-byte seed: the first 32 bytes
+// seed the ML-DSA-65 key and the last 32 bytes seed the Ed25519 key. Each signature obtains fresh
+// randomness from the Go runtime's CSPRNG; an operating-system randomness failure terminates the
+// process irrecoverably (P6-30), and no error is returned for it. It fails unless the seed is 64
+// bytes.
 func NewCompositeKey(seed []byte) (CompositeKey, error) {
+	return newCompositeKey(seed, false)
+}
+
+// NewDeterministicCompositeKey returns the explicit deterministic composite signing key of a
+// 64-byte seed. It exists for byte-reproducible vectors and controlled deployments. Production
+// callers normally use NewCompositeKey.
+func NewDeterministicCompositeKey(seed []byte) (CompositeKey, error) {
+	return newCompositeKey(seed, true)
+}
+
+func newCompositeKey(seed []byte, deterministic bool) (CompositeKey, error) {
 	if len(seed) != 64 {
 		return CompositeKey{}, fmt.Errorf("a composite seed is 64 bytes, not %d", len(seed))
 	}
@@ -76,7 +91,7 @@ func NewCompositeKey(seed []byte) (CompositeKey, error) {
 	}
 	ed := ed25519.NewKeyFromSeed(seed[32:])
 	public := append(bytes.Clone(ml.PublicKey().Bytes()), ed.Public().(ed25519.PublicKey)...)
-	return CompositeKey{ml: ml, ed: ed, public: public}, nil
+	return CompositeKey{ml: ml, ed: ed, public: public, deterministic: deterministic}, nil
 }
 
 // Algorithm returns the composite algorithm code.
@@ -88,14 +103,26 @@ func (k CompositeKey) PublicKey() []byte { return bytes.Clone(k.public) }
 
 func (k CompositeKey) check() error {
 	if k.ml == nil || len(k.ed) != ed25519.PrivateKeySize || len(k.public) == 0 {
-		return fmt.Errorf("the composite key is a zero value; make it with NewCompositeKey")
+		return fmt.Errorf("the composite key is a zero value; make it with NewCompositeKey or NewDeterministicCompositeKey")
 	}
 	return nil
 }
 
 func (k CompositeKey) sign(message []byte) ([]byte, error) {
 	representative := compositeRepresentative(message)
-	mlHalf, err := k.ml.SignDeterministic(representative, &mldsa.Options{Context: string(compositeLabel)})
+	options := &mldsa.Options{Context: string(compositeLabel)}
+	var mlHalf []byte
+	var err error
+	if k.deterministic {
+		mlHalf, err = k.ml.SignDeterministic(representative, options)
+	} else {
+		// The hedging randomness of the ML-DSA half is drawn inside crypto/mldsa from the Go
+		// runtime's CSPRNG, which reads operating-system randomness through crypto/internal/sysrand.
+		// An operating-system randomness failure terminates the process irrecoverably (the
+		// sysrand contract); Sign returns no error for it, and the writer does not report it to
+		// its caller. The rand argument is unused.
+		mlHalf, err = k.ml.Sign(nil, representative, options)
+	}
 	if err != nil {
 		return nil, err
 	}

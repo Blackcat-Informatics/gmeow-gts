@@ -1,0 +1,901 @@
+{
+ "name": "snapshot/outcomes",
+ "section": "GIP queryable snapshots",
+ "status": "built and matches",
+ "note": "the outcome unsupported in each reason, the outcome incomplete with the missing reason capacity, incomplete with the manifest withheld, and failed with the reason identity for a truncated, a stale and an other-layout block",
+ "cases": [
+  {
+   "label": "unsupported-version",
+   "note": "a manifest whose snapshot_version is 2 and whose other items are of no shape that this version defines: the reader checks only the array head and the version, and reports unsupported with the reason version",
+   "input_file": "outcomes/unsupported-version.bin",
+   "read": {
+    "pin": "e18ed497f937b271582a700a7203fc23e061506d415e504a7a14f56c08653b7a",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "830401815820e18ed497f937b271582a700a7203fc23e061506d415e504a7a14f56c08653b7a",
+   "outcome": "unsupported/version",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "e18ed497f937b271582a700a7203fc23e061506d415e504a7a14f56c08653b7a"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1122,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      18
+     ],
+     "http_range": "bytes=1104-1121",
+     "served": true,
+     "block": "e18ed497f937b271582a700a7203fc23e061506d415e504a7a14f56c08653b7a"
+    }
+   ]
+  },
+  {
+   "label": "unsupported-projection",
+   "note": "a manifest of version 1 whose projection law is 2: a law that the reader does not implement is unsupported with the reason projection",
+   "input_file": "outcomes/unsupported-projection.bin",
+   "read": {
+    "pin": "b3b2f17e2de9a192e76cc585a8e60e2ef7defeacd45b2a7a0881fa8bb3fade64",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "830402815820b3b2f17e2de9a192e76cc585a8e60e2ef7defeacd45b2a7a0881fa8bb3fade64",
+   "outcome": "unsupported/projection",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "b3b2f17e2de9a192e76cc585a8e60e2ef7defeacd45b2a7a0881fa8bb3fade64"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "b3b2f17e2de9a192e76cc585a8e60e2ef7defeacd45b2a7a0881fa8bb3fade64"
+    }
+   ]
+  },
+  {
+   "label": "unsupported-variant",
+   "note": "a manifest of version 1 whose projection is the law 1 and the variant 2 (whole): a variant outside the set that the reader's claim declares is unsupported with the reason projection",
+   "input_file": "outcomes/unsupported-variant.bin",
+   "read": {
+    "pin": "07b7b54d3b8a0cb4c4a2d2dab3692a502a4d5d3195be923b3177e542a4f4ed64",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "83040281582007b7b54d3b8a0cb4c4a2d2dab3692a502a4d5d3195be923b3177e542a4f4ed64",
+   "outcome": "unsupported/projection",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "07b7b54d3b8a0cb4c4a2d2dab3692a502a4d5d3195be923b3177e542a4f4ed64"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "07b7b54d3b8a0cb4c4a2d2dab3692a502a4d5d3195be923b3177e542a4f4ed64"
+    }
+   ]
+  },
+  {
+   "label": "failed-float-variant",
+   "note": "a manifest of version 1 whose variant is the float 1.0: the variant is not a uint of the projection, so the structure check of step 4 fails before the claim is read, with the reason structure",
+   "input_file": "outcomes/failed-float-variant.bin",
+   "read": {
+    "pin": "3d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8405820258203d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256038158203d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256",
+   "outcome": "failed/structure",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "3d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1265,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      161
+     ],
+     "http_range": "bytes=1104-1264",
+     "served": true,
+     "block": "3d850b970f428f7a776db7d531a256d0c7bee2858d513ebed680ad3b9464e256"
+    }
+   ]
+  },
+  {
+   "label": "unsupported-audience",
+   "note": "a manifest of version 1 whose audience is 2: an audience that the reader does not implement is unsupported with the reason audience",
+   "input_file": "outcomes/unsupported-audience.bin",
+   "read": {
+    "pin": "efe37bb14edf1f0af4bee8b3242712b6bb85de2acf95c3e841e1e7c64b7d29d7",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "830403815820efe37bb14edf1f0af4bee8b3242712b6bb85de2acf95c3e841e1e7c64b7d29d7",
+   "outcome": "unsupported/audience",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "efe37bb14edf1f0af4bee8b3242712b6bb85de2acf95c3e841e1e7c64b7d29d7"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "efe37bb14edf1f0af4bee8b3242712b6bb85de2acf95c3e841e1e7c64b7d29d7"
+    }
+   ]
+  },
+  {
+   "label": "unsupported-order",
+   "note": "a query of the order 2 over a snapshot whose manifest holds the order 1 only: unsupported with the reason order",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820284820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "830404815820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+   "outcome": "unsupported/order",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    }
+   ]
+  },
+  {
+   "label": "unsupported-pattern",
+   "note": "a pattern that binds the predicate and no subject: its bound slots are no prefix of spog, and no order of the manifest serves it, so it is unsupported with the reason pattern",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "8201848101820282017668747470733a2f2f6578616d706c652e6f72672f703181018101",
+    "bound_plain": [
+     "<https://example.org/p1>"
+    ],
+    "bound_slots": [
+     "predicate"
+    ]
+   },
+   "result": "830405815820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+   "outcome": "unsupported/pattern",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    }
+   ]
+  },
+  {
+   "label": "capacity-block",
+   "note": "the capacity is the length of the manifest in bytes per block: the root is longer, so it is missing with the reason capacity and is not requested, and the result has no row and names the root",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [],
+    "capacity": {
+     "bytes_per_block": 153,
+     "blocks_per_query": null
+    }
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "840380818258206a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c6972562402815820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+   "outcome": "incomplete/capacity",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    }
+   ]
+  },
+  {
+   "label": "capacity-manifest",
+   "note": "the capacity is one byte less than the length of the manifest: the manifest is missing with the reason capacity and is not requested, so the result has no row, no evidence, and names the pin",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [],
+    "capacity": {
+     "bytes_per_block": 152,
+     "blocks_per_query": null
+    }
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "84038081825820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f80280",
+   "outcome": "incomplete/capacity",
+   "rows_plain": [],
+   "evidence": [],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    }
+   ]
+  },
+  {
+   "label": "capacity-blocks",
+   "note": "three blocks per query, the manifest among them: the manifest, the root and the first page are obtained, the second page would be the fourth and is missing with the reason capacity; the result holds the row of the first page and is not exact",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [],
+    "capacity": {
+     "bytes_per_block": null,
+     "blocks_per_query": 3
+    }
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8403818482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f638101818258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102835820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f858206a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c6972562458209b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a",
+   "outcome": "incomplete/capacity",
+   "rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/c>",
+     "default"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "kind": "directory",
+     "identity": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "kind": "page",
+     "identity": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "range": [
+      793,
+      311
+     ],
+     "http_range": "bytes=793-1103",
+     "served": true,
+     "block": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "range": [
+      0,
+      253
+     ],
+     "http_range": "bytes=0-252",
+     "served": true,
+     "block": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    }
+   ]
+  },
+  {
+   "label": "withheld-manifest",
+   "note": "the holder withholds the manifest range: the result is incomplete with no row, names the pin as the one missing block with the reason withheld, and has no evidence",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [
+     "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    ]
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "84038081825820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f80180",
+   "outcome": "incomplete/withheld",
+   "rows_plain": [],
+   "evidence": [],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": false,
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    }
+   ]
+  },
+  {
+   "label": "truncated-block",
+   "note": "the holder serves the second page cut short by five bytes, as a range response that ends early: the bytes are not the length of the located range and have another unit digest, so the identity check of step 4 fails and names the page",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [],
+    "replaced": {
+     "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611": "8203838482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f64820282017568747470733a2f2f6578616d706c652e6f72672f678482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f7032840261790262656e820282017568747470733a2f2f6578616d706c652e6f72672f678482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703382017568747470733a2f2f6578616d706c652e6f72"
+    }
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8405820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102835820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f858206a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c6972562458209b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a",
+   "outcome": "failed/identity",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "kind": "directory",
+     "identity": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "kind": "page",
+     "identity": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "range": [
+      793,
+      311
+     ],
+     "http_range": "bytes=793-1103",
+     "served": true,
+     "block": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "range": [
+      0,
+      253
+     ],
+     "http_range": "bytes=0-252",
+     "served": true,
+     "block": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    },
+    {
+     "range": [
+      253,
+      263
+     ],
+     "http_range": "bytes=253-515",
+     "served": true,
+     "block": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+     "served_length": 258
+    }
+   ]
+  },
+  {
+   "label": "stale-block",
+   "note": "the holder serves, for the range of the second page, the bytes of an earlier page that a cache kept, or that the holder served before the object changed during the read (the second page of a snapshot of a projection that lacked one quad): another unit digest, so the identity check of step 4 fails and names the page, whatever the validator of the transport",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [],
+    "replaced": {
+     "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611": "8203838482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f64820282017568747470733a2f2f6578616d706c652e6f72672f678482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f7032840261790262656e820282017568747470733a2f2f6578616d706c652e6f72672f678482017568747470733a2f2f6578616d706c652e6f72672f6482017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f618101"
+    }
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8405820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102835820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f858206a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c6972562458209b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a",
+   "outcome": "failed/identity",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "kind": "directory",
+     "identity": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "kind": "page",
+     "identity": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "range": [
+      793,
+      311
+     ],
+     "http_range": "bytes=793-1103",
+     "served": true,
+     "block": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "range": [
+      0,
+      253
+     ],
+     "http_range": "bytes=0-252",
+     "served": true,
+     "block": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    },
+    {
+     "range": [
+      253,
+      263
+     ],
+     "http_range": "bytes=253-515",
+     "served": true,
+     "block": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+     "served_length": 263
+    }
+   ]
+  },
+  {
+   "label": "other-layout-block",
+   "note": "the holder serves, for the range of the second page, the second page of a snapshot of the same dataset with the layout [2, 3]: another unit digest, so the identity check of step 4 fails and names the page, and the read does not mix the structure of two snapshots",
+   "input_file": "snapshot.bin",
+   "read": {
+    "pin": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "withheld": [],
+    "replaced": {
+     "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611": "8203828482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f6381018482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f64820282017568747470733a2f2f6578616d706c652e6f72672f67"
+    }
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8405820258208b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d15997761102835820370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f858206a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c6972562458209b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a",
+   "outcome": "failed/identity",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "kind": "directory",
+     "identity": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "kind": "page",
+     "identity": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1257,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      1104,
+      153
+     ],
+     "http_range": "bytes=1104-1256",
+     "served": true,
+     "block": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    },
+    {
+     "range": [
+      793,
+      311
+     ],
+     "http_range": "bytes=793-1103",
+     "served": true,
+     "block": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624"
+    },
+    {
+     "range": [
+      0,
+      253
+     ],
+     "http_range": "bytes=0-252",
+     "served": true,
+     "block": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a"
+    },
+    {
+     "range": [
+      253,
+      263
+     ],
+     "http_range": "bytes=253-515",
+     "served": true,
+     "block": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+     "served_length": 179
+    }
+   ]
+  },
+  {
+   "label": "capacity-page",
+   "note": "the layout [6, 16], and a capacity that the longer first page exceeds and the other blocks meet: the subject d decides both pages, the first is missing with the reason capacity, and the rows of the second page come with it in an incomplete result",
+   "input_file": "outcomes/snapshot-6x16.bin",
+   "read": {
+    "pin": "76b9b6c519250f65134c8186e840251c4960a559ec58ad5aea71a4dcf42f2756",
+    "withheld": [],
+    "capacity": {
+     "bytes_per_block": 277,
+     "blocks_per_query": null
+    }
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f64810181018101",
+    "bound_plain": [
+     "<https://example.org/d>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8403828482017568747470733a2f2f6578616d706c652e6f72672f6482017668747470733a2f2f6578616d706c652e6f72672f703182017568747470733a2f2f6578616d706c652e6f72672f6181018482017568747470733a2f2f6578616d706c652e6f72672f6482017668747470733a2f2f6578616d706c652e6f72672f70328402617a017827687474703a2f2f7777772e77332e6f72672f323030312f584d4c536368656d6123737472696e67810181825820f48988c696a05f8a40eebfc5305f8dda51178ccc080e4ec954489cd9c67ad6d30283582076b9b6c519250f65134c8186e840251c4960a559ec58ad5aea71a4dcf42f27565820c634895ee3b1701ca92da7df26ad4236e460e9f03e24a89b75332faa6f8f79ae58206fa8dee5c35d05f50e5b89565972a9e25f833d5ddac272438395fc2b259f5d41",
+   "outcome": "incomplete/capacity",
+   "rows_plain": [
+    [
+     "<https://example.org/d>",
+     "<https://example.org/p1>",
+     "<https://example.org/a>",
+     "default"
+    ],
+    [
+     "<https://example.org/d>",
+     "<https://example.org/p2>",
+     "\"z\"^^<http://www.w3.org/2001/XMLSchema#string>",
+     "default"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "76b9b6c519250f65134c8186e840251c4960a559ec58ad5aea71a4dcf42f2756"
+    },
+    {
+     "kind": "directory",
+     "identity": "c634895ee3b1701ca92da7df26ad4236e460e9f03e24a89b75332faa6f8f79ae"
+    },
+    {
+     "kind": "page",
+     "identity": "6fa8dee5c35d05f50e5b89565972a9e25f833d5ddac272438395fc2b259f5d41"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      1110,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      958,
+      152
+     ],
+     "http_range": "bytes=958-1109",
+     "served": true,
+     "block": "76b9b6c519250f65134c8186e840251c4960a559ec58ad5aea71a4dcf42f2756"
+    },
+    {
+     "range": [
+      790,
+      168
+     ],
+     "http_range": "bytes=790-957",
+     "served": true,
+     "block": "c634895ee3b1701ca92da7df26ad4236e460e9f03e24a89b75332faa6f8f79ae"
+    },
+    {
+     "range": [
+      513,
+      277
+     ],
+     "http_range": "bytes=513-789",
+     "served": true,
+     "block": "6fa8dee5c35d05f50e5b89565972a9e25f833d5ddac272438395fc2b259f5d41"
+    }
+   ]
+  }
+ ]
+}

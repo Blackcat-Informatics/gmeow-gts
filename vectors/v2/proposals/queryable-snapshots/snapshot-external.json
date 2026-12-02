@@ -1,0 +1,118 @@
+{
+ "name": "snapshot/spog-public/external",
+ "status": "external-layout experiment outside native snapshot conformance",
+ "note": "the snapshot as a separate immutable object: the physical bytes are the whole file snapshot.bin, the blocks are its items in order and the trailer is its last 33 bytes. The logical rows, the projection and the snapshot identity equal those of snapshot-embedded.bin.",
+ "object_file": "snapshot.bin",
+ "physical": {
+  "length": 1290,
+  "sha256": "c5d502095538bb4c4b5c584ddc45fa57c9888f3f0fff7555aef605759bc0d49e",
+  "trailer": "836d6774733220736e617073686f741b00000000000004501b0000000000000099",
+  "blocks": [
+   {
+    "kind": "page",
+    "identity": "9b36e4e88c4b233a6b39e9659461168e6e7f4ece6b158e4b69c5561198f1661a",
+    "offset": 0,
+    "length": 253
+   },
+   {
+    "kind": "page",
+    "identity": "8b05b817c2b24171f4cff0c4f4c8f039cfde74d458ee734e482398d159977611",
+    "offset": 253,
+    "length": 263
+   },
+   {
+    "kind": "page",
+    "identity": "6fa8dee5c35d05f50e5b89565972a9e25f833d5ddac272438395fc2b259f5d41",
+    "offset": 516,
+    "length": 277
+   },
+   {
+    "kind": "directory",
+    "identity": "6a6cc0b9ff007a56ff24cd7a28106fd19580a919dd07b39552dea49c69725624",
+    "offset": 793,
+    "length": 311
+   },
+   {
+    "kind": "manifest",
+    "identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "offset": 1104,
+    "length": 153
+   }
+  ]
+ },
+ "logical": {
+  "quad_count": 9,
+  "rows_plain": [
+   [
+    "<https://example.org/a>",
+    "<https://example.org/p1>",
+    "<https://example.org/b>",
+    "default"
+   ],
+   [
+    "<https://example.org/a>",
+    "<https://example.org/p2>",
+    "\"x\"^^<http://www.w3.org/2001/XMLSchema#string>",
+    "default"
+   ],
+   [
+    "<https://example.org/b>",
+    "<https://example.org/p1>",
+    "<https://example.org/c>",
+    "default"
+   ],
+   [
+    "<https://example.org/b>",
+    "<https://example.org/p1>",
+    "<https://example.org/d>",
+    "<https://example.org/g>"
+   ],
+   [
+    "<https://example.org/b>",
+    "<https://example.org/p2>",
+    "\"y\"@en",
+    "<https://example.org/g>"
+   ],
+   [
+    "<https://example.org/b>",
+    "<https://example.org/p3>",
+    "<https://example.org/e>",
+    "default"
+   ],
+   [
+    "<https://example.org/d>",
+    "<https://example.org/p1>",
+    "<https://example.org/a>",
+    "default"
+   ],
+   [
+    "<https://example.org/d>",
+    "<https://example.org/p2>",
+    "\"z\"^^<http://www.w3.org/2001/XMLSchema#string>",
+    "default"
+   ],
+   [
+    "<https://example.org/e>",
+    "<https://example.org/p1>",
+    "<https://example.org/a>",
+    "<https://example.org/g>"
+   ]
+  ],
+  "empty_graphs_plain": [
+   "<https://example.org/h>"
+  ]
+ },
+ "projection_identity": {
+  "law": 1,
+  "variant": "visible",
+  "audience": "public",
+  "source_state": "87c9d39e2de2c6b63c9f949e4f6d3982e89aad132aea9441b1078e3ab5ad9240",
+  "dataset_digest": "4bba9ac6e7c0a39d5890eb1635ebd1816508d8c77a125702895a2ad6eaff3cd2",
+  "snapshot_identity": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+  "layout": {
+   "page_rows": 3,
+   "fanout": 16
+  }
+ },
+ "embedded_packing": "snapshot-embedded.bin"
+}

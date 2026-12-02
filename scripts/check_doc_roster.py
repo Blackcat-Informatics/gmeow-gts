@@ -219,7 +219,7 @@ def check_paths(
             )
 
 
-def check_spec(errors: list[str], version: str) -> None:
+def check_spec(errors: list[str], version: str, parts: Sequence[str]) -> None:
     text = read_text(SPEC)
     require_phrase(
         errors,
@@ -228,16 +228,6 @@ def check_spec(errors: list[str], version: str) -> None:
         f"**Document version:** {version}",
         "document version header",
     )
-    parts = [
-        *(f"P{number}" for number in range(1, 10)),
-        "L1",
-        "PF-dist",
-        "PF-evidence",
-        "PF-stream",
-        "PF-bundle",
-        "PF-files",
-        "PF-container",
-    ]
     for part in parts:
         target = f"v2/{part}.md"
         require_phrase(errors, rel(SPEC), text, f"]({target})", "normative part link")
@@ -276,7 +266,11 @@ def check_current_docs(registry: Mapping[str, Any]) -> list[str]:
     check_paths(errors, engines, ENGINE_PATHS, "engine")
     check_paths(errors, wrappers, WRAPPER_PATHS, "wrapper")
     check_api_parity_json(errors, engines)
-    check_spec(errors, version)
+    check_spec(
+        errors,
+        version,
+        expect_string_list(registry.get("normative_parts"), "normative_parts"),
+    )
 
     docs_to_scan = [
         "CITATION.cff",

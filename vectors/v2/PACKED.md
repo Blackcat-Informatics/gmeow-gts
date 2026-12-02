@@ -41,6 +41,8 @@
 | `P7/read__three-accesses-after-region.bin` | 4590706 | 13809 | `ed5fa8a226ea603383c5ee57a5c1faaf2512843b384c8ced9a7d9170ea775d17` |
 | `P7/stream-delivery-order.identifier-replaced.bin` | 4507392 | 57522 | `4da787ffba4f5f341351841458d1dc46e8cac846af2e80e4d5dd58a2dc6f2cec` |
 | `P7/stream-delivery-order.plain.bin` | 4507392 | 57518 | `70e707e6ffb2bbb984bfd75c03fe59142d6e1b331528a9e38803b50177e3a621` |
+| `P7/stream-parity-late-transparency.ordinary.bin` | 4452129 | 2209 | `a553ceb58610e3f78f13e9eb4e164d4f31c619e31fb697ae31f36ca546a127ea` |
+| `P7/stream-parity-late-transparency.transparent.bin` | 4452125 | 2873 | `4d1475d2a672c4c5d1e983380cb2f2e6df3600ef611f3ae8247242d8a0231d8a` |
 | `P7/stream-parity-long-item.bin` | 76077167 | 4330 | `ea297cfa7644378bbb0e114fdbe74cb3a733b40ad3235dc71eabc1e389682545` |
 | `P8/p8-length.payload-2-pow-27-plus-17-capacity-2-pow-28.bin` | 134218008 | 4353 | `75296a778a55247208238c782e765fee4ada4a6ff1476052343c144c62bcf7e3` |
 | `P8/p8-length.payload-2-pow-27-plus-17-default-capacity.bin` | 134218008 | 4353 | `75296a778a55247208238c782e765fee4ada4a6ff1476052343c144c62bcf7e3` |

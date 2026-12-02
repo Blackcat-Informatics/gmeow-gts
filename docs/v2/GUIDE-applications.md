@@ -172,6 +172,13 @@ Statements in one segment about things of another name them by IRI: a blank node
 
 ### 4.4 The key lifecycle
 
+Registry version `2` deliberately uses the forward-looking X-Wing suite pinned to
+`draft-connolly-cfrg-xwing-kem-11`. A deployment that chooses sealing records that this is a stable GTS definition of a
+pre-standard external revision, not a claim of completed IETF standardization. Publication of a final X-Wing specification does
+not change old files: identical operations can be documented as equivalent, while any difference is carried by a new registry
+version. If revision 11 instead proves defective, an accepted proposal under `P2` section 9a withdraws the suite for new writes
+while readers retain its exact meaning for existing files (`P2`, "Registry version 2, and profiles").
+
 The `keys` frame of an entry stands immediately before the first sealed frame under it and holds that one entry with every
 recipient entry of that key (`P8`, "The key table of a segment"). The recipients of a key are final at its first use: a later
 recipient entry for a used key is refused (`P8`, "Rules of recipient entries"). Adding a reader is a new key entry for the
@@ -305,6 +312,46 @@ history beside it. Proprietary modules or confidential knowledge can be sealed f
 executed is complete for the host expected to run it. A host entitled only to the public metadata reads that metadata, and its
 outcome for "runnable capsule" is incomplete, not accepted.
 
+#### Discovering operations at a selected release
+
+A receiving host can inspect a release before loading any executable. The release manifest identifies a graph within the
+selected state that describes the package, its operations and its resources. A package profile names the vocabulary and
+revision of that graph. The following information has to travel for two hosts implementing the profile to agree.
+
+| Question at the receiving host | Information supplied by the selected release |
+|---|---|
+| Which operation did the publisher offer? | Stable operation name, interface and version, input and output schemas, and the state and graph scope to which the operation applies. |
+| Which implementation and contract go together? | A role for each required asset, a P3 binding to its P4 blob name, its length and media type. For a WebAssembly guest, include the ABI revision, entry point and imports it requests. Bind the validation shapes and any examples or test vectors to the same release. |
+| What can a client discover? | The public or recipient-scoped description can advertise a Model Context Protocol tool with its argument schema, a skill as a versioned instruction document, or a data resource. Each reference resolves within the selected release and audience. |
+| Which effects does the operation request? | Describe the requested reads, writes, external effects and disclosure of derived results separately. Each host grants the applicable subset under its own policy before invocation. |
+
+The P3 projection of the description enables queries about these relationships. P3 §10a omits blob bindings from that
+projection. To load a selected asset the host resolves the binding in the admitted source state and checks its bytes under
+P4. An RDF card or a result row alone supplies neither the bytes nor permission to invoke them. A reader can display the
+description without loading a guest. If the public view discloses only a handling summary, restrict its descriptors,
+search keys, counts and diagnostic output to that same view.
+
+#### Explaining a decision after a handoff
+
+Consider two independent custodians. The first signs a handling decision. The second receives the package after a policy
+change and asks what justified the earlier decision. The receipt identifies the operation and invocation, the selected
+release and prior state, the authenticated actor, the policy and contract revisions, the admitted inputs and observations,
+the result and any accepted effects. The covering commit identifies the resulting state for each reader that can establish
+the state under P3 §7.2, including the dependencies of its run. A later statement can cite that commit as in section 3.2.
+
+The receiving custodian verifies the signatures against its own authorized roles and reads the state named by the receipt.
+It can explain the recorded decision using those premises. Re-evaluation under a later policy yields a distinct assessment.
+An unavailable observation, including an unopened recipient-only record, leaves the dependent explanation incomplete.
+Record the invocation identity with any externally applied effect so a retry can reconcile its outcome. Replaying a receipt
+to inspect it has no external effect.
+
+An index certified for this release and audience can locate the description and the parts needed for one operation.
+Inspecting a card can then avoid transferring guest payloads. A blob name identifies bytes but gives no physical
+offset. Exact claims about missing operations require complete coverage of the selected description for the caller's
+audience. The existing distribution cases distinguish a declared external part from available bytes and a mixed
+release from a consistent one. [Required external part](FIXTURES.md#fx-094-a-verified-distribution-whose-required-blob-is-external)
+· [Mixed manifests](FIXTURES.md#fx-095-a-capsule-with-two-module-versions-and-mixed-manifests)
+
 ### 5.4 Datasets, ontologies and packages
 
 Required assets and dependencies. A verified distribution shows one canonical segment that declares `dist`, whose frames are
@@ -340,16 +387,17 @@ entries with that path, and the profile reports `files_duplicate_path`. That is 
 application keeps the relation between revisions as statements and resolves the conflict by a decision: a further segment that
 hides one of the two.
 
-Extraction. The profile defines the tree. Writing it to a file system is a projection with a result of its own, under a
-contract that has a version. A component is a name of bytes and can hold `/`, a zero byte or `../`; the profile judges none of
-that (`PF-files`, "Writer rules", A COMPONENT IS A NAME, NOT A PATH). An extractor never joins components into a path by
-concatenating bytes.
-By default it refuses, and for each entry it does not write as stored it reports which of these applies: a name the host cannot
-hold; two names that the host treats as one; a special file that the policy does not create; a link that would lead outside
-the destination; hard-link metadata that disagrees with its target; an attribute the host does not support. It does not write
-an entry under another name silently. Where a binding to a system interface cannot carry every byte string, it refuses the
-entry and reports it, or maps the name by a stated, reversible encoding and reports that it did, and it lists every name
-through an interface that carries a length.
+Extraction. The profile defines the tree. Safe host-extraction version `1` is the portable projection of `PF-files`, section 7.
+It preflights the complete tree without writing, selects exact names or the reversible mapping for every component, rejects the
+portable case, normalization and reserved-name collisions, and builds through no-follow directory handles in a private staging
+tree. Publication is one atomic no-replace operation. Replacing a tree requires authority bound to the exact prior identity and
+tree digest and an atomic exchange.
+
+A component is a name of bytes and can hold `/`, a zero byte or `../`; the archive profile judges none of that (`PF-files`,
+"Writer rules", A COMPONENT IS A NAME, NOT A PATH). The extractor never joins stored components into a path by concatenating
+bytes. It reports every refusal or reversible name and never silently truncates, normalises, drops or renames an entry. Links,
+special files, privileged ownership, set-user-ID bits, security attributes and ACLs are refused by default. A platform without
+handle-relative no-follow operations refuses the extraction instead of falling back to ambient paths.
 
 Layout. In a canonical file the packs stand before the terms, the paths and the bindings (`P7`, "The construction, from a fold
 to the item sequence"). An extractor that reads once holds or spools the units before it knows a path; a content-addressed
@@ -704,8 +752,20 @@ another profile is no distribution file (`dist_not_alone`).
 
 ### 7.2 The application acceptance contract
 
-A use that needs the conditions of several profiles at once (a signed, offline-complete tool capsule with a file tree) is an
-APPLICATION ACCEPTANCE CONTRACT: a document with a name and a version that states
+`P7`, "Secure acceptance of an authenticated checkpoint", defines the strict reusable contract for an application that needs an
+exact externally issued object, every named signer over every committed counted frame, no uncommitted tail, a complete opened
+view and no unauthenticated suppression. It keeps six results separate: integrity, cryptographic validity, deployment trust,
+visibility, sealed content and checkpoint equality. A checkpoint match means exact bytes under the named policy; the external
+checkpoint system, not the file, supplies its currency.
+
+Use that algorithm directly when those rules fit. In particular, do not replace its checkpoint with the digest of the candidate
+computed during the same decision: that comparison proves only that the candidate equals itself. A forward reader may compute
+the whole-byte digest incrementally, but the acceptor invokes the reader on the candidate and the reader returns that digest,
+its byte position and its result together from the same session. It decides only at a stream point whose end is declared. Equal
+lengths do not prove that a separately obtained result describes the checkpointed bytes. A range answer is not a whole object.
+
+A use that needs different conditions from the strict algorithm (a signed, offline-complete tool capsule with a file tree, for
+example) defines another APPLICATION ACCEPTANCE CONTRACT: a document with a name and a version that states
 
 1. the access and the capacity of the one read it judges (`whole`), the `inputs` (the trusted and the held keys) and the sealing
    input;
@@ -715,6 +775,10 @@ APPLICATION ACCEPTANCE CONTRACT: a document with a name and a version that state
 3. the conditions on the content (exactly one manifest, the versions that belong together);
 4. for each nested file it requires, the conditions on its `nested_result`;
 5. what it reports, under its own name.
+
+It also states the external fact by which it judges freshness. A file, a signature and an append-only history do not establish
+that they are the latest object an authority issued. When the contract permits unopened sealed content, it reports that count and
+describes the result as a partial sealed view; it does not call the view complete.
 
 A contract that borrows the ceilings of `PF-dist` or the path rules of `PF-files` for a segment that does not declare that
 profile reports the outcome of its own check. It does not report a verified distribution: that predicate holds only for a

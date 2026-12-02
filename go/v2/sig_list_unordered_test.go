@@ -29,7 +29,7 @@ func TestSigListUnorderedIsDerivedFromAWrittenFrame(t *testing.T) {
 	for i := range seed {
 		seed[i] = byte(0x40 + i)
 	}
-	composite, err := NewCompositeKey(seed)
+	composite, err := NewDeterministicCompositeKey(seed)
 	if err != nil {
 		t.Fatal(err)
 	}

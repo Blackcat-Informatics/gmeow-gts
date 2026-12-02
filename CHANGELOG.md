@@ -16,8 +16,33 @@ Package release numbers below identify the software being released.
 
 ## [Unreleased]
 
+### Added
+
+- Registry version `2` is labelled as an intentional forward-looking suite pinned to
+  `draft-connolly-cfrg-xwing-kem-11`. P2 defines the comparison with a future final X-Wing specification: exact equivalence can
+  be documented in place, while any difference requires a new registry version and leaves version `2` semantics unchanged.
+- PF-files safe host-extraction version `1` preflights a complete tree under a portable exact or reversible component mapping,
+  rejects case, normalization, reserved-name, link and metadata hazards before writing, constructs through no-follow directory
+  handles in a private tree, and publishes by atomic no-replace or an explicitly authorized exchange. The Python v2 reference
+  planner and `PF-files/safe-extraction` cases cover traversal bytes, NUL, collisions, links and destination races.
+- P7 defines strict secure acceptance for an authenticated exact-byte checkpoint. The policy names required signers and
+  acceptable algorithms; the result separately reports integrity, cryptographic validity, deployment trust, visibility, sealed
+  content and checkpoint equality. The whole or forward reader binds its result and byte position to a digest computed in the
+  same session; equal lengths alone do not establish provenance. Empty-input and suppression-only cases keep each dimension
+  independent. Committed authentication applies the ordinary-position boundary before excluding index frames. The Python v2
+  `evaluate_secure_acceptance` reads the candidate itself rather than accepting an independently decoded result;
+  `secure_acceptance_checkpoint` implements the matching checkpoint construction.
+
 ### Breaking changes
 
+- `v2.NewCompositeKey` now makes hedged ML-DSA signatures by default. Their wire
+  format and verification are unchanged, but repeated signatures of one subject
+  normally have different bytes. Callers that require byte-reproducible vectors
+  or controlled deterministic signing must use
+  `v2.NewDeterministicCompositeKey` explicitly. A failure of the Go runtime's
+  CSPRNG terminates the process irrecoverably (P6-30 permits this for an approved
+  platform CSPRNG); it is not returned to the caller and never selects
+  deterministic signing. A frame whose signing fails is not written.
 - The Go module requires Go 1.27.4 (was 1.26.6). The Go engine uses the standard
   `crypto/mldsa` package for the ML-DSA half of the §9.2 composite signature, which
   the Go 1.27 toolchain provides. Consumers of the Go module must build with Go 1.27 or later.
@@ -167,6 +192,36 @@ Package release numbers below identify the software being released.
 
 ### Changed
 
+- P8-62 judges the layout of a sealed member index from a fixed amount of state per key index, so a forward reader
+  holds no per-pack member counts (P7 section 3.8 lists the state). A conforming writer's files are read as before.
+  The earlier text made no layout finding on the `first` of an index itself: it counted every pack from `first` and
+  judged that coverage by size, when every counted pack was opened, and in a whole read by its claims. Over more than
+  `Nr` members spread over more than one pack, both accesses reported `malformed_value` with `unordered_or_repeated`,
+  and a whole read reported `index_claim_failed` for members that the entries did not list. A reader now judges
+  `first` itself, and it reports `malformed_value` with `unordered_or_repeated` at an index in the first two cases
+  below. The CANDIDATE `C` of a key index is the later of the last unresolved sealed frame under that key after the
+  last admitted index `A` and the last unattributed sealed frame above `A`; an unresolved frame under another key has
+  no effect. With no candidate, a `first` other than `A` is refused. With a candidate, a `first` below `A` or above
+  `C` is refused, and a `first` in the window `[A, C]` passes the placement rule; the collision, neighbour and size
+  rules then decide the index, and an admission with a candidate gives no layout finding.
+  - A nonzero `first` that names no member index and lies outside the placement (the neighbour pack; with no
+    candidate, a pack between `A` and the frame; with a candidate, a frame above `C`): the earlier text admitted the
+    index, a whole read reported `index_claim_failed` at it and a forward read reported nothing.
+  - A `first` that names the unresolved neighbour of the index under the key, inside the candidate window: both
+    accesses refuse it by collision, where the earlier text admitted it with no finding.
+  - A `first` that names an earlier member index other than `A`, a `first` of `0` when an index was admitted before, or,
+    with a candidate, a `first` below `A`: the earlier text reported nothing in either access.
+  - A cascade after a refused index: a later index that names the refused index with a pack between them is refused,
+    where the earlier text admitted it. An index whose `first` is `A` after a refusal by the size bound was already
+    refused when every pack was opened, since its coverage from `A` still held the oversized packs.
+  - A size break is certain from the counted packs after the last unresolved frame, where the earlier text did not
+    judge the size while a frame under the key was not opened.
+  - An unattributed sealed frame is a candidate for every key index, so a size finding that needs packs before it is
+    no longer made, and an unattributed neighbour no longer breaks the layout.
+  - A sealed frame with well-typed content and no effective identifier breaks the neighbour condition.
+
+  The corpus entries `p8-members-first-names-neighbour` and `p8-members-first-below-boundary` are new, and the recorded
+  results of `p8-members` and `p8-members-lookup` are corrected: both indexes of each are admitted.
 - The Rust engine's zstd implementation was updated (`structured-zstd` 0.0.48 to 0.3.0) and now produces different compressed bytes for some inputs, all of which decode identically.
 - Because a frame id covers the stored, compressed payload, a head written through the Rust library with a zstd codec changes with the compressor version, so such a head must not be pinned or compared between versions; compare content instead.
 - The updates to `getrandom`, `aes-gcm`, `quick-xml`, `ed25519-dalek` and `visual-hashing` have no effect on written bytes.

@@ -116,3 +116,34 @@ test("a registry version 1 read refuses a finding code of version 2", () => {
         /not in registry version 1/,
     );
 });
+
+test("a registry version 1 read refuses an opaque reason of version 2", () => {
+    const registryOne = withFileFindings([]);
+    assert.equal(registryOne.file.tag, "second_generation");
+    if (registryOne.file.tag !== "second_generation") return;
+    const [segment, ...laterSegments] = registryOne.file.segments;
+    const [frame, ...laterFrames] = segment.frames;
+    const withMissingKey: ReadResult = {
+        ...registryOne,
+        file: {
+            ...registryOne.file,
+            segments: [
+                {
+                    ...segment,
+                    frames: [
+                        {
+                            ...frame,
+                            fold: { state: "opaque", reason: "missing_key" },
+                        },
+                        ...laterFrames,
+                    ],
+                },
+                ...laterSegments,
+            ],
+        },
+    };
+    assert.throws(
+        () => encodeReadResult(withMissingKey),
+        /opaque reason missing_key is not in registry version 1/,
+    );
+});

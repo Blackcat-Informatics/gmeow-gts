@@ -6,10 +6,11 @@ inputs and capacity, and refuses a case whose declarations it does not run. `pyt
 checks every recorded result byte for byte. Check the read results with
 `uv run python scripts/gen_p6_read_results.py --check` from `python/`.
 
-The stored bytes of each file are rebuilt by the Go producer tests in `go/v2/*_test.go` (named `…IsWrittenByteForByte`,
-`…IsDerived…`, `…DerivedFrom…`). The cases `composite-ed25519-key-only` and `composite-key-mismatch-ed25519` are derived by `python/scripts/gen_p6_key_only.py` and `python/scripts/gen_p6_key_mismatch.py`.
+The Go producer tests in `go/v2/*_test.go` rebuild stored inputs byte for byte (`…IsWrittenByteForByte`, `…IsDerived…`,
+`…DerivedFrom…`). The Python producer `python/scripts/gen_p6_negative_inputs.py` derives the two `sig-order-prefix` inputs
+from `sig-same-key-two-values.bin` and `composite-ed25519-zeroed.bin` from `composite-honest.bin`. The cases `composite-ed25519-key-only` and `composite-key-mismatch-ed25519` are derived by `python/scripts/gen_p6_key_only.py` and `python/scripts/gen_p6_key_mismatch.py`.
 
-The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-id-ed25519`, `key-id-composite`, `subject-ed25519`, `subject-composite` and `composite-message-representative` are rebuilt by `go/cmd/genp6derived`, because deterministic ML-DSA-65 signing is in the Go standard library and not in the Python toolchain used for the read results above. Check them with `go run ./cmd/genp6derived -check` from `go/`. The input file of `key-id-ed25519` is the 32-byte public key, that of `subject-ed25519` and `subject-composite` is K, H0 and F as 96 bytes in that order, and that of `composite-message-representative` is the 32-byte message; the recorded result of each follows from the bytes of its file, and no declared input file is empty.
+The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-id-ed25519`, `key-id-composite`, `subject-ed25519`, `subject-composite` and `composite-message-representative` are rebuilt by `go/cmd/genp6derived`, because explicit deterministic ML-DSA-65 signing is in the Go standard library and not in the Python toolchain used for the read results above. Check them with `go run ./cmd/genp6derived -check` from `go/`. The input file of `key-id-ed25519` is the 32-byte public key, that of `subject-ed25519` and `subject-composite` is K, H0 and F as 96 bytes in that order, and that of `composite-message-representative` is the 32-byte message; the recorded result of each follows from the bytes of its file, and no declared input file is empty.
 
 | vector | outcome | notes |
 |---|---|---|
@@ -33,6 +34,7 @@ The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-i
 | `sig-list-independence` | built and matches | a valid signature beside an invalid one: each result as if alone |
 | `sig-duplicate-records` | built and matches | two equal records on one frame: unordered_or_repeated once, no signature result |
 | `sig-same-key-two-values` | built and matches | two records with one algorithm and key_id and different values, in ascending order: two results (P6-5 is a writer rule) |
+| `sig-order-prefix` | built and matches | whole reads and forward end-result digests for the last two values first increasing at octet 3373 or 3374, with the list above and below the stored limit |
 | `subject-ed25519` | built and matches | the typed subject [1, K, H0, F]: the 104 bytes and the 32-byte message |
 | `subject-composite` | built and matches | the same record with the code 2 |
 | `subject-healed-frame` | built and matches | a frame whose identifier field is damaged and healed, signed before the damage |
@@ -99,6 +101,7 @@ The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-i
 | `composite-both` | built and matches | both halves altered |
 | `composite-stripped-half` | built and matches | the ML-DSA half all zero |
 | `composite-halves-two-subjects` | built and matches | the ML-DSA half of one subject, the Ed25519 half of another |
+| `composite-halves-two-keys` | built and matches | the ML-DSA half of the honest signature, the Ed25519 half of the signature of the same subject by a second composite key: `invalid`, `composite_classical_failed` |
 | `composite-context-nonempty` | built and matches | M' with len(ctx) 1 and ctx 78 |
 | `composite-prehash-wrong` | built and matches | M' with SHA-256 as the pre-hash |
 | `composite-label-wrong` | built and matches | M' with another label |

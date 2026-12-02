@@ -225,10 +225,12 @@ def _signatures(decoder: _Decoder, *, newer: bool) -> tuple[Signature, ...]:
         algorithm = _registry_code(decoder, 2, newer)
         key_id = bytes(decoder.bytes(32))
         value = decoder.bytes()
-        encoded = bytes(decoder.data[start : decoder.offset])
-        if encoded <= previous:
+        # P6 §1 keeps the original length head, then at most 3373 value octets.
+        key_end = decoder.offset - max(0, len(value) - 3373)
+        order_key = bytes(memoryview(decoder.data)[start:key_end])
+        if order_key <= previous:
             raise FrameError("unordered_or_repeated", start)
-        previous = encoded
+        previous = order_key
         signatures.append(Signature(algorithm, key_id, value))
     return tuple(signatures)
 

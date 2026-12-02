@@ -1,0 +1,1009 @@
+{
+ "name": "snapshot/high-degree",
+ "section": "GIP queryable snapshots",
+ "status": "built and matches",
+ "note": "a high-degree subject h of ten rows between the subjects b and z, with pages of two rows and a fanout of three: its rows span six pages and three directories of level 1 under a root of level 2",
+ "cases": [
+  {
+   "label": "certify",
+   "note": "the construction applied to the state of high-degree/source.bin with the layout [2, 3]",
+   "source_file": "high-degree/source.bin",
+   "snapshot_file": "high-degree/snapshot.bin",
+   "inputs": {
+    "projection": "visible",
+    "audience": "public",
+    "page_rows": 2,
+    "fanout": 3
+   },
+   "result": {
+    "outcome": "certified",
+    "source_state": "bbcb01c036e1a31f2772f33275be681978bc1f7cc1ffdac95fc058ee7a4389bf",
+    "dataset_digest": "4897595838e7e548ecd64bdfe05ef03b37ce56a000392cf365d3b945431a4edb",
+    "quad_count": 16,
+    "empty_graphs_plain": [],
+    "snapshot_identity": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f",
+    "snapshot_length": 2635,
+    "manifest": "89010182015820bbcb01c036e1a31f2772f33275be681978bc1f7cc1ffdac95fc058ee7a4389bf8201018101821058204897595838e7e548ecd64bdfe05ef03b37ce56a000392cf365d3b945431a4edb80820203818301028358206d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0190883190126"
+   },
+   "blocks": [
+    {
+     "kind": "page",
+     "identity": "6d036fe40bb84d540f61f433cbe08e1f7b0e9c69ff11f8397bbfcc4a3a6f7a18",
+     "offset": 0,
+     "length": 159,
+     "rows": 2,
+     "lower_plain": null
+    },
+    {
+     "kind": "page",
+     "identity": "773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf0",
+     "offset": 159,
+     "length": 159,
+     "rows": 2,
+     "lower_plain": [
+      "<https://example.org/b>",
+      "<https://example.org/p1>",
+      "<https://example.org/o01>",
+      "default"
+     ]
+    },
+    {
+     "kind": "page",
+     "identity": "e935404da5b8022fd460fe69dfcc59b752142e1e0516e297a97d045d675963d2",
+     "offset": 318,
+     "length": 159,
+     "rows": 2,
+     "lower_plain": [
+      "<https://example.org/h>",
+      "<https://example.org/p1>",
+      "<https://example.org/o02>",
+      "default"
+     ]
+    },
+    {
+     "kind": "page",
+     "identity": "78108e085e9a4276897ab6d2ff815b022d9ae4eba709149f4ab552fdff349a42",
+     "offset": 477,
+     "length": 159,
+     "rows": 2,
+     "lower_plain": [
+      "<https://example.org/h>",
+      "<https://example.org/p1>",
+      "<https://example.org/o04>",
+      "default"
+     ]
+    },
+    {
+     "kind": "page",
+     "identity": "6d0aa814a8cbe2af15266fb3de0c63a1377f076f396a38c97c9e712953d49784",
+     "offset": 636,
+     "length": 159,
+     "rows": 2,
+     "lower_plain": [
+      "<https://example.org/h>",
+      "<https://example.org/p2>",
+      "<https://example.org/o02>",
+      "default"
+     ]
+    },
+    {
+     "kind": "page",
+     "identity": "77e4c785e183905de128a47691ef399f141662a16a3d40f304a2274985dfb4de",
+     "offset": 795,
+     "length": 159,
+     "rows": 2,
+     "lower_plain": [
+      "<https://example.org/h>",
+      "<https://example.org/p2>",
+      "<https://example.org/o04>",
+      "default"
+     ]
+    },
+    {
+     "kind": "page",
+     "identity": "25e271accf7ab910af87cb8236e6fae7958e726aa8c859ba28adffb53dcce0a4",
+     "offset": 954,
+     "length": 159,
+     "rows": 2,
+     "lower_plain": [
+      "<https://example.org/h>",
+      "<https://example.org/p3>",
+      "<https://example.org/o02>",
+      "default"
+     ]
+    },
+    {
+     "kind": "page",
+     "identity": "d29797ab9827a2856673ac904cb8aad2d842589b741e0d0873b9cea0363ca6f2",
+     "offset": 1113,
+     "length": 159,
+     "rows": 2,
+     "lower_plain": [
+      "<https://example.org/z>",
+      "<https://example.org/p1>",
+      "<https://example.org/o02>",
+      "default"
+     ]
+    },
+    {
+     "kind": "directory",
+     "identity": "4ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c5853",
+     "offset": 1272,
+     "length": 289,
+     "rows": 6,
+     "lower_plain": null
+    },
+    {
+     "kind": "directory",
+     "identity": "8cb089691acd11bd41370ef614ccff5cdf430378304be606ee0440250f2cea09",
+     "offset": 1561,
+     "length": 370,
+     "rows": 6,
+     "lower_plain": [
+      "<https://example.org/h>",
+      "<https://example.org/p1>",
+      "<https://example.org/o04>",
+      "default"
+     ]
+    },
+    {
+     "kind": "directory",
+     "identity": "090316e6c04bcdba830cb195e553734a348246803a61ab9b7976fcb8ca966be7",
+     "offset": 1931,
+     "length": 248,
+     "rows": 4,
+     "lower_plain": [
+      "<https://example.org/h>",
+      "<https://example.org/p3>",
+      "<https://example.org/o02>",
+      "default"
+     ]
+    },
+    {
+     "kind": "directory",
+     "identity": "6d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0",
+     "offset": 2179,
+     "length": 294,
+     "rows": 16,
+     "lower_plain": null
+    },
+    {
+     "kind": "manifest",
+     "identity": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f",
+     "offset": 2473,
+     "length": 129,
+     "rows": 16,
+     "lower_plain": null
+    }
+   ],
+   "quads_plain": [
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p1>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/a>",
+     "<https://example.org/p2>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p1>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p1>",
+     "<https://example.org/o02>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p1>",
+     "<https://example.org/o03>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p1>",
+     "<https://example.org/o04>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o02>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o03>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o04>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p3>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p3>",
+     "<https://example.org/o02>",
+     "default"
+    ],
+    [
+     "<https://example.org/z>",
+     "<https://example.org/p1>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/z>",
+     "<https://example.org/p1>",
+     "<https://example.org/o02>",
+     "default"
+    ],
+    [
+     "<https://example.org/z>",
+     "<https://example.org/p2>",
+     "<https://example.org/o01>",
+     "default"
+    ]
+   ]
+  },
+  {
+   "label": "hit-high-degree",
+   "note": "the subject h: its ten rows continue across six pages and three directories of level 1, and every one is returned once, ascending",
+   "input_file": "high-degree/snapshot.bin",
+   "read": {
+    "pin": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f68810181018101",
+    "bound_plain": [
+     "<https://example.org/h>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "83018a8482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703182017768747470733a2f2f6578616d706c652e6f72672f6f303181018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703182017768747470733a2f2f6578616d706c652e6f72672f6f303281018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703182017768747470733a2f2f6578616d706c652e6f72672f6f303381018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703182017768747470733a2f2f6578616d706c652e6f72672f6f303481018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703282017768747470733a2f2f6578616d706c652e6f72672f6f303181018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703282017768747470733a2f2f6578616d706c652e6f72672f6f303281018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703282017768747470733a2f2f6578616d706c652e6f72672f6f303381018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703282017768747470733a2f2f6578616d706c652e6f72672f6f303481018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703382017768747470733a2f2f6578616d706c652e6f72672f6f303181018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703382017768747470733a2f2f6578616d706c652e6f72672f6f303281018b58201bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f58206d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe058204ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c585358208cb089691acd11bd41370ef614ccff5cdf430378304be606ee0440250f2cea095820090316e6c04bcdba830cb195e553734a348246803a61ab9b7976fcb8ca966be75820773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf05820e935404da5b8022fd460fe69dfcc59b752142e1e0516e297a97d045d675963d2582078108e085e9a4276897ab6d2ff815b022d9ae4eba709149f4ab552fdff349a4258206d0aa814a8cbe2af15266fb3de0c63a1377f076f396a38c97c9e712953d49784582077e4c785e183905de128a47691ef399f141662a16a3d40f304a2274985dfb4de582025e271accf7ab910af87cb8236e6fae7958e726aa8c859ba28adffb53dcce0a4",
+   "outcome": "exact",
+   "rows_plain": [
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p1>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p1>",
+     "<https://example.org/o02>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p1>",
+     "<https://example.org/o03>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p1>",
+     "<https://example.org/o04>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o02>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o03>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o04>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p3>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p3>",
+     "<https://example.org/o02>",
+     "default"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f"
+    },
+    {
+     "kind": "directory",
+     "identity": "6d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0"
+    },
+    {
+     "kind": "directory",
+     "identity": "4ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c5853"
+    },
+    {
+     "kind": "directory",
+     "identity": "8cb089691acd11bd41370ef614ccff5cdf430378304be606ee0440250f2cea09"
+    },
+    {
+     "kind": "directory",
+     "identity": "090316e6c04bcdba830cb195e553734a348246803a61ab9b7976fcb8ca966be7"
+    },
+    {
+     "kind": "page",
+     "identity": "773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf0"
+    },
+    {
+     "kind": "page",
+     "identity": "e935404da5b8022fd460fe69dfcc59b752142e1e0516e297a97d045d675963d2"
+    },
+    {
+     "kind": "page",
+     "identity": "78108e085e9a4276897ab6d2ff815b022d9ae4eba709149f4ab552fdff349a42"
+    },
+    {
+     "kind": "page",
+     "identity": "6d0aa814a8cbe2af15266fb3de0c63a1377f076f396a38c97c9e712953d49784"
+    },
+    {
+     "kind": "page",
+     "identity": "77e4c785e183905de128a47691ef399f141662a16a3d40f304a2274985dfb4de"
+    },
+    {
+     "kind": "page",
+     "identity": "25e271accf7ab910af87cb8236e6fae7958e726aa8c859ba28adffb53dcce0a4"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      2602,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      2473,
+      129
+     ],
+     "http_range": "bytes=2473-2601",
+     "served": true,
+     "block": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f"
+    },
+    {
+     "range": [
+      2179,
+      294
+     ],
+     "http_range": "bytes=2179-2472",
+     "served": true,
+     "block": "6d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0"
+    },
+    {
+     "range": [
+      1272,
+      289
+     ],
+     "http_range": "bytes=1272-1560",
+     "served": true,
+     "block": "4ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c5853"
+    },
+    {
+     "range": [
+      1561,
+      370
+     ],
+     "http_range": "bytes=1561-1930",
+     "served": true,
+     "block": "8cb089691acd11bd41370ef614ccff5cdf430378304be606ee0440250f2cea09"
+    },
+    {
+     "range": [
+      1931,
+      248
+     ],
+     "http_range": "bytes=1931-2178",
+     "served": true,
+     "block": "090316e6c04bcdba830cb195e553734a348246803a61ab9b7976fcb8ca966be7"
+    },
+    {
+     "range": [
+      159,
+      159
+     ],
+     "http_range": "bytes=159-317",
+     "served": true,
+     "block": "773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf0"
+    },
+    {
+     "range": [
+      318,
+      159
+     ],
+     "http_range": "bytes=318-476",
+     "served": true,
+     "block": "e935404da5b8022fd460fe69dfcc59b752142e1e0516e297a97d045d675963d2"
+    },
+    {
+     "range": [
+      477,
+      159
+     ],
+     "http_range": "bytes=477-635",
+     "served": true,
+     "block": "78108e085e9a4276897ab6d2ff815b022d9ae4eba709149f4ab552fdff349a42"
+    },
+    {
+     "range": [
+      636,
+      159
+     ],
+     "http_range": "bytes=636-794",
+     "served": true,
+     "block": "6d0aa814a8cbe2af15266fb3de0c63a1377f076f396a38c97c9e712953d49784"
+    },
+    {
+     "range": [
+      795,
+      159
+     ],
+     "http_range": "bytes=795-953",
+     "served": true,
+     "block": "77e4c785e183905de128a47691ef399f141662a16a3d40f304a2274985dfb4de"
+    },
+    {
+     "range": [
+      954,
+      159
+     ],
+     "http_range": "bytes=954-1112",
+     "served": true,
+     "block": "25e271accf7ab910af87cb8236e6fae7958e726aa8c859ba28adffb53dcce0a4"
+    }
+   ]
+  },
+  {
+   "label": "hit-high-degree-predicate",
+   "note": "the subject h and the predicate p2: a bound prefix of two components inside the run of h, whose four rows continue across a page boundary",
+   "input_file": "high-degree/snapshot.bin",
+   "read": {
+    "pin": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f68820282017668747470733a2f2f6578616d706c652e6f72672f703281018101",
+    "bound_plain": [
+     "<https://example.org/h>",
+     "<https://example.org/p2>"
+    ],
+    "bound_slots": [
+     "subject",
+     "predicate"
+    ]
+   },
+   "result": "8301848482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703282017768747470733a2f2f6578616d706c652e6f72672f6f303181018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703282017768747470733a2f2f6578616d706c652e6f72672f6f303281018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703282017768747470733a2f2f6578616d706c652e6f72672f6f303381018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703282017768747470733a2f2f6578616d706c652e6f72672f6f303481018658201bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f58206d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe058208cb089691acd11bd41370ef614ccff5cdf430378304be606ee0440250f2cea09582078108e085e9a4276897ab6d2ff815b022d9ae4eba709149f4ab552fdff349a4258206d0aa814a8cbe2af15266fb3de0c63a1377f076f396a38c97c9e712953d49784582077e4c785e183905de128a47691ef399f141662a16a3d40f304a2274985dfb4de",
+   "outcome": "exact",
+   "rows_plain": [
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o02>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o03>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p2>",
+     "<https://example.org/o04>",
+     "default"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f"
+    },
+    {
+     "kind": "directory",
+     "identity": "6d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0"
+    },
+    {
+     "kind": "directory",
+     "identity": "8cb089691acd11bd41370ef614ccff5cdf430378304be606ee0440250f2cea09"
+    },
+    {
+     "kind": "page",
+     "identity": "78108e085e9a4276897ab6d2ff815b022d9ae4eba709149f4ab552fdff349a42"
+    },
+    {
+     "kind": "page",
+     "identity": "6d0aa814a8cbe2af15266fb3de0c63a1377f076f396a38c97c9e712953d49784"
+    },
+    {
+     "kind": "page",
+     "identity": "77e4c785e183905de128a47691ef399f141662a16a3d40f304a2274985dfb4de"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      2602,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      2473,
+      129
+     ],
+     "http_range": "bytes=2473-2601",
+     "served": true,
+     "block": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f"
+    },
+    {
+     "range": [
+      2179,
+      294
+     ],
+     "http_range": "bytes=2179-2472",
+     "served": true,
+     "block": "6d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0"
+    },
+    {
+     "range": [
+      1561,
+      370
+     ],
+     "http_range": "bytes=1561-1930",
+     "served": true,
+     "block": "8cb089691acd11bd41370ef614ccff5cdf430378304be606ee0440250f2cea09"
+    },
+    {
+     "range": [
+      477,
+      159
+     ],
+     "http_range": "bytes=477-635",
+     "served": true,
+     "block": "78108e085e9a4276897ab6d2ff815b022d9ae4eba709149f4ab552fdff349a42"
+    },
+    {
+     "range": [
+      636,
+      159
+     ],
+     "http_range": "bytes=636-794",
+     "served": true,
+     "block": "6d0aa814a8cbe2af15266fb3de0c63a1377f076f396a38c97c9e712953d49784"
+    },
+    {
+     "range": [
+      795,
+      159
+     ],
+     "http_range": "bytes=795-953",
+     "served": true,
+     "block": "77e4c785e183905de128a47691ef399f141662a16a3d40f304a2274985dfb4de"
+    }
+   ]
+  },
+  {
+   "label": "hit-left-neighbour",
+   "note": "the subject b, whose one row shares its page with the first row of h: the page before it decides too, because its upper fence has the prefix b",
+   "input_file": "high-degree/snapshot.bin",
+   "read": {
+    "pin": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f62810181018101",
+    "bound_plain": [
+     "<https://example.org/b>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8301818482017568747470733a2f2f6578616d706c652e6f72672f6282017668747470733a2f2f6578616d706c652e6f72672f703182017768747470733a2f2f6578616d706c652e6f72672f6f303181018558201bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f58206d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe058204ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c585358206d036fe40bb84d540f61f433cbe08e1f7b0e9c69ff11f8397bbfcc4a3a6f7a185820773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf0",
+   "outcome": "exact",
+   "rows_plain": [
+    [
+     "<https://example.org/b>",
+     "<https://example.org/p1>",
+     "<https://example.org/o01>",
+     "default"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f"
+    },
+    {
+     "kind": "directory",
+     "identity": "6d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0"
+    },
+    {
+     "kind": "directory",
+     "identity": "4ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c5853"
+    },
+    {
+     "kind": "page",
+     "identity": "6d036fe40bb84d540f61f433cbe08e1f7b0e9c69ff11f8397bbfcc4a3a6f7a18"
+    },
+    {
+     "kind": "page",
+     "identity": "773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf0"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      2602,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      2473,
+      129
+     ],
+     "http_range": "bytes=2473-2601",
+     "served": true,
+     "block": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f"
+    },
+    {
+     "range": [
+      2179,
+      294
+     ],
+     "http_range": "bytes=2179-2472",
+     "served": true,
+     "block": "6d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0"
+    },
+    {
+     "range": [
+      1272,
+      289
+     ],
+     "http_range": "bytes=1272-1560",
+     "served": true,
+     "block": "4ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c5853"
+    },
+    {
+     "range": [
+      0,
+      159
+     ],
+     "http_range": "bytes=0-158",
+     "served": true,
+     "block": "6d036fe40bb84d540f61f433cbe08e1f7b0e9c69ff11f8397bbfcc4a3a6f7a18"
+    },
+    {
+     "range": [
+      159,
+      159
+     ],
+     "http_range": "bytes=159-317",
+     "served": true,
+     "block": "773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf0"
+    }
+   ]
+  },
+  {
+   "label": "absent-between",
+   "note": "the subject c, which sorts between b and h: one page decides under the first directory, and it holds no match",
+   "input_file": "high-degree/snapshot.bin",
+   "read": {
+    "pin": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f",
+    "withheld": []
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f63810181018101",
+    "bound_plain": [
+     "<https://example.org/c>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "82028458201bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f58206d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe058204ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c58535820773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf0",
+   "outcome": "absent",
+   "rows_plain": [],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f"
+    },
+    {
+     "kind": "directory",
+     "identity": "6d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0"
+    },
+    {
+     "kind": "directory",
+     "identity": "4ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c5853"
+    },
+    {
+     "kind": "page",
+     "identity": "773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf0"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      2602,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      2473,
+      129
+     ],
+     "http_range": "bytes=2473-2601",
+     "served": true,
+     "block": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f"
+    },
+    {
+     "range": [
+      2179,
+      294
+     ],
+     "http_range": "bytes=2179-2472",
+     "served": true,
+     "block": "6d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0"
+    },
+    {
+     "range": [
+      1272,
+      289
+     ],
+     "http_range": "bytes=1272-1560",
+     "served": true,
+     "block": "4ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c5853"
+    },
+    {
+     "range": [
+      159,
+      159
+     ],
+     "http_range": "bytes=159-317",
+     "served": true,
+     "block": "773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf0"
+    }
+   ]
+  },
+  {
+   "label": "hit-withheld-directory",
+   "note": "the query of hit-high-degree with the middle directory of level 1 withheld: no block below it is visited, so the rows of its pages are missing, and the result is incomplete and names that directory only",
+   "input_file": "high-degree/snapshot.bin",
+   "read": {
+    "pin": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f",
+    "withheld": [
+     "8cb089691acd11bd41370ef614ccff5cdf430378304be606ee0440250f2cea09"
+    ]
+   },
+   "query": {
+    "pattern": "820184820282017568747470733a2f2f6578616d706c652e6f72672f68810181018101",
+    "bound_plain": [
+     "<https://example.org/h>"
+    ],
+    "bound_slots": [
+     "subject"
+    ]
+   },
+   "result": "8403848482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703182017768747470733a2f2f6578616d706c652e6f72672f6f303181018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703182017768747470733a2f2f6578616d706c652e6f72672f6f303281018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703182017768747470733a2f2f6578616d706c652e6f72672f6f303381018482017568747470733a2f2f6578616d706c652e6f72672f6882017668747470733a2f2f6578616d706c652e6f72672f703382017768747470733a2f2f6578616d706c652e6f72672f6f30328101818258208cb089691acd11bd41370ef614ccff5cdf430378304be606ee0440250f2cea09018758201bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f58206d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe058204ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c58535820090316e6c04bcdba830cb195e553734a348246803a61ab9b7976fcb8ca966be75820773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf05820e935404da5b8022fd460fe69dfcc59b752142e1e0516e297a97d045d675963d2582025e271accf7ab910af87cb8236e6fae7958e726aa8c859ba28adffb53dcce0a4",
+   "outcome": "incomplete/withheld",
+   "rows_plain": [
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p1>",
+     "<https://example.org/o01>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p1>",
+     "<https://example.org/o02>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p1>",
+     "<https://example.org/o03>",
+     "default"
+    ],
+    [
+     "<https://example.org/h>",
+     "<https://example.org/p3>",
+     "<https://example.org/o02>",
+     "default"
+    ]
+   ],
+   "evidence": [
+    {
+     "kind": "manifest",
+     "identity": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f"
+    },
+    {
+     "kind": "directory",
+     "identity": "6d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0"
+    },
+    {
+     "kind": "directory",
+     "identity": "4ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c5853"
+    },
+    {
+     "kind": "directory",
+     "identity": "090316e6c04bcdba830cb195e553734a348246803a61ab9b7976fcb8ca966be7"
+    },
+    {
+     "kind": "page",
+     "identity": "773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf0"
+    },
+    {
+     "kind": "page",
+     "identity": "e935404da5b8022fd460fe69dfcc59b752142e1e0516e297a97d045d675963d2"
+    },
+    {
+     "kind": "page",
+     "identity": "25e271accf7ab910af87cb8236e6fae7958e726aa8c859ba28adffb53dcce0a4"
+    }
+   ],
+   "transcript": [
+    {
+     "range": [
+      2602,
+      33
+     ],
+     "http_range": "bytes=-33",
+     "served": true,
+     "block": null
+    },
+    {
+     "range": [
+      2473,
+      129
+     ],
+     "http_range": "bytes=2473-2601",
+     "served": true,
+     "block": "1bfe9fd50bbb0e37ea759ed9b6936888623126258963b441369c92f05198525f"
+    },
+    {
+     "range": [
+      2179,
+      294
+     ],
+     "http_range": "bytes=2179-2472",
+     "served": true,
+     "block": "6d3e5877cbf1e65005cf9863b17fcfeed1ce52748e11e53b46f58ec4e25a9fe0"
+    },
+    {
+     "range": [
+      1272,
+      289
+     ],
+     "http_range": "bytes=1272-1560",
+     "served": true,
+     "block": "4ea43dbf086ad15d34f4559f025bc55e0c1dfb55f7df56e26e03b7b39b7c5853"
+    },
+    {
+     "range": [
+      1561,
+      370
+     ],
+     "http_range": "bytes=1561-1930",
+     "served": false,
+     "block": "8cb089691acd11bd41370ef614ccff5cdf430378304be606ee0440250f2cea09"
+    },
+    {
+     "range": [
+      1931,
+      248
+     ],
+     "http_range": "bytes=1931-2178",
+     "served": true,
+     "block": "090316e6c04bcdba830cb195e553734a348246803a61ab9b7976fcb8ca966be7"
+    },
+    {
+     "range": [
+      159,
+      159
+     ],
+     "http_range": "bytes=159-317",
+     "served": true,
+     "block": "773878a4495cd97520b3dd1c060105d035666bd3b06f244e07a788e8b36eadf0"
+    },
+    {
+     "range": [
+      318,
+      159
+     ],
+     "http_range": "bytes=318-476",
+     "served": true,
+     "block": "e935404da5b8022fd460fe69dfcc59b752142e1e0516e297a97d045d675963d2"
+    },
+    {
+     "range": [
+      954,
+      159
+     ],
+     "http_range": "bytes=954-1112",
+     "served": true,
+     "block": "25e271accf7ab910af87cb8236e6fae7958e726aa8c859ba28adffb53dcce0a4"
+    }
+   ]
+  }
+ ]
+}

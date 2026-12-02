@@ -838,6 +838,16 @@ GtsV2WireTest >> testResyncLimitChecksTheStartOfNestedFields [
 ]
 
 { #category : #tests }
+GtsV2WireTest >> testSignatureOrderPrefix [
+	#(('3373' nil) ('3374' 'unordered_or_repeated')) do: [ :entry |
+		| path frame |
+		path := '/workspace/vectors/v2/P6/sig-order-prefix.byte-', entry first, '.bin'.
+		frame := (self events: (path asFileReference binaryReadStreamDo: [ :stream | stream upToEnd ])) last.
+		self assert: frame kind equals: #frame.
+		self assert: frame problem equals: entry second ]
+]
+
+{ #category : #tests }
 GtsV2WireTest >> testFrameEnvelopeReportsFirstProblemInWireOrder [
 	| parity |
 	#(
