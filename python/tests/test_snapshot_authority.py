@@ -13,7 +13,7 @@ import pytest
 from gts.v2.content import read_content
 from gts.v2.frame import decode_frame
 from gts.v2.header import decode_header
-from gts.v2.rebuild import unit_digest
+from gts.v2.range import RangeAccumulator
 from gts.v2.signatures import (
     HeldKey,
     SignatureVerifier,
@@ -24,6 +24,7 @@ from gts.v2.signatures import (
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ROOT / "vectors/v2/proposals/snapshot-authority"
 V = json.loads((CASES / "cases.json").read_bytes())
+V.update(json.loads((CASES / V["materials"]).read_bytes()))
 HISTORY = bytes.fromhex(V["history"])
 KEYS = {
     role: HeldKey(key_identifier(1, bytes.fromhex(raw)), 1, bytes.fromhex(raw))
@@ -38,43 +39,94 @@ TRUST = SignatureVerifier(
 def source():
     with pytest.MonkeyPatch.context() as paths:
         paths.syspath_prepend(str(ROOT / "python/scripts"))
-        baseline = importlib.import_module("gen_snapshot_vectors")
-    return baseline, baseline.read_source((CASES / V["source_file"]).read_bytes())
+        native = importlib.import_module("gen_native_snapshot_vectors")
+    fixture = native.fixture()
+    assert fixture["source.bin"] == (CASES / V["source_file"]).read_bytes()
+    oracle = json.loads(fixture["cases.json"])
+    manifest = decode_frame(
+        fixture["snapshot.bin"],
+        V["snapshots"]["base"]["manifest_offset"],
+        registry_version=3,
+    )
+    assert manifest.payload_digest.hex() == oracle["pin"]
+    _, body = cbor2.loads(bytes(manifest.stored_payload))
+    return (
+        native_view(
+            fixture["snapshot.bin"], V["snapshots"]["base"]["manifest_offset"], body
+        ),
+        native.base.read_source(fixture["source.bin"]),
+    )
 
 
 @pytest.fixture(scope="module")
 def statements():
-    """Require exact committed, authenticated segments before using their claims."""
+    """Read the signed range and check the separately recorded complete segment."""
     opened = {}
     for name, row in V["envelopes"].items():
         raw = bytes.fromhex(row["signed_segment"])
-        assert len(raw) <= V["capacity"]["carrier_bytes"]
         opener = decode_header(raw)
-        assert raw[: opener.next_offset] == cbor2.dumps([1, 2, 1, 1, [1], [1], [1]])
-        blob = decode_frame(raw, opener.next_offset)
-        commit = decode_frame(raw, blob.next_offset)
-        assert commit.next_offset == len(raw)
-        assert (blob.frame_type, commit.frame_type) == (9, 14)
-        assert blob.signatures == () and blob.storage is None and commit.storage is None
-        payload = bytes(blob.stored_payload)
-        assert bytes(blob.content) == cbor2.dumps([unit_digest(payload), [1]])
-        assert payload.hex() == row["statement"]
-        record = cbor2.loads(payload)
-        assert cbor2.dumps(record) == payload
-        (sig,) = commit.signatures
+        assert raw[: opener.next_offset] == cbor2.dumps([1, 2, 3, 1, [1], [1], [1]])
+        start, length = row["authority_offset"], row["authority_length"]
+        assert (
+            start == opener.next_offset
+            and length <= V["capacity"]["authority_frame_bytes"]
+        )
+        frame = decode_frame(raw[start : start + length], registry_version=3)
+        assert frame.next_offset == length and frame.frame_type == 19
+        assert not frame.critical and not frame.transparent
+        assert bytes(frame.content) == cbor2.dumps([]) and frame.storage is None
+        assert frame.computed_identifier(opener.identifier) == frame.identifier
+        payload = bytes(frame.stored_payload)
+        assert frame.check_decoded_payload(payload) and payload.hex() == row["payload"]
+        role, record = cbor2.loads(payload)
+        assert role == 3 and cbor2.dumps([3, record]) == payload
+        (sig,) = frame.signatures
         assert sig.key_id == record[2] == KEYS[row["key"]].key_id
         assert (
             signature_message(
-                sig.algorithm, sig.key_id, opener.identifier, commit.identifier
+                sig.algorithm, sig.key_id, opener.identifier, frame.identifier
             ).hex()
             == row["p6_message"]
         )
-        read = read_content(raw, verifier=TRUST)
-        assert not read.findings and read.last_commits == {0: 2}
-        (authentication,) = read.authentication
-        assert authentication.authenticated_positions == {1, 2}
+        assert TRUST.verify(sig, opener.identifier, frame.identifier).status == "valid"
+        commit = decode_frame(raw, start + length)
+        assert commit.next_offset == len(raw) and commit.frame_type == 14
+        assert commit.signatures == () and commit.storage is None
+        assert not commit.stored_payload and commit.check_decoded_payload(b"")
+        assert commit.computed_identifier(frame.identifier) == commit.identifier
+        tree = RangeAccumulator(opener.identifier)
+        tree.append(frame.identifier)
+        assert bytes(commit.content) == cbor2.dumps([1, tree.root().digest])
         opened[name] = record
     return opened
+
+
+def native_view(raw, root, manifest):
+    """Read every located node and retain its actual fences and rows."""
+
+    def child(parent, home):
+        if len(home) == 2:
+            assert home[0] == 3 and isinstance(home[1], list)
+            return home
+        child_digest, distance, encoded, decoded = home
+        assert 0 < encoded <= distance <= parent
+        start = parent - distance
+        frame = decode_frame(raw[start : start + encoded], registry_version=3)
+        assert frame.next_offset == encoded and frame.decoded_length == decoded
+        assert frame.payload_digest == child_digest and frame.check_decoded_payload(
+            frame.stored_payload
+        )
+        tag, node = cbor2.loads(bytes(frame.stored_payload))
+        assert tag == 2 and cbor2.dumps([2, node]) == bytes(frame.stored_payload)
+        if node[0] == 2:
+            return [
+                *node[:3],
+                [[*entry[:2], child(start, entry[2])] for entry in node[3]],
+            ]
+        assert node[0] == 3
+        return node
+
+    return manifest[:6], {family: child(root, home) for family, home in manifest[6]}
 
 
 def derivation(row, statements, source):
@@ -82,19 +134,24 @@ def derivation(row, statements, source):
     item = V["snapshots"][name]
     if item["file"] is None:
         return "unavailable", "unestablished", "manifest_unavailable"
-    raw = (CASES / V["snapshot_directory"] / item["file"]).read_bytes()
-    baseline, state = source
-    start, length = baseline.parse_trailer(raw[-33:], len(raw))
-    manifest = raw[start : start + length]
+    raw = (CASES / item["file"]).read_bytes()
+    oracle, state = source
+    frame = decode_frame(raw, item["manifest_offset"], registry_version=3)
+    manifest = bytes(frame.stored_payload)
+    assert frame.check_decoded_payload(manifest)
+    assert manifest.hex() == item["manifest_payload"]
     assert len(manifest) <= V["capacity"]["manifest_bytes"]
     pin = bytes.fromhex(item["pin"])
-    if unit_digest(manifest) != pin:
+    if frame.payload_digest != pin:
         return "mismatch", "unestablished", "manifest_identity"
-    m = cbor2.loads(manifest)
-    assert m[:5] == [1, 1, [1, state.state], [1, 1], [1]] and m[8][0][0] == 1
+    role, m = cbor2.loads(manifest)
+    assert role == 2 and m[:2] == [0, 1] and m[2] == state.dataset_digest
+    actual = native_view(raw, item["manifest_offset"], m)
     if local:
-        rebuilt = baseline.build_snapshot(state, *m[7]).manifest.identity
-        if rebuilt == pin:
+        # These inputs use the source fixture's page divisions. The publication chooses
+        # its own subset of the independently reconstructed optional permutations.
+        expected = oracle[0], {f: oracle[1][f] for f in actual[1]}
+        if actual == expected:
             return "verified", "rebuilt", "local_construction"
         return "verified", "contradicted", "rebuild_mismatch"
     if envelope is None:
@@ -109,13 +166,16 @@ def derivation(row, statements, source):
         [1, 1],
         [1],
         [1],
-        [1],
-        m[5],
+        [m[1], [family for family, _ in m[6]], []],
+        [m[4], m[2]],
         pin,
     ]
     if cbor2.dumps(record) != cbor2.dumps(expected):
         return "verified", "unestablished", "statement_mismatch"
-    if record[2] not in {KEYS[k].key_id for k in V["derivation_grants"]}:
+    if (
+        record[2] not in {KEYS[k].key_id for k in V["derivation_grants"]}
+        or record[8] != V["family_grant"]
+    ):
         return "verified", "unestablished", "unauthorized_certifier"
     return "verified", "attested", "delegated"
 
@@ -186,3 +246,17 @@ def test_old_and_new_checkpoint_refer_to_actual_commits_after_append(source):
         for frame in segment.frames
         if frame.position == read.last_commits[ordinal]
     ] == [source[1].state, bytes.fromhex(V["later_state"])]
+
+
+def test_moving_an_authority_frame_requires_resigning_its_actual_subject():
+    row = V["envelopes"]["base"]
+    raw = bytes.fromhex(row["signed_segment"])
+    opener = decode_header(raw)
+    frame = decode_frame(raw, opener.next_offset, registry_version=3)
+    (sig,) = frame.signatures
+    other = bytes.fromhex(V["later_state"])
+    moved = frame.computed_identifier(other)
+    assert moved != frame.identifier
+    assert TRUST.verify(sig, opener.identifier, moved).status == "invalid"
+    assert TRUST.verify(sig, other, frame.identifier).status == "invalid"
+    assert TRUST.verify(sig, opener.identifier, frame.identifier).status == "valid"
