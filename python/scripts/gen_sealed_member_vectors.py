@@ -354,9 +354,10 @@ def case_broken_not_boundary(seg: Seg) -> dict[str, Any]:
     return {
         "trace": "broken-index-leaves-boundary-first-zero-admitted",
         "note": (
-            "an index whose first names its neighbour pack breaks the layout, is no "
-            "boundary, and the later index with first 0 covers both packs and is "
-            "admitted; the broken index still ends the first pack's run"
+            "an index whose first names its neighbour pack breaks the layout, is "
+            "no boundary, and the later index with first 0 covers both packs and "
+            "is admitted; the packs' members total at most Nr, so P8-45 forms one "
+            "run from them, whose last pack the later index directly follows"
         ),
         "expect": {
             "opening": [],
@@ -550,6 +551,33 @@ def case_keys_before_unattributed(seg: Seg) -> dict[str, Any]:
     }
 
 
+def case_no_identifier_between_packs(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    big = [b"a"] * NR
+    pack = seg.pack(big, compress=True, label=f"pack of {NR} members (Nr)")
+    seg.no_identifier()
+    seg.pack(ONE_B)
+    index = seg.index(0, [])
+    seg.commit()
+    return {
+        "trace": None,
+        "note": (
+            "a pack of Nr members, a frame with no effective identifier, a pack of "
+            "one member and an index with first 0: the frame has no ordinal and "
+            "changes no counter, so the two counted packs exceed Nr and both "
+            "accesses refuse the index on the size bound; a whole read also fails "
+            "the missing-run claim at the pack of Nr members, which the frame "
+            "without an identifier directly follows"
+        ),
+        "expect": {
+            "opening": [],
+            "index": [finding(seg, index, "malformed_value", "unordered_or_repeated")],
+            "admitted": [],
+            "claims": [finding(seg, pack, "index_claim_failed", "sealed_members")],
+        },
+    }
+
+
 def case_certain_cut(seg: Seg) -> dict[str, Any]:
     seg.keys()
     seg.terms()
@@ -593,6 +621,9 @@ CASES: dict[str, Callable[[Seg], dict[str, Any]]] = {
         case_transparent_no_identifier
     ),
     "keys-frame-before-an-unattributed-frame": case_keys_before_unattributed,
+    "frame-with-no-identifier-between-oversized-packs": (
+        case_no_identifier_between_packs
+    ),
     "unattributed-frame-before-an-oversized-run": case_certain_cut,
 }
 
@@ -773,6 +804,33 @@ def update_corpus_sums(written: dict[str, str]) -> None:
     path.write_text("\n".join([*kept[:at], *added, *kept[at:]]) + "\n")
 
 
+def write_index(records: list[dict[str, Any]]) -> str:
+    """The `INDEX.md` of the proposal folder, from the cases."""
+    rows = "".join(
+        f"| `{c['name']}` | {c['trace'] or 'none'} | {c['note']} |\n" for c in records
+    )
+    return (
+        "<!-- SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. "
+        "<paudley@blackcatinformatics.ca> -->\n"
+        "<!-- SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0 -->\n\n"
+        "# Vectors of the sealed member index proposal\n\n"
+        "`cases.json` holds the logical traces of "
+        "[the proposal](../../../../docs/proposals/GIP-sealed-member-partial-reads.md) "
+        "and `physical/` holds sealed segments with the findings of a whole read and "
+        "of a forward read. They are not entries of the corpus: they state findings "
+        "by access, not the typed `read_result` that an entry records, and no reader "
+        "of this repository produces a `read_result` for a sealed segment. The "
+        "corpus entries `p8-members-first-names-neighbour` and "
+        "`p8-members-first-below-boundary` of [P8](../../P8/INDEX.md) hold the rule "
+        "in the typed form. The physical cases stay here because the text of "
+        "`P8-62` lands before conformance vectors can state them, and the proposal "
+        "is not accepted.\n\n"
+        "An input of more than 1 MiB is not stored; its length and SHA-256 are in "
+        "`physical/cases.json` and the test regenerates it.\n\n"
+        "| physical case | logical trace | what it checks |\n|---|---|---|\n" + rows
+    )
+
+
 def main() -> None:
     PHYSICAL.mkdir(exist_ok=True)
     sums: dict[str, str] = {}
@@ -810,6 +868,9 @@ def main() -> None:
     text = json.dumps(document, indent=1, sort_keys=True) + "\n"
     (PHYSICAL / "cases.json").write_text(text)
     sums["physical/cases.json"] = hashlib.sha256(text.encode()).hexdigest()
+    index = write_index(records)
+    (OUT / "INDEX.md").write_text(index)
+    sums["INDEX.md"] = hashlib.sha256(index.encode()).hexdigest()
     cases_path = OUT / "cases.json"
     sums["cases.json"] = hashlib.sha256(cases_path.read_bytes()).hexdigest()
     corpus = write_corpus()

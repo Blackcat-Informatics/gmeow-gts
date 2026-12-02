@@ -148,4 +148,5 @@ rule it replaced, and are listed in `SHA256SUMS` above. The logical traces and t
 check the proposal and its reading; they are not entries of this corpus and no claim of `docs/v2/P7.md` covers them.
 
 - [External-layout experiments](proposals/queryable-snapshots/INDEX.md) supply public source inputs and historical comparison cases for the [native snapshot GIP](../../docs/proposals/GIP-queryable-snapshots.md).
+- [Sealed member indexes](proposals/sealed-member-partial-reads/INDEX.md) hold the logical traces and the physical sealed segments of the [sealed member index GIP](../../docs/proposals/GIP-sealed-member-partial-reads.md). They state findings by access and stay here until a reader produces typed results for sealed segments; the two corpus entries that carry the rule in typed form are in `P8`.
 - [Recipient-confined snapshots](proposals/snapshot-recipient/INDEX.md) cover source visibility, authorized range evidence, permitted disclosures and isolated caches.
