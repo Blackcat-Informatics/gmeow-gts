@@ -403,6 +403,16 @@ def _check_layout(frame, ref, predecessor, *, outer):
         raise Refused("ordinal")
 
 
+def _keys_content_ok(keys):
+    """The clear keys frame has exact content [1, 0]."""
+    return cbor2.loads(bytes(keys.content)) == [1, 0]
+
+
+def _authority_ordinal_ok(authority_ref, root_ref):
+    """The authority ordinal is strictly below the root ordinal, as for the manifest."""
+    return authority_ref[4] < root_ref[4]
+
+
 def _open_checked(frame, ref, opener_digest, entry, key):
     """
     Open a located sealed frame and check its inner payload length against its ref.
@@ -456,8 +466,10 @@ def cold_query(
     membership
     claim: the bootstrap's publication commit is not checked on this path.
     """
-    if admission is None or not admission["authorized"]:
+    scope_admission = admission() if callable(admission) else admission
+    if scope_admission is None or not scope_admission["authorized"]:
         return ("unavailable", None)
+    admission = scope_admission
     _, representation, opener_digest, key_id, context, audience, _, root_ref, setup = (
         bootstrap
     )
@@ -493,10 +505,15 @@ def cold_query(
     try:
         if admitted is None or cache_key not in admitted:
             keys = _frame(reader, keys_ref, keys_ref[0], length, max_read, max_decoded)
-            if keys.frame_type != 17 or cbor2.loads(bytes(keys.stored_payload)) != [
-                [entry],
-                [],
-            ]:
+            if (
+                keys.frame_type != 17
+                or not _keys_content_ok(keys)
+                or cbor2.loads(bytes(keys.stored_payload))
+                != [
+                    [entry],
+                    [],
+                ]
+            ):
                 raise Refused("keys")
             first = _frame(
                 reader, first_ref, first_ref[0], length, max_read, max_decoded
@@ -526,7 +543,7 @@ def cold_query(
             admission["history"],
             [1, admission["source_state"]],
             [1, admission["variant"]],
-            [1, admission["dataset_digest"]],
+            [admission["quad_count"], admission["dataset_digest"]],
             admission["capabilities"],
         ]
         if binding[:7] != expected_root:
@@ -560,7 +577,7 @@ def cold_query(
         if (
             authority_ref[0] != 2
             or not 0 < authority_ref[1][2] <= authority_ref[1][1] <= root_ref[1]
-            or not authority_ref[1][4] < root_ref[4]
+            or not _authority_ordinal_ok(authority_ref[1], root_ref)
         ):
             raise Refused("authority")
         a_pin, a_back, a_encoded, a_decoded, a_ordinal, a_previous = authority_ref[1]
@@ -588,11 +605,11 @@ def cold_query(
             admission["issuer"],
             admission["history"],
             [1, admission["source_state"]],
-            [1, 1],
+            [1, admission["variant"]],
             [2, admission["audience"]],
             [1],
             admission["capabilities"],
-            [1, admission["dataset_digest"]],
+            [admission["quad_count"], admission["dataset_digest"]],
             pin,
         ]
         _verify_authority(signed, admission, expected_statement)
@@ -615,27 +632,49 @@ def _authorized(principal):
     return principal in CASES["release_policy"]["R"]
 
 
-def _admission(principal):
-    """The caller's scope for a principal, derived from the fixture materials.
+# Caller configuration: pinned here, not read from the generator's materials.
+CALLER_AUDIENCE = bytes.fromhex("53" * 32)
+CALLER_HISTORY = bytes.fromhex("5e" * 32)
+CALLER_SOURCE_FINAL = bytes.fromhex(
+    "3ebf335b35752c811353088a5351879dab9d5d5b89fec40222aa5fa9cdddd017"
+)
+CALLER_DATASET = bytes.fromhex(
+    "8edb5485857cf90c17a35c3a6f46055688b99face5ec7e7bc76c0c5ded9f81a4"
+)
+CALLER_CERTIFIER = bytes.fromhex(
+    "ec1068bef344b61c3957a96ed6ed9514dfb6b28f1ada423f59d9302515f4223a"
+)
+CALLER_CERTIFIER_KEY = bytes.fromhex(
+    "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5"
+)
 
-    Every value comes from the fixture materials and the bytes of the publication, not
-    from the
-    bootstrap, so the bootstrap is checked against it rather than trusted to supply it.
+
+def _admission(principal):
+    """The caller's scope for a principal, built without the bootstrap or materials.
+
+    The quad count comes from a complete authenticated source read for the
+    principal. Everything else is caller configuration, so a generator rewrite
+    cannot move both sides together.
     """
     if not _authorized(principal):
         return None
+    fold = source(principal, "final")
+    if fold is None:
+        return None
+    rows, _ = lines(fold)
     return {
         "authorized": True,
         "principal": principal,
         "representation": hashlib.sha256(RAW).digest(),
         "length": len(RAW),
-        "audience": bytes.fromhex(M["audience"]),
-        "history": bytes.fromhex(M["history"]),
-        "source_state": bytes.fromhex(M["source_selectors"]["final"]),
+        "audience": CALLER_AUDIENCE,
+        "history": CALLER_HISTORY,
+        "source_state": CALLER_SOURCE_FINAL,
         "variant": 1,
-        "dataset_digest": bytes.fromhex(M["dataset_digest"]),
-        "issuer": bytes.fromhex(M["certifier_key_id"]),
-        "certifier_public_key": bytes.fromhex(M["certifier_public_key"]),
+        "quad_count": len(rows),
+        "dataset_digest": CALLER_DATASET,
+        "issuer": CALLER_CERTIFIER,
+        "certifier_public_key": CALLER_CERTIFIER_KEY,
         "capabilities": [1, list(range(6)), []],
         "policy": 1,
         "generations": [1, 1],
@@ -871,3 +910,76 @@ class ShortRanges(Ranges):
 def test_short_response_is_refused():
     with pytest.raises(Refused, match="short"):
         _cold(_admission("reviewer"), reader=ShortRanges(RAW))
+
+
+def test_revocation_is_a_fresh_answer_on_every_call():
+    admitted = {}
+    answers = iter([_admission("reviewer"), _admission("reviewer"), None])
+    calls = []
+
+    def factory():
+        calls.append(1)
+        return next(answers)
+
+    first = cold_query(
+        Ranges(RAW), _bootstrap(), "a", admission=factory, admitted=admitted
+    )
+    warm = Ranges(RAW)
+    assert (
+        cold_query(warm, _bootstrap(), "a", admission=factory, admitted=admitted)
+        == first
+    )
+    assert warm.calls == 3
+    revoked = Ranges(RAW)
+    result = cold_query(
+        revoked, _bootstrap(), "a", admission=factory, admitted=admitted
+    )
+    assert result == ("unavailable", None) and revoked.calls == 0
+    assert len(calls) == 3
+
+
+def test_admission_does_not_follow_the_fixture_materials(monkeypatch):
+    before = _admission("reviewer")
+    mutated = json.loads(json.dumps(M))
+    mutated["bootstrap"] = "00"
+    monkeypatch.setitem(globals(), "M", mutated)
+    assert _admission("reviewer") == before
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("quad_count", 2),
+        ("variant", 2),
+        ("dataset_digest", bytes(32)),
+        ("audience", bytes(32)),
+        ("history", bytes(32)),
+        ("source_state", bytes(32)),
+        ("certifier_public_key", bytes(32)),
+    ],
+)
+def test_a_caller_scope_that_differs_refuses_the_publication(field, value):
+    admission = _admission("reviewer")
+    admission[field] = value
+    reader = Ranges(RAW)
+    try:
+        result = cold_query(reader, _bootstrap(), "a", admission=admission)
+    except Refused:
+        return
+    assert result[0] in ("unavailable", "incomplete") and result != ("exact", 1)
+
+
+def test_keys_content_must_be_exactly_the_clear_pair():
+    class Keys:
+        content = cbor2.dumps([1, 0])
+
+    assert _keys_content_ok(Keys)
+    for wrong in ([1, 1], [1, 0, 0], [2, 0], []):
+        Keys.content = cbor2.dumps(wrong)
+        assert not _keys_content_ok(Keys)
+
+
+def test_authority_ordinal_must_precede_the_root():
+    assert _authority_ordinal_ok([0, 0, 0, 0, 3], [0, 0, 0, 0, 4])
+    assert not _authority_ordinal_ok([0, 0, 0, 0, 4], [0, 0, 0, 0, 4])
+    assert not _authority_ordinal_ok([0, 0, 0, 0, 5], [0, 0, 0, 0, 4])
