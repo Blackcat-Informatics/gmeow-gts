@@ -1,35 +1,23 @@
 {
  "name": "snapshot-descriptors/physical",
+ "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families list is empty. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). Expected query results live in the tests.",
  "status": "derived from the text; physical proposal vector, not conformance",
- "note": "a segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2) and a catalog body (tag 4) keyed by the binding. Each frame names the identifier of the frame before it. Payload pins are P1 payload digests. Costs count the metadata bytes a query reads.",
- "segment": "segment.bin",
- "case": {
-  "frames": [
-   {
-    "name": "label",
-    "offset": 11,
-    "length": 167,
-    "payload_digest": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4"
-   },
-   {
-    "name": "postings",
-    "offset": 178,
-    "length": 139,
-    "payload_digest": "8b8867be6a27242b330b84c30c7b6c409e2b16d0c7e6e97957e0279d8435d0fe"
-   },
-   {
-    "name": "catalog",
-    "offset": 317,
-    "length": 288,
-    "payload_digest": "874d6c840cbc6b4231f821f706dd0cc293ed053a426e25cdf291c8b9e9b5affe"
-   }
-  ],
-  "cost": {
-   "core_only_metadata_bytes": 0,
-   "label_lookup_metadata_bytes": 455,
-   "text_search_metadata_bytes": 427,
-   "segment_bytes": 605,
-   "catalog_bytes": 288
+ "variants": [
+  {
+   "entries": 3,
+   "manifest_offset": 963,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment.bin",
+   "segment_bytes": 1130
+  },
+  {
+   "entries": 3,
+   "manifest_offset": 559,
+   "mask": 4,
+   "pack": 3,
+   "segment": "segment-single-leaf.bin",
+   "segment_bytes": 726
   }
- }
+ ]
 }

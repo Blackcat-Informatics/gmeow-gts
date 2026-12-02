@@ -35,7 +35,12 @@ without the field is unchanged, so a publication without descriptors keeps its m
 page, keys in unsigned byte order, fences inherited from the parent, and a maximum height of 64. A page is at most 4096 bytes encoded
 and decoded. For a query that a descriptor can serve, the reader reads the root and then, at each level, one page: the child whose
 minimum is the greatest at or below the target key `[kind, revision]`. A missing key in a verified leaf, or below a verified
-first minimum, is a verified absence: no descriptor of that kind and revision is catalogued for the binding. A catalog page holds no binding. Source state, variant and audience come from the authenticated enclosing publication selection, not
+first minimum, is a verified absence: no descriptor of that kind and revision is catalogued for the binding. A leaf holds at most
+16 entries and may hold fewer: a writer chooses the packing within the 16-child and byte caps, and no packing is required to place
+every entry in one leaf. A prefix scan of the secondary family proves the required list for a class: the mask bit for the class
+is checked first, so a class whose bit is clear reads only the manifest. A set bit with no secondary entry is a structure failure, not
+an absence. A page whose fence range overlaps the scanned prefix is read even when it holds no matching entry, so a scan reads
+the manifest, the root, and every overlapping page, which is bounded by height plus the number of overlapping leaves. A catalog page holds no binding. Source state, variant and audience come from the authenticated enclosing publication selection, not
 from the standalone layout bytes. A leaf descriptor
 inherits the binding of the manifest that the traversal authenticated: its source state, variant, audience and dataset are those of
 that manifest, and its manifest pin is that manifest's digest. A descriptor reached through a manifest other than the one it was
@@ -54,10 +59,12 @@ frame, item or finding boundary.
 **QM-9a (grammar).** The catalog entry and the descriptor payloads have the following grammar. Every array is definite-length.
 
 ```text
-descriptors   = [1] / [2, located]                          ; field of the P10 layout manifest; [1] when no catalog
+descriptors   = [required_class_mask: uint, catalog: located]  ; the eighth field of the P10 layout manifest; absent with seven fields
 catalog page  = [4, level: uint, children]                  ; role-2 body tag 4, registered by the P10 amendment of section 8
-children      = list([minimum: bytes2, target])             ; 1 to 16 entries, keys strictly ascending
-bytes2        = byte string of exactly 2 bytes: [kind, revision], each one byte
+children      = list([minimum: key, target])                ; 1 to 16 entries, keys strictly ascending, unsigned byte order
+key           = primary / secondary                          ; byte strings; prefix byte 1 or 2 selects the family
+primary       = [1, kind, revision]                         ; the bytes 0x01, kind and revision, one byte each
+secondary     = [2, served_class, kind, revision]           ; required descriptors only, one entry per served class
 target        = [requirement: uint, coverage: uint, serves: list(uint), located]   ; level 0 only
 target        = located                                     ; level above 0: a page one level lower
 label payload = [1, 1, entries]                             ; kind 1, revision 1

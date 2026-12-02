@@ -21,13 +21,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _snapshot_publication import Arena  # noqa: E402
 
+FANOUT = 16
+
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "vectors" / "v2" / "proposals" / "snapshot-descriptors" / "physical"
 LABEL_CAP = 512
 ROLE_BLOCK = 2  # the role-2 layout tag of the native layout
-TAG_DESCRIPTORS = (
-    4  # the body tag of a descriptor catalog (GIP-snapshot-descriptors.md, section 2)
-)
+# The body tag of a descriptor catalog page (GIP-snapshot-descriptors.md, section 2).
+TAG_DESCRIPTORS = 4
 
 
 def digest(text: str) -> bytes:
@@ -246,72 +247,135 @@ def binding() -> list[object]:
     ]
 
 
-def build() -> tuple[bytes, dict[str, object]]:
+PRIMARY, SECONDARY = 1, 2
+# (kind, revision, requirement, coverage, served classes).
+# Requirement 1 is required, 2 advisory.
+SPECS = [
+    (
+        1,
+        1,
+        2,
+        1,
+        [2],
+    ),  # label and prefix, advisory, certified exclusion, serves label lookup
+    (
+        2,
+        1,
+        1,
+        2,
+        [3],
+    ),  # full-text postings, required, candidate only, serves text search
+]
+
+
+def primary_key(kind: int, revision: int) -> bytes:
+    """Key of the (kind, revision) prefix: every descriptor is reachable by it."""
+    return bytes([PRIMARY, kind, revision])
+
+
+def secondary_key(served: int, kind: int, revision: int) -> bytes:
+    """Key of the (served class, kind, revision) prefix: required descriptors only."""
+    return bytes([SECONDARY, served, kind, revision])
+
+
+def required_mask() -> int:
+    """Bit c-1 is set when some required descriptor serves class c."""
+    mask = 0
+    for _, _, requirement, _, serves in SPECS:
+        if requirement == 1:
+            for served in serves:
+                mask |= 1 << (served - 1)
+    return mask
+
+
+def build(pack: int = 1) -> tuple[bytes, dict[str, object]]:
+    """Write the segment with the given leaf packing (1 to 16 entries per leaf)."""
+    if not 1 <= pack <= 16:
+        raise ValueError("a leaf holds 1 to 16 entries")
     arena = Arena(0)
-    label = arena.put(label_body())
-    postings = arena.put(postings_body())
-    parent = arena.end
-    entries = [
-        [1, 1, 2, 1, [2], label.record(parent)],
-        [2, 1, 2, 2, [3], postings.record(parent)],
-    ]
-    catalog = arena.put([TAG_DESCRIPTORS, binding(), entries])
+    located = {1: arena.put(label_body()), 2: arena.put(postings_body())}
+    entries: list[tuple[bytes, int, int, list[int], object]] = []
+    for kind, revision, requirement, coverage, serves in SPECS:
+        ref = located[kind]
+        entries.append(
+            (primary_key(kind, revision), requirement, coverage, serves, ref)
+        )
+        if requirement == 1:
+            for served in serves:
+                entries.append(
+                    (
+                        secondary_key(served, kind, revision),
+                        requirement,
+                        coverage,
+                        serves,
+                        ref,
+                    )
+                )
+    entries.sort(key=lambda e: e[0])
+    level = 0
+    nodes: list[tuple[bytes, object]] = []
+    for off in range(0, len(entries), pack):
+        group = entries[off : off + pack]
+        parent = arena.end
+        children = [
+            [key, [req, cov, serves, ref.record(parent)]]
+            for key, req, cov, serves, ref in group
+        ]
+        page = arena.put([TAG_DESCRIPTORS, level, children])
+        nodes.append((group[0][0], page))
+    while len(nodes) > 1:
+        level += 1
+        parents: list[tuple[bytes, object]] = []
+        for off in range(0, len(nodes), FANOUT):
+            group = nodes[off : off + FANOUT]
+            parent = arena.end
+            children = [[key, page.record(parent)] for key, page in group]
+            page = arena.put([TAG_DESCRIPTORS, level, children])
+            parents.append((group[0][0], page))
+        nodes = parents
+    root = nodes[0][1]
+    manifest_at = arena.end
+    catalog = root.record(manifest_at)
+    # Eight fields: the seven fields of P10 section 6 and the catalog reference. The
+    # families list is empty here: this vector exercises the catalog, not a conforming
+    # P10 manifest, whose families are the separate P10 family tests.
+    arena.put(
+        [0, 1, digest("projection-root"), 3, 4, 0, [], [required_mask(), catalog]]
+    )
     segment = bytes(arena.data)
-    cost = {
-        "core_only_metadata_bytes": 0,
-        "label_lookup_metadata_bytes": catalog.encoded + label.encoded,
-        "text_search_metadata_bytes": catalog.encoded + postings.encoded,
-        "segment_bytes": len(segment),
-        "catalog_bytes": catalog.encoded,
+    return segment, {
+        "pack": pack,
+        "manifest_offset": manifest_at,
+        "mask": required_mask(),
+        "entries": len(entries),
     }
-    case: dict[str, object] = {
-        "frames": [
-            {
-                "name": "label",
-                "offset": label.start,
-                "length": label.encoded,
-                "payload_digest": label.digest.hex(),
-            },
-            {
-                "name": "postings",
-                "offset": postings.start,
-                "length": postings.encoded,
-                "payload_digest": postings.digest.hex(),
-            },
-            {
-                "name": "catalog",
-                "offset": catalog.start,
-                "length": catalog.encoded,
-                "payload_digest": catalog.digest.hex(),
-            },
-        ],
-        "cost": cost,
-    }
-    return segment, case
 
 
 def main() -> None:
-    segment, case = build()
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "segment.bin").write_bytes(segment)
-    doc = {
+    doc: dict[str, object] = {
         "name": "snapshot-descriptors/physical",
         "status": "derived from the text; physical proposal vector, not conformance",
         "note": (
-            "a segment written by the publication arena: the header, a label "
-            "descriptor (kind 1), a postings descriptor (kind 2) and a catalog "
-            "body (tag 4) keyed by the binding. Each frame names the identifier "
-            "of the frame before it. Payload pins are P1 payload digests. Costs "
-            "count "
-            "the metadata bytes a query reads."
+            "A segment written by the publication arena: the header, a label "
+            "descriptor (kind 1), a postings descriptor (kind 2), a paged "
+            "catalog of role-2 pages (body tag 4) and an eight-field manifest "
+            "whose families list is empty. Two packings are written: "
+            "segment.bin with one entry per leaf (height 2) and "
+            "segment-single-leaf.bin with all entries in one leaf (height 1). "
+            "Expected query results live in the tests."
         ),
-        "segment": "segment.bin",
-        "case": case,
+        "variants": [],
     }
+    for name, pack in (("segment.bin", 1), ("segment-single-leaf.bin", 3)):
+        segment, info = build(pack)
+        (OUT / name).write_bytes(segment)
+        variants = doc["variants"]
+        assert isinstance(variants, list)
+        variants.append({"segment": name, **info, "segment_bytes": len(segment)})
     (OUT / "cases.json").write_text(
-        json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
+        json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8"
     )
-    print(len(segment), "bytes;", case["cost"])
 
 
 if __name__ == "__main__":
