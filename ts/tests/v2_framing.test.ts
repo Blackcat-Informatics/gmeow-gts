@@ -4,7 +4,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { FramingError, inspectFraming, itemEnd } from "../src/v2_framing.js";
+import { zstdDecompressSync } from "node:zlib";
+import {
+    FramingError,
+    inspectFraming,
+    itemEnd,
+    NESTING_LIMIT,
+} from "../src/v2_framing.js";
+import { readWire } from "../src/v2_segment.js";
+import { V2SegmentWriter } from "../src/v2_writer.js";
 import { projectRdf, rdfNQuads } from "../src/v2_rdf_projection.js";
 
 test("framing reports unsupported wire generations without rounding", () => {
@@ -268,4 +276,119 @@ test("a break inside a definite array reports the byte after the break as the ex
             error.reason === "undelimitable_input" &&
             error.examinedEnd === 2,
     );
+});
+
+interface NestingCase {
+    label: string;
+    input_file: string;
+    read: { registry_version?: number };
+    result: {
+        file?: [string, string | null, { offset: number; length: number }][];
+        end?: string;
+        frame?: { payload_state: string; opaque?: string };
+    };
+}
+
+const P1 = new URL("../../../vectors/v2/P1/", import.meta.url);
+
+function nestingCases(entry: string): NestingCase[] {
+    const cases = JSON.parse(readFileSync(new URL(`${entry}.json`, P1), "utf8"))
+        .cases as NestingCase[];
+    return cases.filter((c) => c.result !== undefined);
+}
+
+function nestingInput(file: string): Uint8Array {
+    const packed = file === "delimited-deep.map.bin";
+    const bytes = readFileSync(new URL(packed ? `${file}.zst` : file, P1));
+    return new Uint8Array(packed ? zstdDecompressSync(bytes) : bytes);
+}
+
+test("the nesting bound refuses the first item at depth 1025 and reads depth 1024 as the corpus states", () => {
+    const entries = [
+        "nesting-wire",
+        "nesting-payload",
+        "ser-deep-list",
+        "torn-deep",
+        "delimited-deep",
+        "undelimitable-deep",
+    ];
+    let checked = 0;
+    for (const entry of entries) {
+        for (const c of nestingCases(entry)) {
+            const version = c.read.registry_version;
+            if (version === undefined) continue;
+            const read = readWire(
+                nestingInput(c.input_file),
+                undefined,
+                [],
+                BigInt(version),
+            );
+            const id = `${entry}:${c.label}`;
+            const [finding] = c.result.file ?? [];
+            if (finding?.[0] === "exceeds_capacity") {
+                assert.equal(finding[2].length, 1, id);
+                assert.deepEqual(
+                    read.stop,
+                    { kind: "nesting_depth", offset: finding[2].offset },
+                    id,
+                );
+            } else if (finding !== undefined) {
+                assert.deepEqual(
+                    read.stop,
+                    {
+                        kind: "framing",
+                        reason: finding[0],
+                        offset: finding[2].offset,
+                    },
+                    id,
+                );
+            } else if (c.result.end === "at_valid_commit") {
+                assert.equal(read.stop, undefined, id);
+            }
+            const frame = c.result.frame;
+            if (frame !== undefined) {
+                const state = read.segments[0].frames[0].payload.state;
+                assert.equal(state.kind, frame.payload_state, id);
+                if (frame.opaque !== undefined) {
+                    assert.deepEqual(
+                        state.kind === "unchecked" && state.refusal,
+                        { kind: "nesting_depth", count: 1025n },
+                        id,
+                    );
+                }
+                assert.equal(read.stop, undefined, id);
+            }
+            checked += 1;
+        }
+    }
+    assert.ok(checked > 30, "the corpus cases were read");
+});
+
+test("a reader below registry version 3 applies no bound to a million-deep item and version 3 refuses it without failing", () => {
+    const wire = nestingInput("nesting-wire.array-1025-reader-version-2.bin");
+    assert.equal(readWire(wire, undefined, [], 2n).stop, undefined);
+    const deep = Buffer.concat([
+        wire.subarray(0, 11),
+        Buffer.alloc(1_000_000, 0x81),
+        Buffer.of(0x00),
+    ]);
+    for (const version of [1n, 2n]) {
+        assert.doesNotThrow(() => readWire(deep, undefined, [], version));
+    }
+    assert.deepEqual(readWire(deep, undefined, [], 3n).stop, {
+        kind: "nesting_depth",
+        offset: 11 + NESTING_LIMIT,
+    });
+});
+
+test("a writer refuses a payload deeper than the bound and writes the deepest one it may", () => {
+    const nested = (depth: number): Uint8Array =>
+        Buffer.concat([Buffer.alloc(depth - 1, 0x81), Buffer.of(0x00)]);
+    const writer = new V2SegmentWriter();
+    const content = Buffer.from("8100", "hex");
+    assert.throws(
+        () => writer.append(5, content, nested(NESTING_LIMIT + 1)),
+        RangeError,
+    );
+    writer.append(5, content, nested(NESTING_LIMIT));
 });

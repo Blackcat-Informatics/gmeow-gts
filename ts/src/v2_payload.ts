@@ -15,13 +15,18 @@ export type PayloadFields = Pick<
     | "decodedLength"
     | "payloadDigest"
     | "encodedSignaturesSize"
-> & { content: { length: number } };
+> & { content: { length: number }; frameType?: bigint };
 import {
     contextHash,
     contextHashParts,
     decodeZstd,
     zstdHeader,
 } from "./v2_integrity.js";
+import {
+    CBOR_PAYLOAD_TYPES,
+    depthRefusal,
+    NESTING_LIMIT,
+} from "./v2_framing.js";
 import { mustEncode } from "./wire.js";
 
 /** The capacity of one read (P1 section 5.4). */
@@ -45,6 +50,7 @@ export type PayloadRefusal =
     | { kind: "stored_size"; count: bigint }
     | { kind: "decoded_size"; count: bigint }
     | { kind: "total_decoded"; count: bigint }
+    | { kind: "nesting_depth"; count: bigint }
     | { kind: "unknown_codec" };
 
 /** Why a payload that was checked does not hold. */
@@ -98,7 +104,7 @@ function startsWith(data: Uint8Array, prefix: Uint8Array): boolean {
 }
 
 /** The decoded bytes of a frame's payload, or the reason it does not hold (P1 section 5.4). */
-function checkPayload(frame: PayloadFields): PayloadState {
+function checkPayload(frame: PayloadFields, bounded: boolean): PayloadState {
     const stored = frame.storedPayload;
     const length = frame.decodedLength;
     let decoded: Uint8Array;
@@ -124,6 +130,21 @@ function checkPayload(frame: PayloadFields): PayloadState {
     if (!equal(contextHash("gts2 payload", decoded), frame.payloadDigest)) {
         return { kind: "damaged", damage: "payload_digest" };
     }
+    if (
+        bounded &&
+        frame.frameType !== undefined &&
+        CBOR_PAYLOAD_TYPES.has(frame.frameType) &&
+        depthRefusal(decoded, NESTING_LIMIT) !== undefined
+    ) {
+        // The payload is a CBOR root of its own with an item at depth 1025 (P1 section 6.3a).
+        return {
+            kind: "unchecked",
+            refusal: {
+                kind: "nesting_depth",
+                count: BigInt(NESTING_LIMIT + 1),
+            },
+        };
+    }
     return { kind: "verified", decoded };
 }
 
@@ -140,7 +161,11 @@ export class PayloadBudget {
     #refused = false;
     #prepaid: bigint | undefined;
 
-    constructor(private readonly capacity: ReadCapacity = DEFAULT_CAPACITY) {}
+    /** `bounded`: the reader applies the nesting bound to decoded payloads (P1 section 6.3a). */
+    constructor(
+        private readonly capacity: ReadCapacity = DEFAULT_CAPACITY,
+        private readonly bounded = false,
+    ) {}
 
     /** Whether a charge has refused the total of the read. */
     get totalRefused(): boolean {
@@ -219,7 +244,7 @@ export class PayloadBudget {
         const refusal = this.admit(frame);
         const state =
             refusal === undefined
-                ? checkPayload(frame)
+                ? checkPayload(frame, this.bounded)
                 : { kind: "unchecked" as const, refusal };
         return { storedMatches, state };
     }

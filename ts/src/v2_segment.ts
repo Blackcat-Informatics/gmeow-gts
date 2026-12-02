@@ -9,7 +9,12 @@
 //! checks come in later slices. A frame whose fields do not decode is still a frame: its link
 //! and payload are read from its raw fields, and it is lost.
 
-import { FramingError, itemEnd, type FramingReason } from "./v2_framing.js";
+import {
+    FramingError,
+    itemEnd,
+    NESTING_LIMIT,
+    type FramingReason,
+} from "./v2_framing.js";
 import { HeaderError } from "./v2_decoder.js";
 import {
     checkClosing,
@@ -155,6 +160,8 @@ export type ReadStop =
     | { kind: "framing"; reason: string; offset: number }
     | { kind: "lost_item"; offset: number }
     | { kind: "item_limit"; offset: number }
+    /** The first byte of the first item deeper than the nesting limit (P1 section 6.3a). */
+    | { kind: "nesting_depth"; offset: number }
     | { kind: "unreadable_opener"; offset: number };
 
 /** The segments of an input, in order, and the reason reading stopped, if it did. */
@@ -702,11 +709,17 @@ function recoverLostItem(
  * its payload is checked against `capacity`, and the closing items are checked when a segment
  * ends. A lost item is recovered at the next accepted resync item, which begins a segment;
  * otherwise the read stops at the first item it cannot yet read, with that item's offset.
+ *
+ * `readerVersion` is the registry version that the reader declares. From version 3 it applies
+ * the nesting bound of P1 section 6.3a: the first item at depth `NESTING_LIMIT + 1` ends the
+ * read at its first byte with the stop `nesting_depth`, and a decoded payload with such an
+ * item is an unchecked payload refused as `nesting_depth`. Earlier versions apply no bound.
  */
 export function readWire(
     data: Uint8Array,
     capacity: ReadCapacity = DEFAULT_CAPACITY,
     keys: readonly HeldKey[] = [],
+    readerVersion: bigint = 1n,
 ): WireRead {
     const result: WireRead = {
         segments: [],
@@ -715,11 +728,20 @@ export function readWire(
         resyncRefusal: undefined,
         repairedCopy: undefined,
     };
-    const walk = new ItemWalk(data, Number(capacity.itemsPerRead));
+    const bounded = readerVersion >= 3n;
+    const walk = new ItemWalk(
+        data,
+        Number(capacity.itemsPerRead),
+        bounded ? NESTING_LIMIT : undefined,
+    );
     const scanner = new ResyncScanner(data);
-    const budget = new PayloadBudget(capacity);
+    const budget = new PayloadBudget(capacity, bounded);
     const first = walk.take();
     if (first === undefined) return result;
+    if (first.failure === "nesting_depth") {
+        result.stop = { kind: "nesting_depth", offset: first.end };
+        return result;
+    }
     let segment: WireSegment;
     const firstKind =
         first.failure === undefined
@@ -767,6 +789,11 @@ export function readWire(
         segment = recoveredSegment(candidate.offset, candidate);
     }
     for (let next = walk.take(); next !== undefined; next = walk.take()) {
+        if (next.failure === "nesting_depth") {
+            // P1 section 6.3a: nothing after the refused byte is scanned or read.
+            result.stop = { kind: "nesting_depth", offset: next.end };
+            break;
+        }
         const { registryVersion } = headerOf(segment.opener);
         const blind = segment.head === undefined;
         const kind: ItemKind =
