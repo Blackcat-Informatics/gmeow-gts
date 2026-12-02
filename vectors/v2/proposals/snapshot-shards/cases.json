@@ -1,0 +1,135 @@
+{
+  "source_state": "6c52de74c3d521f609ed1fe22758605448ce8769f32d6356b57162c1cdb846ae",
+  "projection": "66fd83eb7361c9e5fcddd96b9f1c9c2a67ef72f254de3534e9dd6a00551a2360",
+  "pins": {
+    "complete": "b2081985a90f157e675548582fd48eda281d1342b51bb7ade1669b9e1de22f3f",
+    "gap": "e2ef458e38edee95418a92fe36ae2dce810f5e1ecb2fb72b5de9a3909bf5d2a0",
+    "overlap": "dbb4b0614b5d0dde760185f2fb264536e8ab708273ffe25bb4ad16b4eb7f391e",
+    "wrong-blank": "56b162e6cbee18aa03e19fdfd4daf2d62f92f2ce7b77e6ad30d55c226760a116"
+  },
+  "members": [
+    "a98d8b682e6767d3dc2ab68d42a48a413155dab128b0202967f5af7bb5e26a88",
+    "08d2162def971d17704d36fff4517862b8e693b19d22460958b63a5b60d41ac5"
+  ],
+  "partition_cut": [
+    1,
+    1,
+    7,
+    12,
+    5
+  ],
+  "prefix_sp": [
+    1,
+    7
+  ],
+  "nonmatching_graph": 3,
+  "rows": [
+    [
+      1,
+      7,
+      10,
+      0
+    ],
+    [
+      1,
+      7,
+      12,
+      5
+    ]
+  ],
+  "empty": "empty",
+  "blank_positions": {
+    "global": {
+      "shared": 0,
+      "other": 1
+    },
+    "left": {
+      "shared": 0
+    },
+    "right": {
+      "other": 0,
+      "shared": 1
+    }
+  },
+  "scenarios": [
+    [
+      "complete",
+      "both",
+      "any",
+      "exact",
+      2
+    ],
+    [
+      "complete",
+      "right withheld",
+      "any",
+      "incomplete",
+      1
+    ],
+    [
+      "complete",
+      "both",
+      "nonmatching graph",
+      "absent",
+      0
+    ],
+    [
+      "complete",
+      "right withheld",
+      "nonmatching graph",
+      "incomplete",
+      0
+    ],
+    [
+      "complete",
+      "substitute stale.bin for right",
+      "any",
+      "failed/identity",
+      null
+    ],
+    [
+      "gap",
+      "both",
+      "any",
+      "failed/structure",
+      null
+    ],
+    [
+      "overlap",
+      "both",
+      "any",
+      "failed/structure",
+      null
+    ],
+    [
+      "wrong-blank",
+      "both",
+      "any",
+      "not certified",
+      null
+    ]
+  ],
+  "join": {
+    "p": 7,
+    "q": 8,
+    "tail": 9,
+    "projected_rows": [
+      10,
+      10
+    ]
+  },
+  "graph_inventory": [
+    [
+      3,
+      1
+    ],
+    [
+      4,
+      0
+    ],
+    [
+      5,
+      1
+    ]
+  ]
+}

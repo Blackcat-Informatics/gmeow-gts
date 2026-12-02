@@ -480,8 +480,8 @@ The following remain requirements of the capability and are not settled by this 
   keys, graph enumeration with a variable graph name, and graph inventory blocks for a `G0` larger than a manifest.
 - ATTESTATION. A portable attestation binding the certification rules, the source selector, the projection identity, the
   snapshot identity and the scope, and its validation under caller-supplied trust.
-- IMMUTABLE SHARD SETS. Identification of a set of snapshots as shards of one dataset, snapshot pinning of the set and
-  coverage of its partitions beyond the rule of 4.8.
+- IMMUTABLE SHARD SETS. The [immutable shard proposal](GIP-snapshot-shards.md) specifies a native set manifest, independent
+  member pins and dictionary scopes, gap-free partition intervals and coverage for exact answers.
 - TRANSPORT OUTCOMES. A truncated range, a stale cached block, a block obtained after a validator changed during the read
   and a block of a snapshot with other layout parameters whose bytes differ from the named block are the identity failure
   (4.9, step 4).
