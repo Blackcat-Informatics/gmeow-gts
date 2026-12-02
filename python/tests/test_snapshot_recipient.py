@@ -358,6 +358,25 @@ class Refused(Exception):
     """A cold read refused before the block it guards was opened."""
 
 
+U64 = (1 << 64) - 1
+
+
+def _schema(ref):
+    """Require the six-field reference of P8 section 6.9 before any field is used.
+
+    The first and last fields are digests of exactly 32 octets, and each of the four
+    integer fields is an exact unsigned 64-bit value, never a bool or another type.
+    """
+    if not isinstance(ref, list) or len(ref) != 6:
+        raise Refused("schema")
+    for digest in (ref[0], ref[5]):
+        if not isinstance(digest, bytes) or len(digest) != 32:
+            raise Refused("schema")
+    for value in ref[1:5]:
+        if type(value) is not int or not 0 <= value <= U64:
+            raise Refused("schema")
+
+
 def _admit(ref, length, max_read, max_decoded):
     """Admit a reference's physical and logical extent before any use of its bytes.
 
@@ -366,9 +385,8 @@ def _admit(ref, length, max_read, max_decoded):
     frame that is already in hand, such as the first use reused as the manifest, passes
     through the same admission as a frame that is about to be fetched.
     """
+    _schema(ref)
     _, start, extent, decoded, _, _ = ref
-    if not (isinstance(start, int) and isinstance(extent, int)):
-        raise Refused("extent")
     if not (0 <= start and 0 < extent and start + extent <= length):
         raise Refused("extent")
     if max_read is not None and extent > max_read:
@@ -493,6 +511,8 @@ def cold_query(
         return ("unavailable", None)
     length = admission["length"]
     keys_ref, first_ref = setup
+    for reference in (keys_ref, first_ref, root_ref):
+        _schema(reference)
     if (
         bytes(keys_ref[5]) != bytes(opener_digest)
         or keys_ref[4] != 0
@@ -571,6 +591,7 @@ def cold_query(
             raise Refused("binding")
         if on_block is not None:
             on_block("root")
+        _schema(binding[7])
         pin, back, encoded, decoded, ordinal, previous = binding[7]
         if not 0 < encoded <= back <= root_ref[1] or not ordinal < root_ref[4]:
             raise Refused("manifest")
@@ -596,6 +617,9 @@ def cold_query(
         if role != 2:
             raise Refused("manifest")
         authority_ref = binding[8]
+        if not isinstance(authority_ref, list) or len(authority_ref) != 2:
+            raise Refused("authority")
+        _schema(authority_ref[1])
         if (
             authority_ref[0] != 2
             or not 0 < authority_ref[1][2] <= authority_ref[1][1] <= root_ref[1]
@@ -922,12 +946,14 @@ def test_setup_chain_must_be_opener_then_keys_ordinal_zero_then_first_use_ordina
         _cold(_admission("reviewer"), bootstrap=bootstrap)
 
 
-@pytest.mark.parametrize("start", [-1, 2**64, len(RAW) + 1])
-def test_out_of_range_extents_are_refused_before_any_request(start):
+@pytest.mark.parametrize(
+    "start,reason", [(-1, "schema"), (2**64, "schema"), (len(RAW) + 1, "extent")]
+)
+def test_out_of_range_extents_are_refused_before_any_request(start, reason):
     bootstrap = _bootstrap()
     bootstrap[8][0][1] = start
     reader = Ranges(RAW)
-    with pytest.raises(Refused, match="extent"):
+    with pytest.raises(Refused, match=reason):
         _cold(_admission("reviewer"), bootstrap=bootstrap, reader=reader)
     assert reader.calls == 0
 
@@ -1111,7 +1137,7 @@ def test_cold_keys_decoded_length_mismatch_is_refused_before_any_open():
     assert opened == []
 
 
-def _forged_publication(manifest_decoded):
+def _forged_publication(mutate):
     """Re-emit the publication with only the root's manifest decoded claim changed."""
     import sys
 
@@ -1135,8 +1161,8 @@ def _forged_publication(manifest_decoded):
     role, root = cbor2.loads(data)
     parent = len(out.data)
     root[7] = manifest.record(parent)
-    if manifest_decoded is not None:
-        root[7][3] = manifest_decoded
+    if mutate is not None:
+        mutate(root[7])
     root[8] = [2, authority.record(parent)]
     root_location = out.sealed("R", kind, content, cbor2.dumps([role, root]))
     bootstrap[6] = out.commit()
@@ -1149,8 +1175,8 @@ def _forged_publication(manifest_decoded):
     return raw, bootstrap, admission, manifest.outer_decoded
 
 
-def _run_forged(manifest_decoded, monkeypatch):
-    raw, bootstrap, admission, outer = _forged_publication(manifest_decoded)
+def _run_forged(mutate, monkeypatch):
+    raw, bootstrap, admission, outer = _forged_publication(mutate)
     assert outer < 4096
     opened = []
     real = open_seal
@@ -1174,5 +1200,44 @@ def _run_forged(manifest_decoded, monkeypatch):
 def test_reused_first_use_manifest_admits_its_logical_decoded_claim(monkeypatch):
     result, opened, calls = _run_forged(None, monkeypatch)
     assert result == ("exact", 1) and opened == [3, 1, 2] and calls == 4
-    result, opened, _ = _run_forged(4097, monkeypatch)
+    result, opened, _ = _run_forged(lambda ref: ref.__setitem__(3, 4097), monkeypatch)
     assert result == "capacity" and opened == [3]
+
+
+HOSTILE = [
+    ("negative", 3, -1),
+    ("bool", 3, True),
+    ("above_u64", 3, 1 << 64),
+    ("non_integer", 3, 1.5),
+    ("short_digest", 0, bytes(31)),
+    ("long_predecessor", 5, bytes(33)),
+]
+
+
+@pytest.mark.parametrize("name,field,value", HOSTILE, ids=[h[0] for h in HOSTILE])
+def test_hostile_root_reference_is_refused_with_no_request_or_open(name, field, value):
+    bootstrap = _bootstrap()
+    root = list(bootstrap[7])
+    root[field] = value
+    bootstrap[7] = root
+    reader = Ranges(RAW)
+    opened = []
+    with pytest.raises(Refused, match="schema"):
+        cold_query(
+            reader,
+            bootstrap,
+            "a",
+            admission=_admission("reviewer"),
+            on_block=opened.append,
+        )
+    assert opened == [] and reader.calls == 0
+
+
+@pytest.mark.parametrize("name,field,value", HOSTILE, ids=[h[0] for h in HOSTILE])
+def test_hostile_reused_manifest_reference_is_refused_before_it_opens(
+    name, field, value, monkeypatch
+):
+    result, opened, _ = _run_forged(
+        lambda ref: ref.__setitem__(field, value), monkeypatch
+    )
+    assert result == "schema" and opened == [3]
