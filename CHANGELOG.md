@@ -16,6 +16,13 @@ Package release numbers below identify the software being released.
 
 ## [Unreleased]
 
+### Added
+
+- P7 defines strict secure acceptance for an authenticated exact-byte checkpoint. The policy names required signers and
+  acceptable algorithms; the result separately reports integrity, cryptographic validity, deployment trust, visibility, sealed
+  content and checkpoint equality. The Python v2 reference exposes `evaluate_secure_acceptance` and
+  `secure_acceptance_checkpoint` for the same contract.
+
 ### Breaking changes
 
 - `v2.NewCompositeKey` now makes hedged ML-DSA signatures by default. Their wire

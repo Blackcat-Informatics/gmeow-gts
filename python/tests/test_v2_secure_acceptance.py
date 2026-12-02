@@ -1,0 +1,326 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+"""The P7 secure-acceptance algorithm composes security facts without hiding them."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import cbor2
+
+from gts.v2 import (
+    SecureAcceptancePolicy,
+    SecureForwardObservation,
+    SecureWholeObservation,
+    encode_secure_acceptance,
+    secure_acceptance_checkpoint,
+)
+from gts.v2 import (
+    evaluate_secure_acceptance as _evaluate_observation,
+)
+
+VECTORS = Path(__file__).resolve().parents[2] / "vectors" / "v2"
+KEY_A = bytes.fromhex(
+    "03ea0025b1cbede566170a260b343bf295214555cd3cbcfbc369f5cb32857d27"
+)
+KEY_B = bytes.fromhex(
+    "0b79463c662fe28d890dfbe7b32d86575c87ea6caa17891d3b37cbbffc3b905c"
+)
+
+
+def _case(part: str, name: str, label: str = "") -> tuple[bytes, list[object]]:
+    descriptor = json.loads((VECTORS / part / f"{name}.json").read_text())
+    case = next(item for item in descriptor["cases"] if item.get("label", "") == label)
+    data = (VECTORS / part / case["input_file"]).read_bytes()
+    result = cbor2.loads(bytes.fromhex(case["read_result"]))
+    return data, result
+
+
+def _policy(
+    *key_ids: bytes, algorithms: tuple[int, ...] = (1,)
+) -> SecureAcceptancePolicy:
+    return SecureAcceptancePolicy(key_ids, algorithms)
+
+
+def evaluate_secure_acceptance(
+    data: bytes,
+    read_result: object,
+    policy: SecureAcceptancePolicy,
+    checkpoint: bytes,
+    *,
+    stream_end: bool | None = None,
+    observed_length: int | None = None,
+):
+    length = len(data) if observed_length is None else observed_length
+    observation = (
+        SecureForwardObservation(length, stream_end, read_result)
+        if stream_end is not None
+        else SecureWholeObservation(length, read_result)
+    )
+    return _evaluate_observation(data, observation, policy, checkpoint)
+
+
+def test_complete_exact_checkpoint_and_two_required_signers_are_accepted() -> None:
+    data, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
+    policy = _policy(KEY_A, KEY_B)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+    )
+
+    assert result.decision == "accepted"
+    assert result.integrity == "meets"
+    assert result.cryptographic_validity == "meets"
+    assert result.deployment_trust == "meets"
+    assert result.visibility == "meets"
+    assert result.sealed_content == "meets"
+    assert result.checkpoint == "matches"
+    assert result.findings == ()
+
+
+def test_stripped_required_cosignature_fails_trust_even_at_its_checkpoint() -> None:
+    data, read_result = _case("P6", "cosign-remove-signature", "second-removed")
+    policy = _policy(KEY_A, KEY_B)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+    )
+
+    assert result.decision == "rejected"
+    assert result.cryptographic_validity == "does_not_meet"
+    assert result.deployment_trust == "does_not_meet"
+    assert result.checkpoint == "matches"
+    assert {(finding.code, finding.key_id) for finding in result.findings} >= {
+        ("required_signature_missing", KEY_B),
+        ("required_signer_not_trusted", KEY_B),
+    }
+
+
+def test_valid_earlier_object_fails_a_later_exact_checkpoint() -> None:
+    earlier, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
+    later, _ = _case("P6", "cosign-append-commit")
+    policy = _policy(KEY_A, KEY_B)
+
+    result = evaluate_secure_acceptance(
+        earlier,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(later, policy),
+    )
+
+    assert result.integrity == "meets"
+    assert result.cryptographic_validity == "meets"
+    assert result.deployment_trust == "meets"
+    assert result.visibility == "meets"
+    assert result.checkpoint == "differs"
+    assert result.decision == "rejected"
+
+
+def test_suffix_after_the_authenticated_commit_is_rejected() -> None:
+    data, read_result = _case("P6", "auth-tail")
+    policy = _policy(KEY_B)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+    )
+
+    assert result.integrity == "does_not_meet"
+    assert any(
+        finding.code == "end_not_authenticated_commit" for finding in result.findings
+    )
+
+
+def test_unauthenticated_suppression_is_reported_as_visibility_not_freshness() -> None:
+    data, read_result = _case("P3", "suppress-unauthenticated")
+    policy = _policy(KEY_B)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+    )
+
+    assert result.visibility == "does_not_meet"
+    assert result.checkpoint == "matches"
+    assert any(
+        finding.code == "unauthenticated_suppress" for finding in result.findings
+    )
+
+
+def test_unopened_sealed_content_is_never_a_complete_accepted_view() -> None:
+    data, read_result = _case("P8", "p8-audiences", "public")
+    policy = _policy(KEY_B)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+    )
+
+    assert result.visibility == "does_not_meet"
+    assert result.sealed_content == "does_not_meet"
+    assert any(finding.code == "sealed_content_unopened" for finding in result.findings)
+
+
+def test_cryptographic_validity_does_not_imply_deployment_trust() -> None:
+    data, read_result = _case("P6", "key-held-not-trusted")
+    signature = read_result[-1][1][0][16][-1][7][0]
+    policy = _policy(signature[3])
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+    )
+
+    assert result.cryptographic_validity == "meets"
+    assert result.deployment_trust == "does_not_meet"
+
+
+def test_unacceptable_algorithm_cannot_satisfy_required_signer_policy() -> None:
+    data, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
+    policy = _policy(KEY_A, KEY_B, algorithms=(2,))
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+    )
+
+    assert result.cryptographic_validity == "does_not_meet"
+    assert result.deployment_trust == "does_not_meet"
+    assert result.checkpoint == "matches"
+
+
+def test_nonfinal_forward_observation_refuses_before_any_security_decision() -> None:
+    data, read_result = _case("P7", "stream-forward-and-whole", "forward")
+    policy = _policy(KEY_B)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+        stream_end=False,
+    )
+
+    assert result.decision == "refused"
+    assert result.integrity == "not_evaluated"
+    assert result.checkpoint == "not_evaluated"
+    assert result.findings[0].code == "input_not_complete"
+
+
+def test_forward_observation_length_must_equal_the_checkpointed_bytes() -> None:
+    data, read_result = _case("P7", "stream-forward-and-whole", "forward")
+    longer = data + b"\x00"
+    policy = _policy(KEY_B)
+
+    result = evaluate_secure_acceptance(
+        longer,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(longer, policy),
+        stream_end=True,
+        observed_length=len(longer),
+    )
+
+    assert result.decision == "refused"
+    assert result.checkpoint == "not_evaluated"
+    assert result.findings[0].code == "input_not_complete"
+
+
+def test_sparse_observation_refuses_without_a_partial_security_decision() -> None:
+    data, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
+    read_result[3][-1] = 3
+    policy = _policy(KEY_A, KEY_B)
+
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        secure_acceptance_checkpoint(data, policy),
+    )
+
+    assert result.decision == "refused"
+    assert result.integrity == "not_evaluated"
+    assert result.findings[0].code == "access_not_supported"
+
+
+def test_unsupported_policy_algorithm_refuses_instead_of_failing_open() -> None:
+    data, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
+    policy = _policy(KEY_A, algorithms=(3,))
+
+    result = evaluate_secure_acceptance(data, read_result, policy, bytes(32))
+
+    assert result.decision == "refused"
+    assert result.cryptographic_validity == "not_evaluated"
+    assert result.findings[0].code == "acceptable_algorithm_unknown"
+
+
+def test_invalid_checkpoint_input_has_its_own_refusal_finding() -> None:
+    data, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
+    policy = _policy(KEY_A, KEY_B)
+
+    result = evaluate_secure_acceptance(data, read_result, policy, b"")
+
+    assert result.decision == "refused"
+    assert result.findings[0].code == "checkpoint_invalid"
+    assert encode_secure_acceptance(result)[-1][0][0] == 19
+
+
+def test_checkpoint_preimage_is_stable() -> None:
+    policy = _policy(KEY_A, KEY_B, algorithms=(1, 2))
+    assert secure_acceptance_checkpoint(b"abc", policy).hex() == (
+        "d994ce9e98e52d238732dd9b747308969a09baa8a5cbf111ad609bcd0824854f"
+    )
+
+
+def test_recorded_secure_acceptance_cases_match_the_algorithm() -> None:
+    descriptor = json.loads((VECTORS / "P7/secure-acceptance.json").read_text())
+    for case in descriptor["cases"]:
+        data = (VECTORS / "P7" / case["input_file"]).read_bytes()
+        policy = SecureAcceptancePolicy(
+            tuple(bytes.fromhex(value) for value in case["policy"]["required_key_ids"]),
+            tuple(case["policy"]["acceptable_algorithms"]),
+        )
+        assert policy.record() == [
+            case["policy"]["version"],
+            sorted(policy.required_key_ids),
+            sorted(policy.acceptable_algorithms),
+            case["policy"]["frame_scope"],
+            case["policy"]["sealed_content"],
+            case["policy"]["tail"],
+            case["policy"]["checkpoint_kind"],
+        ]
+        expected_checkpoint = bytes.fromhex(case["checkpoint"])
+        result = evaluate_secure_acceptance(
+            data,
+            cbor2.loads(bytes.fromhex(case["read_result"])),
+            policy,
+            expected_checkpoint,
+            stream_end=case.get("stream_end"),
+            observed_length=case["observed_length"],
+        )
+
+        assert cbor2.dumps(encode_secure_acceptance(result), canonical=True) == (
+            bytes.fromhex(case["acceptance_result"])
+        )
+        checkpoint_file = case.get("checkpoint_file", case["input_file"])
+        checkpoint_data = (VECTORS / "P7" / checkpoint_file).read_bytes()
+        assert secure_acceptance_checkpoint(checkpoint_data, policy) == (
+            expected_checkpoint
+        )
