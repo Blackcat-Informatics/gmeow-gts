@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """The adoption vectors of the queryable snapshot proposal hold the textual outcomes.
 
-These are proposal vectors under vectors/v2/proposals/; the proposal is `proposed`.
+These fixtures qualify the external-layout experiment under vectors/v2/proposals/.
 The Python procedure of the generator is the implementation that the vectors are
 checked against.
 """

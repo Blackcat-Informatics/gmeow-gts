@@ -140,7 +140,6 @@ directory has its own `INDEX.md` and `SHA256SUMS`, and its descriptions use the 
 that the program named in its `INDEX.md` built the value and that the value agrees with the text of the proposal. When a
 proposal is accepted, its vectors move into the directory of the part that adopts it.
 
-- [`proposals/queryable-snapshots`](proposals/queryable-snapshots/INDEX.md): certified, range-queryable snapshots of a graph
-  state ([proposal](../../docs/proposals/GIP-queryable-snapshots.md)).
+- [External-layout experiments](proposals/queryable-snapshots/INDEX.md) supply public source inputs and historical comparison cases for the [native snapshot GIP](../../docs/proposals/GIP-queryable-snapshots.md).
 - [Snapshot projection fidelity](proposals/snapshot-projection-fidelity/INDEX.md) covers the named source state, the bytewise
   projection and strict RDF admission under the [fidelity proposal](../../docs/proposals/GIP-snapshot-projection-fidelity.md).
