@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -40,24 +41,70 @@ CASE = {case["name"]: case for case in DOC["cases"]}
 ROWS = ["r1", "r2"]
 
 
-def every_entry(reader: Reader, offset: int, body: list) -> list:
-    """Every leaf entry beneath a page, each page read once."""
+@dataclass
+class Certification:
+    """A certified catalog: its entries, verified once, in ascending key order."""
+
+    entries: list
+
+    def matches(self, served: int) -> list:
+        """The verified secondary entries of a class, from the pages already read."""
+        prefix = bytes([SECONDARY, served])
+        return [(k, t) for k, t in self.entries if bytes(k).startswith(prefix)]
+
+
+def walk(
+    reader: Reader, offset: int, body: list, lower: bytes | None, upper: bytes | None
+) -> list:
+    """Verified entries beneath a page, each page read once.
+
+    The page keys ascend strictly and lie in the half-open range inherited from the
+    parent. Each child's minimum is the exact minimum of its subtree.
+    """
+    children = body[2]
     if body[1] == 0:
-        return list(body[2])
+        previous = None
+        for key, _ in children:
+            key = bytes(key)
+            if previous is not None and key <= previous:
+                raise Structure("catalog key")
+            if (lower is not None and key < lower) or (
+                upper is not None and key >= upper
+            ):
+                raise Structure("catalog fence")
+            previous = key
+        return list(children)
+    minimums = [bytes(m) for m, _ in children]
     found: list = []
-    for _, child in body[2]:
+    for i, (_, child) in enumerate(children):
+        minimum = minimums[i]
+        if i and minimum <= minimums[i - 1]:
+            raise Structure("catalog key")
+        if (lower is not None and minimum < lower) or (
+            upper is not None and minimum >= upper
+        ):
+            raise Structure("catalog fence")
+        bound = minimums[i + 1] if i + 1 < len(minimums) else upper
         child_offset, child_body = reader.child(offset, body[1], child)
-        found.extend(every_entry(reader, child_offset, child_body))
+        got = walk(reader, child_offset, child_body, minimum, bound)
+        if not got or bytes(got[0][0]) != minimum:
+            raise Structure("catalog fence")
+        found.extend(got)
     return found
 
 
-def certify(reader: Reader, manifest_offset: int, manifest: list) -> None:
-    """Check the mask, the secondary projection and the shared payload identity."""
-    # One traversal reads every page of both families once.
+def certify(reader: Reader, manifest_offset: int, manifest: list) -> Certification:
+    """Certify the catalog: routing, key uniqueness, mask, projection and identity."""
     root_offset, root = reader.root(manifest_offset, manifest)
-    entries = every_entry(reader, root_offset, root)
-    primary = {bytes(k): t for k, t in entries if k[0] == PRIMARY}
-    secondary = {bytes(k): t for k, t in entries if k[0] == SECONDARY}
+    entries = walk(reader, root_offset, root, None, None)
+    primary: dict[bytes, list] = {}
+    secondary: dict[bytes, list] = {}
+    for key, target in entries:
+        key = bytes(key)
+        table = primary if key[0] == PRIMARY else secondary
+        if key in table:  # full-key uniqueness, before any map insertion
+            raise Structure("catalog key")
+        table[key] = target
     mask = 0
     projected = set()
     for key, target in primary.items():
@@ -74,6 +121,17 @@ def certify(reader: Reader, manifest_offset: int, manifest: list) -> None:
         located = target[1]
         if target[0] != mine[1] or located[0] != mine[3][0] or located[3] != mine[3][3]:
             raise Structure("catalog identity")
+    return Certification(entries)
+
+
+def certificate_for(
+    reader: Reader, offset: int, manifest: list
+) -> Certification | Structure:
+    """Certify and keep the outcome: a failure is returned, never swallowed."""
+    try:
+        return certify(reader, offset, manifest)
+    except Structure as failure:
+        return failure
 
 
 def withheld_catalog(name: str) -> frozenset[int]:
@@ -259,60 +317,83 @@ class Incomplete(Exception):
 
 
 def discover(
-    reader: Reader, offset: int, manifest: list, served: int, certified: bool
+    reader: Reader,
+    offset: int,
+    manifest: list,
+    served: int,
+    certificate: Certification | Structure | None,
 ) -> list:
     """Discover the required descriptors of a class (QS-11 and QS-12).
 
-    Under an admitted certificate a clear bit needs no read and a set bit allows the
-    scan of the class prefix. Otherwise the reader certifies the catalog itself, within
-    its request limit, or reports `Incomplete`. It never decides from the prefix alone.
+    An admitted certificate outcome is used as given: a failed one raises whatever the
+    bit or the traversal holds. Under a certificate a clear bit needs no read and a set
+    bit scans the class prefix only. Without one the reader certifies the catalog
+    itself within its limit, or reports `Incomplete`, and answers from the matches that
+    certification verified, so no page is read twice.
     """
-    bit = bool(manifest[7][0] & (1 << (served - 1)))
-    if certified:
-        if not bit:
+    if isinstance(certificate, Structure):
+        raise certificate
+    if certificate is not None:
+        if not manifest[7][0] & (1 << (served - 1)):
             return []
         return reader.prefix_scan(offset, manifest, bytes([SECONDARY, served]))
     try:
-        certify(reader, offset, manifest)
+        local = certify(reader, offset, manifest)
     except OverBudget as exc:
         raise Incomplete(manifest[7][1][0]) from exc
-    if not bit:
-        return []
-    return reader.prefix_scan(offset, manifest, bytes([SECONDARY, served]))
+    return local.matches(served)
 
 
-def admitted_certificate(reader: Reader, offset: int, manifest: list) -> bool:
-    """A certificate exists only for a catalog that the certifier accepts."""
-    try:
-        certify(reader, offset, manifest)
-    except Structure:
-        return False
-    return True
+def admitted(name: str) -> Certification | Structure:
+    """A certificate outcome that another party obtained by reading the catalog."""
+    reader, _, manifest = opened(name)
+    return certificate_for(reader, pin(name)["offset"], manifest)
 
 
 def test_clear_bit_with_a_certificate_needs_no_catalog_read() -> None:
     case = CASE["clear-bit-with-certificate"]
+    certificate = admitted(case["segment"])
+    assert isinstance(certificate, Certification)
     reader, source, manifest = opened(case["segment"])
     off = pin(case["segment"])["offset"]
-    assert admitted_certificate(reader, off, manifest)  # certify reads happen here
-    reader, source, manifest = opened(case["segment"])
-    assert discover(reader, off, manifest, case["served"], certified=True) == []
+    assert discover(reader, off, manifest, case["served"], certificate) == []
     assert source.requests == case["requests"]
     assert case["outcome"] == "absent"
+
+
+def test_set_bit_with_a_certificate_scans_only_the_class_prefix() -> None:
+    case = CASE["set-bit-with-certificate"]
+    certificate = admitted(case["segment"])
+    reader, source, manifest = opened(case["segment"])
+    off = pin(case["segment"])["offset"]
+    found = discover(reader, off, manifest, case["served"], certificate)
+    assert len(found) == case["matches"]
+    assert source.requests == case["requests"]  # fewer than the whole catalog
+    assert case["outcome"] == "exact"
 
 
 def test_clear_bit_without_a_certificate_is_verified_locally_within_the_limit() -> None:
     case = CASE["clear-bit-verified-locally"]
     reader, source, manifest = opened(case["segment"])
     off = pin(case["segment"])["offset"]
-    assert discover(reader, off, manifest, case["served"], certified=False) == []
+    assert discover(reader, off, manifest, case["served"], None) == []
     assert source.requests == case["requests"]
     over = CASE["clear-bit-uncertified-over-budget"]
     reader, source, manifest = opened(over["segment"], limit=over["request_limit"])
     with pytest.raises(Incomplete) as caught:
-        discover(reader, off, manifest, over["served"], certified=False)
+        discover(reader, off, manifest, over["served"], None)
     assert caught.value.args[0] == manifest[7][1][0]  # the catalog root identity
     assert over["finding"] == "certification" and over["outcome"] == "incomplete"
+
+
+def test_local_certification_returns_its_matches_within_an_exact_budget() -> None:
+    case = CASE["set-bit-uncertified-exact-budget"]
+    reader, source, manifest = opened(case["segment"], limit=case["request_limit"])
+    off = pin(case["segment"])["offset"]
+    found = discover(reader, off, manifest, case["served"], None)
+    assert len(found) == case["matches"]
+    assert source.requests == case["requests"] == case["request_limit"]
+    assert case["outcome"] == "exact"
 
 
 @pytest.mark.parametrize(
@@ -321,21 +402,43 @@ def test_clear_bit_without_a_certificate_is_verified_locally_within_the_limit() 
         "mask-clear-with-secondary",
         "omitted-secondary-with-clear-bit",
         "partial-secondary-with-set-bit",
+        "fence-child-minimum-raised",
+        "duplicate-full-key",
     ],
 )
-def test_discovery_never_decides_from_the_secondary_prefix_alone(name: str) -> None:
+def test_discovery_never_decides_from_a_catalog_that_fails_certification(
+    name: str,
+) -> None:
     case = CASE[name]
     segment, off = case["segment"], pin(case["segment"])["offset"]
+    outcome = admitted(segment)
+    assert isinstance(outcome, Structure)  # no certificate exists
+    assert case["failure"] in str(outcome)
     reader, _, manifest = opened(segment)
-    assert not admitted_certificate(reader, off, manifest)  # no certificate exists
     if "prefix_scan_rows" in case:
         # The prefix alone looks decided: empty like an empty class, or one entry.
         found = reader.prefix_scan(off, manifest, bytes([SECONDARY, case["served"]]))
         assert len(found) == case["prefix_scan_rows"]
+    # The failed outcome is kept for every bit and traversal: it is never lost.
+    with pytest.raises(Structure, match=case["failure"]):
+        discover(reader, off, manifest, case["served"], outcome)
     reader, _, manifest = opened(segment)
     with pytest.raises(Structure, match=case["failure"]):
-        discover(reader, off, manifest, case["served"], certified=False)
+        discover(reader, off, manifest, case["served"], None)
     assert case["outcome"] == "failed"
+
+
+def test_exact_routing_certifies_and_class_three_has_its_one_entry() -> None:
+    case = CASE["fence-valid-neighbour"]
+    segment, off = case["segment"], pin(case["segment"])["offset"]
+    certificate = admitted(segment)
+    assert isinstance(certificate, Certification)
+    reader, _, manifest = opened(segment)
+    found = discover(reader, off, manifest, case["served"], certificate)
+    assert len(found) == case["matches"] == 1
+    reader, _, manifest = opened(segment)
+    assert len(discover(reader, off, manifest, case["served"], None)) == 1
+    assert case["outcome"] == "exact"
 
 
 def is_uint(value: object) -> bool:

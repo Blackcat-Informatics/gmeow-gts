@@ -449,6 +449,65 @@ def build(
     }
 
 
+def build_fence(skew: str) -> tuple[bytes, dict[str, object]]:
+    """Write a catalog whose entries are exact but whose routing may be falsified.
+
+    The catalog holds the primary and the secondary entry of the required postings
+    descriptor, an exact mask and correct payload digests. The skew "valid" routes
+    the two entries through two leaves. The skew "minimum" raises the minimum of the
+    second child from the class 3 key to the class 4 key and leaves its leaf alone.
+    The skew "duplicate" writes the secondary entry twice in one leaf.
+    """
+    arena = Arena(0)
+    payload = arena.put(postings_body())
+    pkey, skey = primary_key(2, 1), secondary_key(3, 2, 1)
+    if skew == "duplicate":
+        parent = arena.end
+        primary = [pkey, [1, 2, [3], payload.record(parent)]]
+        secondary = [skey, [2, payload.record(parent)]]
+        root = arena.put([TAG_DESCRIPTORS, 0, [primary, secondary, secondary]])
+    else:
+        left_at = arena.end
+        left = arena.put(
+            [TAG_DESCRIPTORS, 0, [[pkey, [1, 2, [3], payload.record(left_at)]]]]
+        )
+        right_at = arena.end
+        right = arena.put([TAG_DESCRIPTORS, 0, [[skey, [2, payload.record(right_at)]]]])
+        parent = arena.end
+        second = secondary_key(4, 2, 1) if skew == "minimum" else skey
+        root = arena.put(
+            [
+                TAG_DESCRIPTORS,
+                1,
+                [[pkey, left.record(parent)], [second, right.record(parent)]],
+            ]
+        )
+    manifest_at = arena.end
+    (root_id, terms, quads, graphs), families = native_families()
+    manifest = arena.put(
+        [
+            0,
+            1,
+            root_id,
+            terms,
+            quads,
+            graphs,
+            families,
+            [required_mask(), root.record(manifest_at)],
+        ]
+    )
+    segment = bytes(arena.data)
+    return segment, {
+        "pack": 1,
+        "manifest_offset": manifest_at,
+        "mask": required_mask(),
+        "entries": 2,
+        "manifest_length": manifest.encoded,
+        "manifest_decoded": manifest.decoded,
+        "manifest_digest": manifest.digest.hex(),
+    }
+
+
 POSTINGS_KEY = [SECONDARY, 3, 2, 1]
 LABEL_KEY = [PRIMARY, 1, 1]
 BINDING = {
@@ -713,6 +772,65 @@ def cases() -> list[dict[str, object]]:
             "prefix_scan_rows": 1,
             "outcome": "failed",
             "failure": "catalog projection",
+        },
+        {
+            "name": "set-bit-with-certificate",
+            "section": "P10 section 8.6, QS-11",
+            "note": (
+                "under a catalog certificate a set bit allows the scan of the class "
+                "prefix, which reads only the pages that overlap it"
+            ),
+            "segment": "segment.bin",
+            "served": 3,
+            "matches": 1,
+            "requests": 4,
+            "outcome": "exact",
+        },
+        {
+            "name": "set-bit-uncertified-exact-budget",
+            "section": "P10 section 8.6, QS-11",
+            "note": (
+                "local certification returns the matches it verified, so a limit "
+                "equal to the number of pages of the catalog plus the manifest is "
+                "sufficient"
+            ),
+            "segment": "segment.bin",
+            "served": 3,
+            "request_limit": 5,
+            "matches": 1,
+            "requests": 5,
+            "outcome": "exact",
+        },
+        {
+            "name": "fence-valid-neighbour",
+            "section": "P10 section 8.6, QS-12",
+            "note": "the control: exact routing certifies and class 3 has one entry",
+            "segment": "segment-fence-valid.bin",
+            "served": 3,
+            "matches": 1,
+            "outcome": "exact",
+        },
+        {
+            "name": "fence-child-minimum-raised",
+            "section": "P10 section 8.6, QS-12",
+            "note": (
+                "the second child's minimum is raised from the class 3 key to the "
+                "class 4 key with its leaf unchanged; entries, mask and digests are "
+                "exact, and certification rejects the routing"
+            ),
+            "segment": "segment-fence-minimum.bin",
+            "served": 3,
+            "outcome": "failed",
+            "failure": "catalog fence",
+        },
+        {
+            "name": "duplicate-full-key",
+            "section": "P10 section 8.6, QS-12",
+            "note": "a full key written twice is rejected before it enters a map",
+            "segment": "segment-fence-duplicate.bin",
+            "served": 3,
+            "outcome": "failed",
+            "failure": "catalog key",
         },
         {
             "name": "catalog-agrees",
@@ -1069,7 +1187,10 @@ def main() -> None:
             "segment-secondary-omitted-clear.bin omits the secondary entries "
             "and clears the mask, and segment-secondary-partial.bin has two "
             "required descriptors "
-            "of class 3 and one secondary entry. "
+            "of class 3 and one secondary entry. segment-fence-valid.bin, "
+            "segment-fence-minimum.bin and segment-fence-duplicate.bin hold exact "
+            "entries with correct digests: the second raises the minimum of the "
+            "second child to the class 4 key, and the third repeats a full key. "
             "The cases give the expected results."
         ),
         "cases": cases(),
@@ -1097,6 +1218,16 @@ def main() -> None:
             json.dumps(document, indent=1, sort_keys=True, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
+    for name, skew in (
+        ("segment-fence-valid.bin", "valid"),
+        ("segment-fence-minimum.bin", "minimum"),
+        ("segment-fence-duplicate.bin", "duplicate"),
+    ):
+        segment, info = build_fence(skew)
+        (OUT / name).write_bytes(segment)
+        variants = doc["variants"]
+        assert isinstance(variants, list)
+        variants.append({"segment": name, **info, "segment_bytes": len(segment)})
     (OUT / "cases.json").write_text(
         json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8"
     )

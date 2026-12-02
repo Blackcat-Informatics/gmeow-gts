@@ -63,6 +63,9 @@ manifest locator of each segment and the expected results.
 | `segment-secondary-missing.bin` | the secondary entries of the required descriptor are omitted |
 | `segment-secondary-omitted-clear.bin` | the secondary entries are omitted and the mask is clear |
 | `segment-secondary-partial.bin` | two required descriptors serve class 3 and one secondary entry exists |
+| `segment-fence-valid.bin` | exact entries, mask and digests routed through two leaves |
+| `segment-fence-minimum.bin` | the same, with the second child's minimum raised to the class 4 key and its leaf unchanged |
+| `segment-fence-duplicate.bin` | a full key written twice in one leaf |
 | `segment-mask-clear.bin` | the mask is clear while a required descriptor serves class 3 |
 | `segment-secondary-coverage.bin` | the secondary entry gives a coverage that differs from the primary entry |
 
@@ -87,6 +90,11 @@ manifest locator of each segment and the expected results.
 | `mask-clear-with-secondary` | `failed` | a clear bit over a served class: no certificate exists, local verification rejects the catalog |
 | `omitted-secondary-with-clear-bit` | `failed` | the class prefix alone finds nothing, so it cannot decide; local verification rejects the catalog |
 | `partial-secondary-with-set-bit` | `failed` | the class prefix alone finds one of two descriptors, so it cannot decide; local verification rejects the catalog |
+| `set-bit-with-certificate` | `exact` | under a certificate the class prefix scan reads four frames and finds one entry |
+| `set-bit-uncertified-exact-budget` | `exact` | local certification returns its matches, so five requests suffice |
+| `fence-valid-neighbour` | `exact` | exact routing certifies and class 3 has its one entry |
+| `fence-child-minimum-raised` | `failed` | certification rejects a falsified child minimum although entries, mask and digests are exact |
+| `duplicate-full-key` | `failed` | certification rejects a repeated full key before map insertion |
 | `catalog-agrees` | `exact` | the secondary entry agrees with the primary entry |
 | `secondary-length-mismatch` | `failed` | certification rejects a decoded length that differs |
 | `secondary-coverage-mismatch` | `failed` | certification rejects a coverage that differs |
