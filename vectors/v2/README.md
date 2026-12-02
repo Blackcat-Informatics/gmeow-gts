@@ -144,3 +144,5 @@ proposal is accepted, its vectors move into the directory of the part that adopt
   state ([proposal](../../docs/proposals/GIP-queryable-snapshots.md)).
 - [Snapshot projection fidelity](proposals/snapshot-projection-fidelity/INDEX.md) covers the named source state, the bytewise
   projection and strict RDF admission under the [fidelity proposal](../../docs/proposals/GIP-snapshot-projection-fidelity.md).
+- [Recipient-confined snapshots](proposals/snapshot-recipient/INDEX.md) exercise named public and private source states,
+  encrypted native snapshots, authorized range evidence and cache isolation.

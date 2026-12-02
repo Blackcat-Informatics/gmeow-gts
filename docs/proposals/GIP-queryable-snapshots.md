@@ -487,7 +487,7 @@ The following remain requirements of the capability and are not settled by this 
 - TRANSPORT OUTCOMES. A truncated range, a stale cached block, a block obtained after a validator changed during the read
   and a block of a snapshot with other layout parameters whose bytes differ from the named block are the identity failure
   (4.9, step 4).
-- RECIPIENT AUDIENCES. Sealed snapshots: bootstrap and range access for recipients, a sealed inner type for derived data,
+- RECIPIENT AUDIENCES. The [recipient proposal](GIP-snapshot-recipient.md) specifies sealed snapshots: bootstrap and range access for recipients, a sealed inner type for derived data,
   one index per key index, and the clear metadata that P8 10.2 and P8-53 now forbid. Each needs an explicit amendment of P8.
 - METADATA. A dataset description, label and full-text lookup, statistics and summaries. An approximate summary may guide planning but may
   exclude a candidate from an exact answer only under certified conservative bounds.
