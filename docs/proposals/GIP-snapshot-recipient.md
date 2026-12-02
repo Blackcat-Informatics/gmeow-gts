@@ -92,7 +92,7 @@ Every ref is admitted against the immutable representation length with checked i
 and each response must have exactly the requested length. The chain is opener, then keys at ordinal zero, then first
 use at ordinal one, each predecessor checked. The root and the role-3 authority are checked against the caller's
 independently selected scope: audience, history, source state, variant, quad count, dataset, capabilities, certifier key and
-statement. The caller derives the quad count and dataset digest from its own complete authenticated source read, not from the publication, and the keys frame must hold exactly the clear pair [1, 0]. Setup reuse is keyed by representation, keys identifier, opener, key context, audience, principal, policy
+statement. The caller addresses the source state by its pinned digest, requires the visible rows of its complete authenticated read to equal the pinned projection, and takes the quad count from those rows; the dataset digest is the pinned P10 digest of that projection, not the fold's content digest, which covers hidden lines. The keys frame must hold exactly the clear pair [1, 0]. Setup reuse is keyed by representation, keys identifier, opener, key context, audience, principal, policy
 and key generations, and authorization is checked before any hit. A delegated derivation adds one ranged read for the role-3 authority, whose ordinal is strictly below the root's and whose type and layout are checked as for the manifest. A cold query makes no P5 membership claim. Verify the
 commit and its covering P5 evidence before making that claim.
 

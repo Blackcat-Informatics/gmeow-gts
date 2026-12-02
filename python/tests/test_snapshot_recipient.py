@@ -89,7 +89,12 @@ def open_seal(frame, header, entry, key):
 
 
 def source(principal, state):
-    target = bytes.fromhex(M["source_selectors"][state])
+    """Fold the named state of the fixture's source, resolved through the materials."""
+    return _source_at(principal, bytes.fromhex(M["source_selectors"][state]))
+
+
+def _source_at(principal, target):
+    """Fold the commit whose identifier is ``target``, from the source bytes alone."""
     replay = SegmentWriter()
     missing = False
     for _, _, _, table, header, frame in walk((OUT / "source.bin").read_bytes()):
@@ -649,19 +654,27 @@ CALLER_CERTIFIER_KEY = bytes.fromhex(
 )
 
 
-def _admission(principal):
-    """The caller's scope for a principal, built without the bootstrap or materials.
+# The visible projection the pinned source state must fold to. Its P10 digest is
+# CALLER_DATASET. The fold's own content digest covers hidden lines, so it is not used.
+CALLER_VISIBLE_ROWS = [("a", "z")]
+CALLER_VISIBLE_EMPTY = ["empty"]
 
-    The quad count comes from a complete authenticated source read for the
-    principal. Everything else is caller configuration, so a generator rewrite
-    cannot move both sides together.
+
+def _admission(principal):
+    """The caller's scope for a principal, bound only to pinned caller configuration.
+
+    The source commit is addressed by its pinned digest, never by a label that the
+    materials resolve. The visible rows of that complete read must equal the pinned
+    projection, or no admission is made.
     """
     if not _authorized(principal):
         return None
-    fold = source(principal, "final")
+    fold = _source_at(principal, CALLER_SOURCE_FINAL)
     if fold is None:
         return None
-    rows, _ = lines(fold)
+    rows, empty = lines(fold)
+    if (rows, empty) != (CALLER_VISIBLE_ROWS, CALLER_VISIBLE_EMPTY):
+        return None
     return {
         "authorized": True,
         "principal": principal,
@@ -942,8 +955,20 @@ def test_admission_does_not_follow_the_fixture_materials(monkeypatch):
     before = _admission("reviewer")
     mutated = json.loads(json.dumps(M))
     mutated["bootstrap"] = "00"
+    mutated["source_selectors"]["final"] = bytes(32).hex()
+    mutated["dataset_digest"] = bytes(32).hex()
+    mutated["audience"] = bytes(32).hex()
+    mutated["issuer"] = bytes(32).hex()
+    mutated["certifier_public_key"] = bytes(32).hex()
     monkeypatch.setitem(globals(), "M", mutated)
     assert _admission("reviewer") == before
+
+
+def test_admission_is_none_when_the_visible_projection_differs_from_the_pin(
+    monkeypatch,
+):
+    monkeypatch.setitem(globals(), "CALLER_VISIBLE_ROWS", [("x", "y")])
+    assert _admission("reviewer") is None
 
 
 @pytest.mark.parametrize(
