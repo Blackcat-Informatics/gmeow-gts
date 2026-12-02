@@ -29,7 +29,7 @@ from gts.v2.rows import EmptyGraphRow, QuadRow, encode_rows
 from gts.v2.signatures import key_identifier, signature_message
 from gts.v2.terms import IriTerm, encode_terms
 
-OUT = Path(__file__).resolve().parents[2] / "vectors/v2/proposals/snapshot-recipient"
+OUT = Path(__file__).resolve().parents[2] / "vectors/v2/P8/snapshot-recipient"
 SK = {role: bytes([i + 1]) * 32 for i, role in enumerate(("A", "B", "R"))}
 IDS = {role: bytes([i + 17]) * 32 for i, role in enumerate(SK)}
 CONTEXT = {role: bytes([i + 49]) * 12 for i, role in enumerate(SK)}

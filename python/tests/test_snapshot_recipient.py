@@ -22,7 +22,7 @@ from gts.v2.rows import EmptyGraphRow, QuadRow
 from gts.v2.signatures import HeldKey, SignatureVerifier, key_identifier
 from gts.v2.writer import SegmentWriter
 
-OUT = Path(__file__).resolve().parents[2] / "vectors/v2/proposals/snapshot-recipient"
+OUT = Path(__file__).resolve().parents[2] / "vectors/v2/P8/snapshot-recipient"
 M = json.loads((OUT / "materials.json").read_bytes())
 CASES = json.loads((OUT / "cases.json").read_bytes())
 KEYS = {
@@ -358,24 +358,51 @@ class Refused(Exception):
     """A cold read refused before the block it guards was opened."""
 
 
-def _frame(reader, ref, identifier, length, max_read, max_decoded):
-    """Admit, read and decode one ranged frame.
+U64 = (1 << 64) - 1
 
-    The extent is admitted against the immutable representation length with checked
-    integer
-    arithmetic before any request. The response must be exactly the requested length,
-    and the
-    decoded payload must match its declared digest.
+
+def _schema(ref):
+    """Require the six-field reference of P8 section 6.9 before any field is used.
+
+    The first and last fields are digests of exactly 32 octets, and each of the four
+    integer fields is an exact unsigned 64-bit value, never a bool or another type.
     """
-    _, start, extent, decoded, _, previous = ref
-    if not (isinstance(start, int) and isinstance(extent, int)):
-        raise Refused("extent")
+    if not isinstance(ref, list) or len(ref) != 6:
+        raise Refused("schema")
+    for digest in (ref[0], ref[5]):
+        if not isinstance(digest, bytes) or len(digest) != 32:
+            raise Refused("schema")
+    for value in ref[1:5]:
+        if type(value) is not int or not 0 <= value <= U64:
+            raise Refused("schema")
+
+
+def _admit(ref, length, max_read, max_decoded):
+    """Admit a reference's physical and logical extent before any use of its bytes.
+
+    The extent is checked against the immutable representation length with checked
+    integer arithmetic, and the declared decoded length against the caller's cap. A
+    frame that is already in hand, such as the first use reused as the manifest, passes
+    through the same admission as a frame that is about to be fetched.
+    """
+    _schema(ref)
+    _, start, extent, decoded, _, _ = ref
     if not (0 <= start and 0 < extent and start + extent <= length):
         raise Refused("extent")
     if max_read is not None and extent > max_read:
         raise Refused("capacity")
     if max_decoded is not None and decoded > max_decoded:
         raise Refused("capacity")
+
+
+def _frame(reader, ref, identifier, length, max_read, max_decoded):
+    """Admit, read and decode one ranged frame.
+
+    The response must be exactly the requested length, and the decoded payload must
+    match its declared digest.
+    """
+    _admit(ref, length, max_read, max_decoded)
+    _, start, extent, _, _, previous = ref
     window = reader.read(start, extent)
     if len(window) != extent:
         raise Refused("short")
@@ -484,6 +511,8 @@ def cold_query(
         return ("unavailable", None)
     length = admission["length"]
     keys_ref, first_ref = setup
+    for reference in (keys_ref, first_ref, root_ref):
+        _schema(reference)
     if (
         bytes(keys_ref[5]) != bytes(opener_digest)
         or keys_ref[4] != 0
@@ -507,9 +536,16 @@ def cold_query(
     entry = [key_id, 1, context]
     key = KEYS[key_id][1]
     first = None
+    verified_setup = [list(keys_ref), list(first_ref)]
     try:
+        if admitted is not None and cache_key in admitted:
+            # A hit is bound to the full references that were verified.
+            if admitted[cache_key] != verified_setup:
+                raise Refused("setup")
         if admitted is None or cache_key not in admitted:
             keys = _frame(reader, keys_ref, keys_ref[0], length, max_read, max_decoded)
+            if keys_ref[3] != keys.decoded_length:
+                raise Refused("extent")
             if (
                 keys.frame_type != 17
                 or not _keys_content_ok(keys)
@@ -527,7 +563,7 @@ def cold_query(
                 raise Refused("first_use")
             _check_layout(first, first_ref, keys.identifier, outer=True)
             if admitted is not None:
-                admitted[cache_key] = first.identifier
+                admitted[cache_key] = verified_setup
             if on_block is not None:
                 on_block("setup")
         root = _frame(reader, root_ref, None, length, max_read, max_decoded)
@@ -555,6 +591,7 @@ def cold_query(
             raise Refused("binding")
         if on_block is not None:
             on_block("root")
+        _schema(binding[7])
         pin, back, encoded, decoded, ordinal, previous = binding[7]
         if not 0 < encoded <= back <= root_ref[1] or not ordinal < root_ref[4]:
             raise Refused("manifest")
@@ -562,6 +599,7 @@ def cold_query(
         manifest_ref = [pin, start, encoded, decoded, ordinal, previous]
         if first is not None and start == first_ref[1] and encoded == first_ref[2]:
             manifest = first  # the first use is the requested manifest: fetched once
+            _admit(manifest_ref, length, max_read, max_decoded)
             if ordinal != first_ref[4] or previous != first_ref[5]:
                 raise Refused("manifest")
             _check_layout(manifest, first_ref, keys.identifier, outer=True)
@@ -579,6 +617,9 @@ def cold_query(
         if role != 2:
             raise Refused("manifest")
         authority_ref = binding[8]
+        if not isinstance(authority_ref, list) or len(authority_ref) != 2:
+            raise Refused("authority")
+        _schema(authority_ref[1])
         if (
             authority_ref[0] != 2
             or not 0 < authority_ref[1][2] <= authority_ref[1][1] <= root_ref[1]
@@ -905,12 +946,14 @@ def test_setup_chain_must_be_opener_then_keys_ordinal_zero_then_first_use_ordina
         _cold(_admission("reviewer"), bootstrap=bootstrap)
 
 
-@pytest.mark.parametrize("start", [-1, 2**64, len(RAW) + 1])
-def test_out_of_range_extents_are_refused_before_any_request(start):
+@pytest.mark.parametrize(
+    "start,reason", [(-1, "schema"), (2**64, "schema"), (len(RAW) + 1, "extent")]
+)
+def test_out_of_range_extents_are_refused_before_any_request(start, reason):
     bootstrap = _bootstrap()
     bootstrap[8][0][1] = start
     reader = Ranges(RAW)
-    with pytest.raises(Refused, match="extent"):
+    with pytest.raises(Refused, match=reason):
         _cold(_admission("reviewer"), bootstrap=bootstrap, reader=reader)
     assert reader.calls == 0
 
@@ -1008,3 +1051,193 @@ def test_authority_ordinal_must_precede_the_root():
     assert _authority_ordinal_ok([0, 0, 0, 0, 3], [0, 0, 0, 0, 4])
     assert not _authority_ordinal_ok([0, 0, 0, 0, 4], [0, 0, 0, 0, 4])
     assert not _authority_ordinal_ok([0, 0, 0, 0, 5], [0, 0, 0, 0, 4])
+
+
+def test_promoted_copies_match_their_checksums_in_both_lists():
+    """The P8 directory is checked against its own list and the corpus list."""
+    corpus = {
+        path: digest
+        for digest, path in (
+            line.split("  ", 1)
+            for line in (OUT.parents[1] / "SHA256SUMS").read_text().splitlines()
+        )
+    }
+    own = [
+        line.split("  ", 1) for line in (OUT / "SHA256SUMS").read_text().splitlines()
+    ]
+    assert sorted(name for _, name in own) == sorted(
+        name for name in (p.name for p in OUT.iterdir()) if name != "SHA256SUMS"
+    )
+    for digest, name in own:
+        actual = hashlib.sha256((OUT / name).read_bytes()).hexdigest()
+        assert actual == digest == corpus[f"P8/snapshot-recipient/{name}"]
+    assert (
+        corpus["P8/snapshot-recipient/SHA256SUMS"]
+        == hashlib.sha256((OUT / "SHA256SUMS").read_bytes()).hexdigest()
+    )
+
+
+def _with_first_use_identifier():
+    bootstrap = _bootstrap()
+    first = list(bootstrap[8][1])
+    first[0] = bytes(32)
+    bootstrap[8] = [bootstrap[8][0], first]
+    return bootstrap
+
+
+def test_cold_first_use_reference_mismatch_is_refused_before_any_open():
+    reader = Ranges(RAW)
+    opened = []
+    with pytest.raises(Refused, match="identifier"):
+        cold_query(
+            reader,
+            _with_first_use_identifier(),
+            "a",
+            admission=_admission("reviewer"),
+            on_block=opened.append,
+        )
+    assert opened == []
+
+
+def test_warm_first_use_reference_mismatch_is_refused_not_bypassed():
+    admitted = {}
+    cold_query(
+        Ranges(RAW),
+        _bootstrap(),
+        "a",
+        admission=_admission("reviewer"),
+        admitted=admitted,
+    )
+    reader = Ranges(RAW)
+    with pytest.raises(Refused, match="setup"):
+        cold_query(
+            reader,
+            _with_first_use_identifier(),
+            "a",
+            admission=_admission("reviewer"),
+            admitted=admitted,
+        )
+    assert reader.calls == 0
+
+
+def test_cold_keys_decoded_length_mismatch_is_refused_before_any_open():
+    bootstrap = _bootstrap()
+    keys = list(bootstrap[8][0])
+    keys[3] += 1
+    bootstrap[8] = [keys, bootstrap[8][1]]
+    opened = []
+    with pytest.raises(Refused, match="extent"):
+        cold_query(
+            Ranges(RAW),
+            bootstrap,
+            "a",
+            admission=_admission("reviewer"),
+            on_block=opened.append,
+        )
+    assert opened == []
+
+
+def _forged_publication(mutate):
+    """Re-emit the publication with only the root's manifest decoded claim changed."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    try:
+        import gen_snapshot_recipient_vectors as gen
+    finally:
+        sys.path.pop(0)
+    bootstrap = _bootstrap()
+    entry = [bootstrap[3], 1, bootstrap[4]]
+    key = KEYS[entry[0]][1]
+    plain = [
+        open_seal(frame, header, entry, key)
+        for _, _, _, _, header, frame in walk(RAW)
+        if frame.frame_type == 18
+    ]
+    out = gen.Segment()
+    keys = out.key("R")
+    manifest, authority = [out.sealed("R", t, c, d) for t, c, d in plain[:2]]
+    kind, content, data = plain[2]
+    role, root = cbor2.loads(data)
+    parent = len(out.data)
+    root[7] = manifest.record(parent)
+    if mutate is not None:
+        mutate(root[7])
+    root[8] = [2, authority.record(parent)]
+    root_location = out.sealed("R", kind, content, cbor2.dumps([role, root]))
+    bootstrap[6] = out.commit()
+    raw = bytes(out.data)
+    bootstrap[1] = hashlib.sha256(raw).digest()
+    bootstrap[7] = root_location.record()
+    bootstrap[8] = [gen.setup_ref(keys), gen.setup_ref(manifest)]
+    admission = _admission("reviewer")
+    admission.update(representation=bootstrap[1], length=len(raw))
+    return raw, bootstrap, admission, manifest.outer_decoded
+
+
+def _run_forged(mutate, monkeypatch):
+    raw, bootstrap, admission, outer = _forged_publication(mutate)
+    assert outer < 4096
+    opened = []
+    real = open_seal
+    monkeypatch.setitem(
+        globals(),
+        "open_seal",
+        lambda frame, *args: (
+            opened.append(cbor2.loads(bytes(frame.content))[1]) or real(frame, *args)
+        ),
+    )
+    reader = Ranges(raw)
+    try:
+        result = cold_query(
+            reader, bootstrap, "a", admission=admission, max_decoded=4096
+        )
+    except Refused as error:
+        result = str(error)
+    return result, opened, reader.calls
+
+
+def test_reused_first_use_manifest_admits_its_logical_decoded_claim(monkeypatch):
+    result, opened, calls = _run_forged(None, monkeypatch)
+    assert result == ("exact", 1) and opened == [3, 1, 2] and calls == 4
+    result, opened, _ = _run_forged(lambda ref: ref.__setitem__(3, 4097), monkeypatch)
+    assert result == "capacity" and opened == [3]
+
+
+HOSTILE = [
+    ("negative", 3, -1),
+    ("bool", 3, True),
+    ("above_u64", 3, 1 << 64),
+    ("non_integer", 3, 1.5),
+    ("short_digest", 0, bytes(31)),
+    ("long_predecessor", 5, bytes(33)),
+]
+
+
+@pytest.mark.parametrize("name,field,value", HOSTILE, ids=[h[0] for h in HOSTILE])
+def test_hostile_root_reference_is_refused_with_no_request_or_open(name, field, value):
+    bootstrap = _bootstrap()
+    root = list(bootstrap[7])
+    root[field] = value
+    bootstrap[7] = root
+    reader = Ranges(RAW)
+    opened = []
+    with pytest.raises(Refused, match="schema"):
+        cold_query(
+            reader,
+            bootstrap,
+            "a",
+            admission=_admission("reviewer"),
+            on_block=opened.append,
+        )
+    assert opened == [] and reader.calls == 0
+
+
+@pytest.mark.parametrize("name,field,value", HOSTILE, ids=[h[0] for h in HOSTILE])
+def test_hostile_reused_manifest_reference_is_refused_before_it_opens(
+    name, field, value, monkeypatch
+):
+    result, opened, _ = _run_forged(
+        lambda ref: ref.__setitem__(field, value), monkeypatch
+    )
+    assert result == "schema" and opened == [3]
