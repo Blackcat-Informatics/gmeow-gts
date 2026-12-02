@@ -10,6 +10,9 @@ The [GTS v2 specification](../docs/GTS-SPEC.md) is the project's normative revie
 and [P7](../docs/v2/P7.md) defines reader results and conformance claims. [P3](../docs/v2/P3.md)
 defines the RDF dataset projection. [P10](../docs/v2/P10.md) defines native publication, bounded range access
 and the evidence for answers about a selected state. Registry version 3 is open under P2 §9a.
+[P8](../docs/v2/P8.md) §6.8 to §6.10 and §10.3 define, under registry version 3, the sealed snapshot inner type: a private
+publication answers range queries for one audience with disclosure authority, authenticated setup and cache confinement stated
+by the part. They add no cipher, key derivation or wrap suite.
 
 [P1](../docs/v2/P1.md) §6.3a bounds CBOR nesting at `1024` for a reader of registry version 3 or later. The first item at depth
 `1025` is refused with the `exceeds_capacity` reason `nesting_depth` (P2 §9b). A refusal in the wire framing ends the read at the
