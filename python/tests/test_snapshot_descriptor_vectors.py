@@ -279,7 +279,7 @@ def test_required_scan_decides_unsupported_from_fetched_key_bytes_before_payload
     found = reader.prefix_scan(pin(MULTI)["offset"], manifest, POSTINGS_PREFIX)
     ((key, target),) = found
     kind, revision = key[2], key[3]  # derived from the fetched key bytes
-    assert target[0] == 1 and target[1] == 2  # required, candidate-only
+    assert key[0] == SECONDARY and target[0] == 2  # required by its key; candidate-only
     assert not implemented(
         kind, revision
     )  # the decision, invoked on the derived values

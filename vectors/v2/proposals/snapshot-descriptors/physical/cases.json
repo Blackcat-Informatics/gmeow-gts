@@ -6,35 +6,35 @@
   {
    "entries": 3,
    "manifest_decoded": 240,
-   "manifest_digest": "cbb23950f9863ed4dd44feae96e5d31bbcc19a57d51a25073ff5a8a03bb157b8",
+   "manifest_digest": "de06fddee8001d04ba9af52b30675abec104802074aefc17b8bcc65cb2d46880",
    "manifest_length": 321,
-   "manifest_offset": 963,
+   "manifest_offset": 960,
    "mask": 4,
    "pack": 1,
    "segment": "segment.bin",
-   "segment_bytes": 1284
+   "segment_bytes": 1281
   },
   {
    "entries": 3,
    "manifest_decoded": 240,
-   "manifest_digest": "628705ba769313cfb0b9ecf31395ca545a2f94b5fbe6999f4e2fc2d23f940358",
+   "manifest_digest": "c9f1fedc6776f3e80bcba51a2e142a8a5723d01973d97278c00d2880e3e68076",
    "manifest_length": 321,
-   "manifest_offset": 559,
+   "manifest_offset": 556,
    "mask": 4,
    "pack": 3,
    "segment": "segment-single-leaf.bin",
-   "segment_bytes": 880
+   "segment_bytes": 877
   },
   {
    "entries": 3,
    "manifest_decoded": 240,
-   "manifest_digest": "7463811d703f89d628f263dbeb189acf7973af1d87506230d62ee2af2f3ecb1b",
+   "manifest_digest": "ad7100afd9accaaf01a98adbe44af2ec47a80659828af09f0d1c273988a801dd",
    "manifest_length": 321,
-   "manifest_offset": 963,
+   "manifest_offset": 960,
    "mask": 20,
    "pack": 1,
    "segment": "segment-mask-empty.bin",
-   "segment_bytes": 1284
+   "segment_bytes": 1281
   }
  ]
 }

@@ -60,8 +60,12 @@ frame, item or finding boundary.
 **QM-9a (grammar).** The catalog entry and the descriptor payloads have the following grammar. Every array is definite-length.
 
 Certification of a catalog checks two properties. The mask is the exact union of the classes served by its required descriptors, and the
-secondary entries are exactly the projection of the primary requirements. Secondary targets are compared by resolved payload
-identity (digest and decoded length), because relative distances can differ between packings. A shareable catalog can legitimately
+secondary entries are exactly the projection of the primary requirements. A secondary target is compared with the primary target it projects: its coverage equals the
+primary coverage, and its located payload resolves to the same identity (digest and decoded length), because relative distances
+can differ between packings. A secondary target is `[coverage, located]`: its key already gives the required class, kind and revision, so the requirement is
+implicit, and the complete `serves` list is read from the primary entry, the discovery point of a descriptor's capabilities. This
+saves k + 2 bytes per secondary entry in the CBOR encoding for k served classes, that is k(k + 2) per descriptor, with identical
+lookups and authenticated payload access. The short form is adopted. A shareable catalog can legitimately
 reopen under another binding. Stale detached authority, presented under a binding it does not describe, fails the full binding check.
 
 ```text
@@ -72,6 +76,7 @@ key           = primary / secondary                          ; byte strings; pre
 primary       = [1, kind, revision]                         ; the bytes 0x01, kind and revision, one byte each
 secondary     = [2, served_class, kind, revision]           ; required descriptors only, one entry per served class
 target        = [requirement: uint, coverage: uint, serves: list(uint), located]   ; level 0 only
+target        = [coverage: uint, located]                  ; secondary keys only: requirement and serves are the key and the primary entry
 target        = located                                     ; level above 0: a page one level lower
 label payload = [1, 1, entries]                             ; kind 1, revision 1
   entries     = list([key: text, subject: uint, label: text]) ; sorted by (key, subject), one entry per (subject, key)

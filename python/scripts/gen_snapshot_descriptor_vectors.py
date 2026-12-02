@@ -340,7 +340,9 @@ def build(pack: int = 1, extra_mask: int = 0) -> tuple[bytes, dict[str, object]]
         group = entries[off : off + pack]
         parent = arena.end
         children = [
-            [key, [req, cov, serves, ref.record(parent)]]
+            [key, [cov, ref.record(parent)]]
+            if key[0] == SECONDARY
+            else [key, [req, cov, serves, ref.record(parent)]]
             for key, req, cov, serves, ref in group
         ]
         page = arena.put([TAG_DESCRIPTORS, level, children])
