@@ -8,6 +8,13 @@ a sealed frame (`P8` section 7.2, steps 2 to 10), the layout judgment of `P8-62`
 incremental `Judge` of the oracle of the logical traces), and, for the access whole, the
 claims of `P8-44` and the missing-run rule of `P8-62`.
 
+Limits of this oracle. It reads with a held credential for every key entry and
+does not exercise the missing-key outcome of `P8` 7.2, step 3 (`segment_key_not_held`,
+an opaque frame with the reason `missing_key`); a read with no credential raises here.
+It gives the reason `wrong_length` to every list that is not a typed three-element
+array and `wrong_type` to any other value, so it does not tell a wrong-typed field of
+a three-element array from a wrong length; no case holds either distinction.
+
 The forward reader holds one decision per frame as the frame is delivered. A frame is
 delivered when the item after it has arrived, or at the end (`P7` section 3.7, `R5`),
 and the decided frames of every prefix are checked against the whole read.

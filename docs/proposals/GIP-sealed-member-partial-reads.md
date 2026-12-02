@@ -392,6 +392,11 @@ The stored member-index vectors of `P8` give their recorded layout and claim fin
 
 ## What is not verified
 
+The physical test reads every segment with a held credential for each key entry, so it does not exercise the
+missing-key outcome of `P8` section 7.2, step 3. Its opening gives the reason `wrong_length` to any `content` that is not a
+typed three-element array, so it does not tell a wrong-typed field from a wrong length (`P8-19`); no case holds either
+distinction.
+
 The wire reader of the repository does not open sealed frames and has no forward mode. The physical test therefore
 holds its own opening of a sealed frame, written from `P8` section 7.2, and drives the repository wire reader with
 growing prefixes for the forward access. No engine implements the adopted judgment, and the traces and the physical
