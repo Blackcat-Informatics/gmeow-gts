@@ -11,6 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import cbor2
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
+
 import gen_native_snapshot_vectors as native
 from _snapshot_frames import (
     AUTHORITY,
@@ -20,9 +23,6 @@ from _snapshot_frames import (
     opener,
     snapshot_frame,
 )
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
-
 from gts.v2.frame import _identifier, _payload_digest, decode_frame, encode_plain_frame
 from gts.v2.range import RangeAccumulator
 from gts.v2.rows import EmptyGraphRow, QuadRow, encode_rows
