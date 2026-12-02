@@ -120,7 +120,9 @@ transport assembles it from smaller physical requests. Apply the physical and de
 transport unit as well. No refused direct read consumes a request, block slot or decode work.
 
 The locator and closing segment consume physical requests and bytes when fetched. The closing root consumes
-decoded capacity when checked. Those bootstrap items carry no role-2 blocks. A previously checked close supplies
+decoded capacity when checked. Once the item boundaries inside the bounded close are known, admit the actual
+encoded sizes of both its snapshot root and its P5 commit before verifying the root identity or decoding its
+payload. Those bootstrap items carry no role-2 blocks. A previously checked close supplies
 the same manifest reference without further I/O. At a block allowance of zero a cold default lookup may establish
 the publication but cannot fetch its manifest. At one it may establish the manifest but cannot fetch a located
 deciding child. Report `incomplete/capacity`, the expected identity when known and previously verified evidence.

@@ -431,6 +431,11 @@ class Catalog:
             raise DiscoveryError("structure")
         at = len(HEADER)
         frame = _frame(raw, at)
+        if (
+            max(frame.next_offset - at, len(raw) - frame.next_offset)
+            > source.bounds.encoded_per_frame
+        ):
+            raise DiscoveryError("capacity")
         if frame.signatures or frame.storage is not None:
             raise DiscoveryError("structure")
         if frame.computed_identifier(opener()) != frame.identifier:

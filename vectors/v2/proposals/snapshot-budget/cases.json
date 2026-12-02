@@ -8,6 +8,8 @@
   "columns": ["name", "initial_evidence", "limits", "requests", "verified", "missing", "blocks", "decoded_bytes"],
   "cases": [
     ["cold-request-zero","cold",{"requests":0},[],[],"close",0,0],
+    ["cold-close-encoded-exact","cold",{"encoded_per_frame":213},["locator","close"],["publication"],"manifest",0,132],
+    ["cold-close-encoded-one-under","cold",{"encoded_per_frame":212},["locator","close"],[],"close",0,0],
     ["cold-locator-only","cold",{"requests":1},["locator"],[],"close",0,0],
     ["cold-exact-close","cold",{"requests":2},["locator","close"],["publication"],"manifest",0,132],
     ["cold-block-zero","cold",{"blocks_per_query":0},["locator","close"],["publication"],"manifest",0,132],
