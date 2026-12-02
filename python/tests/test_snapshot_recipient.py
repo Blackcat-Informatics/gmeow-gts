@@ -30,6 +30,7 @@ KEYS = {
     for role, v in M["segment_keys"].items()
 }
 PREFIX = "https://example.org/"
+REGISTRY = 3
 
 
 def walk(raw):
@@ -156,9 +157,10 @@ def test_all_output_key_holders_are_granted_every_contributing_source(
 
 def publication():
     raw = (OUT / "publication.bin").read_bytes()
-    rev, identity, opener, key_id, context, index, audience, commit, home = cbor2.loads(
+    rev, identity, opener, key_id, context, audience, commit, home, setup = cbor2.loads(
         bytes.fromhex(M["bootstrap"])
     )
+    index = 0  # derived: the dedicated segment has one key entry at index zero
     assert rev == 1 and hashlib.sha256(raw).digest() == identity
     assert (
         audience.hex() == M["audience"] and key_id.hex() == M["segment_keys"]["R"]["id"]
@@ -326,3 +328,156 @@ def test_authenticated_visibility_survives_only_its_admitted_run_and_access(case
         assert [
             [r for r in rows if r[0] == subject] for subject in ("a", "public")
         ] == [[("a", "z")], []]
+
+
+class Ranges:
+    """A range reader over publication bytes that counts each request and byte."""
+
+    def __init__(self, data, withheld=frozenset()):
+        self.data = data
+        self.withheld = withheld
+        self.calls = 0
+        self.bytes = 0
+
+    def read(self, start, length):
+        if start in self.withheld:
+            raise LookupError("range withheld")
+        self.calls += 1
+        self.bytes += length
+        return self.data[start : start + length]
+
+
+class Refused(Exception):
+    """A cold read refused before any sealed block was opened."""
+
+
+def cold_publication(
+    reader, bootstrap, *, max_read=None, on_block=None, admitted=None, scope=None
+):
+    """Read the publication from its bootstrap with ranged requests only.
+
+    Setup (keys frame and adjacent first use) is read, then the root. An admitted setup
+    for the same keys identifier, opener, context and scope skips the setup read.
+    Each advertised extent is checked against max_read before its request.
+    """
+    _, _, opener_digest, key_id, context, _, _, root_ref, setup = bootstrap
+    keys_ref, first_ref = setup
+
+    def frame_at(ref, predecessor_identifier, identifier=None):
+        """Fetch one frame. Setup refs name an identifier and an outer length."""
+        _, start, extent, decoded, ordinal, predecessor = ref
+        if max_read is not None and extent > max_read:
+            raise Refused("capacity")
+        frame = decode_frame(reader.read(start, extent), 0, registry_version=REGISTRY)
+        if frame.identifier != frame.computed_identifier(predecessor):
+            raise Refused("identifier")
+        if identifier is not None and frame.identifier != identifier:
+            raise Refused("identifier")
+        if predecessor_identifier is not None and predecessor != predecessor_identifier:
+            raise Refused("predecessor")
+        if frame.next_offset != extent:
+            raise Refused("extent")
+        if identifier is not None and len(frame.stored_payload) != decoded:
+            raise Refused("extent")
+        return frame
+
+    cache_key = (bytes(keys_ref[0]), opener_digest, key_id, context, scope)
+    if admitted is not None and cache_key in admitted:
+        first_identifier = admitted[cache_key]
+    else:
+        keys = frame_at(keys_ref, opener_digest, keys_ref[0])
+        if keys.frame_type != 17 or cbor2.loads(bytes(keys.stored_payload))[0] != [
+            [key_id, 1, context]
+        ]:
+            raise Refused("keys")
+        first = frame_at(first_ref, keys.identifier, first_ref[0])
+        if first_ref[1] != keys_ref[1] + keys_ref[2] or first.frame_type != 18:
+            raise Refused("first_use")
+        index, ordinal, _ = cbor2.loads(bytes(first.content))
+        if index != 0 or ordinal != first_ref[4]:
+            raise Refused("first_use")
+        first_identifier = first.identifier
+        if admitted is not None:
+            admitted[cache_key] = first_identifier
+        if on_block is not None:
+            on_block("setup")
+    root = frame_at(root_ref, None)
+    if root.frame_type != 18:
+        raise Refused("root")
+    inner, _, payload = open_seal(
+        root, opener_digest, [key_id, 1, context], KEYS[key_id][1]
+    )
+    if inner != 11:
+        raise Refused("root")
+    if _payload_digest(payload) != root_ref[0]:
+        raise Refused("root")
+    role, binding = cbor2.loads(payload)
+    if role != 1:
+        raise Refused("root")
+    if on_block is not None:
+        on_block("root")
+    return binding
+
+
+def test_cold_trace_reads_only_setup_then_root():
+    # Cold path: keys frame, its adjacent first use, then the root. No history walk.
+    raw = (OUT / "publication.bin").read_bytes()
+    reader = Ranges(raw)
+    binding = cold_publication(reader, cbor2.loads(bytes.fromhex(M["bootstrap"])))
+    assert binding[0] == 1 and len(binding) == 9
+    assert reader.calls == 3
+    assert reader.bytes < len(raw)
+
+
+def test_wrong_pinned_keys_frame_refuses_before_any_sealed_block():
+    raw = (OUT / "publication.bin").read_bytes()
+    bootstrap = cbor2.loads(bytes.fromhex(M["bootstrap"]))
+    keys_ref = list(bootstrap[8][0])
+    keys_ref[0] = bytes(32)  # a wrong identifier for the pinned keys frame
+    bootstrap[8] = [keys_ref, bootstrap[8][1]]
+    reader = Ranges(raw)
+    opened = []
+    with pytest.raises(Refused, match="identifier"):
+        cold_publication(reader, bootstrap, on_block=opened.append)
+    assert opened == [] and reader.calls == 1
+
+
+def test_withheld_setup_range_is_an_incomplete_observation():
+    raw = (OUT / "publication.bin").read_bytes()
+    bootstrap = cbor2.loads(bytes.fromhex(M["bootstrap"]))
+    first_start = bootstrap[8][1][1]
+    reader = Ranges(raw, withheld=frozenset({first_start}))
+    opened = []
+    with pytest.raises(LookupError):
+        cold_publication(reader, bootstrap, on_block=opened.append)
+    assert opened == []
+
+
+def test_capacity_refusal_precedes_any_callback_and_request():
+    raw = (OUT / "publication.bin").read_bytes()
+    bootstrap = cbor2.loads(bytes.fromhex(M["bootstrap"]))
+    reader = Ranges(raw)
+    opened = []
+    with pytest.raises(Refused, match="capacity"):
+        cold_publication(reader, bootstrap, max_read=8, on_block=opened.append)
+    assert opened == [] and reader.calls == 0
+
+
+def test_authorized_reuse_of_admitted_setup_reads_no_table():
+    raw = (OUT / "publication.bin").read_bytes()
+    bootstrap = cbor2.loads(bytes.fromhex(M["bootstrap"]))
+    admitted = {}
+    first = Ranges(raw)
+    binding = cold_publication(first, bootstrap, admitted=admitted, scope="principal-a")
+    assert first.calls == 3
+    # The same scope reuses the admitted setup: only the root range is read.
+    again = Ranges(raw)
+    assert (
+        cold_publication(again, bootstrap, admitted=admitted, scope="principal-a")
+        == binding
+    )
+    assert again.calls == 1
+    # A different principal or generation is another scope, so setup is read again.
+    other = Ranges(raw)
+    cold_publication(other, bootstrap, admitted=admitted, scope="principal-b")
+    assert other.calls == 3

@@ -61,9 +61,12 @@ the transport. It binds every range response of this read.
 
 ```text
 bootstrap = [1, representation: bytes, opener: digest, key_id: bytes32, context: bytes,
-             key_index: uint, audience: bytes32, publication_commit: digest,
-             root: [pin: digest, start: uint, encoded: uint, decoded: uint,
-                    ordinal: uint, predecessor: digest]]
+             audience: bytes32, publication_commit: digest,
+             root: absolute, setup: [keys: setup_ref, first_use: setup_ref]]
+absolute = [pin: digest, start: uint, encoded: uint, decoded: uint,
+            ordinal: uint, predecessor: digest]
+setup_ref = [outer_identifier: digest, start: uint, encoded: uint, decoded: uint,
+             ordinal: uint, predecessor: digest]
 root_body = [1, audience: bytes32, history: bytes32, [1, source_state: digest],
              [1, variant: uint], [quad_count: uint, dataset_digest: digest],
              capabilities, manifest: located, authority: option(located)]
@@ -71,10 +74,29 @@ located = [pin: digest, back: uint, encoded: uint, decoded: uint,
            ordinal: uint, predecessor: digest]
 ```
 
-The representation identifier is nonempty and bounded by caller policy. Verify the opener and P8 key-table
-entry, including its context, within the selected representation or using caller-authenticated evidence of
-that table. Use the caller's P8 key input. Authorization of the root pin and P5 inclusion in a named
-publication are separate claims. Verify the commit and its covering P5 evidence before making the latter.
+The representation identifier is nonempty and bounded by caller policy. The private snapshot segment is dedicated
+to one key context. Its clear `keys` frame (type 17) holds exactly one entry, at index zero, and that entry's key
+identifier and context match the bootstrap, and the key index is zero by construction, so the bootstrap carries no key
+index. The clear `keys` frame is the segment's first ordinary frame. Its first use is the sealed frame immediately
+after it, with no intervening item. That adjacency is required for this dedicated publication setup. `setup.keys` locates
+the clear `keys` frame and `setup.first_use` locates the first sealed frame.
+
+`setup_ref` fields are outer P1 evidence: `outer_identifier` is the P1 identifier of the outer frame, `encoded` is its
+outer encoded length and `decoded` is its declared outer decoded length, which for a sealed frame is the stored ciphertext length. They are distinct from the root's inner payload pin
+and must not be read with the root's meaning. The opener is verified from an exact pinned location or from explicitly
+admitted opener evidence. The first sealed envelope's index and ordinal are checked as P8 layout evidence without
+decrypting its body. A cold reader fetches only these two ranges, then the root and the deciding blocks. It verifies the
+pins, the opener, the single key entry, the key context and the first-use layout before any sealed block is opened,
+using the caller's P8 key input. If the first-use bytes are also the requested block, the reader fetches them once. Authorization of the root pin and P5 inclusion in a named publication are separate claims.
+Verify the commit and its covering P5 evidence before making the latter.
+
+A previously authenticated and admitted setup for the same representation, keys frame pin, opener, key context,
+principal and current key and policy generations may be reused with zero table I/O. A raw key identifier and context
+tuple, or a single recipient wrap, does not prove the effective table. In-file recipient wraps obey P8 §9.4, including
+all held candidates and conflicts. Their bytes are charged and may grow with recipient count. A deployment with many
+recipients can provision the key through its existing confidential authenticated channel with no in-file recipient
+list. Neither option adds a cipher or a second root grammar. P5 membership is evaluated separately from setup.
+
 The bootstrap is a private per-key index entry. Several entries may be delivered privately for a key
 context. Position, hash, count, hint and default selection from one context confer no access to another.
 Querying without an admitted bootstrap can use a bounded local P8 read when the caller permits it.
@@ -156,6 +178,10 @@ An untrusted mirror serving adaptive requests cannot promise access-pattern priv
 comparison do not remove earlier disclosures or recall plaintext already delivered.
 
 ## Conformance and adoption
+
+Cold-path cases for the setup locator: a positive cold trace that reads only setup, root and deciding blocks; a wrong
+pinned keys frame, which fails before any sealed block is opened; a withheld setup range, which yields an incomplete
+private observation; capacity refusal before any callback; and an authorized reuse control with zero table I/O.
 
 The [proposal cases](../../vectors/v2/proposals/snapshot-recipient/INDEX.md) cover an earlier public
 state, two partially overlapping source grants, a later hidden suppression, a complete recipient,

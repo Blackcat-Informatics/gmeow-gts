@@ -50,6 +50,18 @@ def seal(key: bytes, ad: bytes, plaintext: bytes) -> tuple[bytes, bytes]:
     return sv, AESGCMSIV(ka).encrypt(sv[:12], plaintext, ad)
 
 
+def setup_ref(location: "Location") -> list[Any]:
+    """The outer P1 locator of a setup frame."""
+    return [
+        location.identifier,
+        location.start,
+        location.extent,
+        location.outer_decoded,
+        location.ordinal,
+        location.previous,
+    ]
+
+
 @dataclass
 class Location:
     pin: bytes
@@ -58,6 +70,8 @@ class Location:
     decoded: int
     ordinal: int
     previous: bytes
+    identifier: bytes = b""
+    outer_decoded: int = 0
 
     def record(self, parent: int | None = None) -> list[Any]:
         return [
@@ -106,9 +120,21 @@ class Segment:
     def commit(self) -> bytes:
         return self.append(14, [self.ordinal, self.range.root().digest], b"")
 
-    def key(self, role: str) -> None:
+    def key(self, role: str) -> Location:
         self.keys.append(role)
-        self.append(17, [1, 0], cbor2.dumps([[[IDS[role], 1, CONTEXT[role]]], []]))
+        payload = cbor2.dumps([[[IDS[role], 1, CONTEXT[role]]], []])
+        start, ordinal, previous = len(self.data), self.ordinal, self.previous
+        fid = self.append(17, [1, 0], payload)
+        return Location(
+            _payload_digest(payload),
+            start,
+            len(self.data) - start,
+            len(payload),
+            ordinal,
+            previous,
+            fid,
+            len(payload),
+        )
 
     def sealed(
         self, role: str, inner_type: int, content: Sequence[object], data: bytes
@@ -118,7 +144,7 @@ class Segment:
         inner = [inner_type, content, len(data), _payload_digest(data), [1], data]
         ad = cbor2.dumps([opener(), IDS[role], CONTEXT[role], index, ordinal])
         sv, ciphertext = seal(SK[role], ad, pad(cbor2.dumps(inner)))
-        self.append(18, [index, ordinal, sv], ciphertext)
+        fid = self.append(18, [index, ordinal, sv], ciphertext)
         return Location(
             _payload_digest(data),
             start,
@@ -126,6 +152,8 @@ class Segment:
             len(data),
             ordinal,
             previous,
+            fid,
+            len(ciphertext),
         )
 
 
@@ -176,8 +204,9 @@ def fixture() -> tuple[dict[str, bytes], dict[str, Any]]:
     projection = bytes.fromhex(tiny["dataset_digest"])
     caps: list[Any] = [1, list(range(6)), []]
     publication = Segment()
-    publication.key("R")
+    keys_setup = publication.key("R")
     block = publication.sealed("R", 11, [], bytes(manifest.stored_payload))
+    first_use = block
     key = Ed25519PrivateKey.from_private_bytes(bytes([106]) * 32)
     pubkey = key.public_key().public_bytes_raw()
     issuer = key_identifier(1, pubkey)
@@ -218,10 +247,10 @@ def fixture() -> tuple[dict[str, bytes], dict[str, Any]]:
         opener(),
         IDS["R"],
         CONTEXT["R"],
-        0,
         AUDIENCE,
         commit,
         root.record(),
+        [setup_ref(keys_setup), setup_ref(first_use)],
     ]
     materials = {
         "source_selectors": {
