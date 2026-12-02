@@ -1793,6 +1793,9 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
         "nesting-payload.json",
         "nesting-precedence-shallow-typed-failure.json",
         "nesting-precedence-shallow-suppression-typed-failure.json",
+        "nesting-precedence-shallow-rows-typed-failure.json",
+        "nesting-precedence-shallow-terms-typed-failure.json",
+        "nesting-precedence-shallow-index-typed-failure.json",
         "ser-deep-list.json",
         "torn-deep.json",
         "delimited-deep.json",
@@ -1810,7 +1813,17 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
             };
             let read = read_wire(&input, capacity);
             if let Some(frame) = result.get("frame") {
-                assert_payload_state(&label, &read, frame);
+                // The payload byte of the failure: byte 1 for the bindings and suppression
+                // vectors, byte 2 for the rows, terms and index vectors.
+                let failure_at = if entry.ends_with("-rows-typed-failure.json")
+                    || entry.ends_with("-terms-typed-failure.json")
+                    || entry.ends_with("-index-typed-failure.json")
+                {
+                    2
+                } else {
+                    1
+                };
+                assert_payload_state(&label, &read, frame, failure_at);
                 continue;
             }
             judged += 1;
@@ -1865,6 +1878,7 @@ fn assert_payload_state(
     label: &str,
     read: &gmeow_gts::v2::reader::WireRead<'_>,
     frame: &serde_json::Value,
+    failure_at: usize,
 ) {
     let position =
         usize::try_from(frame["position"].as_u64().expect("position")).expect("position");
@@ -1902,14 +1916,12 @@ fn assert_payload_state(
                 "wrong_length" => MalformedReason::WrongLength,
                 other => panic!("{label}: finding reason {other}"),
             };
-            let position =
-                usize::try_from(finding[2]["position"].as_u64().expect("finding offset"))
-                    .expect("finding offset");
+            assert_eq!(finding[2]["position"], frame["position"], "{label}");
             assert_eq!(
                 observed.payload.typed_failure,
                 Some(HeaderError {
                     reason: expected,
-                    offset: position
+                    offset: failure_at
                 }),
                 "{label}"
             );
