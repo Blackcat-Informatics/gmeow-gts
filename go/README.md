@@ -51,8 +51,10 @@ Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-g
 `v2.NewCompositeKey` uses hedged ML-DSA signing and obtains fresh randomness for
 each signature. Use `v2.NewDeterministicCompositeKey` only when a caller
 explicitly requires byte-reproducible vectors or controlled deterministic
-signing. A hedged-signing failure is returned to the caller; it never falls back
-to deterministic signing.
+signing. A hedged-signing failure never falls back to deterministic signing. The
+hedging randomness comes from the Go runtime's CSPRNG; if the operating system's
+randomness fails, the process terminates irrecoverably and no error is returned to
+the caller (P6-30). A frame whose signing fails is not written.
 
 ## License
 
