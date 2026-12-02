@@ -87,11 +87,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,330 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,336 files.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is: 6,185 files.
+A file of at most 1 MiB stands here as it is: 6,191 files.
 
 A larger input that compresses to at most 1 MiB stands here as `<name>.bin.zst`, a Zstandard frame of the input: 53 files,
 listed in `PACKED.md` with their expanded size and SHA-256. Expand one with `zstd -d` before use.
@@ -143,4 +143,3 @@ that the program named in its `INDEX.md` built the value and that the value agre
 proposal is accepted, its vectors move into the directory of the part that adopts it.
 
 - [External-layout experiments](proposals/queryable-snapshots/INDEX.md) supply public source inputs and historical comparison cases for the [native snapshot GIP](../../docs/proposals/GIP-queryable-snapshots.md).
-- [Recipient-confined snapshots](proposals/snapshot-recipient/INDEX.md) cover source visibility, authorized range evidence, permitted disclosures and isolated caches.

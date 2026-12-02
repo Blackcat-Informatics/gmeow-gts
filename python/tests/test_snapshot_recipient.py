@@ -22,7 +22,7 @@ from gts.v2.rows import EmptyGraphRow, QuadRow
 from gts.v2.signatures import HeldKey, SignatureVerifier, key_identifier
 from gts.v2.writer import SegmentWriter
 
-OUT = Path(__file__).resolve().parents[2] / "vectors/v2/proposals/snapshot-recipient"
+OUT = Path(__file__).resolve().parents[2] / "vectors/v2/P8/snapshot-recipient"
 M = json.loads((OUT / "materials.json").read_bytes())
 CASES = json.loads((OUT / "cases.json").read_bytes())
 KEYS = {
@@ -1008,3 +1008,27 @@ def test_authority_ordinal_must_precede_the_root():
     assert _authority_ordinal_ok([0, 0, 0, 0, 3], [0, 0, 0, 0, 4])
     assert not _authority_ordinal_ok([0, 0, 0, 0, 4], [0, 0, 0, 0, 4])
     assert not _authority_ordinal_ok([0, 0, 0, 0, 5], [0, 0, 0, 0, 4])
+
+
+def test_promoted_copies_match_their_checksums_in_both_lists():
+    """The P8 directory is checked against its own list and the corpus list."""
+    corpus = {
+        path: digest
+        for digest, path in (
+            line.split("  ", 1)
+            for line in (OUT.parents[1] / "SHA256SUMS").read_text().splitlines()
+        )
+    }
+    own = [
+        line.split("  ", 1) for line in (OUT / "SHA256SUMS").read_text().splitlines()
+    ]
+    assert sorted(name for _, name in own) == sorted(
+        name for name in (p.name for p in OUT.iterdir()) if name != "SHA256SUMS"
+    )
+    for digest, name in own:
+        actual = hashlib.sha256((OUT / name).read_bytes()).hexdigest()
+        assert actual == digest == corpus[f"P8/snapshot-recipient/{name}"]
+    assert (
+        corpus["P8/snapshot-recipient/SHA256SUMS"]
+        == hashlib.sha256((OUT / "SHA256SUMS").read_bytes()).hexdigest()
+    )

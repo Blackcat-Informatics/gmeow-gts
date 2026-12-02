@@ -1,6 +1,6 @@
 {
   "name": "snapshot-recipient/hidden-suppression",
-  "section": "QR-1 through QR-5",
+  "section": "P8-65 through P8-82",
   "status": "derived from the text",
   "note": "A, B and R identify independently provisioned fixture keys. Dates and wall-clock inputs are absent.",
   "keys": {

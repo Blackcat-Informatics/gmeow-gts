@@ -1,7 +1,7 @@
-# Recipient-confined snapshot proposal cases
+# Recipient-confined snapshot vectors
 
-The [P8 amendment](../../../../docs/proposals/GIP-snapshot-recipient.md) defines QR-1 through QR-5.
-Decision status is `proposed`.
+[P8-65 through P8-82](../../../../docs/v2/P8.md#68-the-sealed-snapshot-inner-type) define the sealed snapshot inner type,
+the private publication and its disclosure, authority and confinement rules. The inputs exercise registry version 3.
 
 | Entry | Status | What to check |
 | --- | --- | --- |
@@ -28,3 +28,6 @@ They change the selected state, history, audience, policy, source keys and curre
 
 Run [the generator](../../../../python/scripts/gen_snapshot_recipient_vectors.py) to reproduce the fixture bytes.
 The native layout generator supplies the canonical tiny projected dataset.
+
+The checker also fixes the cost of a delegated query ([P8-73](../../../../docs/v2/P8.md#69-the-private-snapshot-publication)): the cold
+read issues four ranges and the read with an admitted setup issues three, and their byte totals differ by the `keys` frame.
