@@ -179,6 +179,15 @@ def evaluate_secure_acceptance(
         if _uint(file_result[0], "file_result.tag") != 2:
             raise ValueError("first_generation")
         segments = _sequence(file_result[1], "segments")
+        observed_end = 0
+        ranges_contiguous = True
+        for raw_segment in segments:
+            segment_extent = _record(raw_segment, 18, "segment_result")
+            segment_offset = _uint(segment_extent[1], "segment.offset")
+            segment_length = _uint(segment_extent[2], "segment.length")
+            if segment_offset != observed_end or segment_length == 0:
+                ranges_contiguous = False
+            observed_end = segment_offset + segment_length
         end = _uint(file_result[5], "file_result.end")
         left_out = _uint(file_result[6], "file_result.left_out")
         visible = _sequence(file_result[4], "file_result.visible")
@@ -189,6 +198,8 @@ def evaluate_secure_acceptance(
         return _refusal("access_not_supported")
     if access != expected_access:
         return _refusal("read_result_invalid")
+    if not ranges_contiguous or observed_end != observation.input_length:
+        return _refusal("input_not_complete")
 
     findings: list[AcceptanceFinding] = []
     integrity_ok = bool(segments)

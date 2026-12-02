@@ -226,15 +226,16 @@ def test_nonfinal_forward_observation_refuses_before_any_security_decision() -> 
 
 def test_forward_observation_length_must_equal_the_checkpointed_bytes() -> None:
     data, read_result = _case("P7", "stream-forward-and-whole", "forward")
+    longer = data + b"\x00"
     policy = _policy(KEY_B)
 
     result = evaluate_secure_acceptance(
-        data,
+        longer,
         read_result,
         policy,
-        secure_acceptance_checkpoint(data, policy),
+        secure_acceptance_checkpoint(longer, policy),
         stream_end=True,
-        observed_length=len(data) - 1,
+        observed_length=len(longer),
     )
 
     assert result.decision == "refused"
