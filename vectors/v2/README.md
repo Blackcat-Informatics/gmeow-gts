@@ -143,5 +143,6 @@ proposal is accepted, its vectors move into the directory of the part that adopt
 - [External-layout experiments](proposals/queryable-snapshots/INDEX.md) supply public source inputs and historical comparison cases for the [native snapshot GIP](../../docs/proposals/GIP-queryable-snapshots.md).
 - [Snapshot projection fidelity](proposals/snapshot-projection-fidelity/INDEX.md) covers the named source state, the bytewise
   projection and strict RDF admission under the [fidelity proposal](../../docs/proposals/GIP-snapshot-projection-fidelity.md).
+- [Snapshot authority](proposals/snapshot-authority/INDEX.md) covers verification of the offered layout, delegated derivation and independent release checkpoints.
 - [Snapshot query evidence](proposals/snapshot-query-evidence/INDEX.md) covers joins, correlated existence and negation,
   counts and graph scope composed from primitive scans under the [evidence proposal](../../docs/proposals/GIP-snapshot-query-evidence.md).
