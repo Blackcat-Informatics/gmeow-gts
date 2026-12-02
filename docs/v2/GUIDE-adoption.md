@@ -475,6 +475,17 @@ primitives alone:
 The review states, for each claim of `P6` and `P8` and for each assumption that they name, whether the argument is complete.
 Its record enters the evidence register.
 
+Registry version `2` is deliberately forward-looking: its X-Wing operations are pinned to the pre-standard revision
+`draft-connolly-cfrg-xwing-kem-11`. Adoption records that maturity explicitly and does not present the stable GTS assignment as
+evidence that the external standards process is complete. When a final X-Wing specification appears, the evidence register
+records the byte-and-parameter comparison required by `P2`. Exact equivalence preserves the meaning of version `2`; any
+difference is evaluated only through a new registry version. A security defect in revision 11 instead invokes an accepted
+withdrawal proposal under `P2` section 9a: writers implementing that later registry version stop producing the affected suite,
+while readers retain revision 11 semantics for existing version `2` files. Stable interpretation of those files is not
+permission for new writes after withdrawal. A deployment checks the assignment log in `P2` section 9a for the authoritative
+withdrawn status. Before that row lands, the deployment's security-response policy decides whether to suspend new writes; an
+interim suspension changes neither the registry status nor the interpretation of existing files.
+
 What it informs: whether the assurances that the text states are those that the construction gives.
 
 ## 6. The order of implementation

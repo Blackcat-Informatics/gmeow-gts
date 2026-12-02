@@ -17,6 +17,11 @@ for public review. Cite the part, requirement or section and commit in feedback.
 explicit deterministic mode for reproducible vectors and controlled deployments. The modes have the same signature format and
 verification procedure; a writer never falls back to deterministic signing after a random-source failure.
 
+[P2](../docs/v2/P2.md) and [P8](../docs/v2/P8.md) label registry version `2` as an intentional forward-looking suite. Its
+X-Wing meaning is pinned to the exact pre-standard revision `draft-connolly-cfrg-xwing-kem-11`; the stable GTS assignment does
+not claim completion of the external standards process. A final X-Wing publication triggers an exact operation-and-parameter
+comparison. Equivalence can be recorded without changing existing files; any difference belongs in a new registry version.
+
 [PF-files](../docs/v2/PF-files.md) section 7 defines safe host-extraction version `1` without narrowing the archived component
 model. It fixes portable exact and reversible name mappings, collision and link preflight, handle-relative no-follow
 construction, conservative metadata defaults and atomic publication or replacement.
