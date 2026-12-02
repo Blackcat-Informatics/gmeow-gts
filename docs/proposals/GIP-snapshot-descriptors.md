@@ -33,7 +33,8 @@ reads the mask and, when bit 1 is set, the class-1 secondary family, so it is no
 without the field is unchanged, so a publication without descriptors keeps its manifest bytes and its layout pin.
 
 **QM-8a (paged lookup).** The catalog is a tree of role-2 pages, built as P10 builds its selector tree: at most 16 children per
-page, keys in unsigned byte order, fences inherited from the parent, and a maximum height of 64. A page is at most 4096 bytes encoded
+page, keys in unsigned byte order, fences inherited from the parent, and a maximum height of 64. The root page's level is below 64, each child's level is exactly its parent's level minus one, and a level 0
+page holds the primary keys. A reader rejects a page whose level breaks this rule before it reads the child. A page is at most 4096 bytes encoded
 and decoded. For a query that a descriptor can serve, the reader reads the root and then, at each level, one page: the child whose
 minimum is the greatest at or below the target key `[kind, revision]`. A missing key in a verified leaf, or below a verified
 first minimum, is a verified absence: no descriptor of that kind and revision is catalogued for the binding. A leaf holds at most
@@ -126,9 +127,9 @@ contribute a row. They never remove a row that the core scan returns. A planner 
 **QM-5.** A certified count bound is reported as a lower bound and an upper bound beside the verified lower bound. A count
 from a descriptor alone is never `exact`.
 
-**QM-C2.** When the core scan is incomplete, a verified deciding descriptor still decides. A verified positive witness yields
-`exact` for an existence query, even when the underlying scans are incomplete. A verified exclusion that covers the whole of
-the queried extent yields `exact` absence. Any other incomplete query remains `incomplete`.
+**QM-C2.** When the core scan is incomplete, a verified exclusion that covers the whole of the queried extent still decides, and
+yields `exact` absence. No descriptor decides a positive existence answer on an incomplete scan: a witness is a candidate, and the
+kind 2 grammar has no authenticated deciding-witness form. Any other incomplete query remains `incomplete`.
 
 **QM-C1.** For every query and every set of verified descriptors, the result with those descriptors and the result with all
 disabled are equal whenever both are `exact`.

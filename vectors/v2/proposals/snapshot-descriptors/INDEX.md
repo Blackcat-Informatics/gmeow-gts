@@ -24,7 +24,7 @@ and none is listed in the corpus.
 | `planner-estimate-no-exclusion` | `exact` | an estimate of zero rows does not exclude the row the core returns (QM-4a) |
 | `partial-core-no-exact` | `incomplete` | a partial core scan is incomplete when nothing verified decides it |
 | `partial-core-disabled` | `incomplete` | the same partial case without the accelerator has the same status (QM-C2) |
-| `verified-witness-exists-on-partial` | `exact` | a verified positive witness gives exact existence on an incomplete scan (QM-C2) |
+| `verified-witness-does-not-decide-partial` | `incomplete` | a witness is a candidate only and never decides existence on an incomplete scan (QM-C2, QM-4a) |
 | `unverified-witness-not-exists` | `incomplete` | an unverified witness does not prove existence |
 | `verified-exclusion-absent-on-partial` | `exact` | a verified exclusion covering the extent gives exact absence (QM-C2) |
 | `count-certified-bound-partial` | `incomplete` | a certified bound gives the upper bound beside the verified lower bound (QM-5) |

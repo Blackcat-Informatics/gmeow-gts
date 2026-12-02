@@ -677,8 +677,8 @@
    "compare_with": "partial-core-no-exact"
   },
   {
-   "name": "verified-witness-exists-on-partial",
-   "note": "a verified positive witness gives exact existence on an incomplete scan (QM-C2)",
+   "name": "verified-witness-does-not-decide-partial",
+   "note": "a witness is a candidate only: it never decides existence on an incomplete scan (QM-C2, QM-4a)",
    "binding": "B1",
    "descriptors": [
     {
@@ -708,12 +708,10 @@
    "core_rows": [],
    "disabled": [],
    "expected": {
-    "outcome": "exact",
-    "value": true,
+    "outcome": "incomplete",
+    "value": null,
     "rows": null,
-    "used": [
-     "D8"
-    ],
+    "used": [],
     "findings": [],
     "lower_bound": null,
     "upper_bound": null

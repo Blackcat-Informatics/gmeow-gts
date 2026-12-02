@@ -17,11 +17,12 @@ def _state(
     """QM-2 and QM-6: classify one descriptor before any use."""
     if descriptor["kind"] not in KNOWN_KINDS:
         return "unknown"
-    if descriptor["revision"] not in KNOWN_REVISIONS[descriptor["kind"]]:
+    if descriptor["revision"] not in KNOWN_REVISIONS.get(descriptor["kind"], set()):
         return "unsupported"
     if descriptor["payload"] != "ok":
         return "payload"
-    if bindings[descriptor["binding"]] != snapshot:
+    # QM-2: an unknown binding is a mismatch.
+    if bindings.get(descriptor["binding"]) != snapshot:
         return "binding"
     return "accepted"
 
@@ -64,10 +65,7 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
     core_rows = sorted(case["core_rows"])
     complete = case["core"] == "complete"
     if query == 6:
-        # QM-C2: verified witnesses and verified covering exclusions decide existence.
-        witnessed = [d["id"] for d in trusted_serving if d["witnesses"]]
-        if witnessed:
-            return _result("exact", None, True, witnessed, findings)
+        # QM-C2: a verified covering exclusion decides absence; witnesses do not.
         covering = [
             d["id"] for d in trusted_serving if d["covers_query"] and d["coverage"] == 1
         ]

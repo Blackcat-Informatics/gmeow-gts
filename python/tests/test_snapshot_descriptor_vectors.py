@@ -28,6 +28,7 @@ PHYSICAL = ROOT / "vectors" / "v2" / "proposals" / "snapshot-descriptors" / "phy
 REGISTRY = 3
 HEADER = cbor2.dumps([1, 2, REGISTRY, 1, [1], [1], [1]])
 TAG_PAGE = 4
+MAX_HEIGHT = 64  # QM-8a: the root level is below this bound
 PRIMARY, SECONDARY = 1, 2
 MULTI, SINGLE, MASK_EMPTY = (
     "segment.bin",
@@ -165,9 +166,18 @@ class Reader:
             raise Structure("page tag")
         return offset, body
 
+    def child(self, parent_offset: int, parent_level: int, ref: list) -> tuple:
+        """Fetch a child page one level below its parent (QM-8a)."""
+        offset, body = self.page(parent_offset, ref)
+        if body[1] != parent_level - 1:
+            raise Structure("catalog level")
+        return offset, body
+
     def lookup(self, manifest_offset: int, manifest: list, key: bytes):
         """Return (leaf offset, target) for a key, or None when a leaf lacks it."""
         offset, body = self.page(manifest_offset, manifest[7][1])
+        if not 0 <= body[1] < MAX_HEIGHT:
+            raise Structure("catalog level")
         while body[1] > 0:
             chosen = None
             for minimum, child in body[2]:
@@ -175,7 +185,7 @@ class Reader:
                     chosen = child
             if chosen is None:
                 return None
-            offset, body = self.page(offset, chosen)
+            offset, body = self.child(offset, body[1], chosen)
         for stored, target in body[2]:
             if stored == key:
                 return offset, target
@@ -211,7 +221,7 @@ class Reader:
             nxt = children[i + 1][0] if i + 1 < len(children) else None
             if not child_range_overlaps(minimum, nxt, prefix, upper):
                 continue
-            child_offset, child_body = self.page(offset, child)
+            child_offset, child_body = self.child(offset, body[1], child)
             found.extend(self._scan(child_offset, child_body, prefix, upper))
         return found
 
@@ -438,3 +448,30 @@ def test_scoped_evaluator_prunes_only_when_the_detached_authority_matches() -> N
             "lower_bound": None,
             "upper_bound": None,
         }  # the core scan answers alone, as in the exact result
+
+
+@pytest.mark.parametrize("forged_level", ["root", "child"])
+def test_catalog_level_chain_rejects_a_page_outside_the_height_rule(
+    monkeypatch: pytest.MonkeyPatch, forged_level: str
+) -> None:
+    """QM-8a: the root is below 64 levels; each child is one level below its parent."""
+    reader, _, manifest = opened(MULTI)
+    real_page = reader.page
+    calls = {"n": 0}
+
+    def forged(parent: int, ref: list) -> tuple:
+        offset, body = real_page(parent, ref)
+        calls["n"] += 1
+        if (forged_level == "root" and calls["n"] == 1) or (
+            forged_level == "child" and calls["n"] == 2
+        ):
+            body = [
+                body[0],
+                MAX_HEIGHT if forged_level == "root" else body[1] + 1,
+                body[2],
+            ]
+        return offset, body
+
+    monkeypatch.setattr(reader, "page", forged)
+    with pytest.raises(Structure, match="catalog level"):
+        reader.lookup(pin(MULTI)["offset"], manifest, LABEL_KEY)
