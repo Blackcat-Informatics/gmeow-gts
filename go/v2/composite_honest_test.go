@@ -22,7 +22,7 @@ func TestCompositeHonestIsWrittenByteForByte(t *testing.T) {
 	for i := range seed {
 		seed[i] = byte(0x40 + i)
 	}
-	key, err := NewCompositeKey(seed)
+	key, err := NewDeterministicCompositeKey(seed)
 	if err != nil {
 		t.Fatal(err)
 	}

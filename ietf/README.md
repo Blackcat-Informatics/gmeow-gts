@@ -13,3 +13,7 @@ and the evidence for answers about a selected state. Registry version 3 is open 
 
 The project publishes [Implementer Draft 1](https://github.com/Blackcat-Informatics/gmeow-gts/releases/tag/spec-v2-draft-1)
 for public review. Cite the part, requirement or section and commit in feedback.
+
+[P6](../docs/v2/P6.md) uses hedged ML-DSA as the default composite signing mode, following the default of FIPS 204. It keeps an
+explicit deterministic mode for reproducible vectors and controlled deployments. The modes have the same signature format and
+verification procedure; a writer never falls back to deterministic signing after a random-source failure.

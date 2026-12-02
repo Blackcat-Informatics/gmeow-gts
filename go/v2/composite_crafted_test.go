@@ -22,7 +22,7 @@ func TestCompositeCraftedFilesAreDerivedFromTheWriter(t *testing.T) {
 	for i := range seed {
 		seed[i] = byte(0x40 + i)
 	}
-	key, err := NewCompositeKey(seed)
+	key, err := NewDeterministicCompositeKey(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestCompositeCraftedFilesAreDerivedFromTheWriter(t *testing.T) {
 		// of the same subject by a second composite key, of seed 80 repeated 32 times then a0
 		// repeated 32 times (input), which the writer signs over the honest blob.
 		otherSeed := append(bytes.Repeat([]byte{0x80}, 32), bytes.Repeat([]byte{0xa0}, 32)...)
-		other, err := NewCompositeKey(otherSeed)
+		other, err := NewDeterministicCompositeKey(otherSeed)
 		if err != nil {
 			t.Fatal(err)
 		}
