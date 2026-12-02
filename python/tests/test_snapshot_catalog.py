@@ -39,9 +39,7 @@ with pytest.MonkeyPatch.context() as patch:
         vectors,
     )
 
-VECTORS = (
-    Path(__file__).resolve().parents[2] / "vectors/v2/proposals/snapshot-publication"
-)
+VECTORS = Path(__file__).resolve().parents[2] / "vectors/v2/P10/snapshot-publication"
 CASES = json.loads((VECTORS / "discovery.json").read_text())
 PIN = bytes.fromhex(CASES["first_publication"])
 

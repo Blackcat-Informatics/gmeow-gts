@@ -6,7 +6,7 @@
 ## 0. Scope
 
 This is an informative document of the specification of format generation `2`. It states no requirement of the format. The
-sixteen normative documents govern, and where this document and they differ, they are right.
+seventeen normative documents govern, and where this document and they differ, they are right.
 
 The document says what adoption of the generation needs beyond the text: the measurements to make, the register of the
 evidence, the evidence that programs written apart from one another give, the review of the cryptography, the order of
@@ -250,7 +250,7 @@ smaller stated capacity conforms, and a program publishes its `capacity` in its 
 
 ## 3. The evidence register
 
-The sixteen documents hold rules, definitions, registries and worked examples. They hold no proof, rationale or measurement.
+The seventeen documents hold rules, definitions, registries and worked examples. They hold no proof, rationale or measurement.
 The evidence for their claims is kept beside them, with its version, and each record is traceable.
 
 A record of the register has:
@@ -289,7 +289,7 @@ It is the program that builds the corpus and gives the expected result of every 
 
 ### 4.2 Two readers and one writer
 
-- Write two readers, each from the text of the sixteen documents alone. Neither author reads the source of the other
+- Write two readers, each from the text of the seventeen documents alone. Neither author reads the source of the other
   program or of the program that builds the corpus.
 - Write one canonical writer (the construction and the compaction of `P7`, "The canonical form") from the text alone, by an
   author who did not write the program that builds the corpus.
@@ -390,7 +390,7 @@ What it informs: whether a consumer can rely on the name of an access for what a
 ### 4.8 The values of the worked examples
 
 Compute again every value that a worked example prints, with a program that shares no code with the program that produced
-it: every digest and identifier (BLAKE3 under each context); every byte string of `P1` to `P9` and of the profiles; the
+it: every digest and identifier (BLAKE3 under each context); every byte string of `P1` to `P10` and of the profiles; the
 signatures of `P6`; the conversion of `P9` with its proof; the key schedule, the ciphertext and the padding of `P8`; and one
 complete encapsulation and decapsulation of the key wrap from a recipient seed. Record for each example which program
 computed it again, and list the examples that only one program has produced.
@@ -399,7 +399,7 @@ What it informs: whether an author of a program can use an example as a test.
 
 ### 4.9 A complete reading of every part
 
-Have every one of the sixteen documents read in full by a person who did not write it, with the other parts at hand. A
+Have every one of the seventeen documents read in full by a person who did not write it, with the other parts at hand. A
 reading by search finds the passages that a question names; it does not find a second statement of one rule in another part.
 The reading records, for each part, that it was read whole and by whom, and each pair of passages that state one rule in two
 ways.
@@ -480,7 +480,7 @@ What it informs: whether the assurances that the text states are those that the 
 ## 6. The order of implementation
 
 The roadmap is derived from the identifiers of the requirements. It is a table with one row for each numbered requirement
-of the sixteen documents. A row holds:
+of the seventeen documents. A row holds:
 
 - the requirement: its identifier;
 - the actor that the requirement names (a reader, a writer, a verifier, a consumer, an implementation and the others);

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Reproduce the proposed snapshot authority cases from the public snapshot corpus."""
+"""Reproduce the P10 authority cases from the public snapshot corpus."""
 
 import hashlib
 import json
@@ -20,7 +20,7 @@ from gts.v2.rebuild import unit_digest
 from gts.v2.signatures import key_identifier, signature_message
 from gts.v2.writer import SegmentWriter
 
-ROOT = Path(__file__).resolve().parents[2] / "vectors/v2/proposals"
+ROOT = Path(__file__).resolve().parents[2] / "vectors/v2/P10"
 OUT = ROOT / "snapshot-authority"
 
 
@@ -299,7 +299,7 @@ if __name__ == "__main__":
     for name, data in prefixes.items():
         (OUT / name).write_bytes(data)
     (OUT / "materials.json").write_text(
-        json.dumps(evidence, indent=2) + "\n", encoding="utf-8"
+        json.dumps(evidence, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
     (OUT / "SHA256SUMS").write_text(
         "".join(
@@ -307,4 +307,5 @@ if __name__ == "__main__":
             for name in sorted(["INDEX.md", "cases.json", "materials.json", *prefixes])
         ),
         encoding="utf-8",
+        newline="\n",
     )
