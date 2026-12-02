@@ -59,18 +59,26 @@ internal sealed interface WireEvent {
  * is not readable, a frame without signature records and a frame whose signatures element is above
  * the per-frame stored limit (P6-31) get none. Without [heldKeys] no
  * signature is verified.
+ *
+ * [registryVersion] is the registry version the reader declares. From version 3 the reader applies
+ * the nesting bound of P1 section 6.3a: the first item at depth 1025 of the wire framing ends the
+ * read with a [WireEvent.Stop] of reason [StopReason.NESTING_DEPTH] at the first byte of that item,
+ * and a frame whose decoded CBOR payload holds an item at depth 1025 is `unchecked` with the
+ * reason `nesting_depth`. An earlier version applies no bound.
  */
 internal fun inspectWire(
     data: ByteArray,
     retainDecoded: Boolean = false,
     heldKeys: List<HeldKey>? = null,
+    registryVersion: ULong = 1uL,
 ): WireInspection {
     if (data.isEmpty()) return WireInspection.Empty
+    val depthLimit = nestingLimitFor(registryVersion)
     val end =
         try {
-            itemEnd(data, 0)
+            itemEnd(data, 0, data.size, depthLimit)
         } catch (error: FramingException) {
-            return WireEvent.Stop(0, error.reason)
+            return WireEvent.Stop(stopOffset(error, 0), error.reason)
         }
     val first = readHead(data, 0, end)
     val kind = readKind(data, first, end)
@@ -78,7 +86,7 @@ internal fun inspectWire(
         val version = nextHead(data, kind.end, end)
         return when {
             version?.major != 0 -> WireInspection.Unknown
-            version.argument == 2uL -> WireInspection.VersionTwo(items(data, end, retainDecoded, heldKeys))
+            version.argument == 2uL -> WireInspection.VersionTwo(items(data, end, retainDecoded, heldKeys, depthLimit))
             version.argument != null && version.argument > 2uL -> WireInspection.Unsupported(version.argument)
             else -> WireInspection.Unknown
         }
@@ -149,13 +157,22 @@ private class ScanResume {
     var offset = -1
 }
 
-private fun items(data: ByteArray, firstEnd: Int, retainDecoded: Boolean, heldKeys: List<HeldKey>?): Sequence<WireEvent> =
+/** The offset a stop reports: the first byte of the refused item for a nesting refusal, else the start of the failed item. */
+private fun stopOffset(error: FramingException, itemStart: Int): Int = if (error.reason == StopReason.NESTING_DEPTH) error.offset else itemStart
+
+private fun items(
+    data: ByteArray,
+    firstEnd: Int,
+    retainDecoded: Boolean,
+    heldKeys: List<HeldKey>?,
+    depthLimit: Int?,
+): Sequence<WireEvent> =
     sequence {
         val resume = ScanResume()
-        val source = scanItems(data, firstEnd, resume).iterator()
+        val source = scanItems(data, firstEnd, resume, depthLimit).iterator()
         fun advance(): ScannedItem? = if (source.hasNext()) source.next() else null
 
-        val budget = PayloadBudget()
+        val budget = PayloadBudget(depthLimit = depthLimit)
         val closing = ClosingClaims(data)
         var predecessor: ByteArray? = null
         var segmentOpener: ByteArray? = null
@@ -229,7 +246,7 @@ private fun items(data: ByteArray, firstEnd: Int, retainDecoded: Boolean, heldKe
                 predecessor = link.effective ?: predecessor
                 val storedMatches = checkStored(frame.payload)
                 // A parity frame at which reading resumes was charged to the total in the scan, and is not charged again.
-                val payload = resumption?.payload ?: budget.check(frame.payload, retainDecoded)
+                val payload = resumption?.payload ?: budget.check(frame.payload, retainDecoded, frame.type)
                 spans.remember(frame, link.state, segmentRegistry > 1uL)
                 val problem = event.problem ?: payload.reason?.takeIf { it == "codec_constraint" }
                 val claim =
@@ -272,7 +289,7 @@ private fun verifyFrameSignatures(
     return records.map { verifySignature(it, frameIdentifier, headerIdentifier, heldKeys) }
 }
 
-private fun scanItems(data: ByteArray, firstEnd: Int, resume: ScanResume): Sequence<ScannedItem> =
+private fun scanItems(data: ByteArray, firstEnd: Int, resume: ScanResume, depthLimit: Int?): Sequence<ScannedItem> =
     sequence {
         var offset = 0
         var count = 0
@@ -284,8 +301,13 @@ private fun scanItems(data: ByteArray, firstEnd: Int, resume: ScanResume): Seque
             }
             val end =
                 try {
-                    if (offset == 0) firstEnd else itemEnd(data, offset)
+                    if (offset == 0) firstEnd else itemEnd(data, offset, data.size, depthLimit)
                 } catch (error: FramingException) {
+                    if (error.reason == StopReason.NESTING_DEPTH) {
+                        // The refusal ends the read at the refused byte: no damaged-region scan, nothing after it (P1-117).
+                        yield(ScannedItem(WireEvent.Stop(error.offset, error.reason)))
+                        break
+                    }
                     yield(ScannedItem(WireEvent.Stop(offset, error.reason), gap = true))
                     if (resume.offset < 0) break
                     // The damaged region counts as one item (P5 section 7.2A).

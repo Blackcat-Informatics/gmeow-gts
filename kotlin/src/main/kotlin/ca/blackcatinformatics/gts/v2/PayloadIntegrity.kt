@@ -17,11 +17,19 @@ internal data class PayloadObservation(
 
 internal val frameCapacity = 1uL shl 26
 
-internal class PayloadBudget(private val readCapacity: ULong = 1uL shl 36) {
+/** The frame types whose decoded payload is a CBOR root (P1 section 6.3a); chunk, blob and external payloads are not. */
+internal val cborPayloadTypes: Set<ULong> = setOf(1uL, 2uL, 3uL, 4uL, 5uL, 6uL, 7uL, 10uL, 11uL, 13uL, 15uL)
+
+/**
+ * Charges frames to the read capacity and checks their payloads. With a [depthLimit] the decoded payload of a frame of a
+ * CBOR payload type is measured as a root once its digest is verified; an item deeper than the limit leaves the payload
+ * `unchecked` with the reason `nesting_depth` and the count [NESTING_REFUSED_DEPTH].
+ */
+internal class PayloadBudget(private val readCapacity: ULong = 1uL shl 36, private val depthLimit: Int? = null) {
     private var total = 0uL
     private var exhausted = false
 
-    fun check(payload: FramePayload, retainDecoded: Boolean = false): PayloadObservation {
+    fun check(payload: FramePayload, retainDecoded: Boolean = false, frameType: ULong? = null): PayloadObservation {
         val length = payload.length ?: return damaged()
         val digest = payload.digest ?: return damaged()
         val storage = payload.storage ?: return damaged()
@@ -30,12 +38,13 @@ internal class PayloadBudget(private val readCapacity: ULong = 1uL shl 36) {
         val start = stored.head().end
         val size = stored.end - start
         admit(payload, length, size)?.let { return it }
+        val limit = depthLimit?.takeIf { frameType != null && frameType in cborPayloadTypes }
         return when {
             storage.tag == 1uL -> {
                 if (size.toULong() != length) damaged("decoded_length")
-                else checkDigest(digest, CborField(stored.data, start, stored.end), retainDecoded)
+                else checkDigest(digest, CborField(stored.data, start, stored.end), retainDecoded, limit)
             }
-            storage.codec?.uint() == 1uL -> checkZstd(digest, stored, start, length.toInt(), retainDecoded)
+            storage.codec?.uint() == 1uL -> checkZstd(digest, stored, start, length.toInt(), retainDecoded, limit)
             else -> PayloadObservation(PayloadState.UNCHECKED, "unknown_codec")
         }
     }
@@ -59,14 +68,22 @@ internal class PayloadBudget(private val readCapacity: ULong = 1uL shl 36) {
 
 private fun damaged(reason: String? = null) = PayloadObservation(PayloadState.DAMAGED, reason)
 
-private fun checkDigest(digest: CborField, decoded: CborField, retainDecoded: Boolean): PayloadObservation =
-    if (digest.matchesBytes(payloadDigest(decoded.data, decoded.start, decoded.end))) {
-        PayloadObservation(PayloadState.VERIFIED, decoded = decoded.takeIf { retainDecoded })
-    } else {
-        damaged("payload_digest")
+private fun checkDigest(digest: CborField, decoded: CborField, retainDecoded: Boolean, depthLimit: Int?): PayloadObservation =
+    when {
+        !digest.matchesBytes(payloadDigest(decoded.data, decoded.start, decoded.end)) -> damaged("payload_digest")
+        depthLimit != null && depthRefusal(decoded.data, decoded.start, decoded.end, depthLimit) != null ->
+            PayloadObservation(PayloadState.UNCHECKED, "nesting_depth", NESTING_REFUSED_DEPTH.toULong())
+        else -> PayloadObservation(PayloadState.VERIFIED, decoded = decoded.takeIf { retainDecoded })
     }
 
-private fun checkZstd(digest: CborField, stored: CborField, start: Int, length: Int, retainDecoded: Boolean): PayloadObservation {
+private fun checkZstd(
+    digest: CborField,
+    stored: CborField,
+    start: Int,
+    length: Int,
+    retainDecoded: Boolean,
+    depthLimit: Int?,
+): PayloadObservation {
     val header = zstdHeader(length)
     if (length == 0 || stored.end - start < header.size || header.indices.any { stored.data[start + it] != header[it] }) {
         return damaged("codec_constraint")
@@ -80,7 +97,7 @@ private fun checkZstd(digest: CborField, stored: CborField, start: Int, length: 
             return damaged("decode_failed")
         }
     if (Zstd.isError(written) || written != length.toLong()) return damaged("decode_failed")
-    return checkDigest(digest, CborField(decoded, 0, length), retainDecoded)
+    return checkDigest(digest, CborField(decoded, 0, length), retainDecoded, depthLimit)
 }
 
 private fun zstdHeader(length: Int): ByteArray {
