@@ -46,21 +46,22 @@ bytes per read and 128 GiB of rebuilt, formed or labelled weight, so the exposur
 A unit is an abstract count fixed by this section and by L1 (8.1). No time, byte count or instruction count of an engine is a
 unit. Every charge is a non-negative integer. A charge of one class is debited only from the credit of that class.
 
-**Stage tags.** Every debit names the stage in which it is made by a stage tag. The tags below are assigned here and are
-never renumbered. A later stage receives the next unused tag, appended at the end of the table. The table is the one place where tags are
-defined. P7 and P9 refer to these tags at adoption and assign no numbers of their own. The table order is the canonical order
-of the stages.
+**Stage tags.** Every debit names the stage in which it is made by a stage tag. A tag is a stable label: it is assigned here,
+never renumbered, and it carries no order. The order of the debits of a read is the event sequence of its access (below), not the
+order of the tags. P7 and P9 refer to these tags at adoption and assign no numbers of their own.
 
 | tag | name | stage of the read | resource |
 |---|---|---|---|
-| 1 | `sealed_key_resolution` | the resolution of a key entry's segment key (P8 9.4, step 1), in CONTENT | cryptographic |
-| 2 | `sealed_opening` | the decryption and the commitment check of a sealed frame (P8 7.2, steps 6 and 7), in CONTENT | cryptographic |
-| 3 | `own_fold_labelling` | the L1 run of the segment's own fold, in OWN FOLD | labelling |
-| 4 | `fold_labelling` | the L1 run of the labelled set of the file, in FOLD | labelling |
-| 5 | `signature_verification` | the check of one signature (P6 6.2, step 6), in SIGNATURES | cryptographic |
-| 6 | `canonical_check` | the L1 run of the canonical check, in CANONICAL CHECK | labelling |
+| 1 | `sealed_key_resolution` | the resolution of a key entry's segment key (P8 9.4, step 1) | cryptographic |
+| 2 | `sealed_opening` | the decryption and the commitment check of a sealed frame (P8 7.2, steps 6 and 7) | cryptographic |
+| 3 | `own_fold_labelling` | the L1 run of the segment's own fold | labelling |
+| 4 | `fold_labelling` | the L1 run of the labelled set of the file | labelling |
+| 5 | `signature_verification` | the check of one signature (P6 6.2, step 6) | cryptographic |
+| 6 | `canonical_check` | the L1 run of the canonical check | labelling |
 | 7 | `converter_labelling` | each L1 run that the converter of P9 performs | labelling |
 | 8 | `converter_compaction` | each compaction run (P7 4.5) that the converter of P9 performs | labelling |
+
+A later stage receives the next unused tag, appended at the end of the table. The table is the one place where tags are defined.
 
 **Cryptographic constants.** A cryptographic charge has the form `base(tag, suite) + per_block(tag, suite) · ceil(n / 8)`,
 with `n` the length in bytes named for the operation. The constants are fixed by this table. The reader performs only the
@@ -82,11 +83,12 @@ of L1 (3.7), and every length in a charge is known before the operation it charg
 
 1. L1 units (a), (b), (c), (d) and (f) of L1 8.1, each charged at the walk charge that L1 8.3 gives it. The units (e) of L1 8.1
    are not debited.
-2. SORT-KEYS. Each SPLIT of a cell `X` of `k = |X|` vertices (L1 5.3, step 1), in the REFINE charge that makes it, is debited
-   after the keys `KEY(x, W)` of the vertices of `X` are formed and before they are sorted. Its charge is `bitlen(k) · Σ_x (1 + ceil(|x| / 8))`
-   over the keys `x`, `|x|` the length of `E(KEY(x, W))`.
-3. ALLOCATION-KEYS. Each key value `KEY(x, W)` formed by a split is debited `1 + ceil(|x| / 8)` at the same point as item 2.
-   A key formed for a split that is not performed is not debited.
+2. SORT-KEYS. Each SPLIT of a cell `X` of `k = |X|` vertices (L1 5.3, step 1) is debited before its keys are formed, from the key
+   lengths: `bitlen(k) · Σ_x (1 + ceil(|x| / 8))` over the keys `x` that the split forms, with `|x|` the length of `E(KEY(x, W))`. Each
+   length is computed from the incidences and the label lengths that are already held, so the debit precedes the formation of the
+   keys and the sort.
+3. ALLOCATION-KEYS. Each key value `KEY(x, W)` is debited `1 + ceil(|x| / 8)` before it is formed, from the length of item 2. A key
+   for a split that is not performed is not debited.
 4. SORT-ENTRIES. For each child whose FIX is performed (L1 8.3, step 3(b)(iii); for a rule 1 or 2 call, step 3(a)), the sort of its
    list `E` of `k = |E|` entries is debited before the sort, `bitlen(k) · Σ_e (1 + ceil(|e| / 8))`, with `|e| = 8 + |line|` the
    encoded length of the entry `(m, line)`. The entries of `E` are sorted once; their formation is the charge of L1 8.1(d).
@@ -116,12 +118,28 @@ lengths named; no engine count enters them.
 
 **Key inputs and access mode.** The charges of a read are a function of exactly these inputs: the file bytes; the capacity,
 with both credits and its `access` (P7); the validated `sealing_input` of P8 4.4, every entry with its key bytes, because the
-resolution of 9.4 (candidates and conflicts) and the first use decide which operations are performed; the validated verifier
-inputs of P6 3.3, `held_keys` in the canonical order (`trusted_keys` affects no charge, since P6-37 forbids it to affect a status);
+resolution of 9.4 (candidates and conflicts) and the first use decide which operations are performed; the validated verifier inputs of P6 3.3, `held_keys` in the canonical order and `trusted_keys`. `trusted_keys` affects no charge, since P6-37 forbids it to affect a status; it does affect the `authenticated` and authenticity results and the encoded inputs (P6-14), so two reads that differ only in it have the same debits and may differ in their results;
 the registry version and the profiles that the read declares; the access request and any observation supplied by the caller;
 and, for a converter, the inputs of P9. A secret key never enters a result: a charge or a refusal carries the tag, the resource
 and the counts, and nothing of the key material. The access mode does not change any charge. It determines when a charge is
 debited, because a charge waits for the bytes it measures to be present, and it never changes the order of the debits.
+
+**Event sequence.** The debits of a read are made in the order of its events, which depends on its access (P7, "Access: the steps
+by access"):
+
+- Access `whole`: the phases of P7 in their order. Within each phase, the segments in file order and, within a segment, the frames
+  in ascending position. Within a segment, the key resolution of each key entry (tag 1, the entries in the order of P8 9.3) comes
+  before the first opening under that key (tag 2); openings run in ascending position. The verifications (tag 5) run at the
+  SIGNATURES step, in the order of the signatures of each segment. The L1 runs (tags 3, 4, 6) run at the steps that P7 gives them,
+  and the events inside each run follow the walk of L1 8.3.
+- Access `forward`: a debit is made when the stage that decides a frame runs, at the item boundary at which P7 3.8 decides it, in the
+  order in which P7 3.8 delivers the items. The debits of an observation point are complete before its items are delivered.
+- Access `sparse`: the operations that the query requests, in the order in which the query needs them (P7 3.9). An operation that the
+  query does not request is not debited.
+- The converter of P9: its L1 and compaction calls (tags 7 and 8), in the order in which P9 makes them.
+
+Chunking invariance: for the same input and the same observation points, a forward read gives the same debits and the same
+results whatever the chunk boundaries of its delivery. An observation point is an item boundary of P7 3.8.
 
 **Eligibility and the canonical entry.** Each debit is made at the canonical entry of its operation, after the operation is
 known to be eligible and before the operation starts. The eligibility of each operation is the test that the stage below
@@ -143,8 +161,7 @@ algorithm and unknown cipher outcomes). Such an operation is not performed, so i
 **Debit order and refusal.** The read holds one remaining value for each credit, initially the credit. Debits are made in this
 order:
 
-1. The stage order of the table above. Within one stage, the charges are debited in the order of the operations of that
-   stage, and a labelling stage debits its events in the order of the walk of L1 8.3.
+1. The event sequence of the access (above). Within one event, a labelling run debits its events in the order of the walk of L1 8.3.
 2. Within one operation, its debits are made in the order the entry list of that operation gives: the unwraps of P8 9.4, then
    the opening of P8 7.2, then the verification of P6 6.2.
 3. A debit of `c` units against a remaining value `r` succeeds when `c ≤ r`, and then `r` becomes `r − c`. The arithmetic is
@@ -160,7 +177,7 @@ An engine MAY compute the same first failing debit without executing every opera
 the canonical prefix sums, provided the refusal, its resource and its tag are the ones that the debit order gives.
 
 **Caller cancellation.** The caller's signal is an external event, and the read observes it at two kinds of observation points:
-immediately before each debit, and at each stage boundary of the canonical order. A read that observes the signal stops at that
+immediately before each debit, and at each stage boundary of the event sequence. A read that observes the signal stops at that
 point with the typed result `cancelled`, and no debit at or after that point is made. A refusal `budget` is reported only when no
 signal was observed at or before the observation point of its failed debit. A signal observed at the point of a failed debit
 therefore gives `cancelled`. The determinism statement below excludes cancellation: for a given observation point the result is
@@ -186,7 +203,7 @@ complete.
 performs, at tags 7 and 8, and it refuses with `budget` in place of the converter's `limit` and `refusal_limit`. It does not use
 an effectively unlimited L1 limit as its budget.
 
-**Determinism.** Given the inputs listed under "Key inputs and access mode", and with no caller signal observed, every engine
+**Determinism.** Given the inputs listed under "Key inputs and access mode", the event sequence and the observation points of the access, and with no caller signal observed, every engine
 computes the same debits in the same order and the same first failing debit, and so reports the same result. The result does not
 depend on the algorithm, data structures, allocator, parallelism or memory layout of the engine. An engine that stops at a
 different operation under a different schedule still reports the same `budget` refusal with the same resource and tag for the
@@ -195,19 +212,20 @@ same invocation.
 ## Worked examples
 
 **Cryptographic exact fit and one unit short.** A whole read of a file with one admitted recipient entry whose key the reader holds,
-one sealed frame whose ciphertext `C` is 100 bytes, and two ordinary frames each carrying one `ed25519` signature over the
-32-byte `message`. The debits, in the stage order, are:
+one sealed frame whose ciphertext `C` is 112 bytes, and two ordinary frames each carrying one `ed25519` signature over the 32-byte
+`message`. The 112-byte ciphertext is the length that the padding rule gives the published P8 example: a 96-byte padded plaintext with
+its 16-byte tag. The debits, in the event order of the whole access, are:
 
 | debit | tag | `n` | charge | running sum |
 |---|---|---|---|---|
 | unwrap of the entry | 1 | 48 | 32 + 6 = 38 | 38 |
-| opening of the frame | 2 | 100 | 8 + 13 = 21 | 59 |
-| verification of the first signature | 5 | 32 | 16 + 4 = 20 | 79 |
-| verification of the second signature | 5 | 32 | 16 + 4 = 20 | 99 |
+| opening of the frame | 2 | 112 | 8 + 14 = 22 | 60 |
+| verification of the first signature | 5 | 32 | 16 + 4 = 20 | 80 |
+| verification of the second signature | 5 | 32 | 16 + 4 = 20 | 100 |
 
-The cryptographic total is `99`. With the credit `99` every debit succeeds and the remaining value is `0`. With the credit `98`,
+The cryptographic total is `100`. With the credit `100` every debit succeeds and the remaining value is `0`. With the credit `99`,
 the first three debits succeed (remaining `19` after the verification of the first signature), and the fourth debit, whose running
-sum `99` is above `98`, fails. The read reports `budget` with resource `cryptographic` and tag `5`, and the second signature is
+sum `100` is above `99`, fails. The read reports `budget` with resource `cryptographic` and tag `5`, and the second signature is
 not verified.
 
 **Labelling sort.** One sort of `k = 5` keys with encoded lengths `3, 9, 20, 1, 8` bytes is charged `bitlen(5) · Σ (1 + ceil(|x| / 8))`:
@@ -252,7 +270,12 @@ what they must establish.
 - Held keys: the same file read with two different validated `sealing_input` values gives the totals that the schedule gives for
   each, including the candidates that a conflict or an unwrap failure produces. A direct segment key that is held turns zero
   openings into one, and the tag-2 charges show it.
-- Trusted keys: a read with the same `held_keys` and different `trusted_keys` gives the same debits and the same result.
+- Trusted keys: a read with the same `held_keys` and different `trusted_keys` gives the same debits. Its result may differ in the
+  `authenticated` and authenticity fields, and in the encoded inputs (P6-14).
+- Event order: a forward read whose verification of a signature is decided at the first forward frame debits that verification
+  before the key resolution of a later frame. Two keys whose first uses interleave debit their resolutions in that interleaved order.
+- Chunking invariance: the same input read forward with the same observation points, delivered in one chunk and in single-byte
+  chunks, gives the same debits and the same results.
 - Unknown suites: an unknown wrap suite, sealing cipher or signature algorithm debits nothing and keeps its P2 outcome.
 - Cancellation: a caller signal at each observation point yields `cancelled` with no labelling result; a signal observed at the
   point of a failed debit yields `cancelled`; a failed debit with no signal observed at or before its point yields `budget`.
