@@ -103,7 +103,8 @@ def test_forward_and_cold_bootstraps_share_one_commit_check() -> None:
     saved = Catalog.from_segment(whole, start, raw[start:], PIN)
     assert whole.requests == 0
     for prefetch in (False, True):
-        assert Catalog.open(holder(raw), PIN, prefetch=prefetch) == saved
+        reopened = Catalog.open(holder(raw), PIN, prefetch=prefetch)
+        assert reopened == saved
         with pytest.raises(DiscoveryError, match="not_published"):
             Catalog.open(whole, PIN, prefetch=prefetch)
         with pytest.raises(DiscoveryError, match="identity"):
@@ -135,7 +136,8 @@ def test_capacity_before_io_and_failed_path_cannot_establish_absence() -> None:
     raw = (VECTORS / "standalone.bin").read_bytes()
     wanted = Selector("state", bytes.fromhex(CASES["source_state"]))
     exact = holder(raw)
-    assert discover(exact, wanted, publication=PIN)
+    selected = discover(exact, wanted, publication=PIN)
+    assert selected is not None
     quota = Bounds(
         exact.requests,
         exact.physical_bytes,
@@ -151,7 +153,8 @@ def test_capacity_before_io_and_failed_path_cannot_establish_absence() -> None:
         with pytest.raises(DiscoveryError, match="capacity"):
             discover(holder(raw, reduced), wanted, publication=PIN)
     narrow = holder(raw, replace(BOUNDS, bytes_per_request=400))
-    assert Catalog.open(narrow, PIN, prefetch=True)
+    reopened = Catalog.open(narrow, PIN, prefetch=True)
+    assert reopened.publication == PIN
     assert [n for _, n in narrow.trace] == [11, 338]
     denied = holder(raw, replace(BOUNDS, bytes_per_request=10))
     with pytest.raises(DiscoveryError, match="capacity"):
