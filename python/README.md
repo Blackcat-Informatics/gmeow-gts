@@ -50,6 +50,11 @@ parity results. Use `gts.v2.read_content` for the content fold and canonical
 checks. When parity repair succeeds, `repaired_copy` contains the repaired
 bytes and the findings describe the original input.
 
+Use `gts.v2.preflight_extraction` to build the filesystem-free reference plan for PF-files safe host-extraction version `1`.
+It accepts `ExtractionEntry` values and an `ExtractionPolicy`, returns either a complete ordered `ExtractionPlan` or typed
+refusals, and never touches a destination. Platform adapters implement the section 7 handle-relative construction rules;
+`check_resolution_step` and `check_publication` expose the identity and atomic-publication decisions for adapter tests.
+
 Both functions take `first_and_second`, which defaults to true because readers keep
 reading older generations: first-generation input opens as a `first_generation`
 decision for the legacy reader. With `first_and_second=False` it is refused as

@@ -17,3 +17,7 @@ for public review. Cite the part, requirement or section and commit in feedback.
 [P6](../docs/v2/P6.md) uses hedged ML-DSA as the default composite signing mode, following the default of FIPS 204. It keeps an
 explicit deterministic mode for reproducible vectors and controlled deployments. The modes have the same signature format and
 verification procedure; a writer never falls back to deterministic signing after a random-source failure.
+
+[PF-files](../docs/v2/PF-files.md) section 7 defines safe host-extraction version `1` without narrowing the archived component
+model. It fixes portable exact and reversible name mappings, collision and link preflight, handle-relative no-follow
+construction, conservative metadata defaults and atomic publication or replacement.

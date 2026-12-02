@@ -48,5 +48,6 @@
 | `files-replicas-same-path` | built and matches | a base segment with a regular file at a.txt, then two segments of two replicas that each hide it by a term entry and write another entry at the same path: files_duplicate_path with count 2; then a further segment that hides one of the two: check 3 passes |
 | `files-names-host-cannot-hold` | built and matches | six regular files in one directory whose last components are the octets 61 2f 62, 61 00 62, 2e 2e 2f 78, 52 65 61 64 6d 65, 72 65 61 64 6d 65 and ff 41: every check passes, since a component is refused only when it is empty, 2e or 2e 2e |
 | `files-component-octets-regular-file` | built and matches | a regular file with its bytes bound and one component, the octets ff 41, written as the typed value of kind octets: the component is valid and every check passes |
+| `safe-extraction` | built and matches | PF-files section 7: exact and reversible portable names, collision refusal, safe operation order, link confinement, handle-relative race refusal and atomic publication or exchange decisions |
 
-Totals: built and matches: 44; derived from the text: 2 (46 entries).
+Totals: built and matches: 45; derived from the text: 2 (47 entries).

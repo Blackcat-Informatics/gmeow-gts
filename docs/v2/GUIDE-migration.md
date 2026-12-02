@@ -231,8 +231,8 @@ signatures of the source do not carry over.
 ### `pack`, `unpack`, `diff`, `ls`
 
 The profile `files` defines the tree: entries, paths as lists of components, kinds, metadata, the order of every listing and
-the checks (`PF-files`). Packing, unpacking and comparing are operations of a tool over it. What extraction does with a name
-is the extracting system's matter (section 7).
+the checks (`PF-files`). Packing, unpacking and comparing are operations of a tool over it. Safe host-extraction version `1`
+defines one portable extraction contract (`PF-files`, section 7); another adapter states its own version and safety behaviour.
 
 ### The streaming reader
 
@@ -298,14 +298,16 @@ An interface that takes a path as a NUL-terminated UTF-8 string, such as the pat
 cannot hold every component of `PF-files`. A component is any byte string that is not empty, `.` or `..`. It can hold a
 zero byte, a `/` or bytes that are not UTF-8 (`PF-files`, "Paths").
 
-A binding of generation 2 to such an interface states one of two behaviours for a component outside the domain of the
-interface, and states the same one everywhere:
+A binding of generation 2 to such an interface uses safe host-extraction version `1`, or states one of two behaviours for a
+component outside the domain of the interface and states the same one everywhere:
 
 - it refuses the entry and reports it;
 - it maps the name by a stated, reversible encoding and reports that it did.
 
-It does not truncate a name at a zero byte, replace bytes or drop the entry silently. It delivers the components themselves
-through an interface that carries a length, so that every name the archive holds can be listed whatever the host can create.
+Safe host-extraction exact mode refuses such a component. Its reversible mode maps every component to `gts2~` followed by the
+upper-case hexadecimal of its bytes and reports the mapping. Another adapter does not truncate a name at a zero byte, replace
+bytes or drop the entry silently. It delivers the components themselves through an interface that carries a length, so that
+every name the archive holds can be listed whatever the host can create.
 
 ## 8. Adapters
 

@@ -16,6 +16,13 @@ Package release numbers below identify the software being released.
 
 ## [Unreleased]
 
+### Added
+
+- PF-files safe host-extraction version `1` preflights a complete tree under a portable exact or reversible component mapping,
+  rejects case, normalization, reserved-name, link and metadata hazards before writing, constructs through no-follow directory
+  handles in a private tree, and publishes by atomic no-replace or an explicitly authorized exchange. The Python v2 reference
+  planner and `PF-files/safe-extraction` cases cover traversal bytes, NUL, collisions, links and destination races.
+
 ### Breaking changes
 
 - `v2.NewCompositeKey` now makes hedged ML-DSA signatures by default. Their wire
