@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2] / "vectors/v2/proposals"
 OUT = ROOT / "snapshot-authority"
 
 
-def edited_prefix(raw: bytes, kind: str) -> tuple[bytes, Frame, int]:
+def edited_prefix(raw: bytes, kind: str, rows: list[Any]) -> tuple[bytes, Frame, int]:
     """Re-encode links and backward references after changing one signed claim."""
     artifact = native.Artifact()
     locations: dict[int, native.Location] = {}
@@ -34,6 +34,15 @@ def edited_prefix(raw: bytes, kind: str) -> tuple[bytes, Frame, int]:
         frame = decode_frame(raw, start, registry_version=REGISTRY)
         role, node = cbor2.loads(bytes(frame.stored_payload))
         assert role == 2
+        if kind == "repaginated" and node[0] in (2, 3) and node[1] == 2:
+            start = frame.next_offset
+            continue
+        if kind == "repaginated" and node[0] == 0:
+            old = dict(node[-1])[2]
+            locations[start - old[1]] = artifact.append(
+                [3, 2, native.prefix_page(rows)]
+            )
+            changed = True
         if kind == "layout" and node[0] in (2, 3) and node[1] == 8:
             start = frame.next_offset
             continue
@@ -75,11 +84,13 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
     source = built["source.bin"]
     oracle = json.loads(built["cases.json"])
     base_state = bytes.fromhex(oracle["source_state"])
-    snapshots = {}
+    snapshots: dict[str, dict[str, Any]] = {}
     manifest_frames = {}
     changed_prefixes = {}
-    for name in ("base", "layout", "fence", "count", "omission"):
-        raw, frame, start = edited_prefix(built["snapshot.bin"], name)
+    for name in ("base", "layout", "repaginated", "fence", "count", "omission"):
+        raw, frame, start = edited_prefix(
+            built["snapshot.bin"], name, oracle["quads_spog"]
+        )
         file = f"{name}.bin"
         if name == "base":
             assert (
@@ -93,9 +104,20 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
             "file": file,
             "pin": frame.payload_digest.hex(),
             "manifest_offset": start,
+            "manifest_length": frame.next_offset - start,
             "manifest_payload": bytes(frame.stored_payload).hex(),
         }
         manifest_frames[name] = frame
+    base = snapshots["base"]
+    assert snapshots["repaginated"]["pin"] != base["pin"]
+    changed_prefixes["manifest-only.bin"] = built["snapshot.bin"][
+        base["manifest_offset"] :
+    ]
+    snapshots["manifest-only"] = {
+        **base,
+        "file": "manifest-only.bin",
+        "available_from": base["manifest_offset"],
+    }
     read = read_content(source)
     head = read.wire.segments[-1].head
     assert head is not None
@@ -159,7 +181,7 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
             fields[index] = value
         envelope(label, fields, role)
 
-    for label in ("base", "layout", "fence", "count", "omission"):
+    for label in ("base", "layout", "repaginated", "fence", "count", "omission"):
         derivation(label, label)
     derivation("publisher", "base", role="publisher")
     derivation("other-state", "base", edits={4: [1, later]})

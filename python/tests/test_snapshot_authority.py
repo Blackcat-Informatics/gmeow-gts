@@ -4,7 +4,8 @@
 
 import importlib
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
+from functools import cache
 from pathlib import Path
 
 import cbor2
@@ -35,27 +36,45 @@ TRUST = SignatureVerifier(
 )
 
 
-@pytest.fixture(scope="module")
-def source():
+@cache
+def projected_entries():
+    """Resolve only a requested local check, directly from the original P3 source."""
     with pytest.MonkeyPatch.context() as paths:
         paths.syspath_prepend(str(ROOT / "python/scripts"))
-        native = importlib.import_module("gen_native_snapshot_vectors")
-    fixture = native.fixture()
-    assert fixture["source.bin"] == (CASES / V["source_file"]).read_bytes()
-    oracle = json.loads(fixture["cases.json"])
-    manifest = decode_frame(
-        fixture["snapshot.bin"],
-        V["snapshots"]["base"]["manifest_offset"],
-        registry_version=3,
-    )
-    assert manifest.payload_digest.hex() == oracle["pin"]
-    _, body = cbor2.loads(bytes(manifest.stored_payload))
-    return (
-        native_view(
-            fixture["snapshot.bin"], V["snapshots"]["base"]["manifest_offset"], body
-        ),
-        native.base.read_source(fixture["source.bin"]),
-    )
+        base = importlib.import_module("gen_snapshot_vectors")
+    state = base.read_source((CASES / V["source_file"]).read_bytes())
+    assert state.state.hex() == V["source_state"]
+    terms = set(state.empty_graphs)
+    for s, p, o, graph in state.quads:
+        terms.update([s, p, o])
+        if graph[0] == 2:
+            terms.add(graph[1])
+    pending = list(terms)
+    while pending:
+        term = pending.pop()
+        if term[0] == 4:
+            for child in term[1:]:
+                if child not in terms:
+                    terms.add(child)
+                    pending.append(child)
+    dictionary = sorted(terms, key=base.term_key)
+    ranks = {term: i for i, term in enumerate(dictionary, 1)}
+    compact = [
+        [4, base.depth(t), *(ranks[c] for c in t[1:])] if t[0] == 4 else list(t)
+        for t in dictionary
+    ]
+    rows = [
+        [ranks[s], ranks[p], ranks[o], ranks[g[1]] if g[0] == 2 else 0]
+        for s, p, o, g in state.quads
+    ]
+    counts = Counter(r[3] for r in rows if r[3])
+    counts.update({ranks[t]: 0 for t in state.empty_graphs})
+    families = {0: compact, 1: [[g, n] for g, n in sorted(counts.items())]}
+    for family, perm in enumerate(
+        ("0123", "1203", "2013", "3012", "0213", "1023", "2103"), 2
+    ):
+        families[family] = sorted([r[int(i)] for i in perm] for r in rows)
+    return state, families
 
 
 @pytest.fixture(scope="module")
@@ -101,68 +120,141 @@ def statements():
     return opened
 
 
-def native_view(raw, root, manifest):
-    """Read every located node and retain its actual fences and rows."""
+def check_offered_tree(fetch, start, manifest, expected):
+    """Compare each advertised interval, fence and expanded page to the named source."""
+    state, families = expected
+    counts = [len(families[f]) for f in (0, 2, 1)]
+    if manifest[:6] != [0, 1, state.dataset_digest, *counts]:
+        return False
 
-    def child(parent, home):
+    def matches(family, home, parent, level, first, end, root):
+        entries = families[family]
         if len(home) == 2:
-            assert home[0] == 3 and isinstance(home[1], list)
-            return home
-        child_digest, distance, encoded, decoded = home
-        assert 0 < encoded <= distance <= parent
-        start = parent - distance
-        frame = decode_frame(raw[start : start + encoded], registry_version=3)
-        assert frame.next_offset == encoded and frame.decoded_length == decoded
-        assert frame.payload_digest == child_digest and frame.check_decoded_payload(
-            frame.stored_payload
-        )
-        tag, node = cbor2.loads(bytes(frame.stored_payload))
-        assert tag == 2 and cbor2.dumps([2, node]) == bytes(frame.stored_payload)
-        if node[0] == 2:
-            return [
-                *node[:3],
-                [[*entry[:2], child(start, entry[2])] for entry in node[3]],
-            ]
-        assert node[0] == 3
-        return node
+            assert root and home[0] == 3
+            node = [3, family, home[1]]
+        else:
+            digest, distance, encoded, decoded = home
+            if not 0 < encoded <= distance <= parent:
+                return False
+            parent -= distance
+            raw = fetch(parent, encoded)
+            if raw is None:
+                return None
+            frame = decode_frame(raw, registry_version=3)
+            payload = bytes(frame.stored_payload)
+            assert frame.next_offset == encoded and frame.decoded_length == decoded
+            assert frame.payload_digest == digest and frame.check_decoded_payload(
+                payload
+            )
+            role, node = cbor2.loads(payload)
+            assert frame.frame_type == 19 and role == 2
+            assert cbor2.dumps([role, node], canonical=True) == payload
+        if node[1] != family:
+            return False
+        if node[0] == 3:
+            records = node[2]
+            if level not in (0, None) or len(records) != end - first:
+                return False
+            if family < 2 or not records:
+                return records == entries[first:end]
+            previous = records[0]
+            if previous != entries[first]:
+                return False
+            for i, (width, *suffix) in enumerate(records[1:], first + 1):
+                if not (
+                    0 <= width < 4
+                    and len(suffix) == 4 - width
+                    and suffix[0] > previous[width]
+                ):
+                    return False
+                previous = previous[:width] + suffix
+                if previous != entries[i]:
+                    return False
+            return True
+        if node[0] != 2:
+            return False
+        height, children = node[2:]
+        if not (
+            1 <= height <= 64
+            and level in (None, height)
+            and len(children) >= (2 if root else 1)
+        ):
+            return False
+        if children[0][0] != first:
+            return False
+        for i, (ordinal, key, child) in enumerate(children):
+            until = children[i + 1][0] if i + 1 < len(children) else end
+            if not first <= ordinal < until <= end:
+                return False
+            if key != (entries[ordinal][0] if family == 1 else entries[ordinal]):
+                return False
+            matched = matches(family, child, parent, height - 1, ordinal, until, False)
+            if matched is not True:
+                return matched
+        return True
 
-    return manifest[:6], {family: child(root, home) for family, home in manifest[6]}
+    codes = [family for family, _ in manifest[6]]
+    if (
+        codes != sorted(set(codes))
+        or codes[:6] != list(range(6))
+        or any(f > 8 for f in codes)
+    ):
+        return False
+    for family, home in manifest[6]:
+        matched = matches(family, home, start, None, 0, len(families[family]), True)
+        if matched is not True:
+            return matched
+    return True
 
 
-def derivation(row, statements, source):
+def derivation(row, statements):
     _, name, envelope, local, *_ = row
     item = V["snapshots"][name]
     if item["file"] is None:
         return "unavailable", "unestablished", "manifest_unavailable"
-    raw = (CASES / item["file"]).read_bytes()
-    oracle, state = source
-    frame = decode_frame(raw, item["manifest_offset"], registry_version=3)
-    manifest = bytes(frame.stored_payload)
-    assert frame.check_decoded_payload(manifest)
-    assert manifest.hex() == item["manifest_payload"]
-    assert len(manifest) <= V["capacity"]["manifest_bytes"]
-    pin = bytes.fromhex(item["pin"])
-    if frame.payload_digest != pin:
-        return "mismatch", "unestablished", "manifest_identity"
-    role, m = cbor2.loads(manifest)
-    assert role == 2 and m[:2] == [0, 1] and m[2] == state.dataset_digest
-    actual = native_view(raw, item["manifest_offset"], m)
-    if local:
-        # These inputs use the source fixture's page divisions. The publication chooses
-        # its own subset of the independently reconstructed optional permutations.
-        expected = oracle[0], {f: oracle[1][f] for f in actual[1]}
-        if actual == expected:
-            return "verified", "rebuilt", "local_construction"
-        return "verified", "contradicted", "rebuild_mismatch"
+    with (CASES / item["file"]).open("rb") as stream:
+
+        def fetch(offset, length):
+            start = offset - item.get("available_from", 0)
+            if start < 0:
+                return None
+            stream.seek(start)
+            data = stream.read(length)
+            return data if len(data) == length else None
+
+        start, length = item["manifest_offset"], item["manifest_length"]
+        raw = fetch(start, length)
+        assert raw is not None
+        frame = decode_frame(raw, registry_version=3)
+        assert frame.next_offset == length and frame.frame_type == 19
+        manifest = bytes(frame.stored_payload)
+        assert frame.check_decoded_payload(manifest)
+        assert manifest.hex() == item["manifest_payload"]
+        assert len(manifest) <= V["capacity"]["manifest_bytes"]
+        pin = bytes.fromhex(item["pin"])
+        if frame.payload_digest != pin:
+            return "mismatch", "unestablished", "manifest_identity"
+        role, m = cbor2.loads(manifest)
+        assert role == 2 and m[:2] == [0, 1]
+        if local:
+            proven = check_offered_tree(fetch, start, m, projected_entries())
+            if proven is True:
+                return "verified", "rebuilt", "local_construction"
+            if proven is False:
+                return "verified", "contradicted", "rebuild_mismatch"
     if envelope is None:
-        return "verified", "unestablished", "no_attestation"
+        return (
+            "verified",
+            "unestablished",
+            "reconstruction_unavailable" if local else "no_attestation",
+        )
     record = statements[envelope]
     expected = [
         "gts2 snapshot derivation",
         1,
         record[2],
         HISTORY,
-        [1, state.state],
+        [1, bytes.fromhex(V["source_state"])],
         [1, 1],
         [1],
         [1],
@@ -180,13 +272,15 @@ def derivation(row, statements, source):
     return "verified", "attested", "delegated"
 
 
-def freshness(row, statements, source):
+def freshness(row, statements):
     _, name, selector, names, *_ = row
     if selector is None:
         return "unavailable", "no_release_selector"
     assert len(names) <= V["capacity"]["checkpoints"]
-    _, base = source
-    state = {"base": base.state, "later": bytes.fromhex(V["later_state"])}[name]
+    state = {
+        "base": bytes.fromhex(V["source_state"]),
+        "later": bytes.fromhex(V["later_state"]),
+    }[name]
     selections = defaultdict(set)
     for label in names:
         cp = statements[label]
@@ -213,30 +307,30 @@ def freshness(row, statements, source):
 
 
 @pytest.mark.parametrize("row", V["cases"]["derivations"], ids=lambda r: r[0])
-def test_derivation(row, statements, source):
-    assert derivation(row, statements, source) == tuple(row[-3:])
+def test_derivation(row, statements):
+    assert derivation(row, statements) == tuple(row[-3:])
 
 
 @pytest.mark.parametrize("row", V["cases"]["checkpoints"], ids=lambda r: r[0])
-def test_checkpoint(row, statements, source):
-    assert freshness(row, statements, source) == tuple(row[-2:])
+def test_checkpoint(row, statements):
+    assert freshness(row, statements) == tuple(row[-2:])
     reversed_row = [*row[:3], list(reversed(row[3])), *row[4:]]
-    assert freshness(reversed_row, statements, source) == tuple(row[-2:])
+    assert freshness(reversed_row, statements) == tuple(row[-2:])
 
 
 @pytest.mark.parametrize("case", V["cases"]["combined"], ids=lambda r: r[0])
-def test_derivation_and_freshness_of_the_same_named_state(case, statements, source):
+def test_derivation_and_freshness_of_the_same_named_state(case, statements):
     _, claim, checkpoint, *expected = case
     d = next(r for r in V["cases"]["derivations"] if r[0] == claim)
     c = next(r for r in V["cases"]["checkpoints"] if r[0] == checkpoint)
     assert c[1] == "base"
     assert [
-        *derivation(d, statements, source)[:2],
-        freshness(c, statements, source)[0],
+        *derivation(d, statements)[:2],
+        freshness(c, statements)[0],
     ] == expected
 
 
-def test_old_and_new_checkpoint_refer_to_actual_commits_after_append(source):
+def test_old_and_new_checkpoint_refer_to_actual_commits_after_append():
     before = (CASES / V["source_file"]).read_bytes()
     read = read_content(before + bytes.fromhex(V["appended_segment"]))
     assert not read.findings
@@ -245,7 +339,7 @@ def test_old_and_new_checkpoint_refer_to_actual_commits_after_append(source):
         for ordinal, segment in enumerate(read.wire.segments)
         for frame in segment.frames
         if frame.position == read.last_commits[ordinal]
-    ] == [source[1].state, bytes.fromhex(V["later_state"])]
+    ] == [projected_entries()[0].state, bytes.fromhex(V["later_state"])]
 
 
 def test_moving_an_authority_frame_requires_resigning_its_actual_subject():

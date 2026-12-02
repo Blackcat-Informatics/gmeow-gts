@@ -17,7 +17,10 @@ The derivation grants apply to this scope under revision 1. The release grants a
 
 Resolve the source and snapshot paths relative to this directory.
 Use the supplied pin even when the object is withheld or substituted. Rebuilding uses the named source and
-the layout of the held manifest. A delegated reader uses the claimed dataset fields of that manifest.
+the layout of the held manifest. The repaginated fixture has the same nine families and source state
+with a single SPOG leaf. Both pins certify independently. The manifest-only file holds just the indicated
+range of the original artifact. Its deciding pages are unavailable. Its signed statement and grant permit
+delegated verification from the manifest alone.
 A release selector in a case is independent input. A missing selector or missing carrier is JSON `null`.
 
 `derivation_fields` and `checkpoint_fields` name the columns of the corresponding case rows. The final columns

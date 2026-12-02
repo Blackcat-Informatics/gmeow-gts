@@ -69,7 +69,10 @@ law, variant, audience, coverage, capabilities and rules revision. An applicatio
 explicitly. A grant authorizes certification of all states within its specified history and scope.
 
 **QSA-2.** An honest certifier MUST obtain the caller-selected source history, resolve the named state using an empty
-sealing input, rebuild the declared projection and layout by QS-6, and check the manifest identity before signing. The reconstruction covers the dictionary, graph inventory and every advertised scan order.
+sealing input, reconstruct the declared projection by QS-6, and check the identity and contents of the
+offered manifest before signing. Expand every reachable directory and page under its actual layout,
+including inline leaves. Verify child identities, extents, counts, levels, first keys and ordinals.
+Compare the dictionary, graph inventory and every advertised order with the independent source entries.
 The certifier MUST withhold its assertion whenever it cannot establish any of these facts.
 The verifier MUST compare the complete statement with its independently selected publication, including the source,
 projection, audience, layout revision, family codes and required empty list. It MUST verify the manifest pin and compare the manifest's
@@ -78,14 +81,17 @@ signature from a caller-trusted key with a matching derivation grant to report `
 An unsupported scope, including a recipient audience, cannot yield certification under this revision.
 
 For a supplied manifest, bound the decoded role-tagged payload by 4,096 bytes and by the caller's manifest byte budget before hashing or decoding it.
-Apply the existing snapshot capacity and structural checks to subsequently fetched blocks. Checking the manifest
+A delegated check requires the supplied manifest, accepted signed statement and grant. It reads no data
+pages to establish that authority. Apply snapshot capacity and structural checks to subsequently fetched blocks. Checking the manifest
 establishes integrity for that block only. The evidence of the query identifies each additional verified block.
 No attestation replaces a deciding block or makes an incomplete scan exact.
 
 **QSA-3.** Report manifest block integrity (`verified`, `mismatch` or `unavailable`) independently of derivation.
-When the manifest and requested binding agree, report `rebuilt` for a local QS-6 reconstruction that produces the
-same manifest, `contradicted` for a completed reconstruction that differs, or `attested` for an accepted assertion
-when a local reconstruction is unavailable. Otherwise report `unestablished`. A signer who lies can endorse
+When the manifest and requested binding agree, report `rebuilt` after a completed local QS-6 check of
+the offered layout against the named source. Report `contradicted` when such a check proves a discrepancy
+in that representation. A separately built manifest with different page cuts, inline choices, fanout or
+optional orders is inconclusive. If required source or blocks are unavailable, report `attested` for an
+accepted assertion and `unestablished` otherwise. A signer who lies can endorse
 an internally consistent tree with a false fence, count or omitted row. Delegation transfers responsibility for
 checking the projection to that signer. A known local contradiction takes precedence over its endorsement.
 Keep lower-level P6 outcomes and distinguish a signature check from authorization.
