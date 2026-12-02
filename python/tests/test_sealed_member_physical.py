@@ -110,6 +110,7 @@ EXISTING = [
     "p8-members-layout-misplaced",
     "p8-members-layout-missing-small",
     "p8-members-grammar",
+    "p8-members-lookup",
 ]
 # The codes of the typed result: 7 malformed_value, 18 index_claim_failed.
 REASONS = {6: "out_of_range", 8: "unordered_or_repeated", 95: "sealed_members"}

@@ -62,7 +62,7 @@
 | `p8-inner-precedence` | built and matches | P8-32 (shape), P8-31 (padding) and P8-33 (the inner content) in order |
 | `p8-input-precedence` | built and matches | a repeat is judged before the mismatch of the identifier at one entry (4.4) |
 | `p8-keys-precedence` | built and matches | the storage, the counts, the context length and the repeated key_id in the order of P8-59 |
-| `p8-members-lookup` | built and matches | a lookup whose chain ends at a member index that breaks the layout of P8-62: frames uncovered after the last member index and before it (8.3) |
+| `p8-members-lookup` | derived from the text | one sealed segment under one key: the keys frame, two sealed packs, a member index with first 0 over them, a third pack, a member index with first 3 over it, and two sealed terms frames; both member indexes are admitted by P8-62 and every entry is borne out (P8-44), so no layout or claim finding is made for them; the second terms frame repeats the first id range, is malformed by the rules of its own type with inconsistent_counts, and is the one sealed frame not opened |
 | `p8-members-order` | built and matches | entries with one unit_digest at the ordinals 9 and 10, and at the member indexes 2 and 10: numeric order; the reverse is unordered_or_repeated (P8-43) |
 | `p8-wrap-order` | built and matches | recipient entries ascending, in the other order, and with one pair adjacent twice (P8-57) |
 | `p8-wrap-pk-length` | derived from the text | a writer judgement with no input file: a recipient public key given to a writer must be bytes of exactly 1216 bytes (P8-60), so a key of 1215 bytes and a key of 1217 bytes are each an error of the wrap call and no recipient entry is written; the reader side of a wrong length is p8-wrap-lengths |
