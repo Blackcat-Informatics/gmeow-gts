@@ -794,8 +794,14 @@ def update_corpus_sums(written: dict[str, str]) -> None:
     The file keeps its order: the entries stand before `P8/p8-members-grammar`.
     """
     path = OUT.parents[1] / "SHA256SUMS"
+    stale = {
+        name: hashlib.sha256((path.parent / name).read_bytes()).hexdigest()
+        for name in ("P8/INDEX.md", "P8/p8-members.json", "P8/p8-members-lookup.json")
+    }
     kept = [
-        line
+        f"{stale[line.split('  ', 1)[1]]}  {line.split('  ', 1)[1]}"
+        if line.split("  ", 1)[1] in stale
+        else line
         for line in path.read_text().splitlines()
         if line.split("  ", 1)[1] not in written
     ]

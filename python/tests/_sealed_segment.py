@@ -4,9 +4,17 @@
 
 The wire phase is the repository reader (`gts.v2.reader.read_wire`): framing, envelope,
 link and payload check. This module adds what that reader does not hold: the opening of
-a sealed frame (`P8` section 7.2, steps 2 to 10), the layout judgment of `P8-62` (the
+a sealed frame (`P8` section 7.2), the layout judgment of `P8-62` (the
 incremental `Judge` of the oracle of the logical traces), and, for the access whole, the
 claims of `P8-44` and the missing-run rule of `P8-62`.
+
+Steps of `P8` 7.2 as implemented. Step 1 only as the wire status (payload verified,
+link not broken). Steps 2 and 3 as `P8-19` to `P8-22` and the key lookup. Step 4, the
+count of failed openings, is not implemented. Steps 5 to 7 are implemented. Step 8
+(`P8-31`, `P8-32`) and step 9 (the inner payload check) hold by assertion: a fixture
+that breaks them raises. Step 10 is implemented for the inner type `pack`
+(`decode_pack`, the member digests) and for the entries of a member index; other inner
+types are resolved and not judged.
 
 Limits of this oracle. It reads with a held credential for every key entry and
 does not exercise the missing-key outcome of `P8` 7.2, step 3 (`segment_key_not_held`,
@@ -395,7 +403,8 @@ def _envelope_key_index(wf: WireFrame | None) -> int | None:
 
 
 def _segment_of(wire: Any) -> Any:
-    assert wire.segments and wire.segments[0].opener.value.identifier is not None
+    assert len(wire.segments) == 1, "the oracle reads one segment"
+    assert wire.segments[0].opener.value.identifier is not None
     return wire.segments[0]
 
 
