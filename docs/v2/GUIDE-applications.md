@@ -305,6 +305,46 @@ history beside it. Proprietary modules or confidential knowledge can be sealed f
 executed is complete for the host expected to run it. A host entitled only to the public metadata reads that metadata, and its
 outcome for "runnable capsule" is incomplete, not accepted.
 
+#### Discovering operations at a selected release
+
+A receiving host can inspect a release before loading any executable. The release manifest identifies a graph within the
+selected state that describes the package, its operations and its resources. A package profile names the vocabulary and
+revision of that graph. The following information has to travel for two hosts implementing the profile to agree.
+
+| Question at the receiving host | Information supplied by the selected release |
+|---|---|
+| Which operation did the publisher offer? | Stable operation name, interface and version, input and output schemas, and the state and graph scope to which the operation applies. |
+| Which implementation and contract go together? | A role for each required asset, a P3 binding to its P4 blob name, its length and media type. For a WebAssembly guest, include the ABI revision, entry point and imports it requests. Bind the validation shapes and any examples or test vectors to the same release. |
+| What can a client discover? | The public or recipient-scoped description can advertise a Model Context Protocol tool with its argument schema, a skill as a versioned instruction document, or a data resource. Each reference resolves within the selected release and audience. |
+| Which effects does the operation request? | Describe the requested reads, writes, external effects and disclosure of derived results separately. Each host grants the applicable subset under its own policy before invocation. |
+
+The P3 projection of the description enables queries about these relationships. P3 §10a omits blob bindings from that
+projection. To load a selected asset the host resolves the binding in the admitted source state and checks its bytes under
+P4. An RDF card or a result row alone supplies neither the bytes nor permission to invoke them. A reader can display the
+description without loading a guest. If the public view discloses only a handling summary, restrict its descriptors,
+search keys, counts and diagnostic output to that same view.
+
+#### Explaining a decision after a handoff
+
+Consider two independent custodians. The first signs a handling decision. The second receives the package after a policy
+change and asks what justified the earlier decision. The receipt identifies the operation and invocation, the selected
+release and prior state, the authenticated actor, the policy and contract revisions, the admitted inputs and observations,
+the result and any accepted effects. The covering commit identifies the resulting state for each reader that can establish
+the state under P3 §7.2, including the dependencies of its run. A later statement can cite that commit as in section 3.2.
+
+The receiving custodian verifies the signatures against its own authorized roles and reads the state named by the receipt.
+It can explain the recorded decision using those premises. Re-evaluation under a later policy yields a distinct assessment.
+An unavailable observation, including an unopened recipient-only record, leaves the dependent explanation incomplete.
+Record the invocation identity with any externally applied effect so a retry can reconcile its outcome. Replaying a receipt
+to inspect it has no external effect.
+
+An index certified for this release and audience can locate the description and the parts needed for one operation.
+Inspecting a card can then avoid transferring guest payloads. A blob name identifies bytes but gives no physical
+offset. Exact claims about missing operations require complete coverage of the selected description for the caller's
+audience. The existing distribution cases distinguish a declared external part from available bytes and a mixed
+release from a consistent one. [Required external part](FIXTURES.md#fx-094-a-verified-distribution-whose-required-blob-is-external)
+· [Mixed manifests](FIXTURES.md#fx-095-a-capsule-with-two-module-versions-and-mixed-manifests)
+
 ### 5.4 Datasets, ontologies and packages
 
 Required assets and dependencies. A verified distribution shows one canonical segment that declares `dist`, whose frames are
