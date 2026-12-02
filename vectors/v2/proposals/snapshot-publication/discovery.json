@@ -1,0 +1,63 @@
+{
+  "source_state": "87c9d39e2de2c6b63c9f949e4f6d3982e89aad132aea9441b1078e3ab5ad9240",
+  "dataset": "4bba9ac6e7c0a39d5890eb1635ebd1816508d8c77a125702895a2ad6eaff3cd2",
+  "first_publication": "899495bf08728baf38793ff61c72ffa7b913e88b4d79b8f35f3d8f1ae60d25ac",
+  "second_publication": "476edd572da958151acbf1035fbdb3ff75b9fac1c26d050c5c22c3cb5292cdf6",
+  "competing_manifests": [
+    "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
+    "e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a"
+  ],
+  "before_append": {
+    "source_bytes": 2549,
+    "requests": 3,
+    "physical_bytes": 770,
+    "manifest": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+  },
+  "after_append": {
+    "source_bytes": 3791,
+    "requests": 3,
+    "physical_bytes": 846,
+    "manifest": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+  },
+  "compaction": {
+    "removed_state": "665581008afe0bfd2dc7db1bd8c5ef5af9ecbb1c13c6e152c922c6ff46b470f6",
+    "surviving_dataset": "dc2ae52319e55c570fe8f0270832780c05821a6f3edc059afe353be7b45b8c64",
+    "replacement_state": "e56ce3fe210c16fcb799245da2f846b5e1a6104a6b540fef2f652fa274a99a59",
+    "publication": "cbf060722a3bad41f3d8bfb323ff2bae1eb0830c62ec0e4bcc766e1fc6b62caf",
+    "resolved": {
+      "source_bytes": 2198,
+      "requests": 3,
+      "physical_bytes": 744,
+      "manifest": "4ad703e72177b34f3b83a9e47c3e3067c81f464e6f45064b03f138aa7f063af8"
+    }
+  },
+  "catalog_growth": [
+    {
+      "selectors": 4,
+      "source_bytes": 1112,
+      "requests": 3,
+      "physical_bytes": 743,
+      "manifest": "67d2a9e41c2f01ed848e0fa2f7dff31a1383de548c47a18ecf6e294ba7c70c91"
+    },
+    {
+      "selectors": 36,
+      "source_bytes": 7656,
+      "requests": 4,
+      "physical_bytes": 1907,
+      "manifest": "67d2a9e41c2f01ed848e0fa2f7dff31a1383de548c47a18ecf6e294ba7c70c91"
+    },
+    {
+      "selectors": 516,
+      "source_bytes": 105145,
+      "requests": 5,
+      "physical_bytes": 3168,
+      "manifest": "67d2a9e41c2f01ed848e0fa2f7dff31a1383de548c47a18ecf6e294ba7c70c91"
+    }
+  ],
+  "source_growth": {
+    "source_bytes": 1051373,
+    "requests": 3,
+    "physical_bytes": 770,
+    "manifest": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+  }
+}

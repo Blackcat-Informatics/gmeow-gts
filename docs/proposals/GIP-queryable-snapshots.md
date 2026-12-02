@@ -468,10 +468,9 @@ Implementer Draft 1.
 
 The following remain requirements of the capability and are not settled by this proposal.
 
-- DISCOVERY AND FRESHNESS. Discovery of a snapshot from a GTS file: a later commit can bind a term to the manifest by a
-  `bindings` referent of kind `blob`, which keeps the construction acyclic; the term and its vocabulary are open. Resolving
-  several snapshots, a mismatched selector, an external checkpoint for freshness, and selection of a snapshot after
-  compaction by dataset digest.
+- DISCOVERY AND FRESHNESS. The [public snapshot publication amendment](GIP-snapshot-publication.md)
+  specifies bounded discovery, historical selection and the publication pin. A freshness claim requires
+  an independently trusted checkpoint for its history and audience.
 - EMBEDDED DELIVERY. Carrying the blocks as blobs of a GTS segment, the logical byte ranges of inline blobs, recipes, packs
   and external objects, and the physical bytes to fetch or decrypt.
 - THE NATIVE LAYOUT. A term dictionary with lookup in both directions, index-local identifiers and widths, compression,
