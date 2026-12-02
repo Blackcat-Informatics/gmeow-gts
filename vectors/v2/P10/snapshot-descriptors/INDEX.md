@@ -17,6 +17,9 @@ result, the query and the expected outcome. The byte vectors are in `physical/`.
 | `accelerator-withheld-falls-back` | `exact` | a withheld extent of an optional accelerator falls back to the core scan (QS-14) |
 | `reserved-kind-3-unsupported-advisory` | `exact` | kind 3 is reserved and unsupported (QS-14) |
 | `reserved-kind-4-required-unsupported` | `unsupported` | kind 4 is reserved; a required descriptor of it blocks its class (QS-14) |
+| `required-discovery-without-certification-incomplete` | `incomplete` | a required invocation without certificate or local verification is incomplete (QS-11, QS-14) |
+| `required-discovery-empty-class-core-result` | `exact` | a required invocation whose certified discovery finds nothing returns the core result |
+| `required-unverified-candidate-only` | `exact` | an unverified well-formed required descriptor is candidate-only and does not block the class (QS-15) |
 | `unknown-kind-advisory-ignored` | `exact` | an unimplemented kind is unsupported: the advisory descriptor is ignored and reported |
 | `unknown-revision-required-unsupported` | `unsupported` | an unknown revision is unsupported, not a mismatch (QS-14) |
 | `unknown-required-other-class-exact` | `exact` | the same required descriptor does not block a class it does not serve |
@@ -58,6 +61,8 @@ manifest locator of each segment and the expected results.
 | `segment-secondary-length.bin` | the secondary entry gives a decoded length that differs from the primary entry |
 | `segment-secondary-identity.bin` | the secondary entry gives a payload digest that differs from the primary entry |
 | `segment-secondary-missing.bin` | the secondary entries of the required descriptor are omitted |
+| `segment-secondary-omitted-clear.bin` | the secondary entries are omitted and the mask is clear |
+| `segment-secondary-partial.bin` | two required descriptors serve class 3 and one secondary entry exists |
 | `segment-mask-clear.bin` | the mask is clear while a required descriptor serves class 3 |
 | `segment-secondary-coverage.bin` | the secondary entry gives a coverage that differs from the primary entry |
 
@@ -76,7 +81,12 @@ manifest locator of each segment and the expected results.
 | `withheld-payload` | `incomplete` | a withheld payload leaves the lookup incomplete with the located digest still owed |
 | `mask-mismatch` | `failed` | certification rejects a mask that is not the union of the classes of required descriptors |
 | `projection-mismatch` | `failed` | certification rejects secondary entries that are not the projection of the primary entries |
-| `clear-bit-without-certificate` | `failed` | a clear bit settles discovery without I/O only under a catalog certificate; otherwise the secondary scan finds the descriptor the mask denies |
+| `clear-bit-with-certificate` | `absent` | under a catalog certificate a clear bit settles discovery with one request, the manifest |
+| `clear-bit-verified-locally` | `absent` | without a certificate the reader reads every page once, certifies, then settles the bit |
+| `clear-bit-uncertified-over-budget` | `incomplete` | the local verification does not fit the limit: incomplete with the finding `certification` |
+| `mask-clear-with-secondary` | `failed` | a clear bit over a served class: no certificate exists, local verification rejects the catalog |
+| `omitted-secondary-with-clear-bit` | `failed` | the class prefix alone finds nothing, so it cannot decide; local verification rejects the catalog |
+| `partial-secondary-with-set-bit` | `failed` | the class prefix alone finds one of two descriptors, so it cannot decide; local verification rejects the catalog |
 | `catalog-agrees` | `exact` | the secondary entry agrees with the primary entry |
 | `secondary-length-mismatch` | `failed` | certification rejects a decoded length that differs |
 | `secondary-coverage-mismatch` | `failed` | certification rejects a coverage that differs |
@@ -91,6 +101,10 @@ rule. The catalog and payload checks of the test reader are validators in `pytho
 `python/scripts/gen_snapshot_descriptor_vectors.py` generates the segments, `physical/cases.json`, `shapes.json` and
 `witnesses.json`. `python/tests/test_snapshot_descriptor_corpus.py` reads them through the paged catalog and checks the cases, and
 `python/tests/test_snapshot_descriptor_vectors.py` checks the pins, costs and the height rule.
+
+The schema and graph-summary deliverables of the descriptor work remain open. This corpus does not define kinds 3 and 4, a
+paged payload for a projection that exceeds one block, or the graph-summary requirements, and its completion does not close
+them.
 
 ## Unexercised requirements
 
@@ -110,3 +124,5 @@ conformance rests on them.
 - The test reader does not implement the postings descriptor.
 - Kinds 3 and 4: P10 reserves them and defines no payload grammar, coverage law or summary requirement. The requirements
   for statistics and graph summaries stay unmet.
+- Paged payloads. Revision 1 of kinds 1 and 2 is one block, so no vector holds a projection that exceeds a block, and the
+  corpus makes no claim about one.

@@ -38,6 +38,9 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
     if case.get("invocation") == "core_only":
         # QS-14: a core-only invocation consults no descriptor and reports no finding.
         case = {**case, "descriptors": [], "card": None}
+    if case.get("invocation") == "required" and case.get("discovery") == "unavailable":
+        # QS-11, QS-14: discovery needs a certificate or a local verification.
+        return _result("incomplete", None, None, [], {"certification"})
     extension = {tuple(pair) for pair in case.get("extension", [])}
     descriptors = list(case["descriptors"])
     findings: set[str] = set()

@@ -356,19 +356,25 @@ def build(
     entry on the payload identity, the decoded length or the coverage. The skew
     "missing" omits the secondary entries, so they are not the projection of the
     primary entries. The skew "maskclear" clears the mask while a required descriptor
-    serves a class.
+    serves a class. The skew "missingclear" omits the secondary entries and clears the
+    mask. The skew "partial" adds a second required descriptor of class 3 whose
+    secondary entry is omitted, so the mask is set and one secondary entry remains.
     """
     if not 1 <= pack <= 16:
         raise ValueError("a leaf holds 1 to 16 entries")
     arena = Arena(0)
     located = {1: arena.put(label_body()), 2: arena.put(postings_body())}
     entries: list[tuple[bytes, int, int, list[int], Location]] = []
-    for kind, revision, requirement, coverage, serves in SPECS:
+    specs = SPECS + [(2, 2, 1, 2, [3])] if skew == "partial" else SPECS
+    for kind, revision, requirement, coverage, serves in specs:
         ref = located[kind]
         entries.append(
             (primary_key(kind, revision), requirement, coverage, serves, ref)
         )
-        if requirement == 1 and skew != "missing":
+        omitted = skew in ("missing", "missingclear") or (
+            skew == "partial" and (kind, revision) == (2, 2)
+        )
+        if requirement == 1 and not omitted:
             for served in serves:
                 entries.append(
                     (
@@ -412,7 +418,7 @@ def build(
             parents.append((band[0][0], page))
         nodes = parents
     root = nodes[0][1]
-    mask = 0 if skew == "maskclear" else required_mask() | extra_mask
+    mask = 0 if skew in ("maskclear", "missingclear") else required_mask() | extra_mask
     manifest_at = arena.end
     catalog = root.record(manifest_at)
     # Eight fields: the seven fields of P10 section 6 and the catalog reference. The
@@ -629,20 +635,84 @@ def cases() -> list[dict[str, object]]:
             "failure": "catalog projection",
         },
         {
-            "name": "clear-bit-without-certificate",
-            "section": "P10 section 8.6, QS-12",
+            "name": "clear-bit-with-certificate",
+            "section": "P10 section 8.6, QS-11",
             "note": (
-                "a clear mask bit settles discovery without I/O only under a catalog "
-                "certificate for this manifest; without one the reader scans the "
-                "secondary entries, finds the descriptor the mask denies and rejects "
-                "the catalog"
+                "under a catalog certificate a clear bit settles discovery with no "
+                "catalog read; the certificate exists because the catalog certifies"
+            ),
+            "segment": "segment.bin",
+            "served": 5,
+            "requests": 1,
+            "outcome": "absent",
+        },
+        {
+            "name": "clear-bit-verified-locally",
+            "section": "P10 section 8.6, QS-11",
+            "note": (
+                "without a certificate the reader reads every page of the primary and "
+                "secondary entries, certifies the catalog within its limits, and only "
+                "then settles a clear bit"
+            ),
+            "segment": "segment.bin",
+            "served": 5,
+            "requests": 5,
+            "outcome": "absent",
+        },
+        {
+            "name": "clear-bit-uncertified-over-budget",
+            "section": "P10 section 8.6, QS-11",
+            "note": (
+                "when the local verification does not fit the request limit the "
+                "discovery is incomplete with the finding certification"
+            ),
+            "segment": "segment.bin",
+            "served": 5,
+            "request_limit": 3,
+            "outcome": "incomplete",
+            "finding": "certification",
+        },
+        {
+            "name": "mask-clear-with-secondary",
+            "section": "P10 section 8.6, QS-11",
+            "note": (
+                "the mask is clear while a required descriptor and its secondary "
+                "entry serve class 3: no certificate can exist, and local "
+                "verification rejects the catalog"
             ),
             "segment": "segment-mask-clear.bin",
             "served": 3,
-            "uncertified_requests": 4,
-            "certified_requests": 1,
             "outcome": "failed",
             "failure": "catalog mask",
+        },
+        {
+            "name": "omitted-secondary-with-clear-bit",
+            "section": "P10 section 8.6, QS-11",
+            "note": (
+                "the secondary entries are omitted and the bit is clear: the scan of "
+                "the class prefix alone finds nothing, like an empty class, so the "
+                "reader must not decide from it; local verification rejects the catalog"
+            ),
+            "segment": "segment-secondary-omitted-clear.bin",
+            "served": 3,
+            "prefix_scan_rows": 0,
+            "outcome": "failed",
+            "failure": "catalog mask",
+        },
+        {
+            "name": "partial-secondary-with-set-bit",
+            "section": "P10 section 8.6, QS-11",
+            "note": (
+                "two required descriptors serve class 3 and one secondary entry "
+                "exists: the scan of the class prefix alone finds one descriptor and "
+                "hides the other, so the reader must not decide from it; local "
+                "verification rejects the catalog"
+            ),
+            "segment": "segment-secondary-partial.bin",
+            "served": 3,
+            "prefix_scan_rows": 1,
+            "outcome": "failed",
+            "failure": "catalog projection",
         },
         {
             "name": "catalog-agrees",
@@ -995,7 +1065,11 @@ def main() -> None:
             "that differ from the primary entry, and segment-secondary-coverage.bin "
             "gives it another coverage. segment-secondary-missing.bin omits "
             "the secondary entries of its required descriptor, and "
-            "segment-mask-clear.bin clears the mask bit of a served class. "
+            "segment-mask-clear.bin clears the mask bit of a served class, "
+            "segment-secondary-omitted-clear.bin omits the secondary entries "
+            "and clears the mask, and segment-secondary-partial.bin has two "
+            "required descriptors "
+            "of class 3 and one secondary entry. "
             "The cases give the expected results."
         ),
         "cases": cases(),
@@ -1010,6 +1084,8 @@ def main() -> None:
         ("segment-secondary-coverage.bin", 1, 0, "coverage"),
         ("segment-secondary-missing.bin", 1, 0, "missing"),
         ("segment-mask-clear.bin", 1, 0, "maskclear"),
+        ("segment-secondary-omitted-clear.bin", 1, 0, "missingclear"),
+        ("segment-secondary-partial.bin", 1, 0, "partial"),
     ):
         segment, info = build(pack, extra, skew)
         (OUT / name).write_bytes(segment)

@@ -231,15 +231,61 @@
    "segment": "segment-secondary-missing.bin"
   },
   {
-   "certified_requests": 1,
+   "name": "clear-bit-with-certificate",
+   "note": "under a catalog certificate a clear bit settles discovery with no catalog read; the certificate exists because the catalog certifies",
+   "outcome": "absent",
+   "requests": 1,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment.bin",
+   "served": 5
+  },
+  {
+   "name": "clear-bit-verified-locally",
+   "note": "without a certificate the reader reads every page of the primary and secondary entries, certifies the catalog within its limits, and only then settles a clear bit",
+   "outcome": "absent",
+   "requests": 5,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment.bin",
+   "served": 5
+  },
+  {
+   "finding": "certification",
+   "name": "clear-bit-uncertified-over-budget",
+   "note": "when the local verification does not fit the request limit the discovery is incomplete with the finding certification",
+   "outcome": "incomplete",
+   "request_limit": 3,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment.bin",
+   "served": 5
+  },
+  {
    "failure": "catalog mask",
-   "name": "clear-bit-without-certificate",
-   "note": "a clear mask bit settles discovery without I/O only under a catalog certificate for this manifest; without one the reader scans the secondary entries, finds the descriptor the mask denies and rejects the catalog",
+   "name": "mask-clear-with-secondary",
+   "note": "the mask is clear while a required descriptor and its secondary entry serve class 3: no certificate can exist, and local verification rejects the catalog",
    "outcome": "failed",
-   "section": "P10 section 8.6, QS-12",
+   "section": "P10 section 8.6, QS-11",
    "segment": "segment-mask-clear.bin",
-   "served": 3,
-   "uncertified_requests": 4
+   "served": 3
+  },
+  {
+   "failure": "catalog mask",
+   "name": "omitted-secondary-with-clear-bit",
+   "note": "the secondary entries are omitted and the bit is clear: the scan of the class prefix alone finds nothing, like an empty class, so the reader must not decide from it; local verification rejects the catalog",
+   "outcome": "failed",
+   "prefix_scan_rows": 0,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment-secondary-omitted-clear.bin",
+   "served": 3
+  },
+  {
+   "failure": "catalog projection",
+   "name": "partial-secondary-with-set-bit",
+   "note": "two required descriptors serve class 3 and one secondary entry exists: the scan of the class prefix alone finds one descriptor and hides the other, so the reader must not decide from it; local verification rejects the catalog",
+   "outcome": "failed",
+   "prefix_scan_rows": 1,
+   "section": "P10 section 8.6, QS-11",
+   "segment": "segment-secondary-partial.bin",
+   "served": 3
   },
   {
    "name": "catalog-agrees",
@@ -274,7 +320,7 @@
   }
  ],
  "name": "snapshot-descriptors/physical",
- "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the native tiny dataset's six core families. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). segment-secondary-length.bin and segment-secondary-identity.bin give the secondary entry a decoded length and a payload digest that differ from the primary entry, and segment-secondary-coverage.bin gives it another coverage. segment-secondary-missing.bin omits the secondary entries of its required descriptor, and segment-mask-clear.bin clears the mask bit of a served class. The cases give the expected results.",
+ "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the native tiny dataset's six core families. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). segment-secondary-length.bin and segment-secondary-identity.bin give the secondary entry a decoded length and a payload digest that differ from the primary entry, and segment-secondary-coverage.bin gives it another coverage. segment-secondary-missing.bin omits the secondary entries of its required descriptor, and segment-mask-clear.bin clears the mask bit of a served class, segment-secondary-omitted-clear.bin omits the secondary entries and clears the mask, and segment-secondary-partial.bin has two required descriptors of class 3 and one secondary entry. The cases give the expected results.",
  "section": "P10 section 8.6",
  "status": "derived from the text",
  "variants": [
@@ -373,6 +419,30 @@
    "pack": 1,
    "segment": "segment-mask-clear.bin",
    "segment_bytes": 1281
+  },
+  {
+   "entries": 2,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "bc4910059c283bc4c22a00509971dba8844a8a784cf9519988d92ca449e3890c",
+   "manifest_length": 321,
+   "manifest_offset": 775,
+   "mask": 0,
+   "pack": 1,
+   "segment": "segment-secondary-omitted-clear.bin",
+   "segment_bytes": 1096
+  },
+  {
+   "entries": 4,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 242,
+   "manifest_digest": "eec4d919a8e6e3078ef2544066c77f204c92d88d928dbbcea18de41746751805",
+   "manifest_length": 323,
+   "manifest_offset": 1146,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-secondary-partial.bin",
+   "segment_bytes": 1469
   }
  ]
 }

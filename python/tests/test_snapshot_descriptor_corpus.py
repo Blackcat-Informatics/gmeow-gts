@@ -24,6 +24,7 @@ from test_snapshot_descriptor_vectors import (
     PRIMARY,
     SECONDARY,
     SINGLE,
+    OverBudget,
     Reader,
     Structure,
     Withheld,
@@ -39,16 +40,24 @@ CASE = {case["name"]: case for case in DOC["cases"]}
 ROWS = ["r1", "r2"]
 
 
+def every_entry(reader: Reader, offset: int, body: list) -> list:
+    """Every leaf entry beneath a page, each page read once."""
+    if body[1] == 0:
+        return list(body[2])
+    found: list = []
+    for _, child in body[2]:
+        child_offset, child_body = reader.child(offset, body[1], child)
+        found.extend(every_entry(reader, child_offset, child_body))
+    return found
+
+
 def certify(reader: Reader, manifest_offset: int, manifest: list) -> None:
     """Check the mask, the secondary projection and the shared payload identity."""
-    primary = {
-        bytes(k): t
-        for k, t in reader.prefix_scan(manifest_offset, manifest, bytes([PRIMARY]))
-    }
-    secondary = {
-        bytes(k): t
-        for k, t in reader.prefix_scan(manifest_offset, manifest, bytes([SECONDARY]))
-    }
+    # One traversal reads every page of both families once.
+    root_offset, root = reader.root(manifest_offset, manifest)
+    entries = every_entry(reader, root_offset, root)
+    primary = {bytes(k): t for k, t in entries if k[0] == PRIMARY}
+    secondary = {bytes(k): t for k, t in entries if k[0] == SECONDARY}
     mask = 0
     projected = set()
     for key, target in primary.items():
@@ -245,36 +254,88 @@ WITNESSES = json.loads((FOLDER / "witnesses.json").read_text(encoding="utf-8"))
 PAGE_CAP = 4096
 
 
+class Incomplete(Exception):
+    """Discovery cannot be decided: the certification evidence is missing."""
+
+
 def discover(
     reader: Reader, offset: int, manifest: list, served: int, certified: bool
 ) -> list:
-    """Discover the required descriptors of a class (QS-11 and QS-12)."""
+    """Discover the required descriptors of a class (QS-11 and QS-12).
+
+    Under an admitted certificate a clear bit needs no read and a set bit allows the
+    scan of the class prefix. Otherwise the reader certifies the catalog itself, within
+    its request limit, or reports `Incomplete`. It never decides from the prefix alone.
+    """
     bit = bool(manifest[7][0] & (1 << (served - 1)))
-    if certified and not bit:
-        return []  # the certificate proves the mask, so a clear bit needs no read
-    found = reader.prefix_scan(offset, manifest, bytes([SECONDARY, served]))
-    if found and not bit:
-        raise Structure("catalog mask")
-    if bit and not found:
-        raise Structure("mask promises a required descriptor")
-    return found
+    if certified:
+        if not bit:
+            return []
+        return reader.prefix_scan(offset, manifest, bytes([SECONDARY, served]))
+    try:
+        certify(reader, offset, manifest)
+    except OverBudget as exc:
+        raise Incomplete(manifest[7][1][0]) from exc
+    if not bit:
+        return []
+    return reader.prefix_scan(offset, manifest, bytes([SECONDARY, served]))
 
 
-def test_clear_mask_bit_settles_discovery_only_under_a_certificate() -> None:
-    case = CASE["clear-bit-without-certificate"]
-    name = case["segment"]
-    off = pin(name)["offset"]
-    reader, source, manifest = opened(name)
+def admitted_certificate(reader: Reader, offset: int, manifest: list) -> bool:
+    """A certificate exists only for a catalog that the certifier accepts."""
+    try:
+        certify(reader, offset, manifest)
+    except Structure:
+        return False
+    return True
+
+
+def test_clear_bit_with_a_certificate_needs_no_catalog_read() -> None:
+    case = CASE["clear-bit-with-certificate"]
+    reader, source, manifest = opened(case["segment"])
+    off = pin(case["segment"])["offset"]
+    assert admitted_certificate(reader, off, manifest)  # certify reads happen here
+    reader, source, manifest = opened(case["segment"])
     assert discover(reader, off, manifest, case["served"], certified=True) == []
-    assert source.requests == case["certified_requests"]
-    reader, source, manifest = opened(name)
+    assert source.requests == case["requests"]
+    assert case["outcome"] == "absent"
+
+
+def test_clear_bit_without_a_certificate_is_verified_locally_within_the_limit() -> None:
+    case = CASE["clear-bit-verified-locally"]
+    reader, source, manifest = opened(case["segment"])
+    off = pin(case["segment"])["offset"]
+    assert discover(reader, off, manifest, case["served"], certified=False) == []
+    assert source.requests == case["requests"]
+    over = CASE["clear-bit-uncertified-over-budget"]
+    reader, source, manifest = opened(over["segment"], limit=over["request_limit"])
+    with pytest.raises(Incomplete) as caught:
+        discover(reader, off, manifest, over["served"], certified=False)
+    assert caught.value.args[0] == manifest[7][1][0]  # the catalog root identity
+    assert over["finding"] == "certification" and over["outcome"] == "incomplete"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "mask-clear-with-secondary",
+        "omitted-secondary-with-clear-bit",
+        "partial-secondary-with-set-bit",
+    ],
+)
+def test_discovery_never_decides_from_the_secondary_prefix_alone(name: str) -> None:
+    case = CASE[name]
+    segment, off = case["segment"], pin(case["segment"])["offset"]
+    reader, _, manifest = opened(segment)
+    assert not admitted_certificate(reader, off, manifest)  # no certificate exists
+    if "prefix_scan_rows" in case:
+        # The prefix alone looks decided: empty like an empty class, or one entry.
+        found = reader.prefix_scan(off, manifest, bytes([SECONDARY, case["served"]]))
+        assert len(found) == case["prefix_scan_rows"]
+    reader, _, manifest = opened(segment)
     with pytest.raises(Structure, match=case["failure"]):
         discover(reader, off, manifest, case["served"], certified=False)
-    assert source.requests == case["uncertified_requests"]
-    # An honest catalog with a certificate reads the manifest only for a clear bit.
-    reader, source, manifest = opened(MULTI)
-    assert discover(reader, pin(MULTI)["offset"], manifest, 5, certified=True) == []
-    assert source.requests == 1
+    assert case["outcome"] == "failed"
 
 
 def is_uint(value: object) -> bool:

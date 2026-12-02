@@ -40,7 +40,8 @@ def test_accelerator_does_not_change_the_result(case: dict[str, Any]) -> None:
     left = evaluate(case, DOC["bindings"])
     right = evaluate(other, DOC["bindings"])
     assert left["outcome"] == right["outcome"]
-    if left["outcome"] == "exact":
+    # QS-14: any two decided results (`exact` or `absent`) are equal.
+    if {left["outcome"], right["outcome"]} <= {"exact", "absent"}:
         assert (left["rows"], left["value"]) == (right["rows"], right["value"])
 
 

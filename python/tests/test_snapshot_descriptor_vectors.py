@@ -56,6 +56,10 @@ class Structure(Exception):
     """Authenticated bytes disagree with the located reference that names them."""
 
 
+class OverBudget(Exception):
+    """The caller's request limit refuses another request."""
+
+
 class MetadataRefused(Exception):
     """A metadata request was attempted while the caller refused metadata."""
 
@@ -67,6 +71,7 @@ class Source:
     data: bytes
     withheld: frozenset[int] = frozenset()
     refuse_metadata: bool = False
+    request_limit: int | None = None
     requests: int = 0
     bytes_requested: int = 0
     withheld_attempts: int = 0
@@ -76,6 +81,8 @@ class Source:
     def read(self, offset: int, length: int) -> bytes:
         if self.refuse_metadata:
             raise MetadataRefused(offset)
+        if self.request_limit is not None and self.requests >= self.request_limit:
+            raise OverBudget(offset)
         self.requests += 1
         self.bytes_requested += length
         if offset in self.withheld:
@@ -246,8 +253,10 @@ def pin(name: str) -> dict:
     }
 
 
-def opened(name: str, withheld: frozenset[int] = frozenset()) -> tuple:
-    source = Source(load(name), withheld=withheld)
+def opened(
+    name: str, withheld: frozenset[int] = frozenset(), limit: int | None = None
+) -> tuple:
+    source = Source(load(name), withheld=withheld, request_limit=limit)
     reader = Reader(source, pin(name))
     return reader, source, reader.manifest()
 

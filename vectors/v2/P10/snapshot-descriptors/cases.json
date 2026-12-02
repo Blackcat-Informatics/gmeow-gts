@@ -1378,6 +1378,113 @@
     "lower_bound": null,
     "upper_bound": null
    }
+  },
+  {
+   "name": "required-discovery-without-certification-incomplete",
+   "note": "a required invocation without a certificate or a local verification that fits its limits is incomplete with the finding certification (QS-11, QS-14)",
+   "binding": "B1",
+   "descriptors": [],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "incomplete",
+    "value": null,
+    "rows": null,
+    "used": [],
+    "findings": [
+     "certification"
+    ],
+    "lower_bound": null,
+    "upper_bound": null
+   },
+   "invocation": "required",
+   "discovery": "unavailable"
+  },
+  {
+   "name": "required-discovery-empty-class-core-result",
+   "note": "a required invocation whose certified discovery finds no descriptor for the class returns the core result (QS-14)",
+   "binding": "B1",
+   "descriptors": [],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": null,
+    "rows": [
+     "r1",
+     "r2"
+    ],
+    "used": [],
+    "findings": [],
+    "lower_bound": null,
+    "upper_bound": null
+   },
+   "invocation": "required",
+   "discovery": "certified"
+  },
+  {
+   "name": "required-unverified-candidate-only",
+   "note": "a well-formed supported required descriptor that is unverified is candidate-only and does not block the class (QS-15)",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D11",
+     "kind": 1,
+     "revision": 1,
+     "requirement": 1,
+     "serves": [
+      1
+     ],
+     "coverage": 1,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": false,
+     "attested": false,
+     "candidates": [
+      "r1"
+     ],
+     "witnesses": [],
+     "covers_query": false
+    }
+   ],
+   "query": {
+    "class": "pattern_scan"
+   },
+   "core": "complete",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "exact",
+    "value": null,
+    "rows": [
+     "r1",
+     "r2"
+    ],
+    "used": [],
+    "findings": [
+     "unverified"
+    ],
+    "lower_bound": null,
+    "upper_bound": null
+   },
+   "invocation": "required"
   }
  ]
 }
