@@ -507,7 +507,12 @@ def cold_query(
     entry = [key_id, 1, context]
     key = KEYS[key_id][1]
     first = None
+    verified_setup = [list(keys_ref), list(first_ref)]
     try:
+        if admitted is not None and cache_key in admitted:
+            # A hit is bound to the full references that were verified.
+            if admitted[cache_key] != verified_setup:
+                raise Refused("setup")
         if admitted is None or cache_key not in admitted:
             keys = _frame(reader, keys_ref, keys_ref[0], length, max_read, max_decoded)
             if (
@@ -527,7 +532,7 @@ def cold_query(
                 raise Refused("first_use")
             _check_layout(first, first_ref, keys.identifier, outer=True)
             if admitted is not None:
-                admitted[cache_key] = first.identifier
+                admitted[cache_key] = verified_setup
             if on_block is not None:
                 on_block("setup")
         root = _frame(reader, root_ref, None, length, max_read, max_decoded)
@@ -1032,3 +1037,46 @@ def test_promoted_copies_match_their_checksums_in_both_lists():
         corpus["P8/snapshot-recipient/SHA256SUMS"]
         == hashlib.sha256((OUT / "SHA256SUMS").read_bytes()).hexdigest()
     )
+
+
+def _with_first_use_identifier():
+    bootstrap = _bootstrap()
+    first = list(bootstrap[8][1])
+    first[0] = bytes(32)
+    bootstrap[8] = [bootstrap[8][0], first]
+    return bootstrap
+
+
+def test_cold_first_use_reference_mismatch_is_refused_before_any_open():
+    reader = Ranges(RAW)
+    opened = []
+    with pytest.raises(Refused, match="identifier"):
+        cold_query(
+            reader,
+            _with_first_use_identifier(),
+            "a",
+            admission=_admission("reviewer"),
+            on_block=opened.append,
+        )
+    assert opened == []
+
+
+def test_warm_first_use_reference_mismatch_is_refused_not_bypassed():
+    admitted = {}
+    cold_query(
+        Ranges(RAW),
+        _bootstrap(),
+        "a",
+        admission=_admission("reviewer"),
+        admitted=admitted,
+    )
+    reader = Ranges(RAW)
+    with pytest.raises(Refused, match="setup"):
+        cold_query(
+            reader,
+            _with_first_use_identifier(),
+            "a",
+            admission=_admission("reviewer"),
+            admitted=admitted,
+        )
+    assert reader.calls == 0
