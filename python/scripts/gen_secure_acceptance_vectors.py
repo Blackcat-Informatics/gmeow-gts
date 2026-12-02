@@ -92,7 +92,6 @@ def _case(
 ) -> dict[str, object]:
     data, read_result, input_file = source.load()
     observed_data = data
-    observation_file = input_file
     if observation_source is not None:
         observed_data, read_result, observation_file = observation_source.load()
         if len(observed_data) != len(data):
