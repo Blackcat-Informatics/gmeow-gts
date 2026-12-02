@@ -347,8 +347,10 @@ of P7 3.9.
 
 The procedure reads byte ranges and names nothing by its transport. Over HTTP each read is one range request (RFC 9110
 section 14): the trailer as a suffix range of 33 bytes, and each block as the range `offset` to `offset + length - 1`.
-A transcript is checked against the evidence: each served range is the trailer or the `located` range of a block of the
-evidence, and each block of the evidence has a served range whose bytes have its identity. As P1-75 and P1-76 require, no
+A transcript records each request in order, including a request the holder did not serve. A trailer request always records
+`bytes=-33`. A block request names the expected block and its requested range. A served response remains in the transcript
+even if verification fails. Each block in the evidence has a served response whose bytes have its identity and has passed
+the checks required for evidence by 4.9 and 4.10. As P1-75 and P1-76 require, no
 identity of this proposal is presented as an HTTP validator, and no media type or entity tag decides an outcome.
 
 ### 4.12 Claims

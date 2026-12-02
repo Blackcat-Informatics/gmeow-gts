@@ -79,12 +79,10 @@ def test_external_object_is_the_embedded_blocks_with_one_identity() -> None:
 
 
 def test_evidence_and_ranges_match_by_block_identity() -> None:
-    """Each served range is the trailer or an evidence block, and its bytes verify.
+    """For the public hit, absence and withheld cases, each served block verifies.
 
-    This is the transcript check of 4.11 run on the record files: every served range
-    is the trailer or the located range of a block of the evidence, and every block of
-    the evidence has a served range whose bytes have its identity. The withheld page
-    is requested, is not served and is missing, never evidence. The evidence matches
+    Each block of the evidence has a served range whose bytes have its identity.
+    The transcript records a request for the withheld page. The evidence matches
     the one that snapshot.json records, so it does not depend on the requests.
     """
     object_bytes = (VECTORS / "snapshot.bin").read_bytes()

@@ -206,7 +206,7 @@
       1333,
       33
      ],
-     "http_range": "bytes=1333-1365",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -311,7 +311,7 @@
       1333,
       33
      ],
-     "http_range": "bytes=1333-1365",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -408,7 +408,7 @@
       1333,
       33
      ],
-     "http_range": "bytes=1333-1365",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },

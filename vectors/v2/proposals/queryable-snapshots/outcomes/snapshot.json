@@ -36,7 +36,7 @@
       1122,
       33
      ],
-     "http_range": "bytes=1122-1154",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -83,7 +83,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -130,7 +130,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -177,7 +177,7 @@
       1265,
       33
      ],
-     "http_range": "bytes=1265-1297",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -224,7 +224,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -271,7 +271,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -318,7 +318,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -369,7 +369,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -415,7 +415,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     }
@@ -472,7 +472,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -534,7 +534,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -592,7 +592,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -678,7 +678,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -764,7 +764,7 @@
       1257,
       33
      ],
-     "http_range": "bytes=1257-1289",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -864,7 +864,7 @@
       1110,
       33
      ],
-     "http_range": "bytes=1110-1142",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },

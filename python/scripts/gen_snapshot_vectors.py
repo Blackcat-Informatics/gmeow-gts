@@ -226,10 +226,6 @@ section 6.
 - The proposal names a snapshot identity, a dataset digest and a projection (`law`, \
 `variant`) but no single projection identity. `snapshot-external.json` records the \
 tuple of the law, the variant, the audience and the dataset digest as that identity.
-- Section 4.11 checks that each block of the evidence has a served range. It does not \
-say whether a transcript lists a request that the holder did not serve, as it does for \
-the withheld page. These vectors list it with `served` false and keep it out of the \
-evidence.
 - The case `capacity-blocks` counts the manifest among the blocks obtained, because \
 4.1 calls it a block and section 8 bounds the blocks read after the trailer by \
 `blocks_per_query`; step 3 does not restate that the manifest counts.
@@ -584,6 +580,14 @@ class Request:
     length: int
     served: bool
     identity: bytes | None
+
+
+def http_range(offset: int | None, length: int, *, trailer: bool) -> str:
+    if trailer:
+        return f"bytes=-{length}"
+    if offset is None:
+        raise ValueError("a block request requires an offset")
+    return f"bytes={offset}-{offset + length - 1}"
 
 
 @dataclass(frozen=True)
@@ -1067,11 +1071,7 @@ def query_case(
     case["transcript"] = [
         {
             "range": [r.offset, r.length],
-            "http_range": (
-                f"bytes=-{r.length}"
-                if r.offset is None
-                else f"bytes={r.offset}-{r.offset + r.length - 1}"
-            ),
+            "http_range": http_range(r.offset, r.length, trailer=r.identity is None),
             "served": r.served,
             "block": None if r.identity is None else r.identity.hex(),
             **(
@@ -1339,11 +1339,7 @@ def evidence_and_ranges(
         reads = [
             {
                 "kind": kind,
-                "http_range": (
-                    f"bytes=-{length}"
-                    if kind == "trailer"
-                    else f"bytes={offset}-{offset + length - 1}"
-                ),
+                "http_range": http_range(offset, length, trailer=kind == "trailer"),
                 "resolved": None if offset is None else [offset, length],
                 "block": identity,
                 "served": served,
