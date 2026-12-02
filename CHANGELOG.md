@@ -18,6 +18,9 @@ Package release numbers below identify the software being released.
 
 ### Added
 
+- Registry version `2` is labelled as an intentional forward-looking suite pinned to
+  `draft-connolly-cfrg-xwing-kem-11`. P2 defines the comparison with a future final X-Wing specification: exact equivalence can
+  be documented in place, while any difference requires a new registry version and leaves version `2` semantics unchanged.
 - PF-files safe host-extraction version `1` preflights a complete tree under a portable exact or reversible component mapping,
   rejects case, normalization, reserved-name, link and metadata hazards before writing, constructs through no-follow directory
   handles in a private tree, and publishes by atomic no-replace or an explicitly authorized exchange. The Python v2 reference

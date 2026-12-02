@@ -172,6 +172,13 @@ Statements in one segment about things of another name them by IRI: a blank node
 
 ### 4.4 The key lifecycle
 
+Registry version `2` deliberately uses the forward-looking X-Wing suite pinned to
+`draft-connolly-cfrg-xwing-kem-11`. A deployment that chooses sealing records that this is a stable GTS definition of a
+pre-standard external revision, not a claim of completed IETF standardization. Publication of a final X-Wing specification does
+not change old files: identical operations can be documented as equivalent, while any difference is carried by a new registry
+version. If revision 11 instead proves defective, an accepted proposal under `P2` section 9a withdraws the suite for new writes
+while readers retain its exact meaning for existing files (`P2`, "Registry version 2, and profiles").
+
 The `keys` frame of an entry stands immediately before the first sealed frame under it and holds that one entry with every
 recipient entry of that key (`P8`, "The key table of a segment"). The recipients of a key are final at its first use: a later
 recipient entry for a used key is refused (`P8`, "Rules of recipient entries"). Adding a reader is a new key entry for the
