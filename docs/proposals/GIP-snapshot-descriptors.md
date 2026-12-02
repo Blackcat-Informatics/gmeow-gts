@@ -46,8 +46,8 @@ is bounded by height plus the number of intersecting leaves only under the premi
 children. A catalog page holds no binding. Source state, variant and audience come from the authenticated enclosing publication selection, not
 from the standalone layout bytes. A leaf descriptor
 inherits the binding of the manifest that the traversal authenticated: its source state, variant, audience and dataset are those of
-that manifest, and its manifest pin is that manifest's digest. A descriptor reached through a manifest other than the one it was
-built for fails the payload pin or the binding under QM-2. The located descriptor is then read and checked under
+that manifest, and its manifest pin is that manifest's digest. A descriptor is accepted only when its binding and manifest pin match the
+manifest that the traversal authenticated; a mismatch fails under QM-2. A shareable catalog may reopen under another binding. The located descriptor is then read and checked under
 QM-6. A descriptor lookup reads one page for each of the `h` levels, the leaf included, and then the payload. The height `h` depends on
 the packing: a single-leaf catalog has `h` equal to `1`, and a catalog of the same entries packed into several leaves has a greater `h`.
 

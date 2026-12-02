@@ -1,40 +1,40 @@
 {
  "name": "snapshot-descriptors/physical",
- "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families list is empty. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). Expected query results live in the tests.",
+ "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the native tiny dataset's six core families. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). Expected query results live in the tests.",
  "status": "derived from the text; physical proposal vector, not conformance",
  "variants": [
   {
    "entries": 3,
-   "manifest_decoded": 86,
-   "manifest_digest": "d1726a7c6df589b7a47baab3aa81c46a473b0b3a1aadf3b3479cc2969b7e680c",
-   "manifest_length": 167,
+   "manifest_decoded": 240,
+   "manifest_digest": "cbb23950f9863ed4dd44feae96e5d31bbcc19a57d51a25073ff5a8a03bb157b8",
+   "manifest_length": 321,
    "manifest_offset": 963,
    "mask": 4,
    "pack": 1,
    "segment": "segment.bin",
-   "segment_bytes": 1130
+   "segment_bytes": 1284
   },
   {
    "entries": 3,
-   "manifest_decoded": 86,
-   "manifest_digest": "f860902c4ccae869c90c91b7e44a4108a23bde91bc3e037e4753da5101d8234d",
-   "manifest_length": 167,
+   "manifest_decoded": 240,
+   "manifest_digest": "628705ba769313cfb0b9ecf31395ca545a2f94b5fbe6999f4e2fc2d23f940358",
+   "manifest_length": 321,
    "manifest_offset": 559,
    "mask": 4,
    "pack": 3,
    "segment": "segment-single-leaf.bin",
-   "segment_bytes": 726
+   "segment_bytes": 880
   },
   {
    "entries": 3,
-   "manifest_decoded": 86,
-   "manifest_digest": "ff2a93f53bf4ecbbc948922b6ce96db20f22410d749d373003b3c64121b3a4b1",
-   "manifest_length": 167,
+   "manifest_decoded": 240,
+   "manifest_digest": "7463811d703f89d628f263dbeb189acf7973af1d87506230d62ee2af2f3ecb1b",
+   "manifest_length": 321,
    "manifest_offset": 963,
    "mask": 20,
    "pack": 1,
    "segment": "segment-mask-empty.bin",
-   "segment_bytes": 1130
+   "segment_bytes": 1284
   }
  ]
 }

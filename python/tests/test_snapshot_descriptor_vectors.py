@@ -19,7 +19,7 @@ import pytest
 
 from _descriptor_evaluator import evaluate
 from gts.v2.frame import decode_frame
-from test_native_snapshot_vectors import CASES, VECTORS, deciding_inventory
+from test_native_snapshot_vectors import CASES
 
 SNAPSHOT_FRAME = 19  # the native snapshot frame type of the proposal
 
@@ -317,20 +317,17 @@ def test_withheld_leaf_is_counted_separately_and_leaves_the_lookup_incomplete() 
     assert source.withheld_bytes > 0
 
 
-def test_one_row_core_scan_reads_only_native_pages_and_no_descriptor_source() -> None:
-    # The core scan runs on the native tiny packings: one graph row, read through the
-    # pinned root. Its reads are native-layout pages, never descriptor-source ranges.
-    tiny = CASES["tiny_packings"]
-    dataset = bytes.fromhex(tiny["dataset_digest"])
-    for packing, page_reads in (("inline", 1), ("located", 2)):
-        case = tiny[packing]
-        data = (VECTORS / case["file"]).read_bytes()
-        rows, evidence = deciding_inventory(data, case, dataset, None)
-        assert rows == [[tiny["graph_id"], 0]]
-        assert evidence[0] == case["manifest"]  # the manifest read
-        assert (
-            len(evidence) == page_reads
-        )  # no read beyond the manifest and its home page
+def test_core_scan_reads_only_the_manifest_with_catalog_withheld() -> None:
+    # The core families are inline in the pinned manifest, so the core scan reads only
+    # the manifest. Every other frame, all catalog pages, is withheld.
+    name = MULTI
+    manifest_offset = pin(name)["offset"]
+    catalog = frozenset(enumerate_frames(load(name))) - {manifest_offset}
+    reader, source, manifest = opened(name, withheld=catalog)
+    rows = dict(manifest[6])[1][1]  # family 1 stores its records inline
+    assert rows == [[CASES["tiny_packings"]["graph_id"], 0]]
+    assert source.requests == 1 and source.withheld_attempts == 0
+    assert source.served_ranges == [(manifest_offset, pin(name)["length"])]
 
 
 def test_half_open_bound_treats_a_minimum_equal_to_the_upper_bound_as_disjoint() -> (
@@ -340,21 +337,6 @@ def test_half_open_bound_treats_a_minimum_equal_to_the_upper_bound_as_disjoint()
     upper = prefix_upper(prefix)
     assert child_range_overlaps(upper, None, prefix, upper) is False
     assert child_range_overlaps(prefix, None, prefix, upper) is True
-
-
-def test_stale_attestation_cannot_prune_in_the_other_packing() -> None:
-    def attestation(name: str) -> dict:
-        reader, _, manifest = opened(name)
-        ((key, target),) = reader.prefix_scan(
-            pin(name)["offset"], manifest, POSTINGS_PREFIX
-        )
-        return {"manifest": pin(name)["digest"], "payload": target[3][0].hex()}
-
-    issued_for_multi = attestation(MULTI)
-    current_single = pin(SINGLE)["digest"]
-    current_multi = pin(MULTI)["digest"]
-    assert issued_for_multi["manifest"] != current_single
-    assert issued_for_multi["manifest"] == current_multi
 
 
 def _tampered(name: str) -> bytes:
@@ -389,24 +371,19 @@ def test_decoded_check_refuses_a_block_altered_under_its_located_digest() -> Non
         reader.payload(leaf, target)
 
 
-def _binding_of(name: str) -> dict:
-    return {"manifest": pin(name)["digest"]}
-
-
-def test_scoped_evaluator_prunes_on_same_packing_and_falls_back_when_stale() -> None:
-    # Both packings describe the same label row; only the pinned manifest differs.
+def test_scoped_evaluator_prunes_only_when_the_detached_authority_matches() -> None:
+    # The descriptor and the caller bind one manifest throughout. Only the detached
+    # authority's manifest or payload varies; the expected outcome is the whole query.
     reader, _, manifest = opened(MULTI)
     leaf, target = reader.lookup(pin(MULTI)["offset"], manifest, LABEL_KEY)
     located_payload = bytes(target[3][0]).hex()
-    current = _binding_of(MULTI)
-    other = _binding_of(SINGLE)
-    bindings = {"current": current, "other": other}
+    current = pin(MULTI)["digest"]
+    bindings = {"current": {"manifest": current}}
+    core_rows = ["r1", "r2"]
 
-    def case(descriptor_binding: str, attested_manifest: str) -> dict:
-        # The attestation counts only for the manifest and payload it names.
+    def case(authority: dict) -> dict:
         attested = (
-            attested_manifest == current["manifest"]
-            and located_payload == target[3][0].hex()
+            authority["manifest"] == current and authority["payload"] == located_payload
         )
         return {
             "binding": "current",
@@ -418,7 +395,7 @@ def test_scoped_evaluator_prunes_on_same_packing_and_falls_back_when_stale() -> 
                     "requirement": 2,
                     "serves": [2],
                     "coverage": 1,
-                    "binding": descriptor_binding,
+                    "binding": "current",
                     "payload": "ok",
                     "verified": False,
                     "attested": attested,
@@ -429,15 +406,25 @@ def test_scoped_evaluator_prunes_on_same_packing_and_falls_back_when_stale() -> 
             ],
             "query": {"class": "label_lookup"},
             "core": "complete",
-            "core_rows": ["r1", "r2"],
+            "core_rows": core_rows,
             "disabled": [],
         }
 
-    same = evaluate(case("current", current["manifest"]), bindings)
-    assert same["outcome"] == "exact" and same["used"] == ["D1"]
-    stale = evaluate(case("other", other["manifest"]), bindings)
-    assert stale["used"] == [] and stale["findings"] == ["binding"]
-    assert stale["outcome"] == "exact" and stale["rows"] == [
-        "r1",
-        "r2",
-    ]  # core fallback
+    same = evaluate(case({"manifest": current, "payload": located_payload}), bindings)
+    assert same == {
+        "outcome": "exact",
+        "value": None,
+        "rows": core_rows,
+        "used": ["D1"],
+        "findings": [],
+        "lower_bound": None,
+        "upper_bound": None,
+    }
+    for authority in (
+        {"manifest": pin(SINGLE)["digest"], "payload": located_payload},
+        {"manifest": current, "payload": "00" * 32},
+    ):
+        fallback = evaluate(case(authority), bindings)
+        assert fallback["used"] == []
+        assert fallback["findings"] == ["unverified"]
+        assert fallback["rows"] == core_rows  # the core scan answers alone

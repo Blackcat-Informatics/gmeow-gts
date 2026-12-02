@@ -18,6 +18,10 @@ import re
 import sys
 from pathlib import Path
 
+import cbor2
+
+from gts.v2.frame import decode_frame
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _snapshot_publication import Arena  # noqa: E402
 
@@ -25,6 +29,7 @@ FANOUT = 16
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "vectors" / "v2" / "proposals" / "snapshot-descriptors" / "physical"
+NATIVE = ROOT / "vectors" / "v2" / "proposals" / "snapshot-native-layout"
 LABEL_CAP = 512
 ROLE_BLOCK = 2  # the role-2 layout tag of the native layout
 # The body tag of a descriptor catalog page (GIP-snapshot-descriptors.md, section 2).
@@ -288,6 +293,22 @@ def required_mask() -> int:
     return mask
 
 
+def native_families() -> tuple[list[object], list[object]]:
+    """Return the native tiny inline dataset identity and its six core families.
+
+    The result is manifest fields 2 to 6 (projection root and counts) and the families
+    list (codes 0 to 5, each stored inline). A core scan of the descriptor vector reads
+    these fields from its manifest and needs no other block.
+    """
+    case = json.loads((NATIVE / "cases.json").read_bytes())["tiny_packings"]["inline"]
+    data = (NATIVE / case["file"]).read_bytes()
+    frame = decode_frame(data, case["start"], registry_version=3)
+    role, body = cbor2.loads(bytes(frame.stored_payload))
+    assert role == 2 and body[:2] == [0, 1] and len(body) == 7
+    assert [code for code, _ in body[6]] == [0, 1, 2, 3, 4, 5]
+    return body[2:6], body[6]
+
+
 def build(pack: int = 1, extra_mask: int = 0) -> tuple[bytes, dict[str, object]]:
     """Write the segment with the given leaf packing (1 to 16 entries per leaf)."""
     if not 1 <= pack <= 16:
@@ -337,17 +358,17 @@ def build(pack: int = 1, extra_mask: int = 0) -> tuple[bytes, dict[str, object]]
     manifest_at = arena.end
     catalog = root.record(manifest_at)
     # Eight fields: the seven fields of P10 section 6 and the catalog reference. The
-    # families list is empty here: this vector exercises the catalog, not a conforming
-    # P10 manifest, whose families are the separate P10 family tests.
+    # first seven carry the native tiny dataset, so the core families are real.
+    (root_id, terms, quads, graphs), families = native_families()
     manifest = arena.put(
         [
             0,
             1,
-            digest("projection-root"),
-            3,
-            4,
-            0,
-            [],
+            root_id,
+            terms,
+            quads,
+            graphs,
+            families,
             [required_mask() | extra_mask, catalog],
         ]
     )
@@ -372,7 +393,8 @@ def main() -> None:
             "A segment written by the publication arena: the header, a label "
             "descriptor (kind 1), a postings descriptor (kind 2), a paged "
             "catalog of role-2 pages (body tag 4) and an eight-field manifest "
-            "whose families list is empty. Two packings are written: "
+            "whose families are the native tiny dataset's six core families. "
+            "Two packings are written: "
             "segment.bin with one entry per leaf (height 2) and "
             "segment-single-leaf.bin with all entries in one leaf (height 1). "
             "Expected query results live in the tests."
