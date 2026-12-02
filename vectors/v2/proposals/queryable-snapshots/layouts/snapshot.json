@@ -260,7 +260,7 @@
       1682,
       33
      ],
-     "http_range": "bytes=1682-1714",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },
@@ -364,7 +364,7 @@
       1682,
       33
      ],
-     "http_range": "bytes=1682-1714",
+     "http_range": "bytes=-33",
      "served": true,
      "block": null
     },

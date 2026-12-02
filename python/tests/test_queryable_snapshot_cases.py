@@ -105,11 +105,16 @@ def test_recorded_result_is_what_the_procedure_gives(name: str, case: Any) -> No
         trailer_withheld=read.get("trailer_withheld", False),
     )
     assert cbor2.dumps(result).hex() == case["result"], name
-    assert [e.identity.hex() for e in evidence] == [
-        e["identity"] for e in case["evidence"]
-    ]
+    recorded_evidence = [e["identity"] for e in case["evidence"]]
+    assert [e.identity.hex() for e in evidence] == recorded_evidence
     if "outcome" in case:
         assert GEN.outcome_name(result) == case["outcome"]
+    transcript = case["transcript"]
+    assert transcript[0]["http_range"] == f"bytes=-{TRAILER_LENGTH}"
+    if case.get("outcome") == "failed/identity":
+        rejected = result[1][1].hex()
+        assert transcript[-1]["served"] and transcript[-1]["block"] == rejected
+        assert rejected not in recorded_evidence
 
 
 def test_two_layouts_share_the_dataset_and_differ_in_identity() -> None:
