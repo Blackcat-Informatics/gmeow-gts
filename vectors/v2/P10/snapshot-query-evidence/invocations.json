@@ -1,0 +1,437 @@
+{
+  "name": "invocations",
+  "status": "derived from the text and composed from the authority and publication vectors; qualification of a proposal, not a conformance claim",
+  "note": "each entry names the vector row it reproduces by source and label. Authority rows pin the file by its SHA-256, its Git commit and its blob; the checker compares each row's inputs and expected outputs with that file. Publication rows pin the discovery file on main and are checked against it and its transport counts. An appended publication may follow a source history with no earlier snapshot. A withheld suffix is recorded by its requested length; the total length of the object is unknown until it is established, so no absolute offset is recorded. The authority file holds 29 derivations and 13 checkpoints; the rows of this file are examples selected from it, and they do not enumerate it.",
+  "cases": [
+    {
+      "name": "local-rebuild-base",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/local",
+      "inputs": {
+        "snapshot": "base",
+        "attestation": null,
+        "request_local_check": true
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "rebuilt",
+        "reason": "local_construction"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "local-rebuild-repaginated",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/local_repagination",
+      "inputs": {
+        "snapshot": "repaginated",
+        "attestation": null,
+        "request_local_check": true
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "rebuilt",
+        "reason": "local_construction"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "delegated-attested-base",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/delegated",
+      "inputs": {
+        "snapshot": "base",
+        "attestation": "base",
+        "request_local_check": false
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "attested",
+        "reason": "delegated"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "delegated-attested-repaginated",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/delegated_repagination",
+      "inputs": {
+        "snapshot": "repaginated",
+        "attestation": "repaginated",
+        "request_local_check": false
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "attested",
+        "reason": "delegated"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "manifest-only-delegated",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/manifest_only",
+      "inputs": {
+        "snapshot": "manifest-only",
+        "attestation": "base",
+        "request_local_check": false
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "attested",
+        "reason": "delegated"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "missing-pages-unestablished",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/missing_pages",
+      "inputs": {
+        "snapshot": "manifest-only",
+        "attestation": null,
+        "request_local_check": true
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "unestablished",
+        "reason": "reconstruction_unavailable"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "missing-pages-delegated",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/missing_pages_delegated",
+      "inputs": {
+        "snapshot": "manifest-only",
+        "attestation": "base",
+        "request_local_check": true
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "attested",
+        "reason": "delegated"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "ungranted-subset-refused",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/ungranted_subset",
+      "inputs": {
+        "snapshot": "layout",
+        "attestation": "layout",
+        "request_local_check": false
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "unestablished",
+        "reason": "unauthorized_certifier"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "withheld-manifest",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/withheld",
+      "inputs": {
+        "snapshot": "withheld",
+        "attestation": "base",
+        "request_local_check": false
+      },
+      "expected": {
+        "integrity": "unavailable",
+        "derivation": "unestablished",
+        "reason": "manifest_unavailable"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "substituted-manifest",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/substituted",
+      "inputs": {
+        "snapshot": "substituted",
+        "attestation": "base",
+        "request_local_check": false
+      },
+      "expected": {
+        "integrity": "mismatch",
+        "derivation": "unestablished",
+        "reason": "manifest_identity"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "unauthorized-certifier",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/unauthorized",
+      "inputs": {
+        "snapshot": "base",
+        "attestation": "publisher",
+        "request_local_check": false
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "unestablished",
+        "reason": "unauthorized_certifier"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "endorsed-fence-not-rechecked",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/endorsed_fence",
+      "inputs": {
+        "snapshot": "fence",
+        "attestation": "fence",
+        "request_local_check": false
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "attested",
+        "reason": "delegated"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "rechecked-fence-contradicted",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "derivations/rechecked_fence",
+      "inputs": {
+        "snapshot": "fence",
+        "attestation": "fence",
+        "request_local_check": true
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "contradicted",
+        "reason": "rebuild_mismatch"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "checkpoint-current",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "checkpoints/current",
+      "inputs": {
+        "state": "base",
+        "selected_release": 7,
+        "records": [
+          "r7"
+        ]
+      },
+      "expected": {
+        "freshness": "current",
+        "reason": "selected_state"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "checkpoint-historical",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "checkpoints/historical",
+      "inputs": {
+        "state": "base",
+        "selected_release": 8,
+        "records": [
+          "r7",
+          "r8"
+        ]
+      },
+      "expected": {
+        "freshness": "historical",
+        "reason": "earlier_release"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "checkpoint-replayed",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "checkpoints/replayed",
+      "inputs": {
+        "state": "base",
+        "selected_release": 8,
+        "records": [
+          "r7"
+        ]
+      },
+      "expected": {
+        "freshness": "unavailable",
+        "reason": "no_authorized_checkpoint"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "checkpoint-conflict",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "checkpoints/conflict",
+      "inputs": {
+        "state": "base",
+        "selected_release": 8,
+        "records": [
+          "r7",
+          "r8",
+          "fork8"
+        ]
+      },
+      "expected": {
+        "freshness": "conflict",
+        "reason": "conflicting_checkpoints"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "combined-historical-derivation",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "combined/historical_derivation",
+      "inputs": {
+        "derivation": "derivations/delegated",
+        "checkpoint": "checkpoints/historical"
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "attested",
+        "freshness": "historical"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "combined-current-contradiction",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "combined/current_contradiction",
+      "inputs": {
+        "derivation": "derivations/rechecked_fence",
+        "checkpoint": "checkpoints/current"
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "contradicted",
+        "freshness": "current"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "combined-unavailable-freshness",
+      "source": "snapshot-authority/cases.json",
+      "source_sha256": "b72372c504c70024913cd092353c7c7bb0a9ab6b0ad4aa0b813963aa74091f0e",
+      "row": "combined/unavailable_freshness",
+      "inputs": {
+        "derivation": "derivations/local",
+        "checkpoint": "checkpoints/replayed"
+      },
+      "expected": {
+        "integrity": "verified",
+        "derivation": "rebuilt",
+        "freshness": "unavailable"
+      },
+      "source_commit": "0ad152fde583e3086c24c5a68fb50b53440f4994",
+      "source_blob": "a2cbdf72e4f04af124165704c16663bd32164e0f"
+    },
+    {
+      "name": "publication-standalone",
+      "source": "snapshot-publication/discovery.json",
+      "source_sha256": "f9f32d518822613a6753c7a20d3c28d9b212d93cbd400a1946e18215411fb924",
+      "source_row": {
+        "case": "standalone"
+      },
+      "transport": {
+        "requests": 4,
+        "ranges": [
+          [
+            1800,
+            11
+          ],
+          [
+            1462,
+            338
+          ],
+          [
+            1009,
+            453
+          ],
+          [
+            615,
+            383
+          ]
+        ],
+        "manifest": "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc"
+      },
+      "expected": {
+        "publication": "committed by a closing segment and its verified root (QS-4)"
+      }
+    },
+    {
+      "name": "publication-after-append",
+      "source": "snapshot-publication/discovery.json",
+      "source_sha256": "f9f32d518822613a6753c7a20d3c28d9b212d93cbd400a1946e18215411fb924",
+      "source_row": {
+        "case": "after_append"
+      },
+      "transport": {
+        "requests": 4,
+        "ranges": [
+          [
+            4076,
+            11
+          ],
+          [
+            3738,
+            338
+          ],
+          [
+            3166,
+            572
+          ],
+          [
+            2772,
+            383
+          ]
+        ],
+        "manifest": "3682d4a2b41a8b66f0e0e0dddd45e3dea4ee568677e326b65c3f3a60a9843f65"
+      },
+      "expected": {
+        "publication": "committed by a closing segment and its verified root (QS-4)"
+      }
+    }
+  ]
+}
