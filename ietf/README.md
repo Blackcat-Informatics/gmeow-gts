@@ -15,7 +15,9 @@ The project publishes [Implementer Draft 1](https://github.com/Blackcat-Informat
 for public review. Cite the part, requirement or section and commit in feedback.
 [P6](../docs/v2/P6.md) uses hedged ML-DSA as the default composite signing mode, following the default of FIPS 204. It keeps an
 explicit deterministic mode for reproducible vectors and controlled deployments. The modes have the same signature format and
-verification procedure; a writer never falls back to deterministic signing after a random-source failure.
+verification procedure; a writer never falls back to deterministic signing after a random-source failure. A writer whose
+randomness is an approved platform CSPRNG that terminates the process on failure may end at that failure, and the process-fatal
+outcome is not reported to the caller; the file then keeps its last completely emitted frame (P6-30).
 
 [P2](../docs/v2/P2.md) and [P8](../docs/v2/P8.md) label registry version `2` as an intentional forward-looking suite. Its
 X-Wing meaning is pinned to the exact pre-standard revision `draft-connolly-cfrg-xwing-kem-11`; the stable GTS assignment does

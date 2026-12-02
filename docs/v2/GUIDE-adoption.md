@@ -541,8 +541,9 @@ the authority and custody that its own system supplies.
 
 A repeated deterministic signature of one key and subject has the same bytes. Repeated hedged signatures normally differ, but
 each remains a signature of the same subject and key. A writer still writes at most one record of an algorithm and key identifier
-on a frame (`P6`, "The signature record"). Failure to obtain hedging randomness is a signing error; the writer writes nothing and
-reports it instead of silently producing a deterministic signature.
+on a frame (`P6`, "The signature record"). A writer whose hedged signing fails writes nothing for that frame and never produces a deterministic signature
+instead. Where the randomness source is an approved platform CSPRNG that terminates the process on failure (`P6`, P6-30), that
+termination is the failure outcome: the file keeps its last completely emitted frame, and the writer's documentation states it.
 
 ### 7.2 Recipe units stay in their segment
 
