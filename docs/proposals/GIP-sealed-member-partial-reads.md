@@ -3,7 +3,7 @@
 
 # GIP for judging sealed member indexes on partial reads
 
-Decision status: `accepted`. This proposal replaces the layout judgment of a `sealed_members` frame, `P8-62` of
+Decision status: `proposed`. This proposal replaces the layout judgment of a `sealed_members` frame, `P8-62` of
 [P8](../v2/P8.md) section 8.3, for the accesses `whole` and `forward`, rewords the clause of `P8-44` on `first`,
 and amends the forward memory list of [P7](../v2/P7.md) section 3.8. It adds no finding code and no field of the
 result.
