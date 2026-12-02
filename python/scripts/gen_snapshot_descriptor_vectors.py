@@ -749,6 +749,28 @@ def cases() -> list[dict[str, object]]:
             "finding": "withheld",
         },
         {
+            "name": "withheld-page-accelerator-and-required",
+            "section": "P10 section 8.6, QS-14",
+            "note": (
+                "over one catalog and one withheld leaf, an accelerator label lookup "
+                "ignores the descriptor with the finding withheld and returns the "
+                "core result, and required discovery of class 5 without a "
+                "certificate reads that leaf, so it is incomplete with the finding "
+                "withheld"
+            ),
+            "segment": "segment.bin",
+            "key": LABEL_KEY,
+            "served": 5,
+            "withheld": "leaf of the key",
+            "accelerator": {
+                "outcome": "exact",
+                "rows": ["r1", "r2"],
+                "findings": ["withheld"],
+            },
+            "required": {"outcome": "incomplete", "findings": ["withheld"]},
+            "outcome": "incomplete",
+        },
+        {
             "name": "mask-clear-with-secondary",
             "section": "P10 section 8.6, QS-11",
             "note": (

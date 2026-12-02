@@ -272,6 +272,36 @@
    "withheld_attempts": 1
   },
   {
+   "accelerator": {
+    "findings": [
+     "withheld"
+    ],
+    "outcome": "exact",
+    "rows": [
+     "r1",
+     "r2"
+    ]
+   },
+   "key": [
+    1,
+    1,
+    1
+   ],
+   "name": "withheld-page-accelerator-and-required",
+   "note": "over one catalog and one withheld leaf, an accelerator label lookup ignores the descriptor with the finding withheld and returns the core result, and required discovery of class 5 without a certificate reads that leaf, so it is incomplete with the finding withheld",
+   "outcome": "incomplete",
+   "required": {
+    "findings": [
+     "withheld"
+    ],
+    "outcome": "incomplete"
+   },
+   "section": "P10 section 8.6, QS-14",
+   "segment": "segment.bin",
+   "served": 5,
+   "withheld": "leaf of the key"
+  },
+  {
    "failure": "catalog mask",
    "name": "mask-clear-with-secondary",
    "note": "the mask is clear while a required descriptor and its secondary entry serve class 3: no certificate can exist, and local verification rejects the catalog",

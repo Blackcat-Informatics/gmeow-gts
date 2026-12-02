@@ -406,6 +406,73 @@ def test_withheld_page_without_a_certificate_leaves_discovery_incomplete() -> No
     assert case["outcome"] == "incomplete"
 
 
+def test_one_withheld_page_is_ignored_by_an_accelerator_and_decides_required_mode() -> (
+    None
+):
+    case = CASE["withheld-page-accelerator-and-required"]
+    name, off = case["segment"], pin(case["segment"])["offset"]
+    key = bytes(case["key"])
+    leaf = next(
+        offset
+        for offset, frame in enumerate_frames(load(name)).items()
+        if frame["role"] == 2
+        and frame["body"][0] == 4
+        and frame["body"][1] == 0
+        and any(bytes(k) == key for k, _ in frame["body"][2])
+    )
+    withheld = frozenset({leaf})
+
+    def evaluated(**fields: object) -> dict:
+        snapshot = {"binding": "current"}
+        descriptor = {
+            "id": "D1",
+            "kind": 1,
+            "revision": 1,
+            "requirement": 2,
+            "serves": [2],
+            "coverage": 2,
+            "binding": "current",
+            "payload": "ok",
+            "verified": True,
+            "attested": False,
+            "candidates": [],
+            "witnesses": [],
+            "covers_query": False,
+        }
+        descriptor.update(fields.pop("descriptor", {}))
+        return evaluate(
+            {
+                "binding": "current",
+                "descriptors": [descriptor] if descriptor else [],
+                "query": {"class": "label_lookup"},
+                "core": "complete",
+                "core_rows": ROWS,
+                "disabled": [],
+                **fields,
+            },
+            {"current": snapshot},
+        )
+
+    # Accelerator: the lookup meets the withheld page and the descriptor is ignored.
+    reader, _, manifest = opened(name, withheld=withheld)
+    with pytest.raises(Withheld):
+        reader.lookup(off, manifest, key)
+    result = evaluated(invocation="accelerator", descriptor={"withheld": True})
+    assert result["outcome"] == case["accelerator"]["outcome"]
+    assert result["rows"] == case["accelerator"]["rows"] == ROWS
+    assert result["findings"] == case["accelerator"]["findings"]
+    # Required: discovery without a certificate reads the same page and is incomplete.
+    reader, _, manifest = opened(name, withheld=withheld)
+    with pytest.raises(Incomplete) as caught:
+        discover(reader, off, manifest, case["served"], None)
+    assert caught.value.args == (leaf, "withheld")
+    result = evaluated(invocation="required", discovery="withheld", descriptor={})
+    assert result["outcome"] == case["required"]["outcome"]
+    assert result["findings"] == case["required"]["findings"]
+    assert result["rows"] is None
+    assert case["outcome"] == "incomplete"
+
+
 def test_local_certification_returns_its_matches_within_an_exact_budget() -> None:
     case = CASE["set-bit-uncertified-exact-budget"]
     reader, source, manifest = opened(case["segment"], limit=case["request_limit"])

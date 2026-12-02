@@ -88,6 +88,7 @@ manifest locator of each segment and the expected results.
 | `clear-bit-verified-locally` | `absent` | without a certificate the reader reads every page once, certifies, then settles the bit |
 | `clear-bit-uncertified-over-budget` | `incomplete` | the local verification does not fit the limit: incomplete with the finding `certification` |
 | `uncertified-withheld-page` | `incomplete` | without a certificate a withheld page of the local verification leaves discovery incomplete with the finding `withheld` |
+| `withheld-page-accelerator-and-required` | `incomplete` | one withheld leaf: an accelerator ignores it with the finding `withheld` and returns the core result, and required discovery without a certificate is `incomplete` with the finding `withheld` |
 | `mask-clear-with-secondary` | `failed` | a clear bit over a served class: no certificate exists, local verification rejects the catalog |
 | `omitted-secondary-with-clear-bit` | `failed` | the class prefix alone finds nothing, so it cannot decide; local verification rejects the catalog |
 | `partial-secondary-with-set-bit` | `failed` | the class prefix alone finds one of two descriptors, so it cannot decide; local verification rejects the catalog |
