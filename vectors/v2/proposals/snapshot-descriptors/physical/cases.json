@@ -5,6 +5,9 @@
  "variants": [
   {
    "entries": 3,
+   "manifest_decoded": 86,
+   "manifest_digest": "d1726a7c6df589b7a47baab3aa81c46a473b0b3a1aadf3b3479cc2969b7e680c",
+   "manifest_length": 167,
    "manifest_offset": 963,
    "mask": 4,
    "pack": 1,
@@ -13,11 +16,25 @@
   },
   {
    "entries": 3,
+   "manifest_decoded": 86,
+   "manifest_digest": "f860902c4ccae869c90c91b7e44a4108a23bde91bc3e037e4753da5101d8234d",
+   "manifest_length": 167,
    "manifest_offset": 559,
    "mask": 4,
    "pack": 3,
    "segment": "segment-single-leaf.bin",
    "segment_bytes": 726
+  },
+  {
+   "entries": 3,
+   "manifest_decoded": 86,
+   "manifest_digest": "ff2a93f53bf4ecbbc948922b6ce96db20f22410d749d373003b3c64121b3a4b1",
+   "manifest_length": 167,
+   "manifest_offset": 963,
+   "mask": 20,
+   "pack": 1,
+   "segment": "segment-mask-empty.bin",
+   "segment_bytes": 1130
   }
  ]
 }

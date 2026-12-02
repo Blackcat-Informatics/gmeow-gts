@@ -288,7 +288,7 @@ def required_mask() -> int:
     return mask
 
 
-def build(pack: int = 1) -> tuple[bytes, dict[str, object]]:
+def build(pack: int = 1, extra_mask: int = 0) -> tuple[bytes, dict[str, object]]:
     """Write the segment with the given leaf packing (1 to 16 entries per leaf)."""
     if not 1 <= pack <= 16:
         raise ValueError("a leaf holds 1 to 16 entries")
@@ -339,15 +339,27 @@ def build(pack: int = 1) -> tuple[bytes, dict[str, object]]:
     # Eight fields: the seven fields of P10 section 6 and the catalog reference. The
     # families list is empty here: this vector exercises the catalog, not a conforming
     # P10 manifest, whose families are the separate P10 family tests.
-    arena.put(
-        [0, 1, digest("projection-root"), 3, 4, 0, [], [required_mask(), catalog]]
+    manifest = arena.put(
+        [
+            0,
+            1,
+            digest("projection-root"),
+            3,
+            4,
+            0,
+            [],
+            [required_mask() | extra_mask, catalog],
+        ]
     )
     segment = bytes(arena.data)
     return segment, {
         "pack": pack,
         "manifest_offset": manifest_at,
-        "mask": required_mask(),
+        "mask": required_mask() | extra_mask,
         "entries": len(entries),
+        "manifest_length": manifest.encoded,
+        "manifest_decoded": manifest.decoded,
+        "manifest_digest": manifest.digest.hex(),
     }
 
 
@@ -367,8 +379,12 @@ def main() -> None:
         ),
         "variants": [],
     }
-    for name, pack in (("segment.bin", 1), ("segment-single-leaf.bin", 3)):
-        segment, info = build(pack)
+    for name, pack, extra in (
+        ("segment.bin", 1, 0),
+        ("segment-single-leaf.bin", 3, 0),
+        ("segment-mask-empty.bin", 1, 1 << 4),
+    ):
+        segment, info = build(pack, extra)
         (OUT / name).write_bytes(segment)
         variants = doc["variants"]
         assert isinstance(variants, list)
