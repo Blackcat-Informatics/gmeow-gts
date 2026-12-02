@@ -41,9 +41,8 @@ first minimum, is a verified absence: no descriptor of that kind and revision is
 every entry in one leaf, so a catalog of at most 16 entries may be one leaf or several. A prefix scan of the secondary family proves the required list for a class: the mask bit for the class
 is checked first, so a class whose bit is clear reads only the manifest. A set bit with no secondary entry is a structure failure, not
 an absence. A page whose fence range overlaps the scanned prefix is read even when it holds no matching entry. The exact cost of a prefix scan is
-the number of intersecting pages visited, each read once, the manifest and root included. Unary non-root pages are legal, so this count
-is bounded by height plus the number of intersecting leaves only under the premise that every non-root internal page has at least two
-children. A catalog page holds no binding. Source state, variant and audience come from the authenticated enclosing publication selection, not
+the number of intersecting pages visited, each read once, the manifest and root included. Unary non-root pages are legal, so the count is not
+bounded by height and leaves alone: the exact count is the cost. A catalog page holds no binding. Source state, variant and audience come from the authenticated enclosing publication selection, not
 from the standalone layout bytes. A leaf descriptor
 inherits the binding of the manifest that the traversal authenticated: its source state, variant, audience and dataset are those of
 that manifest, and its manifest pin is that manifest's digest. A descriptor is accepted only when its binding and manifest pin match the
@@ -62,7 +61,7 @@ frame, item or finding boundary.
 **QM-9a (grammar).** The catalog entry and the descriptor payloads have the following grammar. Every array is definite-length.
 
 Certification of a catalog checks two properties. The mask is the exact union of the classes served by its required descriptors, and the
-secondary entries are exactly the projection of the primary requirements. Secondary keys and values are compared by resolved payload
+secondary entries are exactly the projection of the primary requirements. Secondary targets are compared by resolved payload
 identity (digest and decoded length), because relative distances can differ between packings. A shareable catalog can legitimately
 reopen under another binding. Stale detached authority, presented under a binding it does not describe, fails the full binding check.
 

@@ -36,6 +36,8 @@ MULTI, SINGLE, MASK_EMPTY = (
 )
 DOC = json.loads((PHYSICAL / "cases.json").read_text(encoding="utf-8"))
 LABEL_KEY = bytes([PRIMARY, 1, 1])
+# The located payload digest of the label descriptor in the two-leaf packing.
+LABEL_PAYLOAD = "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4"
 POSTINGS_PREFIX = bytes([SECONDARY, 3])
 CLASS_FIVE_PREFIX = bytes([SECONDARY, 5])
 
@@ -376,14 +378,16 @@ def test_scoped_evaluator_prunes_only_when_the_detached_authority_matches() -> N
     # authority's manifest or payload varies; the expected outcome is the whole query.
     reader, _, manifest = opened(MULTI)
     leaf, target = reader.lookup(pin(MULTI)["offset"], manifest, LABEL_KEY)
-    located_payload = bytes(target[3][0]).hex()
+    # The label payload digest is pinned here, so the authority below is not derived
+    # from the reader's own output.
+    assert bytes(target[3][0]).hex() == LABEL_PAYLOAD
     current = pin(MULTI)["digest"]
     bindings = {"current": {"manifest": current}}
     core_rows = ["r1", "r2"]
 
     def case(authority: dict) -> dict:
         attested = (
-            authority["manifest"] == current and authority["payload"] == located_payload
+            authority["manifest"] == current and authority["payload"] == LABEL_PAYLOAD
         )
         return {
             "binding": "current",
@@ -410,7 +414,7 @@ def test_scoped_evaluator_prunes_only_when_the_detached_authority_matches() -> N
             "disabled": [],
         }
 
-    same = evaluate(case({"manifest": current, "payload": located_payload}), bindings)
+    same = evaluate(case({"manifest": current, "payload": LABEL_PAYLOAD}), bindings)
     assert same == {
         "outcome": "exact",
         "value": None,
@@ -421,7 +425,7 @@ def test_scoped_evaluator_prunes_only_when_the_detached_authority_matches() -> N
         "upper_bound": None,
     }
     for authority in (
-        {"manifest": pin(SINGLE)["digest"], "payload": located_payload},
+        {"manifest": pin(SINGLE)["digest"], "payload": LABEL_PAYLOAD},
         {"manifest": current, "payload": "00" * 32},
     ):
         fallback = evaluate(case(authority), bindings)
