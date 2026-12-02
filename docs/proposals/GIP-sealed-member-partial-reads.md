@@ -113,8 +113,10 @@ A frame that breaks no condition is ADMITTED. Then `A` and the counting start be
 and `s` become `0`, and `S` is cleared. A frame that breaks the layout never becomes `A`.
 
 When `C` is present or `S` is set, the place or the cut of an admitted frame was not decided from the frames the
-reader holds; it is UNRESOLVED. An unresolved judgment is no claim: it gives no finding, adds nothing to the
-result, makes no claim of the frame checked, and is discarded when the judgment of that frame ends. When the
+reader holds; it is UNRESOLVED. An unresolved layout judgment is no claim: it gives no layout finding, adds nothing
+to the result, makes no claim that the layout of the frame was checked, and is discarded when the judgment of that
+frame ends. It does not suspend `P8-44` or the missing-run rule: a whole reader that opens every sealed frame under
+`K` still compares the claims of the admitted frame and still reports missing runs, even while `L` is present. When the
 neighbour is unresolved under `K` or unattributed, it stands after `A`, so `C` is present. When `C` is none and `S` is clear, the coverage is exactly the packs under `K` after `A`, all
 counted, and the cut is decided exactly as the unamended `P8-62` decides it. The second condition of CUT then
 restates the unamended condition that the coverage holds no pack; after NEIGHBOUR has passed, the neighbour is a
@@ -248,9 +250,12 @@ Replacement:
 > and `p` is below `A` or above `C`; or when its neighbour is not a pack under `K`, an unresolved sealed frame
 > under `K` or an unattributed sealed frame; or when `n` is at least `2` and `s` is at least `Nr + 1`; or when `C`
 > is none, `S` is clear and `n` is `0`. The frame is then opaque with `malformed`, lists no entry, is no member
-> index for `P8-44` and changes no value that this rule defines. A frame that does not break the layout is
+> index for `P8-44` and changes no run state of `K` that this rule defines (`A`, `U`, `n`, `s` and `S`). It still
+> becomes the neighbour of the next frame, as every ordinary frame does. A frame that does not break the layout is
 > ADMITTED: `A` becomes `o`, `U` becomes none and `S` is cleared, so that `n` and `s` count from `o`. An
-> admission while `C` is present or `S` is set gives no finding and makes no claim of the frame checked.
+> admission while `C` is present or `S` is set gives no layout finding and makes no claim that the layout of the
+> frame was checked; the claims of `P8-44` and the missing-run rule still apply to a reader that opens every sealed
+> frame under `K`.
 >
 > A reader that opens every sealed frame of a key index MUST also form the runs of `P8-45` from the packs it
 > opened, and MUST report, for each run whose last pack is not directly followed by an ordinary frame that is a
@@ -346,6 +351,8 @@ the missing-run findings of `P8-62`, the run checks of `P8-45`, or the reset at 
 segment. They have not been checked against a reference reader.
 
 Adoption requires physical fixtures: sealed segments, read through a real whole reader and a fragmented forward
-reader, that verify the distinctions above and the diagnostic precedence.
+reader, that verify the distinctions above and the diagnostic precedence. They include a whole read of a segment with an unattributed
+frame present, an admitted index and a bogus entry in that index, paired with the same segment read forward: the whole
+reader reports the failed claim of `P8-44`, and the forward reader gives no layout finding for the admission.
 This proposal names that requirement and does not supply those fixtures. The reader change waits for the adopted
 semantics, and the `P8` and `P7` text is not merged until the proposal process accepts it.
