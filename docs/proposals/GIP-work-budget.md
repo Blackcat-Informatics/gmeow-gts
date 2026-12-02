@@ -208,10 +208,13 @@ but it does not remove the deterministic debit from this invocation.
 them, including repetitions and caller order. P6 forms its canonical sets only after those debits. This proposal therefore
 narrows P6-13's result-invariance rule: `budget` or `cancelled` during tag 9 is an outcome of the raw invocation, and a list with
 duplicates can require more credit than another list that forms the same set. Once tag 9 succeeds, the verifier inputs stored in
-the result and every file-stage debit and semantic outcome depend only on the canonical P6 sets; P6-13 and P6-14 retain their
-order and repetition invariance there. Reordering one multiset does not change its total charge or the stage of a budget refusal,
-although it can change the caller-controlled cancellation observation point. P8's duplicate inputs remain invalid and retain
-their first-invalid-entry result.
+the result, the eligible file-stage operations, their charges and their semantic judgments depend only on the canonical P6 sets.
+P6-13 and P6-14 retain their order and repetition invariance for a complete result when both invocations have sufficient total
+credit, or for the file-stage trace when they enter it with equal remaining credits and matching cancellation observations. Equal
+initial credits do not imply equal remaining credits: an offered duplicate can consume enough tag-9 credit to cause a later
+file-stage `budget` refusal. Reordering one multiset does not change its total charge or the stage of a budget refusal, although
+it can change the caller-controlled cancellation observation point. P8's duplicate inputs remain invalid and retain their
+first-invalid-entry result.
 
 **Event sequence.** The debits of a read are made in the order of its events. The access determines which operations are eligible and the sequence in which they run (P7, "Access: the steps by access"); the formula of a given operation is fixed and does not depend on the access:
 
@@ -382,8 +385,9 @@ makes the sort. The LABEL-SORT and ALLOCATION-KEYS debits are separate debits of
 - L1 (L1-3 and the walk's limit), P7 (capacity, refusals and the reader's limit), P9 (the converter) and their conformance
   vectors change together. The cryptographic constants are those of this text; P8 and P6 refer to them and add no table.
 - P6-13's order and repetition invariance applies after the tag-9 raw-input schedule. A tag-9 `budget` or `cancelled` outcome can
-  differ between offered lists that normalize to the same P6 set; a successful read and its stored verifier inputs remain
-  canonical-set invariant.
+  differ between offered lists that normalize to the same P6 set, and their different remaining credits can cause different
+  later `budget` outcomes. A complete read with sufficient total credit, and file-stage judgments compared at equal remaining
+  credit, remain canonical-set invariant.
 
 ## Conformance vectors
 
@@ -427,8 +431,11 @@ what they must establish.
   failed. A duplicate segment key refuses before `recipient_keys` is scanned, and a duplicate recipient entry performs no key
   derivation at that entry.
 - P6 raw forms: permutations of one offered multiset have the same tag-9 total and the same `budget` stage; adding duplicate
-  entries increases the raw-input charge and can produce tag-9 `budget`. When tag 9 succeeds, permutations and repetitions that
-  form the same set give equal verifier inputs, file-stage debits and semantic results.
+  entries increases the raw-input charge and can produce tag-9 `budget`. One offered Ed25519 held key costs `10 + 12 = 22`;
+  offering it twice costs `20 + 20 + 12 = 52` after set normalization. With one tag-5 verification and initial credit `52`, the
+  singleton completes and the duplicate reaches tag 5 with zero remaining credit and refuses there. With sufficient total credit
+  both forms give equal verifier inputs, file-stage charge schedules and semantic results; with equal remaining credit at file
+  entry their file-stage traces are equal.
 - Converter: every L1 run outside compaction debits at tag 7 and the L1 run inside compaction debits at tag 8; exact-fit and
   one-unit-short vectors cover both tags.
 - Trusted keys: a read with the same `held_keys` and different `trusted_keys` of the same count gives the same debits. Different
