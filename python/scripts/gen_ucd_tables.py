@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Extract the Unicode 17.0.0 properties that the descriptor proposal section 5 pins.
+"""Extract the Unicode 17.0.0 properties that P10 section 8.6 pins.
 
 The descriptor tokenizer and label normalizer use these properties instead of the
 Python standard library, whose Unicode version (15.1) differs. The source files are

@@ -21,7 +21,7 @@ from _descriptor_evaluator import evaluate
 from gts.v2.frame import decode_frame
 from test_native_snapshot_vectors import CASES
 
-SNAPSHOT_FRAME = 19  # the native snapshot frame type of the proposal
+SNAPSHOT_FRAME = 19  # the native snapshot frame type of P10
 
 ROOT = Path(__file__).resolve().parents[2]
 PHYSICAL = ROOT / "vectors" / "v2" / "P10" / "snapshot-descriptors" / "physical"

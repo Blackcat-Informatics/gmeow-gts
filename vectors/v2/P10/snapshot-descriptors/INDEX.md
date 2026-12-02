@@ -49,6 +49,7 @@ manifest locator of each segment and the expected results.
 | `segment-mask-empty.bin` | a mask bit set for a class that has no secondary entry |
 | `segment-secondary-length.bin` | the secondary entry gives a decoded length that differs from the primary entry |
 | `segment-secondary-identity.bin` | the secondary entry gives a payload digest that differs from the primary entry |
+| `segment-secondary-missing.bin` | the secondary entries of the required descriptor are omitted |
 | `segment-secondary-coverage.bin` | the secondary entry gives a coverage that differs from the primary entry |
 
 | case | outcome | note |
@@ -60,9 +61,12 @@ manifest locator of each segment and the expected results.
 | `pruning-assertion-matches` | `exact` | an assertion that matches binding, manifest and payload prunes |
 | `stale-binding-manifest` | `exact` | an assertion for another manifest does not prune; the core result stands |
 | `stale-binding-source` | `exact` | an assertion for another source state does not prune |
+| `stale-binding-kind` | `exact` | an assertion for another kind does not prune |
 | `stale-binding-payload` | `exact` | an assertion for another payload does not prune |
-| `absence-below-first-minimum` | `absent` | a key below the first minimum of the verified root is a verified absence |
+| `absence-below-first-minimum` | `absent` | a key below the first minimum of the verified root is a verified absence; the key is `01 01 00`, below `01 01 01` |
 | `withheld-payload` | `incomplete` | a withheld payload leaves the lookup incomplete with the located digest still owed |
+| `mask-mismatch` | `failed` | certification rejects a mask that is not the union of the classes of required descriptors |
+| `projection-mismatch` | `failed` | certification rejects secondary entries that are not the projection of the primary entries |
 | `catalog-agrees` | `exact` | the secondary entry agrees with the primary entry |
 | `secondary-length-mismatch` | `failed` | certification rejects a decoded length that differs |
 | `secondary-coverage-mismatch` | `failed` | certification rejects a coverage that differs |
@@ -79,11 +83,24 @@ conformance rests on them.
 
 - A manifest whose arity is neither 7 nor 8 fails structure.
 - The optional eighth field of the set manifest of P10 section 9.
-- The limits of a catalog page: 1 to 16 children, strictly ascending keys, the 4,096-byte encoded and decoded cap and the
-  inherited fences.
+- The located-reference checks of a catalog child or payload: a positive backward distance and an encoded length that
+  fits before the leaf. The test reader does not apply them, and the vectors hold no reference that breaks them.
+- The admission of the encoded and decoded length of every body before it is fetched or allocated. The 4,096-byte cap
+  applies to catalog pages only, and no vector holds a page above it.
+- The other limits of a catalog page: 1 to 16 children, strictly ascending keys and the inherited fences.
 - A malformed table value, or a target of the wrong shape, fails structure.
+- A well-formed requirement, coverage or served-class value that the reader does not implement is unsupported. Only an
+  unimplemented kind and revision are covered, by the logical cases.
+- A descriptor payload that does not parse has the finding `payload`. The logical cases mark a payload as failed, and no
+  byte vector holds an unparsable payload. A payload pin that fails is covered by the altered-block test.
+- That a detached assertion covers the coverage law of the descriptor. The logical cases take the result of that check as
+  an input.
 - A payload whose nested located references are more than two deep.
-- Revision-1 normalization of kind 1 and kind 2 beyond the ASCII labels and tokens of the vectors: Normalization Form C,
-  the 512-byte cut, Final_Sigma and non-ASCII tokenization. The generator implements them from the pinned UCD table,
-  and no case compares a payload with an independent computation.
+- The content rules of the kind 1 payload: entries sorted by key then subject, one entry per subject and key, the
+  smallest label kept, White_Space collapse and trim, Normalization Form C, the 512-byte cut and Final_Sigma. The one
+  label payload of the vectors is not compared with an independent computation.
+- The content rules of the kind 2 payload: the split on scalar values that are not Alphabetic or General_Category N,
+  dropping runs of fewer than two scalar values, lowercasing, the empty scope list, and an unknown scope version covering
+  nothing. The one postings payload is not compared with an independent computation, and the postings descriptor is
+  unimplemented by the test reader.
 - Kinds 3 and 4 payloads.

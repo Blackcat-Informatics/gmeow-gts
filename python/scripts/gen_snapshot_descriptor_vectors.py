@@ -328,7 +328,9 @@ def build(
     """Write the segment with the given leaf packing (1 to 16 entries per leaf).
 
     A skew changes every secondary entry, so that it no longer agrees with its primary
-    entry on the payload identity, the decoded length or the coverage.
+    entry on the payload identity, the decoded length or the coverage. The skew
+    "missing" omits the secondary entries, so they are not the projection of the
+    primary entries.
     """
     if not 1 <= pack <= 16:
         raise ValueError("a leaf holds 1 to 16 entries")
@@ -340,7 +342,7 @@ def build(
         entries.append(
             (primary_key(kind, revision), requirement, coverage, serves, ref)
         )
-        if requirement == 1:
+        if requirement == 1 and skew != "missing":
             for served in serves:
                 entries.append(
                     (
@@ -515,6 +517,25 @@ def cases() -> list[dict[str, object]]:
             "findings": ["unverified"],
         },
         {
+            "name": "stale-binding-kind",
+            "section": "P10 section 8.6, QS-13",
+            "note": (
+                "an assertion that names another kind does not match the descriptor; "
+                "the core result stands"
+            ),
+            "segment": "segment.bin",
+            "binding": BINDING,
+            "authority": {
+                "binding": BINDING,
+                "segment": "segment.bin",
+                "kind": 2,
+                "revision": 1,
+            },
+            "outcome": "exact",
+            "used": [],
+            "findings": ["unverified"],
+        },
+        {
             "name": "stale-binding-payload",
             "section": "P10 section 8.6, QS-13",
             "note": (
@@ -540,7 +561,7 @@ def cases() -> list[dict[str, object]]:
                 "absence after the manifest and the root"
             ),
             "segment": "segment.bin",
-            "key": [0, 9, 9],
+            "key": [1, 1, 0],
             "requests": 2,
             "outcome": "absent",
         },
@@ -557,6 +578,28 @@ def cases() -> list[dict[str, object]]:
             "requests": 4,
             "withheld_attempts": 1,
             "outcome": "incomplete",
+        },
+        {
+            "name": "mask-mismatch",
+            "section": "P10 section 8.6, QS-12",
+            "note": (
+                "the mask sets the bit of a class that no required descriptor serves; "
+                "certification rejects the catalog"
+            ),
+            "segment": "segment-mask-empty.bin",
+            "outcome": "failed",
+            "failure": "catalog mask",
+        },
+        {
+            "name": "projection-mismatch",
+            "section": "P10 section 8.6, QS-12",
+            "note": (
+                "the secondary entries are not the projection of the primary entries "
+                "of required descriptors; certification rejects the catalog"
+            ),
+            "segment": "segment-secondary-missing.bin",
+            "outcome": "failed",
+            "failure": "catalog projection",
         },
         {
             "name": "catalog-agrees",
@@ -618,7 +661,8 @@ def main() -> None:
             "segment-secondary-length.bin and segment-secondary-identity.bin "
             "give the secondary entry a decoded length and a payload digest "
             "that differ from the primary entry, and segment-secondary-coverage.bin "
-            "gives it another coverage. "
+            "gives it another coverage. segment-secondary-missing.bin omits "
+            "the secondary entries of its required descriptor. "
             "The cases give the expected results."
         ),
         "cases": cases(),
@@ -631,6 +675,7 @@ def main() -> None:
         ("segment-secondary-length.bin", 1, 0, "length"),
         ("segment-secondary-identity.bin", 1, 0, "identity"),
         ("segment-secondary-coverage.bin", 1, 0, "coverage"),
+        ("segment-secondary-missing.bin", 1, 0, "missing"),
     ):
         segment, info = build(pack, extra, skew)
         (OUT / name).write_bytes(segment)

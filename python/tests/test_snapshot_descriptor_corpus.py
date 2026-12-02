@@ -110,6 +110,7 @@ def test_core_scan_reads_only_the_manifest_with_or_without_the_catalog() -> None
         "pruning-assertion-matches",
         "stale-binding-manifest",
         "stale-binding-source",
+        "stale-binding-kind",
         "stale-binding-payload",
     ],
 )
@@ -124,6 +125,7 @@ def test_assertion_prunes_only_when_binding_manifest_and_payload_match(
         authority["binding"] == selected
         and pin(authority["segment"])["digest"] == pin(case["segment"])["digest"]
         and payload == LABEL_PAYLOAD
+        and (authority.get("kind", 1), authority.get("revision", 1)) == (1, 1)
     )
     snapshot = {**selected, "manifest": pin(case["segment"])["digest"]}
     result = evaluate(
@@ -194,6 +196,8 @@ def test_catalog_that_agrees_certifies_on_both_packings() -> None:
 @pytest.mark.parametrize(
     "name",
     [
+        "mask-mismatch",
+        "projection-mismatch",
         "secondary-length-mismatch",
         "secondary-identity-mismatch",
         "secondary-coverage-mismatch",

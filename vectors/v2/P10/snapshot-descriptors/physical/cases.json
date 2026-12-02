@@ -139,6 +139,34 @@
      "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
      "variant": 1
     },
+    "kind": 2,
+    "revision": 1,
+    "segment": "segment.bin"
+   },
+   "binding": {
+    "audience": 1,
+    "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+    "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+    "variant": 1
+   },
+   "findings": [
+    "unverified"
+   ],
+   "name": "stale-binding-kind",
+   "note": "an assertion that names another kind does not match the descriptor; the core result stands",
+   "outcome": "exact",
+   "section": "P10 section 8.6, QS-13",
+   "segment": "segment.bin",
+   "used": []
+  },
+  {
+   "authority": {
+    "binding": {
+     "audience": 1,
+     "dataset": "aaef5ee30d205345b99e1baa8739490fd2b0ba1117f1994ad8dfe2d7c1d637b1",
+     "source": "06d3b87356975df54a5422495a26fe400d80d5b93c00b8b60b455c9a1d8d0201",
+     "variant": 1
+    },
     "payload": "0000000000000000000000000000000000000000000000000000000000000000",
     "segment": "segment.bin"
    },
@@ -160,9 +188,9 @@
   },
   {
    "key": [
-    0,
-    9,
-    9
+    1,
+    1,
+    0
    ],
    "name": "absence-below-first-minimum",
    "note": "a key below the first minimum of the verified root is a verified absence after the manifest and the root",
@@ -185,6 +213,22 @@
    "segment": "segment.bin",
    "withheld": "payload",
    "withheld_attempts": 1
+  },
+  {
+   "failure": "catalog mask",
+   "name": "mask-mismatch",
+   "note": "the mask sets the bit of a class that no required descriptor serves; certification rejects the catalog",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-mask-empty.bin"
+  },
+  {
+   "failure": "catalog projection",
+   "name": "projection-mismatch",
+   "note": "the secondary entries are not the projection of the primary entries of required descriptors; certification rejects the catalog",
+   "outcome": "failed",
+   "section": "P10 section 8.6, QS-12",
+   "segment": "segment-secondary-missing.bin"
   },
   {
    "name": "catalog-agrees",
@@ -219,7 +263,7 @@
   }
  ],
  "name": "snapshot-descriptors/physical",
- "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the native tiny dataset's six core families. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). segment-secondary-length.bin and segment-secondary-identity.bin give the secondary entry a decoded length and a payload digest that differ from the primary entry, and segment-secondary-coverage.bin gives it another coverage. The cases give the expected results.",
+ "note": "A segment written by the publication arena: the header, a label descriptor (kind 1), a postings descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the native tiny dataset's six core families. Two packings are written: segment.bin with one entry per leaf (height 2) and segment-single-leaf.bin with all entries in one leaf (height 1). segment-secondary-length.bin and segment-secondary-identity.bin give the secondary entry a decoded length and a payload digest that differ from the primary entry, and segment-secondary-coverage.bin gives it another coverage. segment-secondary-missing.bin omits the secondary entries of its required descriptor. The cases give the expected results.",
  "section": "P10 section 8.6",
  "status": "derived from the text",
  "variants": [
@@ -294,6 +338,18 @@
    "pack": 1,
    "segment": "segment-secondary-coverage.bin",
    "segment_bytes": 1281
+  },
+  {
+   "entries": 2,
+   "label_payload": "37a1fb937d30a72bafbf6529baec8641dcc23d8b2f911f7a42c1333a3496a6c4",
+   "manifest_decoded": 240,
+   "manifest_digest": "1c995d8b92048093b3497b62fb18ff93281a4a9a8932222b7f2a7b9d1184a8a3",
+   "manifest_length": 321,
+   "manifest_offset": 775,
+   "mask": 4,
+   "pack": 1,
+   "segment": "segment-secondary-missing.bin",
+   "segment_bytes": 1096
   }
  ]
 }
