@@ -71,7 +71,7 @@ from .record_fold import (
 )
 from .records import BlobReference, decode_bindings, decode_suppression
 from .rows import DecodedRows, QuadRow, Row
-from .signatures import SignatureVerifier
+from .signatures import HeldKey, SignatureVerifier
 from .terms import (
     BlankTerm,
     DecodedTerms,
@@ -1236,17 +1236,25 @@ def read_content(
     data: bytes,
     capacity: ContentCapacity = _DEFAULT_CAPACITY,
     *,
-    verifier: SignatureVerifier | None = None,
+    trusted_keys: Iterable[bytes] = (),
+    held_keys: Iterable[HeldKey] = (),
     first_and_second: bool = True,
     holds_reference_encoder: bool = False,
     budget: WorkBudget | None = None,
 ) -> ContentRead:
     """Read wire bytes and fold the supported graph and blob content.
 
+    ``trusted_keys`` and ``held_keys`` are the caller's typed verifier inputs of P6
+    3.3, as the caller offers them. The read canonicalizes them under the schedule of
+    tag 9 before it reads a byte of ``data`` (P7 2.2).
+
     ``budget`` holds the two credits of the read (P7 2.2). It defaults to a budget
     of the credits of ``capacity``. A debit that a credit cannot cover raises
     ``BudgetExhausted`` and an observed caller signal raises ``ReadCancelled``; the
-    read then has no result.
+    read then has no result. The signal is observed before every debit and at every
+    stage boundary: before tag 9, between tag 9 and the first file byte, before the
+    authentication and the own-fold labelling of each segment, before the labelling
+    of the file fold, before the canonical checks and before the result is returned.
 
     The result retains generation dispatch, damage, and graph states named by
     resolved bindings, and reports authentication and suppression separately.
@@ -1268,6 +1276,13 @@ def read_content(
             "holds_reference_encoder requires the reference encoder of P7 4.4: "
             "libzstd 1.5.7 on x86-64"
         )
+    if budget is None:
+        budget = WorkBudget(capacity.labelling_units, capacity.cryptographic_units)
+    budget.boundary()
+    verifier = SignatureVerifier(
+        trusted_keys=trusted_keys, held_keys=held_keys, budget=budget
+    )
+    budget.boundary()
     wire = read_wire(
         data,
         items_per_read=capacity.items_per_read,
@@ -1279,15 +1294,11 @@ def read_content(
     lineages = check_lineages(wire.segments)
     formed = FormedBudget(capacity.formed_bytes_per_read)
     blob_read = BlobRead(capacity.rebuilt_bytes_per_read)
-    if budget is None:
-        budget = WorkBudget(capacity.labelling_units, capacity.cryptographic_units)
     labelling_budget = FoldLabellingBudget(
         labelled_lines=capacity.labelled_lines,
         labelled_bytes_per_read=capacity.labelled_bytes_per_read,
         budget=budget,
     )
-    verifier = SignatureVerifier() if verifier is None else verifier
-    verifier.charge_inputs(budget)
     segments: dict[int, _SegmentContent] = {}
     coverage_observations: dict[int, SegmentCoverage] = {}
     blob_segments: list[BlobSegment | None] = []
@@ -1345,6 +1356,7 @@ def read_content(
             for position, reason in segment_content.opaque_reasons.items()
         )
         registry = opener.header.registry_version
+        budget.boundary()
         authenticity = authenticate_segment(
             opener.identifier,
             (
@@ -1414,6 +1426,7 @@ def read_content(
             for note in rebuilt.findings
         )
         if wire.item_limit_offset is None:
+            budget.boundary()
             report, canonical = _own_labelling(
                 wire,
                 ordinal,
@@ -1481,7 +1494,9 @@ def read_content(
             )
         )
     if not wire.segments or wire.item_limit_offset is not None:
+        budget.boundary()
         labelling_budget.flush_canonical()
+        budget.boundary()
         return ContentRead(
             wire,
             lineages,
@@ -1590,12 +1605,15 @@ def read_content(
         )
         for note in records.findings
     )
+    budget.boundary()
     labelled = (
         _label_fold(labelling_budget, file_size, graph, records, blobs, findings, None)
         if file_size_admitted
         else None
     )
+    budget.boundary()
     labelling_budget.flush_canonical()
+    budget.boundary()
     return ContentRead(
         wire,
         lineages,

@@ -18,19 +18,25 @@ from pathlib import Path
 import cbor2
 import pytest
 
+import gts.v2.content as content_module
+import gts.v2.signatures as signatures_module
 from gts.v2._conversion_output import ConversionCapacity
 from gts.v2.budget import (
     CANCELLED_ENCODING,
     CRYPTOGRAPHIC,
     LABELLING,
     UINT_MAX,
+    BudgetExhausted,
     BudgetRefusal,
     Debit,
+    ReadCancelled,
     WorkBudget,
     first_refusal,
     sort_charge,
 )
+from gts.v2.content import ContentCapacity, read_content
 from gts.v2.conversion import convert
+from gts.v2.signatures import HeldKey
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "gen_work_budget_vectors.py"
 sys.path.insert(0, str(_SCRIPT.parent))  # the script imports its sibling helper
@@ -212,3 +218,145 @@ def test_the_not_guaranteed_graph_stops_at_sampled_boundaries_as_its_ledger_says
         stop, _ = gen._read(raw, (credit, UINT_MAX), _NO_KEYS, readers=1)
         expected = first_refusal(ledger, (credit, UINT_MAX))
         assert (expected.encode() if expected else b"") == stop, credit
+
+
+def test_the_twin_lowering_case_reads_at_each_of_its_credits_as_it_states() -> None:
+    document = json.loads(
+        (_CORPUS / "P3" / "lowering-twins-one-component.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    (case,) = document["cases"]
+    raw = (_CORPUS / "P3" / case["input_file"]).read_bytes()
+    readers = _readers(case)
+    outcomes = case["result"]["reads_by_labelling_units"]
+    assert {c["labelling_units"] for c in case["capacities_read"]} == {
+        int(credit) for credit in outcomes
+    }
+    for credit, outcome in outcomes.items():
+        stop, _ = gen._read(raw, (int(credit), UINT_MAX), _NO_KEYS, readers=readers)
+        assert gen._outcome(stop) == outcome, credit
+    stop, result = gen._read(raw, (UINT_MAX, UINT_MAX), _NO_KEYS, readers=readers)
+    assert stop == b"" and result is not None
+    assert result.hex() == case["read_result"]
+
+
+@pytest.fixture
+def file_reads(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    """Record each start of the file stage of `read_content`, then let it run."""
+    started: list[bytes] = []
+    original = content_module.read_wire
+
+    def recording(data: bytes, **options: object):
+        started.append(data)
+        return original(data, **options)
+
+    monkeypatch.setattr(content_module, "read_wire", recording)
+    return started
+
+
+def _held_key() -> HeldKey:
+    document = json.loads(
+        (_CORPUS / "P7" / "read__budget__signature.json").read_text(encoding="utf-8")
+    )
+    (held,) = document["cases"][0]["read"]["held_keys"]
+    return HeldKey(bytes.fromhex(held[0]), held[1], bytes.fromhex(held[2]))
+
+
+def test_the_key_inputs_are_charged_before_the_first_file_byte(
+    file_reads: list[bytes],
+) -> None:
+    raw = (_CORPUS / "P7" / "read__budget__signature.bin").read_bytes()
+    with pytest.raises(BudgetExhausted) as stop:
+        read_content(
+            raw,
+            ContentCapacity(cryptographic_units=21),
+            held_keys=[_held_key()],
+        )
+    assert stop.value.refusal == BudgetRefusal(CRYPTOGRAPHIC, 9)
+    assert file_reads == []
+
+
+class _Hostile(bytes):
+    """A key whose logical length is 2^40 and that refuses every inspection."""
+
+    def __len__(self) -> int:
+        return 1 << 40
+
+    def _refuse(self, *_: object) -> object:
+        raise AssertionError("the entry was inspected before its debit")
+
+    __iter__ = __getitem__ = __bytes__ = __hash__ = __eq__ = __buffer__ = _refuse
+
+
+@pytest.mark.parametrize("list_name", ["trusted_keys", "held_keys"])
+def test_a_hostile_large_entry_is_refused_without_encoding_or_copying_it(
+    list_name: str, file_reads: list[bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_encoding(*_: object, **__: object) -> bytes:
+        raise AssertionError("an entry was encoded to measure it")
+
+    monkeypatch.setattr(signatures_module.cbor2, "dumps", no_encoding)
+    entry = (
+        _Hostile(b"")
+        if list_name == "trusted_keys"
+        else HeldKey(bytes(32), 1, _Hostile(b""))
+    )
+    with pytest.raises(BudgetExhausted) as stop:
+        read_content(
+            b"",
+            ContentCapacity(cryptographic_units=1 << 30),
+            **{list_name: [entry]},
+        )
+    assert stop.value.refusal == BudgetRefusal(CRYPTOGRAPHIC, 9)
+    assert file_reads == []
+
+
+class _Signal:
+    """A caller's signal that turns on at a chosen observation or file event."""
+
+    def __init__(self, at: int | None = None, after_file: list[bytes] | None = None):
+        self.at = at
+        self.after_file = after_file
+        self.observations = 0
+
+    def __call__(self) -> bool:
+        self.observations += 1
+        if self.after_file is not None:
+            return bool(self.after_file)
+        return self.at is not None and self.observations >= self.at
+
+
+def _read_signalled(raw: bytes, signal: _Signal) -> None:
+    budget = WorkBudget(UINT_MAX, UINT_MAX, cancelled=signal, record=True)
+    read_content(raw, ContentCapacity(), budget=budget)
+
+
+def test_a_signal_before_tag_9_ends_the_read_before_the_file(
+    file_reads: list[bytes],
+) -> None:
+    with pytest.raises(ReadCancelled):
+        _read_signalled(b"", _Signal(at=1))
+    assert file_reads == []
+
+
+def test_a_signal_at_the_boundary_after_an_empty_tag_9_ends_the_read(
+    file_reads: list[bytes],
+) -> None:
+    # Empty lists: the boundary before tag 9, the two ordering debits of zero units,
+    # then the boundary between tag 9 and the first file byte, which debits nothing.
+    with pytest.raises(ReadCancelled):
+        _read_signalled(b"", _Signal(at=4))
+    assert file_reads == []
+    _read_signalled(b"", _Signal())
+    assert file_reads == [b""]
+
+
+def test_a_signal_at_a_stage_boundary_with_no_debit_ends_the_read(
+    file_reads: list[bytes],
+) -> None:
+    # An empty input makes no debit after tag 9; only its stage boundaries observe.
+    signal = _Signal(after_file=file_reads)
+    with pytest.raises(ReadCancelled):
+        _read_signalled(b"", signal)
+    assert file_reads == [b""]

@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -13,7 +13,7 @@ from blake3 import blake3
 
 from .content import ContentCapacity, ContentRead, read_content
 from .read_encoding import encode_file
-from .signatures import SignatureVerifier
+from .signatures import HeldKey
 from .typed_file import file_result
 
 type Decision = Literal["accepted", "rejected", "refused"]
@@ -150,7 +150,8 @@ def evaluate_secure_acceptance(
     expected_checkpoint: bytes,
     *,
     capacity: ContentCapacity | None = None,
-    verifier: SignatureVerifier | None = None,
+    trusted_keys: Iterable[bytes] = (),
+    held_keys: Iterable[HeldKey] = (),
     first_and_second: bool = True,
     holds_reference_encoder: bool = False,
 ) -> SecureAcceptanceResult:
@@ -171,7 +172,8 @@ def evaluate_secure_acceptance(
         read = read_content(
             data,
             read_capacity,
-            verifier=verifier,
+            trusted_keys=trusted_keys,
+            held_keys=held_keys,
             first_and_second=first_and_second,
             holds_reference_encoder=holds_reference_encoder,
         )

@@ -9,13 +9,17 @@ P7 2 states a capacity of eleven fields: the field `cryptographic_units` follows
 refuses every labelling. This script rewrites every recorded capacity of the corpus to
 the eleven-field form with both credits at `2^64 - 1`, the credit that no read of the
 corpus can exhaust, and encodes again every recorded `read_result`, `answer` and list of
-nested results that carries it. A digest of a forward read that equals the digest of the
-case's own `read_result` follows it; any other such digest covers a result that no
-engine here produces, and it keeps the value that the ten-field capacity gave it.
+nested results that carries it. A digest of a forward read that equals the digest of one
+of the case's own recorded results in its ten-field form follows that result to its
+eleven-field form; any other such digest covers a result that no engine here produces,
+and it keeps the value that the ten-field capacity gave it.
 
 The rewrite is a pure substitution inside the capacity record. Each record is decoded,
 encoded again unchanged and compared with its own bytes before it is changed, so a
-record that does not encode back to itself stops the run. The script is idempotent.
+record that does not encode back to itself stops the run. A capacity that already has
+eleven fields, or a capacity object that already names `cryptographic_units`, is left
+as it is, so a deliberate credit of `0` stays `0` and the script is idempotent: a second
+run changes nothing.
 
     python scripts/migrate_work_budget_capacity.py [--check]
 """
@@ -125,12 +129,14 @@ class Migration:
 
     @staticmethod
     def _capacity_object(value: dict[str, object]) -> dict[str, object]:
+        if "cryptographic_units" in value:
+            return value
         out: dict[str, object] = {}
         for name, field in value.items():
             if name == "labelling_units":
                 out[name] = UINT_MAX if field == 0 else field
-                out["cryptographic_units"] = value.get("cryptographic_units", UINT_MAX)
-            elif name != "cryptographic_units":
+                out["cryptographic_units"] = UINT_MAX
+            else:
                 out[name] = field
         return out
 
@@ -159,16 +165,40 @@ def _follow(node: object, old: str, new: str) -> object:
     return node
 
 
+def _ten_field(record: list[object]) -> list[object] | None:
+    """Return the ten-field form that the migration gave ``record``, if it has one."""
+    capacity = record[3]
+    assert isinstance(capacity, list)
+    if len(capacity) != 11 or capacity[3] != UINT_MAX:
+        return None
+    labelling = 0 if capacity[2] == UINT_MAX else capacity[2]
+    return [*record[:3], [*capacity[:2], labelling, *capacity[4:]], *record[4:]]
+
+
 def _case(migration: Migration, case: object) -> object:
+    """Migrate one case, and follow every digest of one of its recorded results.
+
+    A digest follows a recorded result whether or not this run changed it: the digest
+    of the ten-field form becomes the digest of the eleven-field form, so a digest
+    that an earlier run left behind is refreshed too.
+    """
     if not isinstance(case, dict):
         return migration.node(case)
     moved = migration.node(case)
     assert isinstance(moved, dict)
-    before, after = case.get("read_result"), moved.get("read_result")
-    if isinstance(before, str) and isinstance(after, str) and before != after:
-        old = hashlib.sha256(bytes.fromhex(before)).hexdigest()
+    for key in sorted(READ_RESULT_KEYS):
+        after = moved.get(key)
+        if not isinstance(after, str) or len(after) % 2:
+            continue
+        value = _stable(bytes.fromhex(after))
+        if not _is_read_result(value):
+            continue
+        prior = _ten_field(value)  # type: ignore[arg-type]
+        if prior is None:
+            continue
+        old = hashlib.sha256(_encode(prior)).hexdigest()
         new = hashlib.sha256(bytes.fromhex(after)).hexdigest()
-        return _follow(moved, old, new)
+        moved = _follow(moved, old, new)  # type: ignore[assignment]
     return moved
 
 

@@ -27,7 +27,7 @@ from gts.v2.secure_acceptance import (
     _evaluate_secure_observation,
     _SecureObservation,
 )
-from gts.v2.signatures import HeldKey, SignatureVerifier
+from gts.v2.signatures import HeldKey
 
 VECTORS = Path(__file__).resolve().parents[2] / "vectors" / "v2"
 KEY_A = bytes.fromhex(
@@ -54,7 +54,7 @@ def _policy(
 
 def _reader_config(
     read_result: list[object],
-) -> tuple[ContentCapacity, SignatureVerifier]:
+) -> tuple[ContentCapacity, dict[str, object]]:
     recorded = read_result[3]
     assert isinstance(recorded, list)
     inputs = read_result[5]
@@ -72,11 +72,11 @@ def _reader_config(
         labelling_units=recorded[2],
         cryptographic_units=recorded[3],
     )
-    verifier = SignatureVerifier(
+    keys = dict(
         trusted_keys=trusted,
         held_keys=[HeldKey(*key) for key in held],
     )
-    return capacity, verifier
+    return capacity, keys
 
 
 def _recorded_counted_positions(
@@ -148,14 +148,14 @@ def evaluate_secure_acceptance(
 def test_complete_exact_checkpoint_and_two_required_signers_are_accepted() -> None:
     data, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
     policy = _policy(KEY_A, KEY_B)
-    capacity, verifier = _reader_config(read_result)
+    capacity, keys = _reader_config(read_result)
 
     result = evaluate_candidate(
         data,
         policy,
         secure_acceptance_checkpoint(data, policy),
         capacity=capacity,
-        verifier=verifier,
+        **keys,
     )
 
     assert result.decision == "accepted"
@@ -170,18 +170,18 @@ def test_complete_exact_checkpoint_and_two_required_signers_are_accepted() -> No
 
 def test_counted_positions_keep_index_ordinal_gap_before_commit() -> None:
     data, read_result = _case("P1", "resync-cosigned-not-scanned")
-    capacity, verifier = _reader_config(read_result)
+    capacity, keys = _reader_config(read_result)
 
-    read = read_content(data, capacity, verifier=verifier)
+    read = read_content(data, capacity, **keys)
 
     assert _counted_positions(read) == ((0, 1, 3),)
 
 
 def test_counted_positions_exclude_frame_without_effective_identifier() -> None:
     data, read_result = _case("P1", "identifier-ill-typed-identity-ill-typed")
-    capacity, verifier = _reader_config(read_result)
+    capacity, keys = _reader_config(read_result)
 
-    read = read_content(data, capacity, verifier=verifier)
+    read = read_content(data, capacity, **keys)
 
     assert _counted_positions(read) == ((0, 1, 2),)
 

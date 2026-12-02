@@ -1,7 +1,7 @@
 {
  "name": "read/budget/one-quad",
  "status": "built and matches",
- "note": "a fold of one quad with a blank subject, read with the labelling credit 0, 54, 55, 109 and 110: its own fold debits 55 units at stage 3 and the fold of the file 55 at stage 4; 54 stops the first run at its final certificate debit with 5 units left, 55 spends the credit on the first run and stops the second at its first debit, 109 stops the second run at its last debit, and 110 reads",
+ "note": "a fold of one quad with a blank subject, read with the labelling credit 0, 54, 55, 109 and 110: its own fold debits 55 units at stage 3 and the fold of the file 55 at stage 4; with 54 the walk of the first run completes at 49 and its canonical line sequence debit of 6 fails with 5 units left, 55 spends the credit on the first run and stops the second at its first debit, 109 stops the second run at its last debit, and 110 reads",
  "section": "P7 2.2, L1 8.6",
  "cases": [
   {

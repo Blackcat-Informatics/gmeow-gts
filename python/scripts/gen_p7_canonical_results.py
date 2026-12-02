@@ -46,7 +46,7 @@ from gen_p6_read_results import _CAPACITY_ORDER, _capacity
 from gts.v2._zstd import reference_encoder_available
 from gts.v2.content import read_content
 from gts.v2.read_encoding import encode_file
-from gts.v2.signatures import HeldKey, SignatureVerifier
+from gts.v2.signatures import HeldKey
 from gts.v2.typed_file import file_result
 
 P7_DIR = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P7"
@@ -124,17 +124,15 @@ def rebuild(folder: Path, label: str, case: dict) -> str:
     holds = _refuse(label, case, record)
     readers, registry_version, profiles, recorded_capacity, marks, inputs, _ = record
     counts = case["capacity"]
-    if list(recorded_capacity[:9]) != [counts[name] for name in _CAPACITY_ORDER]:
+    if list(recorded_capacity[:10]) != [counts[name] for name in _CAPACITY_ORDER]:
         raise ValueError(f"{label}: the record's capacity differs from the case's")
     trusted, held = inputs
-    verifier = SignatureVerifier(
-        trusted_keys=trusted, held_keys=[HeldKey(*key) for key in held]
-    )
     raw = (folder / case["input_file"]).read_bytes()
     read = read_content(
         raw,
         _capacity(case),
-        verifier=verifier,
+        trusted_keys=trusted,
+        held_keys=[HeldKey(*key) for key in held],
         first_and_second=readers == 2,
         holds_reference_encoder=holds,
     )

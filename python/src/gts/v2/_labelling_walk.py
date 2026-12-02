@@ -65,7 +65,6 @@ class _Budget:
 class _Walked:
     call: Call
     maps: tuple[_Permutation, ...]
-    exact_attaining: bool
 
 
 type _WalkStep = Generator[RefinedComponent, _Walked, _Walked]
@@ -128,7 +127,8 @@ class _ComponentWalk:
         known: list[_Permutation] = []
         orbits = TwinClasses()
         best: _Walked | None = None
-        best_vertex = target[0]
+        # The explored children whose certificate equals the best so far.
+        tied: list[bytes] = []
         for vertex in target:
             # An orbit representative is always its least source identifier.
             if orbits.representative(vertex) != vertex:
@@ -170,15 +170,25 @@ class _ComponentWalk:
                 witnesses.append(result.call)
             self._add_maps(result.maps, free, target_nodes, orbits, known)
             self._merge_twins(target, orbits)
-            if best is None or compare_certificates(result.call, best.call) < 0:
-                best, best_vertex = result, vertex
+            comparison = (
+                -1 if best is None else compare_certificates(result.call, best.call)
+            )
+            if comparison < 0:
+                best, tied = result, [vertex]
+            elif comparison == 0:
+                tied.append(vertex)
         assert best is not None
-        root = orbits.representative(best_vertex)
-        attaining = sum(orbits.representative(vertex) == root for vertex in target)
+        # The attaining set is the union of the orbits of the explored attaining
+        # children (L1 10.1, Lemma M). Every member of the target cell is explored or
+        # in the orbit of an explored child, so the count is exact at every size of
+        # the call, including above 2,048 free nodes, where a witness that the cap
+        # does not keep names no map and two attaining children can stay in separate
+        # orbits. The count uses only the comparisons the walk has already made.
+        roots = {orbits.representative(vertex) for vertex in tied}
+        attaining = sum(orbits.representative(vertex) in roots for vertex in target)
         return _Walked(
             replace(best.call, target_size=len(target), attaining=attaining),
             tuple(known),
-            best.exact_attaining and (len(free) <= 2048 or attaining == len(target)),
         )
 
     def _fix(
@@ -228,9 +238,7 @@ class _ComponentWalk:
                 fix_units + split_units,
                 weight=weight,
             )
-            return _Walked(
-                call, _carried(nested), all(item.exact_attaining for item in nested)
-            )
+            return _Walked(call, _carried(nested))
 
     def _test_twins(self, target: tuple[bytes, ...]) -> None:
         first = target[0]
@@ -293,18 +301,9 @@ def walk(
         budget.source = _smallest_source(search.top)
         budget.nodes = dimensions.blank_nodes
         result = _ComponentWalk(search, budget).run()
-        completed.append(
-            (search, dimensions, diagnostic, result.call, result.exact_attaining)
-        )
-    # A witness cap can hide some attaining children in a large call. Finish
-    # their classification after every charge has cleared the limit.
+        completed.append((search, dimensions, diagnostic, result.call))
     components = [
-        certified_component(
-            call if exact_attaining else search.solve(),
-            search.top,
-            dimensions,
-            diagnostic,
-        )
-        for search, dimensions, diagnostic, call, exact_attaining in completed
+        certified_component(call, search.top, dimensions, diagnostic)
+        for search, dimensions, diagnostic, call in completed
     ]
     return order_components(components), budget.units

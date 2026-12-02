@@ -33,7 +33,7 @@ import cbor2
 
 from gts.v2.content import ContentCapacity, read_content
 from gts.v2.read_encoding import encode_file
-from gts.v2.signatures import HeldKey, SignatureVerifier
+from gts.v2.signatures import HeldKey
 from gts.v2.typed_file import file_result
 
 P6_DIR = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P6"
@@ -140,11 +140,14 @@ def rebuild(folder: Path, case: dict) -> str:
         )
     capacity = _capacity(case)
     trusted, held = inputs
-    verifier = SignatureVerifier(
-        trusted_keys=trusted, held_keys=[HeldKey(*key) for key in held]
-    )
     raw = (folder / case["input_file"]).read_bytes()
-    read = read_content(raw, capacity, verifier=verifier, first_and_second=readers == 2)
+    read = read_content(
+        raw,
+        capacity,
+        trusted_keys=trusted,
+        held_keys=[HeldKey(*key) for key in held],
+        first_and_second=readers == 2,
+    )
     file = encode_file(file_result(read, raw, capacity))
     rebuilt = [
         readers,

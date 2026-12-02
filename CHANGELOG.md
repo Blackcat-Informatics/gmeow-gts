@@ -22,8 +22,10 @@ Package release numbers below identify the software being released.
   charges fixed by the text, a typed refusal `budget` or `cancelled` in place of a result, and a converter that debits the
   labelling credit. The capacity record gains `cryptographic_units`, and the corpus capacity records carry it. The Python
   reference engine implements the labelling credit (stage tags 3, 4, 6, 7 and 8), the signature-verification charge (tag 5) and
-  the verifier key-input charges (tag 9) for held and trusted keys. No other engine implements them yet; the sealed-frame charges
-  (tags 1 and 2), forward reading and sparse reading are specified and no engine of this repository implements them.
+  the verifier key-input charges (tag 9) for held and trusted keys. Its `read_content` and `evaluate_secure_acceptance` take the
+  caller's `trusted_keys` and `held_keys` as offered, in place of a prepared verifier, and charge them before the first byte of
+  the file. No other engine implements the charges yet; the sealed-frame charges (tags 1 and 2), forward reading and sparse
+  reading are specified and no engine of this repository implements them.
 - Registry version `2` is labelled as an intentional forward-looking suite pinned to
   `draft-connolly-cfrg-xwing-kem-11`. P2 defines the comparison with a future final X-Wing specification: exact equivalence can
   be documented in place, while any difference requires a new registry version and leaves version `2` semantics unchanged.

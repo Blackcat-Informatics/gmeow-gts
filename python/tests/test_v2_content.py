@@ -34,7 +34,7 @@ from gts.v2.read_encoding import encode_file
 from gts.v2.reader import read_wire
 from gts.v2.rebuild import unit_digest
 from gts.v2.rows import QuadRow, encode_rows
-from gts.v2.signatures import HeldKey, SignatureVerifier
+from gts.v2.signatures import HeldKey
 from gts.v2.terms import IriTerm, TypedValueTerm, ValueReference, encode_terms
 from gts.v2.writer import SegmentWriter
 
@@ -345,6 +345,7 @@ _INDEX_REASONS = {
         "index-each-claim",
         "index-nonterminal-claims",
         "index-opaque-covered",
+        "index-labelling-refused",
         "index-after-stop",
         "index-last-unfolded",
         "index-absent-equal",
@@ -1046,10 +1047,8 @@ def test_signature_coverage_authentication_and_visibility(part: str, name: str) 
             stored, decoded, total_decoded, items, rebuilt, formed
         )
         trusted, held = report[5]
-        verifier = SignatureVerifier(
-            trusted_keys=trusted, held_keys=(HeldKey(*key) for key in held)
-        )
-        result = read_content(raw, capacity, verifier=verifier)
+        keys = dict(trusted_keys=trusted, held_keys=(HeldKey(*key) for key in held))
+        result = read_content(raw, capacity, **keys)
         assert result.visibility is not None
         kind, *counts = report[-1][4]
         assert result.visibility.complete == (kind == 1)

@@ -19,6 +19,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 
 import cbor2
 
@@ -40,11 +41,13 @@ from gts.v2.content import ContentCapacity, read_content
 from gts.v2.conversion import convert
 from gts.v2.read_encoding import encode_file
 from gts.v2.rows import QuadRow, encode_rows
-from gts.v2.signatures import HeldKey, SignatureVerifier
+from gts.v2.signatures import HeldKey
 from gts.v2.terms import BlankTerm, IriTerm, encode_terms
 from gts.v2.typed_file import file_result
 from gts.v2.writer import SegmentWriter
 
+P3 = CORPUS / "P3"
+P5 = CORPUS / "P5"
 P6 = CORPUS / "P6"
 P7 = CORPUS / "P7"
 P9 = CORPUS / "P9"
@@ -112,19 +115,25 @@ def _read(
     *,
     readers: int,
     signalled: bool = False,
+    capacity: ContentCapacity | None = None,
 ) -> tuple[bytes, bytes | None]:
-    """Return the stop encoding and the result encoding of one read; one is None."""
+    """Return the stop encoding and the result encoding of one read; one is None.
+
+    ``capacity`` gives the other fields of the capacity; its credits are ``credits``.
+    """
     trusted, held = keys
-    capacity = _capacity(*credits)
+    capacity = replace(
+        capacity or ContentCapacity(),
+        labelling_units=credits[0],
+        cryptographic_units=credits[1],
+    )
     budget = WorkBudget(*credits, cancelled=(lambda: True) if signalled else None)
     try:
-        verifier = SignatureVerifier(
-            trusted_keys=trusted, held_keys=held, budget=budget
-        )
         read = read_content(
             raw,
             capacity,
-            verifier=verifier,
+            trusted_keys=trusted,
+            held_keys=held,
             first_and_second=readers == 2,
             budget=budget,
         )
@@ -153,11 +162,11 @@ def _read(
 def _ledger(raw: bytes, keys: Keys, readers: int):
     trusted, held = keys
     budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
-    verifier = SignatureVerifier(trusted_keys=trusted, held_keys=held, budget=budget)
     read_content(
         raw,
         ContentCapacity(),
-        verifier=verifier,
+        trusted_keys=trusted,
+        held_keys=held,
         first_and_second=readers == 2,
         budget=budget,
     )
@@ -251,13 +260,108 @@ def one_quad(out: Output) -> None:
             "note": (
                 "a fold of one quad with a blank subject, read with the labelling "
                 "credit 0, 54, 55, 109 and 110: its own fold debits 55 units at stage "
-                "3 and the fold of the file 55 at stage 4; 54 stops the first run at "
-                "its final certificate debit with 5 units left, 55 spends the credit "
+                "3 and the fold of the file 55 at stage 4; with 54 the walk of the "
+                "first run completes at 49 and its canonical line sequence debit of 6 "
+                "fails with 5 units left, 55 spends the credit "
                 "on the first run and stops the second at its first debit, 109 stops "
                 "the second run at its last debit, and 110 reads"
             ),
             "section": "P7 2.2, L1 8.6",
             "cases": cases,
+        },
+    )
+
+
+def _outcome(stop: bytes) -> str:
+    """Name the outcome of one read in the plain values of a `result`."""
+    if not stop:
+        return "labelled"
+    _, resource, stage = cbor2.loads(stop)
+    name = "labelling" if resource == LABELLING else "cryptographic"
+    return f"budget {name} stage {stage}"
+
+
+def lowering_twins(out: Output) -> None:
+    """State the P3 twin-lowering case under the labelling credit of the read.
+
+    Its reads are made with the credits on both sides of the labelling total of the
+    input and with the unlimited credit, which the case's own capacity holds.
+    """
+    name = "P3/lowering-twins-one-component.json"
+    document = json.loads((CORPUS / name).read_text(encoding="utf-8"))
+    (case,) = document["cases"]
+    raw = (P3 / case["input_file"]).read_bytes()
+    readers = cbor2.loads(bytes.fromhex(case["read_result"]))[0]
+    ledger = _ledger(raw, ((), ()), readers)
+    total = sum(d.units for d in ledger if d.resource == LABELLING)
+    credits = (total - 1, total, UINT_MAX)
+    outcomes: dict[str, str] = {}
+    for credit in credits:
+        stop, _ = _read(raw, (credit, UINT_MAX), ((), ()), readers=readers)
+        expected = first_refusal(ledger, (credit, UINT_MAX))
+        assert (expected.encode() if expected else b"") == stop, credit
+        outcomes[str(credit)] = _outcome(stop)
+    assert outcomes[str(total - 1)].startswith("budget")
+    capacity = dict(case["capacity"])
+    assert {k: v for k, v in capacity.items() if not k.endswith("_units")} == {
+        k: v
+        for k, v in _capacity_json(ContentCapacity()).items()
+        if not k.endswith("_units")
+    }
+    stop, result = _read(raw, (UINT_MAX, UINT_MAX), ((), ()), readers=readers)
+    assert not stop and result is not None
+    case["read_result"] = result.hex()
+    case["capacity"] = _capacity_json(ContentCapacity())
+    case["capacities_read"] = [
+        _capacity_json(_capacity(credit, UINT_MAX)) for credit in credits
+    ]
+    case["result"]["reads_by_labelling_units"] = outcomes
+    out.put_json(name, document)
+
+
+def index_labelling_refused(out: Output) -> None:
+    """Restate the P5 case of a closing index over a fold that the labelling refuses.
+
+    The refusal is `refusal_size`: the read's `labelled_lines` is below the size of the
+    fold, so no content digest exists and neither the digest nor the statistics of the
+    index are compared.
+    """
+    stem = "index-labelling-refused"
+    raw = (P5 / f"{stem}.bin").read_bytes()
+    out.put(f"P5/{stem}.bin", raw)
+    capacity = ContentCapacity(labelled_lines=1)
+    read = read_content(raw, capacity)
+    refused = [f for f in read.findings if f.code == "labelling_refused"]
+    # Once in the segment's list (the own fold) and once in the file's list.
+    assert [(f.segment, f.reason) for f in refused] == [
+        (0, "refusal_size"),
+        (None, "refusal_size"),
+    ], refused
+    assert not any(f.code == "index_claim_failed" for f in read.findings)
+    stop, result = _read(
+        raw, (UINT_MAX, UINT_MAX), ((), ()), readers=1, capacity=capacity
+    )
+    assert not stop and result is not None
+    case_capacity = _capacity_json(capacity)
+    out.put_json(
+        f"P5/{stem}.json",
+        {
+            "name": stem,
+            "status": "built and matches",
+            "note": (
+                "a last index over the Paley graph on 13 vertices read with "
+                "labelled_lines 1, below the size of its fold: labelling_refused "
+                "with refusal_size once for the segment and once for the file, no "
+                "index_claim_failed; statistics and content_digest are unverified"
+            ),
+            "cases": [
+                {
+                    "label": "",
+                    "input_file": f"{stem}.bin",
+                    "read_result": result.hex(),
+                    "capacity": case_capacity,
+                }
+            ],
         },
     )
 
@@ -504,6 +608,8 @@ def _conversion_case(
 def build() -> Output:
     out = Output()
     one_quad(out)
+    lowering_twins(out)
+    index_labelling_refused(out)
     signature(out)
     signatures_repeated(out)
     cancelled(out)

@@ -639,8 +639,8 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
   read ends at the first verification that the remaining credit cannot cover.
 - Rule: `P7`, "The work budget", THE CALLER KEY-INPUT SCHEDULE and the worked example of a duplicate held key.
 - Corpus: `P7/read/budget/signature` and `P7/read/budget/signatures-repeated` are the cases. A sealed frame, whose unwrap and
-  opening are debited at the tags `1` and `2`, has no case: the worked example of `P7`, "The work budget", states its debits
-  and no engine of the repository opens a sealed frame.
+  opening are debited at the tags `1` and `2`, has no case: the worked example of `P7`, "The work budget", states its debits,
+  no engine of the repository implements the debits of the tags `1` and `2`, and the Python engine opens no sealed frame.
 
 ### FX-111 A conversion that the labelling credit cannot cover
 

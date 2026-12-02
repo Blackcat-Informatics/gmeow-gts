@@ -56,7 +56,7 @@ from gts.v2.segment_result import (
     frame_results,
     segment_results,
 )
-from gts.v2.signatures import HeldKey, SignatureVerifier
+from gts.v2.signatures import HeldKey
 from gts.v2.typed_file import CompleteVisibility, file_result
 from gts.v2.writer import SegmentWriter
 from test_v2_content import _PARITY_CODES, _REASONS, _VECTORS, _contents
@@ -703,7 +703,7 @@ def test_valid_first_generation_header_is_not_a_segmentless_result() -> None:
 
 def _corpus_read(
     name: str, label: str
-) -> tuple[bytes, ContentCapacity, SignatureVerifier, list[object]]:
+) -> tuple[bytes, ContentCapacity, dict[str, object], list[object]]:
     """Return the input, capacity, keys and `read_result` of case `label` of `name`."""
     folder = _VECTORS / "P1"
     for case in json.loads((folder / f"{name}.json").read_text())["cases"]:
@@ -723,13 +723,11 @@ def _corpus_read(
         )
         record = cbor2.loads(bytes.fromhex(case["read_result"]))
         trusted, held = record[5]
-        verifier = SignatureVerifier(
-            trusted_keys=trusted, held_keys=[HeldKey(*key) for key in held]
-        )
+        keys = dict(trusted_keys=trusted, held_keys=[HeldKey(*key) for key in held])
         return (
             (folder / case["input_file"]).read_bytes(),
             capacity,
-            verifier,
+            keys,
             record,
         )
     raise AssertionError(f"no case {label!r} of {name}")
@@ -737,10 +735,10 @@ def _corpus_read(
 
 def _corpus_case(
     name: str, label: str
-) -> tuple[bytes, ContentCapacity, SignatureVerifier, list[list[object]]]:
+) -> tuple[bytes, ContentCapacity, dict[str, object], list[list[object]]]:
     """Return the input, capacity, keys and segments of case `label` of `name`."""
-    raw, capacity, verifier, record = _corpus_read(name, label)
-    return raw, capacity, verifier, record[-1][1]
+    raw, capacity, keys, record = _corpus_read(name, label)
+    return raw, capacity, keys, record[-1][1]
 
 
 def _present(option: list[object]) -> object:
@@ -805,8 +803,8 @@ _AUTHENTICITY_CODES = {
 )
 def test_segment_results_give_each_opener_of_the_corpus(name: str, label: str) -> None:
     """Each segment states its offset, length, opener and header as the corpus does."""
-    raw, capacity, verifier, expected = _corpus_case(name, label)
-    read = read_content(raw, capacity, verifier=verifier)
+    raw, capacity, keys, expected = _corpus_case(name, label)
+    read = read_content(raw, capacity, **keys)
     results = segment_results(read, raw, capacity)
     assert len(results) == len(expected)
     for got, record in zip(results, expected, strict=True):
@@ -955,8 +953,8 @@ def _fold_code(state: FoldState) -> list[int]:
 )
 def test_frame_results_give_each_frame_of_the_corpus(name: str, label: str) -> None:
     """Each frame states its place, type, link, payload, stored check and fold."""
-    raw, capacity, verifier, expected = _corpus_case(name, label)
-    read = read_content(raw, capacity, verifier=verifier)
+    raw, capacity, keys, expected = _corpus_case(name, label)
+    read = read_content(raw, capacity, **keys)
     for ordinal, segment in enumerate(expected):
         frames = frame_results(read, ordinal)
         assert [
@@ -1037,8 +1035,8 @@ def test_frame_findings_give_the_wire_findings_of_the_corpus(
     name: str, label: str
 ) -> None:
     """Each frame states the findings of its link, payload and signatures."""
-    raw, capacity, verifier, expected = _corpus_case(name, label)
-    read = read_content(raw, capacity, verifier=verifier)
+    raw, capacity, keys, expected = _corpus_case(name, label)
+    read = read_content(raw, capacity, **keys)
     for ordinal, segment in enumerate(expected):
         for record in segment[16]:
             frame = next(
@@ -1080,8 +1078,8 @@ def test_segment_and_file_findings_are_those_of_the_corpus(
     name: str, label: str
 ) -> None:
     """The findings of a segment and of the framing of a file match the corpus."""
-    raw, capacity, verifier, expected = _corpus_case(name, label)
-    read = read_content(raw, capacity, verifier=verifier)
+    raw, capacity, keys, expected = _corpus_case(name, label)
+    read = read_content(raw, capacity, **keys)
     folder = _VECTORS / "P1"
     case = next(
         c
@@ -1140,7 +1138,7 @@ def test_file_result_assembles_every_segment_and_frame_of_the_corpus(
     name: str, label: str
 ) -> None:
     """The file result states the end, left out, digest, visibility and records."""
-    raw, capacity, verifier, expected = _corpus_case(name, label)
+    raw, capacity, keys, expected = _corpus_case(name, label)
     folder = _VECTORS / "P1"
     case = next(
         c
@@ -1148,7 +1146,7 @@ def test_file_result_assembles_every_segment_and_frame_of_the_corpus(
         if c.get("label", "") == label
     )
     record = cbor2.loads(bytes.fromhex(case["read_result"]))[-1]
-    result = file_result(read_content(raw, capacity, verifier=verifier), raw, capacity)
+    result = file_result(read_content(raw, capacity, **keys), raw, capacity)
     assert len(result.segments) == len(expected)
     assert [len(s.frames) for s in result.segments] == [len(s[16]) for s in expected]
     assert _FILE_END_CODES[result.end] == record[5]
@@ -1189,10 +1187,8 @@ def test_file_result_encodes_to_the_corpus_bytes(name: str, label: str) -> None:
     finding the reader does not yet emit, or a storage level it does not check, is
     not compared here.
     """
-    raw, capacity, verifier, record = _corpus_read(name, label)
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    raw, capacity, keys, record = _corpus_read(name, label)
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     encoded = encode_file(file_result(read, raw, capacity))
     assert cbor2.dumps(encoded, canonical=True) == cbor2.dumps(
         record[-1], canonical=True
@@ -1201,12 +1197,10 @@ def test_file_result_encodes_to_the_corpus_bytes(name: str, label: str) -> None:
 
 def test_frame_rebuilds_encode_the_corpus_rebuilds() -> None:
     """Each frame's `rebuilds` encodes the corpus `rebuild_result` lists."""
-    raw, capacity, verifier, record = _corpus_read(
+    raw, capacity, keys, record = _corpus_read(
         "resync-isolation-value-served", "clean-450-restated"
     )
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     encoded = encode_file(file_result(read, raw, capacity))
     got = [[frame[9] for frame in segment[16]] for segment in encoded[1]]
     expected = [[frame[9] for frame in segment[16]] for segment in record[-1][1]]
@@ -1219,10 +1213,8 @@ def test_unknown_item_kind_finding_states_the_item_tag() -> None:
 
     The finding sits at the item's position in its segment and carries no offset.
     """
-    raw, capacity, verifier, record = _corpus_read("item-kind-newer", "")
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    raw, capacity, keys, record = _corpus_read("item-kind-newer", "")
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     found = [
         finding
         for segment in file_result(read, raw, capacity).segments
@@ -1236,10 +1228,8 @@ def test_unknown_item_kind_finding_states_the_item_tag() -> None:
 
 def test_failed_index_claim_is_a_finding_of_its_closing_item() -> None:
     """A failed index claim is `index_claim_failed` at its closing item."""
-    raw, capacity, verifier, record = _corpus_read("boundary-claim-wrong", "")
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    raw, capacity, keys, record = _corpus_read("boundary-claim-wrong", "")
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     found = [
         (finding.code, finding.reason, finding.position, finding.offset)
         for segment in file_result(read, raw, capacity).segments
@@ -1253,10 +1243,8 @@ def test_failed_index_claim_is_a_finding_of_its_closing_item() -> None:
 
 def test_item_limit_reached_mid_file_gives_the_bytes_left() -> None:
     """The item that exceeds the limit is refused: its count, offset and bytes left."""
-    raw, capacity, verifier, record = _corpus_read("items-over-limit", "")
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    raw, capacity, keys, record = _corpus_read("items-over-limit", "")
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     found = [
         (f.code, f.reason, f.offset, f.length, f.count)
         for f in file_result(read, raw, capacity).findings
@@ -1274,10 +1262,8 @@ def test_item_limit_reached_mid_file_gives_the_bytes_left() -> None:
 
 def test_declared_profile_the_reader_does_not_implement_is_not_checked() -> None:
     """A segment that declares a profile the reader does not implement says so."""
-    raw, capacity, verifier, record = _corpus_read("header-profile-unknown", "")
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    raw, capacity, keys, record = _corpus_read("header-profile-unknown", "")
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     found = [
         (f.code, f.subject)
         for segment in file_result(read, raw, capacity).segments
@@ -1289,10 +1275,8 @@ def test_declared_profile_the_reader_does_not_implement_is_not_checked() -> None
 
 def test_payload_over_the_decoded_size_limit_is_refused_at_its_frame() -> None:
     """A payload over the decoded size limit is `exceeds_capacity` at its frame."""
-    raw, capacity, verifier, record = _corpus_read("payload-exceeds-decoded", "")
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    raw, capacity, keys, record = _corpus_read("payload-exceeds-decoded", "")
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     frames = [
         frame
         for segment in file_result(read, raw, capacity).segments
@@ -1318,10 +1302,8 @@ def test_payload_over_the_decoded_size_limit_is_refused_at_its_frame() -> None:
 
 def test_malformed_item_finding_gives_the_bytes_of_its_item() -> None:
     """A malformed frame's finding carries the offset and length of its item."""
-    raw, capacity, verifier, record = _corpus_read("payload-ill-formed-head", "1c")
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    raw, capacity, keys, record = _corpus_read("payload-ill-formed-head", "1c")
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     frame = file_result(read, raw, capacity).segments[0].frames[0]
     found = [
         (f.code, f.position, f.offset, f.length)
@@ -1333,12 +1315,10 @@ def test_malformed_item_finding_gives_the_bytes_of_its_item() -> None:
 
 def test_resync_refusal_stands_at_the_item_that_holds_its_offset() -> None:
     """A refused resync scan stands at the item holding its offset."""
-    raw, capacity, verifier, record = _corpus_read(
+    raw, capacity, keys, record = _corpus_read(
         "resync-refused-charge-once", "readable-segment"
     )
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     found = [
         (f.position, f.offset, f.length, f.count)
         for f in file_result(read, raw, capacity).segments[0].findings
@@ -1349,10 +1329,8 @@ def test_resync_refusal_stands_at_the_item_that_holds_its_offset() -> None:
 
 def test_unknown_frame_type_finding_sorts_with_the_items_step() -> None:
     """An envelope's unknown frame type sorts before a malformed item."""
-    raw, capacity, verifier, record = _corpus_read("frame-unknown-content-map", "")
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    raw, capacity, keys, record = _corpus_read("frame-unknown-content-map", "")
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     frame = file_result(read, raw, capacity).segments[0].frames[0]
     assert [f.code for f in frame.findings[:2]] == [
         FINDING_CODES["unknown_enumeration_value"],
@@ -1366,10 +1344,8 @@ def test_unknown_frame_type_finding_sorts_with_the_items_step() -> None:
 )
 def test_unknown_codec_finding_states_the_codec(name: str, subject: int) -> None:
     """An unknown codec is `unknown_enumeration_value` whose subject is the codec."""
-    raw, capacity, verifier, record = _corpus_read(name, "")
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    raw, capacity, keys, record = _corpus_read(name, "")
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     frame = file_result(read, raw, capacity).segments[0].frames[0]
     found = [
         (f.reason, f.subject, f.position)
@@ -1381,12 +1357,10 @@ def test_unknown_codec_finding_states_the_codec(name: str, subject: int) -> None
 
 def test_file_framing_findings_sort_by_the_p7_order() -> None:
     """The framing findings of a file sort by P7 order, not by offset alone."""
-    raw, capacity, verifier, record = _corpus_read(
+    raw, capacity, keys, record = _corpus_read(
         "resync-heal-no-witness-past-region", "whole"
     )
-    read = read_content(
-        raw, capacity, verifier=verifier, first_and_second=record[0] == 2
-    )
+    read = read_content(raw, capacity, **keys, first_and_second=record[0] == 2)
     found = [f.code for f in file_result(read, raw, capacity).findings]
     assert found == [
         FINDING_CODES["undelimitable_input"],

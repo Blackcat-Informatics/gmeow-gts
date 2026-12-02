@@ -114,21 +114,63 @@ def _check_composite(
     return None
 
 
+def _head_length(argument: int) -> int:
+    """Return the length of a deterministic CBOR head that carries ``argument``."""
+    if argument < 24:
+        return 1
+    if argument < 1 << 8:
+        return 2
+    if argument < 1 << 16:
+        return 3
+    if argument < 1 << 32:
+        return 5
+    return 9
+
+
+def _trusted_length(key: bytes) -> int:
+    """Return the length of the deterministic encoding of one trusted key entry."""
+    if not isinstance(key, bytes):
+        raise TypeError("a trusted key identifier must be bytes")
+    length = len(key)
+    return _head_length(length) + length
+
+
+def _held_length(key: HeldKey) -> int:
+    """Return the length of the deterministic encoding of one held key entry.
+
+    The entry is `[key_id, algorithm, public_key]`; the length is computed from the
+    typed fields, so no entry is encoded or copied to measure it.
+    """
+    if not isinstance(key, HeldKey):
+        raise TypeError("a held key must be a HeldKey")
+    key_id, public_key = len(key.key_id), len(key.public_key)
+    return (
+        1
+        + _head_length(key_id)
+        + key_id
+        + _head_length(key.algorithm)
+        + _head_length(public_key)
+        + public_key
+    )
+
+
 def _scan[Entry](
     entries: Iterable[Entry],
     schedule: "_Schedule",
-    encode: Callable[[Entry], bytes],
+    length: Callable[[Entry], int],
 ) -> list[Entry]:
     """Take a caller list entry by entry, debiting each before it is inspected.
 
     The scan charge of entry `i` is `1 + ceil(k_i / 8)`, `k_i` the length of its
-    deterministic encoding; after the scan the list is debited its ordering,
-    `R(m)` times the sum of the scan charges (P7 2.2).
+    deterministic encoding, which ``length`` computes from the typed fields without
+    encoding the entry. After the scan the list is debited its ordering, `R(m)`
+    times the sum of the scan charges (P7 2.2). A debit that the credit cannot cover
+    raises before the entry is copied, indexed or encoded.
     """
     taken: list[Entry] = []
     total = 0
     for entry in entries:
-        charge = 1 + blocks(len(encode(entry)))
+        charge = 1 + blocks(length(entry))
         schedule.debit("key_scan", charge)
         total += charge
         taken.append(entry)
@@ -137,16 +179,14 @@ def _scan[Entry](
 
 
 class _Schedule:
-    """The tag-9 debits of the key inputs: charged as made, and kept to charge again."""
+    """The tag-9 debits of the key inputs, charged to the budget of the read."""
 
     def __init__(self, budget: WorkBudget | None) -> None:
         self.budget = budget
-        self.entries: list[tuple[str, int]] = []
 
     def debit(self, item: str, units: int) -> None:
         if self.budget is not None:
             self.budget.debit(CRYPTOGRAPHIC, KEY_INPUT_VALIDATION, item, units)
-        self.entries.append((item, units))
 
 
 class SignatureVerifier:
@@ -166,15 +206,10 @@ class SignatureVerifier:
         performed algorithm is debited its identifier before it is hashed (P7 2.2).
         """
         schedule = _Schedule(budget)
-        self._schedule = schedule
-        trusted = _scan(trusted_keys, schedule, lambda key: cbor2.dumps(key))
+        trusted = _scan(trusted_keys, schedule, _trusted_length)
         for key_id in trusted:
             _check_digest(key_id)
-        held = _scan(
-            held_keys,
-            schedule,
-            lambda k: cbor2.dumps([k.key_id, k.algorithm, k.public_key]),
-        )
+        held = _scan(held_keys, schedule, _held_length)
         self._held_keys = tuple(
             sorted(
                 set(held),
@@ -195,13 +230,6 @@ class SignatureVerifier:
             )
             if key_identifier(key.algorithm, key.public_key) == key.key_id:
                 self._consistent.setdefault((key.algorithm, key.key_id), key.public_key)
-
-    def charge_inputs(self, budget: WorkBudget) -> None:
-        """Debit the schedule of tag 9 to ``budget`` unless the constructor did."""
-        if self._schedule.budget is budget:
-            return
-        for item, units in self._schedule.entries:
-            budget.debit(CRYPTOGRAPHIC, KEY_INPUT_VALIDATION, item, units)
 
     @property
     def held_keys(self) -> tuple[HeldKey, ...]:

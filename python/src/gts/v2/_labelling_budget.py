@@ -87,17 +87,12 @@ def label_budgeted(source: LabellingInput, meter: LabellingMeter) -> LabellingRe
     for search, dimensions, diagnostic, fresh_entries in passes:
         meter.replay(fresh_entries)
         result = _ComponentWalk(search, limitless, meter).run()
-        completed.append(
-            (search, dimensions, diagnostic, result.call, result.exact_attaining)
-        )
+        completed.append((search, dimensions, diagnostic, result.call))
+    # The walk gives the exact attaining count of every call, so no search runs
+    # outside the metered walk (L1 8.6).
     components = [
-        certified_component(
-            call if exact_attaining else search.solve(),
-            search.top,
-            dimensions,
-            diagnostic,
-        )
-        for search, dimensions, diagnostic, call, exact_attaining in completed
+        certified_component(call, search.top, dimensions, diagnostic)
+        for search, dimensions, diagnostic, call in completed
     ]
     meter.debit("component_order", rounds(len(components)) * 6 * len(components))
     certificates = order_components(components)
