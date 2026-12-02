@@ -90,51 +90,60 @@ slots are fixed-width, eight bytes each, so every logical size is an integer fix
 No size of this text is the length of an encoding of a key or a certificate. Keys and certificates are compared by the structural
 order of L1 (5.2, 6.3), never by their encodings (L1 6.3(8)).
 
-**Labelling events.** Each event below is debited at the point of the L1 walk (L1 8.3) or of the read that it names, and only
-then. The debits are made in the order in which the walk makes the events. `k` is a count and `λ` is a logical size (Logical sizes); every size in a charge is known before the operation it charges starts.
+**Labelling schedule.** Each labelling debit is made before the operation that it measures, at the point of the L1 walk (L1 8.3)
+or of the read that names it, and the debits of one operation are made before the operation starts. Every size is a logical
+size (Logical sizes) or a count that is known at the point of its debit. The walk makes its charges in its own order; the
+schedule below fixes when each is debited and from which sizes.
 
-1. L1 units (a), (b), (c), (d) and (f) of L1 8.1, each charged at the walk charge that L1 8.3 gives it. The units (e) of L1 8.1
-   are not debited.
-2. SORT-KEYS. Each SPLIT of a cell `X` of `k = |X|` vertices (L1 5.3, step 1) is debited before its keys are formed, in two parts.
-   (a) LABEL-SORT: for each key `KEY(x, W)` that the split forms, its `t` labels are sorted ascending (L1 5.2). The debit is
-   `bitlen(t) · Σ_i (1 + ceil(λ(L_i) / 8))` over its labels `L_i`. (b) KEY-SORT: the keys of the split are sorted, with the debit
-   `bitlen(k) · Σ_x (1 + ceil(λ(KEY(x, W)) / 8))`. Every size is computed from the incidences and the label lengths already held.
-3. ALLOCATION-KEYS. Each key value `KEY(x, W)` is debited `1 + ceil(λ(KEY(x, W)) / 8)` before it is formed. The debits of a split are
-   made in this order: for each key, its LABEL-SORT and its ALLOCATION-KEYS; then the KEY-SORT. A key for a split that is not
-   performed is not debited.
-4. SORT-ENTRIES. For each child whose FIX is performed (L1 8.3, step 3(b)(iii); for a rule 1 or 2 call, step 3(a)), the sort of its
-   list `E` of `k = |E|` entries is debited before the sort, `bitlen(k) · Σ_e (1 + ceil(|e| / 8))`, with `|e| = 8 + |line|` the
-   encoded length of the entry `(m, line)`. The entries of `E` are sorted once; their formation is the charge of L1 8.1(d).
-5. CERTIFICATE. Each certificate formed for a completed call or child (L1 6.3, item 5) is debited `1 + ceil(λ(c) / 8)` at the completion
-   of that call or child, before any comparison of certificates.
-6. SORT-CHILDREN. For each completed call, the list `C` of the certificates of its nested calls, `k = |C|`, is debited before the nested
-   calls are ordered (L1 6.4, 6.3 item 4), `bitlen(k) · Σ_c (1 + ceil(λ(c) / 8))`. The order is the structural order of L1 6.3 items 5 and 6.
-7. SEARCH-WITNESSES. For each completed child of a rule 3 call, the equality test of its certificate against the kept witnesses (L1 8.3,
-   step 5, relation (K2)) is debited before the test, `w · (1 + ceil(λ(c) / 8))`, with `w` the number of kept witnesses at that moment
-   (at most `M`). The test is a formula of `w` and of `λ(c)`, so it does not depend on where an equal witness is found.
-8. The events above that the reference method (below) performs are the only labelling charges besides item 1. An engine MUST
-   debit each of them at the point named and with the figure given, whatever algorithm it uses.
+1. SPLIT-INPUT. Before the top components are discovered, debit the total of the nodes and of the lines that hold a blank node
+   of the input. This is the split of L1 8.1(c) with every component's size added and no subtraction of the largest one. The
+   largest component is not known before discovery, and this total is at least the L1 figure, so the L1 bounds still hold for it.
+2. START. Before a top component `K` starts (L1 8.3, step 2), debit `c(l) = 1 + ceil(b(l) / 8)` for every line `l` of `K` (L1 8.1(a)).
+3. REFINE. Before a cell is popped (L1 5.4), debit, for each incidence of a member of the cell, the number of elements of its label
+   (L1 8.1(b)). The debit precedes the reading of those incidences.
+4. SPLIT OF A CELL. For a split of a cell `X` by a splitter `W`, the items are the nonempty keys `KEY(x, W)` of the vertices of `X` that
+   have an incidence to `W`, and one bucket for every other vertex of `X`, whose key is empty and whose logical size is `8`. The bucket
+   is one item however many vertices it holds, so a split is charged by its incidences and not by its cell size.
+   (a) LABEL-SORT: for each nonempty key, its `t` labels are sorted ascending (L1 5.2) and debited `R(t) · Σ_i (1 + ceil(λ(L_i) / 8))`.
+   (b) ALLOCATION-KEYS: each key is debited `1 + ceil(λ(KEY) / 8)` before it is formed; the bucket is debited `2`.
+   (c) KEY-SORT: the items of the split are sorted, debited `R(k) · Σ_x (1 + ceil(λ(x) / 8))`, with `k` the number of items.
+   The debits of a split are aggregated: no order among the vertices of a cell is used, since the sums are order-independent.
+5. FIX-SUM OF A CHILD. Before a child is fixed (L1 8.3, step 3(b)(iii); for a rule 1 or 2 call, step 3(a)), debit its FIX-SUM: the
+   units (c) of L1 8.1 for the fixing without the split of the remainder, plus the units (d) of its entries. Both are functions of the
+   refined partition: the removed vertices and incidences, and the lines of `E` with their fixed encodings. Then the entries are sorted,
+   debited `R(|E|) · Σ_e (1 + ceil(λ(e) / 8))` (SORT-ENTRIES), and only after that are they formed. A stopped child pays this FIX-SUM alone.
+6. SPLIT-REMAINDER. A surviving child (L1 8.3, step 3(b)(vi)) pays, after the stop tests and before its nested components are
+   discovered, the total of the nodes and lines of its free remainder, from the counts of the fixed partition. This is the figure of
+   item 1 applied to the remainder.
+7. TWIN TEST (L1 8.3, step 4). Before each test of a pair `(u, w)` that the walk makes, debit the start charges `c(l)` of every line
+   of the top component that holds `u` or `w`, whether the test passes or fails. The tests of one rule 3 call are sequential: each one
+   is made only if `w` is not in the class of `u` in `TW` when its turn comes, and a passing test updates `TW` before the next. So the
+   debit of each test is made at the point where the walk decides to make it, from the `TW` that the earlier tests left.
+8. CERTIFICATE. At the completion of a call or a child (L1 6.3, item 5), debit `1 + ceil(λ(c) / 8)` before any comparison of certificates.
+9. SORT-CHILDREN. Before the nested calls of a completed call are ordered (L1 6.4, 6.3 item 4), debit `R(k) · Σ_c (1 + ceil(λ(c) / 8))`.
+10. SEARCH-WITNESSES (L1 8.3, step 5, relation (K2)). Before the certificate of a completed child is tested against the kept witnesses,
+   debit `w · (1 + ceil(λ(c) / 8))`, with `w` the number of kept witnesses at that moment, at most `M`.
+11. MAP-CHECK (L1 8.3, step 5, relations (K2) and (K3)). Each map is checked once, when it is formed, and its check is debited before it
+   runs: `Σ_{l} (1 + ceil(b(l) / 8))` over the lines `l` of the call `X` whose lines the map carries. A map is formed either as a K2 map
+   at the completion of a child, at most one per child, or as an EXCHANGE map of a pair of consecutive nested calls with equal
+   certificates. A carried map is not checked again when it is inherited. The number of maps is therefore at most the number of
+   completed children plus the number of nested calls of the call, so the checks of a call are bounded by these counts and by the
+   line sizes of that call.
+12. SEARCH-FREE RUN (L1 7.10). Before the search-free run starts, debit the allowance `A` of L1 7.10. `A` is computed from the input
+   before any search (L1 Lemma A), and the run spends at most `A`, so the debit is an upper bound on the run's units and precedes them.
 
-*Sort bound.* A sort is charged by the logical sizes of its items, not by the largest. The reference method is a merge sort under
-the structural order of L1: keys and labels by 5.2, certificates by 6.3 items 5 and 6, and entries by `m` and then the encoding of
-their masked line (6.3 item 3). A comparison of two values visits, in lockstep from the start of each, the nodes of both values up to
-their first difference, or up to the end of both. The visited part of each value is a part of that value, so its size is at most the
-logical size of that value. The visited size of a comparison that outputs item `x` is therefore at most `min(λ(a), λ(b)) ≤ λ(x)`.
-The charge of one comparison is one unit and one unit for each 8 bytes or part thereof of the visited size: at most `1 + ceil(λ(x) / 8)`.
-Each merge round outputs every item once, and a merge sort of `k` items has `ceil(log2 k) ≤ bitlen(k)` rounds. The comparison work is
-therefore at most `bitlen(k) · Σ_x (1 + ceil(λ(x) / 8))`, which is the charge. It is a function of the logical sizes, which are fixed
-before the sort starts. Since `1 + ceil(λ / 8) ≤ 2 + λ / 8`, the charge is at most `bitlen(k) · (2k + Λ / 8)`, with `Λ` the total of the
-logical sizes, whatever their largest.
+The walk makes no other labelling charge. Its units (e) are not debited.
 
-*Search bound.* The only lookup of the walk is the witness test of item 7, whose charge is a formula of the count `w` and of the
+**Sort bound.** `R(k)` is the number of rounds of a merge sort of `k` items, which is `ceil(log2 k)` for `k ≥ 2` and `0` for `k ≤ 1`.
+A top-down merge sort of `k` items has exactly `R(k)` rounds, and each round outputs every item once. A comparison of two values
+visits, in lockstep from the start of each, the nodes of both values up to their first difference, or up to the end of both. The
+visited part of each value is a part of that value, so the visited size is at most `min(λ(a), λ(b)) ≤ λ(x)` for the item `x` that
+the comparison outputs. The charge of a comparison is one unit plus one unit for each 8 bytes or part of the visited size, at most
+`1 + ceil(λ(x) / 8)`. The comparison work of the sort is therefore at most `R(k) · Σ_x (1 + ceil(λ(x) / 8))`, which is the charge.
+It is a function of the logical sizes, which are fixed before the sort starts.
+
+**Search bound.** The only lookup of the walk is the witness test of item 10, whose charge is a formula of the count `w` and of the
 logical size of the certificate. No comparison count of an engine enters a charge.
-
-**Key inputs and access mode.** The charges of a read are a function of exactly these inputs: the file bytes; the capacity,
-with both credits and its `access` (P7); the validated `sealing_input` of P8 4.4, every entry with its key bytes, because the
-resolution of 9.4 (candidates and conflicts) and the first use decide which operations are performed; the validated verifier inputs of P6 3.3, `held_keys` in the canonical order and `trusted_keys`. `trusted_keys` affects no charge, since P6-37 forbids it to affect a status; it does affect the `authenticated` and authenticity results and the encoded inputs (P6-14), so two reads that differ only in it have the same debits and may differ in their results;
-the registry version and the profiles that the read declares; the access request and any observation supplied by the caller;
-and, for a converter, the inputs of P9. A secret key never enters a result: a charge or a refusal carries the tag, the resource
-and the counts, and nothing of the key material. The access mode does not change any charge. It determines when a charge is debited, because a charge waits for the bytes it measures to be present.
 
 **Event sequence.** The debits of a read are made in the order of its events, which depends on its access (P7, "Access: the steps
 by access"):
@@ -240,23 +249,23 @@ the first three debits succeed (remaining `19` after the verification of the fir
 sum `100` is above `99`, fails. The read reports `budget` with resource `cryptographic` and tag `5`, and the second signature is
 not verified.
 
-**Labelling sort.** One sort of `k = 5` keys whose logical sizes are `8, 16, 40, 88, 40` is charged `bitlen(5) · Σ (1 + ceil(λ / 8))`:
-`bitlen(5) = 3`, and the per-key terms are `2, 3, 6, 12, 6`, summing to `29`. The charge is `3 · 29 = 87`. The largest-size figure
-`k · bitlen(k) · (1 + ceil(88 / 8)) = 5 · 3 · 12 = 180` is not used. The keys are shapes that the formula gives for a key of `t` labels
-with `m_i` integers each:
+**Labelling sort.** One sort of `k = 5` keys whose logical sizes are `8, 24, 40, 40, 88` is charged `R(5) · Σ (1 + ceil(λ / 8))`:
+`R(5) = 3`, and the per-key terms are `2, 4, 6, 6, 12`, summing to `30`. The charge is `3 · 30 = 90`. The largest-size figure
+`k · R(k) · (1 + ceil(88 / 8)) = 5 · 3 · 12 = 180` is not used. L1 4.1 makes every label a nonempty list, so each `m_i` is at least `1`.
+The keys are shapes that L1 admits, with `λ = 8 + 8t + 8Σm`:
 
 | key | `t` | `m_1 .. m_t` | `λ` |
 |---|---|---|---|
-| a | 0 | none | `8` |
-| b | 1 | `0` | `8 + 8 + 0 = 16` |
+| a | 0 (the empty key of L1 5.2) | none | `8` |
+| b | 1 | `1` | `8 + 8 + 8 = 24` |
 | c | 1 | `3` | `8 + 8 + 24 = 40` |
 | d | 2 | `1, 1` | `8 + 16 + 16 = 40` |
 | e | 3 | `2, 1, 4` | `8 + 24 + 56 = 88` |
 
-Key e has three labels of logical sizes `24, 16, 40`. Its LABEL-SORT debit is `bitlen(3) · (4 + 3 + 6) = 2 · 13 = 26`, made before the key
-is formed. Its ALLOCATION-KEYS debit is `1 + ceil(88 / 8) = 12`. The KEY-SORT debit of the five keys is `87`: with a labelling credit of `87` that debit succeeds, and with `86` it fails, and the
-read reports `budget` with resource `labelling` and the tag of the stage that makes the sort. The LABEL-SORT and ALLOCATION-KEYS
-debits above are separate debits of the same split.
+Key e has three labels of logical sizes `24, 16, 40`. Its LABEL-SORT debit is `R(3) · (4 + 3 + 6) = 2 · 13 = 26`, made before the key is
+formed, and its ALLOCATION-KEYS debit is `1 + ceil(88 / 8) = 12`. The KEY-SORT debit of the five keys is `90`. With a labelling credit of
+`90` that debit succeeds, and with `89` it fails; the read then reports `budget` with resource `labelling` and the tag of the stage that
+makes the sort. The LABEL-SORT and ALLOCATION-KEYS debits are separate debits of the same split.
 
 ## Compatibility
 
@@ -286,8 +295,14 @@ what they must establish.
   optimized path is valid only when it reproduces the figures of the schedule, not when it reproduces the result alone.
 - Algorithm invariance: a comparison sort and a radix sort of the same keys, and an arena and an individually allocated
   representation of the same entries, debit identical totals and give identical results.
-- Sort bound: a set with one large key and many small ones is charged by the logical sizes of its items; its charge is at most
-  `bitlen(k) · (2k + Λ / 8)`, with `Λ` the total of the logical sizes.
+- Sort bound: a set with one large key and many small ones is charged `R(k) · Σ (1 + ceil(λ / 8))` over its logical sizes; the sort
+  rounds are `R(k) = ceil(log2 k)` for `k ≥ 2` and `0` for `k ≤ 1`.
+- Pre-debit: a run whose credit is one unit below the total of its pre-debits fails at the first pre-debit that exceeds it, before the
+  operation that it measures starts. A failed twin test that is pre-debited is still charged.
+- Twin tests: a passing test changes `TW`, and the debits of the later tests follow the changed `TW`.
+- Sparse split: a split of a cell with many vertices that have no incidence to the splitter is charged one bucket, not one item per
+  vertex.
+- Search-free run: the run is debited `A` before it starts and spends at most `A`.
 - Key formation: the LABEL-SORT and ALLOCATION-KEYS debits of a key are made before the key is formed.
 - Repeated signatures: a segment with many signatures reaches the cryptographic credit before the labelling credit when the
   verification charges are the dominant cost.
