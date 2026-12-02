@@ -31,8 +31,8 @@ bytes per read and 128 GiB of rebuilt, formed or labelled weight, so the exposur
 - Converting existing files. Existing files need no conversion.
 - Charging time, memory or the machine's instructions. Charges are abstract units defined by this text, so that no
   measurement of an engine enters a result.
-- Bounding the caller's own key material or the number of keys a caller supplies. The charges depend on the keys as
-  supplied; they do not limit them.
+- Limiting which keys a caller may hold. The budget does limit the work required to canonicalize and validate the
+  supplied key sets; otherwise an arbitrarily large caller input could consume unbounded work before the file is read.
 
 ## Normative change
 
@@ -58,12 +58,13 @@ order of the tags. P7 and P9 refer to these tags at adoption and assign no numbe
 | 4 | `fold_labelling` | the L1 run of the labelled set of the file | labelling |
 | 5 | `signature_verification` | the check of one signature (P6 6.2, step 6) | cryptographic |
 | 6 | `canonical_check` | the L1 run of the canonical check | labelling |
-| 7 | `converter_labelling` | each L1 run that the converter of P9 performs | labelling |
-| 8 | `converter_compaction` | each compaction run (P7 4.5) that the converter of P9 performs | labelling |
+| 7 | `converter_labelling` | each L1 run that the converter of P9 performs outside compaction | labelling |
+| 8 | `converter_compaction` | the L1 run of P7 4.3 step 1 inside the converter's compaction | labelling |
+| 9 | `key_input_validation` | canonicalization and validation of the P6 and P8 caller key inputs | cryptographic |
 
 A later stage receives the next unused tag, appended at the end of the table. The table is the one place where tags are defined.
 
-**Cryptographic constants.** A cryptographic charge has the form `base(tag, suite) + per_block(tag, suite) · ceil(n / 8)`,
+**Cryptographic constants.** A primitive cryptographic charge has the form `base(tag, suite) + per_block(tag, suite) · ceil(n / 8)`,
 with `n` the length in bytes named for the operation. The constants are fixed by this table. The reader performs only the
 suites listed here; the rule of "Eligibility" below governs every other suite.
 
@@ -73,9 +74,35 @@ suites listed here; the rule of "Eligibility" below governs every other suite.
 | 2 | `aes256_gcm_siv` | opening of one sealed frame (P8 7.2) | the length of the ciphertext `C` of the frame, tag included | `8` | `1` |
 | 5 | `ed25519` | verification of one signature (P6 4.1) | the length of the `message` (P6 2), which is `32` | `16` | `1` |
 | 5 | `mldsa65_ed25519` | verification of one signature (P6 4.2) | the length of the `message` (P6 2), which is `32` | `64` | `1` |
+| 9 | `ed25519` | compute the identifier of one held verification key | the actual length of `public_key` | `8` | `1` |
+| 9 | `mldsa65_ed25519` | compute the identifier of one held verification key | the actual length of `public_key` | `64` | `1` |
+| 9 | `hpke_base_xwing` | derive and identify one caller-supplied recipient public key | the seed length, `32` | `64` | `1` |
 
 A suite that a later revision adds receives its row in this table at its registration. Until then the reader does not perform
 it, and the rule of "Eligibility" applies.
+
+**Caller key-input schedule.** Before it reads a file, a reader canonicalizes the caller's typed inputs of P6 section 3.3 and
+validates the sealing input of P8 section 4.4. Let the logical size `k_i` of an input entry be the length of its deterministic
+encoding. The reader processes `trusted_keys`, `held_keys`, `segment_keys` and `recipient_keys` in that order, subject to the
+early P8 refusals below. For each list, in caller order, it debits `1 + ceil(k_i / 8)` immediately before it inspects, copies or
+indexes entry `i`. After every entry of that list has passed its scan debit and before the list is ordered, it debits
+`R(m) · Σ (1 + ceil(k_i / 8))`. The sizes retained by the paid scan supply this sum; calculating the charge does not rescan the
+entries. An implementation may use a hash table or reuse a cached canonical form, but it debits the same entry-by-entry scan and
+the same ordering charge.
+
+After the ordering debit for `held_keys`, and before it hashes a held key, the reader debits the applicable tag-9 primitive row
+for each canonical held key. It caches the resulting identifier for the consistency test of P6 section 3.3; that test performs
+no uncharged public-key hash. After the ordering debit for `segment_keys`, it determines the first repeated entry in caller
+order. When one exists it returns P8's `sealing_input_refused` immediately, without scanning `recipient_keys`.
+
+After the ordering debit for `recipient_keys`, the reader traverses that list in caller order. At each entry it first applies
+P8's duplicate rule using the paid ordering result. A duplicate returns `sealing_input_refused` without a key derivation. For a
+non-duplicate entry, and before deriving its public key or identifier, it debits the applicable tag-9 primitive row. It then
+performs P8-56 and returns `sealing_input_refused` on the first mismatch. Thus the first invalid entry and the rule precedence
+remain those of P8 section 4.4, while later entries are neither inspected nor charged. Direct segment keys and trusted key
+identifiers need no primitive charge. A failed tag-9 debit returns `budget` before the corresponding scan, ordering, hash or key
+derivation. A zero or finite cryptographic credit therefore cannot be made to perform an unbounded caller-input prefix, even
+when the file holds no signature or sealed frame.
 
 **Logical sizes.** Every size in a charge is a logical size, computed from the structure of its value alone. Counts and integer
 slots are fixed-width, eight bytes each, so every logical size is an integer fixed by the structure:
@@ -95,6 +122,9 @@ or of the read that names it, and the debits of one operation are made before th
 size (Logical sizes) or a count that is known at the point of its debit. The walk makes its charges in its own order; the
 schedule below fixes when each is debited and from which sizes.
 
+0. GROUND-ORDER. Before the ground lines (the lines with no blank node) are ordered, debit
+   `R(g) · Σ_l (1 + ceil(b(l) / 8))`, where `g` is their count. A one-line order has zero rounds; its bytes are still charged by
+   CANONICAL-OUTPUT below. This debit is made once per L1 invocation, before SPLIT-INPUT.
 1. SPLIT-INPUT. Debited once for the input, before the top components are discovered: the total of the nodes and of the lines that hold a blank node
    of the input. This is the split of L1 8.1(c) with every component's size added and no subtraction of the largest one. The
    largest component is not known before discovery, and this total is at least the L1 figure, so the L1 bounds still hold for it.
@@ -133,9 +163,18 @@ schedule below fixes when each is debited and from which sizes.
    debited by the events that name the same operations in the walk, wherever the pass performs them: its REFINE (item 3); each SPLIT that it makes (item 4); its FIX-SUM and entry sort (item 5); its remainder split (item 6); its CERTIFICATE (item 8); its SORT-CHILDREN (item 9) at each completed fixing with at least two nested components; and its MAP-CHECK (item 11). It keeps no witnesses, so it performs no SEARCH-WITNESSES (item 10). Its twin tests are only the pairs that L1 7.10 tests,
    in the order it tests them, each debited by item 7 with the `TW` of that pass. Its allowance `A` is not debited: `A` saturates
    on large inputs, and L1 Lemma A bounds only the units (a) to (d) and (f), so `A` is not a charge of this schedule.
-   PASSES. The search-free pass is debited completely before the walk starts, and the walk's debits follow in walk order. SPLIT-INPUT (item 1) is debited once for the input. START (item 2) is debited once for each top component, in the first pass that discovers that component, which is the search-free pass; the walk does not debit SPLIT-INPUT or START again. Every other item is debited in each pass that performs it, by the same formula.
+   PASSES. The search-free pass is debited completely before the walk starts, and the walk's debits follow in walk order. SPLIT-INPUT (item 1) is debited once for the input. START (item 2) is debited once for each top component, in the first pass that discovers that component, which is the search-free pass; the walk does not debit SPLIT-INPUT or START again. Items 3 to 11 are debited in each pass that performs them, by the same formula.
+13. COMPONENT-ORDER. After every top-component identity has been formed and before the top components are ordered, debit
+   `R(k) · 5k`, where `k` is the number of top components. Each identity is 32 bytes, so its comparison term is
+   `1 + ceil(32 / 8) = 5`. Equal identities are copies under L1's stated collision-resistance assumption and need no
+   content-dependent tie-breaker.
+14. CANONICAL-OUTPUT. Before the canonical line sequence is formed or hashed, debit
+   `Σ_l (1 + ceil(b_c(l) / 8))` over every line of the final sequence, ground lines included, where `b_c(l)` is the encoded
+   length after its blank labels are fixed. The lengths are known from the completed result before emission. This debit covers
+   formation of the output sequence and its BLAKE3 input; an engine that streams either still makes the same debit.
 
-The walk makes no other labelling charge. Its units (e) are not debited.
+GROUND-ORDER is made once before the two passes. COMPONENT-ORDER and CANONICAL-OUTPUT are made once after the successful walk,
+not once per pass. The walk makes no other labelling charge. Its units (e) outside the sort bounds above are not debited.
 
 **Sort bound.** `R(k)` is the number of rounds of a merge sort of `k` items, which is `ceil(log2 k)` for `k ≥ 2` and `0` for `k ≤ 1`.
 A top-down merge sort of `k` items has exactly `R(k)` rounds, and each round outputs every item once. A comparison of two values
@@ -149,14 +188,20 @@ It is a function of the logical sizes, which are fixed before the sort starts.
 logical size of the certificate. No comparison count of an engine enters a charge.
 
 **Key inputs and access mode.** The charges of a read are a function of exactly these inputs: the file bytes; the capacity,
-with both credits and its `access` (P7); the validated `sealing_input` of P8 4.4, every entry with its key bytes, because the
-resolution of 9.4 (candidates and conflicts) and the first use decide which operations are performed; the validated verifier inputs of P6 3.3, `held_keys` in the canonical order and `trusted_keys`. `trusted_keys` affects no charge, since P6-37 forbids it to affect a status; it does affect the `authenticated` and authenticity results and the encoded inputs (P6-14), so two reads that differ only in it have the same debits and may differ in their results;
+with both credits and its `access` (P7); the caller's typed `sealing_input` of P8 4.4, every entry with its key bytes, because the
+resolution of 9.4 (candidates and conflicts) and the first use decide which operations are performed; the caller's typed verifier inputs of P6 3.3. The count and encoded sizes of `trusted_keys` affect only their tag-9 scan and ordering debits; their values affect no file-stage charge, since P6-37 forbids trust to affect a signature status. They do affect the `authenticated` and authenticity results and the encoded inputs (P6-14), so two reads with different trusted sets of the same size have the same debits and may differ in their results;
 the registry version and the profiles that the read declares; the access request and any observation supplied by the caller;
 and, for a converter, the inputs of P9. A secret key never enters a result: a charge or a refusal carries the tag, the resource
 and the counts, and nothing of the key material. The access mode does not change any charge. It determines when a charge is debited, because a charge waits for the bytes it measures to be present.
 
+The word `validated` above names the value that remains after the tag-9 schedule. The caller's original typed lists are inputs to
+that schedule and are not assumed bounded, sorted, deduplicated or prevalidated. A cache may avoid repeating the physical work,
+but it does not remove the deterministic debit from this invocation.
+
 **Event sequence.** The debits of a read are made in the order of its events. The access determines which operations are eligible and the sequence in which they run (P7, "Access: the steps by access"); the formula of a given operation is fixed and does not depend on the access:
 
+- Every access first makes the tag-9 caller key-input debits, before it reads a byte of the file. A failed debit returns `budget`.
+  When the debits succeed but P8 rejects the sealing input, the read returns `sealing_input_refused` and makes no later debit.
 - Access `whole`: the phases of P7 in their order. Within each phase, the segments in file order and, within a segment, the frames
   in ascending position. Within a segment, the key resolution of each key entry (tag 1, the entries in the order of P8 9.3) comes
   before the first opening under that key (tag 2); openings run in ascending position. The verifications (tag 5) run at the
@@ -166,7 +211,9 @@ and the counts, and nothing of the key material. The access mode does not change
   order in which P7 3.8 delivers the items. The debits of an observation point are complete before its items are delivered.
 - Access `sparse`: the operations that the query requests, in the order in which the query needs them (P7 3.9). An operation that the
   query does not request is not debited.
-- The converter of P9: its L1 and compaction calls (tags 7 and 8), in the order in which P9 makes them.
+- The converter of P9: every L1 call outside compaction uses tag 7; the L1 call of P7 4.3 step 1 inside P9's compaction uses tag
+  8. They are debited in the order in which P9 makes them. The remaining mapping, construction, framing and encoding work is
+  linear work bounded by P7's existing byte, item, formed-weight and labelled-weight capacities.
 
 Chunking invariance: for the same input and the same observation points, a forward read gives the same debits and the same
 results whatever the chunk boundaries of its delivery. An observation point is an item boundary of P7 3.8.
@@ -180,8 +227,8 @@ makes before it:
 - an unwrap (tag 1) is debited for each recipient entry that P8 9.3 admits and for which the reader holds a recipient key, in the
   order of entries of P8 9.3, and not for an entry that is not admitted;
 - a signature verification (tag 5) is debited at step 6 of P6 6.2, after the algorithm, key-held, key-consistent and length
-  steps pass. A signature whose algorithm the reader does not perform, or whose key it does not hold, is not verified and
-  debits nothing;
+  steps pass. The key-consistency step uses the identifiers computed and charged at tag 9; it performs no public-key hash.
+  A signature whose algorithm the reader does not perform, or whose key it does not hold, is not verified and debits nothing;
 - a segment key that the reader holds directly (P8 4.4, `segment_keys`) is a candidate of P8 9.4 without any unwrap, so it debits
   no tag-1 charge; the tag-1 charges of the recipient entries of that key are unchanged by it.
 
@@ -192,7 +239,7 @@ algorithm and unknown cipher outcomes). Such an operation is not performed, so i
 order:
 
 1. The event sequence of the access (above). Within one event, a labelling run debits its events in the order of the walk of L1 8.3.
-2. Within one operation, its debits are made in the order the entry list of that operation gives: the unwraps of P8 9.4, then
+2. Tag 9 precedes every file event. Within one operation, its debits are made in the order the entry list of that operation gives: the unwraps of P8 9.4, then
    the opening of P8 7.2, then the verification of P6 6.2.
 3. A debit of `c` units against a remaining value `r` succeeds when `c ≤ r`, and then `r` becomes `r − c`. The arithmetic is
    checked: a charge, or a running sum of charges of one credit, above `2^64 − 1` is a failed debit, because no credit can hold
@@ -229,9 +276,10 @@ returned is one of them. Every final claim is unavailable: the labelling result,
 guarantee, the fold, the compaction and any read success. The read reports none of them, and it reports no partial labelling as
 complete.
 
-**Converter.** The converter of P9 debits the same two credits, in the same order, for every labelling and compaction it
-performs, at tags 7 and 8, and it refuses with `budget` in place of the converter's `limit` and `refusal_limit`. It does not use
-an effectively unlimited L1 limit as its budget.
+**Converter.** The converter of P9 applies the labelling schedule to every L1 run. A run outside compaction uses tag 7 and the
+run of P7 4.3 step 1 inside compaction uses tag 8. It refuses with `budget` in place of the converter's `limit` and
+`refusal_limit`; it does not use an effectively unlimited L1 limit as its budget. P9 supplies no caller key input and performs no
+key operation, so conversion makes no cryptographic debit.
 
 **Determinism.** Given the inputs listed under "Key inputs and access mode", the event sequence and the observation points of the access, and with no caller signal observed, every engine
 computes the same debits in the same order and the same first failing debit, and so reports the same result. The result does not
@@ -258,8 +306,9 @@ the first three debits succeed (remaining `19` after the verification of the fir
 sum `100` is above `99`, fails. The read reports `budget` with resource `cryptographic` and tag `5`, and the second signature is
 not verified.
 
-**Cross-pass exact fit.** With no blank vertex there is no component, every labelling debit is `0`, and a labelling credit of `0`
-completes. With one blank node in one quad, `quad(blank(a), iri('urn:p'), iri('urn:o'), absent)`, whose encoding is 31 bytes under L1 3.7: the quad tag `0x40` (1 byte), the `free` tag `0x04` (1 byte), the subject; the predicate and the object, each an `iri` with tag `0x01` and `bytes(value)`, which is `1 + 8 + 5 = 14` bytes for `urn:p` and for `urn:o` (the value is five bytes); and the absent graph `0x20` (1 byte). The sum is `1 + 1 + 14 + 14 + 1 = 31`. The line with its leaf fixed has `31 + 8 = 39` bytes, since `fixed(q)` adds `u64(q)`. The case is in the segment's own fold (tag 3), and the debits are:
+**Cross-pass exact fit.** An empty L1 input has no line, component or output debit, so a labelling credit of `0` completes. A
+nonempty ground input pays GROUND-ORDER and CANONICAL-OUTPUT even though it has no blank vertex; zero credit therefore does not
+admit its output bytes. With one blank node in one quad, `quad(blank(a), iri('urn:p'), iri('urn:o'), absent)`, whose encoding is 31 bytes under L1 3.7: the quad tag `0x40` (1 byte), the `free` tag `0x04` (1 byte), the subject; the predicate and the object, each an `iri` with tag `0x01` and `bytes(value)`, which is `1 + 8 + 5 = 14` bytes for `urn:p` and for `urn:o` (the value is five bytes); and the absent graph `0x20` (1 byte). The sum is `1 + 1 + 14 + 14 + 1 = 31`. The line with its leaf fixed has `31 + 8 = 39` bytes, since `fixed(q)` adds `u64(q)`. The case is in the segment's own fold (tag 3), and the debits are:
 
 | debit | item | charge |
 |---|---|---|
@@ -272,11 +321,13 @@ completes. With one blank node in one quad, `quad(blank(a), iri('urn:p'), iri('u
 | pass 2 REFINE | 3 | `2` |
 | pass 2 FIX-SUM | 5 | `9` |
 | pass 2 CERTIFICATE | 8 | `10` |
+| COMPONENT-ORDER, one component | 13 | `0` |
+| CANONICAL-OUTPUT, one 39-byte line | 14 | `1 + ceil(39 / 8) = 6` |
 
-The labelling total is `2 + 5 + (2 + 9 + 10) + (2 + 9 + 10) = 49`. With the credit `49` every debit succeeds and the remaining value is `0`.
-With the credit `48` the running sum after the pass 2 FIX-SUM is `39`, leaving `9`, and the pass 2 CERTIFICATE debit of `10`
-fails. The read reports `budget` with resource `labelling` and tag `3`. The walk has no rule 3 call and no twin test here, and no
-nested component, so the remainder charge is `0`.
+The labelling total is `2 + 5 + (2 + 9 + 10) + (2 + 9 + 10) + 6 = 55`. With the credit `55` every debit succeeds and the remaining value is `0`.
+With the credit `54` the walk completes with `5` units left, and the CANONICAL-OUTPUT debit of `6` fails before the sequence is
+formed or hashed. The read reports `budget` with resource `labelling` and tag `3`. The walk has no rule 3 call and no twin test
+here, and no nested component, so the remainder and component-order charges are `0`.
 
 **Labelling sort.** One sort of `k = 5` keys whose logical sizes are `8, 24, 40, 40, 88` is charged `R(5) · Σ (1 + ceil(λ / 8))`:
 `R(5) = 3`, and the per-key terms are `2, 4, 6, 6, 12`, summing to `30`. The charge is `3 · 30 = 90`. The largest-size figure
@@ -331,7 +382,10 @@ what they must establish.
 - Twin tests: a passing test changes `TW`, and the debits of the later tests follow the changed `TW`.
 - Sparse split: a split of a cell with many vertices that have no incidence to the splitter is charged one bucket, not one item per
   vertex.
-- For each L1 invocation, the search-free pass pays the item 12 schedule before the walk. SPLIT-INPUT is charged once for that input and START once for each top component. In the worked one-quad invocation 49 succeeds. With 48 the walk refuses its certificate debit of 10 at stage 3.
+- For each L1 invocation, GROUND-ORDER is charged once, the search-free pass pays the item 12 schedule before the walk,
+  SPLIT-INPUT is charged once, and START once for each top component. COMPONENT-ORDER and CANONICAL-OUTPUT are charged once after
+  the successful walk. In the worked one-quad invocation 55 succeeds. With 54 the read refuses the 6-unit CANONICAL-OUTPUT debit
+  at stage 3 before forming or hashing the sequence.
 - Key formation: the LABEL-SORT and ALLOCATION-KEYS debits of a key are made before the key is formed.
 - Repeated signatures: a segment with many signatures reaches the cryptographic credit before the labelling credit when the
   verification charges are the dominant cost.
@@ -339,8 +393,17 @@ what they must establish.
 - Held keys: the same file read with two different validated `sealing_input` values gives the totals that the schedule gives for
   each, including the candidates that a conflict or an unwrap failure produces. A direct segment key that is held turns zero
   openings into one, and the tag-2 charges show it.
-- Trusted keys: a read with the same `held_keys` and different `trusted_keys` gives the same debits. Its result may differ in the
-  `authenticated` and authenticity fields, and in the encoded inputs (P6-14).
+- Caller inputs: empty key lists debit zero. Exact-fit and one-unit-short inputs cover the entry-by-entry scan and ordering of
+  each P6 and P8 list, an Ed25519 and a composite held-key identifier, and X-Wing recipient-key derivation. A zero-credit
+  nonempty list refuses before inspecting its first entry. An invalid sealing input is refused only after the tag-9 prefix needed
+  to reach its first invalid entry; a one-unit-short prefix yields `budget` first and performs no key derivation whose debit
+  failed. A duplicate segment key refuses before `recipient_keys` is scanned, and a duplicate recipient entry performs no key
+  derivation at that entry.
+- Converter: every L1 run outside compaction debits at tag 7 and the L1 run inside compaction debits at tag 8; exact-fit and
+  one-unit-short vectors cover both tags.
+- Trusted keys: a read with the same `held_keys` and different `trusted_keys` of the same count gives the same debits. Different
+  counts change only the tag-9 input debits. The result may differ in the `authenticated` and authenticity fields, and in the
+  encoded inputs (P6-14).
 - Event order: a forward read whose verification of a signature is decided at the first forward frame debits that verification
   before the key resolution of a later frame. Two keys whose first uses interleave debit their resolutions in that interleaved order.
 - Chunking invariance: the same input read forward with the same observation points, delivered in one chunk and in single-byte
@@ -363,7 +426,7 @@ document.
 
 ## Security and privacy considerations
 
-The budget bounds the metered work: the labelling and cryptographic operations that this text debits, with the charges defined in units rather than measured. Work outside the meter is bounded by the existing finite P7 capacities of bytes, items and formed weight, which this text cites and does not change. The zero-credit vector refuses at the first metered debit; work outside the meter that precedes it, such as sorting and hashing the ground lines of the canonical sequence, is finite under those capacities and is not charged. The refusal records the exhausted resource class and the stage tag only, not input content and not key material.
+The budget bounds the metered work: the labelling and cryptographic operations that this text debits, with the charges defined in units rather than measured. Caller key canonicalization and validation, ground-line ordering, top-component ordering, canonical-sequence formation and its hash input are metered. Work outside the meter is linear parsing and framing bounded by the existing finite P7 capacities of bytes, items and formed weight, which this text cites and does not change. The zero-credit vector refuses at the first non-zero debit. The refusal records the exhausted resource class and the stage tag only, not input content and not key material.
 A caller's cancellation is not a property of the input, and the result it produces carries no content either.
 
 ## Migration and milestone
