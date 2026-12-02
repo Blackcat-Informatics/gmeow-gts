@@ -2,7 +2,7 @@
  "name": "conformance/claim",
  "status": "derived from the text",
  "section": "P7",
- "note": "the implementation_claim of an implementation that reads both generations, implements registry version 1 in full and the profiles dist (5 checks), stream (2), bundle (5), files (11) and container (17), has the minimum capacity, writes the canonical form and holds the reference encoder: a record of the documentation of an implementation, never of a file, so the entry has no input; its deterministic encoding is the 80 bytes given. The second case is the same implementation claiming registry version 3 with an empty profile list, whose encoding is the 65 bytes given; the profile list is possibly empty (section 5), and the case has the same capacity, readers and canonical claims. Registry version 3 is opened by P2 section 9a.",
+ "note": "the implementation_claim of an implementation that reads both generations, implements registry version 1 in full and the profiles dist (5 checks), stream (2), bundle (5), files (11) and container (17), has the minimum capacity, writes the canonical form and holds the reference encoder: a record of the documentation of an implementation, never of a file, so the entry has no input; its deterministic encoding is the 80 bytes given. The second case is a PROSPECTIVE encoding of registry version 3 with an empty profile list, 65 bytes, conditional on that version's closure by a specification release under P2 section 9a. Version 3 is open and not closed: this case states no present conformance and authorizes no release. The profile list is possibly empty (section 5); the capacity, readers and canonical claims are those of the first case.",
  "cases": [
   {
    "label": "",
