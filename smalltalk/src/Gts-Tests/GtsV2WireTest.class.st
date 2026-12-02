@@ -1048,10 +1048,13 @@ GtsV2WireTest >> testNestingBoundRefusesTheFirstItemAtDepth1025AndEndsTheRead [
 
 { #category : #tests }
 GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
-	"The payload of a bindings frame and that of a suppression frame hold an empty first entry before an item at
-	depth 1025: both registry versions keep the payload verified, report the wrong_length of the frame and read to
+	"The payload of a bindings, suppression, quads, terms or index frame holds an empty first record before an item
+	at depth 1025: both registry versions keep the payload verified, report the wrong_length of the frame and read to
 	a valid commit, with no depth refusal."
-	#('nesting-precedence-shallow-typed-failure' 'nesting-precedence-shallow-suppression-typed-failure')
+	#(
+		'nesting-precedence-shallow-typed-failure' 'nesting-precedence-shallow-suppression-typed-failure'
+		'nesting-precedence-shallow-rows-typed-failure' 'nesting-precedence-shallow-terms-typed-failure'
+		'nesting-precedence-shallow-index-typed-failure')
 		do: [ :name |
 			| input fixture |
 			input := self nestingInput: name, '.bin'.
@@ -1088,6 +1091,22 @@ GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
 								description: (entry at: 'label'), ' ', actual printString, ' expected ', expected printString.
 							self assert: (actual select: [ :finding | finding first = 20 ]) isEmpty
 								description: (entry at: 'label') ] ] ] ] ]
+]
+
+{ #category : #tests }
+GtsV2WireTest >> testIndexGrammarJudgesOnlyTheBytesBeforeTheRefusal [
+	"A failure of the index grammar before the refused position is signalled; a walk that needs the refused
+	byte signals the depth refusal and leaves the decision to the caller."
+	| shallow refused |
+	shallow := #[134 129 128], (ByteArray new: 1023 withAll: 129), #[0 128 128 128 128].
+	self
+		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: shallow refusedAt: 1027 ]
+		raise: GtsV2EnvelopeError
+		withExceptionDo: [ :error | self assert: error messageText equals: 'wrong_length' ].
+	refused := #[134 128 128 132 0 0 0 128].
+	self
+		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: refused refusedAt: refused size + 1 ]
+		raise: GtsV2FramingError
 ]
 
 { #category : #private }

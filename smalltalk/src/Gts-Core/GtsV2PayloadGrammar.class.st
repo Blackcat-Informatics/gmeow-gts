@@ -1,0 +1,206 @@
+"SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0"
+
+Class {
+	#name : #GtsV2PayloadGrammar,
+	#superclass : #Object,
+	#instVars : [ 'cursor' ],
+	#category : #'Gts-Core'
+}
+
+{ #category : #decoding }
+GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: bytes refusedAt: position [
+	"The reason of the first failure, in byte order, of the typed grammar of a terms (1), rebuild entry (10,
+	11) or index (15) payload over the bytes before the one-based position, or nil when the walk reaches no
+	failure or stops at a code of a later registry version. A failure of the content record stands as it
+	does for the payload. The walk has no side effect and judges no check that needs a count of an earlier
+	frame. A read of the byte at that position or a later byte signals a GtsV2FramingError with the reason
+	nesting_depth, which the caller handles."
+	^ [ self walkType: type content: content bytes: bytes refusedAt: position.
+		nil ]
+		on: GtsV2UnknownContentCode
+		do: [ :unknown | nil ]
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refusedAt: position [
+	| grammar |
+	type = 1 ifTrue: [ self checkTermsContent: content ].
+	(type = 10 or: [ type = 11 ]) ifTrue: [ self checkEntriesContent: content type: type ].
+	grammar := self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position).
+	type = 1 ifTrue: [ ^ grammar terms ].
+	type = 15 ifTrue: [ ^ grammar index ].
+	^ grammar entries
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar class >> checkTermsContent: content [
+	"The content record of a terms frame stands apart from the running term count, which only the content
+	stage holds: the base is the frame's own."
+	| base problem |
+	base := [ (content fields: 4) next uint ] on: GtsV2EnvelopeError do: [ :error | 0 ].
+	problem := (GtsV2TermsContent read: content expecting: base newer: true) problem.
+	problem ifNotNil: [ GtsV2EnvelopeError signal: problem asString ]
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar class >> checkEntriesContent: content type: type [
+	| fields |
+	fields := content fields: (type = 10 ifTrue: [ 4 ] ifFalse: [ 3 ]).
+	GtsV2RdfColumns body: fields next size: 32.
+	fields next uint.
+	type = 10 ifTrue: [
+		| media |
+		media := fields next.
+		media optionUpTo: media end do: [ :text | GtsV2RdfColumns text: text ] ].
+	fields next uint
+]
+
+{ #category : #initialization }
+GtsV2PayloadGrammar >> cursor: aCursor [
+	cursor := aCursor
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> fail: reason [
+	^ GtsV2EnvelopeError signal: reason
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> code: last [
+	"A content code from 1 to last; a larger code belongs to a later registry version."
+	| code |
+	code := cursor readHead: 0.
+	code < 1 ifTrue: [ self fail: 'unregistered_value' ].
+	code > last ifTrue: [ GtsV2UnknownContentCode signal ].
+	^ code
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> array: aBlock [
+	(cursor readHead: 4) timesRepeat: aBlock
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> uints [
+	self array: [ cursor readHead: 0 ]
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> bytes [
+	cursor skip: (cursor readHead: 2)
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> forms [
+	self array: [ self code: 4 ]
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> graph [
+	"The optional graph name of a row run or a directory entry."
+	| size tag |
+	size := cursor readHead: 4.
+	size = 0 ifTrue: [ self fail: 'wrong_length' ].
+	tag := self code: 2.
+	size = tag ifFalse: [ self fail: 'wrong_length' ].
+	tag = 2 ifTrue: [ cursor readHead: 0 ]
+]
+
+{ #category : #walking }
+GtsV2PayloadGrammar >> terms [
+	"A terms payload (P3 section 3): a record of the blocks and the languages."
+	cursor requireArray: 2.
+	self array: [ self block ].
+	self array: [ cursor readText ].
+	cursor requireEnd
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> block [
+	| size kind |
+	size := cursor readHead: 4.
+	size = 0 ifTrue: [ self fail: 'wrong_length' ].
+	kind := self code: 7.
+	size = (#(4 7 2 4 6 2 3) at: kind) ifFalse: [ self fail: 'wrong_length' ].
+	kind <= 2 ifTrue: [
+		self uints.
+		self uints.
+		self bytes.
+		kind = 2 ifTrue: [
+			self forms.
+			self uints.
+			self uints ].
+		^ self ].
+	kind = 3 ifTrue: [ ^ self array: [ self bytes ] ].
+	kind = 4 ifTrue: [ 3 timesRepeat: [ self uints ]. ^ self ].
+	kind = 6 ifTrue: [ ^ self array: [ self value ] ].
+	self array: [ cursor readDigest ].
+	self uints.
+	kind = 5 ifTrue: [
+		self forms.
+		self uints.
+		self uints ]
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> value [
+	| size kind seconds |
+	size := cursor readHead: 4.
+	size = 0 ifTrue: [ self fail: 'wrong_length' ].
+	kind := self code: 5.
+	size = (kind = 4 ifTrue: [ 3 ] ifFalse: [ 2 ]) ifFalse: [ self fail: 'wrong_length' ].
+	kind = 1 ifTrue: [
+		| start |
+		start := cursor offset.
+		cursor readHead: 7.
+		(cursor offset = (start + 1) and: [ (cursor bytes at: start) between: 244 and: 245 ])
+			ifFalse: [ self fail: 'wrong_type' ].
+		^ self ].
+	kind = 2 ifTrue: [ ^ cursor readHead: 0 ].
+	kind = 3 ifTrue: [ ^ cursor readInteger ].
+	kind = 4 ifTrue: [
+		seconds := cursor readInteger.
+		(seconds between: -62135596800 and: 253402300799) ifFalse: [ self fail: 'out_of_range' ].
+		(cursor readHead: 0) > 999999999 ifTrue: [ self fail: 'out_of_range' ].
+		^ self ].
+	self bytes
+]
+
+{ #category : #walking }
+GtsV2PayloadGrammar >> entries [
+	"The entry list of a recipe or value frame (P4): digest and length pairs."
+	self array: [
+		cursor requireArray: 2.
+		cursor readDigest.
+		cursor readHead: 0 ].
+	cursor requireEnd
+]
+
+{ #category : #walking }
+GtsV2PayloadGrammar >> index [
+	"An index payload (P5 section 4.1), without the claims it makes."
+	cursor requireArray: 6.
+	self array: [
+		cursor requireArray: 2.
+		self code: 16.
+		cursor readHead: 0 ].
+	self array: [
+		cursor requireArray: 2.
+		self graph.
+		self array: [
+			cursor requireArray: 4.
+			self code: 16.
+			3 timesRepeat: [ cursor readHead: 0 ] ] ].
+	cursor requireArray: 4.
+	3 timesRepeat: [ cursor readHead: 0 ].
+	self array: [
+		cursor requireArray: 2.
+		2 timesRepeat: [ cursor readHead: 0 ] ].
+	cursor readDigest.
+	cursor readOptionDo: [ cursor readDigest ].
+	self array: [
+		cursor requireArray: 3.
+		cursor readDigest.
+		2 timesRepeat: [ cursor readHead: 0 ] ].
+	cursor requireEnd
+]
