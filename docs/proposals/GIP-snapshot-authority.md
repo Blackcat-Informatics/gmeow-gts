@@ -56,7 +56,8 @@ layout revision and all its family codes in manifest order. Its third element MU
 The revision-one publication binding carries no extension-code field. The verifier derives the empty list
 from the revision's grammar. A later revision assigning a required capability must define where its
 expected codes are recovered from the selected publication.
-Certification covers each advertised order, dictionary and graph inventory. Advisory extensions acquire no new
+Certification covers the dictionary, graph inventory and every advertised order, including GPOS or GOSP
+when present. Omitting either optional graph-led order changes the required grant. Advisory extensions acquire no new
 authority from their presence. An unknown required capability prevents certification.
 The representation is the P1 payload digest of the deterministic native manifest payload,
 including its role. It binds the directory roots, layout, graph inventory and located child extents and survives

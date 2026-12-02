@@ -71,7 +71,7 @@ def projected_entries():
     counts.update({ranks[t]: 0 for t in state.empty_graphs})
     families = {0: compact, 1: [[g, n] for g, n in sorted(counts.items())]}
     for family, perm in enumerate(
-        ("0123", "1203", "2013", "3012", "0213", "1023", "2103"), 2
+        ("0123", "1203", "2013", "3012", "0213", "1023", "2103", "3120", "3201"), 2
     ):
         families[family] = sorted([r[int(i)] for i in perm] for r in rows)
     return state, families
@@ -197,7 +197,7 @@ def check_offered_tree(fetch, start, manifest, expected):
     if (
         codes != sorted(set(codes))
         or codes[:6] != list(range(6))
-        or any(f > 8 for f in codes)
+        or any(f > 10 for f in codes)
     ):
         return False
     for family, home in manifest[6]:
@@ -266,7 +266,7 @@ def derivation(row, statements):
         return "verified", "unestablished", "statement_mismatch"
     if (
         record[2] not in {KEYS[k].key_id for k in V["derivation_grants"]}
-        or record[8] != V["family_grant"]
+        or record[8] not in V["family_grants"]
     ):
         return "verified", "unestablished", "unauthorized_certifier"
     return "verified", "attested", "delegated"

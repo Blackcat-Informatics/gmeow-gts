@@ -49,12 +49,21 @@ def edited_prefix(raw: bytes, kind: str, rows: list[Any]) -> tuple[bytes, Frame,
         if kind == "layout" and node[0] == 0:
             assert node[-1].pop()[0] == 8
             changed = True
+        extra = []
+        if kind == "all-orders" and node[0] == 0:
+            for family, perm in [(9, (3, 1, 2, 0)), (10, (3, 2, 0, 1))]:
+                ordered = sorted(tuple(row[i] for i in perm) for row in rows)
+                top, _ = native.tree(artifact, family, ordered)
+                extra.append((family, top.location))
+            changed = True
         target = len(artifact.data)
         if node[0] in (0, 2):
             entries = node[-1]
             for entry in entries:
                 child_start = start - entry[-1][1]
                 entry[-1] = locations[child_start].relative_to(target)
+        if extra:
+            node[-1].extend([family, loc.relative_to(target)] for family, loc in extra)
         if not changed:
             if kind == "count" and node[0] == 0:
                 node[4] += 1
@@ -87,7 +96,15 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
     snapshots: dict[str, dict[str, Any]] = {}
     manifest_frames = {}
     changed_prefixes = {}
-    for name in ("base", "layout", "repaginated", "fence", "count", "omission"):
+    for name in (
+        "base",
+        "layout",
+        "all-orders",
+        "repaginated",
+        "fence",
+        "count",
+        "omission",
+    ):
         raw, frame, start = edited_prefix(
             built["snapshot.bin"], name, oracle["quads_spog"]
         )
@@ -108,6 +125,18 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
             "manifest_payload": bytes(frame.stored_payload).hex(),
         }
         manifest_frames[name] = frame
+    graph = oracle["graph_scoped"]
+    start = graph["start"]
+    frame = decode_frame(built["graph-scoped.bin"], start, registry_version=REGISTRY)
+    assert frame.payload_digest.hex() == graph["manifest"]
+    snapshots["graph-scoped"] = {
+        "file": "../snapshot-native-layout/graph-scoped.bin",
+        "pin": graph["manifest"],
+        "manifest_offset": start,
+        "manifest_length": frame.next_offset - start,
+        "manifest_payload": bytes(frame.stored_payload).hex(),
+    }
+    manifest_frames["graph-scoped"] = frame
     base = snapshots["base"]
     assert snapshots["repaginated"]["pin"] != base["pin"]
     changed_prefixes["manifest-only.bin"] = built["snapshot.bin"][
@@ -181,8 +210,17 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
             fields[index] = value
         envelope(label, fields, role)
 
-    for label in ("base", "layout", "repaginated", "fence", "count", "omission"):
+    for label in (
+        "base",
+        "layout",
+        "all-orders",
+        "repaginated",
+        "fence",
+        "count",
+        "omission",
+    ):
         derivation(label, label)
+    derivation("graph-scoped", "graph-scoped")
     derivation("publisher", "base", role="publisher")
     derivation("other-state", "base", edits={4: [1, later]})
     derivation("other-audience", "base", edits={6: [2]})
@@ -226,7 +264,11 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
         "release_grants": ["release"],
         "source_file": "../snapshot-native-layout/source.bin",
         "source_state": base_state.hex(),
-        "family_grant": [1, [0, 1, 2, 3, 4, 5, 6, 7, 8], []],
+        "family_grants": [
+            [1, list(range(9)), []],
+            [1, list(range(11)), []],
+            [1, [*range(6), 9, 10], []],
+        ],
         "capacity": {
             "authority_frame_bytes": 8192,
             "manifest_bytes": 4096,
