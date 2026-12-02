@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """The external packing, evidence and ranges of the queryable snapshot proposal agree.
 
-These are proposal vectors under vectors/v2/proposals/; the proposal is `proposed`.
+These fixtures qualify the external-layout experiment under vectors/v2/proposals/.
 """
 
 from __future__ import annotations
