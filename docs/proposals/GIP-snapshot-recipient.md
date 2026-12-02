@@ -87,8 +87,14 @@ and must not be read with the root's meaning. The opener is verified from an exa
 admitted opener evidence. The first sealed envelope's index and ordinal are checked as P8 layout evidence without
 decrypting its body. A cold reader fetches only these two ranges, then the root and the deciding blocks. It verifies the
 pins, the opener, the single key entry, the key context and the first-use layout before any sealed block is opened,
-using the caller's P8 key input. If the first-use bytes are also the requested block, the reader fetches them once. Authorization of the root pin and P5 inclusion in a named publication are separate claims.
-Verify the commit and its covering P5 evidence before making the latter.
+using the caller's P8 key input. If the first-use bytes are also the requested block, the reader fetches them once.
+Every ref is admitted against the immutable representation length with checked integer arithmetic before its request,
+and each response must have exactly the requested length. The chain is opener, then keys at ordinal zero, then first
+use at ordinal one, each predecessor checked. The root and the role-3 authority are checked against the caller's
+independently selected scope: audience, history, source state, variant, dataset, capabilities, certifier key and
+statement. Setup reuse is keyed by representation, keys identifier, opener, key context, audience, principal, policy
+and key generations, and authorization is checked before any hit. A cold query makes no P5 membership claim. Verify the
+commit and its covering P5 evidence before making that claim.
 
 A previously authenticated and admitted setup for the same representation, keys frame pin, opener, key context,
 principal and current key and policy generations may be reused with zero table I/O. A raw key identifier and context

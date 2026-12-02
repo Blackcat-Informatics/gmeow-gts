@@ -353,22 +353,83 @@ class Refused(Exception):
     """A cold read refused before the block it guards was opened."""
 
 
-def _frame(reader, ref, identifier, max_read, max_decoded):
-    """Admit and decode one ranged frame, checking its extent before the request."""
+def _frame(reader, ref, identifier, length, max_read, max_decoded):
+    """Admit, read and decode one ranged frame.
+
+    The extent is admitted against the immutable representation length with checked
+    integer
+    arithmetic before any request. The response must be exactly the requested length,
+    and the
+    decoded payload must match its declared digest.
+    """
     _, start, extent, decoded, _, previous = ref
+    if not (isinstance(start, int) and isinstance(extent, int)):
+        raise Refused("extent")
+    if not (0 <= start and 0 < extent and start + extent <= length):
+        raise Refused("extent")
     if max_read is not None and extent > max_read:
         raise Refused("capacity")
     if max_decoded is not None and decoded > max_decoded:
         raise Refused("capacity")
-    frame = decode_frame(reader.read(start, extent), 0, registry_version=REGISTRY)
+    window = reader.read(start, extent)
+    if len(window) != extent:
+        raise Refused("short")
+    frame = decode_frame(window, 0, registry_version=REGISTRY)
     if frame.next_offset != extent or frame.identifier != frame.computed_identifier(
         previous
     ):
         raise Refused("extent")
-    if identifier is not None:
-        if frame.identifier != identifier or len(frame.stored_payload) != decoded:
-            raise Refused("identifier")
+    if identifier is not None and frame.identifier != identifier:
+        raise Refused("identifier")
+    if not frame.check_decoded_payload(frame.stored_payload):
+        raise Refused("payload")
     return frame
+
+
+def _check_layout(frame, ref, predecessor, *, outer):
+    """Check a ref's fields against its frame without opening the body.
+
+    A setup ref's decoded length is the outer stored length. A located ref's decoded
+    length is the
+    inner payload length, checked after opening.
+    """
+    _, _, _, decoded, ordinal, previous = ref
+    if predecessor is not None and previous != predecessor:
+        raise Refused("predecessor")
+    if outer and len(frame.stored_payload) != decoded:
+        raise Refused("extent")
+    index, content_ordinal, _ = cbor2.loads(bytes(frame.content))
+    if index != 0 or content_ordinal != ordinal:
+        raise Refused("ordinal")
+
+
+def _open_checked(frame, ref, opener_digest, entry, key):
+    """
+    Open a located sealed frame and check its inner payload length against its ref.
+    """
+    inner, _, payload = open_seal(frame, opener_digest, entry, key)
+    if inner != 11 or len(payload) != ref[3]:
+        raise Refused("inner")
+    return payload
+
+
+def _verify_authority(authority_bytes, admission, expected):
+    """Check the role-3 authority: its statement, its signer and its signature."""
+    frames = list(walk(authority_bytes))
+    if [r[-1].frame_type for r in frames] != [19, 14]:
+        raise Refused("authority")
+    _, _, _, _, header_identifier, authority = frames[0]
+    p6_role, statement = cbor2.loads(bytes(authority.stored_payload))
+    if p6_role != 3 or statement != expected:
+        raise Refused("statement")
+    issuer = admission["issuer"]
+    public_key = admission["certifier_public_key"]
+    (sig,) = authority.signatures
+    verifier = SignatureVerifier(
+        held_keys=[HeldKey(issuer, 1, public_key)], trusted_keys=[issuer]
+    )
+    if verifier.verify(sig, header_identifier, authority.identifier).status != "valid":
+        raise Refused("signature")
 
 
 def cold_query(
@@ -376,88 +437,164 @@ def cold_query(
     bootstrap,
     subject,
     *,
-    principal,
-    authorized,
+    admission,
     admitted=None,
     max_read=None,
     max_decoded=None,
     on_block=None,
 ):
-    """Answer one subject from ranged reads of setup, root and the deciding manifest.
+    """Answer one subject from ranged reads of setup, root, manifest and authority.
 
-    Authorization is checked before any cache lookup or request. A withheld range is an
-    incomplete observation. A refused range raises Refused before its block is opened.
+    The admission is the caller's independently selected scope: principal,
+    representation and its
+    length, audience, history, source state, variant, dataset, certifier, policy and key
+    generations. The bootstrap, the opened root, the role-3 statement and its signature
+    are checked
+    against it before any cached setup is reused. A withheld range is an incomplete
+    observation.
+    A refused range raises Refused before its block is opened. The result makes no P5
+    membership
+    claim: the bootstrap's publication commit is not checked on this path.
     """
-    if not authorized(principal):
+    if admission is None or not admission["authorized"]:
         return ("unavailable", None)
-    _, representation, opener_digest, key_id, context, _, _, root_ref, setup = bootstrap
+    _, representation, opener_digest, key_id, context, audience, _, root_ref, setup = (
+        bootstrap
+    )
+    if bytes(representation) != admission["representation"]:
+        raise Refused("representation")
+    if bytes(audience) != admission["audience"]:
+        return ("unavailable", None)
+    length = admission["length"]
     keys_ref, first_ref = setup
+    if (
+        bytes(keys_ref[5]) != bytes(opener_digest)
+        or keys_ref[4] != 0
+        or first_ref[4] != 1
+    ):
+        raise Refused("chain")
+    scope = (
+        admission["principal"],
+        admission["audience"],
+        admission["policy"],
+        tuple(admission["generations"]),
+    )
     cache_key = (
         bytes(representation),
         bytes(keys_ref[0]),
         bytes(opener_digest),
         key_id,
         context,
-        principal,
+        scope,
     )
     entry = [key_id, 1, context]
+    key = KEYS[key_id][1]
     first = None
     try:
-        if admitted is not None and cache_key in admitted:
-            pass
-        else:
-            keys = _frame(reader, keys_ref, keys_ref[0], max_read, max_decoded)
+        if admitted is None or cache_key not in admitted:
+            keys = _frame(reader, keys_ref, keys_ref[0], length, max_read, max_decoded)
             if keys.frame_type != 17 or cbor2.loads(bytes(keys.stored_payload)) != [
                 [entry],
                 [],
             ]:
                 raise Refused("keys")
-            first = _frame(reader, first_ref, first_ref[0], max_read, max_decoded)
+            first = _frame(
+                reader, first_ref, first_ref[0], length, max_read, max_decoded
+            )
             if first_ref[1] != keys_ref[1] + keys_ref[2] or first.frame_type != 18:
                 raise Refused("first_use")
-            index, ordinal, _ = cbor2.loads(bytes(first.content))
-            if index != 0 or ordinal != first_ref[4]:
-                raise Refused("first_use")
+            _check_layout(first, first_ref, keys.identifier, outer=True)
             if admitted is not None:
                 admitted[cache_key] = first.identifier
             if on_block is not None:
                 on_block("setup")
-        root = _frame(reader, root_ref, None, max_read, max_decoded)
-        index, ordinal, _ = cbor2.loads(bytes(root.content))
-        if index != 0 or ordinal != root_ref[4]:
+        root = _frame(reader, root_ref, None, length, max_read, max_decoded)
+        if root.frame_type != 18:
             raise Refused("root")
-        inner, _, payload = open_seal(
-            root, bytes(opener_digest), entry, KEYS[key_id][1]
-        )
-        if inner != 11 or _payload_digest(payload) != root_ref[0]:
+        _check_layout(root, root_ref, None, outer=False)
+        payload = _open_checked(root, root_ref, bytes(opener_digest), entry, key)
+        if _payload_digest(payload) != root_ref[0]:
             raise Refused("root")
         role, binding = cbor2.loads(payload)
-        if role != 1:
+        if role != 1 or len(binding) != 9:
             raise Refused("root")
+        if binding[1] != audience:
+            return ("unavailable", None)
+        expected_root = [
+            1,
+            admission["audience"],
+            admission["history"],
+            [1, admission["source_state"]],
+            [1, admission["variant"]],
+            [1, admission["dataset_digest"]],
+            admission["capabilities"],
+        ]
+        if binding[:7] != expected_root:
+            raise Refused("binding")
         if on_block is not None:
             on_block("root")
         pin, back, encoded, decoded, ordinal, previous = binding[7]
-        if not 0 < encoded <= back <= root_ref[1]:
+        if not 0 < encoded <= back <= root_ref[1] or not ordinal < root_ref[4]:
             raise Refused("manifest")
         start = root_ref[1] - back
+        manifest_ref = [pin, start, encoded, decoded, ordinal, previous]
         if first is not None and start == first_ref[1] and encoded == first_ref[2]:
             manifest = first  # the first use is the requested manifest: fetched once
+            if ordinal != first_ref[4] or previous != first_ref[5]:
+                raise Refused("manifest")
+            _check_layout(manifest, first_ref, keys.identifier, outer=True)
         else:
-            manifest = _frame(
-                reader,
-                [pin, start, encoded, decoded, ordinal, previous],
-                None,
-                max_read,
-                max_decoded,
-            )
-        inner, _, payload = open_seal(
-            manifest, bytes(opener_digest), entry, KEYS[key_id][1]
+            manifest = _frame(reader, manifest_ref, None, length, max_read, max_decoded)
+            _check_layout(manifest, manifest_ref, None, outer=False)
+        if manifest.frame_type != 18:
+            raise Refused("manifest")
+        payload = _open_checked(
+            manifest, manifest_ref, bytes(opener_digest), entry, key
         )
-        if inner != 11 or _payload_digest(payload) != pin:
+        if _payload_digest(payload) != pin:
             raise Refused("manifest")
         role, body = cbor2.loads(payload)
         if role != 2:
             raise Refused("manifest")
+        authority_ref = binding[8]
+        if (
+            authority_ref[0] != 2
+            or not 0 < authority_ref[1][2] <= authority_ref[1][1] <= root_ref[1]
+        ):
+            raise Refused("authority")
+        a_pin, a_back, a_encoded, a_decoded, a_ordinal, a_previous = authority_ref[1]
+        authority_ref = [
+            a_pin,
+            root_ref[1] - a_back,
+            a_encoded,
+            a_decoded,
+            a_ordinal,
+            a_previous,
+        ]
+        authority = _frame(reader, authority_ref, None, length, max_read, max_decoded)
+        _check_layout(authority, authority_ref, None, outer=False)
+        payload = _open_checked(
+            authority, authority_ref, bytes(opener_digest), entry, key
+        )
+        if _payload_digest(payload) != a_pin:
+            raise Refused("authority")
+        role, signed = cbor2.loads(payload)
+        if role != 3:
+            raise Refused("authority")
+        expected_statement = [
+            "gts2 recipient snapshot derivation",
+            1,
+            admission["issuer"],
+            admission["history"],
+            [1, admission["source_state"]],
+            [1, 1],
+            [2, admission["audience"]],
+            [1],
+            admission["capabilities"],
+            [1, admission["dataset_digest"]],
+            pin,
+        ]
+        _verify_authority(signed, admission, expected_statement)
     except LookupError:
         return ("incomplete", None)
     families = {f: records for f, (tag, records) in body[6] if tag == 3}
@@ -477,6 +614,33 @@ def _authorized(principal):
     return principal in CASES["release_policy"]["R"]
 
 
+def _admission(principal):
+    """The caller's scope for a principal, derived from the fixture materials.
+
+    Every value comes from the fixture materials and the bytes of the publication, not
+    from the
+    bootstrap, so the bootstrap is checked against it rather than trusted to supply it.
+    """
+    if not _authorized(principal):
+        return None
+    return {
+        "authorized": True,
+        "principal": principal,
+        "representation": hashlib.sha256(RAW).digest(),
+        "length": len(RAW),
+        "audience": bytes.fromhex(M["audience"]),
+        "history": bytes.fromhex(M["history"]),
+        "source_state": bytes.fromhex(M["source_selectors"]["final"]),
+        "variant": 1,
+        "dataset_digest": bytes.fromhex(M["dataset_digest"]),
+        "issuer": bytes.fromhex(M["certifier_key_id"]),
+        "certifier_public_key": bytes.fromhex(M["certifier_public_key"]),
+        "capabilities": [1, list(range(6)), []],
+        "policy": 1,
+        "generations": [1, 1],
+    }
+
+
 def _bootstrap():
     return cbor2.loads(bytes.fromhex(M["bootstrap"]))
 
@@ -490,11 +654,9 @@ RAW = (OUT / "publication.bin").read_bytes()
 def test_cold_query_answers_every_private_case_from_ranges(case):
     principal, subject, outcome, count = case
     reader = Ranges(RAW)
-    result = cold_query(
-        reader, _bootstrap(), subject, principal=principal, authorized=_authorized
-    )
+    result = cold_query(reader, _bootstrap(), subject, admission=_admission(principal))
     assert result == (outcome, count)
-    assert reader.calls == (3 if _authorized(principal) else 0)
+    assert reader.calls == (4 if _authorized(principal) else 0)
 
 
 def test_warm_hit_and_absence_read_only_root_and_manifest():
@@ -504,11 +666,10 @@ def test_warm_hit_and_absence_read_only_root_and_manifest():
         cold,
         _bootstrap(),
         "a",
-        principal="reviewer",
-        authorized=_authorized,
+        admission=_admission("reviewer"),
         admitted=admitted,
     )
-    assert first == ("exact", 1) and cold.calls == 3
+    assert first == ("exact", 1) and cold.calls == 4
     bootstrap = _bootstrap()
     warm = Ranges(RAW)
     assert (
@@ -516,41 +677,36 @@ def test_warm_hit_and_absence_read_only_root_and_manifest():
             warm,
             bootstrap,
             "a",
-            principal="reviewer",
-            authorized=_authorized,
+            admission=_admission("reviewer"),
             admitted=admitted,
         )
         == first
     )
-    assert warm.calls == 2 and cold.bytes - warm.bytes == bootstrap[8][0][2]
+    assert warm.calls == 3 and cold.bytes - warm.bytes == bootstrap[8][0][2]
     absent = Ranges(RAW)
     assert cold_query(
         absent,
         bootstrap,
         "public",
-        principal="reviewer",
-        authorized=_authorized,
+        admission=_admission("reviewer"),
         admitted=admitted,
     ) == ("absent", 0)
-    assert absent.calls == 2
+    assert absent.calls == 3
 
 
 def test_withheld_first_use_or_root_is_incomplete_not_absent():
     discovery = Ranges(RAW)
-    cold_query(
-        discovery, _bootstrap(), "a", principal="reviewer", authorized=_authorized
-    )
+    cold_query(discovery, _bootstrap(), "a", admission=_admission("reviewer"))
     first_use_start, root_start = discovery.starts[1], discovery.starts[2]
     # The first use is the manifest, fetched once; withheld first use opens nothing.
-    assert len(discovery.starts) == 3  # keys, first use (the manifest), root
+    assert len(discovery.starts) == 4  # keys, first use (the manifest), root, authority
     reader = Ranges(RAW, withheld=frozenset({first_use_start}))
     opened = []
     result = cold_query(
         reader,
         _bootstrap(),
         "public",
-        principal="reviewer",
-        authorized=_authorized,
+        admission=_admission("reviewer"),
         on_block=opened.append,
     )
     assert result == ("incomplete", None) and opened == []
@@ -561,8 +717,7 @@ def test_withheld_first_use_or_root_is_incomplete_not_absent():
         reader,
         _bootstrap(),
         "public",
-        principal="reviewer",
-        authorized=_authorized,
+        admission=_admission("reviewer"),
         on_block=opened.append,
     )
     assert result == ("incomplete", None) and opened == ["setup"]
@@ -574,8 +729,7 @@ def test_revocation_is_checked_before_a_warm_hit_reads_anything():
         Ranges(RAW),
         _bootstrap(),
         "a",
-        principal="reviewer",
-        authorized=_authorized,
+        admission=_admission("reviewer"),
         admitted=admitted,
     )
     assert admitted
@@ -584,8 +738,7 @@ def test_revocation_is_checked_before_a_warm_hit_reads_anything():
         reader,
         _bootstrap(),
         "a",
-        principal="reviewer",
-        authorized=lambda p: False,
+        admission=None,
         admitted=admitted,
     )
     assert result == ("unavailable", None) and reader.calls == 0
@@ -599,8 +752,7 @@ def test_capacity_refusal_precedes_every_callback_and_request():
             reader,
             _bootstrap(),
             "a",
-            principal="reviewer",
-            authorized=_authorized,
+            admission=_admission("reviewer"),
             max_decoded=8,
             on_block=opened.append,
         )
@@ -619,8 +771,7 @@ def test_wrong_pinned_keys_identifier_refused_before_any_sealed_open():
             reader,
             bootstrap,
             "a",
-            principal="reviewer",
-            authorized=_authorized,
+            admission=_admission("reviewer"),
             on_block=opened.append,
         )
     assert opened == [] and reader.calls == 1
@@ -635,6 +786,87 @@ def test_tampered_keys_payload_is_refused_by_frame_decoding():
             Ranges(bytes(tampered)),
             _bootstrap(),
             "a",
-            principal="reviewer",
-            authorized=_authorized,
+            admission=_admission("reviewer"),
         )
+
+
+def _cold(admission, bootstrap=None, reader=None, admitted=None, **kwargs):
+    return cold_query(
+        reader or Ranges(RAW),
+        bootstrap or _bootstrap(),
+        "a",
+        admission=admission,
+        admitted=admitted,
+        **kwargs,
+    )
+
+
+def test_root_from_another_history_or_variant_is_refused_by_binding():
+    other_history = _admission("reviewer")
+    other_history["history"] = bytes(32)
+    with pytest.raises(Refused, match="binding"):
+        _cold(other_history)
+    other_variant = _admission("reviewer")
+    other_variant["variant"] = 2
+    with pytest.raises(Refused, match="binding"):
+        _cold(other_variant)
+
+
+def test_statement_issuer_mismatch_is_refused_before_the_signature():
+    wrong_issuer = _admission("reviewer")
+    wrong_issuer["issuer"] = bytes(32)
+    with pytest.raises(Refused, match="statement"):
+        _cold(wrong_issuer)
+
+
+def test_warm_hit_is_scoped_by_audience_and_generations():
+    admitted = {}
+    assert _cold(_admission("reviewer"), admitted=admitted) == ("exact", 1)
+    other_audience = _admission("reviewer")
+    other_audience["audience"] = bytes(32)
+    reader = Ranges(RAW)
+    assert _cold(other_audience, reader=reader, admitted=admitted) == (
+        "unavailable",
+        None,
+    )
+    assert reader.calls == 0
+    regenerated = _admission("reviewer")
+    regenerated["generations"] = [2, 2]
+    reader = Ranges(RAW)
+    assert _cold(regenerated, reader=reader, admitted=admitted) == ("exact", 1)
+    assert (
+        reader.calls == 4
+    )  # the changed generation misses the cache and rereads setup
+
+
+def test_setup_chain_must_be_opener_then_keys_ordinal_zero_then_first_use_ordinal_one():
+    for path, value in ((("keys", 4), 1), (("first", 4), 2)):
+        bootstrap = _bootstrap()
+        ref = bootstrap[8][0] if path[0] == "keys" else bootstrap[8][1]
+        ref[path[1]] = value
+        with pytest.raises(Refused, match="chain|ordinal|predecessor"):
+            _cold(_admission("reviewer"), bootstrap=bootstrap)
+    bootstrap = _bootstrap()
+    bootstrap[8][0][5] = bytes(32)  # keys predecessor is not the opener
+    with pytest.raises(Refused, match="chain"):
+        _cold(_admission("reviewer"), bootstrap=bootstrap)
+
+
+@pytest.mark.parametrize("start", [-1, 2**64, len(RAW) + 1])
+def test_out_of_range_extents_are_refused_before_any_request(start):
+    bootstrap = _bootstrap()
+    bootstrap[8][0][1] = start
+    reader = Ranges(RAW)
+    with pytest.raises(Refused, match="extent"):
+        _cold(_admission("reviewer"), bootstrap=bootstrap, reader=reader)
+    assert reader.calls == 0
+
+
+class ShortRanges(Ranges):
+    def read(self, start, length):
+        return super().read(start, length)[:-1]
+
+
+def test_short_response_is_refused():
+    with pytest.raises(Refused, match="short"):
+        _cold(_admission("reviewer"), reader=ShortRanges(RAW))
