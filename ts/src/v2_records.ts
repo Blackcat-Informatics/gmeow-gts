@@ -1,0 +1,102 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The grammar walk of the binding and suppression payloads (P3 sections 6.3, 7.1 and 9.1),
+//! used to find the first typed failure in byte order. The walk reads records only; the checks
+//! that need the whole payload (the count of records, the pairs of triple leaves) are decided
+//! after every byte and are not part of it.
+
+import { Decoder, HeaderError } from "./v2_decoder.js";
+
+const BINDINGS = 6n;
+const SUPPRESSION = 7n;
+
+/** A code that a later registry version registers: the walk stops without a finding. */
+class UnknownCode extends Error {}
+
+function tag(decoder: Decoder, last: number): number {
+    const start = decoder.offset;
+    const size = decoder.head(4);
+    if (size === 0n) throw new HeaderError("wrong_length", start);
+    const code = decoder.uint();
+    if (code < 1n) throw new HeaderError("unregistered_value", start + 1);
+    if (code > BigInt(last)) throw new UnknownCode();
+    if (size !== 2n) throw new HeaderError("wrong_length", start);
+    return Number(code);
+}
+
+function leaf(decoder: Decoder): void {
+    for (let pending = 1; pending > 0; pending--) {
+        switch (tag(decoder, 3)) {
+            case 1:
+                decoder.uint();
+                break;
+            case 2:
+                decoder.record(2);
+                decoder.byteString(32);
+                decoder.byteString();
+                break;
+            default:
+                decoder.record(3);
+                pending += 3;
+        }
+    }
+}
+
+function blob(decoder: Decoder): void {
+    decoder.record(2);
+    const start = decoder.offset;
+    if (decoder.uint() !== 1n) {
+        throw new HeaderError("unregistered_value", start);
+    }
+    decoder.byteString(32);
+}
+
+function referent(decoder: Decoder): void {
+    if (tag(decoder, 3) === 1) blob(decoder);
+    else decoder.byteString(32);
+}
+
+function binding(decoder: Decoder): void {
+    decoder.record(2);
+    leaf(decoder);
+    referent(decoder);
+}
+
+function suppression(decoder: Decoder): void {
+    const kind = tag(decoder, 8);
+    if (kind === 1 || kind === 3 || kind === 4) leaf(decoder);
+    else if (kind === 5) blob(decoder);
+    else if (kind === 8) binding(decoder);
+    else {
+        const width = kind === 6 ? 2 : 3;
+        decoder.record(width + 1);
+        for (let index = 0; index < width; index++) leaf(decoder);
+        decoder.option(leaf);
+    }
+}
+
+/**
+ * The offset of the first typed failure that the grammar of a binding or suppression payload
+ * finds in byte order, or `undefined` when the walk reaches no failure or stops at a code of a
+ * later registry version. Other frame types have no walk and give `undefined`.
+ */
+export function firstTypedFailure(
+    frameType: bigint,
+    payload: Uint8Array,
+): number | undefined {
+    if (frameType !== BINDINGS && frameType !== SUPPRESSION) return undefined;
+    const decoder = new Decoder(payload, 0);
+    try {
+        const count = decoder.head(4);
+        for (let index = 0n; index < count; index++) {
+            if (frameType === BINDINGS) binding(decoder);
+            else suppression(decoder);
+        }
+    } catch (error) {
+        if (error instanceof HeaderError) return error.offset;
+        if (error instanceof UnknownCode) return undefined;
+        throw error;
+    }
+    return undefined;
+}

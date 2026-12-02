@@ -150,15 +150,29 @@ fn payload_claims<'a>(
     Ok((runs_match, root))
 }
 
-pub(super) fn index_bytes<'a, 'b>(frame: &'b WireFrame<'a>) -> Option<(&'a [u8], &'b [u8])> {
+/// The payload of an index frame that the grammar can read: the decoded bytes and, for a payload
+/// with an item deeper than the nesting bound, the offset of that item.
+pub(super) struct IndexBytes<'a, 'b> {
+    pub(super) content: &'a [u8],
+    pub(super) payload: &'b [u8],
+    pub(super) refused_at: Option<usize>,
+}
+
+pub(super) fn index_bytes<'a, 'b>(frame: &'b WireFrame<'a>) -> Option<IndexBytes<'a, 'b>> {
     let envelope = frame.envelope.as_ref().ok()?;
     if envelope.frame_type != INDEX || frame.link.state == LinkState::Broken {
         return None;
     }
-    let PayloadState::Verified(payload) = &frame.payload.state else {
-        return None;
+    let (payload, refused_at) = match &frame.payload.state {
+        PayloadState::Verified(payload) => (payload.as_ref(), None),
+        PayloadState::Deep { payload, offset } => (payload.as_ref(), Some(*offset)),
+        PayloadState::Damaged(_) | PayloadState::Unchecked(_) => return None,
     };
-    Some((envelope.content, payload.as_ref()))
+    Some(IndexBytes {
+        content: envelope.content,
+        payload,
+        refused_at,
+    })
 }
 
 pub(super) struct IndexPrefix {
@@ -179,24 +193,37 @@ impl IndexPrefix {
         }
     }
 
+    /// Check an index frame. A payload with an item deeper than the nesting bound gives its
+    /// outcome only when the grammar fails strictly before that item, over the bytes before it
+    /// (P1 6.3a, "Shallow findings"); otherwise the frame is refused and `None` is returned.
     pub(super) fn check(
         &self,
         position: usize,
-        content: &[u8],
-        payload: &[u8],
+        index: &IndexBytes<'_, '_>,
         range: &Range,
-    ) -> Result<IndexCheck, HeaderError> {
-        let (count, head) = decode_claim(content)?;
-        let outcome = match payload_claims(payload, &self.registry, &self.runs) {
-            Ok((type_runs_match, root)) => IndexOutcome::Checked(IndexWireClaims {
+    ) -> Result<Option<IndexCheck>, HeaderError> {
+        let (count, head) = decode_claim(index.content)?;
+        let readable = &index.payload[..index.refused_at.unwrap_or(index.payload.len())];
+        let claims = payload_claims(readable, &self.registry, &self.runs);
+        let outcome = match (claims, index.refused_at) {
+            (Ok((type_runs_match, root)), None) => IndexOutcome::Checked(IndexWireClaims {
                 head_matches: count == range.ordinary_count() && *head == self.head,
                 root_matches: *root == range.root(),
                 type_runs_match,
             }),
-            Err(PayloadError::Malformed(error)) => IndexOutcome::MalformedPayload(error),
-            Err(PayloadError::Unknown { offset }) => IndexOutcome::UnknownEnumeration { offset },
+            (Err(PayloadError::Malformed(error)), refused)
+                if refused.is_none_or(|refused| error.offset < refused) =>
+            {
+                IndexOutcome::MalformedPayload(error)
+            }
+            (Err(PayloadError::Unknown { offset }), refused)
+                if refused.is_none_or(|refused| offset < refused) =>
+            {
+                IndexOutcome::UnknownEnumeration { offset }
+            }
+            _ => return Ok(None),
         };
-        Ok(IndexCheck { position, outcome })
+        Ok(Some(IndexCheck { position, outcome }))
     }
 
     pub(super) fn observe(&mut self, frame: &WireFrame<'_>) {

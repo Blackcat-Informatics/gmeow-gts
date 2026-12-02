@@ -184,11 +184,30 @@ GtsV2WireEvent >> checkPayloadWith: budget retainDecoded: retain [
 	raw := frame payload.
 	storedMatches := raw storedMatches.
 	payload := raw checkWith: budget retainDecoded: retain
-		boundingNesting: (budget boundsNesting and: [ #(1 2 3 4 5 6 7 10 11 13 15) includes: self frameType ]).
+		nestingTyped: ((budget boundsNesting and: [ #(1 2 3 4 5 6 7 10 11 13 15) includes: self frameType ])
+			ifTrue: [ [ :bytes :position | self typedFailureIn: bytes before: position ] ]).
+	payload typedFailure ifNotNil: [ :reason | problem ifNil: [ problem := reason ] ].
 	payload reason = 'codec_constraint' ifTrue: [
 		problem
 			ifNil: [ problem := payload reason ]
 			ifNotNil: [ payload := GtsV2PayloadResult state: #damaged reason: nil count: nil ] ]
+]
+
+{ #category : #validation }
+GtsV2WireEvent >> typedFailureIn: bytes before: position [
+	"The reason of the first failure of the typed grammar of the frame type that the bytes before the
+	one-based position decide, or nil when the grammar reaches that position first or the frame type has
+	no payload grammar here."
+	(problem isNil and: [ self frameType between: 2 and: 6 ]) ifFalse: [ ^ nil ].
+	^ [ [ self frameType = 6
+			ifTrue: [ GtsV2BindingRecords firstFailureIn: bytes refusedAt: position ]
+			ifFalse: [
+				GtsV2RdfRows decodeType: self frameType content: frame content bytes: bytes refusedAt: position.
+				nil ] ]
+		on: GtsV2EnvelopeError
+		do: [ :error | error messageText ] ]
+		on: GtsV2FramingError
+		do: [ :error | error messageText = 'nesting_depth' ifFalse: [ 'wrong_length' ] ]
 ]
 
 { #category : #testing }

@@ -28,6 +28,14 @@ GtsV2RdfRows class >> readType: type content: content bytes: bytes into: fold [
 
 { #category : #decoding }
 GtsV2RdfRows class >> decodeType: type content: content bytes: bytes [
+	^ self decodeType: type content: content bytes: bytes refusedAt: nil
+]
+
+{ #category : #decoding }
+GtsV2RdfRows class >> decodeType: type content: content bytes: bytes refusedAt: position [
+	"A nil position applies no nesting bound. Otherwise a read of the byte at that one-based position
+	or a later byte signals a GtsV2FramingError with the reason nesting_depth, so a failure that the
+	earlier bytes decide is signalled first."
 	| head count body graphs graphRuns subjects predicates predicateRuns objects counts order |
 	head := content fields: (type = 5 ifTrue: [ 1 ] ifFalse: [ 2 ]).
 	type ~= 5 ifTrue: [
@@ -35,7 +43,7 @@ GtsV2RdfRows class >> decodeType: type content: content bytes: bytes [
 		(order between: 1 and: 2) ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ] ].
 	count := head next uint.
 	count = 0 ifTrue: [ GtsV2EnvelopeError signal: 'out_of_range' ].
-	body := GtsV2PayloadCursor on: bytes.
+	body := GtsV2PayloadCursor on: bytes refusedAt: position.
 	body requireArray: (#(4 3 5 1) at: type - 1).
 	type = 5 ifTrue: [
 		graphs := self deltas: body minimum: 0.

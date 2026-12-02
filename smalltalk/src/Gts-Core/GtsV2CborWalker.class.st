@@ -25,16 +25,23 @@ GtsV2CborWalker class >> on: bytes depthLimit: limit [
 
 { #category : #testing }
 GtsV2CborWalker class >> hasItemDeeperThan: limit in: bytes [
-	"The bytes are one root: its top-level items stand at depth 1. Bytes that end or break before
-	such an item are judged by the grammar of the part that owns them."
+	^ (self positionOfFirstItemDeeperThan: limit in: bytes) isNotNil
+]
+
+{ #category : #testing }
+GtsV2CborWalker class >> positionOfFirstItemDeeperThan: limit in: bytes [
+	"The one-based position of the first byte of the first item deeper than the limit, or nil. The bytes
+	are one root: its top-level items stand at depth 1. Bytes that end or break before such an item are
+	judged by the grammar of the part that owns them."
 	| walker offset |
 	walker := self on: bytes depthLimit: limit.
 	offset := 1.
 	[ offset <= bytes size ] whileTrue: [
 		offset := [ walker itemEndAt: offset limit: bytes size + 1 ]
 			on: GtsV2FramingError
-			do: [ :error | ^ error messageText = 'nesting_depth' ] ].
-	^ false
+			do: [ :error |
+				^ error messageText = 'nesting_depth' ifTrue: [ error refusedAt + 1 ] ] ].
+	^ nil
 ]
 
 { #category : #accessing }

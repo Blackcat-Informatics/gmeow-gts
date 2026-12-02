@@ -383,6 +383,10 @@ fn print_frame_problems(frame: &WireFrame<'_>) -> bool {
             stdout_line!("    item {position}: damaged payload: {reason:?}");
             clean = false;
         }
+        PayloadState::Deep { offset, .. } => {
+            stdout_line!("    item {position}: unchecked payload: nesting deeper than 1024 at payload byte {offset}");
+            clean = false;
+        }
         PayloadState::Unchecked(reason) => {
             stdout_line!("    item {position}: unchecked payload: {reason:?}");
             clean = false;

@@ -27,6 +27,7 @@ import {
     depthRefusal,
     NESTING_LIMIT,
 } from "./v2_framing.js";
+import { firstTypedFailure } from "./v2_records.js";
 import { mustEncode } from "./wire.js";
 
 /** The capacity of one read (P1 section 5.4). */
@@ -103,6 +104,23 @@ function startsWith(data: Uint8Array, prefix: Uint8Array): boolean {
     );
 }
 
+/**
+ * The depth refusal of a decoded payload that is a CBOR root of its own with an item at depth
+ * 1025 (P1 section 6.3a). The scan only locates the refused item; a typed failure that the
+ * grammar finds at an earlier offset stands, and no refusal is made for the payload.
+ */
+function nestingRefusal(
+    frameType: bigint,
+    decoded: Uint8Array,
+): PayloadRefusal | undefined {
+    if (!CBOR_PAYLOAD_TYPES.has(frameType)) return undefined;
+    const refused = depthRefusal(decoded, NESTING_LIMIT);
+    if (refused === undefined) return undefined;
+    const failure = firstTypedFailure(frameType, decoded);
+    if (failure !== undefined && failure < refused) return undefined;
+    return { kind: "nesting_depth", count: BigInt(NESTING_LIMIT + 1) };
+}
+
 /** The decoded bytes of a frame's payload, or the reason it does not hold (P1 section 5.4). */
 function checkPayload(frame: PayloadFields, bounded: boolean): PayloadState {
     const stored = frame.storedPayload;
@@ -130,20 +148,9 @@ function checkPayload(frame: PayloadFields, bounded: boolean): PayloadState {
     if (!equal(contextHash("gts2 payload", decoded), frame.payloadDigest)) {
         return { kind: "damaged", damage: "payload_digest" };
     }
-    if (
-        bounded &&
-        frame.frameType !== undefined &&
-        CBOR_PAYLOAD_TYPES.has(frame.frameType) &&
-        depthRefusal(decoded, NESTING_LIMIT) !== undefined
-    ) {
-        // The payload is a CBOR root of its own with an item at depth 1025 (P1 section 6.3a).
-        return {
-            kind: "unchecked",
-            refusal: {
-                kind: "nesting_depth",
-                count: BigInt(NESTING_LIMIT + 1),
-            },
-        };
+    if (bounded && frame.frameType !== undefined) {
+        const refusal = nestingRefusal(frame.frameType, decoded);
+        if (refusal !== undefined) return { kind: "unchecked", refusal };
     }
     return { kind: "verified", decoded };
 }

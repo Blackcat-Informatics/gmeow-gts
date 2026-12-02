@@ -186,16 +186,17 @@ func generation(item []byte) (grammar Grammar, version uint64) {
 	return "", 0
 }
 
-// depthRefused reports whether a complete decoded payload, one CBOR root,
-// holds an item deeper than the limit. It stops without a refusal at bytes
-// that are torn or malformed before such an item.
-func depthRefused(data []byte, limit int) bool {
+// firstDeepOffset returns the offset of the first byte of the first item of a
+// complete decoded payload, one CBOR root, that is deeper than the limit. It
+// reports false when the walk meets bytes that are torn or malformed before
+// such an item, or none is deeper.
+func firstDeepOffset(data []byte, limit int) (int, bool) {
 	for offset := 0; offset < len(data); {
 		end, reason := itemEndWithin(data, offset, limit)
 		if reason != "" {
-			return reason == NestingDepth
+			return end, reason == NestingDepth
 		}
 		offset = end
 	}
-	return false
+	return 0, false
 }

@@ -1,4 +1,4 @@
-b58c08c470623d8c5108860e74e8cf4b79331eacaf8f9d9ed7037abc6d988ca4  P1/INDEX.md
+333eaeb1d5ddd36f519273374eb6d4547ffa132b501b13d017597181c9ce573a  P1/INDEX.md
 906659532300af15539ba21689b53f940b3a87966fc17d24eca95973bce4137b  P1/append-after-canonical.appended.bin
 51ff1e3024f2c24488091cce55b07475905758428f45f54353e20fded84a03e9  P1/append-after-canonical.canonical.bin
 bc517fd6cc4767ede863930b58c863a640e376a13f406d159b3d4ddb74d1e7b2  P1/append-after-canonical.json
@@ -500,6 +500,8 @@ fca9724b0e92bff1f5a9949cbd1e35608d592348f00133567f0eeff639139580  P1/nesting-pay
 8c65bdb8acbe40cc8dc8b948a51120c939dad2ee49fba0347f400378f6d2651b  P1/nesting-payload.plain-1023-accepted.bin
 5469655d1fbbf312c40878ab052a5224f0880d7dadd94847e87fd33c3bc7385d  P1/nesting-payload.plain-1024-accepted.bin
 b00d2f407df0362ae33242f361b02eeba588da07e6e2c2c3b9bcedabc54020b8  P1/nesting-payload.plain-1025-refused.bin
+f0a764d199ae7b75a45fc43a814232ef8a20ff59d6ee63cf12866ce494cdb032  P1/nesting-precedence-shallow-typed-failure.bin
+6bff0cf2801b1f02e0d590ef61aeefe8bdbd351930e3d161a2bde7ebc980b9ee  P1/nesting-precedence-shallow-typed-failure.json
 8b3d916fbd4b0464035264249a85964699981fd7b41dbc704877937489a19c43  P1/nesting-wire.array-1024-accepted.bin
 c03e903b1ba51a8392b484ace1c5dbf25854ae3bcea2e8adce07b0fe32fe8a36  P1/nesting-wire.array-1025-fragment-before.bin
 c26e7d50878b7b77d2adfd68489df0c7cfc7ab6746c52dd5a4fcac7340f9ed59  P1/nesting-wire.array-1025-fragment-with.bin

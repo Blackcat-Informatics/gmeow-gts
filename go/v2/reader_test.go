@@ -447,9 +447,17 @@ func nestingInput(t *testing.T, name string) []byte {
 // deeper is unchecked with its own finding and the read continues. A reader
 // that declares an earlier version applies no bound, at any depth.
 func TestNestingBoundRefusesTheFirstItemDeeperThan1024(t *testing.T) {
-	for _, file := range []string{
+	files := []string{
 		"nesting-wire", "nesting-payload", "ser-deep-list", "torn-deep", "delimited-deep", "undelimitable-deep",
-	} {
+	}
+	precedence, err := filepath.Glob(filepath.Join("..", "..", "vectors", "v2", "P1", "nesting-precedence-*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range precedence {
+		files = append(files, strings.TrimSuffix(filepath.Base(path), ".json"))
+	}
+	for _, file := range files {
 		var entry struct {
 			Cases []nestingCase `json:"cases"`
 		}

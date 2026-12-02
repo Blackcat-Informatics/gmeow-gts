@@ -33,6 +33,7 @@ from pathlib import Path
 import cbor2
 
 from gts.v2.content import ContentCapacity, read_content
+from gts.v2.framing import depth_refusal
 from gts.v2.header import Header, encode_header
 from gts.v2.read_encoding import encode_file
 from gts.v2.rebuild import unit_digest
@@ -445,6 +446,55 @@ def payload_entry() -> tuple[dict, dict[str, bytes]]:
     return entry, files
 
 
+def precedence_entry() -> tuple[dict, dict[str, bytes]]:
+    """A shallow typed failure before the first item at depth 1025 keeps its finding.
+
+    The decoded payload of a bindings frame is an array of two, an empty first binding
+    (`wrong_length` at payload byte 1) and a second binding that holds a chain of
+    unary arrays whose scalar stands at depth 1025. A reader of registry version 2 has
+    no bound, and a reader of version 3 gives the same finding and no refusal.
+    """
+    payload = b"\x82\x80" + _ARRAY * (LIMIT - 1) + b"\x00"
+    assert depth_refusal(payload) == len(payload) - 1
+    writer = SegmentWriter()
+    # The payload is an input under test: it bypasses the writer check.
+    writer._append(6, [2], payload)
+    writer.commit()
+    raw = writer.to_bytes()
+    name = "nesting-precedence-shallow-typed-failure"
+    result = {
+        "frame": {
+            "position": 1,
+            "opaque": "malformed",
+            "payload_state": "verified",
+            "finding": ["malformed_value", "wrong_length", {"position": 1}],
+            "no_depth_finding": True,
+        },
+        "end": "at_valid_commit",
+    }
+    cases = []
+    for version in (2, 3):
+        case = _case(f"reader-{version}", raw, result, version)
+        case["input_file"] = f"{name}.bin"
+        cases.append(case)
+    entry = {
+        "name": name,
+        "section": "6.3a",
+        "status": "built and matches",
+        "note": (
+            "a bindings frame whose decoded payload holds an empty first binding "
+            "(`wrong_length` at payload byte 1) before a chain of arrays that puts an "
+            "item at depth 1025: a reader of registry version 2 and a reader of "
+            "registry version 3 give the same `malformed_value` `wrong_length` at "
+            "position 1, the frame opaque with `malformed`, and no `nesting_depth` "
+            "refusal, since a typed failure decided before the refusal point stands "
+            "(P1 6.3a, shallow findings)"
+        ),
+        "cases": cases,
+    }
+    return entry, {f"{name}.bin": raw}
+
+
 def deep_cases() -> dict[str, list[dict]]:
     """The cases of registry version 3 for the vectors that nest a million deep."""
     out: dict[str, list[dict]] = {}
@@ -524,7 +574,7 @@ def build() -> tuple[dict[Path, bytes], list[str]]:
     """Return every file to write, and the INDEX rows of the new entries."""
     out: dict[Path, bytes] = {}
     rows: list[str] = []
-    for entry_factory in (wire_entry, payload_entry):
+    for entry_factory in (wire_entry, payload_entry, precedence_entry):
         entry, files = entry_factory()
         for name, raw in files.items():
             out[P1 / name] = raw
@@ -570,7 +620,14 @@ def _index(rows: list[str]) -> bytes:
     kept = [
         line
         for line in lines
-        if not line.startswith(("| `nesting-wire`", "| `nesting-payload`", "Totals:"))
+        if not line.startswith(
+            (
+                "| `nesting-wire`",
+                "| `nesting-payload`",
+                "| `nesting-precedence-shallow-typed-failure`",
+                "Totals:",
+            )
+        )
     ]
     deep = {
         "ser-deep-list": "ser-deep-list",

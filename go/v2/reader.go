@@ -327,7 +327,7 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 				}
 			}
 		}
-		fields.Payload = budget.check(&fields)
+		fields.Payload = budget.check(&fields, s)
 		if !retainPayload {
 			fields.Payload.Decoded = nil
 		}

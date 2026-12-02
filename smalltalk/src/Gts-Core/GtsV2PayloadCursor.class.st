@@ -3,13 +3,31 @@
 Class {
 	#name : #GtsV2PayloadCursor,
 	#superclass : #Object,
-	#instVars : [ 'walker', 'offset', 'limit' ],
+	#instVars : [ 'walker', 'offset', 'limit', 'refusedAt' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #'instance creation' }
 GtsV2PayloadCursor class >> on: bytes [
 	^ self new walker: (GtsV2CborWalker on: bytes) from: 1 to: bytes size + 1
+]
+
+{ #category : #'instance creation' }
+GtsV2PayloadCursor class >> on: bytes refusedAt: position [
+	"A read that needs the byte at the one-based position or a later byte signals a GtsV2FramingError
+	with the reason nesting_depth; the typed grammar so decides in byte order."
+	^ (self on: bytes) refusedAt: position
+]
+
+{ #category : #initialization }
+GtsV2PayloadCursor >> refusedAt: position [
+	refusedAt := position
+]
+
+{ #category : #private }
+GtsV2PayloadCursor >> requireBefore: position [
+	(refusedAt notNil and: [ position >= refusedAt ])
+		ifTrue: [ GtsV2FramingError new refusedAt: refusedAt - 1; signal: 'nesting_depth' ]
 ]
 
 { #category : #initialization }
@@ -37,12 +55,14 @@ GtsV2PayloadCursor >> fieldFrom: first [
 
 { #category : #accessing }
 GtsV2PayloadCursor >> sliceFrom: first to: end [
-	^ self class new walker: walker from: first to: end
+	^ (self class new walker: walker from: first to: end) refusedAt: refusedAt
 ]
 
 { #category : #validation }
 GtsV2PayloadCursor >> requireEnd [
-	offset = limit ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ]
+	offset = limit ifFalse: [
+		self requireBefore: offset.
+		GtsV2EnvelopeError signal: 'wrong_length' ]
 ]
 
 { #category : #parsing }
@@ -65,6 +85,7 @@ GtsV2PayloadCursor >> readInteger [
 { #category : #private }
 GtsV2PayloadCursor >> nextHead [
 	| head |
+	self requireBefore: offset.
 	(offset < limit and: [ (walker bytes at: offset) = 255 ]) ifTrue: [
 		GtsV2EnvelopeError signal: 'wrong_length' ].
 	head := (GtsV2Field walker: walker from: offset to: limit) deterministicHead.
@@ -80,6 +101,7 @@ GtsV2PayloadCursor >> requireArray: arity [
 { #category : #parsing }
 GtsV2PayloadCursor >> skip: length [
 	offset := offset + length.
+	self requireBefore: offset.
 	offset > limit ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ]
 ]
 

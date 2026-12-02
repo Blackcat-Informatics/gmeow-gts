@@ -13,7 +13,7 @@ use ciborium::value::Value;
 use super::{
     encode_header,
     frame::{encode_plain_frame_with_identifier, FrameError, COMMIT, PARITY},
-    framing::{exceeds_nesting, CBOR_PAYLOAD_TYPES, NESTING_LIMIT},
+    framing::{nesting_refusal, CBOR_PAYLOAD_TYPES, NESTING_LIMIT},
     range::{Digest, Range, RangeFull},
     Header, HeaderWriteError, HEADER_CONTEXT,
 };
@@ -147,8 +147,9 @@ impl SegmentWriter {
         payload: &[u8],
     ) -> Result<Digest, SegmentWriteError> {
         // The content record stands at depth 2 of the envelope; a CBOR payload is a root.
-        if exceeds_nesting(content, NESTING_LIMIT - 1)
-            || (CBOR_PAYLOAD_TYPES.contains(&frame_type) && exceeds_nesting(payload, NESTING_LIMIT))
+        if nesting_refusal(content, NESTING_LIMIT - 1).is_some()
+            || (CBOR_PAYLOAD_TYPES.contains(&frame_type)
+                && nesting_refusal(payload, NESTING_LIMIT).is_some())
         {
             return Err(SegmentWriteError::NestingDepth);
         }

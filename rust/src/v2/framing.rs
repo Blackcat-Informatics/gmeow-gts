@@ -138,18 +138,20 @@ pub(super) fn item_end_examined(data: &[u8], offset: usize) -> Result<usize, Del
     }
 }
 
-/// Whether `data`, read as one CBOR root, holds an item deeper than `limit`. The walk ends without a refusal at bytes that are torn or malformed before
-/// such an item: the grammar of the part that owns the payload judges them.
-pub(super) fn exceeds_nesting(data: &[u8], limit: usize) -> bool {
+/// The offset of the first item deeper than `limit` when `data` is read as one CBOR root. The walk
+/// ends without a refusal at bytes that are torn or malformed before such an item: the grammar of
+/// the part that owns the payload judges them, and a failure of that grammar before the offset
+/// stands in place of the refusal (P1 6.3a, "Shallow findings").
+pub(super) fn nesting_refusal(data: &[u8], limit: usize) -> Option<usize> {
     let mut offset = 0;
     while offset < data.len() {
         match walk_item(data, offset, Some(limit)) {
             Ok(end) => offset = end,
-            Err(Stop::Depth(_)) => return true,
-            Err(Stop::Delimit(_)) => return false,
+            Err(Stop::Depth(refused)) => return Some(refused),
+            Err(Stop::Delimit(_)) => return None,
         }
     }
-    false
+    None
 }
 
 /// Whether the item that begins at `offset` stands deeper than `limit`. The break that closes an

@@ -349,7 +349,7 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
             if (frame !== undefined) {
                 const state = read.segments[0].frames[0].payload.state;
                 assert.equal(state.kind, frame.payload_state, id);
-                if (frame.opaque !== undefined) {
+                if (frame.opaque === "exceeds_capacity") {
                     assert.deepEqual(
                         state.kind === "unchecked" && state.refusal,
                         { kind: "nesting_depth", count: 1025n },

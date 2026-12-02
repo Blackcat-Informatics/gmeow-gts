@@ -50,7 +50,7 @@ _FINDING = {
     20: "exceeds_capacity",
     22: "forward_reference",
 }
-_REASON = {100: "nesting_depth"}
+_REASON = {5: "wrong_length", 100: "nesting_depth"}
 
 
 def _finding(record: list) -> list:
@@ -189,3 +189,23 @@ def test_a_binding_nested_a_hundred_thousand_deep_refuses_its_frame_at_version_3
     assert fields["count"] == NESTING_LIMIT + 1
     # The refused frame is opaque and the read goes on to its commit.
     assert _recorded(case)[-1][-2] == 2
+
+
+_PRECEDENCE = json.loads(
+    (gen.P1 / "nesting-precedence-shallow-typed-failure.json").read_text(
+        encoding="utf-8"
+    )
+)["cases"]
+
+
+@pytest.mark.parametrize("case", _PRECEDENCE, ids=[c["label"] for c in _PRECEDENCE])
+def test_a_shallow_typed_failure_before_the_refusal_point_is_not_a_depth_refusal(
+    case: dict,
+) -> None:
+    raw = (gen.P1 / case["input_file"]).read_bytes()
+    version = case["read"]["registry_version"]
+    assert gen._wrapper_hex(raw, version) == case["read_result"]
+    frame = _recorded(case)[-1][1][0][-2][0]
+    findings = [_finding(f) for f in frame[-1]]
+    assert [f[:2] for f in findings] == [["malformed_value", "wrong_length"]]
+    assert findings[0][2]["position"] == 1

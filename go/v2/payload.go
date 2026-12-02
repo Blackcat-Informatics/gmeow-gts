@@ -158,7 +158,12 @@ func (b *payloadBudget) charge(length uint64) (Reason, uint64) {
 	return "", 0
 }
 
-func (b *payloadBudget) check(f *frameFields) Payload {
+// check verifies the decoded bytes of a frame. A decoded CBOR payload that
+// holds an item deeper than the limit is refused for depth, unless the typed
+// grammar of the frame type, run over the bytes in order, fails at a byte
+// before that item: that failure stands, so the payload stays verified and the
+// frame is judged as malformed by its own grammar.
+func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	f.checkStored()
 	if !f.payloadTyped {
 		return Payload{State: Damaged}
@@ -194,8 +199,10 @@ func (b *payloadBudget) check(f *frameFields) Payload {
 	if !bytes.Equal(digest[:], f.payloadDigest) {
 		return Payload{State: Damaged, Reason: PayloadDigest}
 	}
-	if limit := b.capacity.depthLimit(); limit != 0 && cborPayload(f.Type) && depthRefused(decoded, limit) {
-		return Payload{State: Unchecked, Reason: NestingDepth, Count: nestingLimit + 1}
+	if limit := b.capacity.depthLimit(); limit != 0 && cborPayload(f.Type) {
+		if at, deep := firstDeepOffset(decoded, limit); deep && !s.typedFailureBefore(f, decoded, at) {
+			return Payload{State: Unchecked, Reason: NestingDepth, Count: nestingLimit + 1}
+		}
 	}
 	return Payload{State: Verified, Decoded: decoded}
 }

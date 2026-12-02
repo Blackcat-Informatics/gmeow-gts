@@ -76,6 +76,8 @@ class PayloadBudget:
         self._total_refused = False
         # Set by the reader of registry version 3 or later (P1 6.3a).
         self.bound_nesting = False
+        # The registry version under which a deep payload's typed grammar runs.
+        self.registry_version = 3
 
     @property
     def total_refused(self) -> bool:
@@ -178,11 +180,19 @@ class PayloadBudget:
 
         if _payload_digest(decoded) != frame.payload_digest:
             return PayloadCheck("damaged", stored, "payload_digest")
-        if (
-            self.bound_nesting
-            and getattr(frame, "frame_type", None) in CBOR_PAYLOAD_TYPES
-            and depth_refusal(decoded, NESTING_LIMIT) is not None
+        if self.bound_nesting and getattr(frame, "frame_type", None) in (
+            CBOR_PAYLOAD_TYPES
         ):
-            # P1 6.3a form 2: the frame is refused for the depth of its payload.
-            return PayloadCheck("unchecked", stored, "nesting_depth", NESTING_LIMIT + 1)
+            refusal = depth_refusal(decoded, NESTING_LIMIT)
+            # Imported here: the typed grammars import the reader, which imports us.
+            from ._nesting_probe import fails_before_refusal
+
+            if refusal is not None and not fails_before_refusal(
+                frame, decoded, refusal, self.registry_version
+            ):
+                # P1 6.3a form 2: the frame is refused for the depth of its payload
+                # unless its typed grammar fails on bytes before the refused item.
+                return PayloadCheck(
+                    "unchecked", stored, "nesting_depth", NESTING_LIMIT + 1
+                )
         return PayloadCheck("verified", stored, decoded=decoded)

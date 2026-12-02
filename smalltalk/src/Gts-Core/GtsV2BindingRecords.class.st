@@ -1,0 +1,92 @@
+"SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0"
+
+Class {
+	#name : #GtsV2BindingRecords,
+	#superclass : #Object,
+	#instVars : [ 'cursor' ],
+	#category : #'Gts-Core'
+}
+
+{ #category : #decoding }
+GtsV2BindingRecords class >> firstFailureIn: bytes refusedAt: position [
+	"The reason of the first failure, in byte order, of the records grammar of a binding payload (P3 sections
+	6.3 and 9.1), or nil when the walk reaches no failure or stops at a code of a later registry version. The
+	checks that need the whole payload (the count of records, the pairs of triple leaves) are not part of the
+	walk. A read of the byte at the one-based position or a later byte signals a GtsV2FramingError with the
+	reason nesting_depth, which the caller handles."
+	^ [ (self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position)) walk.
+		nil ]
+		on: GtsV2UnknownContentCode
+		do: [ :unknown | nil ]
+]
+
+{ #category : #initialization }
+GtsV2BindingRecords >> cursor: aCursor [
+	cursor := aCursor
+]
+
+{ #category : #decoding }
+GtsV2BindingRecords >> walk [
+	(cursor readHead: 4) timesRepeat: [
+		cursor requireArray: 2.
+		self leaf.
+		self referent ]
+]
+
+{ #category : #private }
+GtsV2BindingRecords >> tag: last [
+	"The array head and the content code of a tagged record; a code that a later registry version registers
+	ends the walk."
+	| size code |
+	size := cursor readHead: 4.
+	size = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	code := cursor readHead: 0.
+	code < 1 ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
+	code > last ifTrue: [ GtsV2UnknownContentCode signal ].
+	size = 2 ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	^ code
+]
+
+{ #category : #private }
+GtsV2BindingRecords >> leaf [
+	| pending |
+	pending := 1.
+	[ pending > 0 ] whileTrue: [
+		pending := pending - 1.
+		self leafNode ifTrue: [ pending := pending + 3 ] ]
+]
+
+{ #category : #private }
+GtsV2BindingRecords >> leafNode [
+	"Reads one node of a leaf and answers whether it is a triple, which is followed by three children."
+	| code |
+	code := self tag: 3.
+	code = 1 ifTrue: [
+		cursor readHead: 0.
+		^ false ].
+	code = 2 ifTrue: [
+		cursor requireArray: 2.
+		cursor readDigest.
+		cursor skip: (cursor readHead: 2).
+		^ false ].
+	cursor requireArray: 3.
+	^ true
+]
+
+{ #category : #private }
+GtsV2BindingRecords >> referent [
+	| code |
+	code := self tag: 3.
+	code = 1 ifTrue: [ ^ self blob ].
+	cursor readDigest
+]
+
+{ #category : #private }
+GtsV2BindingRecords >> blob [
+	| code |
+	cursor requireArray: 2.
+	code := cursor readHead: 0.
+	code < 1 ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
+	code > 1 ifTrue: [ GtsV2UnknownContentCode signal ].
+	cursor readDigest
+]

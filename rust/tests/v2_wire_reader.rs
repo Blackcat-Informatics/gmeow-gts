@@ -1791,6 +1791,7 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
     for entry in [
         "nesting-wire.json",
         "nesting-payload.json",
+        "nesting-precedence-shallow-typed-failure.json",
         "ser-deep-list.json",
         "torn-deep.json",
         "delimited-deep.json",
@@ -1881,9 +1882,8 @@ fn assert_payload_state(
             matches!(observed.payload.state, PayloadState::Verified(_)),
             "{label}"
         ),
-        "unchecked" => assert_eq!(
-            observed.payload.state,
-            PayloadState::Unchecked(PayloadRefusal::NestingDepth(1025)),
+        "unchecked" => assert!(
+            matches!(observed.payload.state, PayloadState::Deep { .. }),
             "{label}"
         ),
         other => panic!("{label}: payload state {other}"),

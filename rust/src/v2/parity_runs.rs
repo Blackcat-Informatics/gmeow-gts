@@ -229,7 +229,10 @@ fn recheck(budget: &mut PayloadBudget, frame: &Frame<'_>) -> bool {
     let check = budget.check(&PayloadFields::from(frame), stored);
     matches!(check.state, PayloadState::Verified(_))
         || (matches!(frame.storage, Storage::Compressed { .. })
-            && matches!(check.state, PayloadState::Unchecked(_)))
+            && matches!(
+                check.state,
+                PayloadState::Unchecked(_) | PayloadState::Deep { .. }
+            ))
 }
 
 /// Apply the patches of every repair to the copy, and map each data patch to the item it lies in.

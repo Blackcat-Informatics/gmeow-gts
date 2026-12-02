@@ -120,7 +120,7 @@ func checkFrame(frameType uint64, content, payload []byte) error {
 	if _, reason := itemEndWithin(content, 0, nestingLimit-1); reason == NestingDepth {
 		return fmt.Errorf("frame type %d content nests deeper than %d", frameType, nestingLimit)
 	}
-	if cborPayload(frameType) && depthRefused(payload, nestingLimit) {
+	if _, deep := firstDeepOffset(payload, nestingLimit); cborPayload(frameType) && deep {
 		return fmt.Errorf("frame type %d payload nests deeper than %d", frameType, nestingLimit)
 	}
 	if reason := grammar(content); reason != "" {
