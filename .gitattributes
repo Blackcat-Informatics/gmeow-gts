@@ -41,3 +41,5 @@ scripts/*.sh whitespace=trailing-space,space-before-tab
 kotlin/**/*.kt whitespace=trailing-space,space-before-tab
 ts/**/*.ts whitespace=trailing-space,space-before-tab
 julia/LICENSE-APACHE whitespace=trailing-space,space-before-tab
+# The descriptor proposal cases are compared against their SHA256SUMS byte for byte.
+vectors/v2/proposals/snapshot-descriptors/** -text
