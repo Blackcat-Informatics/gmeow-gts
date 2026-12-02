@@ -132,7 +132,7 @@ class WireInspectionTest {
     fun signatureOrderIncludesOnlyTheFirst3373ValueOctets() {
         for ((octet, problem) in listOf(3373 to null, 3374 to "unordered_or_repeated")) {
             val data = Path("../vectors/v2/P6/sig-order-prefix.byte-$octet.bin").readBytes()
-            val frame = wireItems(data).first { it.kind == ItemKind.FRAME }
+            val frame = wireItems(data).single { it.kind == ItemKind.FRAME }
             assertEquals(problem, frame.problem)
         }
     }

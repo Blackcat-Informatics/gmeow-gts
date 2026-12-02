@@ -29,16 +29,11 @@ type suppressScan struct {
 	// forbidden records a leaf of tag 3 that holds no leaf of tag 2, a rule of
 	// step 3 that is judged after every rule of step 2.
 	forbidden bool
-	// base is the capacity of the payload, so that the capacity of any slice cut
-	// from it locates that slice in the payload. failedAt is the offset of the
-	// first byte that decided the first violation.
-	base, failedAt int
 }
 
 // fail records the violation decided at the start of the slice at, which is a
 // slice of the payload.
 func (sc *suppressScan) fail(at []byte) suppressVerdict {
-	sc.failedAt = sc.base - cap(at)
 	return suppressMalformed
 }
 
@@ -46,7 +41,6 @@ func (sc *suppressScan) fail(at []byte) suppressVerdict {
 // reader does not know in a newer segment, and a malformed value otherwise.
 func (sc *suppressScan) unregistered(at []byte) suppressVerdict {
 	if sc.newer {
-		sc.failedAt = sc.base - cap(at)
 		return suppressUnknownValue
 	}
 	return sc.fail(at)
@@ -60,32 +54,23 @@ func (sc *suppressScan) unregistered(at []byte) suppressVerdict {
 // depth. A frame that passes is not malformed; whether its entries hide
 // anything is not judged here.
 func (s Segment) judgeSuppress(content, payload []byte) suppressVerdict {
-	verdict, _ := s.judgeSuppressAt(content, payload)
-	return verdict
-}
-
-// judgeSuppressAt is judgeSuppress with the offset in the payload of the first
-// byte that decided a violation. A violation in the content record, which
-// precedes the payload, and one in the head of the list stand at offset 0; a
-// violation that only the whole payload decides stands at its length.
-func (s Segment) judgeSuppressAt(content, payload []byte) (suppressVerdict, int) {
 	record, reason := array(content, 1)
 	if reason != "" {
-		return suppressMalformed, 0
+		return suppressMalformed
 	}
 	entryCount, reason := uintValue(record.next())
 	if reason != "" {
-		return suppressMalformed, 0
+		return suppressMalformed
 	}
 	end, reason := itemEnd(payload, 0)
 	if reason != "" {
-		return suppressMalformed, len(payload)
+		return suppressMalformed
 	}
 	list, reason := typedHead(payload[:end], 4)
 	if reason != "" {
-		return suppressMalformed, 0
+		return suppressMalformed
 	}
-	scan := suppressScan{digestLength: -1, newer: s.Opener.Registry > 2, base: cap(payload)}
+	scan := suppressScan{digestLength: -1, newer: s.Opener.Registry > 2}
 	if s.Opener.HashAlgorithm == 1 {
 		scan.digestLength = 32
 	}
@@ -94,14 +79,14 @@ func (s Segment) judgeSuppressAt(content, payload []byte) (suppressVerdict, int)
 	for len(rest) > 0 {
 		var verdict suppressVerdict
 		if rest, verdict = scan.entry(rest); verdict != suppressFolds {
-			return verdict, scan.failedAt
+			return verdict
 		}
 		entries++
 	}
 	if end != len(payload) || entries != entryCount || scan.forbidden {
-		return suppressMalformed, len(payload)
+		return suppressMalformed
 	}
-	return suppressFolds, 0
+	return suppressFolds
 }
 
 // entry judges the suppression_entry at the start of data (P3 section 9.1) and
