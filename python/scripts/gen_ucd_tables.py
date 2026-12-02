@@ -26,6 +26,9 @@ PINNED = {
     "UnicodeData.txt": (
         "2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c"
     ),
+    "DerivedNormalizationProps.txt": (
+        "71fd6a206a2c0cdd41feb6b7f656aa31091db45e9cedc926985d718397f9e488"
+    ),
     "SpecialCasing.txt": (
         "efc25faf19de21b92c1194c111c932e03d2a5eaf18194e33f1156e96de4c9588"
     ),
@@ -115,6 +118,24 @@ def main(src: Path) -> None:
         [cp, mapped] for cp, mapped in lower.items() if mapped != [cp]
     )
     tables["final_sigma"] = final_sigma
+    # Normalization data for NFC: canonical combining classes, canonical decompositions
+    # (Hangul is algorithmic and omitted), and Full_Composition_Exclusion.
+    ccc: list[list[int]] = []
+    decomposition: list[list[object]] = []
+    for line in files["UnicodeData.txt"].read_text(encoding="utf-8").splitlines():
+        fields = line.split(";")
+        cp = int(fields[0], 16)
+        if int(fields[3]):
+            ccc.append([cp, int(fields[3])])
+        mapping = fields[5]
+        if mapping and not mapping.startswith("<") and not 0xAC00 <= cp <= 0xD7A3:
+            decomposition.append([cp, [int(x, 16) for x in mapping.split()]])
+    tables["ccc"] = ccc
+    tables["decomposition"] = decomposition
+    tables["composition_exclusion"] = property_ranges(
+        files["DerivedNormalizationProps.txt"].read_text(encoding="utf-8").splitlines(),
+        "Full_Composition_Exclusion",
+    )
     OUT.write_text(
         json.dumps(tables, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
     )

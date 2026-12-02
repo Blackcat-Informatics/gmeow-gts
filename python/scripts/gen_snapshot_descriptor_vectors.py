@@ -16,7 +16,6 @@ import hashlib
 import json
 import re
 import sys
-import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,6 +56,93 @@ def _member(table: list[list[int]], cp: int) -> bool:
     return False
 
 
+LOWER = {cp: tuple(mapped) for cp, mapped in UCD["lower"]}
+_CCC = dict(UCD["ccc"])
+_DECOMP = {cp: tuple(mapping) for cp, mapping in UCD["decomposition"]}
+_HANGUL_S, _HANGUL_L, _HANGUL_V, _HANGUL_T = 0xAC00, 0x1100, 0x1161, 0x11A7
+_HANGUL_N = 21 * 28
+_HANGUL_LAST = _HANGUL_S + 19 * _HANGUL_N - 1
+_PAIRS = {
+    mapping: cp
+    for cp, mapping in _DECOMP.items()
+    if len(mapping) == 2 and not _member(UCD["composition_exclusion"], cp)
+}
+
+
+def _ccc(cp: int) -> int:
+    return _CCC.get(cp, 0)
+
+
+def _decompose(cps: list[int]) -> list[int]:
+    """Full canonical decomposition, recursive, with algorithmic Hangul syllables."""
+    out: list[int] = []
+    stack = list(reversed(cps))
+    while stack:
+        cp = stack.pop()
+        if _HANGUL_S <= cp <= _HANGUL_LAST:
+            index = cp - _HANGUL_S
+            lead, rest = divmod(index, _HANGUL_N)
+            vowel, tail = divmod(rest, 28)
+            if tail:
+                stack.append(_HANGUL_T + tail)
+            stack.append(_HANGUL_V + vowel)
+            stack.append(_HANGUL_L + lead)
+        elif cp in _DECOMP:
+            stack.extend(reversed(_DECOMP[cp]))
+        else:
+            out.append(cp)
+    return out
+
+
+def _reorder(cps: list[int]) -> list[int]:
+    """Canonical ordering: stable-sort each run of non-starters by combining class."""
+    out: list[int] = []
+    run: list[int] = []
+    for cp in cps:
+        if _ccc(cp) == 0:
+            out.extend(sorted(run, key=_ccc))
+            run = []
+            out.append(cp)
+        else:
+            run.append(cp)
+    out.extend(sorted(run, key=_ccc))
+    return out
+
+
+def _compose_pair(first: int, second: int) -> int | None:
+    """The primary composite of two scalars, algorithmic for Hangul."""
+    if _HANGUL_L <= first < _HANGUL_L + 19 and _HANGUL_V <= second < _HANGUL_V + 21:
+        return _HANGUL_S + ((first - _HANGUL_L) * 21 + (second - _HANGUL_V)) * 28
+    if (
+        _HANGUL_S <= first <= _HANGUL_LAST
+        and (first - _HANGUL_S) % 28 == 0
+        and _HANGUL_T < second < _HANGUL_T + 28
+    ):
+        return first + (second - _HANGUL_T)
+    return _PAIRS.get((first, second))
+
+
+def nfc(text: str) -> str:
+    """Normalization Form C of UCD 17.0.0 (UAX #15), from the pinned tables only."""
+    seq = _reorder(_decompose([ord(ch) for ch in text]))
+    out: list[int] = []
+    starter = -1
+    last_ccc = -1
+    for cp in seq:
+        cc = _ccc(cp)
+        if starter >= 0 and (last_ccc == -1 or last_ccc < cc):
+            composed = _compose_pair(out[starter], cp)
+            if composed is not None:
+                out[starter] = composed
+                continue
+        if cc == 0:
+            starter, last_ccc = len(out), -1
+        else:
+            last_ccc = cc
+        out.append(cp)
+    return "".join(chr(cp) for cp in out)
+
+
 def is_white_space(cp: int) -> bool:
     return _member(UCD["white_space"], cp)
 
@@ -81,15 +167,14 @@ def _final_sigma(text: str, i: int) -> bool:
 
 def lower_full(text: str) -> str:
     """Full lowercase of UCD 17.0.0, locale-independent, with contextual Final_Sigma."""
-    lower = {cp: mapped for cp, mapped in UCD["lower"]}
     sigma_cp, sigma_final = UCD["final_sigma"]
     out: list[str] = []
     for i, ch in enumerate(text):
         cp = ord(ch)
         if cp == sigma_cp and _final_sigma(text, i):
             out.extend(chr(x) for x in sigma_final)
-        elif cp in lower:
-            out.extend(chr(x) for x in lower[cp])
+        elif cp in LOWER:
+            out.extend(chr(x) for x in LOWER[cp])
         else:
             out.append(ch)
     return "".join(out)
@@ -104,11 +189,11 @@ def label_form(value: str) -> tuple[str, str]:
     """
     collapsed = "".join(" " if is_white_space(ord(ch)) else ch for ch in value)
     collapsed = re.sub(" +", " ", collapsed).strip(" ")
-    normal = unicodedata.normalize("NFC", collapsed)
+    normal = nfc(collapsed)
     encoded = normal.encode("utf-8")
     if len(encoded) > LABEL_CAP:
         normal = encoded[:LABEL_CAP].decode("utf-8", errors="ignore")
-    key = unicodedata.normalize("NFC", lower_full(normal))
+    key = nfc(lower_full(normal))
     return normal, key
 
 

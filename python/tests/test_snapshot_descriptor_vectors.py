@@ -9,9 +9,10 @@ generator except the registry constants.
 
 from __future__ import annotations
 
+import gzip
+import hashlib
 import json
 import sys
-import unicodedata
 from pathlib import Path
 
 import cbor2
@@ -27,6 +28,17 @@ PHYSICAL = ROOT / "vectors" / "v2" / "proposals" / "snapshot-descriptors" / "phy
 DOC = json.loads((PHYSICAL / "cases.json").read_text(encoding="utf-8"))
 SEGMENT = (PHYSICAL / "segment.bin").read_bytes()
 REGISTRY = 3
+NORMALIZATION_TEST = (
+    ROOT
+    / "python"
+    / "tests"
+    / "fixtures"
+    / "unicode-17.0.0"
+    / "NormalizationTest.txt.gz"
+)
+NORMALIZATION_TEST_SHA256 = (
+    "5019ffd530751a741900c849c0e010332f142a3612234639bd200b82138a87db"
+)
 
 
 def _walk() -> list[dict]:
@@ -99,8 +111,8 @@ def test_label_payload_follows_the_label_grammar() -> None:
     entries = body[2]
     assert entries == sorted(entries, key=lambda e: (e[0], e[1]))
     for key, _subject, label in entries:
-        assert key == unicodedata.normalize("NFC", label.lower())
-        assert label == unicodedata.normalize("NFC", label)
+        assert key == gen.nfc(label.lower())
+        assert label == gen.nfc(label)
 
 
 def test_postings_payload_follows_the_postings_grammar() -> None:
@@ -170,4 +182,42 @@ def test_label_cut_is_at_a_scalar_boundary_within_the_cap():
     encoded = label.encode("utf-8")
     assert len(encoded) <= gen.LABEL_CAP
     assert encoded.decode("utf-8") == label
-    assert key == gen.unicodedata.normalize("NFC", gen.lower_full(label))
+    assert key == gen.nfc(gen.lower_full(label))
+
+
+def test_nfc_reorders_by_unicode_17_combining_class_before_composing():
+    # Canonical ordering puts U+05AE (ccc 228) first and U+0315 (ccc 232) last. U+05AE
+    # does not block a + U+0300, so the pair composes. Unicode 15.1 (stdlib) disagrees.
+    raw = "\u0061\u0315\u0300\u05ae\u0897\u0062"
+    assert gen.nfc(raw) == "\u00e0\u05ae\u0897\u0315\u0062"
+
+
+def test_nfc_composes_a_leading_jamo_sequence_algorithmically():
+    # L + V + T composes to one syllable: U+1100 U+1161 U+11A8 is U+AC01.
+    assert gen.nfc("\u1100\u1161\u11a8") == "\uac01"
+
+
+def test_nfc_matches_normalization_test_suite_for_nfc_columns():
+    # Each row is c1;c2;c3;c4;c5 with NFC columns c2 (for c1..c3) and c4 (for c4..c5).
+    data = gzip.decompress(NORMALIZATION_TEST.read_bytes())
+    assert hashlib.sha256(data).hexdigest() == NORMALIZATION_TEST_SHA256
+    checked = 0
+    for line in data.decode("utf-8").splitlines():
+        if not line or line.startswith("#") or line.startswith("@"):
+            continue
+        columns = [
+            "".join(chr(int(cp, 16)) for cp in field.split())
+            for field in line.split("#", 1)[0].split(";")[:5]
+        ]
+        c1, c2, c3, c4, c5 = columns
+        assert c2 == gen.nfc(c1) == gen.nfc(c2) == gen.nfc(c3), line
+        assert c4 == gen.nfc(c4) == gen.nfc(c5), line
+        checked += 1
+    assert checked > 18000
+
+
+def test_label_cut_is_taken_on_the_composed_form():
+    # "e" + U+0301 composes to two bytes: 511 bytes plus the composite exceed the cap.
+    # The cut keeps whole characters of the NFC form and drops the composite.
+    label, _ = gen.label_form("a" * 511 + "é")
+    assert label == "a" * 511

@@ -99,10 +99,10 @@ disabled are equal whenever both are `exact`.
 Each kind's normalization is part of its payload revision. A reader implements a revision exactly or treats it as unsupported.
 
 - **Kind 1, label and prefix (revision 1).** Unicode behaviour uses the Unicode 17.0.0 character database,
-  whose White_Space, Alphabetic, General_Category N, Cased, Case_Ignorable and full lowercase data are extracted in the
-  [UCD table](../../vectors/v2/proposals/snapshot-descriptors/ucd-17.0.0.json) (SHA-256 `7c2cb621a569c45d8924bb9500b93a9845f0deb15aaa44396ad0a95c70bc204a`). The label is the
+  whose White_Space, Alphabetic, General_Category N, Cased, Case_Ignorable, full lowercase, canonical combining class, canonical decomposition and Full_Composition_Exclusion data are extracted in the
+  [UCD table](../../vectors/v2/proposals/snapshot-descriptors/ucd-17.0.0.json) (SHA-256 `28b84e27f408ea9335f9f61b16c73ca7231e619d5380cae2151c8d76260da7da`). The label is the
   lexical value of a labelling literal with escapes resolved. Each run of White_Space is replaced by one U+0020 and the
-  value is trimmed. The collapsed value is normalized to Unicode Normalization Form C once, and then cut to at most 512
+  value is trimmed. The collapsed value is normalized to Unicode Normalization Form C of UCD 17.0.0 once, and then cut to at most 512
   UTF-8 bytes at a scalar-value boundary. The cut is not normalized again, so the stored label is a prefix of its NFC
   form. The key is the Unicode NFC of the full lowercase mapping of the label, which applies Final_Sigma by its
   context and is locale independent; it is not a case fold. The payload holds one entry per (subject, key), keeping the
