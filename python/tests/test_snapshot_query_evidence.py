@@ -3,8 +3,10 @@
 """The compound query evidence vectors hold the outcomes of the proposal's laws.
 
 These are proposal vectors under vectors/v2/proposals/; the proposal is `proposed`.
-This module implements the composition laws from the proposal text. It shares no code
-with a generator: every expected result in cases.json is written by hand.
+This module implements the reading order, propagation, short-circuit and
+composition laws
+of the proposal text. It shares no code with a generator: every expected result in
+cases.json is written by hand.
 """
 
 from __future__ import annotations
@@ -25,14 +27,21 @@ VECTORS = (
     / "snapshot-query-evidence"
 )
 COMPLETE = ("exact", "absent")
-PROPAGATED = ("failed", "unsupported")
 
 Solution = dict[str, str]
 
 
+class Stop(Exception):
+    """An operation that ends with a propagated or binding outcome."""
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+
 @dataclass
 class Result:
-    """A compound result: exact or incomplete, or a propagated kind."""
+    """A composed result. `decided_by` names the scans of an exact assertion."""
 
     kind: str
     solutions: list[Solution] = field(default_factory=list)
@@ -44,9 +53,9 @@ def is_variable(slot: Any) -> bool:
     return isinstance(slot, str) and slot.startswith("?")
 
 
-def union(*names: list[str]) -> list[str]:
+def union(*groups: list[str]) -> list[str]:
     out: list[str] = []
-    for group in names:
+    for group in groups:
         for name in group:
             if name not in out:
                 out.append(name)
@@ -76,93 +85,11 @@ def substitute(pattern: list[Any], solution: Solution) -> list[Any]:
     return [solution.get(slot, slot) if is_variable(slot) else slot for slot in pattern]
 
 
-class Case:
-    def __init__(self, case: dict[str, Any], bindings: dict[str, Any]) -> None:
-        self.scans: dict[str, Any] = case["scans"]
-        self.bindings = bindings
-
-    def scan_named(self, name: str) -> Result:
-        scan = self.scans[name]
-        result = scan["result"]
-        rows = result.get("rows", [])
-        for row in rows:
-            bound = zip(scan["pattern"], row, strict=True)
-            assert all(is_variable(slot) or slot == term for slot, term in bound), (
-                f"{name}: a row does not match the bound slots of its pattern"
-            )
-        solutions = [
-            s for s in (match(scan["pattern"], row) for row in rows) if s is not None
-        ]
-        kind = "exact" if result["kind"] in COMPLETE else "incomplete"
-        return Result(kind, solutions, [], [name])
-
-    def scan_for(self, pattern: list[Any]) -> Result:
-        names = [
-            name for name, scan in self.scans.items() if scan["pattern"] == pattern
-        ]
-        assert len(names) == 1, f"no single scan for the inner pattern {pattern}"
-        return self.scan_named(names[0])
-
-    def evaluate(self, expr: dict[str, Any]) -> Result:
-        if "scan" in expr:
-            return self.scan_named(expr["scan"])
-        if "join" in expr:
-            return self.join(*(self.evaluate(side) for side in expr["join"]))
-        for operator in ("bind_join", "exists", "not_exists"):
-            if operator in expr:
-                spec = expr[operator]
-                return self.correlated(
-                    operator, self.evaluate(spec["outer"]), spec["inner"]
-                )
-        if "project" in expr:
-            inner = self.evaluate(expr["project"])
-            kept = [{name: s[name] for name in expr["vars"]} for s in inner.solutions]
-            if expr.get("distinct", False):
-                kept = distinct(kept)
-            return Result(inner.kind, kept, [], inner.decided_by)
-        raise AssertionError(f"unknown operator {sorted(expr)}")
-
-    def join(self, left: Result, right: Result) -> Result:
-        for side in (left, right):
-            if side.kind == "exact" and not side.solutions:
-                return Result("exact", [], [], side.decided_by)
-        merged = [
-            {**a, **b}
-            for a in left.solutions
-            for b in right.solutions
-            if compatible(a, b)
-        ]
-        kind = "exact" if left.kind == right.kind == "exact" else "incomplete"
-        return Result(kind, merged, [], union(left.decided_by, right.decided_by))
-
-    def correlated(self, operator: str, outer: Result, inner: list[Any]) -> Result:
-        if operator == "bind_join" and outer.kind == "exact" and not outer.solutions:
-            return Result("exact", [], [], outer.decided_by)
-        kept: list[Solution] = []
-        undecided: list[Solution] = []
-        decided_by = list(outer.decided_by)
-        complete = outer.kind == "exact"
-        for mu in outer.solutions:
-            run = self.scan_for(substitute(inner, mu))
-            decided_by = union(decided_by, run.decided_by)
-            witnesses = [nu for nu in run.solutions if compatible(mu, nu)]
-            empty_and_complete = run.kind == "exact" and not witnesses
-            if operator == "bind_join":
-                kept.extend({**mu, **nu} for nu in witnesses)
-                complete = complete and run.kind == "exact"
-            elif witnesses:
-                if operator == "exists":
-                    kept.append(mu)
-            elif empty_and_complete:
-                if operator == "not_exists":
-                    kept.append(mu)
-            else:
-                undecided.append(mu)
-        if undecided:
-            complete = False
-        return Result(
-            "exact" if complete else "incomplete", kept, undecided, decided_by
-        )
+def binding_key(binding: dict[str, Any]) -> str:
+    """The binding of a scan. The snapshot identity is not part of it (section 1)."""
+    return json.dumps(
+        {k: v for k, v in binding.items() if k != "snapshot"}, sort_keys=True
+    )
 
 
 def distinct(solutions: list[Solution]) -> list[Solution]:
@@ -173,66 +100,175 @@ def distinct(solutions: list[Solution]) -> list[Solution]:
     return seen
 
 
+class Run:
+    """One evaluation of a query: scans are read in the order of the operations."""
+
+    def __init__(self, case: dict[str, Any], bindings: dict[str, Any]) -> None:
+        self.scans: dict[str, Any] = case["scans"]
+        self.bindings = bindings
+        self.consulted: list[str] = []
+        self.query_key: str | None = None
+
+    def read(self, name: str) -> Result:
+        scan = self.scans[name]
+        key = binding_key(self.bindings[scan["binding"]])
+        if self.query_key is None:
+            self.query_key = key
+        elif key != self.query_key:
+            raise Stop({"kind": "unsupported", "reason": "binding"})
+        if name not in self.consulted:
+            self.consulted.append(name)
+        result = scan["result"]
+        if result["kind"] in ("failed", "unsupported"):
+            raise Stop({"kind": result["kind"], "scan": name})
+        rows = result.get("rows", [])
+        for row in rows:
+            bound_ok = all(
+                is_variable(slot) or slot == term
+                for slot, term in zip(scan["pattern"], row, strict=True)
+            )
+            assert bound_ok, f"{name}: a row differs in a bound slot of its pattern"
+        solutions = [
+            s for s in (match(scan["pattern"], row) for row in rows) if s is not None
+        ]
+        kind = "exact" if result["kind"] in COMPLETE else "incomplete"
+        return Result(kind, solutions, [], [name])
+
+    def name_for(self, pattern: list[Any]) -> str:
+        names = [
+            name for name, scan in self.scans.items() if scan["pattern"] == pattern
+        ]
+        assert len(names) == 1, f"no single scan for the inner pattern {pattern}"
+        return names[0]
+
+    def evaluate(self, expr: dict[str, Any]) -> Result:
+        if "scan" in expr:
+            return self.read(expr["scan"])
+        if "join" in expr:
+            left = self.evaluate(expr["join"][0])
+            if left.kind == "exact" and not left.solutions:
+                return Result("exact", [], [], left.decided_by)
+            right = self.evaluate(expr["join"][1])
+            if right.kind == "exact" and not right.solutions:
+                return Result("exact", [], [], right.decided_by)
+            merged = [
+                {**a, **b}
+                for a in left.solutions
+                for b in right.solutions
+                if compatible(a, b)
+            ]
+            if left.kind == right.kind == "exact":
+                return Result(
+                    "exact", merged, [], union(left.decided_by, right.decided_by)
+                )
+            return Result("incomplete", merged)
+        for operator in ("bind_join", "exists", "not_exists"):
+            if operator in expr:
+                return self.correlated(operator, expr[operator])
+        if "project" in expr:
+            inner = self.evaluate(expr["project"])
+            kept = [{name: s[name] for name in expr["vars"]} for s in inner.solutions]
+            if expr.get("distinct", False):
+                kept = distinct(kept)
+            return Result(inner.kind, kept, [], inner.decided_by)
+        raise AssertionError(f"unknown operator {sorted(expr)}")
+
+    def correlated(self, operator: str, spec: dict[str, Any]) -> Result:
+        outer = self.evaluate(spec["outer"])
+        if operator == "bind_join" and outer.kind == "exact" and not outer.solutions:
+            return Result("exact", [], [], outer.decided_by)
+        kept: list[Solution] = []
+        undecided: list[Solution] = []
+        decided = list(outer.decided_by)
+        complete = outer.kind == "exact"
+        for mu in outer.solutions:
+            inner_name = self.name_for(substitute(spec["inner"], mu))
+            run = self.read(inner_name)
+            witnesses = [nu for nu in run.solutions if compatible(mu, nu)]
+            if operator == "bind_join":
+                kept.extend({**mu, **nu} for nu in witnesses)
+                if run.kind != "exact":
+                    complete = False
+                else:
+                    decided = union(decided, [inner_name])
+            elif witnesses:
+                decided = union(decided, [inner_name])
+                if operator == "exists":
+                    kept.append(mu)
+            elif run.kind == "exact":
+                decided = union(decided, [inner_name])
+                if operator == "not_exists":
+                    kept.append(mu)
+            else:
+                undecided.append(mu)
+        if undecided:
+            complete = False
+        if complete:
+            return Result("exact", kept, [], decided)
+        return Result("incomplete", kept, undecided)
+
+
 def canonical(solutions: list[Solution]) -> list[Solution]:
     return sorted(solutions, key=lambda s: json.dumps(s, sort_keys=True))
 
 
-def propagated(case: Case) -> dict[str, Any] | None:
-    """Apply QE-1 and the propagation rule before any law of section 3."""
-    keys = set()
-    for scan in case.scans.values():
-        binding = dict(case.bindings[scan["binding"]])
-        binding.pop("snapshot", None)
-        keys.add(json.dumps(binding, sort_keys=True))
-    if len(keys) > 1:
-        return {"kind": "unsupported", "reason": "binding"}
-    for kind in PROPAGATED:
-        for name, scan in case.scans.items():
-            if scan["result"]["kind"] == kind:
-                return {"kind": kind, "scan": name}
-    return None
-
-
-def outcome(case_json: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
-    case = Case(case_json, bindings)
-    early = propagated(case)
-    if early is not None:
-        return early
-    query = case_json["query"]
-    if "ask" in query:
-        result = case.evaluate(query["ask"])
-        if result.solutions:
-            return {"kind": "exact", "value": True, "decided_by": result.decided_by}
-        if result.kind == "exact":
-            return {"kind": "exact", "value": False, "decided_by": result.decided_by}
-        return {"kind": "incomplete", "decided_by": result.decided_by}
-    if "count" in query:
-        result = case.evaluate(query["count"])
-        solutions = result.solutions
-        if query.get("distinct", False):
-            solutions = distinct(solutions)
-        key = "count" if result.kind == "exact" else "lower_bound"
-        return {
-            "kind": result.kind,
-            key: len(solutions),
-            "decided_by": result.decided_by,
-        }
-    result = case.evaluate(query)
+def outcome(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
+    """The typed outcome of a case: consulted scans, and deciding scans when exact."""
+    run = Run(case, bindings)
+    query = case["query"]
+    try:
+        if "ask" in query:
+            result = run.evaluate(query["ask"])
+            if result.solutions:
+                return {
+                    "kind": "exact",
+                    "value": True,
+                    "decided_by": result.decided_by,
+                    "consulted": run.consulted,
+                }
+            if result.kind == "exact":
+                return {
+                    "kind": "exact",
+                    "value": False,
+                    "decided_by": result.decided_by,
+                    "consulted": run.consulted,
+                }
+            return {"kind": "incomplete", "consulted": run.consulted}
+        if "count" in query:
+            result = run.evaluate(query["count"])
+            solutions = (
+                distinct(result.solutions)
+                if query.get("distinct", False)
+                else result.solutions
+            )
+            if result.kind == "exact":
+                return {
+                    "kind": "exact",
+                    "count": len(solutions),
+                    "decided_by": result.decided_by,
+                    "consulted": run.consulted,
+                }
+            return {
+                "kind": "incomplete",
+                "lower_bound": len(solutions),
+                "consulted": run.consulted,
+            }
+        result = run.evaluate(query)
+    except Stop as stop:
+        return {**stop.payload, "consulted": run.consulted}
     out: dict[str, Any] = {
         "kind": result.kind,
         "solutions": canonical(result.solutions),
-        "decided_by": result.decided_by,
+        "consulted": run.consulted,
     }
+    if result.kind == "exact":
+        out["decided_by"] = result.decided_by
     if result.undecided:
         out["undecided"] = canonical(result.undecided)
     return out
 
 
-def load_cases() -> dict[str, Any]:
-    return json.loads((VECTORS / "cases.json").read_text(encoding="utf-8"))
-
-
-VECTOR = load_cases()
+VECTOR = json.loads((VECTORS / "cases.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("case", VECTOR["cases"], ids=lambda case: case["name"])

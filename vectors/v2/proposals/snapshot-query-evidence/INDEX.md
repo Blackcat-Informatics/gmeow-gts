@@ -14,6 +14,8 @@ which differs in variant and dataset digest. Each case gives its primitive scans
 scan result. It also gives a compound query and the expected result with the scans that decide it. A scan result is
 taken as input: the vectors assume the checks listed under `assumes`, and they test no block.
 
+Each expected result gives its `consulted` list: the scans read, in reading order. An exact result also gives `decided_by`, the scans that decide it. An incomplete result gives no `decided_by`. Scans are read left operand first and outer before inner, and an operation stops once a deciding result is known. A scan that is never read cannot fail the operation.
+
 Terms are written in N-Triples form and compared as opaque strings. A blank node `_:b0` stands for a projected
 blank-node label. A `null` graph is the default graph. A slot that begins with `?` is a variable. Digests and evidence
 entries are opaque labels.
@@ -22,7 +24,7 @@ entries are opaque labels.
 |---|---|---|
 | `join-exact-shared-blank-node` | join of complete scans across two layouts of one dataset | `exact` |
 | `join-empty-exact-both-complete` | empty exact join | `exact`, no solution |
-| `join-absent-side-decides` | a complete empty side decides alone | `exact`, no solution |
+| `join-absent-side-decides` | a complete empty left side decides alone; the right side is not read | `exact`, no solution |
 | `join-partial-side-observed` | partial side | `incomplete` with observed solutions |
 | `ask-witness-under-partial-scan` | existence from one verified row | `exact` true |
 | `ask-partial-scan-without-witness` | no false answer from partial coverage | `incomplete` |
@@ -43,5 +45,7 @@ entries are opaque labels.
 | `term-equality-lexical-form` | no value equality | `exact`, no solution |
 | `term-equality-language-text` | no case folding | `exact`, no solution |
 | `binding-other-variant` | scans of two bindings | `unsupported`, `binding` |
-| `failed-scan-is-not-hidden` | a failure is never hidden | `failed` |
+| `failed-scan-after-empty-side-not-read` | a deciding empty left operand short-circuits; a failure is not read | `exact`, no solution |
+| `failed-scan-observed-propagates` | a failure that is read propagates | `failed` |
+| `ask-witness-ignores-unrelated-scan` | one witness reads no unrelated scan | `exact` true |
 | `unsupported-scan-propagates` | propagation of `unsupported` | `unsupported` |

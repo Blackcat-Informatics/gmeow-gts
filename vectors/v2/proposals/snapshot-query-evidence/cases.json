@@ -3,9 +3,11 @@
   "status": "derived from the text",
   "section": "GIP evidence for compound snapshot queries",
   "assumes": [
-    "Each scan result is the output of the snapshot query procedure against a pinned or certified snapshot, so its blocks passed the identity, structure, fence and count checks.",
+    "Each scan result is the output of the snapshot query procedure over a snapshot that is certified for the scan's binding, so its blocks passed the identity, structure, fence and count checks.",
+    "A pin of a layout alone does not qualify: each layout a scan reads has its own trusted derivation for the binding.",
     "Each pattern is served by an order that the snapshot advertises.",
-    "Evidence entries and digests are opaque labels standing for block identities and state names."
+    "Evidence entries and digests are opaque labels standing for block identities and state names.",
+    "Scans are read in the order of the operations (left operand first, outer before inner); a case's `consulted` list is that reading order."
   ],
   "bindings": {
     "visible": {
@@ -43,27 +45,104 @@
       "scans": {
         "knows": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "_:b0", null],
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null]
-          ], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "_:b0",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "names": {
           "binding": "visible-other-layout",
-          "pattern": ["?p", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "exact", "rows": [
-            ["_:b0", "<urn:ex:name>", "\"Xi\"", null],
-            ["<urn:ex:bob>", "<urn:ex:name>", "\"Bob\"", null],
-            ["<urn:ex:carol>", "<urn:ex:name>", "\"Carol\"", null]
-          ], "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "_:b0",
+                "<urn:ex:name>",
+                "\"Xi\"",
+                null
+              ],
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:name>",
+                "\"Bob\"",
+                null
+              ],
+              [
+                "<urn:ex:carol>",
+                "<urn:ex:name>",
+                "\"Carol\"",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         }
       },
-      "query": {"join": [{"scan": "knows"}, {"scan": "names"}]},
-      "expected": {"kind": "exact", "solutions": [
-        {"?p": "_:b0", "?n": "\"Xi\""},
-        {"?p": "<urn:ex:bob>", "?n": "\"Bob\""}
-      ], "decided_by": ["knows", "names"]}
+      "query": {
+        "join": [
+          {
+            "scan": "knows"
+          },
+          {
+            "scan": "names"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "exact",
+        "solutions": [
+          {
+            "?p": "_:b0",
+            "?n": "\"Xi\""
+          },
+          {
+            "?p": "<urn:ex:bob>",
+            "?n": "\"Bob\""
+          }
+        ],
+        "decided_by": [
+          "knows",
+          "names"
+        ],
+        "consulted": [
+          "knows",
+          "names"
+        ]
+      }
     },
     {
       "name": "join-empty-exact-both-complete",
@@ -71,21 +150,77 @@
       "scans": {
         "knows": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null]
-          ], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "names": {
           "binding": "visible",
-          "pattern": ["?p", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:carol>", "<urn:ex:name>", "\"Carol\"", null]
-          ], "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:carol>",
+                "<urn:ex:name>",
+                "\"Carol\"",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         }
       },
-      "query": {"join": [{"scan": "knows"}, {"scan": "names"}]},
-      "expected": {"kind": "exact", "solutions": [], "decided_by": ["knows", "names"]}
+      "query": {
+        "join": [
+          {
+            "scan": "knows"
+          },
+          {
+            "scan": "names"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "exact",
+        "solutions": [],
+        "decided_by": [
+          "knows",
+          "names"
+        ],
+        "consulted": [
+          "knows",
+          "names"
+        ]
+      }
     },
     {
       "name": "join-absent-side-decides",
@@ -93,19 +228,73 @@
       "scans": {
         "knows": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "absent", "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "absent",
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "names": {
           "binding": "visible",
-          "pattern": ["?p", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "incomplete", "rows": [
-            ["<urn:ex:bob>", "<urn:ex:name>", "\"Bob\"", null]
-          ], "missing": [{"block": "page-5", "reason": "withheld"}], "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:name>",
+                "\"Bob\"",
+                null
+              ]
+            ],
+            "missing": [
+              {
+                "block": "page-5",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         }
       },
-      "query": {"join": [{"scan": "knows"}, {"scan": "names"}]},
-      "expected": {"kind": "exact", "solutions": [], "decided_by": ["knows"]}
+      "query": {
+        "join": [
+          {
+            "scan": "knows"
+          },
+          {
+            "scan": "names"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "exact",
+        "solutions": [],
+        "decided_by": [
+          "knows"
+        ],
+        "consulted": [
+          "knows"
+        ]
+      }
     },
     {
       "name": "join-partial-side-observed",
@@ -113,24 +302,90 @@
       "scans": {
         "knows": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null],
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", null]
-          ], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "names": {
           "binding": "visible",
-          "pattern": ["?p", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "incomplete", "rows": [
-            ["<urn:ex:bob>", "<urn:ex:name>", "\"Bob\"", null]
-          ], "missing": [{"block": "page-5", "reason": "withheld"}], "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:name>",
+                "\"Bob\"",
+                null
+              ]
+            ],
+            "missing": [
+              {
+                "block": "page-5",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         }
       },
-      "query": {"join": [{"scan": "knows"}, {"scan": "names"}]},
-      "expected": {"kind": "incomplete", "solutions": [
-        {"?p": "<urn:ex:bob>", "?n": "\"Bob\""}
-      ], "decided_by": ["knows", "names"]}
+      "query": {
+        "join": [
+          {
+            "scan": "knows"
+          },
+          {
+            "scan": "names"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "incomplete",
+        "solutions": [
+          {
+            "?p": "<urn:ex:bob>",
+            "?n": "\"Bob\""
+          }
+        ],
+        "consulted": [
+          "knows",
+          "names"
+        ]
+      }
     },
     {
       "name": "ask-witness-under-partial-scan",
@@ -138,14 +393,51 @@
       "scans": {
         "knows": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "incomplete", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null]
-          ], "missing": [{"block": "page-1", "reason": "withheld"}], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ]
+            ],
+            "missing": [
+              {
+                "block": "page-1",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         }
       },
-      "query": {"ask": {"scan": "knows"}},
-      "expected": {"kind": "exact", "value": true, "decided_by": ["knows"]}
+      "query": {
+        "ask": {
+          "scan": "knows"
+        }
+      },
+      "expected": {
+        "kind": "exact",
+        "value": true,
+        "decided_by": [
+          "knows"
+        ],
+        "consulted": [
+          "knows"
+        ]
+      }
     },
     {
       "name": "ask-partial-scan-without-witness",
@@ -153,12 +445,40 @@
       "scans": {
         "knows": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "incomplete", "rows": [], "missing": [{"block": "page-1", "reason": "withheld"}], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [],
+            "missing": [
+              {
+                "block": "page-1",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         }
       },
-      "query": {"ask": {"scan": "knows"}},
-      "expected": {"kind": "incomplete", "decided_by": ["knows"]}
+      "query": {
+        "ask": {
+          "scan": "knows"
+        }
+      },
+      "expected": {
+        "kind": "incomplete",
+        "consulted": [
+          "knows"
+        ]
+      }
     },
     {
       "name": "ask-false-from-complete-scan",
@@ -166,12 +486,37 @@
       "scans": {
         "knows": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "absent", "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "absent",
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         }
       },
-      "query": {"ask": {"scan": "knows"}},
-      "expected": {"kind": "exact", "value": false, "decided_by": ["knows"]}
+      "query": {
+        "ask": {
+          "scan": "knows"
+        }
+      },
+      "expected": {
+        "kind": "exact",
+        "value": false,
+        "decided_by": [
+          "knows"
+        ],
+        "consulted": [
+          "knows"
+        ]
+      }
     },
     {
       "name": "not-exists-correlated-complete",
@@ -179,29 +524,109 @@
       "scans": {
         "people": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null],
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", null]
-          ], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "name-bob": {
           "binding": "visible",
-          "pattern": ["<urn:ex:bob>", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:bob>", "<urn:ex:name>", "\"Bob\"", null]
-          ], "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "<urn:ex:bob>",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:name>",
+                "\"Bob\"",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         },
         "name-carol": {
           "binding": "visible",
-          "pattern": ["<urn:ex:carol>", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "absent", "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "<urn:ex:carol>",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "absent",
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         }
       },
-      "query": {"not_exists": {"outer": {"scan": "people"}, "inner": ["?p", "<urn:ex:name>", "?n", null]}},
-      "expected": {"kind": "exact", "solutions": [
-        {"?p": "<urn:ex:carol>"}
-      ], "decided_by": ["people", "name-bob", "name-carol"]}
+      "query": {
+        "not_exists": {
+          "outer": {
+            "scan": "people"
+          },
+          "inner": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ]
+        }
+      },
+      "expected": {
+        "kind": "exact",
+        "solutions": [
+          {
+            "?p": "<urn:ex:carol>"
+          }
+        ],
+        "decided_by": [
+          "people",
+          "name-bob",
+          "name-carol"
+        ],
+        "consulted": [
+          "people",
+          "name-bob",
+          "name-carol"
+        ]
+      }
     },
     {
       "name": "not-exists-correlated-undecided",
@@ -209,29 +634,111 @@
       "scans": {
         "people": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null],
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", null]
-          ], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "name-bob": {
           "binding": "visible",
-          "pattern": ["<urn:ex:bob>", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:bob>", "<urn:ex:name>", "\"Bob\"", null]
-          ], "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "<urn:ex:bob>",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:name>",
+                "\"Bob\"",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         },
         "name-carol": {
           "binding": "visible",
-          "pattern": ["<urn:ex:carol>", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "incomplete", "rows": [], "missing": [{"block": "page-5", "reason": "withheld"}], "evidence": ["manifest", "root"]}
+          "pattern": [
+            "<urn:ex:carol>",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [],
+            "missing": [
+              {
+                "block": "page-5",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root"
+            ]
+          }
         }
       },
-      "query": {"not_exists": {"outer": {"scan": "people"}, "inner": ["?p", "<urn:ex:name>", "?n", null]}},
-      "expected": {"kind": "incomplete", "solutions": [], "undecided": [
-        {"?p": "<urn:ex:carol>"}
-      ], "decided_by": ["people", "name-bob", "name-carol"]}
+      "query": {
+        "not_exists": {
+          "outer": {
+            "scan": "people"
+          },
+          "inner": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ]
+        }
+      },
+      "expected": {
+        "kind": "incomplete",
+        "solutions": [],
+        "undecided": [
+          {
+            "?p": "<urn:ex:carol>"
+          }
+        ],
+        "consulted": [
+          "people",
+          "name-bob",
+          "name-carol"
+        ]
+      }
     },
     {
       "name": "not-exists-partial-outer",
@@ -239,21 +746,78 @@
       "scans": {
         "people": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "incomplete", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", null]
-          ], "missing": [{"block": "page-1", "reason": "withheld"}], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "missing": [
+              {
+                "block": "page-1",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "name-carol": {
           "binding": "visible",
-          "pattern": ["<urn:ex:carol>", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "absent", "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "<urn:ex:carol>",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "absent",
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         }
       },
-      "query": {"not_exists": {"outer": {"scan": "people"}, "inner": ["?p", "<urn:ex:name>", "?n", null]}},
-      "expected": {"kind": "incomplete", "solutions": [
-        {"?p": "<urn:ex:carol>"}
-      ], "decided_by": ["people", "name-carol"]}
+      "query": {
+        "not_exists": {
+          "outer": {
+            "scan": "people"
+          },
+          "inner": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ]
+        }
+      },
+      "expected": {
+        "kind": "incomplete",
+        "solutions": [
+          {
+            "?p": "<urn:ex:carol>"
+          }
+        ],
+        "consulted": [
+          "people",
+          "name-carol"
+        ]
+      }
     },
     {
       "name": "exists-correlated-partial-witness",
@@ -261,29 +825,115 @@
       "scans": {
         "people": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null],
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", null]
-          ], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "name-bob": {
           "binding": "visible",
-          "pattern": ["<urn:ex:bob>", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "incomplete", "rows": [
-            ["<urn:ex:bob>", "<urn:ex:name>", "\"Bob\"", null]
-          ], "missing": [{"block": "page-5", "reason": "withheld"}], "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "<urn:ex:bob>",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:name>",
+                "\"Bob\"",
+                null
+              ]
+            ],
+            "missing": [
+              {
+                "block": "page-5",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         },
         "name-carol": {
           "binding": "visible",
-          "pattern": ["<urn:ex:carol>", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "absent", "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "<urn:ex:carol>",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "absent",
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         }
       },
-      "query": {"exists": {"outer": {"scan": "people"}, "inner": ["?p", "<urn:ex:name>", "?n", null]}},
-      "expected": {"kind": "exact", "solutions": [
-        {"?p": "<urn:ex:bob>"}
-      ], "decided_by": ["people", "name-bob", "name-carol"]}
+      "query": {
+        "exists": {
+          "outer": {
+            "scan": "people"
+          },
+          "inner": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ]
+        }
+      },
+      "expected": {
+        "kind": "exact",
+        "solutions": [
+          {
+            "?p": "<urn:ex:bob>"
+          }
+        ],
+        "decided_by": [
+          "people",
+          "name-bob",
+          "name-carol"
+        ],
+        "consulted": [
+          "people",
+          "name-bob",
+          "name-carol"
+        ]
+      }
     },
     {
       "name": "bind-join-absent-outer",
@@ -291,12 +941,45 @@
       "scans": {
         "people": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "absent", "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "absent",
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         }
       },
-      "query": {"bind_join": {"outer": {"scan": "people"}, "inner": ["?p", "<urn:ex:name>", "?n", null]}},
-      "expected": {"kind": "exact", "solutions": [], "decided_by": ["people"]}
+      "query": {
+        "bind_join": {
+          "outer": {
+            "scan": "people"
+          },
+          "inner": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ]
+        }
+      },
+      "expected": {
+        "kind": "exact",
+        "solutions": [],
+        "decided_by": [
+          "people"
+        ],
+        "consulted": [
+          "people"
+        ]
+      }
     },
     {
       "name": "bind-join-partial-inner",
@@ -304,29 +987,111 @@
       "scans": {
         "people": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null],
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", null]
-          ], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "name-bob": {
           "binding": "visible",
-          "pattern": ["<urn:ex:bob>", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:bob>", "<urn:ex:name>", "\"Bob\"", null]
-          ], "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "<urn:ex:bob>",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:name>",
+                "\"Bob\"",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         },
         "name-carol": {
           "binding": "visible",
-          "pattern": ["<urn:ex:carol>", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "incomplete", "rows": [], "missing": [{"block": "page-5", "reason": "withheld"}], "evidence": ["manifest", "root"]}
+          "pattern": [
+            "<urn:ex:carol>",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [],
+            "missing": [
+              {
+                "block": "page-5",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root"
+            ]
+          }
         }
       },
-      "query": {"bind_join": {"outer": {"scan": "people"}, "inner": ["?p", "<urn:ex:name>", "?n", null]}},
-      "expected": {"kind": "incomplete", "solutions": [
-        {"?p": "<urn:ex:bob>", "?n": "\"Bob\""}
-      ], "decided_by": ["people", "name-bob", "name-carol"]}
+      "query": {
+        "bind_join": {
+          "outer": {
+            "scan": "people"
+          },
+          "inner": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ]
+        }
+      },
+      "expected": {
+        "kind": "incomplete",
+        "solutions": [
+          {
+            "?p": "<urn:ex:bob>",
+            "?n": "\"Bob\""
+          }
+        ],
+        "consulted": [
+          "people",
+          "name-bob",
+          "name-carol"
+        ]
+      }
     },
     {
       "name": "count-bag-of-witnesses",
@@ -334,16 +1099,63 @@
       "scans": {
         "knows-all": {
           "binding": "visible",
-          "pattern": ["?s", "<urn:ex:knows>", "?o", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null],
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", null],
-            ["<urn:ex:bob>", "<urn:ex:knows>", "<urn:ex:carol>", null]
-          ], "evidence": ["manifest", "root", "page-0", "page-1"]}
+          "pattern": [
+            "?s",
+            "<urn:ex:knows>",
+            "?o",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ],
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0",
+              "page-1"
+            ]
+          }
         }
       },
-      "query": {"count": {"project": {"scan": "knows-all"}, "vars": ["?s"]}},
-      "expected": {"kind": "exact", "count": 3, "decided_by": ["knows-all"]}
+      "query": {
+        "count": {
+          "project": {
+            "scan": "knows-all"
+          },
+          "vars": [
+            "?s"
+          ]
+        }
+      },
+      "expected": {
+        "kind": "exact",
+        "count": 3,
+        "decided_by": [
+          "knows-all"
+        ],
+        "consulted": [
+          "knows-all"
+        ]
+      }
     },
     {
       "name": "count-distinct-bindings",
@@ -351,16 +1163,64 @@
       "scans": {
         "knows-all": {
           "binding": "visible",
-          "pattern": ["?s", "<urn:ex:knows>", "?o", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null],
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", null],
-            ["<urn:ex:bob>", "<urn:ex:knows>", "<urn:ex:carol>", null]
-          ], "evidence": ["manifest", "root", "page-0", "page-1"]}
+          "pattern": [
+            "?s",
+            "<urn:ex:knows>",
+            "?o",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ],
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0",
+              "page-1"
+            ]
+          }
         }
       },
-      "query": {"count": {"project": {"scan": "knows-all"}, "vars": ["?s"]}, "distinct": true},
-      "expected": {"kind": "exact", "count": 2, "decided_by": ["knows-all"]}
+      "query": {
+        "count": {
+          "project": {
+            "scan": "knows-all"
+          },
+          "vars": [
+            "?s"
+          ]
+        },
+        "distinct": true
+      },
+      "expected": {
+        "kind": "exact",
+        "count": 2,
+        "decided_by": [
+          "knows-all"
+        ],
+        "consulted": [
+          "knows-all"
+        ]
+      }
     },
     {
       "name": "count-exact-zero",
@@ -368,12 +1228,37 @@
       "scans": {
         "knows-all": {
           "binding": "visible",
-          "pattern": ["?s", "<urn:ex:knows>", "?o", null],
-          "result": {"kind": "absent", "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "?s",
+            "<urn:ex:knows>",
+            "?o",
+            null
+          ],
+          "result": {
+            "kind": "absent",
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         }
       },
-      "query": {"count": {"scan": "knows-all"}},
-      "expected": {"kind": "exact", "count": 0, "decided_by": ["knows-all"]}
+      "query": {
+        "count": {
+          "scan": "knows-all"
+        }
+      },
+      "expected": {
+        "kind": "exact",
+        "count": 0,
+        "decided_by": [
+          "knows-all"
+        ],
+        "consulted": [
+          "knows-all"
+        ]
+      }
     },
     {
       "name": "count-withheld-continuation-lower-bound",
@@ -381,15 +1266,54 @@
       "scans": {
         "knows-all": {
           "binding": "visible",
-          "pattern": ["?s", "<urn:ex:knows>", "?o", null],
-          "result": {"kind": "incomplete", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null],
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", null]
-          ], "missing": [{"block": "page-1", "reason": "withheld"}], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "?s",
+            "<urn:ex:knows>",
+            "?o",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "missing": [
+              {
+                "block": "page-1",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         }
       },
-      "query": {"count": {"scan": "knows-all"}},
-      "expected": {"kind": "incomplete", "lower_bound": 2, "decided_by": ["knows-all"]}
+      "query": {
+        "count": {
+          "scan": "knows-all"
+        }
+      },
+      "expected": {
+        "kind": "incomplete",
+        "lower_bound": 2,
+        "consulted": [
+          "knows-all"
+        ]
+      }
     },
     {
       "name": "count-distinct-withheld-continuation-lower-bound",
@@ -397,15 +1321,60 @@
       "scans": {
         "knows-all": {
           "binding": "visible",
-          "pattern": ["?s", "<urn:ex:knows>", "?o", null],
-          "result": {"kind": "incomplete", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null],
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", null]
-          ], "missing": [{"block": "page-1", "reason": "withheld"}], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "?s",
+            "<urn:ex:knows>",
+            "?o",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                null
+              ]
+            ],
+            "missing": [
+              {
+                "block": "page-1",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         }
       },
-      "query": {"count": {"project": {"scan": "knows-all"}, "vars": ["?s"]}, "distinct": true},
-      "expected": {"kind": "incomplete", "lower_bound": 1, "decided_by": ["knows-all"]}
+      "query": {
+        "count": {
+          "project": {
+            "scan": "knows-all"
+          },
+          "vars": [
+            "?s"
+          ]
+        },
+        "distinct": true
+      },
+      "expected": {
+        "kind": "incomplete",
+        "lower_bound": 1,
+        "consulted": [
+          "knows-all"
+        ]
+      }
     },
     {
       "name": "graph-variable-ranges-over-named-graphs",
@@ -413,19 +1382,69 @@
       "scans": {
         "knows-graphs": {
           "binding": "visible",
-          "pattern": ["?s", "<urn:ex:knows>", "?o", "?g"],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null],
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", "<urn:ex:g1>"],
-            ["<urn:ex:bob>", "<urn:ex:knows>", "<urn:ex:carol>", "<urn:ex:g2>"]
-          ], "evidence": ["manifest", "root", "page-0", "page-1"]}
+          "pattern": [
+            "?s",
+            "<urn:ex:knows>",
+            "?o",
+            "?g"
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ],
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                "<urn:ex:g1>"
+              ],
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                "<urn:ex:g2>"
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0",
+              "page-1"
+            ]
+          }
         }
       },
-      "query": {"project": {"scan": "knows-graphs"}, "vars": ["?g"], "distinct": true},
-      "expected": {"kind": "exact", "solutions": [
-        {"?g": "<urn:ex:g1>"},
-        {"?g": "<urn:ex:g2>"}
-      ], "decided_by": ["knows-graphs"]}
+      "query": {
+        "project": {
+          "scan": "knows-graphs"
+        },
+        "vars": [
+          "?g"
+        ],
+        "distinct": true
+      },
+      "expected": {
+        "kind": "exact",
+        "solutions": [
+          {
+            "?g": "<urn:ex:g1>"
+          },
+          {
+            "?g": "<urn:ex:g2>"
+          }
+        ],
+        "decided_by": [
+          "knows-graphs"
+        ],
+        "consulted": [
+          "knows-graphs"
+        ]
+      }
     },
     {
       "name": "graph-bound-named-scope",
@@ -433,23 +1452,82 @@
       "scans": {
         "knows-g1": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", "<urn:ex:g1>"],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:carol>", "<urn:ex:g1>"]
-          ], "evidence": ["manifest", "root", "page-1"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            "<urn:ex:g1>"
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:carol>",
+                "<urn:ex:g1>"
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-1"
+            ]
+          }
         },
         "names-default": {
           "binding": "visible",
-          "pattern": ["?p", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:carol>", "<urn:ex:name>", "\"Carol\"", null]
-          ], "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:carol>",
+                "<urn:ex:name>",
+                "\"Carol\"",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         }
       },
-      "query": {"join": [{"scan": "knows-g1"}, {"scan": "names-default"}]},
-      "expected": {"kind": "exact", "solutions": [
-        {"?p": "<urn:ex:carol>", "?n": "\"Carol\""}
-      ], "decided_by": ["knows-g1", "names-default"]}
+      "query": {
+        "join": [
+          {
+            "scan": "knows-g1"
+          },
+          {
+            "scan": "names-default"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "exact",
+        "solutions": [
+          {
+            "?p": "<urn:ex:carol>",
+            "?n": "\"Carol\""
+          }
+        ],
+        "decided_by": [
+          "knows-g1",
+          "names-default"
+        ],
+        "consulted": [
+          "knows-g1",
+          "names-default"
+        ]
+      }
     },
     {
       "name": "term-equality-lexical-form",
@@ -457,21 +1535,77 @@
       "scans": {
         "age-alice": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:age>", "?v", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:age>", "\"30\"^^<http://www.w3.org/2001/XMLSchema#integer>", null]
-          ], "evidence": ["manifest", "root", "page-2"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:age>",
+            "?v",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:age>",
+                "\"30\"^^<http://www.w3.org/2001/XMLSchema#integer>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-2"
+            ]
+          }
         },
         "age-bob": {
           "binding": "visible",
-          "pattern": ["<urn:ex:bob>", "<urn:ex:age>", "?v", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:bob>", "<urn:ex:age>", "\"030\"^^<http://www.w3.org/2001/XMLSchema#integer>", null]
-          ], "evidence": ["manifest", "root", "page-3"]}
+          "pattern": [
+            "<urn:ex:bob>",
+            "<urn:ex:age>",
+            "?v",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:age>",
+                "\"030\"^^<http://www.w3.org/2001/XMLSchema#integer>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-3"
+            ]
+          }
         }
       },
-      "query": {"join": [{"scan": "age-alice"}, {"scan": "age-bob"}]},
-      "expected": {"kind": "exact", "solutions": [], "decided_by": ["age-alice", "age-bob"]}
+      "query": {
+        "join": [
+          {
+            "scan": "age-alice"
+          },
+          {
+            "scan": "age-bob"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "exact",
+        "solutions": [],
+        "decided_by": [
+          "age-alice",
+          "age-bob"
+        ],
+        "consulted": [
+          "age-alice",
+          "age-bob"
+        ]
+      }
     },
     {
       "name": "term-equality-language-text",
@@ -479,21 +1613,77 @@
       "scans": {
         "label-alice": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:label>", "?l", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:label>", "\"chat\"@en", null]
-          ], "evidence": ["manifest", "root", "page-2"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:label>",
+            "?l",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:label>",
+                "\"chat\"@en",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-2"
+            ]
+          }
         },
         "label-bob": {
           "binding": "visible",
-          "pattern": ["<urn:ex:bob>", "<urn:ex:label>", "?l", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:bob>", "<urn:ex:label>", "\"chat\"@EN", null]
-          ], "evidence": ["manifest", "root", "page-3"]}
+          "pattern": [
+            "<urn:ex:bob>",
+            "<urn:ex:label>",
+            "?l",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:label>",
+                "\"chat\"@EN",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-3"
+            ]
+          }
         }
       },
-      "query": {"join": [{"scan": "label-alice"}, {"scan": "label-bob"}]},
-      "expected": {"kind": "exact", "solutions": [], "decided_by": ["label-alice", "label-bob"]}
+      "query": {
+        "join": [
+          {
+            "scan": "label-alice"
+          },
+          {
+            "scan": "label-bob"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "exact",
+        "solutions": [],
+        "decided_by": [
+          "label-alice",
+          "label-bob"
+        ],
+        "consulted": [
+          "label-alice",
+          "label-bob"
+        ]
+      }
     },
     {
       "name": "binding-other-variant",
@@ -501,39 +1691,200 @@
       "scans": {
         "knows": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null]
-          ], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "names": {
           "binding": "whole",
-          "pattern": ["?p", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:bob>", "<urn:ex:name>", "\"Bob\"", null]
-          ], "evidence": ["manifest", "root", "page-4"]}
+          "pattern": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:bob>",
+                "<urn:ex:name>",
+                "\"Bob\"",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-4"
+            ]
+          }
         }
       },
-      "query": {"join": [{"scan": "knows"}, {"scan": "names"}]},
-      "expected": {"kind": "unsupported", "reason": "binding"}
+      "query": {
+        "join": [
+          {
+            "scan": "knows"
+          },
+          {
+            "scan": "names"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "unsupported",
+        "reason": "binding",
+        "consulted": [
+          "knows"
+        ]
+      }
     },
     {
-      "name": "failed-scan-is-not-hidden",
-      "note": "A failed scan makes the query failed even when a complete empty scan would decide it alone.",
+      "name": "failed-scan-after-empty-side-not-read",
+      "note": "A complete empty left operand decides the join; the failed right scan is never read, so no failure is observed.",
       "scans": {
         "knows": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "absent", "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "absent",
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "names": {
           "binding": "visible",
-          "pattern": ["?p", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "failed", "block": "page-4", "reason": "identity", "evidence": ["manifest", "root"]}
+          "pattern": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "failed",
+            "block": "page-4",
+            "reason": "identity",
+            "evidence": [
+              "manifest",
+              "root"
+            ]
+          }
         }
       },
-      "query": {"join": [{"scan": "knows"}, {"scan": "names"}]},
-      "expected": {"kind": "failed", "scan": "names"}
+      "query": {
+        "join": [
+          {
+            "scan": "knows"
+          },
+          {
+            "scan": "names"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "exact",
+        "solutions": [],
+        "decided_by": [
+          "knows"
+        ],
+        "consulted": [
+          "knows"
+        ]
+      }
+    },
+    {
+      "name": "failed-scan-observed-propagates",
+      "note": "The left operand has a solution, so the right scan is read and its failure is observed and propagated.",
+      "scans": {
+        "knows": {
+          "binding": "visible",
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
+        },
+        "names": {
+          "binding": "visible",
+          "pattern": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "failed",
+            "block": "page-4",
+            "reason": "identity",
+            "evidence": [
+              "manifest",
+              "root"
+            ]
+          }
+        }
+      },
+      "query": {
+        "join": [
+          {
+            "scan": "knows"
+          },
+          {
+            "scan": "names"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "failed",
+        "scan": "names",
+        "consulted": [
+          "knows",
+          "names"
+        ]
+      }
     },
     {
       "name": "unsupported-scan-propagates",
@@ -541,19 +1892,133 @@
       "scans": {
         "knows": {
           "binding": "visible",
-          "pattern": ["<urn:ex:alice>", "<urn:ex:knows>", "?p", null],
-          "result": {"kind": "exact", "rows": [
-            ["<urn:ex:alice>", "<urn:ex:knows>", "<urn:ex:bob>", null]
-          ], "evidence": ["manifest", "root", "page-0"]}
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "exact",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ]
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
         },
         "names": {
           "binding": "visible",
-          "pattern": ["?p", "<urn:ex:name>", "?n", null],
-          "result": {"kind": "unsupported", "reason": "order", "evidence": ["manifest"]}
+          "pattern": [
+            "?p",
+            "<urn:ex:name>",
+            "?n",
+            null
+          ],
+          "result": {
+            "kind": "unsupported",
+            "reason": "order",
+            "evidence": [
+              "manifest"
+            ]
+          }
         }
       },
-      "query": {"join": [{"scan": "knows"}, {"scan": "names"}]},
-      "expected": {"kind": "unsupported", "scan": "names"}
+      "query": {
+        "join": [
+          {
+            "scan": "knows"
+          },
+          {
+            "scan": "names"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "unsupported",
+        "scan": "names",
+        "consulted": [
+          "knows",
+          "names"
+        ]
+      }
+    },
+    {
+      "name": "ask-witness-ignores-unrelated-scan",
+      "note": "One verified witness answers the existence test; an unrelated failed scan in the inventory is never read.",
+      "scans": {
+        "knows": {
+          "binding": "visible",
+          "pattern": [
+            "<urn:ex:alice>",
+            "<urn:ex:knows>",
+            "?p",
+            null
+          ],
+          "result": {
+            "kind": "incomplete",
+            "rows": [
+              [
+                "<urn:ex:alice>",
+                "<urn:ex:knows>",
+                "<urn:ex:bob>",
+                null
+              ]
+            ],
+            "missing": [
+              {
+                "block": "page-1",
+                "reason": "withheld"
+              }
+            ],
+            "evidence": [
+              "manifest",
+              "root",
+              "page-0"
+            ]
+          }
+        },
+        "unused": {
+          "binding": "visible",
+          "pattern": [
+            "?s",
+            "<urn:ex:label>",
+            "?l",
+            null
+          ],
+          "result": {
+            "kind": "failed",
+            "block": "page-7",
+            "reason": "identity",
+            "evidence": [
+              "manifest"
+            ]
+          }
+        }
+      },
+      "query": {
+        "ask": {
+          "scan": "knows"
+        }
+      },
+      "expected": {
+        "kind": "exact",
+        "value": true,
+        "decided_by": [
+          "knows"
+        ],
+        "consulted": [
+          "knows"
+        ]
+      }
     }
   ]
 }

@@ -13,15 +13,17 @@ The requirements below take the label `QE-n`. On adoption they move into the par
 
 A compound query is evaluated over PRIMITIVE SCANS. A scan is one served pattern and its typed result: `exact`, `absent`,
 `incomplete`, `unsupported` or `failed`. These laws take each scan result as given. They assume that the reader produced it
-by the snapshot query procedure against a pinned or certified snapshot. They therefore assume the checks of that procedure:
-block identity, structure, fences and counts. They add no check of their own to a block.
+by the snapshot query procedure of the base proposal, over a snapshot that is CERTIFIED for the scan's binding (QS-6 of the base
+proposal). A pin of a layout is not enough: each layout a scan reads needs its own trusted derivation for that binding and its
+own manifest. The laws therefore assume the checks of that procedure: block identity, structure, fences and counts. They add
+no check of their own to a block.
 
 A scan result is COMPLETE when it is `exact` or `absent`. It is PARTIAL when it is `incomplete`. The rows of a partial result
 are verified matches. They are not every match.
 
 THE BINDING of a scan is the source state name with its hash algorithm, the projection law, the variant, the audience and
 the dataset digest. The snapshot identity is not part of it. Two snapshots of one projected dataset with different layouts
-have one binding, and their scans compose.
+have one binding, and their scans compose when each is certified for that binding.
 
 **QE-1.** A reader MUST evaluate a compound query only over scans of one binding. When the scans of a query have different
 bindings, the result is `unsupported` with the reason `binding`, and no row is reported.
@@ -48,25 +50,37 @@ when they are the same snapshot term, compared as the base proposal compares ter
 literal is not equal to another lexical form of the same value, and a language text is compared byte for byte. A reader
 MUST NOT apply value equality, case folding or datatype promotion when it composes scans.
 
-**QE-2.** A reader MUST derive solutions from rows by the matching of this section, MUST keep one solution per witness, and
-MUST compare terms by snapshot term equality.
+A blank node in a row of a layout is a local dictionary rank of that layout. Before two scans of different layouts are compared,
+a reader resolves every rank to the canonical snapshot term it names. Equality is then decided on canonical terms only, and a rank
+of one layout never equals a rank of another.
+
+**QE-2.** A reader MUST derive solutions from rows by the matching of this section, MUST keep one solution per witness, MUST
+resolve the local ranks of a layout to canonical terms before it compares scans of different layouts, and MUST compare terms by
+snapshot term equality.
 
 ## 3. Composition
 
-Before any law below, a query that holds a `failed` scan is `failed` and names the first such scan. A query that holds an
-`unsupported` scan is `unsupported` and names the first such scan. A verification failure is never hidden by a scan that
-decides the result on its own.
+PROPAGATION. The operations of this section READ their scans in an order: a join reads its left operand first, and an outer
+scan is read before each inner scan. A scan that an operation reads is CONSULTED. When a consulted scan is `failed` or
+`unsupported`, the operation stops and reports that kind, naming the scan. A scan that is not consulted cannot fail the
+operation. A reader reports only failures it observes, and it does not read a scan that a deciding result of an earlier
+operand makes unnecessary.
+
+SHORT-CIRCUIT. A reader MAY stop reading once a deciding result is known: an exact empty operand of a join, an exact empty
+outer side of a bind join, or a verified witness that answers an existence test. Stopping reads no further rows and makes no
+further request for the scans it does not read.
 
 Each operator gives a result of one of three kinds: `exact`, with every solution; `incomplete`, with OBSERVED solutions;
-or one of the propagated kinds above. A result also names the scans that DECIDE it: the evidence a verifier needs to accept
-that result.
+or one of the propagated kinds above. An `exact` result names the DECIDING scans: the evidence a verifier needs to accept
+that result. An `incomplete` result names the consulted scans, its transcript.
 
 ### 3.1 Join
 
 The join of `A` and `B` holds the merge of every compatible pair.
 
-- When either side is `exact` with no solution, the join is `exact` with no solution. That side alone decides it, even
-  when the other side is partial.
+- When the left side is `exact` with no solution, the join is `exact` with no solution. That side alone decides it, even
+  when the other side is partial, and the right side is not read. When only the right side is `exact` with no solution,
+  the left side is read first and the result is `exact` with no solution, decided by the right side.
 - When both sides are `exact`, the join is `exact`, decided by both. It can be empty: an EMPTY EXACT JOIN.
 - Otherwise the join is `incomplete`. Its observed solutions are the join of the observed solutions of the sides.
 
@@ -94,8 +108,9 @@ complete.
 
 A boolean question asks whether an expression has a solution.
 
-- When the expression has an observed solution, the answer is `exact` true, decided by the scans of the expression. A
-  partial scan that holds a witness answers it.
+- When the expression has an observed solution, the answer is `exact` true. One verified witness proves a positive answer,
+  so a partial scan that holds a witness decides it, and the reader need not read further rows or unrelated scans. The
+  deciding scan is the one that supplied the witness.
 - When the expression is `exact` with no solution, the answer is `exact` false.
 - Otherwise the answer is `incomplete` and gives no value.
 
@@ -124,8 +139,14 @@ exact result. Every count bound is at most the exact count. Every operator of se
 scans, except at negation, which drops or keeps an outer solution only when its inner scan decides it.
 
 CLAIM QE-C2 (exactness). A result reported `exact` equals the result of the same operators over the exact scans of the
-binding. Each law reports `exact` only when every scan it relies on is complete, or when a complete scan with no solution
-decides the result alone.
+binding. The two kinds of assertion have different proofs, and a reader reports `exact` for each under its own condition:
+
+- A POSITIVE assertion (a solution exists, or a mapping is kept by EXISTS) is proved by one verified witness. Its proof
+  needs the witness's scan and no other scan, so a partial scan can prove it.
+- A NEGATIVE assertion (no solution exists, a mapping is dropped by EXISTS, a mapping is kept by NOT EXISTS, or a count is
+  exact) is proved only by complete coverage: a complete scan with no solution, or every scan the result relies on complete.
+
+The claim follows from QE-C1 for positive assertions and from the complete scans named as deciding for negative ones.
 
 CLAIM QE-C3 (one dataset). Every scan of an evaluated compound query answers for one projected dataset, under QE-1.
 
