@@ -1,0 +1,535 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+"""Write the vectors of the work budget (P7 2.2, P9 6) from the Python reader.
+
+Each case reads one input with the two credits of its `capacity`. A read that a debit
+or a signal stops has no `read_result`: the case holds the hexadecimal of its
+`read_stopped` under that key. A read whose credits cover its debits holds the
+`read_result`. Every stop is computed twice, by the reader that debits as it goes and by
+the first debit whose running sum exceeds the credit in the complete ledger; the two
+must agree.
+
+    python scripts/gen_work_budget_vectors.py [--check]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Callable
+
+import cbor2
+
+import gts.v2.conversion as conversion_module
+from _v2_sums import CORPUS, refresh
+from gts.v2._conversion_output import ConversionCapacity
+from gts.v2.budget import (
+    CANCELLED_ENCODING,
+    CRYPTOGRAPHIC,
+    LABELLING,
+    UINT_MAX,
+    BudgetExhausted,
+    BudgetRefusal,
+    ReadCancelled,
+    WorkBudget,
+    first_refusal,
+)
+from gts.v2.content import ContentCapacity, read_content
+from gts.v2.conversion import convert
+from gts.v2.read_encoding import encode_file
+from gts.v2.rows import QuadRow, encode_rows
+from gts.v2.signatures import HeldKey, SignatureVerifier
+from gts.v2.terms import BlankTerm, IriTerm, encode_terms
+from gts.v2.typed_file import file_result
+from gts.v2.writer import SegmentWriter
+
+P6 = CORPUS / "P6"
+P7 = CORPUS / "P7"
+P9 = CORPUS / "P9"
+CAPACITY_FIELDS = (
+    "stored_bytes_per_frame",
+    "decoded_bytes_per_frame",
+    "labelling_units",
+    "cryptographic_units",
+    "labelled_lines",
+    "decoded_bytes_per_read",
+    "items_per_read",
+    "rebuilt_bytes_per_read",
+    "formed_bytes_per_read",
+    "labelled_bytes_per_read",
+)
+WHOLE = 1
+
+
+class Output:
+    """The files that a run writes, and the corpus lines that follow them."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+
+    def put(self, relative: str, content: bytes) -> None:
+        self.files[relative] = content
+
+    def put_json(self, relative: str, document: dict) -> None:
+        text = json.dumps(document, indent=1, ensure_ascii=False) + "\n"
+        self.put(relative, text.encode())
+
+
+def _capacity(labelling: int, cryptographic: int) -> ContentCapacity:
+    return ContentCapacity(labelling_units=labelling, cryptographic_units=cryptographic)
+
+
+def _capacity_json(capacity: ContentCapacity) -> dict[str, object]:
+    return {
+        "stored_bytes_per_frame": capacity.stored_bytes_per_frame,
+        "decoded_bytes_per_frame": capacity.decoded_bytes_per_frame,
+        "labelling_units": capacity.labelling_units,
+        "cryptographic_units": capacity.cryptographic_units,
+        "labelled_lines": capacity.labelled_lines,
+        "decoded_bytes_per_read": capacity.decoded_bytes_per_read,
+        "items_per_read": capacity.items_per_read,
+        "rebuilt_bytes_per_read": capacity.rebuilt_bytes_per_read,
+        "formed_bytes_per_read": capacity.formed_bytes_per_read,
+        "labelled_bytes_per_read": capacity.labelled_bytes_per_read,
+        "access": "whole",
+    }
+
+
+def _capacity_record(capacity: ContentCapacity) -> list[int]:
+    values = _capacity_json(capacity)
+    return [values[name] for name in CAPACITY_FIELDS] + [WHOLE]  # type: ignore[misc]
+
+
+Keys = tuple[tuple[bytes, ...], tuple[HeldKey, ...]]
+
+
+def _read(
+    raw: bytes,
+    credits: tuple[int, int],
+    keys: Keys,
+    *,
+    readers: int,
+    signalled: bool = False,
+) -> tuple[bytes, bytes | None]:
+    """Return the stop encoding and the result encoding of one read; one is None."""
+    trusted, held = keys
+    capacity = _capacity(*credits)
+    budget = WorkBudget(*credits, cancelled=(lambda: True) if signalled else None)
+    try:
+        verifier = SignatureVerifier(
+            trusted_keys=trusted, held_keys=held, budget=budget
+        )
+        read = read_content(
+            raw,
+            capacity,
+            verifier=verifier,
+            first_and_second=readers == 2,
+            budget=budget,
+        )
+    except BudgetExhausted as stop:
+        return stop.refusal.encode(), None
+    except ReadCancelled:
+        return CANCELLED_ENCODING, None
+    inputs = [
+        sorted(set(trusted)),
+        sorted(
+            set(held), key=lambda k: cbor2.dumps([k.key_id, k.algorithm, k.public_key])
+        ),
+    ]
+    record = [
+        readers,
+        1,
+        [],
+        _capacity_record(capacity),
+        [1],
+        [inputs[0], [[k.key_id, k.algorithm, k.public_key] for k in inputs[1]]],
+        encode_file(file_result(read, raw, capacity)),
+    ]
+    return b"", cbor2.dumps(record, canonical=True)
+
+
+def _ledger(raw: bytes, keys: Keys, readers: int):
+    trusted, held = keys
+    budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+    verifier = SignatureVerifier(trusted_keys=trusted, held_keys=held, budget=budget)
+    read_content(
+        raw,
+        ContentCapacity(),
+        verifier=verifier,
+        first_and_second=readers == 2,
+        budget=budget,
+    )
+    assert budget.ledger is not None
+    return budget.ledger
+
+
+def _keys_json(keys: Keys) -> dict[str, object]:
+    trusted, held = keys
+    return {
+        "trusted_keys": [key.hex() for key in trusted],
+        "held_keys": [[k.key_id.hex(), k.algorithm, k.public_key.hex()] for k in held],
+    }
+
+
+def _case(
+    input_file: str,
+    raw: bytes,
+    label: str,
+    credits: tuple[int, int],
+    keys: Keys,
+    ledger,
+    *,
+    readers: int,
+    signalled: bool = False,
+) -> dict[str, object]:
+    stop, result = _read(raw, credits, keys, readers=readers, signalled=signalled)
+    expected = first_refusal(ledger, credits)
+    if not signalled:
+        assert (expected.encode() if expected else None) == (stop or None), label
+    case: dict[str, object] = {
+        "label": label,
+        "input_file": input_file,
+        "capacity": _capacity_json(_capacity(*credits)),
+    }
+    if keys != ((), ()):
+        case["read"] = _keys_json(keys)
+    if signalled:
+        case["read"] = {**case.get("read", {}), "signal": "observed at the first debit"}  # type: ignore[dict-item]
+    if stop:
+        case["read_stopped"] = stop.hex()
+    else:
+        assert result is not None
+        case["read_result"] = result.hex()
+    return case
+
+
+def _totals(ledger) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for debit in ledger:
+        name = f"{'labelling' if debit.resource == LABELLING else 'cryptographic'}"
+        out[f"{name}_stage_{debit.stage}"] = (
+            out.get(f"{name}_stage_{debit.stage}", 0) + debit.units
+        )
+    return out
+
+
+def one_quad(out: Output) -> None:
+    terms_record, terms_payload = encode_terms(
+        [BlankTerm(b"a"), IriTerm(b"urn:p"), IriTerm(b"urn:o")]
+    )
+    rows_type, rows_record, rows_payload = encode_rows([QuadRow(0, 1, 2)])
+    writer = SegmentWriter()
+    writer.append(1, terms_record, terms_payload)
+    writer.append(rows_type, rows_record, rows_payload)
+    raw = writer.to_bytes()
+    name = "read__budget__one-quad"
+    out.put(f"P7/{name}.bin", raw)
+    ledger = _ledger(raw, ((), ()), 2)
+    totals = _totals(ledger)
+    assert totals == {"labelling_stage_3": 55, "labelling_stage_4": 55}, totals
+    cases = [
+        _case(
+            f"{name}.bin", raw, label, (credit, UINT_MAX), ((), ()), ledger, readers=2
+        )
+        for label, credit in (
+            ("credit-0", 0),
+            ("credit-54", 54),
+            ("credit-55", 55),
+            ("credit-109", 109),
+            ("credit-110", 110),
+        )
+    ]
+    for case in cases:
+        case["result"] = {"debits_by_stage": totals}
+    out.put_json(
+        f"P7/{name}.json",
+        {
+            "name": "read/budget/one-quad",
+            "status": "built and matches",
+            "note": (
+                "a fold of one quad with a blank subject, read with the labelling "
+                "credit 0, 54, 55, 109 and 110: its own fold debits 55 units at stage "
+                "3 and the fold of the file 55 at stage 4; 54 stops the first run at "
+                "its final certificate debit with 5 units left, 55 spends the credit "
+                "on the first run and stops the second at its first debit, 109 stops "
+                "the second run at its last debit, and 110 reads"
+            ),
+            "section": "P7 2.2, L1 8.6",
+            "cases": cases,
+        },
+    )
+
+
+def _p6_inputs(stem: str) -> tuple[bytes, Keys, int]:
+    document = json.loads((P6 / f"{stem}.json").read_text(encoding="utf-8"))
+    case = document["cases"][0]
+    record = cbor2.loads(bytes.fromhex(case["read_result"]))
+    trusted, held = record[5]
+    keys: Keys = (
+        tuple(trusted),
+        tuple(HeldKey(*key) for key in held),
+    )
+    return (P6 / case["input_file"]).read_bytes(), keys, record[0]
+
+
+def signature(out: Output) -> None:
+    raw, keys, readers = _p6_inputs("auth-commit-valid")
+    (trusted,), (held,) = keys
+    name = "read__budget__signature"
+    out.put(f"P7/{name}.bin", raw)
+    variants: list[tuple[str, Keys, tuple[int, ...]]] = [
+        ("trusted-and-held", keys, ()),
+        ("held-only", ((), (held,)), ()),
+        ("held-twice", ((), (held, held)), ()),
+    ]
+    cases: list[dict[str, object]] = []
+    for prefix, offered, _ in variants:
+        ledger = _ledger(raw, offered, readers)
+        total = sum(d.units for d in ledger if d.resource == CRYPTOGRAPHIC)
+        key_input = sum(
+            d.units for d in ledger if d.resource == CRYPTOGRAPHIC and d.stage == 9
+        )
+        picks = {
+            "trusted-and-held": (0, key_input - 1, total - 1, total),
+            "held-only": (total - 1, total),
+            "held-twice": (key_input, total - 1, total),
+        }[prefix]
+        for credit in picks:
+            case = _case(
+                f"{name}.bin",
+                raw,
+                f"{prefix}-credit-{credit}",
+                (UINT_MAX, credit),
+                offered,
+                ledger,
+                readers=readers,
+            )
+            case["result"] = {
+                "cryptographic_key_input": key_input,
+                "cryptographic_total": total,
+            }
+            cases.append(case)
+    out.put_json(
+        f"P7/{name}.json",
+        {
+            "name": "read/budget/signature",
+            "status": "built and matches",
+            "note": (
+                "a signed commit read with a cryptographic credit at, below and above "
+                "the debits of its key inputs (stage 9) and of its one verification "
+                "(stage 5): the trusted key and its held key cost 28 and the signature "
+                "20; "
+                "the held key alone costs 22 and, offered twice, 52 for the two scans, "
+                "the ordering and the one identifier, so a credit of 52 spends itself "
+                "before the signature and stops at stage 5"
+            ),
+            "section": "P7 2.2",
+            "cases": cases,
+        },
+    )
+
+
+def signatures_repeated(out: Output) -> None:
+    raw, keys, readers = _p6_inputs("auth-two-commits-two-signers")
+    name = "read__budget__signatures-repeated"
+    out.put(f"P7/{name}.bin", raw)
+    ledger = _ledger(raw, keys, readers)
+    total = sum(d.units for d in ledger if d.resource == CRYPTOGRAPHIC)
+    cases = []
+    for label, credit in (
+        ("credit-0", 0),
+        ("credit-total-minus-20", total - 20),
+        ("credit-total-minus-1", total - 1),
+        ("credit-total", total),
+    ):
+        case = _case(
+            f"{name}.bin",
+            raw,
+            label,
+            (UINT_MAX, credit),
+            keys,
+            ledger,
+            readers=readers,
+        )
+        case["result"] = {"cryptographic_total": total}
+        cases.append(case)
+    out.put_json(
+        f"P7/{name}.json",
+        {
+            "name": "read/budget/signatures-repeated",
+            "status": "built and matches",
+            "note": (
+                "two commits signed by two signers: every verification is debited "
+                "20 units at stage 5 before it runs, so the read stops at the first "
+                "verification that the remaining credit cannot cover"
+            ),
+            "section": "P7 2.2",
+            "cases": cases,
+        },
+    )
+
+
+def cancelled(out: Output) -> None:
+    raw = (
+        (P7 / "read__budget__one-quad.bin").read_bytes()
+        if (P7 / "read__budget__one-quad.bin").exists()
+        else out.files["P7/read__budget__one-quad.bin"]
+    )
+    name = "read__budget__cancelled"
+    out.put(f"P7/{name}.bin", raw)
+    ledger = _ledger(raw, ((), ()), 2)
+    cases = [
+        _case(
+            f"{name}.bin",
+            raw,
+            "signal-observed",
+            (UINT_MAX, UINT_MAX),
+            ((), ()),
+            ledger,
+            readers=2,
+            signalled=True,
+        ),
+        _case(
+            f"{name}.bin",
+            raw,
+            "no-signal",
+            (UINT_MAX, UINT_MAX),
+            ((), ()),
+            ledger,
+            readers=2,
+        ),
+    ]
+    out.put_json(
+        f"P7/{name}.json",
+        {
+            "name": "read/budget/cancelled",
+            "status": "built and matches",
+            "note": (
+                "the caller's signal observed at the first observation point ends "
+                "the read with cancelled and no result, whatever the credits; the "
+                "same read without the signal returns its result"
+            ),
+            "section": "P7 2.2",
+            "cases": cases,
+        },
+    )
+
+
+def _convert_ledger(raw: bytes, capacity: ConversionCapacity):
+    """Return the debits of an unlimited conversion of ``raw``."""
+    seen: list[WorkBudget] = []
+    original = conversion_module.conversion_budget
+
+    def spy(given: ConversionCapacity, signal: Callable[[], bool] | None = None):
+        budget = WorkBudget(
+            given.labelling_units,
+            given.cryptographic_units,
+            cancelled=signal,
+            relabel=conversion_module._CONVERTER_RELABEL
+            if hasattr(conversion_module, "_CONVERTER_RELABEL")
+            else None,
+            record=True,
+        )
+        seen.append(budget)
+        return budget
+
+    conversion_module.conversion_budget = spy  # type: ignore[assignment]
+    try:
+        convert(lambda: raw, capacity)
+    finally:
+        conversion_module.conversion_budget = original  # type: ignore[assignment]
+    assert seen[0].ledger is not None
+    return seen[0].ledger
+
+
+def conversion(out: Output) -> None:
+    for stem in ("convert__capacity", "convert__compaction-stop-labelling"):
+        path = P9 / f"{stem}.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        case = document["cases"][0]
+        raw = (P9 / case["input_file"]).read_bytes()
+        unlimited = ConversionCapacity(
+            labelling_units=UINT_MAX, cryptographic_units=UINT_MAX
+        )
+        ledger = _convert_ledger(raw, unlimited)
+        step_two = 0
+        for debit in ledger:
+            if debit.stage != 7:
+                break
+            step_two += debit.units
+        credits = {"credit-0": 0}
+        stages = {0: 7}
+        if any(d.stage == 8 for d in ledger):
+            credits["credit-step-2-total"] = step_two
+        for label, credit in credits.items():
+            expected = first_refusal(ledger, (credit, UINT_MAX))
+            assert expected is not None
+            outcome = convert(
+                lambda raw=raw: raw,
+                ConversionCapacity(labelling_units=credit),
+            )
+            assert outcome == expected, (stem, label, outcome, expected)
+        document["cases"] = [
+            _conversion_case(
+                case, label, credit, first_refusal(ledger, (credit, UINT_MAX))
+            )
+            for label, credit in credits.items()
+        ]
+        del stages
+        document["note"] = (
+            "a source whose conversion the labelling credit cannot cover, read with "
+            "the credit 0 and, where the source has a compaction run, with the debits "
+            "of step 2 alone: the conversion ends with the budget refusal of the "
+            "labelling resource at stage 7 and at stage 8 respectively, and with no "
+            "result"
+        )
+        out.put_json(f"P9/{stem}.json", document)
+
+
+def _conversion_case(
+    case: dict, label: str, credit: int, refusal: BudgetRefusal | None
+) -> dict:
+    assert refusal is not None
+    moved = json.loads(json.dumps(case))
+    moved["label"] = label
+    moved["capacity"]["labelling_units"] = credit
+    (entry,) = moved["result"]["conversions"]
+    entry.pop("stopped", None)
+    entry["read_stopped"] = refusal.encode().hex()
+    return moved
+
+
+def build() -> Output:
+    out = Output()
+    one_quad(out)
+    signature(out)
+    signatures_repeated(out)
+    cancelled(out)
+    conversion(out)
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true")
+    check = parser.parse_args(argv).check
+    out = build()
+    stale = [
+        name
+        for name, content in out.files.items()
+        if not (CORPUS / name).exists() or (CORPUS / name).read_bytes() != content
+    ]
+    if check:
+        print(f"{len(stale)} files differ")
+        return 1 if stale else 0
+    for name in stale:
+        (CORPUS / name).write_bytes(out.files[name])
+    refresh(out.files)
+    print(f"{len(stale)} files written")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

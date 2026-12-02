@@ -91,6 +91,8 @@ _REASONS = {
 def _read_results(part: str, name: str):
     folder = _VECTORS / part
     for case in json.loads((folder / f"{name}.json").read_text())["cases"]:
+        if "read_result" not in case:
+            continue  # a stopped read has no result: see test_v2_budget_vectors
         source = folder / case["input_file"]
         raw = (
             source.read_bytes()
@@ -104,6 +106,7 @@ def _read_results(part: str, name: str):
             stored,
             decoded,
             units,
+            crypto,
             lines,
             total_decoded,
             items,
@@ -113,7 +116,16 @@ def _read_results(part: str, name: str):
             _,
         ) = report[3]
         capacity = ContentCapacity(
-            stored, decoded, total_decoded, items, rebuilt, formed, lines, weight, units
+            stored,
+            decoded,
+            total_decoded,
+            items,
+            rebuilt,
+            formed,
+            lines,
+            weight,
+            units,
+            crypto,
         )
         yield raw, report[-1], capacity
 
@@ -333,7 +345,6 @@ _INDEX_REASONS = {
         "index-each-claim",
         "index-nonterminal-claims",
         "index-opaque-covered",
-        "index-labelling-refused",
         "index-after-stop",
         "index-last-unfolded",
         "index-absent-equal",
@@ -1028,7 +1039,9 @@ def test_signature_coverage_authentication_and_visibility(part: str, name: str) 
     for case in json.loads((folder / f"{name}.json").read_text())["cases"]:
         raw = (folder / case["input_file"]).read_bytes()
         report = cbor2.loads(bytes.fromhex(case["read_result"]))
-        stored, decoded, _, _, total_decoded, items, rebuilt, formed, _, _ = report[3]
+        stored, decoded, _, _, _, total_decoded, items, rebuilt, formed, _, _ = report[
+            3
+        ]
         capacity = ContentCapacity(
             stored, decoded, total_decoded, items, rebuilt, formed
         )

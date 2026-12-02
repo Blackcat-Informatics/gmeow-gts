@@ -66,7 +66,7 @@ def test_compact_writes_the_canonical_fold_and_retains_source_coverage() -> None
         _EMPTY.records, bindings=frozenset((ResolvedBinding(a, BlobReference(*name)),))
     )
     labelled = FoldLabellingBudget(
-        labelled_lines=16, labelled_bytes_per_read=4096, labelling_units=0
+        labelled_lines=16, labelled_bytes_per_read=4096
     ).label_fold(pool, lines, records, blobs, (), folded_size=5)
     coverage = ReadCoverage(FileEnd.TORN, 1)
     source = replace(

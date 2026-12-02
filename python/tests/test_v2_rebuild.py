@@ -62,7 +62,9 @@ def test_recipe_and_value_cases(name: str) -> None:
         data = (_P4 / case["input_file"]).read_bytes()
         expected_read = cbor2.loads(bytes.fromhex(case["read_result"]))
         segments = expected_read[-1][1]
-        stored, decoded, _, _, read_decoded, _, rebuilt, _, _, access = expected_read[3]
+        stored, decoded, _, _, _, read_decoded, _, rebuilt, _, _, access = (
+            expected_read[3]
+        )
         budget = RebuildBudget(rebuilt, enabled=access == 1)
         payloads = PayloadBudget(
             stored_bytes_per_frame=stored,

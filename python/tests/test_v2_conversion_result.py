@@ -54,7 +54,7 @@ def test_conversion_reads_the_candidate_at_the_requested_capacity_before_proof()
     candidate = bytes.fromhex(expected["result"]["hex"])
     proof_wire = bytes.fromhex(expected["proof"])
     proof = ConversionProof.decode(proof_wire)
-    capacity = ConversionCapacity(labelling_units=7, rebuilt_bytes_per_read=1024)
+    capacity = ConversionCapacity(rebuilt_bytes_per_read=1024)
     inputs = iter((data, data))
     result_reads = []
 

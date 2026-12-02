@@ -37,7 +37,7 @@ def test_pack_corpus(manifest: Path) -> None:
     for case in json.loads(manifest.read_text())["cases"]:
         data = (_P4 / case["input_file"]).read_bytes()
         expected = cbor2.loads(bytes.fromhex(case["read_result"]))
-        stored, decoded, _, _, read_decoded, _, rebuilt, _, _, access = expected[3]
+        stored, decoded, _, _, _, read_decoded, _, rebuilt, _, _, access = expected[3]
         payloads = PayloadBudget(
             stored_bytes_per_frame=stored,
             decoded_bytes_per_frame=decoded,

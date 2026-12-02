@@ -63,13 +63,14 @@ def _reader_config(
     capacity = ContentCapacity(
         stored_bytes_per_frame=recorded[0],
         decoded_bytes_per_frame=recorded[1],
-        decoded_bytes_per_read=recorded[4],
-        items_per_read=recorded[5],
-        rebuilt_bytes_per_read=recorded[6],
-        formed_bytes_per_read=recorded[7],
-        labelled_lines=recorded[3],
-        labelled_bytes_per_read=recorded[8],
+        decoded_bytes_per_read=recorded[5],
+        items_per_read=recorded[6],
+        rebuilt_bytes_per_read=recorded[7],
+        formed_bytes_per_read=recorded[8],
+        labelled_lines=recorded[4],
+        labelled_bytes_per_read=recorded[9],
         labelling_units=recorded[2],
+        cryptographic_units=recorded[3],
     )
     verifier = SignatureVerifier(
         trusted_keys=trusted,
@@ -85,10 +86,10 @@ def _recorded_counted_positions(
     assert isinstance(capacity, list)
     wire = read_wire(
         data,
-        items_per_read=capacity[5],
+        items_per_read=capacity[6],
         stored_bytes_per_frame=capacity[0],
         decoded_bytes_per_frame=capacity[1],
-        decoded_bytes_per_read=capacity[4],
+        decoded_bytes_per_read=capacity[5],
         first_and_second=read_result[0] == 2,
     )
     result: list[tuple[int, ...]] = []
@@ -130,7 +131,7 @@ def evaluate_secure_acceptance(
                 if observed_digest is None
                 else observed_digest
             ),
-            access=read_result[3][9],
+            access=read_result[3][10],
             end=True if stream_end is None else stream_end,
             file_result=read_result[6],
             counted_positions=(

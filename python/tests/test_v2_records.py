@@ -47,7 +47,7 @@ def test_record_payload_grammar(name: str) -> None:
     for case in json.loads((_VECTORS / f"{name}.json").read_text())["cases"]:
         raw = (_VECTORS / case["input_file"]).read_bytes()
         report = cbor2.loads(bytes.fromhex(case["read_result"]))
-        stored, decoded, _, _, read_decoded, *_ = report[3]
+        stored, decoded, _, _, _, read_decoded, *_ = report[3]
         budget = PayloadBudget(
             stored_bytes_per_frame=stored,
             decoded_bytes_per_frame=decoded,

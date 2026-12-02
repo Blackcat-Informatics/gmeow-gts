@@ -64,7 +64,7 @@
 | `convert/unknown-frame-type` | built and matches | a frame with t zzz: unrepresentable_frame |
 | `convert/forward-reference` | built and matches | a quads row naming an id defined later: source_damaged |
 | `convert/not-first-generation` | built and matches | a file of this generation as the source; zero bytes: source_damaged, offset 0 |
-| `convert/capacity` | built and matches | a source whose fold the converter's labelling refuses (the Paley graph on 13 vertices, labelling_units 0): source_exceeds_capacity, offset 0 |
+| `convert/capacity` | built and matches | a source whose conversion the labelling credit cannot cover (the Paley graph on 13 vertices): the credit 0 ends it with the budget refusal of the labelling resource at stage 7, and the credit of the debits of step 2 alone ends it at stage 8, with no result |
 | `convert/capacity-size` | built and matches | a source whose fold has a size above the converter's labelled_lines: source_exceeds_capacity, offset 0; a size equal to it is labelled (sub-minimum capacities as a test device) |
 | `convert/capacity-items` | built and matches | a source with one item more than the converter's items_per_read: source_exceeds_capacity, offset the start of the item after the last that fits |
 | `convert/capacity-total` | built and matches | a source whose items' decoded payloads sum to above the converter's decoded_bytes_per_read: source_exceeds_capacity, offset the start of the item that brings the sum above it |
@@ -81,7 +81,7 @@
 | `convert/text-not-utf8-meta` | built and matches | a meta frame holding a value that is the text string 61 ff 62: unrepresentable_term at the frame |
 | `convert/storage-differs` | built and matches | a conversion by a converter without the reference encoder, then a read by a reader that holds it: storage differs, no finding; without it: unchecked with encoder_not_held, no finding |
 | `convert/later-header-v2` | built and matches | a second segment whose header has v 2: source_damaged at that header's offset |
-| `convert/compaction-stop-labelling` | built and matches | a source whose labelled set the converter's labelling refuses (the cube graph, labelling_units 0): source_exceeds_capacity, offset 0 |
+| `convert/compaction-stop-labelling` | built and matches | a source whose conversion the labelling credit cannot cover (the cube graph): the credit 0 ends it with the budget refusal of the labelling resource at stage 7, and the credit of the debits of step 2 alone ends it at stage 8, with no result |
 | `convert/prof-not-text` | built and matches | a header with prof 1: unrepresentable_frame, offset 0 |
 | `proof/check-holds` | built and matches | source, result and proof of convert/example-9-1: each of the four checks of 7.2 holds |
 | `proof/check-tampered-result` | built and matches | the result of a source with one literal changed, against the proof of convert/example-9-1: check 3 of 7.2 fails |

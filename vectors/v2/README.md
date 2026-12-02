@@ -69,7 +69,10 @@ A case states every further input of its read or judgement:
 - `stream_points`: the stream points of a read with the access `forward`, one for each input point: its offset `at`, `end`,
   the SHA-256 of the encoded `read_result` of the point and its `listing` in plain values; the last is the `read_result` of
   the case. `failed_read_result` and `whole_read_result`: the `read_result` at the point where a forward read fails, and that
-  of the same input read with the access `whole`.
+  of the same input read with the access `whole`. A digest of a point that equals the digest of the case's own `read_result`
+  follows it. A digest of an earlier point, and `forward_end_result_sha256` and `empty_result_sha256` where they differ from it,
+  cover a result of ten capacity fields that the eleven-field capacity of the work budget has not yet been applied to: no
+  engine of the repository produces a forward read, so these digests are not recomputed.
 - `repaired_copy_read_result`: the read of the repaired copy of a recovery (`repaired_copy_file`). `output_read`: the inputs
   of the read of the file that a compaction writes, where they differ from the case's own `read`.
 - `verify`: the hexadecimal of the finding that verifying the proof of the case gives. `roots`, `replaced`: the commit
@@ -83,15 +86,20 @@ A case states every further input of its read or judgement:
   that reads a file, a value that the case states and no record holds, in plain values under keys that name it.
   `capacities_read`: the capacities of further reads of the input that the `result` of the case describes, the case's own
   `capacity` among them.
+- `read_stopped`: in place of `read_result`, the hexadecimal of the deterministic encoding of the `read_stopped` of a read that a
+  debit of the work budget or the caller's signal ended (`docs/v2/P7.md`, "The work budget"); such a read has no
+  `read_result`, and a conversion case states it in the entry of `conversions` in place of `stopped`. The `capacity` of
+  the case holds the two credits; `read.signal` says that the caller's signal is observed at the first observation point.
+  A case that stops at a credit and one that reads at the next credit share one input file.
 - `whole_findings_sample`, `whole_parity_findings`, `whole_item_classes`, `lengths`, `empty_result_sha256`,
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,356 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,370 files.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is: 6,195 files.
+A file of at most 1 MiB stands here as it is: 6,203 files.
 
 A larger input that compresses to at most 1 MiB stands here as `<name>.bin.zst`, a Zstandard frame of the input: 53 files,
 listed in `PACKED.md` with their expanded size and SHA-256. Expand one with `zstd -d` before use.
