@@ -3,8 +3,6 @@
 
 //! Importing N-Quads into the v2 wire format: dictionary identifiers, typed terms and triple-subject position rules.
 
-use std::fmt::Write;
-
 use ciborium::Value;
 use gmeow_gts::v2::{
     from_nquads,
@@ -92,7 +90,10 @@ fn imports_rdf_projection_as_v2_quads_with_typed_terms() {
 fn keeps_dictionary_ids_across_frames_and_resets_front_coding_at_restarts() {
     let mut input = String::new();
     for index in 0..4_100 {
-        writeln!(input, "<https://e/s{index}> <https://e/p> <https://e/o> .").unwrap();
+        input.push_str(
+            &"<https://e/s{index}> <https://e/p> <https://e/o> .\n"
+                .replace("{index}", &index.to_string()),
+        );
     }
     let bytes = from_nquads(&input).unwrap();
     let read = read_wire(&bytes, ReadCapacity::default());
@@ -125,9 +126,9 @@ fn keeps_dictionary_ids_across_frames_and_resets_front_coding_at_restarts() {
 fn refuses_triple_subjects_outside_the_v2_position_rules() {
     let triple = "<<( <https://e/s> <https://e/p> <https://e/o> )>>";
     for source in [
-        format!("{triple} <https://e/p> <https://e/o> ."),
-        format!("<https://e/s> {triple} <https://e/o> ."),
-        format!("<https://e/s> <https://e/p> <https://e/o> {triple} ."),
+        "{triple} <https://e/p> <https://e/o> .".replace("{triple}", triple),
+        "<https://e/s> {triple} <https://e/o> .".replace("{triple}", triple),
+        "<https://e/s> <https://e/p> <https://e/o> {triple} .".replace("{triple}", triple),
         "\"s\" <https://e/p> <https://e/o> .".to_string(),
         "<https://e/s> _:p <https://e/o> .".to_string(),
         "<https://e/s> <https://e/p> <https://e/o> \"g\" .".to_string(),
@@ -218,11 +219,13 @@ fn orders_quads_by_term_arrival_index_and_drops_repeated_statements() {
             for predicate in ["z", "a"] {
                 for object in ["z", "a"] {
                     for subject in ["z", "a"] {
-                        writeln!(
-                            source,
-                            "<https://e/{subject}> <https://e/{predicate}> <https://e/{object}> <https://e/{graph}> ."
-                        )
-                        .unwrap();
+                        source.push_str(
+                            &"<https://e/{subject}> <https://e/{predicate}> <https://e/{object}> <https://e/{graph}> .\n"
+                                .replace("{subject}", subject)
+                                .replace("{predicate}", predicate)
+                                .replace("{object}", object)
+                                .replace("{graph}", graph),
+                        );
                     }
                 }
             }
@@ -287,7 +290,10 @@ fn projects_a_language_literal_without_direction_back_to_its_statement() {
 fn splits_quad_rows_into_frames_of_at_most_16384() {
     let mut input = String::new();
     for index in 0..16_385 {
-        writeln!(input, "<https://e/s> <https://e/p> <https://e/o{index}> .").unwrap();
+        input.push_str(
+            &"<https://e/s> <https://e/p> <https://e/o{index}> .\n"
+                .replace("{index}", &index.to_string()),
+        );
     }
     let bytes = from_nquads(&input).unwrap();
     let read = read_wire(&bytes, ReadCapacity::default());

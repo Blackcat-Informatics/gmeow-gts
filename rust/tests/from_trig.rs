@@ -145,12 +145,11 @@ ex:r ex:confidence "0.9" .
 "#;
     let imported = from_trig(trig).expect("TriG parses");
     let out = to_nquads(&read(&imported, true, None));
-    let expected = format!(
-        "<https://ex/s> <https://ex/label> \"Cat\"@en <https://ex/g> .\n\
+    let expected = "<https://ex/s> <https://ex/label> \"Cat\"@en <https://ex/g> .\n\
          <https://ex/s> <https://ex/n> \"42\"^^<http://www.w3.org/2001/XMLSchema#integer> <https://ex/g> .\n\
          <https://ex/r> <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> .\n\
          <https://ex/r> <https://ex/confidence> \"0.9\" .\n"
-    );
+        .replace("{RDF_REIFIES}", RDF_REIFIES);
     assert_eq!(sorted_lines(&out), sorted_lines(&expected));
 }
 
@@ -195,9 +194,9 @@ ex:r rdf:reifies <<( ex:s ex:p ex:o)>> .
 ";
     let imported = from_trig(trig).expect("adjacent quoted triple close parses");
     let out = to_nquads(&read(&imported, true, None));
-    let expected = format!(
+    let expected =
         "<https://ex/r> <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> ."
-    );
+            .replace("{RDF_REIFIES}", RDF_REIFIES);
     assert_eq!(sorted_lines(&out), vec![expected]);
 }
 
@@ -294,7 +293,8 @@ fn resolves_base_iri_relative_references() {
 #[test]
 fn rejects_forbidden_raw_iri_characters() {
     for ch in ['{', '}', '|', '\\', '^', '`'] {
-        let trig = format!("<https://ex/{ch}> <https://ex/p> <https://ex/o> .\n");
+        let trig =
+            "<https://ex/{ch}> <https://ex/p> <https://ex/o> .\n".replace("{ch}", &ch.to_string());
         let Err(err) = from_trig(&trig) else {
             panic!("forbidden IRI character {ch:?} should be rejected");
         };
@@ -323,13 +323,13 @@ ex:g { ex:s ex:p ex:o ~ ex:r3 {| ex:conf "1" |} . << ex:h ex:i ex:j >> ex:note "
     let lines = sorted_lines(&out);
     let xsd = "http://www.w3.org/2001/XMLSchema#";
     let reifies = |reifier: &str, s: &str, p: &str, o: &str| {
-        format!("<https://ex/{reifier}> <{RDF_REIFIES}> <<( <https://ex/{s}> <https://ex/{p}> <https://ex/{o}> )>> .")
+        "<https://ex/{reifier}> <{RDF_REIFIES}> <<( <https://ex/{s}> <https://ex/{p}> <https://ex/{o}> )>> .".replace("{reifier}", reifier).replace("{RDF_REIFIES}", RDF_REIFIES).replace("{s}", s).replace("{p}", p).replace("{o}", o)
     };
     for expected in [
-        format!("<https://ex/s> <https://ex/int> \"42\"^^<{xsd}integer> ."),
-        format!("<https://ex/s> <https://ex/dec> \"4.5\"^^<{xsd}decimal> ."),
-        format!("<https://ex/s> <https://ex/dbl> \"1e3\"^^<{xsd}double> ."),
-        format!("<https://ex/s> <https://ex/flag> \"true\"^^<{xsd}boolean> ."),
+        "<https://ex/s> <https://ex/int> \"42\"^^<{xsd}integer> .".replace("{xsd}", xsd),
+        "<https://ex/s> <https://ex/dec> \"4.5\"^^<{xsd}decimal> .".replace("{xsd}", xsd),
+        "<https://ex/s> <https://ex/dbl> \"1e3\"^^<{xsd}double> .".replace("{xsd}", xsd),
+        "<https://ex/s> <https://ex/flag> \"true\"^^<{xsd}boolean> .".replace("{xsd}", xsd),
         "<https://ex/s> <https://ex/long> \"a\\nb\" .".to_string(),
         "<https://ex/s> <https://ex/single> \"x\" .".to_string(),
         "<https://ex/s> <https://ex/longsingle> \"y\" .".to_string(),
@@ -441,11 +441,12 @@ ex:g2 { ex:a ex:b ex:c . << ex:d ex:e ex:f ~ ex:r >> }
     assert!(has(
         "<https://ex/a> <https://ex/b> <https://ex/c> <https://ex/g2> ."
     ));
-    assert!(lines.iter().any(|line| line
-        == &format!("<https://ex/r> <{RDF_REIFIES}> <<( <https://ex/d> <https://ex/e> <https://ex/f> )>> <https://ex/g2> .")));
-    assert!(has(&format!(
+    let reifying_in_g2 = "<https://ex/r> <{RDF_REIFIES}> <<( <https://ex/d> <https://ex/e> <https://ex/f> )>> <https://ex/g2> .".replace("{RDF_REIFIES}", RDF_REIFIES);
+    assert!(has(&reifying_in_g2));
+    let reifying_default =
         "<https://ex/r2> <{RDF_REIFIES}> <<( <https://ex/h> <https://ex/i> <https://ex/j> )>> ."
-    )));
+            .replace("{RDF_REIFIES}", RDF_REIFIES);
+    assert!(has(&reifying_default));
     assert!(lines
         .iter()
         .any(|line| line.starts_with("_:") && line.ends_with(" <https://ex/k> <https://ex/l> .")));
