@@ -41,12 +41,13 @@ A conforming writer writes `first` equal to the ordinal of the previous member i
   7.2 (`P8` section 6.7), whether or not a rule of step 10 then leaves the inner frame unfolded. Every other sealed
   frame is UNRESOLVED, whatever step ended its opening: not opened at step 1, 2, 3 or 4, ended at steps 6 to 9, or
   `stopped`. What the reader may have decoded of an unresolved frame before its opening ended is not used.
-- A frame with no effective identifier (`P1` section 3.4) has no ordinal (`P8` section 0) and is an ordinary frame for
+- A nontransparent frame with no effective identifier (`P1` section 3.4) has no ordinal (`P8` section 0) and is an ordinary frame for
   every rule that is not a count. It is the NEIGHBOUR of the frame after it. It is no pack, no unresolved sealed frame
   and no unattributed sealed frame, so as a neighbour it breaks the layout, as the unamended `P8-62` breaks it for a
   frame that is not a sealed pack under the key index. No `first` names it, since a `first` is an ordinal, and it is no
-  candidate and changes no value of the state: the coverage of an index is a range of ordinals, so a frame with no
-  ordinal lies in no coverage and hides no pack.
+  candidate and changes no value of the state, the run counters included: the coverage of an index is a range of ordinals, so a frame with no
+  ordinal lies in no coverage and hides no pack. A transparent frame is passed over whether or not it has an
+  effective identifier.
 - A resolved sealed frame whose inner type is `pack` is a PACK. Its members are COUNTED when its inner frame passes
   the rules of step 10, so that its directory is known.
 
@@ -240,10 +241,11 @@ Replacement:
 > alone as 4.3 states, whether or not that index names an entry; a sealed frame whose `content` gives no
 > `key_index` (`P8-19`) is UNATTRIBUTED. A sealed frame is RESOLVED when it was opened to an inner frame (6.7) and
 > UNRESOLVED otherwise, whatever step ended its opening. A resolved sealed frame of inner type `pack` is a PACK,
-> and its members are COUNTED when its inner frame passes the rules of step 10 of 7.2. A frame with no effective
-> identifier (`P1`, 3.4) has no ordinal; it is an ordinary frame for the neighbour rule, being the neighbour of the frame
-> after it, and it is no pack, no unresolved sealed frame and no unattributed sealed frame, so that as a neighbour it
-> breaks the layout. No `first` names it, and it changes none of the values held below.
+> and its members are COUNTED when its inner frame passes the rules of step 10 of 7.2. A nontransparent frame with no
+> effective identifier (`P1`, 3.4) has no ordinal; it is an ordinary frame for the neighbour rule, being the neighbour of
+> the frame after it, and it is no pack, no unresolved sealed frame and no unattributed sealed frame, so that as a
+> neighbour it breaks the layout. No `first` names it, and it changes none of the values held below, the run counters
+> included. A transparent frame is passed over whether or not it has an effective identifier.
 >
 > For each key index `K` of the segment the reader holds: `A`, the ordinal of the last `sealed_members` frame
 > under `K` that this rule admitted, `0` when there is none; `U`, the ordinal of the last unresolved sealed frame
@@ -355,7 +357,7 @@ rules and checks that the traces marked below detect them.
 
 ## Physical qualification
 
-The traces above are logical. `vectors/v2/proposals/sealed-member-partial-reads/physical/cases.json` holds eleven
+The traces above are logical. `vectors/v2/proposals/sealed-member-partial-reads/physical/cases.json` holds thirteen
 sealed segments under one segment key, written by `python/scripts/gen_sealed_member_vectors.py` and read by
 `python/tests/test_sealed_member_physical.py`. The input of a case of more than 1 MiB is not stored; its length and
 SHA-256 are recorded and the test regenerates it. Each case lists the findings of the opening of the sealed frames,
@@ -370,7 +372,8 @@ The cases cover: a conforming two-run layout at `Nr`; an unattributed frame name
 frame with a bogus entry in an admitted index, which a whole read fails and a forward read does not; transparent
 frames before an index; a broken index that stays a non-boundary; an unresolved admission followed by a valid run; a
 collision with an unattributed predecessor; a count mismatch before a collision; a collision with the neighbour pack;
-a frame with no effective identifier before an index; and the certain cut by counted packs after an unattributed
+a nontransparent frame with no effective identifier before an index and directly after the last pack, and a
+transparent one before an index; and the certain cut by counted packs after an unattributed
 frame, whose pack of `Nr` members is compressed inside the seal.
 
 The stored member-index vectors of `P8` give their recorded layout and claim findings under the adopted rule.

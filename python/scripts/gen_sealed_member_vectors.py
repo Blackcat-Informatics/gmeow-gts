@@ -121,11 +121,26 @@ class Seg:
         self.layout.append("transparent frame of an unknown type")
         self._put(UNKNOWN_TYPE, False, True, [], b"")
 
-    def no_identifier(self) -> int:
+    def no_identifier(self, transparent: bool = False) -> int:
         """A frame with no effective identifier (`P1` section 3.4): no ordinal."""
-        self.layout.append("frame with no effective identifier")
+        self.layout.append(
+            ("transparent " if transparent else "")
+            + "frame with no effective identifier"
+        )
         encoded = cbor2.dumps(
-            [2, UNKNOWN_TYPE, False, False, [], "x", bytes(32), [1], b"", None, []]
+            [
+                2,
+                UNKNOWN_TYPE,
+                False,
+                transparent,
+                [],
+                "x",
+                bytes(32),
+                [1],
+                b"",
+                None,
+                [],
+            ]
         )
         start = len(self.data)
         self.data.extend(encoded)
@@ -451,6 +466,46 @@ def case_no_identifier(seg: Seg) -> dict[str, Any]:
     }
 
 
+def case_no_identifier_after_pack(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    pack = seg.pack(ONE_A)
+    seg.no_identifier()
+    seg.commit()
+    return {
+        "trace": None,
+        "note": (
+            "a frame with no effective identifier directly after the last pack, "
+            "with no index: it is no member index, so a whole read fails the "
+            "missing-run claim at the pack, and a forward read makes no claim; "
+            "it changes no run counter"
+        ),
+        "expect": {
+            "opening": [],
+            "index": [],
+            "admitted": [],
+            "claims": [finding(seg, pack, "index_claim_failed", "sealed_members")],
+        },
+    }
+
+
+def case_transparent_no_identifier(seg: Seg) -> dict[str, Any]:
+    seg.keys()
+    seg.pack(ONE_A)
+    seg.no_identifier(transparent=True)
+    index = seg.index(0, entries(1, ONE_A))
+    seg.commit()
+    return {
+        "trace": None,
+        "note": (
+            "a transparent frame with no effective identifier between the last "
+            "pack and its index is passed over, not taken as the neighbour of "
+            "the nontransparent clause: the index is admitted and the run "
+            "has its index directly after its last pack"
+        ),
+        "expect": {"opening": [], "index": [], "admitted": [index], "claims": []},
+    }
+
+
 def case_certain_cut(seg: Seg) -> dict[str, Any]:
     seg.keys()
     odd = seg.unattributed()
@@ -488,6 +543,10 @@ CASES: dict[str, Callable[[Seg], dict[str, Any]]] = {
     "count-mismatch-before-collision": case_precedence,
     "collision-with-pack-neighbour": case_collision_pack,
     "frame-with-no-identifier-before-an-index": case_no_identifier,
+    "frame-with-no-identifier-after-the-last-pack": case_no_identifier_after_pack,
+    "transparent-frame-with-no-identifier-before-an-index": (
+        case_transparent_no_identifier
+    ),
     "unattributed-frame-before-an-oversized-run": case_certain_cut,
 }
 

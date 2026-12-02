@@ -638,6 +638,108 @@
     "claims": [
      {
       "code": "index_claim_failed",
+      "ordinal": 1,
+      "position": 2,
+      "reason": "sealed_members"
+     }
+    ],
+    "index": [],
+    "opening": []
+   },
+   "input": {
+    "file": "frame-with-no-identifier-after-the-last-pack.bin",
+    "length": 529,
+    "sha256": "2ea4f1e4928372a941c9e737a05846a9ff1b486cd63cd0d17c731acd12cd4c34"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     367
+    ],
+    [
+     367,
+     415
+    ],
+    [
+     415,
+     529
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 1 member(s)",
+    "2 frame with no effective identifier",
+    "3 commit"
+   ],
+   "name": "frame-with-no-identifier-after-the-last-pack",
+   "note": "a frame with no effective identifier directly after the last pack, with no index: it is no member index, so a whole read fails the missing-run claim at the pack, and a forward read makes no claim; it changes no run counter",
+   "trace": null
+  },
+  {
+   "expect": {
+    "admitted": [
+     2
+    ],
+    "claims": [],
+    "index": [],
+    "opening": []
+   },
+   "input": {
+    "file": "transparent-frame-with-no-identifier-before-an-index.bin",
+    "length": 750,
+    "sha256": "a5e3b107498661b36ff8751d75cd1b4f3fc959acf9dd52664ac75adf6218b0b7"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     367
+    ],
+    [
+     367,
+     415
+    ],
+    [
+     415,
+     636
+    ],
+    [
+     636,
+     750
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 1 member(s)",
+    "2 transparent frame with no effective identifier",
+    "3 member index, first 0",
+    "4 commit"
+   ],
+   "name": "transparent-frame-with-no-identifier-before-an-index",
+   "note": "a transparent frame with no effective identifier between the last pack and its index is passed over, not taken as the neighbour of the nontransparent clause: the index is admitted and the run has its index directly after its last pack",
+   "trace": null
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "claims": [
+     {
+      "code": "index_claim_failed",
       "ordinal": 2,
       "position": 3,
       "reason": "sealed_members"
