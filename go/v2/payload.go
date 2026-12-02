@@ -218,7 +218,11 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 			return Payload{State: Verified, Decoded: decoded}
 		}
 	case suppressType:
-		if deep && suppressionFailBefore(decoded, refusal) {
+		if failure := suppressionFailure(decoded, refusal); failure != nil {
+			f.PayloadFailure = failure
+			if f.Malformed == "" {
+				f.Malformed = failure.Reason
+			}
 			return Payload{State: Verified, Decoded: decoded}
 		}
 	}

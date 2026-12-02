@@ -495,6 +495,57 @@ def precedence_entry() -> tuple[dict, dict[str, bytes]]:
     return entry, {f"{name}.bin": raw}
 
 
+def suppression_precedence_entry() -> tuple[dict, dict[str, bytes]]:
+    """A typed failure of a suppression payload keeps its finding before the bound.
+
+    The decoded payload of a suppression frame is the same array of two as the
+    bindings vector: an empty first entry (`wrong_length` at payload byte 1, the
+    head of the entry that the grammar reads first) before a chain of unary arrays
+    that puts an item at depth 1025. A reader of registry version 2 and one of
+    version 3 both give the finding and no `nesting_depth` refusal.
+    """
+    payload = b"\x82\x80" + _ARRAY * (LIMIT - 1) + b"\x00"
+    assert depth_refusal(payload) == len(payload) - 1
+    writer = SegmentWriter()
+    # The payload is an input under test: it bypasses the writer check.
+    writer._append(7, [2], payload)
+    writer.commit()
+    raw = writer.to_bytes()
+    name = "nesting-precedence-shallow-suppression-typed-failure"
+    result = {
+        "frame": {
+            "position": 1,
+            "opaque": "malformed",
+            "payload_state": "verified",
+            "finding": ["malformed_value", "wrong_length", {"position": 1}],
+            "no_depth_finding": True,
+        },
+        "end": "at_valid_commit",
+    }
+    cases = []
+    for version in (2, 3):
+        case = _case(f"reader-{version}", raw, result, version)
+        case["input_file"] = f"{name}.bin"
+        cases.append(case)
+    entry = {
+        "name": name,
+        "section": "6.3a",
+        "status": "built and matches",
+        "note": (
+            "a suppression frame whose decoded payload holds an empty first entry "
+            "(`wrong_length` at payload byte 1) before a chain of arrays that puts an "
+            "item at depth 1025: a reader of registry version 2 and a reader of "
+            "registry "
+            "version 3 give the same `malformed_value` `wrong_length` at position 1, "
+            "the frame opaque with `malformed`, and no `nesting_depth` refusal, since "
+            "a typed failure decided before the refusal point stands (P1 6.3a, shallow "
+            "findings)"
+        ),
+        "cases": cases,
+    }
+    return entry, {f"{name}.bin": raw}
+
+
 def deep_cases() -> dict[str, list[dict]]:
     """The cases of registry version 3 for the vectors that nest a million deep."""
     out: dict[str, list[dict]] = {}
@@ -574,7 +625,12 @@ def build() -> tuple[dict[Path, bytes], list[str]]:
     """Return every file to write, and the INDEX rows of the new entries."""
     out: dict[Path, bytes] = {}
     rows: list[str] = []
-    for entry_factory in (wire_entry, payload_entry, precedence_entry):
+    for entry_factory in (
+        wire_entry,
+        payload_entry,
+        precedence_entry,
+        suppression_precedence_entry,
+    ):
         entry, files = entry_factory()
         for name, raw in files.items():
             out[P1 / name] = raw
@@ -625,6 +681,7 @@ def _index(rows: list[str]) -> bytes:
                 "| `nesting-wire`",
                 "| `nesting-payload`",
                 "| `nesting-precedence-shallow-typed-failure`",
+                "| `nesting-precedence-shallow-suppression-typed-failure`",
                 "Totals:",
             )
         )

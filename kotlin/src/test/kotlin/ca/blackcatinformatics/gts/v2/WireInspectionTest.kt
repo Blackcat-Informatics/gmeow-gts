@@ -325,18 +325,20 @@ class WireInspectionTest {
 
     @Test
     fun aShallowTypedFailureStandsBeforeTheNestingRefusal() {
-        // The bindings payload holds an empty first binding before an item at depth 1025: both registry versions keep
-        // the payload verified and read to a valid commit, with no depth refusal.
-        val data = vector("nesting-precedence-shallow-typed-failure")
-        for (registry in listOf(2uL, 3uL)) {
-            val events = events(data, registry)
-            assertTrue(events.none { it is WireEvent.Stop }, "registry $registry")
-            val frame = events.filterIsInstance<WireEvent.Item>().single { it.kind == ItemKind.FRAME }
-            assertEquals(PayloadState.VERIFIED, frame.payload?.state, "registry $registry")
-            // The frame is malformed: wrong_length at payload position 1, and no depth reason on the payload.
-            assertEquals("wrong_length", frame.problem, "registry $registry")
-            assertEquals(TypedFailure("wrong_length", 1), frame.payload?.finding, "registry $registry")
-            assertNull(frame.payload?.reason, "registry $registry")
+        // A bindings or suppression payload holds an empty first item before an item at depth 1025: both registry
+        // versions keep the payload verified and read to a valid commit, with no depth refusal.
+        for (name in listOf("nesting-precedence-shallow-typed-failure", "nesting-precedence-shallow-suppression-typed-failure")) {
+            val data = vector(name)
+            for (registry in listOf(2uL, 3uL)) {
+                val events = events(data, registry)
+                assertTrue(events.none { it is WireEvent.Stop }, "$name registry $registry")
+                val frame = events.filterIsInstance<WireEvent.Item>().single { it.kind == ItemKind.FRAME }
+                assertEquals(PayloadState.VERIFIED, frame.payload?.state, "$name registry $registry")
+                // The frame is malformed: wrong_length at payload position 1, and no depth reason on the payload.
+                assertEquals("wrong_length", frame.problem, "$name registry $registry")
+                assertEquals(TypedFailure("wrong_length", 1), frame.payload?.finding, "$name registry $registry")
+                assertNull(frame.payload?.reason, "$name registry $registry")
+            }
         }
     }
 

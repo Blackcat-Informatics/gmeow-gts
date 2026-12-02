@@ -83,10 +83,13 @@ private fun checkDigest(digest: CborField, decoded: CborField, check: PayloadChe
     if (!digest.matchesBytes(payloadDigest(decoded.data, decoded.start, decoded.end))) return damaged("payload_digest")
     val retained = decoded.takeIf { check.retainDecoded }
     val refusal = check.depthLimit?.let { depthRefusal(decoded.data, decoded.start, decoded.end, it) }
-    if (refusal == null) return PayloadObservation(PayloadState.VERIFIED, decoded = retained)
-    // A typed failure decided before the refused item stands; the walk reads no byte at or after it.
-    val failure = check.frameType?.let { firstTypedFailure(it, decoded.data, decoded.start, refusal) }
-        ?: return PayloadObservation(PayloadState.UNCHECKED, "nesting_depth", NESTING_REFUSED_DEPTH.toULong())
+    // The typed walk reads no byte at or after the refused item, or the payload end when nothing is refused. A typed
+    // failure decided before the refused item stands in place of the refusal.
+    val failure =
+        check.frameType?.let { firstTypedFailure(it, decoded.data, decoded.start, refusal ?: decoded.end) }
+    if (refusal != null && failure == null) {
+        return PayloadObservation(PayloadState.UNCHECKED, "nesting_depth", NESTING_REFUSED_DEPTH.toULong())
+    }
     return PayloadObservation(PayloadState.VERIFIED, decoded = retained, finding = failure)
 }
 

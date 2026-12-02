@@ -1792,6 +1792,7 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
         "nesting-wire.json",
         "nesting-payload.json",
         "nesting-precedence-shallow-typed-failure.json",
+        "nesting-precedence-shallow-suppression-typed-failure.json",
         "ser-deep-list.json",
         "torn-deep.json",
         "delimited-deep.json",

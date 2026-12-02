@@ -55,6 +55,7 @@ import { decodeHeader, REGISTRY_VERSION, type Header } from "./v2_header.js";
 import { frameIdentifier } from "./v2_integrity.js";
 import {
     BINDINGS,
+    SUPPRESSION,
     firstTypedFailure,
     type TypedFailure,
 } from "./v2_records.js";
@@ -342,10 +343,11 @@ function observeFrame(
     }
     const typedFailure =
         "frame" in envelope &&
-        envelope.frame.frameType === BINDINGS &&
+        (envelope.frame.frameType === BINDINGS ||
+            envelope.frame.frameType === SUPPRESSION) &&
         payload.state.kind === "verified"
             ? firstTypedFailure(
-                  BINDINGS,
+                  envelope.frame.frameType,
                   payload.state.decoded,
                   payload.state.decoded.length,
               )

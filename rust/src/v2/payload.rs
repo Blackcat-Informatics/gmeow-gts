@@ -326,7 +326,9 @@ fn check_payload<'a>(
     // reports; a too-deep `suppression` frame keeps its failure for the same decision.
     let failure = match (fields.cbor_type, nesting) {
         (Some(frame_type), Some(offset)) => typed_failure(frame_type, &decoded, offset),
-        (Some(BINDINGS), None) => typed_failure(BINDINGS, &decoded, decoded.len()),
+        (Some(frame_type @ (BINDINGS | SUPPRESSION)), None) => {
+            typed_failure(frame_type, &decoded, decoded.len())
+        }
         _ => None,
     };
     match (nesting, failure) {

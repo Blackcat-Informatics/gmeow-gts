@@ -269,19 +269,23 @@ func (w *recordWalk) suppression() walkStop {
 	return w.option()
 }
 
-// suppressionFailBefore reports whether the suppression grammar of a payload has
-// a typed failure at a byte before refused, the first item deeper than the limit.
-// It reads no byte at or after refused.
-func suppressionFailBefore(decoded []byte, refused int) bool {
-	walk := recordWalk{data: decoded[:min(refused, len(decoded))]}
+// suppressionFailure returns the first typed failure of the grammar of a
+// suppression payload that is decided by bytes before cutoff, or nil. The walk
+// reads no byte at or after cutoff, as bindingsFailure does; a cutoff at the
+// payload end judges the whole payload, where missing and trailing bytes are
+// failures too.
+func suppressionFailure(decoded []byte, cutoff int) *PayloadFailure {
+	complete := cutoff >= len(decoded)
+	walk := recordWalk{data: decoded[:min(cutoff, len(decoded))], complete: complete}
 	count, stop := walk.head(4)
-	if stop != walkDone {
-		return stop == walkFailure
+	for index := uint64(0); stop == walkDone && index < count; index++ {
+		stop = walk.suppression()
 	}
-	for range count {
-		if stop = walk.suppression(); stop != walkDone {
-			return stop == walkFailure
-		}
+	if stop == walkDone && complete && walk.offset != len(walk.data) {
+		walk.fail(WrongLength, walk.offset)
 	}
-	return false
+	if walk.failure.Reason == "" {
+		return nil
+	}
+	return &walk.failure
 }

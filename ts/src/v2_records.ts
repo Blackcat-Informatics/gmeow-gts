@@ -9,7 +9,7 @@
 import { Decoder, HeaderError, type HeaderReason } from "./v2_decoder.js";
 
 export const BINDINGS = 6n;
-const SUPPRESSION = 7n;
+export const SUPPRESSION = 7n;
 
 /** A code that a later registry version registers: the walk stops without a finding. */
 class UnknownCode extends Error {}

@@ -317,6 +317,7 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
         "delimited-deep",
         "undelimitable-deep",
         "nesting-precedence-shallow-typed-failure",
+        "nesting-precedence-shallow-suppression-typed-failure",
     ];
     let checked = 0;
     for (const entry of entries) {

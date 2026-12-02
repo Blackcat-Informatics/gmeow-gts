@@ -191,15 +191,25 @@ def test_a_binding_nested_a_hundred_thousand_deep_refuses_its_frame_at_version_3
     assert _recorded(case)[-1][-2] == 2
 
 
-_PRECEDENCE = json.loads(
-    (gen.P1 / "nesting-precedence-shallow-typed-failure.json").read_text(
-        encoding="utf-8"
+_PRECEDENCE = [
+    (name, case)
+    for name in (
+        "nesting-precedence-shallow-typed-failure",
+        "nesting-precedence-shallow-suppression-typed-failure",
     )
-)["cases"]
+    for case in json.loads((gen.P1 / f"{name}.json").read_text(encoding="utf-8"))[
+        "cases"
+    ]
+]
 
 
-@pytest.mark.parametrize("case", _PRECEDENCE, ids=[c["label"] for c in _PRECEDENCE])
+@pytest.mark.parametrize(
+    "name,case",
+    _PRECEDENCE,
+    ids=[f"{name}/{case['label']}" for name, case in _PRECEDENCE],
+)
 def test_a_shallow_typed_failure_before_the_refusal_point_is_not_a_depth_refusal(
+    name: str,
     case: dict,
 ) -> None:
     raw = (gen.P1 / case["input_file"]).read_bytes()
