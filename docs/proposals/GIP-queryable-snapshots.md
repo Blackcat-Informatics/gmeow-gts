@@ -468,11 +468,10 @@ Implementer Draft 1.
 
 The following remain requirements of the capability and are not settled by this proposal.
 
-- DISCOVERY AND FRESHNESS. The [public snapshot publication amendment](GIP-snapshot-publication.md)
-  specifies bounded discovery, historical selection and the publication pin. A freshness claim requires
-  an independently trusted checkpoint for its history and audience.
-- EMBEDDED DELIVERY. Carrying the blocks as blobs of a GTS segment, the logical byte ranges of inline blobs, recipes, packs
-  and external objects, and the physical bytes to fetch or decrypt.
+- DISCOVERY AND DELIVERY. The [publication amendment](GIP-snapshot-publication.md) specifies native frame carriage,
+  bounded discovery, historical selection and physical range access for separately declared P4 objects. The
+  [registry GIP](GIP-snapshot-registry.md) specifies the proposal labels and earlier-reader behavior. Freshness
+  requires an independently trusted checkpoint for the selected history and audience.
 - THE NATIVE LAYOUT. A term dictionary with lookup in both directions, index-local identifiers and widths, compression,
   further orders (`posg`, `ospg`, `gspo` and the like) with their iterator guarantees, objects and predicates as bound
   keys, graph enumeration with a variable graph name, and graph inventory blocks for a `G0` larger than a manifest.

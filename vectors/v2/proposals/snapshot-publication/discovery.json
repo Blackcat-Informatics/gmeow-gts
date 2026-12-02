@@ -1,63 +1,642 @@
 {
-  "source_state": "87c9d39e2de2c6b63c9f949e4f6d3982e89aad132aea9441b1078e3ab5ad9240",
-  "dataset": "4bba9ac6e7c0a39d5890eb1635ebd1816508d8c77a125702895a2ad6eaff3cd2",
-  "first_publication": "899495bf08728baf38793ff61c72ffa7b913e88b4d79b8f35f3d8f1ae60d25ac",
-  "second_publication": "476edd572da958151acbf1035fbdb3ff75b9fac1c26d050c5c22c3cb5292cdf6",
+  "source_state": "554eb5e79a31d24a6e915dd0a32568bce2d3b950dd8da4f014ffb36fba1a1d62",
+  "dataset": "eced74c6dc666e94bd25ed060c0e85cf168e5bd9b849b3a33b09a18d8f54abcc",
+  "first_publication": "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6",
+  "second_publication": "b7e01ebe8f5b0dd49a59d1633e7bbc9bc368b9598b635fb866c510d65a4e1b6f",
   "competing_manifests": [
-    "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8",
-    "e61cf72e1da1f48a1ec8ec307cd7bc79af75c658448ab62699ea44fdbfd41c4a"
+    "3682d4a2b41a8b66f0e0e0dddd45e3dea4ee568677e326b65c3f3a60a9843f65",
+    "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc"
   ],
+  "standalone": {
+    "source_bytes": 1811,
+    "requests": 4,
+    "physical_bytes": 1185,
+    "decoded_bytes": 802,
+    "manifest": "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc",
+    "ranges": [
+      [
+        1800,
+        11
+      ],
+      [
+        1462,
+        338
+      ],
+      [
+        1009,
+        453
+      ],
+      [
+        615,
+        383
+      ]
+    ]
+  },
   "before_append": {
-    "source_bytes": 2549,
-    "requests": 3,
-    "physical_bytes": 770,
-    "manifest": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    "source_bytes": 2157,
+    "requests": 4,
+    "physical_bytes": 1185,
+    "decoded_bytes": 802,
+    "manifest": "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc",
+    "ranges": [
+      [
+        2146,
+        11
+      ],
+      [
+        1808,
+        338
+      ],
+      [
+        1355,
+        453
+      ],
+      [
+        961,
+        383
+      ]
+    ]
   },
   "after_append": {
-    "source_bytes": 3791,
+    "source_bytes": 4087,
+    "requests": 4,
+    "physical_bytes": 1304,
+    "decoded_bytes": 921,
+    "manifest": "3682d4a2b41a8b66f0e0e0dddd45e3dea4ee568677e326b65c3f3a60a9843f65",
+    "ranges": [
+      [
+        4076,
+        11
+      ],
+      [
+        3738,
+        338
+      ],
+      [
+        3166,
+        572
+      ],
+      [
+        2772,
+        383
+      ]
+    ]
+  },
+  "default_exact": {
+    "source_bytes": 1811,
     "requests": 3,
-    "physical_bytes": 846,
-    "manifest": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    "physical_bytes": 732,
+    "decoded_bytes": 432,
+    "manifest": "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc",
+    "ranges": [
+      [
+        1800,
+        11
+      ],
+      [
+        1462,
+        338
+      ],
+      [
+        615,
+        383
+      ]
+    ]
+  },
+  "default_prefetch": {
+    "source_bytes": 1811,
+    "requests": 2,
+    "physical_bytes": 830,
+    "decoded_bytes": 432,
+    "manifest": "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc",
+    "ranges": [
+      [
+        1364,
+        447
+      ],
+      [
+        615,
+        383
+      ]
+    ]
   },
   "compaction": {
-    "removed_state": "665581008afe0bfd2dc7db1bd8c5ef5af9ecbb1c13c6e152c922c6ff46b470f6",
-    "surviving_dataset": "dc2ae52319e55c570fe8f0270832780c05821a6f3edc059afe353be7b45b8c64",
-    "replacement_state": "e56ce3fe210c16fcb799245da2f846b5e1a6104a6b540fef2f652fa274a99a59",
-    "publication": "cbf060722a3bad41f3d8bfb323ff2bae1eb0830c62ec0e4bcc766e1fc6b62caf",
+    "removed_state": "554eb5e79a31d24a6e915dd0a32568bce2d3b950dd8da4f014ffb36fba1a1d62",
+    "surviving_dataset": "eced74c6dc666e94bd25ed060c0e85cf168e5bd9b849b3a33b09a18d8f54abcc",
+    "replacement_state": "14969208b3e62b1f37dc288e9e1d5d3f028d209e3db2b2e312eeb6b37e130244",
+    "publication": "971ebb050004d96198f5a8b1b48d54a1784ddd94d1cd15e370b4546a495c40f1",
     "resolved": {
-      "source_bytes": 2198,
-      "requests": 3,
-      "physical_bytes": 744,
-      "manifest": "4ad703e72177b34f3b83a9e47c3e3067c81f464e6f45064b03f138aa7f063af8"
+      "source_bytes": 3039,
+      "requests": 4,
+      "physical_bytes": 1185,
+      "decoded_bytes": 802,
+      "manifest": "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc",
+      "ranges": [
+        [
+          3028,
+          11
+        ],
+        [
+          2690,
+          338
+        ],
+        [
+          2237,
+          453
+        ],
+        [
+          1843,
+          383
+        ]
+      ]
     }
   },
   "catalog_growth": [
     {
-      "selectors": 4,
-      "source_bytes": 1112,
-      "requests": 3,
-      "physical_bytes": 743,
-      "manifest": "67d2a9e41c2f01ed848e0fa2f7dff31a1383de548c47a18ecf6e294ba7c70c91"
-    },
-    {
-      "selectors": 36,
-      "source_bytes": 7656,
+      "keys": 3,
+      "source_bytes": 1840,
       "requests": 4,
-      "physical_bytes": 1907,
-      "manifest": "67d2a9e41c2f01ed848e0fa2f7dff31a1383de548c47a18ecf6e294ba7c70c91"
+      "physical_bytes": 1183,
+      "decoded_bytes": 800,
+      "manifest": "19d9abb5d54065f58927ba7987f990a04daa40365ad8d5ccc1f542105acb78dc",
+      "ranges": [
+        [
+          1829,
+          11
+        ],
+        [
+          1491,
+          338
+        ],
+        [
+          1038,
+          453
+        ],
+        [
+          646,
+          381
+        ]
+      ]
     },
     {
-      "selectors": 516,
-      "source_bytes": 105145,
+      "keys": 19,
+      "source_bytes": 5919,
       "requests": 5,
-      "physical_bytes": 3168,
-      "manifest": "67d2a9e41c2f01ed848e0fa2f7dff31a1383de548c47a18ecf6e294ba7c70c91"
+      "physical_bytes": 2985,
+      "decoded_bytes": 2521,
+      "manifest": "19d9abb5d54065f58927ba7987f990a04daa40365ad8d5ccc1f542105acb78dc",
+      "ranges": [
+        [
+          5908,
+          11
+        ],
+        [
+          5571,
+          337
+        ],
+        [
+          5315,
+          256
+        ],
+        [
+          2862,
+          2000
+        ],
+        [
+          2470,
+          381
+        ]
+      ]
+    },
+    {
+      "keys": 259,
+      "source_bytes": 65076,
+      "requests": 6,
+      "physical_bytes": 4373,
+      "decoded_bytes": 3826,
+      "manifest": "19d9abb5d54065f58927ba7987f990a04daa40365ad8d5ccc1f542105acb78dc",
+      "ranges": [
+        [
+          65065,
+          11
+        ],
+        [
+          64729,
+          336
+        ],
+        [
+          64476,
+          253
+        ],
+        [
+          62909,
+          1392
+        ],
+        [
+          34456,
+          2000
+        ],
+        [
+          30064,
+          381
+        ]
+      ]
     }
   ],
   "source_growth": {
-    "source_bytes": 1051373,
-    "requests": 3,
-    "physical_bytes": 770,
-    "manifest": "370c991306693bfc9895ae4c5cce6f6f3048dde5acf2d038331e65d3ffa7b1f8"
+    "source_bytes": 1050981,
+    "requests": 4,
+    "physical_bytes": 1185,
+    "decoded_bytes": 802,
+    "manifest": "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc",
+    "ranges": [
+      [
+        1050970,
+        11
+      ],
+      [
+        1050632,
+        338
+      ],
+      [
+        1050179,
+        453
+      ],
+      [
+        1049785,
+        383
+      ]
+    ]
+  },
+  "bootstrap": {
+    "standalone": {
+      "exact": [
+        "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6",
+        [
+          [
+            1800,
+            11
+          ],
+          [
+            1462,
+            338
+          ]
+        ],
+        349
+      ],
+      "prefetch": [
+        "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6",
+        [
+          [
+            1364,
+            447
+          ]
+        ],
+        447
+      ]
+    },
+    "large": {
+      "exact": [
+        "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6",
+        [
+          [
+            1050970,
+            11
+          ],
+          [
+            1050632,
+            338
+          ]
+        ],
+        349
+      ],
+      "prefetch": [
+        "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6",
+        [
+          [
+            1050534,
+            447
+          ]
+        ],
+        447
+      ]
+    },
+    "ordinary_append": {
+      "exact": [
+        "not_published",
+        [
+          [
+            2492,
+            11
+          ]
+        ],
+        11
+      ],
+      "prefetch": [
+        "not_published",
+        [
+          [
+            2056,
+            447
+          ]
+        ],
+        447
+      ]
+    },
+    "short": {
+      "exact": [
+        "not_published",
+        [],
+        0
+      ],
+      "prefetch": [
+        "not_published",
+        [],
+        0
+      ]
+    }
+  },
+  "index_comparison": {
+    "indexed_exact": [
+      11,
+      211,
+      338
+    ],
+    "direct_exact": [
+      11,
+      338
+    ],
+    "indexed_prefetch_max": 659,
+    "direct_prefetch_max": 447
+  },
+  "forward": {
+    "start": 1462,
+    "bytes": 349,
+    "publication": "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6"
+  },
+  "packing_rows": [
+    {
+      "publication": "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6",
+      "row": [
+        3,
+        2,
+        1,
+        0
+      ],
+      "dataset": "eced74c6dc666e94bd25ed060c0e85cf168e5bd9b849b3a33b09a18d8f54abcc",
+      "physical_bytes": 822,
+      "ranges": [
+        [
+          1800,
+          11
+        ],
+        [
+          1462,
+          338
+        ],
+        [
+          615,
+          383
+        ],
+        [
+          255,
+          90
+        ]
+      ]
+    },
+    {
+      "publication": "f096a99818a3787197a37286d3c925aaecd7eefcaf1da1dfbe25669b8b3b30c3",
+      "row": [
+        3,
+        2,
+        1,
+        0
+      ],
+      "dataset": "eced74c6dc666e94bd25ed060c0e85cf168e5bd9b849b3a33b09a18d8f54abcc",
+      "physical_bytes": 822,
+      "ranges": [
+        [
+          1800,
+          11
+        ],
+        [
+          1462,
+          338
+        ],
+        [
+          615,
+          383
+        ],
+        [
+          281,
+          90
+        ]
+      ]
+    }
+  ],
+  "transport": {
+    "object_digest": "748e32ebc1fe6f9837018e20ab339bea39aee3e14e0a14d1da45bdfe58ccb306",
+    "object_length": 1811,
+    "mappings": {
+      "inline": {
+        "declaration": [
+          11,
+          1930,
+          1811,
+          "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
+          "c803b4ba27c786f964d66dc1faeaa0711fc4bb06440fa39897296259e86d7f51",
+          0,
+          0,
+          null
+        ],
+        "units": {},
+        "logical_bytes": 822,
+        "physical_bytes": 1930,
+        "decoded_bytes": 1811,
+        "requests": 1,
+        "ranges": [
+          [
+            11,
+            1930
+          ]
+        ],
+        "external_ranges": [],
+        "row": [
+          3,
+          2,
+          1,
+          0
+        ],
+        "dataset": "eced74c6dc666e94bd25ed060c0e85cf168e5bd9b849b3a33b09a18d8f54abcc"
+      },
+      "recipe": {
+        "declaration": [
+          2056,
+          198,
+          77,
+          "a360648371a5c2a489182b5ae0126ce698b82ff454e018b48484f7e8509d7afc",
+          "bfabe433318251f71150b6e148751a44b3756ef34177dd780435ca5886519587",
+          0,
+          2,
+          null
+        ],
+        "units": {
+          "19880d57b5026d8a9e5f28a0b3fbeb99b4fa8858bb8c735227574939812f056f": [
+            11,
+            1022,
+            905,
+            "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
+            "6a647beb3d29b768c315cbac4436b44b3c2651af7acf95df2341836acdeaf6e6",
+            0,
+            0,
+            null
+          ],
+          "320dbae5095b8f43ca6265b91a31a34bd5aa8f22441e7ede2872b2ea51fc8fb7": [
+            1033,
+            1023,
+            906,
+            "6a647beb3d29b768c315cbac4436b44b3c2651af7acf95df2341836acdeaf6e6",
+            "a360648371a5c2a489182b5ae0126ce698b82ff454e018b48484f7e8509d7afc",
+            0,
+            1,
+            null
+          ]
+        },
+        "logical_bytes": 822,
+        "physical_bytes": 4288,
+        "decoded_bytes": 3699,
+        "requests": 5,
+        "ranges": [
+          [
+            2056,
+            198
+          ],
+          [
+            1033,
+            1023
+          ],
+          [
+            11,
+            1022
+          ],
+          [
+            1033,
+            1023
+          ],
+          [
+            11,
+            1022
+          ]
+        ],
+        "external_ranges": [],
+        "row": [
+          3,
+          2,
+          1,
+          0
+        ],
+        "dataset": "eced74c6dc666e94bd25ed060c0e85cf168e5bd9b849b3a33b09a18d8f54abcc"
+      },
+      "pack": {
+        "declaration": [
+          11,
+          1357,
+          2018,
+          "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
+          "e49263fee5ea3e8187a4b41ee82c7ae27b19048921b43163aca382ae8614d998",
+          0,
+          0,
+          0
+        ],
+        "units": {
+          "19880d57b5026d8a9e5f28a0b3fbeb99b4fa8858bb8c735227574939812f056f": [
+            11,
+            1357,
+            2018,
+            "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
+            "e49263fee5ea3e8187a4b41ee82c7ae27b19048921b43163aca382ae8614d998",
+            0,
+            0,
+            1
+          ],
+          "320dbae5095b8f43ca6265b91a31a34bd5aa8f22441e7ede2872b2ea51fc8fb7": [
+            11,
+            1357,
+            2018,
+            "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
+            "e49263fee5ea3e8187a4b41ee82c7ae27b19048921b43163aca382ae8614d998",
+            0,
+            0,
+            2
+          ]
+        },
+        "logical_bytes": 822,
+        "physical_bytes": 1357,
+        "decoded_bytes": 2018,
+        "requests": 1,
+        "ranges": [
+          [
+            11,
+            1357
+          ]
+        ],
+        "external_ranges": [],
+        "row": [
+          3,
+          2,
+          1,
+          0
+        ],
+        "dataset": "eced74c6dc666e94bd25ed060c0e85cf168e5bd9b849b3a33b09a18d8f54abcc"
+      },
+      "external": {
+        "declaration": [
+          11,
+          120,
+          0,
+          "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
+          "bb74a9fb595cb5117e5ac1c230c90c2cb92200c4a57df04fac5117ca68eda3e1",
+          0,
+          0,
+          null
+        ],
+        "units": {},
+        "logical_bytes": 822,
+        "physical_bytes": 942,
+        "decoded_bytes": 0,
+        "requests": 5,
+        "ranges": [
+          [
+            11,
+            120
+          ]
+        ],
+        "external_ranges": [
+          [
+            1800,
+            11
+          ],
+          [
+            1462,
+            338
+          ],
+          [
+            615,
+            383
+          ],
+          [
+            255,
+            90
+          ]
+        ],
+        "row": [
+          3,
+          2,
+          1,
+          0
+        ],
+        "dataset": "eced74c6dc666e94bd25ed060c0e85cf168e5bd9b849b3a33b09a18d8f54abcc"
+      }
+    }
   }
 }

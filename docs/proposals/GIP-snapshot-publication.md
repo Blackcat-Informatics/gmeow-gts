@@ -1,116 +1,171 @@
 <!-- SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca> -->
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0 -->
 
-# GIP amendment for discovery of a public snapshot publication
+# Bounded discovery and range transport for native snapshot publications
 
-Decision status is proposed. This amendment extends public snapshot discovery in sections 4 and 11 of the
-[queryable snapshot GIP](GIP-queryable-snapshots.md). Its requirements apply to implementations
-claiming this publication layout. Existing GTS readers process its segments under registry version 1.
+Decision status is proposed. This amendment extends the [queryable snapshot GIP](GIP-queryable-snapshots.md).
+The [registry proposal](GIP-snapshot-registry.md) specifies the assigned shapes and behavior at earlier registry versions.
 
-## Inputs and trust
+## Inputs and identity
 
-The cold input is the length of one public GTS file and an exact byte-range callback for that file.
-The optional selector chooses a source commit, projected dataset, or particular manifest. Without a selector,
-the reader discovers the publication's default state and manifest. The caller supplies maximum requests,
-maximum aggregate requested bytes and maximum bytes per request. The holder may supply the bytes over any transport.
+**QD-1.** The caller supplies an immutable public object extent, an exact range operation, and limits on requests,
+physical bytes per request and per operation, and decoded bytes per frame and per operation. A reader MUST
+account for every physical source used. A selector names a state, projected dataset or explicit layout manifest
+and a projection variant. An omitted selector chooses the publication's default. A trusted publication pin names
+the P5 commit of the final publication segment. An externally authenticated prefix length permits historical lookup.
 
-The optional **publication pin** is a P5 commit identifier that the caller trusts for this inventory.
-Without this input, a successful lookup yields a candidate for independent certification or trust.
-A suffix read alone cannot establish top-level placement in an arbitrary byte string, completeness of a
-publisher's inventory, authority to certify a dataset or currentness. A caller can pin an earlier
-publication at a known immutable prefix length. Judging that it is the current publication requires
-an independently trusted checkpoint for the history and audience.
+A publication binds a source name to a located native layout manifest. Certification reconstructs the advertised
+families against the P3-resolved source, projection law and variant, public audience, counts and projected digest.
+A holder can publish bytes without authority. An unpinned bootstrap reports a candidate. A trusted publication pin
+authenticates its inventory under that pin. Certification or a matching granted attestation gives derivation evidence.
+Only the caller's trusted checkpoint or separately authorized release assertion establishes freshness.
+Withholding the latest suffix cannot authenticate the latest state. An absence is scoped to a particular inventory.
 
-## Stored bytes
+## Native frames and relocation
 
-**QD-1.** A publisher MUST finalize and resolve each offered source-state name by P3 section 7.2 in
-the file prefix preceding publication. The input manifests MUST be QS-6 certified for those states,
-law 1, their visible or whole variant and the public audience. A publication lists the representations
-its publisher offers. A state selector keeps the exact effective commit identifier. A compactor MUST
-remove entries for states that no longer resolve. An equal projected-dataset digest may select a newly
-certified representation bearing its actual replacement state.
+**QD-2.** A standalone artifact consists of ordinary GTS segments. Appending the complete artifact verbatim at an
+item boundary publishes the same snapshot in a larger GTS file. The `snapshot` envelope has empty P1 content
+and a decoded payload `E([role, body])`. Role 1 holds the small publication root, role 2 a block, and role 3 an
+authority record. Each role participates in the P1 decoded payload digest. A native block pin is
+`H_ctx(payload, E([role, body]))`. A P4 unit digest uses a distinct domain. P1 identifiers also bind the predecessor.
 
-A publication ends in a 314-byte segment called the **publication suffix**. The segment has the registry-1
-header with BLAKE3 and absent profile, canonical form and lineage. It holds one unsigned plain
-`blob` frame with absent media type and a 72-byte payload, followed by one unsigned plain valid `commit`.
-There are no other items. The payload is the following binary record, in order.
+A parent encodes a child as `[payload_digest: bytes32, back: uint, encoded_length: uint, decoded_length: uint]`.
+The origin of `back` is the first byte of the **parent frame**. The child starts at `origin − back` and extends for
+exactly `encoded_length` bytes. Require `0 < encoded_length ≤ back ≤ origin` in the selected representation.
+All lengths are unsigned 64-bit integers. Compute each extent without wrapping and require it within the object.
+The encoded extent includes all envelope fields. The decoded count includes the role and body. A lookup MUST
+admit both amounts before fetching a referenced frame, then check the full extent, envelope, lengths, storage
+check when present, decoded payload digest and expected role before interpreting the body. A role-2 payload pin
+authenticates the bytes needed for the query. Chain position, P6 signatures and authority remain separate checks.
 
-| Field | Encoding |
-|---|---|
-| Tag | Eight ASCII bytes `GTS2QSC1` |
-| Arena start, arena length | Two unsigned 64-bit integers, big-endian |
-| Root offset, root length | Two unsigned 64-bit integers, big-endian |
-| Root identity | 32 bytes of `H_ctx(unit, root_bytes)` |
+Emit children before parents. A writer records positions while writing to a non-seekable sink. It receives the
+certified offers and positions of their first eligible P3 occurrence from the producer or an authenticated inventory.
+It MUST exclude source names that no longer resolve in the publication's scope. A complete source fold may establish
+those facts during certification. Appending the publication requires no reread of the source, full offsets list,
+backpatch or seek. Copying an entire self-contained artifact preserves every relative distance, frame identifier,
+manifest pin and publication pin. Reordering frames, compression that moves a child, or redistributing rows across pages
+can change authenticated parent payloads and hence the layout pin. The projected dataset digest survives equal content.
 
-The arena start is file-relative. Every located record inside the arena uses an arena-relative offset.
-The arena lies wholly before the suffix. The root ends at the end of the arena. The arena's bytes can
-be carried as the payload of a plain P4 blob in a preceding segment. The publication commit covers the
-descriptor and authenticates the root transitively. The manifest names an already existing source commit.
-The source contains no reference to the publication that names it. No RDF term, URL template or external
-descriptor vocabulary is required. The permitted suffix adds no P1 item kind, P2 assignment or core locator.
+## Publication structure and selectors
 
-An application appending to a published file can append a replacement publication after its new data.
-If it leaves an ordinary GTS tail instead, the file's new extent has no recognized publication suffix.
-A reader with only that extent returns `not_published` after its one suffix probe. This bounded result
-makes no assertion about publications at older extents. Locating arbitrary older content without an
-extent, a renewed suffix or an external directory would require searching the unbounded middle of the file.
+**QD-3.** The final segment has the minimal public registry-3 header (absent profile, canonical claim and lineage),
+one plain unsigned native role-1 root, one plain unsigned P5 commit and one snapshot locator. There are no other
+items in this segment. Its root body is `[1, default: option(binding), directory: located]`. A binding is
+`[state: bytes32, variant: uint, manifest: located, authority: option(located)]`. Variants 1 and 2 denote the
+visible and whole public projection. The optional authority names a role-3 frame. The manifest is a role-2 layout
+manifest. The root is an ordinary frame. Its P1 predecessor is the header identifier. Its P5 commit covers the
+header and root, with ordinary frame count 1. Neither the earlier source state nor earlier pages reference this commit.
 
-## Selector directory
+The snapshot locator is exactly `82 06 1b` followed by eight big-endian bytes giving the distance from the locator's
+first byte back to this segment's opener. The greatest four-field location occupies 62 bytes. With both options
+present, even three locations using maximal integers yield at most 230 decoded root payload bytes. The 311-byte
+maximum root envelope, 11-byte opener and 114-byte commit bound the pre-marker distance by **436 bytes** and the
+entire suffix by **447 bytes**. Fixed grammar gives this bound for every permitted publication. Larger inventories,
+optional indexes, policies and signatures go in earlier located frames.
 
-**QD-2.** The publisher MUST encode each page under P1's deterministic encoding as
-`[level, [[first_key, located], ...]]`. A `located` is `[unit_digest, byte_offset, byte_length]`.
-A page holds at most 16 entries and occupies at most 4096 bytes. At level zero each key names
-a manifest. Higher levels name child pages of the level immediately below. An entry's key is the
-first key of the named subtree. Keys strictly increase in unsigned byte order. A manifest or child
-ends at or before the first byte of its parent. The empty inventory has one empty leaf as its root.
+**QD-4.** A selector key consists of a one-byte kind (1 state, 2 projected dataset, 3 manifest), its one-byte
+variant and a 32-byte name. At a fixed key select the least pair `(manifest_digest, source_state)` in unsigned
+byte order. For the default, take the latest offered state's first eligible P3 position, prefer visible over whole,
+then apply the same tie-break. The direct default is absent exactly for an empty inventory. A compactor can offer
+a newly certified binding of the same dataset at a different actual source commit. Looking up the removed name
+in that replacement inventory gives absence.
 
-Every key is 34 bytes. The default key is all zero bytes. Other keys consist of a one-byte kind,
-the one-byte projection variant, and the 32-byte name. Kind 1 selects a source-state name, kind 2
-a projected-dataset digest, and kind 3 a manifest unit digest. For kind 1 or 2, choose the
-lexicographically least offered manifest identity that matches. Kind 3 exposes each competing
-representation. The default is the latest offered state by its first P3-resolved commit's segment
-and position, visible before whole when both variants exist, with the same least-identity choice.
+Construct a tree of role-2 pages with body `["catalog", level, [[minimum_key, target], ...]]`. At level zero
+the target is a binding. Otherwise it locates a page one level lower. Sort unique keys in unsigned byte order,
+group in consecutive runs of at most 16, then repeat over minima until one root remains. An empty inventory uses
+one empty leaf. An encoded or decoded page occupies at most 4096 bytes. A producer can append a separate page segment
+after an existing native layout. Manifest, page, root and authority locations all use the same parent-relative grammar.
 
-Write the distinct manifests in ascending identity order. Construct the leaf pages from the sorted
-mapping in consecutive groups of 16, then group their minima and locations the same way until one
-page remains. A single leaf is itself the root. Include the default only for a nonempty inventory.
-An inventory can be reconstructed and compared against its publication when certifying the publisher's
-selection policy. An incomplete walk of the source file cannot certify that a state resolves.
+## Bounded discovery
 
-**QD-3.** Read exactly the last 314 bytes. For a shorter extent return `not_published` without a
-request. Recognize the stated header, blob and descriptor tag. Verify that the entire suffix is the
-canonical segment constructed from those descriptor bytes, including its P5 commit count, range root
-and links. Compare the publication pin when supplied. A recognized descriptor with invalid integrity
-or a mismatched pin fails `identity`. Check extents using mathematical addition before issuing a read.
+**QD-5.** For an extent shorter than 11 bytes return `not_published` without a request. Otherwise choose either
+the exact terminal 11 bytes or a single suffix of `min(length,447)` bytes. If the latter would exceed a byte limit,
+the reader can select exact reads. Require the dedicated marker at that extent. An ordinary appended tail gives
+`not_published` at EOF. Do not seek backwards through arbitrary earlier segments. A recognized marker with
+a distance outside `1..min(436,locator_position)` fails `extent` before another request. In exact mode, fetch
+the single bounded pre-marker range. In coalesced mode, take those bytes from the admitted suffix. Verify the
+header, root shape, link and payload, P5 count, range root, predecessor, commit identifier, marker and exact item
+boundaries. Compare the caller's pin when supplied. Return an appropriate failure for damaged recognized evidence.
 
-Descend from the authenticated root, checking the returned length and unit digest before interpreting
-each page. Check its level, deterministic grammar, fanout, ordering, inherited lower and upper fences,
-and backward extents. Select the greatest minimum at or below the key. A key below the first minimum,
-or missing at the selected leaf, yields `selector_absent` in this inventory. Each selected child must
-begin with the minimum in its parent. Reject levels above 64. For a hit, read the located manifest,
-check its identity, and compare its source, dataset, variant and audience with the selector to the
-extent specified. An empty directory has no default. Apply the snapshot procedure before reporting
-a query answer.
+A forward reader at known top-level item boundaries can apply the same checks as each closing item arrives,
+including at an intermediate publication followed by another segment. The opener it observed must equal the marker
+target. A bounded EOF lookup cannot establish top-level placement in arbitrary octets. HTTP range hosts must establish
+the immutable total length and exact returned extent, e.g. from a bound object descriptor or validator and visible
+range metadata. A transport that cannot establish these may withhold the range. An unsliced full HTTP response does
+not satisfy an exact range. Admission must precede transferring or retaining an unexpectedly large response.
 
-**QD-4.** Charge a request's length and count before issuing it. A refused request yields `capacity`
-without transport I/O. A withheld response gives `withheld`; a short or changed response fails
-`identity`. A malformed directory gives `structure`, a bad extent gives `extent`, and a mismatched
-authenticated manifest binding gives `selector`. None proves selector absence. Source membership,
-selection, freshness and query coverage each require their own evidence.
+**QD-6.** For a default, read the root's selected manifest directly. For an explicit selector, visit at most one
+page per level. Validate shape, key alphabet, strictly increasing boundaries, every child extent, inherited lower and
+exclusive upper fences, exact child minimum and descending level. A non-root empty page, empty interior page or
+level above 64 fails `structure`. Choose the greatest minimum at or below the target. A missing key in the authenticated
+leaf or below a verified first minimum establishes `selector_absent` in this inventory. For a hit, read the manifest,
+match its projected digest, selected source, variant or manifest pin to the requested selector, and require the intended
+layout before query. The native query and authority rules establish which rows or absence the caller can accept.
 
-## Costs, compatibility and verification
+All requested lengths, including coalesced gaps and withheld reads, count before physical I/O. Successful physical reads,
+logical ranges, attempted bytes, verified frames and decoded work are distinct quantities. An absence cannot follow
+a refused request (`capacity`), a withheld extent (`withheld`), a short, stale or substituted identity (`identity`),
+an invalid relative address (`extent`), malformed authenticated structure (`structure`) or a wrong binding (`selector`).
+A conforming host may group or cache reads while preserving these evidence and capacity rules.
 
-For a nonempty inventory with `K` keys, its canonical tree has
-`max(1, ceil(log_16(K)))` levels. A successful lookup reads the suffix, one page per level and the
-manifest. The maximum is 314 bytes plus 4096 per level plus the admitted manifest length. An absent
-selector omits the manifest. Directory construction and source certification belong to publication.
-The reader never walks the GTS source, decodes the carrier as a whole or reads an offsets list.
-The P7 section 3.9 graph/unit procedure and its result remain unchanged.
+## Declared P4 objects
 
-The [frozen observations](../../vectors/v2/proposals/snapshot-publication/discovery.json) record measured
-requests and physical bytes for increasing source sizes and directory sizes, two competing layouts,
-an appended publication, and a compacted dataset. The [fixture verifier](../../python/scripts/_snapshot_publication.py)
-uses the existing P3 state resolver and P4/P5 writer. Other engines can use these files and match the
-selection, request bounds and failure classes without importing the Python implementation.
-This amendment proposes no change to existing conformance claims or signatures. Adoption and translations
-follow section 9 of the parent GIP. A sealed publication requires its own P8 rules.
+**QT-1.** Native blocks and the publication require no P4 envelope. A caller can separately locate a P4 declaration of
+a complete native GTS object. It supplies the qualified object name and length, an immutable source binding and a
+certified occurrence map (or an authenticated paged map under a supplied pin). For each resolved occurrence the map
+supplies segment identity and ordinal, physical frame position, start, encoded and decoded length, expected predecessor
+and frame identifier, and a pack member ordinal when applicable. The producer records first verified occurrences
+during its normal P4 pass. A range holder MUST NOT invent a URL, discover a map by scanning the entire file, or treat
+an untrusted offsets list as evidence that an occurrence is first or in the declaring segment. A caller may transport
+this mapping out of band. No RDF predicate or external endpoint is prescribed.
+
+**QT-2.** Resolve the declared interval as a checked half-open range. Before each physical frame request admit its
+entire encoded and decoded sizes. Check P1 envelope, link against its expected predecessor, frame identifier, storage
+check, decoded payload digest and P4 content, including the selected member's kind, digest and length. For an inline
+blob verify the whole unit and then slice it. For a recipe verify its complete entry list, count and total length.
+Use checked prefix sums and fetch only units whose intervals intersect the request. An exact boundary excludes the next
+unit. A zero-length slice transfers no bytes and certifies no object. A loose unit or selected pack member must be
+the first verified unit at or before the recipe in the same segment, including a member of the same pack.
+A missing internal unit yields `missing_unit`. An external declaration cannot fill that gap.
+
+A pack, even for a one-byte member slice, is one complete decoded unit. Validate its directory, all declared boundaries
+and selected member's P4 digest. An over-budget compressed unit fails before the payload read or decompression.
+Bound the recipe list or pack itself by the admitted frame size. An inline or rebuilt whole-object claim also requires
+the digest of the complete object. A partially rebuilt interval is provisional until its enclosing native object
+operation verifies the requested role, payload pin and path.
+
+**QT-3.** For P4 `external`, verify the declaration then resolve the exact algorithm, digest and extent through an
+authorized caller mapping. Without a retrievable location return `no_location`. A qualified name does not imply
+reachability, a byte validator or an interval proof. If relying on native range checks, the caller supplies the
+expected publication or equivalent trusted native pin. Preserve the immutable representation binding across requests
+and handle a validator change or inconsistent range as identity failure. P1 section 7 governs HTTP validators.
+
+Shared caches must bind physical bytes to the immutable representation, extent and validator or independently check
+the complete authenticated decode unit. Bind verified native payload reuse to its role, expected digest and length.
+Never transfer authority, source state, coverage or freshness with cached payload bytes. Charge all requested
+and actually decoded units, retained allocations and coalesced gaps against the caller's resource policy.
+Transport failure for a deciding block gives incomplete or failed query evidence, never a certified negative.
+
+## Measured cases
+
+The [frozen observations](../../vectors/v2/proposals/snapshot-publication/discovery.json) give the actual physical ranges,
+pins, decoded charges and results. The complete 1811-byte standalone publication and the same bytes appended after
+a source both select the same pinned manifest. Adding over one MiB of prefix leaves the cold bootstrap unchanged.
+Exact bootstrap costs two reads and 349 bytes. Coalescing costs one read and 447 bytes. The ordinary P1 closing
+index, offsets and locator alternative for the same root requires three exact reads and 560 bytes; one bounded
+prefetch is also possible with its larger upper bound. For an ordinary later tail, the exact probe costs 11 bytes and
+the coalesced probe 447. An extent under 11 costs zero. The root, offset and ordering checks are invariant under both
+methods. No elapsed-time result is implied by those byte and request counts.
+
+For 3, 19 and 259 keys the explicit successful lookup including manifest makes respectively 4, 5 and 6 exact
+requests. Default lookup skips the selector tree. The fixtures include append, compaction, independent physical page
+orderings, and the same verified SPOG leaf delivered through loose inline, recipe, compressed pack and external
+sources. The [fixture oracle](../../python/scripts/_snapshot_publication.py) and
+[transport oracle](../../python/scripts/_snapshot_transport.py) run only on proposal inputs.
+
+## Adoption
+
+The dedicated publication segment keeps the earlier graph commit independent of derived data. P7 graph/unit range
+results retain their own semantics. These rules describe public data; P8 governs recipient-specific publication.
+Until adoption and corresponding registry closure these are proposal vectors. The baseline GIP, registry change,
+registrations, translations and qualifying conformance claims advance together under GTS governance.
