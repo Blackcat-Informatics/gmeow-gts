@@ -1,25 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Regenerate the vectors of the queryable snapshot proposal.
+"""Reproduce the external-layout experiments and their public GTS source inputs.
 
-The proposal is docs/proposals/GIP-queryable-snapshots.md. This script writes
-public source files, snapshot objects built from them by the construction of the
-proposal, and the expected outcomes of certifications and queries. The v2 engine of
-this package writes, compacts and reads each source; the snapshot construction and
-the query procedure follow the proposal text. The entries are the base entry
-`snapshot/spog-public` and the entries `blank-nodes`, `layouts`, `high-degree`,
-`hostile` and `outcomes`, each in its own directory.
+This experimental wire layout uses P4 unit digests, absolute offsets and a fixed
+trailer. Its query and certification cases exercise the difference between
+authenticated bytes, derivation and deciding-block coverage. Native snapshot
+publications use ordinary GTS frames and P1 payload pins. The external layout
+is specified at the revision linked in the fixture index.
 
-Every file written here is a proposal vector. The proposal is `proposed`, so no
-file is accepted conformance and none is listed in the corpus. Besides the
-description of the cases, the script writes three proposal vectors derived from
-the proposal text and the block layout, not from the query procedure above:
-`snapshot-external.json` (the external packing: the physical bytes of the
-object, its logical rows and its projection identity, equal to those of the
-embedded packing), `snapshot-evidence.json` (per query, the deciding blocks by
-identity and the interval each covers) and `snapshot-ranges.json` (per query,
-the byte ranges read, kept apart from the result). The query procedure serves
-as a cross-check: the script fails when it disagrees with the derived values.
 Reproducible:
 
     uv run python scripts/gen_snapshot_vectors.py
@@ -137,17 +125,16 @@ _WITHHELD_NOTE = (
     "the identity of that page; it is never a verified absence"
 )
 
-_PROPOSAL_STATUS = (
-    "proposal vector; the proposal is `proposed`, so this is not accepted conformance"
-)
+_PROPOSAL_STATUS = "external-layout experiment outside native snapshot conformance"
 
-_INDEX_TEXT = """# Vectors of the queryable snapshot proposal
+_INDEX_TEXT = """# External-layout snapshot experiments
 
-These vectors belong to the proposal
-[queryable snapshots](../../../../docs/proposals/GIP-queryable-snapshots.md), whose
-decision status is `proposed`. Every file of this directory is a proposal vector: none
-is accepted conformance and none is listed in the corpus.
-`python/scripts/gen_snapshot_vectors.py` writes every file of this directory.
+These fixtures exercise a separately encoded snapshot and its P4 blob packing.
+Their public sources and queries support projection and evidence comparisons.
+Native wire conformance uses the frames in the
+[accepted GIP](../../../../docs/proposals/GIP-queryable-snapshots.md).
+The [external layout at its original revision](https://github.com/Blackcat-Informatics/gmeow-gts/blob/be9b027603f28a2a07c934d566ec6eb0514fbb77/docs/proposals/GIP-queryable-snapshots.md)
+describes the bytes. Run `python/scripts/gen_snapshot_vectors.py` to reproduce them.
 
 | vector | outcome | notes |
 |---|---|---|
