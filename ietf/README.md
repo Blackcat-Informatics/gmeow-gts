@@ -11,6 +11,11 @@ and [P7](../docs/v2/P7.md) defines reader results and conformance claims. [P3](.
 defines the RDF dataset projection. [P10](../docs/v2/P10.md) defines native publication, bounded range access
 and the evidence for answers about a selected state. Registry version 3 is open under P2 §9a.
 
+[P1](../docs/v2/P1.md) §6.3a bounds CBOR nesting at `1024` for a reader of registry version 3 or later. The first item at depth
+`1025` is refused with the `exceeds_capacity` reason `nesting_depth` (P2 §9b). A refusal in the wire framing ends the read at the
+first byte of that item, so the state a forward reader keeps is bounded independently of the input, and a refusal in a decoded
+payload refuses only its frame.
+
 The project publishes [Implementer Draft 1](https://github.com/Blackcat-Informatics/gmeow-gts/releases/tag/spec-v2-draft-1)
 for public review. Cite the part, requirement or section and commit in feedback.
 [P6](../docs/v2/P6.md) uses hedged ML-DSA as the default composite signing mode, following the default of FIPS 204. It keeps an
