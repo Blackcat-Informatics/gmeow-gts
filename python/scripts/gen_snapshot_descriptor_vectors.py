@@ -17,6 +17,7 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import cbor2
@@ -1077,7 +1078,9 @@ def shapes() -> dict[str, object]:
     ok = _located(100, 50)
     leaf = [[bytes([1, 1, 1]).hex(), [2, 1, [2], ok]]]
 
-    def page(name: str, expected: str, children: list[object], **extra: object):
+    def page(
+        name: str, expected: str, children: Sequence[object], **extra: object
+    ) -> dict[str, object]:
         case: dict[str, object] = {
             "type": "page",
             "name": name,
