@@ -16,6 +16,13 @@ Package release numbers below identify the software being released.
 
 ## [Unreleased]
 
+### Added
+
+- P7 defines strict secure acceptance for an authenticated exact-byte checkpoint. The policy names required signers and
+  acceptable algorithms; the result separately reports integrity, cryptographic validity, deployment trust, visibility, sealed
+  content and checkpoint equality. The Python v2 reference exposes `evaluate_secure_acceptance` and
+  `secure_acceptance_checkpoint` for the same contract.
+
 ### Breaking changes
 
 - The Go module requires Go 1.27.4 (was 1.26.6). The Go engine uses the standard

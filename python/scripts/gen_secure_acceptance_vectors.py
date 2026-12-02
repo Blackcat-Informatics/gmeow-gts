@@ -1,0 +1,197 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+"""Build the P7 secure-acceptance conformance cases from existing read vectors."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import cbor2
+
+from gts.v2 import (
+    SecureAcceptancePolicy,
+    encode_secure_acceptance,
+    evaluate_secure_acceptance,
+    secure_acceptance_checkpoint,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+VECTORS = ROOT / "vectors" / "v2"
+OUTPUT = VECTORS / "P7" / "secure-acceptance.json"
+
+KEY_A = bytes.fromhex(
+    "03ea0025b1cbede566170a260b343bf295214555cd3cbcfbc369f5cb32857d27"
+)
+KEY_B = bytes.fromhex(
+    "0b79463c662fe28d890dfbe7b32d86575c87ea6caa17891d3b37cbbffc3b905c"
+)
+KEY_PUBLIC = bytes.fromhex(
+    "1290d295d2fef28b2ff25bc0eff89458de9896310a29775d72c03ca9126625e5"
+)
+
+
+@dataclass(frozen=True)
+class Source:
+    part: str
+    name: str
+    label: str = ""
+
+    def load(self) -> tuple[bytes, list[object], str]:
+        descriptor = json.loads((VECTORS / self.part / f"{self.name}.json").read_text())
+        case = next(
+            item for item in descriptor["cases"] if item.get("label", "") == self.label
+        )
+        relative = f"../{self.part}/{case['input_file']}"
+        data = (VECTORS / self.part / case["input_file"]).read_bytes()
+        read_result = cbor2.loads(bytes.fromhex(case["read_result"]))
+        return data, read_result, relative
+
+
+def _case(
+    label: str,
+    source: Source,
+    policy: SecureAcceptancePolicy,
+    note: str,
+    *,
+    checkpoint_source: Source | None = None,
+    stream_end: bool | None = None,
+) -> dict[str, object]:
+    data, read_result, input_file = source.load()
+    checkpoint_data, _, checkpoint_file = (checkpoint_source or source).load()
+    checkpoint = secure_acceptance_checkpoint(checkpoint_data, policy)
+    result = evaluate_secure_acceptance(
+        data,
+        read_result,
+        policy,
+        checkpoint,
+        stream_end=stream_end,
+    )
+    case: dict[str, object] = {
+        "label": label,
+        "input_file": input_file,
+        "read_result": cbor2.dumps(read_result, canonical=True).hex(),
+        "policy": {
+            "version": 1,
+            "required_key_ids": [value.hex() for value in policy.required_key_ids],
+            "acceptable_algorithms": list(policy.acceptable_algorithms),
+            "frame_scope": 1,
+            "sealed_content": 1,
+            "tail": 1,
+            "checkpoint_kind": 1,
+        },
+        "checkpoint": checkpoint.hex(),
+        "acceptance_result": cbor2.dumps(
+            encode_secure_acceptance(result), canonical=True
+        ).hex(),
+        "note": note,
+    }
+    if checkpoint_source is not None:
+        case["checkpoint_file"] = checkpoint_file
+    if stream_end is not None:
+        case["stream_end"] = stream_end
+    return case
+
+
+def build() -> dict[str, object]:
+    two = Source("P6", "cosign-remove-signature", "two-signatures")
+    removed = Source("P6", "cosign-remove-signature", "second-removed")
+    later = Source("P6", "cosign-append-commit")
+    tail = Source("P6", "auth-tail")
+    suppress = Source("P3", "suppress-unauthenticated")
+    sealed = Source("P8", "p8-audiences", "public")
+    untrusted = Source("P6", "key-held-not-trusted")
+    forward = Source("P7", "stream-forward-and-whole", "forward")
+    return {
+        "name": "secure-acceptance",
+        "status": "built and matches",
+        "note": (
+            "P7 section 8 strict acceptance keeps integrity, cryptographic "
+            "validity, deployment trust, visibility, sealed content and the "
+            "external exact-byte checkpoint as separate dimensions"
+        ),
+        "section": "P7 section 8",
+        "cases": [
+            _case(
+                "accepted-two-signers",
+                two,
+                SecureAcceptancePolicy((KEY_A, KEY_B), (1,)),
+                "both required signers cover every committed counted frame",
+            ),
+            _case(
+                "required-cosignature-stripped",
+                removed,
+                SecureAcceptancePolicy((KEY_A, KEY_B), (1,)),
+                "the exact stripped object matches its checkpoint but one required "
+                "signer is absent",
+            ),
+            _case(
+                "valid-earlier-object",
+                two,
+                SecureAcceptancePolicy((KEY_A, KEY_B), (1,)),
+                "the earlier object remains intact and trusted but differs from the "
+                "later object's checkpoint",
+                checkpoint_source=later,
+            ),
+            _case(
+                "suffix-after-authenticated-commit",
+                tail,
+                SecureAcceptancePolicy((KEY_B,), (1,)),
+                "an ordinary frame after the authenticated commit is an uncommitted "
+                "tail",
+            ),
+            _case(
+                "unauthenticated-suppression",
+                suppress,
+                SecureAcceptancePolicy((KEY_B,), (1,)),
+                "complete visibility with a nonzero unauthenticated suppression count "
+                "is rejected",
+            ),
+            _case(
+                "unopened-sealed-content",
+                sealed,
+                SecureAcceptancePolicy((KEY_PUBLIC,), (1,)),
+                "the strict policy rejects unopened sealed content and reports that "
+                "dimension",
+            ),
+            _case(
+                "algorithm-not-acceptable",
+                two,
+                SecureAcceptancePolicy((KEY_A, KEY_B), (2,)),
+                "valid Ed25519 signatures do not satisfy a policy that permits only "
+                "the composite algorithm",
+            ),
+            _case(
+                "valid-but-not-trusted",
+                untrusted,
+                SecureAcceptancePolicy((KEY_B,), (1,)),
+                "cryptographic validity meets while deployment trust does not",
+            ),
+            _case(
+                "forward-not-final",
+                forward,
+                SecureAcceptancePolicy((KEY_B,), (1,)),
+                "a nonfinal forward stream refuses before evaluating any security "
+                "dimension",
+                stream_end=False,
+            ),
+        ],
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    encoded = json.dumps(build(), indent=2) + "\n"
+    if args.check:
+        if not OUTPUT.exists() or OUTPUT.read_text() != encoded:
+            raise SystemExit(f"{OUTPUT.relative_to(ROOT)} is stale")
+        return
+    OUTPUT.write_text(encoded)
+
+
+if __name__ == "__main__":
+    main()

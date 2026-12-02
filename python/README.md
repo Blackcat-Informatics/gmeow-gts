@@ -50,6 +50,12 @@ parity results. Use `gts.v2.read_content` for the content fold and canonical
 checks. When parity repair succeeds, `repaired_copy` contains the repaired
 bytes and the findings describe the original input.
 
+Use `gts.v2.evaluate_secure_acceptance` to apply the strict P7 application
+decision to a decoded read result and the exact candidate bytes from that same
+read. Supply a `SecureAcceptancePolicy` and a checkpoint obtained from an
+external authority; never derive the expected checkpoint from the candidate
+being judged. `encode_secure_acceptance` produces the normative result record.
+
 Both functions take `first_and_second`, which defaults to true because readers keep
 reading older generations: first-generation input opens as a `first_generation`
 decision for the legacy reader. With `first_and_second=False` it is refused as

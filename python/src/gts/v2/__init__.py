@@ -19,10 +19,19 @@ from .header import (
 )
 from .payload import PayloadBudget, PayloadCheck
 from .reader import WireFrame, WireRead, WireSegment, read_wire
+from .secure_acceptance import (
+    AcceptanceFinding,
+    SecureAcceptancePolicy,
+    SecureAcceptanceResult,
+    encode_secure_acceptance,
+    evaluate_secure_acceptance,
+    secure_acceptance_checkpoint,
+)
 
 __all__ = [
     "ContentCapacity",
     "ContentRead",
+    "AcceptanceFinding",
     "ConversionCapacity",
     "ConversionProof",
     "ConversionStop",
@@ -37,6 +46,8 @@ __all__ = [
     "Lineage",
     "PayloadBudget",
     "PayloadCheck",
+    "SecureAcceptancePolicy",
+    "SecureAcceptanceResult",
     "WireFrame",
     "WireRead",
     "WireSegment",
@@ -45,8 +56,11 @@ __all__ = [
     "decode_header",
     "encode_header",
     "encode_plain_frame",
+    "encode_secure_acceptance",
+    "evaluate_secure_acceptance",
     "generation_field",
     "item_end",
     "read_content",
     "read_wire",
+    "secure_acceptance_checkpoint",
 ]

@@ -1,0 +1,436 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+"""Strict application acceptance over a complete GTS v2 observation (P7 section 8)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+import cbor2
+from blake3 import blake3
+
+type Decision = Literal["accepted", "rejected", "refused"]
+type Dimension = Literal["meets", "does_not_meet", "not_evaluated"]
+type CheckpointDimension = Literal["matches", "differs", "not_evaluated"]
+
+_CHECKPOINT_CONTEXT = "gts2 secure acceptance"
+_POLICY_VERSION = 1
+_FIXED_RULE = 1
+_KNOWN_ALGORITHMS = frozenset((1, 2))
+_DECISION = {"accepted": 1, "rejected": 2, "refused": 3}
+_DIMENSION = {"meets": 1, "does_not_meet": 2, "not_evaluated": 3}
+_CHECKPOINT_DIMENSION = {"matches": 1, "differs": 2, "not_evaluated": 3}
+_FINDING = {
+    "segment_required": 1,
+    "segment_not_intact": 2,
+    "committed_history_detached": 3,
+    "uncommitted_tail": 4,
+    "end_not_authenticated_commit": 5,
+    "content_left_out": 6,
+    "required_signature_missing": 7,
+    "segment_not_authenticated": 8,
+    "required_signer_not_trusted": 9,
+    "visibility_incomplete": 10,
+    "suppress_not_folded": 11,
+    "unauthenticated_suppress": 12,
+    "sealed_content_unopened": 13,
+    "checkpoint_mismatch": 14,
+    "policy_invalid": 15,
+    "read_result_invalid": 16,
+    "access_not_supported": 17,
+    "input_not_complete": 18,
+}
+_POLICY_FINDINGS = frozenset(
+    (
+        "checkpoint_invalid",
+        "required_signer_missing",
+        "required_key_id_invalid",
+        "required_key_id_repeated",
+        "acceptable_algorithm_missing",
+        "acceptable_algorithm_unknown",
+        "acceptable_algorithm_repeated",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SecureAcceptancePolicy:
+    """The required signer identifiers and acceptable signature algorithms.
+
+    Version 1 fixes all other rules: every required signer authenticates every
+    committed counted frame; unopened sealed content is rejected; the file ends
+    at an authenticated commit; and freshness uses an exact-byte checkpoint.
+    """
+
+    required_key_ids: tuple[bytes, ...]
+    acceptable_algorithms: tuple[int, ...]
+
+    def record(self) -> list[object]:
+        """Return the canonical version 1 policy record used by the checkpoint."""
+        error = _policy_error(self)
+        if error is not None:
+            raise ValueError(error)
+        return [
+            _POLICY_VERSION,
+            sorted(set(self.required_key_ids)),
+            sorted(set(self.acceptable_algorithms)),
+            _FIXED_RULE,  # every required signer covers every committed counted frame
+            _FIXED_RULE,  # reject unopened sealed content
+            _FIXED_RULE,  # require the end at an authenticated commit
+            _FIXED_RULE,  # exact-byte checkpoint
+        ]
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptanceFinding:
+    """One stable reason why secure acceptance rejected or refused the input."""
+
+    code: str
+    segment: int | None = None
+    key_id: bytes | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SecureAcceptanceResult:
+    """Separate security dimensions followed by their derived decision."""
+
+    decision: Decision
+    integrity: Dimension
+    cryptographic_validity: Dimension
+    deployment_trust: Dimension
+    visibility: Dimension
+    sealed_content: Dimension
+    checkpoint: CheckpointDimension
+    findings: tuple[AcceptanceFinding, ...]
+
+
+def secure_acceptance_checkpoint(data: bytes, policy: SecureAcceptancePolicy) -> bytes:
+    """Return the exact-byte checkpoint value for ``data`` and ``policy``.
+
+    A caller compares this value only with a checkpoint obtained from an
+    external authority. Computing both sides from the candidate proves nothing
+    about whether that candidate is the authority's current object.
+    """
+    whole_file_digest = blake3(data).digest()
+    preimage = cbor2.dumps(
+        [_POLICY_VERSION, policy.record(), whole_file_digest], canonical=True
+    )
+    return blake3(preimage, derive_key_context=_CHECKPOINT_CONTEXT).digest()
+
+
+def evaluate_secure_acceptance(
+    data: bytes,
+    read_result: object,
+    policy: SecureAcceptancePolicy,
+    expected_checkpoint: bytes,
+    *,
+    stream_end: bool | None = None,
+) -> SecureAcceptanceResult:
+    """Judge one complete P7 observation against the strict acceptance policy.
+
+    ``read_result`` is the decoded P7 record. For access ``whole``, ``data`` is
+    the complete input. For access ``forward``, the record must come from a
+    stream point whose ``end`` is true and ``stream_end`` must therefore be
+    true. Sparse and nonfinal observations refuse.
+    """
+    policy_failure = _policy_error(policy)
+    if policy_failure is not None:
+        return _refusal(policy_failure)
+    if not isinstance(expected_checkpoint, bytes) or len(expected_checkpoint) != 32:
+        return _refusal("checkpoint_invalid")
+
+    try:
+        record = _record(read_result, 7, "read_result")
+        capacity = _record(record[3], 10, "capacity")
+        access = _uint(capacity[9], "capacity.access")
+        file_result = _record(record[6], 7, "file_result")
+        if _uint(file_result[0], "file_result.tag") != 2:
+            raise ValueError("first_generation")
+        segments = _sequence(file_result[1], "segments")
+        end = _uint(file_result[5], "file_result.end")
+        left_out = _uint(file_result[6], "file_result.left_out")
+        visible = _sequence(file_result[4], "file_result.visible")
+    except (TypeError, ValueError):
+        return _refusal("read_result_invalid")
+
+    if access == 2:
+        if stream_end is not True:
+            return _refusal("input_not_complete")
+    elif access == 1:
+        if stream_end is False:
+            return _refusal("input_not_complete")
+    else:
+        return _refusal("access_not_supported")
+
+    findings: list[AcceptanceFinding] = []
+    integrity_ok = bool(segments)
+    cryptographic_ok = bool(segments)
+    trust_ok = bool(segments)
+    required = tuple(sorted(set(policy.required_key_ids)))
+    algorithms = frozenset(policy.acceptable_algorithms)
+
+    if not segments:
+        findings.append(AcceptanceFinding("segment_required"))
+
+    try:
+        for ordinal, raw_segment in enumerate(segments):
+            segment = _record(raw_segment, 18, "segment_result")
+            integrity = _uint(segment[8], "segment.integrity")
+            authenticity = _uint(segment[9], "segment.authenticity")
+            anchored = _uint(segment[10], "segment.anchored_frames")
+            committed = _uint(segment[11], "segment.committed_frames")
+            authenticated = _uint(segment[12], "segment.authenticated_frames")
+            transparent = frozenset(
+                _uint(position, "segment.transparent_frames")
+                for position in _sequence(segment[13], "segment.transparent_frames")
+            )
+            frames = _sequence(segment[16], "segment.frames")
+
+            if integrity != 1:
+                integrity_ok = False
+                findings.append(AcceptanceFinding("segment_not_intact", ordinal))
+            if anchored < committed:
+                integrity_ok = False
+                findings.append(
+                    AcceptanceFinding("committed_history_detached", ordinal)
+                )
+            if authenticity != 1 or authenticated != committed:
+                trust_ok = False
+                findings.append(AcceptanceFinding("segment_not_authenticated", ordinal))
+
+            counted_positions: list[int] = []
+            ordinary_position = 0
+            for raw_frame in frames:
+                frame = _record(raw_frame, 11, "frame_result")
+                position = _uint(frame[0], "frame.position")
+                if position in transparent:
+                    continue
+                frame_type = _option_uint(frame[3], "frame.frame_type")
+                if frame_type != 15:
+                    counted_positions.append(ordinary_position)
+                ordinary_position += 1
+            if len(counted_positions) != committed:
+                integrity_ok = False
+                findings.append(AcceptanceFinding("uncommitted_tail", ordinal))
+            required_positions = counted_positions[:committed]
+
+            valid_intervals: dict[bytes, list[tuple[int, int]]] = {
+                key_id: [] for key_id in required
+            }
+            trusted_intervals: dict[bytes, list[tuple[int, int]]] = {
+                key_id: [] for key_id in required
+            }
+            for raw_frame in frames:
+                frame = _record(raw_frame, 11, "frame_result")
+                for raw_signature in _sequence(frame[7], "frame.signatures"):
+                    signature = _record(raw_signature, 7, "signature_result")
+                    status = _uint(signature[0], "signature.status")
+                    algorithm = _uint(signature[2], "signature.algorithm")
+                    key_id = _octets(signature[3], "signature.key_id")
+                    first = _uint(signature[4], "signature.coverage_first")
+                    finish = _uint(signature[5], "signature.coverage_end")
+                    authenticates = _bool(signature[6], "signature.authenticated")
+                    if (
+                        status == 1
+                        and algorithm in algorithms
+                        and key_id in valid_intervals
+                        and first <= finish
+                    ):
+                        valid_intervals[key_id].append((first, finish))
+                        if authenticates:
+                            trusted_intervals[key_id].append((first, finish))
+
+            for key_id in required:
+                if not _covers(valid_intervals[key_id], required_positions):
+                    cryptographic_ok = False
+                    findings.append(
+                        AcceptanceFinding("required_signature_missing", ordinal, key_id)
+                    )
+                if not _covers(trusted_intervals[key_id], required_positions):
+                    trust_ok = False
+                    findings.append(
+                        AcceptanceFinding(
+                            "required_signer_not_trusted", ordinal, key_id
+                        )
+                    )
+    except (TypeError, ValueError):
+        return _refusal("read_result_invalid")
+
+    if end != 1:
+        integrity_ok = False
+        findings.append(AcceptanceFinding("end_not_authenticated_commit"))
+    if left_out != 0:
+        integrity_ok = False
+        findings.append(AcceptanceFinding("content_left_out"))
+
+    visibility_ok = False
+    sealed_ok = False
+    try:
+        if len(visible) == 2 and _uint(visible[0], "visibility.tag") == 1:
+            unauthenticated = _uint(visible[1], "unauthenticated_suppress")
+            visibility_ok = unauthenticated == 0
+            sealed_ok = True
+            if unauthenticated:
+                findings.append(AcceptanceFinding("unauthenticated_suppress"))
+        elif len(visible) == 4 and _uint(visible[0], "visibility.tag") == 2:
+            unfolded = _uint(visible[1], "unfolded_suppress")
+            unopened = _uint(visible[2], "unopened_sealed")
+            unauthenticated = _uint(visible[3], "unauthenticated_suppress")
+            findings.append(AcceptanceFinding("visibility_incomplete"))
+            if unopened:
+                findings.append(AcceptanceFinding("sealed_content_unopened"))
+            if unfolded:
+                findings.append(AcceptanceFinding("suppress_not_folded"))
+            if unauthenticated:
+                findings.append(AcceptanceFinding("unauthenticated_suppress"))
+        else:
+            raise ValueError("visibility")
+    except (TypeError, ValueError):
+        return _refusal("read_result_invalid")
+
+    checkpoint_ok = secure_acceptance_checkpoint(data, policy) == expected_checkpoint
+    if not checkpoint_ok:
+        findings.append(AcceptanceFinding("checkpoint_mismatch"))
+
+    dimensions = (
+        integrity_ok,
+        cryptographic_ok,
+        trust_ok,
+        visibility_ok,
+        sealed_ok,
+        checkpoint_ok,
+    )
+    return SecureAcceptanceResult(
+        "accepted" if all(dimensions) else "rejected",
+        _dimension(integrity_ok),
+        _dimension(cryptographic_ok),
+        _dimension(trust_ok),
+        _dimension(visibility_ok),
+        _dimension(sealed_ok),
+        "matches" if checkpoint_ok else "differs",
+        tuple(findings),
+    )
+
+
+def encode_secure_acceptance(result: SecureAcceptanceResult) -> list[object]:
+    """Return the deterministic P7 section 8 record for ``result``."""
+    return [
+        _DECISION[result.decision],
+        [_DIMENSION[result.integrity]],
+        [_DIMENSION[result.cryptographic_validity]],
+        [_DIMENSION[result.deployment_trust]],
+        [_DIMENSION[result.visibility]],
+        [_DIMENSION[result.sealed_content]],
+        [_CHECKPOINT_DIMENSION[result.checkpoint]],
+        [
+            [
+                _finding_code(finding.code),
+                _option(finding.segment),
+                _option(finding.key_id),
+            ]
+            for finding in result.findings
+        ],
+    ]
+
+
+def _policy_error(policy: SecureAcceptancePolicy) -> str | None:
+    if not policy.required_key_ids:
+        return "required_signer_missing"
+    if any(
+        not isinstance(key_id, bytes) or len(key_id) != 32
+        for key_id in policy.required_key_ids
+    ):
+        return "required_key_id_invalid"
+    if len(set(policy.required_key_ids)) != len(policy.required_key_ids):
+        return "required_key_id_repeated"
+    if not policy.acceptable_algorithms:
+        return "acceptable_algorithm_missing"
+    if any(
+        not isinstance(algorithm, int)
+        or isinstance(algorithm, bool)
+        or algorithm not in _KNOWN_ALGORITHMS
+        for algorithm in policy.acceptable_algorithms
+    ):
+        return "acceptable_algorithm_unknown"
+    if len(set(policy.acceptable_algorithms)) != len(policy.acceptable_algorithms):
+        return "acceptable_algorithm_repeated"
+    return None
+
+
+def _refusal(code: str) -> SecureAcceptanceResult:
+    return SecureAcceptanceResult(
+        "refused",
+        "not_evaluated",
+        "not_evaluated",
+        "not_evaluated",
+        "not_evaluated",
+        "not_evaluated",
+        "not_evaluated",
+        (AcceptanceFinding(code),),
+    )
+
+
+def _finding_code(code: str) -> int:
+    if code in _POLICY_FINDINGS:
+        return _FINDING["policy_invalid"]
+    try:
+        return _FINDING[code]
+    except KeyError as error:
+        raise ValueError(f"unknown secure-acceptance finding {code!r}") from error
+
+
+def _option(value: object | None) -> list[object]:
+    return [1] if value is None else [2, value]
+
+
+def _dimension(value: bool) -> Dimension:
+    return "meets" if value else "does_not_meet"
+
+
+def _covers(intervals: list[tuple[int, int]], positions: list[int]) -> bool:
+    return all(
+        any(first <= position < finish for first, finish in intervals)
+        for position in positions
+    )
+
+
+def _record(value: object, length: int, name: str) -> Sequence[object]:
+    record = _sequence(value, name)
+    if len(record) != length:
+        raise ValueError(name)
+    return record
+
+
+def _sequence(value: object, name: str) -> Sequence[object]:
+    if not isinstance(value, list | tuple):
+        raise TypeError(name)
+    return value
+
+
+def _uint(value: object, name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise TypeError(name)
+    return value
+
+
+def _octets(value: object, name: str) -> bytes:
+    if not isinstance(value, bytes):
+        raise TypeError(name)
+    return value
+
+
+def _option_uint(value: object, name: str) -> int | None:
+    option = _sequence(value, name)
+    if option == [1] or option == (1,):
+        return None
+    if len(option) == 2 and _uint(option[0], name) == 2:
+        return _uint(option[1], name)
+    raise ValueError(name)
+
+
+def _bool(value: object, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(name)
+    return value

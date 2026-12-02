@@ -744,8 +744,19 @@ another profile is no distribution file (`dist_not_alone`).
 
 ### 7.2 The application acceptance contract
 
-A use that needs the conditions of several profiles at once (a signed, offline-complete tool capsule with a file tree) is an
-APPLICATION ACCEPTANCE CONTRACT: a document with a name and a version that states
+`P7`, "Secure acceptance of an authenticated checkpoint", defines the strict reusable contract for an application that needs an
+exact externally issued object, every named signer over every committed counted frame, no uncommitted tail, a complete opened
+view and no unauthenticated suppression. It keeps six results separate: integrity, cryptographic validity, deployment trust,
+visibility, sealed content and checkpoint equality. A checkpoint match means exact bytes under the named policy; the external
+checkpoint system, not the file, supplies its currency.
+
+Use that algorithm directly when those rules fit. In particular, do not replace its checkpoint with the digest of the candidate
+computed during the same decision: that comparison proves only that the candidate equals itself. A forward reader may compute
+the whole-byte digest incrementally, but it decides only at a stream point whose end is declared. A range answer is not a whole
+object.
+
+A use that needs different conditions from the strict algorithm (a signed, offline-complete tool capsule with a file tree, for
+example) defines another APPLICATION ACCEPTANCE CONTRACT: a document with a name and a version that states
 
 1. the access and the capacity of the one read it judges (`whole`), the `inputs` (the trusted and the held keys) and the sealing
    input;
@@ -755,6 +766,10 @@ APPLICATION ACCEPTANCE CONTRACT: a document with a name and a version that state
 3. the conditions on the content (exactly one manifest, the versions that belong together);
 4. for each nested file it requires, the conditions on its `nested_result`;
 5. what it reports, under its own name.
+
+It also states the external fact by which it judges freshness. A file, a signature and an append-only history do not establish
+that they are the latest object an authority issued. When the contract permits unopened sealed content, it reports that count and
+describes the result as a partial sealed view; it does not call the view complete.
 
 A contract that borrows the ceilings of `PF-dist` or the path rules of `PF-files` for a segment that does not declare that
 profile reports the outcome of its own check. It does not report a verified distribution: that predicate holds only for a

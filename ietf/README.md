@@ -13,3 +13,8 @@ and the evidence for answers about a selected state. Registry version 3 is open 
 
 The project publishes [Implementer Draft 1](https://github.com/Blackcat-Informatics/gmeow-gts/releases/tag/spec-v2-draft-1)
 for public review. Cite the part, requirement or section and commit in feedback.
+
+[P7](../docs/v2/P7.md) defines a strict application acceptance algorithm for an exact object issued at an external checkpoint.
+It combines, without conflating, intact committed history, named-signer coverage, deployment trust, complete visibility, opened
+sealed content and exact-byte checkpoint equality. The file does not claim that its checkpoint is current; that authority and
+custody remain external.
