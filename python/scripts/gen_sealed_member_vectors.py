@@ -611,16 +611,20 @@ def case_cascade_after_size(seg: Seg) -> dict[str, Any]:
     pack = seg.pack(big, compress=True, label=f"pack of {NR} members (Nr)")
     seg.pack(ONE_B)
     refused = seg.index(0, [])
+    seg.pack(ONE_C)
     named = seg.index(refused, [])
     seg.commit()
     return {
         "trace": None,
         "note": (
             "a pack of Nr members, a pack of one member, an index with first 0 and "
-            "no entry, and an index whose first names the one before: the first "
-            "index is refused on the size bound and stays no boundary, so the second "
-            "names a frame that is not the last admitted index and is refused by "
-            "place; a whole read also fails the missing-run claim at the pack of Nr "
+            "no entry, a pack of one member and an index whose first names the "
+            "first index: the first index is refused on the size bound and stays "
+            "no boundary, so the second names a frame that is not the last "
+            "admitted index and a pack stands between them; place refuses it and "
+            "the counters, which still hold the packs of the refused run, break "
+            "the size bound too. The replaced rule admits the second index. A "
+            "whole read also fails the missing-run claim at the pack of Nr "
             "members, whose run the next pack ends"
         ),
         "expect": {
