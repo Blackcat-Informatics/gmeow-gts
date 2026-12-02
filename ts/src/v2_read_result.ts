@@ -44,6 +44,8 @@ export const OPAQUE_REASON = [
     "chain_break",
     "exceeds_capacity",
     "unknown_codec",
+    // Registry version 2 (P8 section 3.6).
+    "missing_key",
 ] as const;
 export const CANONICAL_CHECK = [
     "header",
@@ -265,6 +267,7 @@ const REASON_TABLE = {
 
 /** The reasons that registry version 1 defines (P2 section 6.1). */
 const REASONS_OF_V1 = 92;
+const OPAQUE_REASONS_OF_V1 = 8;
 
 export type Reason = keyof typeof REASON_TABLE;
 const REASONS = Object.keys(REASON_TABLE) as Reason[];
@@ -1238,6 +1241,15 @@ function refuseOutsideRegistry(result: ReadResult): void {
         for (const frame of segment.frames) {
             findings.push(...frame.findings);
             reasons.push(...frame.signatures.map((s) => s.reason));
+            if (
+                frame.fold.state === "opaque" &&
+                OPAQUE_REASON.indexOf(frame.fold.reason) + 1 >
+                    OPAQUE_REASONS_OF_V1
+            ) {
+                throw new RangeError(
+                    `opaque reason ${frame.fold.reason} is not in registry version 1`,
+                );
+            }
         }
     }
     for (const finding of findings) {

@@ -5,8 +5,8 @@ vectors/v2/**/*.bin -text -diff
 vectors/v2/**/*.zst -text -diff
 # The P6 read results and derived entries are compared byte for byte by their generators.
 vectors/v2/P6/*.json -text
-# The snapshot query evidence vectors are checked against their SHA256SUMS byte for byte.
-vectors/v2/proposals/snapshot-query-evidence/** -text
+# The P10 manifest binds descriptions and expected results byte for byte.
+vectors/v2/P10/** -text
 vectors/tar/*.tar -text -diff
 vectors/tar/*.tar.gz -text -diff
 vectors/tar/*.tar.zst -text -diff
@@ -41,5 +41,8 @@ scripts/*.sh whitespace=trailing-space,space-before-tab
 kotlin/**/*.kt whitespace=trailing-space,space-before-tab
 ts/**/*.ts whitespace=trailing-space,space-before-tab
 julia/LICENSE-APACHE whitespace=trailing-space,space-before-tab
+# The raw-pinned inputs of the snapshot proposals are hashed as bytes; line endings are never converted.
+vectors/v2/proposals/snapshot-publication/discovery.json -text
+vectors/v2/proposals/snapshot-authority/cases.json -text
 # The descriptor proposal cases are compared against their SHA256SUMS byte for byte.
 vectors/v2/proposals/snapshot-descriptors/** -text

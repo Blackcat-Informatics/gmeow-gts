@@ -8,6 +8,11 @@
 
 GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auquel on peut ajouter de nouvelles données. La version 2.0 est publiée pour examen et mise en œuvre. Les textes normatifs sont en anglais.
 
+La version `2` du registre est volontairement prospective. Sa suite X-Wing fixe exactement la révision préstandard
+`draft-connolly-cfrg-xwing-kem-11`; ce choix ne signifie pas que le processus de normalisation externe est terminé. P2 définit
+la comparaison à effectuer lors de la publication d'une spécification X-Wing finale et préserve le sens exact des fichiers
+existants.
+
 [Spécification complète](../../../GTS-SPEC.md) · [Corpus de conformité](../../../../vectors/v2/README.md)
 
 ## Parties normatives
@@ -21,6 +26,7 @@ GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auq
 - [P7 — Lecture et conformité](../../../v2/P7.md)
 - [P8 — Scellement](../../../v2/P8.md)
 - [P9 — Conversion](../../../v2/P9.md)
+- [P10 — Instantanés interrogeables](../../../v2/P10.md)
 - [L1 — Étiquetage canonique des nœuds anonymes](../../../v2/L1.md)
 
 Profils · [dist](../../../v2/PF-dist.md) · [evidence](../../../v2/PF-evidence.md) · [stream](../../../v2/PF-stream.md) · [bundle](../../../v2/PF-bundle.md) · [files](../../../v2/PF-files.md) · [container](../../../v2/PF-container.md)

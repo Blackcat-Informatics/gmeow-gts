@@ -46,6 +46,14 @@ The `--key` option is unavailable for v2 files.
 
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.
 
+## Composite signing
+
+`v2.NewCompositeKey` uses hedged ML-DSA signing and obtains fresh randomness for
+each signature. Use `v2.NewDeterministicCompositeKey` only when a caller
+explicitly requires byte-reproducible vectors or controlled deterministic
+signing. A hedged-signing failure is returned to the caller; it never falls back
+to deterministic signing.
+
 ## License
 
 See the repository’s [licensing terms](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/LICENSING.md) for the package and its documentation.

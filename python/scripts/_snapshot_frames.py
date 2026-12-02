@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Native snapshot envelope used by the proposal vectors (P1 §§2.4, 3.1, 4)."""
+"""Native snapshot envelope used by the P10 vectors (P1 §§2.4, 3.1, 4)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import cbor2
 from gts.v2.frame import _identifier, _payload_digest
 from gts.v2.header import decode_header
 
-# The proposed registry allocates these labels only on adoption.
+# P2 §9b assigns the frame type. P10 §4.1 assigns its payload roles.
 REGISTRY = 3
 SNAPSHOT = 19
 ROOT, BLOCK, AUTHORITY = 1, 2, 3
@@ -17,7 +17,7 @@ HEADER = cbor2.dumps([1, 2, REGISTRY, 1, [1], [1], [1]])
 
 
 def opener() -> bytes:
-    """Return the identifier of the minimal proposal segment opener."""
+    """Return the identifier of the minimal publication segment opener."""
     head = decode_header(HEADER).identifier
     assert head is not None
     return head

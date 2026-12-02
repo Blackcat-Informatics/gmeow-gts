@@ -197,7 +197,7 @@
       }
     },
     {
-      "input_file": "../queryable-snapshots/blank-nodes/source.bin",
+      "input_file": "shared-blanks.bin",
       "capacity": {
         "stored_bytes_per_frame": 67108864,
         "decoded_bytes_per_frame": 67108864,

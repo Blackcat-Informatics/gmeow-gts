@@ -17,7 +17,7 @@ with pytest.MonkeyPatch.context() as path:
     from gen_snapshot_publication import BOUNDS, holder
     from gen_snapshot_vectors import Source, freeze, read_source, term_key
 
-VECTORS = Path(__file__).resolve().parents[2] / "vectors/v2/proposals/snapshot-shards"
+VECTORS = Path(__file__).resolve().parents[2] / "vectors/v2/P10/snapshot-shards"
 CASES = json.loads((VECTORS / "cases.json").read_bytes())
 ORDERS = ((0, 1, 2, 3), (1, 2, 0, 3), (2, 0, 1, 3), (3, 0, 1, 2))
 

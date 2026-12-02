@@ -1,13 +1,10 @@
 <!-- SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca> -->
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0 -->
 
-# Vectors of the compound query evidence proposal
+# Compound query evidence
 
-These vectors belong to the proposal
-[evidence for compound snapshot queries](../../../../docs/proposals/GIP-snapshot-query-evidence.md), whose decision status
-is `proposed`. Every file of this directory is a proposal vector: none is accepted conformance and none is listed in the
-corpus. Each expected result is written by hand from the proposal's laws, and
-`python/tests/test_snapshot_query_evidence.py` checks the cases against an implementation of those laws.
+Each expected result follows from the composition laws of [P10 §7](../../../../docs/v2/P10.md#7-compound-query-evidence).
+The independent evaluator in `python/tests/test_snapshot_query_evidence.py` checks the recorded rows and deciding evidence.
 
 `cases.json` names three bindings: `visible`, the same dataset in a second layout as `visible-other-layout`, and `whole`,
 which differs in variant and dataset digest. Each case gives its primitive scans, each with a binding, a pattern and a
@@ -51,3 +48,10 @@ entries are opaque labels.
 | `unsupported-scan-propagates` | propagation of `unsupported` | `unsupported` |
 | `ask-compound-witness-spans-two-scans` | a compound witness proved by rows of two scans | `exact` true |
 | `ask-nested-negative-witness` | a NOT EXISTS witness carries its inner absence proof | `exact` true |
+
+`invocations.json` composes the authority and publication vectors into invocation rows. Each row names the row it reproduces
+in `snapshot-authority/cases.json` (derivations, checkpoints and combined rows) or in `snapshot-publication/discovery.json`,
+with the SHA-256 of that file. Authority rows also name the Git commit and blob of the file. The selected rows are examples: the authority file holds 29 derivations and 13 checkpoints. The checker compares each row's
+inputs and expected outputs with the file, and it fails when the authority file is absent from the tree. It composes the
+authority file with this branch's corpus at the pinned commit in a temporary tree under `.stage/`. The publication rows are
+checked against `discovery.json` on this branch.

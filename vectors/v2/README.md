@@ -4,11 +4,12 @@ This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPE
 
 ## What it holds
 
-One directory for each part that has vectors (`P1` to `P9`) and one for each of the six profile documents. The vectors of the
+One directory for each part that has vectors (`P1` to `P10`) and one for each of the six profile documents. The vectors of the
 labelling text `L1` stand in `P3`. Each directory has an `INDEX.md` that lists its entries.
 
 To enumerate the entries, read every path ending in `.json` in `SHA256SUMS`, expanding any packed file as described below.
-Use the `name` field to look up the entry in its part's index. Resolve a case's `input_file` relative to the part directory.
+For P10, use the [snapshot suite index](P10/INDEX.md) for query-specific inputs and results. For P1 through P9 and the profiles,
+use the `name` field to look up the entry in its part's index. Resolve a case's `input_file` relative to the part directory.
 For example, the description `P7/read/value-after-term.json` names `read/value-after-term.same-segment.bin` within `P7`.
 A description has these keys:
 
@@ -78,18 +79,19 @@ A case states every further input of its read or judgement:
 - `items_plain`, `lines_plain`, `blob_set_plain`, `values`, `fold_lines`, `whole_lines_order_positions`: the content
   delivered beside the recorded record, in plain values: the rows of an answer, the lines, blob set and order of lines of a
   whole read, and the bytes of a unit as `length` and `sha256`.
-- `result`: in an entry that reads no file, its known answer; in a case that reads a file, a value that the case states and
-  no record holds, in plain values under keys that name it. `capacities_read`: the capacities of further reads of the input
-  that the `result` of the case describes, the case's own `capacity` among them.
+- `input`: the plain application input of an entry that reads no file. `result`: in such an entry, its known answer; in a case
+  that reads a file, a value that the case states and no record holds, in plain values under keys that name it.
+  `capacities_read`: the capacities of further reads of the input that the `result` of the case describes, the case's own
+  `capacity` among them.
 - `whole_findings_sample`, `whole_parity_findings`, `whole_item_classes`, `lengths`, `empty_result_sha256`,
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,267 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,330 files.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is: 6,183 files.
+A file of at most 1 MiB stands here as it is: 6,185 files.
 
 A larger input that compresses to at most 1 MiB stands here as `<name>.bin.zst`, a Zstandard frame of the input: 53 files,
 listed in `PACKED.md` with their expanded size and SHA-256. Expand one with `zstd -d` before use.
@@ -141,7 +143,4 @@ that the program named in its `INDEX.md` built the value and that the value agre
 proposal is accepted, its vectors move into the directory of the part that adopts it.
 
 - [External-layout experiments](proposals/queryable-snapshots/INDEX.md) supply public source inputs and historical comparison cases for the [native snapshot GIP](../../docs/proposals/GIP-queryable-snapshots.md).
-- [Snapshot projection fidelity](proposals/snapshot-projection-fidelity/INDEX.md) covers the named source state, the bytewise
-  projection and strict RDF admission under the [fidelity proposal](../../docs/proposals/GIP-snapshot-projection-fidelity.md).
-- [Snapshot query evidence](proposals/snapshot-query-evidence/INDEX.md) covers joins, correlated existence and negation,
-  counts and graph scope composed from primitive scans under the [evidence proposal](../../docs/proposals/GIP-snapshot-query-evidence.md).
+- [Recipient-confined snapshots](proposals/snapshot-recipient/INDEX.md) cover source visibility, authorized range evidence, permitted disclosures and isolated caches.

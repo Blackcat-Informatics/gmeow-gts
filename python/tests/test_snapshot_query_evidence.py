@@ -1,13 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""The compound query evidence vectors hold the outcomes of the proposal's laws.
-
-These are proposal vectors under vectors/v2/proposals/; the proposal is `proposed`.
-This module implements the reading order, propagation, short-circuit and
-composition laws
-of the proposal text. It shares no code with a generator: every expected result in
-cases.json is written by hand.
-"""
+"""Check compound snapshot results and their deciding evidence against P10 section 7."""
 
 from __future__ import annotations
 
@@ -23,7 +16,7 @@ VECTORS = (
     Path(__file__).resolve().parents[2]
     / "vectors"
     / "v2"
-    / "proposals"
+    / "P10"
     / "snapshot-query-evidence"
 )
 COMPLETE = ("exact", "absent")
@@ -327,3 +320,103 @@ def test_checksums_cover_every_vector_file() -> None:
     assert sorted(listed) == present
     for name, digest in listed.items():
         assert hashlib.sha256((VECTORS / name).read_bytes()).hexdigest() == digest
+
+
+INVOCATIONS = json.loads((VECTORS / "invocations.json").read_text(encoding="utf-8"))
+DISCOVERY = json.loads(
+    (VECTORS.parent / "snapshot-publication" / "discovery.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+def test_invocation_names_are_unique() -> None:
+    names = [case["name"] for case in INVOCATIONS["cases"]]
+    assert len(names) == len(set(names))
+
+
+@pytest.mark.parametrize(
+    "invocation",
+    [
+        c
+        for c in INVOCATIONS["cases"]
+        if "source_row" in c and "case" in c["source_row"]
+    ],
+    ids=lambda c: c["name"],
+)
+def test_publication_pin_is_the_discovery_file_on_disk(
+    invocation: dict[str, Any],
+) -> None:
+    raw = (VECTORS.parent / "snapshot-publication" / "discovery.json").read_bytes()
+    assert invocation["source_sha256"] == hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "invocation",
+    [c for c in INVOCATIONS["cases"] if "transport" in c],
+    ids=lambda c: c["name"],
+)
+def test_publication_transport_matches_its_discovery_case(
+    invocation: dict[str, Any],
+) -> None:
+    case = DISCOVERY[invocation["source_row"]["case"]]
+    transport = invocation["transport"]
+    assert transport["requests"] == case["requests"]
+    assert transport["ranges"] == case["ranges"]
+    assert transport["manifest"] == case["manifest"]
+
+
+AUTHORITY = VECTORS.parent / "snapshot-authority" / "cases.json"
+AUTHORITY_ROWS = [
+    c for c in INVOCATIONS["cases"] if c["source"] == "snapshot-authority/cases.json"
+]
+
+
+def _authority_row(auth: dict[str, Any], kind: str, label: str) -> list[Any]:
+    matches = [row for row in auth[kind] if row[0] == label]
+    assert len(matches) == 1, (
+        f"{kind}/{label} is not a single row of the authority vectors"
+    )
+    return matches[0]
+
+
+@pytest.mark.parametrize("invocation", AUTHORITY_ROWS, ids=lambda c: c["name"])
+def test_authority_row_matches_the_source_file(invocation: dict[str, Any]) -> None:
+    # A missing authority file fails here: the composed tree must carry it.
+    assert AUTHORITY.is_file(), f"missing authority vectors at {AUTHORITY}"
+    raw = AUTHORITY.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == invocation["source_sha256"]
+    auth = json.loads(raw)["cases"]
+    kind, label = invocation["row"].split("/")
+    row = _authority_row(auth, kind, label)
+    if kind == "derivations":
+        assert invocation["inputs"] == {
+            "snapshot": row[1],
+            "attestation": row[2],
+            "request_local_check": row[3],
+        }
+        assert invocation["expected"] == {
+            "integrity": row[4],
+            "derivation": row[5],
+            "reason": row[6],
+        }
+    elif kind == "checkpoints":
+        assert invocation["inputs"] == {
+            "state": row[1],
+            "selected_release": row[2],
+            "records": row[3],
+        }
+        assert invocation["expected"] == {"freshness": row[4], "reason": row[5]}
+    else:
+        assert kind == "combined", kind
+        assert invocation["inputs"] == {
+            "derivation": f"derivations/{row[1]}",
+            "checkpoint": f"checkpoints/{row[2]}",
+        }
+        _authority_row(auth, "derivations", row[1])
+        _authority_row(auth, "checkpoints", row[2])
+        assert invocation["expected"] == {
+            "integrity": row[3],
+            "derivation": row[4],
+            "freshness": row[5],
+        }
