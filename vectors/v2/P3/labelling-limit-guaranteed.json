@@ -9,7 +9,7 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 18446744073709551615,
+    "labelling_units": 0,
     "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
