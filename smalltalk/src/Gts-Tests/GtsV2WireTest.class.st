@@ -1048,20 +1048,41 @@ GtsV2WireTest >> testNestingBoundRefusesTheFirstItemAtDepth1025AndEndsTheRead [
 
 { #category : #tests }
 GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
-	"The bindings payload holds an empty first binding before an item at depth 1025: both registry versions keep the
-	payload verified and read to a valid commit, with no depth refusal."
-	| input |
-	input := self nestingInput: 'nesting-precedence-shallow-typed-failure.bin'.
-	#(2 3) do: [ :version |
-		| events frames report |
-		events := self events: input budget: (GtsV2PayloadBudget new registryVersion: version).
-		frames := events select: [ :event | event kind = #frame ].
-		self assert: frames size equals: 1 description: version printString.
-		self assert: frames first payload state equals: #verified description: version printString.
-		report := (GtsV2Wire inspect: input budget: (GtsV2PayloadBudget new registryVersion: version))
-			typedWireFindings.
-		self assert: report fileFindings isEmpty description: version printString.
-		self assert: report fileEnd equals: 2 description: version printString ]
+	"The payload of a bindings frame and that of a suppression frame hold an empty first entry before an item at
+	depth 1025: both registry versions keep the payload verified, report the wrong_length of the frame and read to
+	a valid commit, with no depth refusal."
+	#('nesting-precedence-shallow-typed-failure' 'nesting-precedence-shallow-suppression-typed-failure')
+		do: [ :name |
+			| input fixture |
+			input := self nestingInput: name, '.bin'.
+			fixture := STONJSON fromString: ('/workspace/vectors/v2/P1/', name, '.json') asFileReference contents.
+			self assert: (fixture at: 'cases') size = 2 description: name.
+			(fixture at: 'cases') do: [ :entry |
+				| version events frames report file frame expected |
+				version := (entry at: 'read') at: 'registry_version'.
+				events := self events: input budget: (GtsV2PayloadBudget new registryVersion: version).
+				frames := events select: [ :event | event kind = #frame ].
+				self assert: frames size = 1 description: (entry at: 'label').
+				self assert: frames first payload state = #verified description: (entry at: 'label').
+				self assert: frames first problem = 'wrong_length' description: (entry at: 'label').
+				report := (GtsV2Wire inspect: input budget: (GtsV2PayloadBudget new registryVersion: version))
+					typedWireFindings.
+				self assert: report fileFindings isEmpty description: (entry at: 'label').
+				self assert: report fileEnd = 2 description: (entry at: 'label').
+				file := (GtsCborReader decode: (GtsHex decode: (entry at: 'read_result'))) seventh.
+				file second do: [ :segment |
+					self assert: (report frameWireFieldsAt: segment first)
+						= ((segment at: 17) collect: [ :each | each copyFrom: 1 to: 7 ]) asArray
+						description: (entry at: 'label').
+					(segment at: 17) do: [ :each |
+						| actual |
+						frame := each.
+						actual := (report frameFindingsAt: frame second) select: [ :finding | #(7 20) includes: finding first ].
+						expected := ((frame at: 11) select: [ :finding | #(7 20) includes: finding first ]) asArray.
+						self assert: actual = expected
+							description: (entry at: 'label'), ' ', actual printString, ' expected ', expected printString.
+						self assert: (actual select: [ :finding | finding first = 20 ]) isEmpty
+							description: (entry at: 'label') ] ] ] ]
 ]
 
 { #category : #private }

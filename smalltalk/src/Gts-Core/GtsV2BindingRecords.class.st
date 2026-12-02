@@ -20,6 +20,16 @@ GtsV2BindingRecords class >> firstFailureIn: bytes refusedAt: position [
 		do: [ :unknown | nil ]
 ]
 
+{ #category : #decoding }
+GtsV2BindingRecords class >> firstSuppressionFailureIn: bytes refusedAt: position [
+	"The reason of the first failure, in byte order, of the entries grammar of a suppression payload (P3
+	section 9.1), under the rules of firstFailureIn:refusedAt:."
+	^ [ (self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position)) walkSuppression.
+		nil ]
+		on: GtsV2UnknownContentCode
+		do: [ :unknown | nil ]
+]
+
 { #category : #initialization }
 GtsV2BindingRecords >> cursor: aCursor [
 	cursor := aCursor
@@ -31,6 +41,33 @@ GtsV2BindingRecords >> walk [
 		cursor requireArray: 2.
 		self leaf.
 		self referent ]
+]
+
+{ #category : #decoding }
+GtsV2BindingRecords >> walkSuppression [
+	(cursor readHead: 4) timesRepeat: [ self suppression ]
+]
+
+{ #category : #private }
+GtsV2BindingRecords >> suppression [
+	"Reads one entry: a tagged record whose target is a leaf, a blob reference, a binding or the terms of a
+	line followed by an optional graph leaf."
+	| kind width |
+	kind := self tag: 8.
+	(kind = 1 or: [ kind = 3 or: [ kind = 4 ] ]) ifTrue: [ ^ self leaf ].
+	kind = 5 ifTrue: [ ^ self blob ].
+	kind = 8 ifTrue: [ ^ self binding ].
+	width := kind = 6 ifTrue: [ 2 ] ifFalse: [ 3 ].
+	cursor requireArray: width + 1.
+	width timesRepeat: [ self leaf ].
+	cursor readOptionDo: [ self leaf ]
+]
+
+{ #category : #private }
+GtsV2BindingRecords >> binding [
+	cursor requireArray: 2.
+	self leaf.
+	self referent
 ]
 
 { #category : #private }

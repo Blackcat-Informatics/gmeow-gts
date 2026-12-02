@@ -198,12 +198,15 @@ GtsV2WireEvent >> typedFailureIn: bytes before: position [
 	"The reason of the first failure of the typed grammar of the frame type that the bytes before the
 	one-based position decide, or nil when the grammar reaches that position first or the frame type has
 	no payload grammar here."
-	(problem isNil and: [ self frameType between: 2 and: 6 ]) ifFalse: [ ^ nil ].
+	(problem isNil and: [ self frameType between: 2 and: 7 ]) ifFalse: [ ^ nil ].
 	^ [ [ self frameType = 6
 			ifTrue: [ GtsV2BindingRecords firstFailureIn: bytes refusedAt: position ]
 			ifFalse: [
-				GtsV2RdfRows decodeType: self frameType content: frame content bytes: bytes refusedAt: position.
-				nil ] ]
+				self frameType = 7
+					ifTrue: [ GtsV2BindingRecords firstSuppressionFailureIn: bytes refusedAt: position ]
+					ifFalse: [
+						GtsV2RdfRows decodeType: self frameType content: frame content bytes: bytes refusedAt: position.
+						nil ] ] ]
 		on: GtsV2EnvelopeError
 		do: [ :error | error messageText ] ]
 		on: GtsV2FramingError
