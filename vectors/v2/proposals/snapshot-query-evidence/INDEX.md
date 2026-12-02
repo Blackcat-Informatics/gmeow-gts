@@ -52,10 +52,8 @@ entries are opaque labels.
 | `ask-compound-witness-spans-two-scans` | a compound witness proved by rows of two scans | `exact` true |
 | `ask-nested-negative-witness` | a NOT EXISTS witness carries its inner absence proof | `exact` true |
 
-`invocations.json` restates twelve of these cases as invocations. Each entry names its source case and gives the operation,
-the bindings of its scans, the audience, the trust inputs the caller supplies, the default selection, the scans withheld or
-refused in transport, the scans consulted, the scans deciding the outcome and the claim-specific outcome, kept apart as
-separate fields. A withheld scan does not by itself make a result `incomplete`: `ask-exact-under-partial-scan` is exact
-while its scan is withheld, because one verified row decides the existence. The file has no trust-input case: every entry
-supplies no pin, certification or checkpoint. `python/tests/test_snapshot_query_evidence.py` checks each entry against its
-source case. The entries are qualification of a proposal and state no conformance claim.
+`invocations.json` composes the authority and publication vectors into invocation rows. Each row names the row it reproduces
+in `snapshot-authority/cases.json` (derivations, checkpoints and combined rows) or in `snapshot-publication/discovery.json`,
+with the SHA-256 of that source. The expected values are copied from the source row. The authority rows are derived from the
+text of the authority proposal. The composition in `invocations.json` checks the publication transport against
+`discovery.json` on this branch; the authority rows are checked against their source once that file is on the same branch.

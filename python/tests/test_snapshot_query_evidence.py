@@ -333,26 +333,35 @@ INVOCATIONS = json.loads((VECTORS / "invocations.json").read_text(encoding="utf-
 SOURCE_CASES = {case["name"]: case for case in VECTOR["cases"]}
 
 
-OUTCOME_KEYS = ("kind", "value", "count", "lower_bound", "scan")
+INVOCATIONS = json.loads((VECTORS / "invocations.json").read_text(encoding="utf-8"))
+DISCOVERY = json.loads(
+    (VECTORS.parent / "snapshot-publication" / "discovery.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+def test_invocation_names_are_unique() -> None:
+    names = [case["name"] for case in INVOCATIONS["cases"]]
+    assert len(names) == len(set(names))
 
 
 @pytest.mark.parametrize("invocation", INVOCATIONS["cases"], ids=lambda c: c["name"])
-def test_invocation_states_the_outcome_of_its_source_case(
+def test_invocation_pins_its_source_digest(invocation: dict[str, Any]) -> None:
+    digest = invocation["source_sha256"]
+    assert len(digest) == 64 and set(digest) <= set("0123456789abcdef")
+
+
+@pytest.mark.parametrize(
+    "invocation",
+    [c for c in INVOCATIONS["cases"] if "transport" in c],
+    ids=lambda c: c["name"],
+)
+def test_publication_transport_matches_its_discovery_case(
     invocation: dict[str, Any],
 ) -> None:
-    source = SOURCE_CASES[invocation["source"]]
-    expected = source["expected"]
-    scans = source.get("scans", {})
-    scan_kinds = {name: scan["result"]["kind"] for name, scan in scans.items()}
-    outcome = {key: expected[key] for key in OUTCOME_KEYS if key in expected}
-    assert invocation["claim_outcome"] == outcome
-    assert invocation["consulted"] == expected["consulted"]
-    assert invocation["deciding"] == expected.get("decided_by", [])
-    # A withheld scan is a transport event: the outcome may still be exact, but
-    # an `incomplete` result must name the withheld scans it depends on.
-    withheld = sorted(name for name, kind in scan_kinds.items() if kind == "incomplete")
-    assert invocation["transport"]["withheld"] == withheld
-    if expected["kind"] == "exact":
-        assert invocation["deciding"], "an exact outcome names its deciding scans"
-    if expected["kind"] == "incomplete":
-        assert withheld, "an incomplete outcome names the withheld scan it depends on"
+    case = DISCOVERY[invocation["source_row"]["case"]]
+    transport = invocation["transport"]
+    assert transport["requests"] == case["requests"]
+    assert transport["ranges"] == case["ranges"]
+    assert transport["manifest"] == case["manifest"]
