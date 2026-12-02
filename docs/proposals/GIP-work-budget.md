@@ -331,7 +331,7 @@ what they must establish.
 - Twin tests: a passing test changes `TW`, and the debits of the later tests follow the changed `TW`.
 - Sparse split: a split of a cell with many vertices that have no incidence to the splitter is charged one bucket, not one item per
   vertex.
-- Search-free pass: its operations are debited by items 3 to 9 and 11 as the walk debits them, its twin tests by item 7, and SPLIT-INPUT and START are debited once for the read. Two-pass vector: the cross-pass exact-fit case of the worked examples, with the search-free pass's debits first and the walk's after; credit 49 succeeds, and credit 48 refuses at the walk's second CERTIFICATE with tag 3.
+- For each L1 invocation, the search-free pass pays the item 12 schedule before the walk. SPLIT-INPUT is charged once for that input and START once for each top component. In the worked one-quad invocation 49 succeeds. With 48 the walk refuses its certificate debit of 10 at stage 3.
 - Key formation: the LABEL-SORT and ALLOCATION-KEYS debits of a key are made before the key is formed.
 - Repeated signatures: a segment with many signatures reaches the cryptographic credit before the labelling credit when the
   verification charges are the dominant cost.
