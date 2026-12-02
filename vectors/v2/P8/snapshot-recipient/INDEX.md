@@ -17,8 +17,8 @@ Two JSON nulls record an unavailable state. The public and authorized earlier se
 meaning after the suppression. The output-key candidates measure the intersection of source disclosure grants.
 The deliberately misprovisioned reader holds the output key and lacks the suppression key.
 
-The publisher uses P8 directly provisioned segment keys as defined in §4.4. The existing P8 key-wrap corpus
-exercises the alternative wrapped entry. Fixture credentials and private bootstrap bytes are conformance
+The publisher uses P8 directly provisioned segment keys as defined in §4.4; the publication has no recipient entry
+(P8-67). Fixture credentials and private bootstrap bytes are conformance
 inputs. An actual mirror receives only the outer source and publication bytes. The publication packet uses
 the SHA-256 of those immutable bytes as its transport identifier. A query case names the requesting principal,
 subject, outcome and row count. A public unavailable outcome carries no count. A cache case names the
