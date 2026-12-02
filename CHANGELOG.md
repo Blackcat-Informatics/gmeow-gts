@@ -18,6 +18,12 @@ Package release numbers below identify the software being released.
 
 ### Breaking changes
 
+- `v2.NewCompositeKey` now makes hedged ML-DSA signatures by default. Their wire
+  format and verification are unchanged, but repeated signatures of one subject
+  normally have different bytes. Callers that require byte-reproducible vectors
+  or controlled deterministic signing must use
+  `v2.NewDeterministicCompositeKey` explicitly. A random-source failure is
+  returned as a signing failure and never selects deterministic signing.
 - The Go module requires Go 1.27.4 (was 1.26.6). The Go engine uses the standard
   `crypto/mldsa` package for the ML-DSA half of the §9.2 composite signature, which
   the Go 1.27 toolchain provides. Consumers of the Go module must build with Go 1.27 or later.

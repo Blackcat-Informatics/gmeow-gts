@@ -15,10 +15,9 @@ import (
 
 // This file holds a test-only ML-DSA-65 signer written from FIPS 204 (Algorithms 2, 6, 7 and the
 // functions they call) that takes the randomiser rnd as an input. The standard library signs
-// either with a randomiser it draws itself or with a zero randomiser, so it cannot make the
-// hedged signature of P6/composite-hedged.hedged.bin. The writer stays deterministic (P6-28); this
-// signer is not part of the package. It follows the algorithms of FIPS 204 literally and favours
-// plain code over speed.
+// either with a randomiser it draws itself or with a zero randomiser, so it cannot reproduce the
+// recorded randomiser of P6/composite-hedged.hedged.bin. This signer is not part of the package. It
+// follows the algorithms of FIPS 204 literally and favours plain code over speed.
 
 const (
 	mlQ      = 8380417
@@ -506,7 +505,7 @@ func TestHedgedCompositeIsDerived(t *testing.T) {
 	for i := range seed {
 		seed[i] = byte(0x40 + i)
 	}
-	key, err := NewCompositeKey(seed)
+	key, err := NewDeterministicCompositeKey(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +561,7 @@ func TestHedgedCompositeBothRecordsAreDerived(t *testing.T) {
 	for i := range seed {
 		seed[i] = byte(0x40 + i)
 	}
-	plain, err := NewCompositeKey(seed)
+	plain, err := NewDeterministicCompositeKey(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
