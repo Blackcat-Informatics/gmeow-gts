@@ -357,7 +357,7 @@ rules and checks that the traces marked below detect them.
 
 ## Physical qualification
 
-The traces above are logical. `vectors/v2/proposals/sealed-member-partial-reads/physical/cases.json` holds thirteen
+The traces above are logical. `vectors/v2/proposals/sealed-member-partial-reads/physical/cases.json` holds fourteen
 sealed segments under one segment key, written by `python/scripts/gen_sealed_member_vectors.py` and read by
 `python/tests/test_sealed_member_physical.py`. The input of a case of more than 1 MiB is not stored; its length and
 SHA-256 are recorded and the test regenerates it. Each case lists the findings of the opening of the sealed frames,
@@ -373,8 +373,8 @@ frame with a bogus entry in an admitted index, which a whole read fails and a fo
 frames before an index; a broken index that stays a non-boundary; an unresolved admission followed by a valid run; a
 collision with an unattributed predecessor; a count mismatch before a collision; a collision with the neighbour pack;
 a nontransparent frame with no effective identifier before an index and directly after the last pack, and a
-transparent one before an index; and the certain cut by counted packs after an unattributed
-frame, whose pack of `Nr` members is compressed inside the seal.
+transparent one before an index; a keys frame followed by an unattributed frame, which `P8-61` refuses before anything is opened; and the certain
+cut by counted packs after an unattributed frame, whose pack of `Nr` members is compressed inside the seal.
 
 The stored member-index vectors of `P8` give their recorded layout and claim findings under the adopted rule.
 

@@ -199,8 +199,35 @@ class Segment:
         self.result = Result()
         self.frames: list[tuple[int, int, WireFrame, Opened | None]] = []
         self._judged = 0
+        # A keys frame is judged and applied when the next item that is not a
+        # transparent frame has arrived (P8-61; P7 section 3.8).
+        self._keys: tuple[WireFrame, int, list[tuple[bytes, bytes]]] | None = None
+        self._sealed_indexes: set[int] = set()
+
+    def _settle_keys(self, nxt: WireFrame | None) -> None:
+        """Judge the layout of the pending keys frame before anything is opened."""
+        if self._keys is None:
+            return
+        keys, o, entries = self._keys
+        self._keys = None
+        n = len(self.table)
+        index = _envelope_key_index(nxt)
+        if len(entries) != 1 or index != n or n in self._sealed_indexes:
+            self.result.opening.append(
+                _record(keys.position, o, "malformed_value", "unordered_or_repeated")
+            )
+            return  # a malformed keys frame adds no entry (P8-13)
+        self.table.extend(entries)
+
+    def finish(self) -> None:
+        self._settle_keys(None)
 
     def deliver(self, wf: WireFrame) -> None:
+        if not wf.transparent:
+            self._settle_keys(wf)
+            index = _envelope_key_index(wf)
+            if index is not None:
+                self._sealed_indexes.add(index)
         o = self.ordinal
         opened = None
         if wf.transparent:
@@ -215,7 +242,7 @@ class Segment:
                 frame = wf.envelope
                 assert isinstance(frame, Frame)
                 entries, _wraps = cbor2.loads(bytes(frame.stored_payload))
-                self.table.extend((e[0], e[2]) for e in entries)
+                self._keys = (wf, o, [(e[0], e[2]) for e in entries])
             if wf.frame_type == SEALED:
                 opened = open_sealed(wf, o, self.table, self.segment_keys, self.h0)
                 logical = self._sealed(o, opened)
@@ -326,6 +353,14 @@ class Segment:
         return found
 
 
+def _envelope_key_index(wf: WireFrame | None) -> int | None:
+    """The `key_index` of a sealed frame, judged on the envelope alone (P8-49)."""
+    if wf is None or wf.frame_type != SEALED or not isinstance(wf.envelope, Frame):
+        return None
+    content = cbor2.loads(bytes(wf.envelope.content))
+    return content[0] if _typed(content) else None
+
+
 def _segment_of(wire: Any) -> Any:
     assert wire.segments and wire.segments[0].opener.value.identifier is not None
     return wire.segments[0]
@@ -354,6 +389,8 @@ def read(
         segment = Segment(whole.opener.value.identifier, keys)
         for wf in whole.frames:
             segment.deliver(wf)
+        segment.finish()
+        segment.result.opening.sort(key=lambda f: f["position"])
         segment.result.claims = segment.claims()
         return segment.result
     segment = Segment(whole.opener.value.identifier, keys)
@@ -369,6 +406,8 @@ def read(
             segment.deliver(frames[i])
         delivered = max(delivered, ready)
     assert delivered == len(whole.frames)
+    segment.finish()
+    segment.result.opening.sort(key=lambda f: f["position"])
     return segment.result
 
 

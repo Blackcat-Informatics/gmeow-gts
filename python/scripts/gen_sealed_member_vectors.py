@@ -199,6 +199,16 @@ class Seg:
         self.layout.append(label or f"pack of {len(bodies)} member(s)")
         return self._seal(PACK, content, payload, compress=compress, tamper=tamper)
 
+    def terms(self) -> int:
+        """A valid sealed `terms` frame under the key (an inner frame, no pack)."""
+        payload = bytes.fromhex(
+            "828184018100811151687474703a2f2f652f6c6f6f6b75702f3680"
+        )
+        self.layout.append("sealed terms frame")
+        return self._seal(
+            1, [0, [[1, 1]], 2, 16], payload, compress=False, tamper=False
+        )
+
     def index(
         self,
         first: int,
@@ -285,10 +295,11 @@ def case_unattributed_names_first(seg: Seg) -> dict[str, Any]:
 
 def case_unattributed_bogus_entry(seg: Seg) -> dict[str, Any]:
     seg.keys()
+    seg.terms()
     odd = seg.unattributed()
-    seg.pack(ONE_A)
-    bogus = (bytes(32), 2, 0)
-    index = seg.index(0, [*entries(2, ONE_A), bogus])
+    pack = seg.pack(ONE_A)
+    bogus = (bytes(32), pack, 0)
+    index = seg.index(0, [*entries(pack, ONE_A), bogus])
     seg.commit()
     return {
         "trace": "unattributed-candidate-applies-to-every-key",
@@ -506,8 +517,35 @@ def case_transparent_no_identifier(seg: Seg) -> dict[str, Any]:
     }
 
 
+def case_keys_before_unattributed(seg: Seg) -> dict[str, Any]:
+    keys = seg.keys()
+    odd = seg.unattributed()
+    pack = seg.pack(ONE_A)
+    seg.commit()
+    return {
+        "trace": None,
+        "note": (
+            "a keys frame whose next nontransparent item is an unattributed sealed "
+            "frame breaks the layout of P8-61 and adds no entry, so the sealed "
+            "frames after it name a key index the table does not hold; both "
+            "accesses judge the keys frame before any frame is opened"
+        ),
+        "expect": {
+            "opening": [
+                finding(seg, keys, "malformed_value", "unordered_or_repeated"),
+                finding(seg, odd, "malformed_value", "wrong_length"),
+                finding(seg, pack, "malformed_value", "out_of_range"),
+            ],
+            "index": [],
+            "admitted": [],
+            "claims": [],
+        },
+    }
+
+
 def case_certain_cut(seg: Seg) -> dict[str, Any]:
     seg.keys()
+    seg.terms()
     odd = seg.unattributed()
     big = [b"a"] * NR
     pack = seg.pack(big, compress=True, label=f"pack of {NR} members (Nr)")
@@ -547,6 +585,7 @@ CASES: dict[str, Callable[[Seg], dict[str, Any]]] = {
     "transparent-frame-with-no-identifier-before-an-index": (
         case_transparent_no_identifier
     ),
+    "keys-frame-before-an-unattributed-frame": case_keys_before_unattributed,
     "unattributed-frame-before-an-oversized-run": case_certain_cut,
 }
 

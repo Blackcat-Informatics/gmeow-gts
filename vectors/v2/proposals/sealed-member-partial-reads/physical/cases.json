@@ -136,13 +136,13 @@
   {
    "expect": {
     "admitted": [
-     3
+     4
     ],
     "claims": [
      {
       "code": "index_claim_failed",
-      "ordinal": 3,
-      "position": 4,
+      "ordinal": 4,
+      "position": 5,
       "reason": "sealed_members"
      }
     ],
@@ -150,16 +150,16 @@
     "opening": [
      {
       "code": "malformed_value",
-      "ordinal": 1,
-      "position": 2,
+      "ordinal": 2,
+      "position": 3,
       "reason": "wrong_length"
      }
     ]
    },
    "input": {
     "file": "unattributed-frame-with-bogus-entry.bin",
-    "length": 847,
-    "sha256": "a778f0b6a906bb305b34ca6eee7e291aae852269af2973157ad6421411daa6f2"
+    "length": 1060,
+    "sha256": "85e3d5136ac94754b4ef7350a30ff7f8a2a4177c2ff8562749478c31e50d8841"
    },
    "items": [
     [
@@ -172,27 +172,32 @@
     ],
     [
      146,
-     259
+     359
     ],
     [
-     259,
-     480
+     359,
+     472
     ],
     [
-     480,
-     733
+     472,
+     693
     ],
     [
-     733,
-     847
+     693,
+     946
+    ],
+    [
+     946,
+     1060
     ]
    ],
    "layout": [
     "0 keys",
-    "1 sealed, content gives no key_index",
-    "2 pack of 1 member(s)",
-    "3 member index, first 0",
-    "4 commit"
+    "1 sealed terms frame",
+    "2 sealed, content gives no key_index",
+    "3 pack of 1 member(s)",
+    "4 member index, first 0",
+    "5 commit"
    ],
    "name": "unattributed-frame-with-bogus-entry",
    "note": "an unattributed frame, a pack and an index with first 0 and one entry that no pack bears out: admitted by both accesses, with no layout finding; the whole read reports the failed claim of P8-44 at the index, the forward read none",
@@ -737,35 +742,33 @@
   {
    "expect": {
     "admitted": [],
-    "claims": [
-     {
-      "code": "index_claim_failed",
-      "ordinal": 2,
-      "position": 3,
-      "reason": "sealed_members"
-     }
-    ],
-    "index": [
+    "claims": [],
+    "index": [],
+    "opening": [
      {
       "code": "malformed_value",
-      "ordinal": 4,
-      "position": 5,
+      "ordinal": 0,
+      "position": 1,
       "reason": "unordered_or_repeated"
-     }
-    ],
-    "opening": [
+     },
      {
       "code": "malformed_value",
       "ordinal": 1,
       "position": 2,
       "reason": "wrong_length"
+     },
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "position": 3,
+      "reason": "out_of_range"
      }
     ]
    },
    "input": {
-    "file": "unattributed-frame-before-an-oversized-run.bin",
-    "length": 4746,
-    "sha256": "4ce535a843db90e0df98b254ecc0fbaba15eff43fc06d31c0bee5f2ce3bb70c2"
+    "file": "keys-frame-before-an-unattributed-frame.bin",
+    "length": 594,
+    "sha256": "2ebcb846272d44928709e9f8eda13a7ccb5c780550ff07c4dbfb47cd5498bc22"
    },
    "items": [
     [
@@ -782,28 +785,98 @@
     ],
     [
      259,
-     4234
+     480
     ],
     [
-     4234,
-     4455
-    ],
-    [
-     4455,
-     4632
-    ],
-    [
-     4632,
-     4746
+     480,
+     594
     ]
    ],
    "layout": [
     "0 keys",
     "1 sealed, content gives no key_index",
-    "2 pack of 1048576 members (Nr)",
-    "3 pack of 1 member(s)",
-    "4 member index, first 0",
-    "5 commit"
+    "2 pack of 1 member(s)",
+    "3 commit"
+   ],
+   "name": "keys-frame-before-an-unattributed-frame",
+   "note": "a keys frame whose next nontransparent item is an unattributed sealed frame breaks the layout of P8-61 and adds no entry, so the sealed frames after it name a key index the table does not hold; both accesses judge the keys frame before any frame is opened",
+   "trace": null
+  },
+  {
+   "expect": {
+    "admitted": [],
+    "claims": [
+     {
+      "code": "index_claim_failed",
+      "ordinal": 3,
+      "position": 4,
+      "reason": "sealed_members"
+     }
+    ],
+    "index": [
+     {
+      "code": "malformed_value",
+      "ordinal": 5,
+      "position": 6,
+      "reason": "unordered_or_repeated"
+     }
+    ],
+    "opening": [
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "position": 3,
+      "reason": "wrong_length"
+     }
+    ]
+   },
+   "input": {
+    "file": "unattributed-frame-before-an-oversized-run.bin",
+    "length": 4959,
+    "sha256": "1fa9591d8457eb2ac5a3467fd87babf4cf78b3209d94eeea76071f39224f47b9"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     359
+    ],
+    [
+     359,
+     472
+    ],
+    [
+     472,
+     4447
+    ],
+    [
+     4447,
+     4668
+    ],
+    [
+     4668,
+     4845
+    ],
+    [
+     4845,
+     4959
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 sealed terms frame",
+    "2 sealed, content gives no key_index",
+    "3 pack of 1048576 members (Nr)",
+    "4 pack of 1 member(s)",
+    "5 member index, first 0",
+    "6 commit"
    ],
    "name": "unattributed-frame-before-an-oversized-run",
    "note": "an unattributed frame, a pack of Nr members, a pack of one member and an index with first 0 and no entry: the counted packs after the unattributed frame alone exceed Nr, so both accesses refuse the index for layout; a whole read also fails the missing-run claim at the pack of Nr members, whose run the next pack ends",
