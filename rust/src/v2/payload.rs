@@ -9,11 +9,14 @@ use structured_zstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
 use super::{
     frame::{check_stored_chunks, payload_digest, Frame, Storage},
-    framing::byte_chunks,
+    framing::{
+        byte_chunks, exceeds_nesting, CBOR_PAYLOAD_TYPES, NESTING_LIMIT, NESTING_REFUSED_DEPTH,
+        NESTING_REGISTRY_VERSION,
+    },
     Decoder, HeaderError,
 };
 
-/// The byte and item limits that bound one read.
+/// The byte and item limits that bound one read, and the registry version the reader declares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReadCapacity {
     /// The largest stored payload accepted for one frame, in bytes.
@@ -24,6 +27,10 @@ pub struct ReadCapacity {
     pub decoded_bytes_per_read: u64,
     /// The largest number of items accepted for one read.
     pub items_per_read: u64,
+    /// The registry version that the reader declares. From version 3 the reader bounds nesting
+    /// depth at 1024 in the wire framing and in each decoded payload (P1 6.3a); an earlier
+    /// version applies no bound.
+    pub registry_version: u64,
 }
 
 impl Default for ReadCapacity {
@@ -33,6 +40,7 @@ impl Default for ReadCapacity {
             decoded_bytes_per_frame: 1 << 26,
             decoded_bytes_per_read: 1 << 36,
             items_per_read: 1 << 26,
+            registry_version: 1,
         }
     }
 }
@@ -63,6 +71,9 @@ pub enum PayloadRefusal {
     TotalDecoded(u64),
     /// The payload uses a codec that this reader does not implement.
     UnknownCodec,
+    /// The decoded payload holds an item deeper than the nesting bound; holds the depth of the
+    /// first refused item, 1025 (P1 6.3a).
+    NestingDepth(u64),
 }
 
 /// The check state of the payload of a frame.
@@ -86,6 +97,8 @@ pub struct PayloadCheck<'a> {
 }
 
 pub(super) struct PayloadFields<'a> {
+    /// Whether the payload is a CBOR root that the nesting bound applies to.
+    cbor_root: bool,
     storage: Storage<'a>,
     stored: &'a [u8],
     decoded_length: u64,
@@ -97,6 +110,7 @@ pub(super) struct PayloadFields<'a> {
 impl<'a> From<&Frame<'a>> for PayloadFields<'a> {
     fn from(frame: &Frame<'a>) -> Self {
         Self {
+            cbor_root: CBOR_PAYLOAD_TYPES.contains(&frame.frame_type),
             storage: frame.storage,
             stored: frame.stored_payload,
             decoded_length: frame.decoded_length,
@@ -126,6 +140,8 @@ pub(super) fn malformed_payload<'a>(
         let stored = stored?;
         let mut digest = Decoder::new(data, fields[5]);
         Ok(PayloadFields {
+            // The type of a frame whose envelope is malformed is not read for the bound.
+            cbor_root: false,
             storage,
             stored,
             decoded_length: decoded()?,
@@ -151,6 +167,7 @@ pub(super) struct PayloadBudget {
     total: u64,
     refused: bool,
     prepaid: Option<u64>,
+    bound_nesting: bool,
 }
 
 impl PayloadBudget {
@@ -160,6 +177,7 @@ impl PayloadBudget {
             total: 0,
             refused: false,
             prepaid: None,
+            bound_nesting: capacity.registry_version >= NESTING_REGISTRY_VERSION,
         }
     }
 
@@ -232,7 +250,7 @@ impl PayloadBudget {
         stored_matches: Option<bool>,
     ) -> PayloadCheck<'a> {
         let state = match self.admit(fields) {
-            Ok(()) => check_payload(fields),
+            Ok(()) => check_payload(fields, self.bound_nesting),
             Err(reason) => PayloadState::Unchecked(reason),
         };
         PayloadCheck {
@@ -242,7 +260,7 @@ impl PayloadBudget {
     }
 }
 
-fn check_payload<'a>(fields: &PayloadFields<'a>) -> PayloadState<'a> {
+fn check_payload<'a>(fields: &PayloadFields<'a>, bound_nesting: bool) -> PayloadState<'a> {
     use PayloadDamage::{CodecConstraint, DecodeFailed, DecodedLength, PayloadDigest};
     let decoded = match fields.storage {
         Storage::Plain if fields.stored.len() as u64 == fields.decoded_length => {
@@ -264,11 +282,13 @@ fn check_payload<'a>(fields: &PayloadFields<'a>) -> PayloadState<'a> {
         }
         _ => return PayloadState::Unchecked(PayloadRefusal::UnknownCodec),
     };
-    if &payload_digest(&decoded) == fields.digest {
-        PayloadState::Verified(decoded)
-    } else {
-        PayloadState::Damaged(PayloadDigest)
+    if &payload_digest(&decoded) != fields.digest {
+        return PayloadState::Damaged(PayloadDigest);
     }
+    if bound_nesting && fields.cbor_root && exceeds_nesting(&decoded, NESTING_LIMIT) {
+        return PayloadState::Unchecked(PayloadRefusal::NestingDepth(NESTING_REFUSED_DEPTH));
+    }
+    PayloadState::Verified(decoded)
 }
 
 fn zstd_header(size: u64) -> Vec<u8> {

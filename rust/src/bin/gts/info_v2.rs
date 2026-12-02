@@ -91,6 +91,9 @@ fn print_stop(stop: ReadStop) {
             );
         }
         ReadStop::ItemLimit { offset } => stdout_line!("  item limit reached at byte {offset}"),
+        ReadStop::NestingDepth { offset } => {
+            stdout_line!("  nesting deeper than 1024 refused at byte {offset}");
+        }
     }
 }
 
@@ -221,6 +224,9 @@ pub(super) fn report_repair(wire: &WireRead<'_>) -> bool {
             ),
             ReadStop::ItemLimit { offset } => {
                 stderr_line!("gts repair: reading stopped at byte {offset}: item limit reached");
+            }
+            ReadStop::NestingDepth { offset } => {
+                stderr_line!("gts repair: reading stopped at byte {offset}: nesting too deep");
             }
         }
         failed = true;

@@ -1751,3 +1751,134 @@ fn an_input_with_no_accepted_repair_has_no_repaired_copy() {
         None
     );
 }
+
+/// The input of a corpus case; a case may store it as a zstd frame beside its name.
+fn corpus_input(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../vectors/v2/P1")
+        .join(name);
+    if path.exists() {
+        return fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    }
+    let stored = vector(&format!("{name}.zst"));
+    let mut decoder = structured_zstd::decoding::StreamingDecoder::new(stored.as_slice());
+    let mut input = Vec::new();
+    std::io::Read::read_to_end(&mut decoder, &mut input)
+        .unwrap_or_else(|error| panic!("decode the zstd frame of {name}: {error}"));
+    input
+}
+
+fn corpus_cases(entry: &str) -> Vec<serde_json::Value> {
+    let text = String::from_utf8(vector(entry)).expect("corpus entry is UTF-8");
+    let entry: serde_json::Value = serde_json::from_str(&text).expect("corpus entry is JSON");
+    entry["cases"].as_array().expect("entry has cases").clone()
+}
+
+/// P1 6.3a: a reader that declares registry version 3 refuses the first item at depth 1025 at its
+/// first byte, whatever the bytes of the item and whatever follows, and a reader of an earlier
+/// version applies no bound, even at depth 1,000,000. The payload of a frame with a CBOR payload
+/// is a root of its own: depth 1025 makes the frame unchecked, depth 1024 verifies it.
+#[test]
+fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads() {
+    let mut judged = 0;
+    for entry in [
+        "nesting-wire.json",
+        "nesting-payload.json",
+        "ser-deep-list.json",
+        "torn-deep.json",
+        "delimited-deep.json",
+        "undelimitable-deep.json",
+    ] {
+        for case in corpus_cases(entry) {
+            let Some(result) = case.get("result") else {
+                continue;
+            };
+            let label = format!("{entry} {}", case["label"]);
+            let input = corpus_input(case["input_file"].as_str().expect("input file"));
+            let capacity = ReadCapacity {
+                registry_version: case["read"]["registry_version"].as_u64().unwrap_or(1),
+                ..ReadCapacity::default()
+            };
+            let read = read_wire(&input, capacity);
+            if let Some(frame) = result.get("frame") {
+                assert_payload_state(&label, &read, frame);
+                continue;
+            }
+            judged += 1;
+            let offset_of = |finding: &serde_json::Value| {
+                usize::try_from(finding[2]["offset"].as_u64().expect("offset")).expect("offset")
+            };
+            let length_of = |finding: &serde_json::Value| {
+                usize::try_from(finding[2]["length"].as_u64().expect("length")).expect("length")
+            };
+            match result["file"].as_array().expect("file findings").as_slice() {
+                [] => assert_eq!(read.stop, None, "{label}"),
+                [finding] => {
+                    let (offset, length) = (offset_of(finding), length_of(finding));
+                    let expected = match finding[0].as_str().expect("finding code") {
+                        "exceeds_capacity" => {
+                            assert_eq!(finding[1], "nesting_depth", "{label}");
+                            assert_eq!(finding[2]["count"], 1025, "{label}");
+                            assert_eq!(length, 1, "{label}");
+                            ReadStop::NestingDepth { offset }
+                        }
+                        reason => ReadStop::Framing(FramingFailure {
+                            reason: if reason == "torn_tail" {
+                                FramingReason::TornTail
+                            } else {
+                                FramingReason::UndelimitableInput
+                            },
+                            offset,
+                            length,
+                        }),
+                    };
+                    assert_eq!(read.stop, Some(expected), "{label}");
+                }
+                other => panic!("{label}: unexpected findings {other:?}"),
+            }
+            if result["end"] == "not_read" {
+                assert!(
+                    read.segments
+                        .iter()
+                        .all(|segment| segment.framing_failure.is_none()),
+                    "{label}: a refusal ends the read without a framing failure",
+                );
+            }
+        }
+    }
+    assert!(
+        judged >= 30,
+        "the corpus cases were not all judged: {judged}"
+    );
+}
+
+fn assert_payload_state(
+    label: &str,
+    read: &gmeow_gts::v2::reader::WireRead<'_>,
+    frame: &serde_json::Value,
+) {
+    let position =
+        usize::try_from(frame["position"].as_u64().expect("position")).expect("position");
+    let observed = read
+        .segments
+        .iter()
+        .flat_map(|segment| &segment.frames)
+        .find(|candidate| candidate.position == position)
+        .unwrap_or_else(|| panic!("{label}: no frame at position {position}"));
+    assert_eq!(
+        read.stop, None,
+        "{label}: the wire read continues after the frame"
+    );
+    match frame["payload_state"].as_str().expect("payload state") {
+        "verified" => assert!(
+            matches!(observed.payload.state, PayloadState::Verified(_)),
+            "{label}"
+        ),
+        "unchecked" => assert_eq!(
+            observed.payload.state,
+            PayloadState::Unchecked(PayloadRefusal::NestingDepth(1025)),
+            "{label}"
+        ),
+        other => panic!("{label}: payload state {other}"),
+    }
+}

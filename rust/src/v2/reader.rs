@@ -12,7 +12,10 @@ use super::{
         check_type_length, decode_frame_envelope, frame_identifier, Frame, FrameError, Signature,
         PARITY,
     },
-    framing::{byte_chunks, generation, item_end, read_head, Generation},
+    framing::{
+        byte_chunks, generation, item_end, read_head, walk_item, Generation, Stop, NESTING_LIMIT,
+        NESTING_REGISTRY_VERSION,
+    },
     parity::{self, Verdict},
     parity_repair,
     payload::{malformed_payload, PayloadBudget},
@@ -55,6 +58,12 @@ pub enum ReadStop {
     /// The item limit was reached at an item.
     ItemLimit {
         /// The offset of the item where the limit was reached.
+        offset: usize,
+    },
+    /// An item stands deeper than the nesting bound of a reader of registry version 3 or later
+    /// (P1 6.3a). Nothing from that byte on is read.
+    NestingDepth {
+        /// The offset of the first byte of the first item at depth 1025.
         offset: usize,
     },
 }
@@ -440,6 +449,19 @@ struct Boundary {
     offset: usize,
     end: usize,
     failure: Option<FramingReason>,
+    /// The item is refused for its depth (P1 6.3a): `end` is the offset of the first byte of
+    /// the first item at depth 1025, and the read ends there.
+    refused: bool,
+}
+
+impl Boundary {
+    /// Whether the item is a complete one that begins as a frame. A refused item has no extent
+    /// to read, so it is no witness of a link (P1 6.3a).
+    fn is_frame_item(self, data: &[u8]) -> bool {
+        self.failure.is_none()
+            && !self.refused
+            && data[self.offset..self.end].starts_with(&[0x8b, 0x02])
+    }
 }
 
 struct ItemWalk<'a> {
@@ -447,16 +469,20 @@ struct ItemWalk<'a> {
     offset: usize,
     count: u64,
     limit: u64,
+    bounded: bool,
+    refused: Option<usize>,
     held: VecDeque<Boundary>,
 }
 
 impl<'a> ItemWalk<'a> {
-    fn new(data: &'a [u8], limit: u64) -> Self {
+    fn new(data: &'a [u8], capacity: ReadCapacity) -> Self {
         Self {
             data,
             offset: 0,
             count: 0,
-            limit,
+            limit: capacity.items_per_read,
+            bounded: capacity.registry_version >= NESTING_REGISTRY_VERSION,
+            refused: None,
             held: VecDeque::new(),
         }
     }
@@ -466,10 +492,29 @@ impl<'a> ItemWalk<'a> {
         if offset >= end || self.count == self.limit {
             return None;
         }
-        let (end, failure) = match item_end(&self.data[..end], offset) {
+        let (end, failure) = match walk_item(
+            &self.data[..end],
+            offset,
+            self.bounded.then_some(NESTING_LIMIT),
+        ) {
             Ok(next) => (next, None),
-            Err(FramingReason::TornTail) if end < self.data.len() => return None,
-            Err(reason) => (self.data.len(), Some(reason)),
+            Err(Stop::Depth(_)) if end < self.data.len() => return None,
+            Err(Stop::Delimit(torn))
+                if torn.reason == FramingReason::TornTail && end < self.data.len() =>
+            {
+                return None
+            }
+            Err(Stop::Depth(refused)) => {
+                // Nothing after the refused byte is delimited, counted or held.
+                self.offset = self.data.len();
+                return Some(Boundary {
+                    offset,
+                    end: refused,
+                    failure: None,
+                    refused: true,
+                });
+            }
+            Err(Stop::Delimit(failure)) => (self.data.len(), Some(failure.reason)),
         };
         if failure != Some(FramingReason::TornTail) {
             self.count += 1;
@@ -479,13 +524,22 @@ impl<'a> ItemWalk<'a> {
             offset,
             end,
             failure,
+            refused: false,
         })
     }
 
+    /// The next item boundary. The read ends at a refused item (P1 6.3a): no scan and no later
+    /// item follows, and [`Self::stop`] reports where.
     fn take(&mut self) -> Option<Boundary> {
-        self.held
+        let boundary = self
+            .held
             .pop_front()
-            .or_else(|| self.delimit_to(self.data.len()))
+            .or_else(|| self.delimit_to(self.data.len()))?;
+        if boundary.refused {
+            self.refused = Some(boundary.end);
+            return None;
+        }
+        Some(boundary)
     }
 
     fn peek(&mut self) -> Option<Boundary> {
@@ -572,10 +626,16 @@ impl<'a> ItemWalk<'a> {
         }
     }
 
-    fn item_limit(&self) -> Option<ReadStop> {
-        (self.count == self.limit && self.offset < self.data.len()).then_some(ReadStop::ItemLimit {
-            offset: self.offset,
-        })
+    fn stop(&self) -> Option<ReadStop> {
+        self.refused
+            .map(|offset| ReadStop::NestingDepth { offset })
+            .or_else(|| {
+                (self.count == self.limit && self.offset < self.data.len()).then_some(
+                    ReadStop::ItemLimit {
+                        offset: self.offset,
+                    },
+                )
+            })
     }
 }
 
@@ -739,9 +799,7 @@ fn read_frame<'a>(
     } else if let Some(identifier) =
         computed.filter(|_| !fields.transparent && fields.stored.is_some())
     {
-        let following = walk.peek().filter(|next| {
-            next.failure.is_none() && data[next.offset..next.end].starts_with(&[0x8b, 0x02])
-        });
+        let following = walk.peek().filter(|next| next.is_frame_item(data));
         match following {
             Some(next)
                 if LinkFields::inspect(data, &field_offsets(data, next.offset)?)
@@ -841,7 +899,7 @@ fn first_segment<'a>(
         return None;
     }
     let Some(first) = walk.take() else {
-        result.stop = walk.item_limit();
+        result.stop = walk.stop();
         return None;
     };
     let mut scope = None;
@@ -1135,7 +1193,7 @@ pub fn read_wire_with_keys<'a>(
     keys: &HeldKeys,
 ) -> WireRead<'a> {
     let mut result = WireRead::default();
-    let mut walk = ItemWalk::new(data, capacity.items_per_read);
+    let mut walk = ItemWalk::new(data, capacity);
     let mut scanner = ResyncScanner::new(data);
     let mut budget = PayloadBudget::new(capacity);
     let Some(mut segment) = first_segment(data, &mut walk, &mut scanner, &mut budget, &mut result)
@@ -1225,7 +1283,7 @@ pub fn read_wire_with_keys<'a>(
         segment.end_offset = item.end;
         segment.items.push(item);
     }
-    result.stop = result.stop.or_else(|| walk.item_limit());
+    result.stop = result.stop.or_else(|| walk.stop());
     result
         .segments
         .push(segment.finish(data, capacity, keys, &mut budget));
