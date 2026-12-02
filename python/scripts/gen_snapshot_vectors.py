@@ -200,7 +200,8 @@ omitted row), `replaced-page` and `replaced-manifest` (`failed/identity`), \
 `unsupported-audience.bin` are objects with a \
 changed manifest, and `snapshot-6x16.bin` is a snapshot with the layout `[6, 16]`. \
 Cases: one `unsupported` case for each reason (`version`, `projection`, `audience`, \
-`order`, `pattern`), `capacity-block`, `capacity-blocks`, `capacity-manifest`, \
+`order`, `pattern`), query block limits of zero, one, three and four (the last \
+admits the complete hit), `capacity-block`, `capacity-manifest`, \
 `capacity-page` (`incomplete` with the missing reason `capacity`), \
 `withheld-manifest`, and \
 `truncated-block`, `stale-block` and `other-layout-block` (`failed/identity`), \
@@ -226,9 +227,6 @@ section 6.
 - The proposal names a snapshot identity, a dataset digest and a projection (`law`, \
 `variant`) but no single projection identity. `snapshot-external.json` records the \
 tuple of the law, the variant, the audience and the dataset digest as that identity.
-- The case `capacity-blocks` counts the manifest among the blocks obtained, because \
-4.1 calls it a block and section 8 bounds the blocks read after the trailer by \
-`blocks_per_query`; step 3 does not restate that the manifest counts.
 - The evidence of `unsupported` and `failed` is the blocks obtained and verified \
 before the procedure stopped. The manifest counts once it has passed its identity \
 and the array check of step 2, so the manifest of `unsupported-version` and of \
@@ -595,6 +593,11 @@ class Capacity:
     bytes_per_block: int | None = None
     blocks_per_query: int | None = None
 
+    def admits(self, length: int, obtained: int) -> bool:
+        return (self.bytes_per_block is None or length <= self.bytes_per_block) and (
+            self.blocks_per_query is None or obtained < self.blocks_per_query
+        )
+
 
 class Stop(Exception):
     """The procedure ends with this result (`unsupported` or `failed`)."""
@@ -771,10 +774,7 @@ def run(
     if end is None:
         return unobtained
     manifest_offset, manifest_length = parse_trailer(end, total)
-    if (
-        capacity.bytes_per_block is not None
-        and manifest_length > capacity.bytes_per_block
-    ):
+    if not capacity.admits(manifest_length, obtained=0):
         return (RESULT_INCOMPLETE, (), ((pin, MISSING_CAPACITY),), ())
     data = reader.get(manifest_offset, manifest_length, pin)
     if data is None:
@@ -830,13 +830,7 @@ def run(
     while frontier:
         below: list[tuple[Value, Value | None, Value | None, int]] = []
         for (identity, offset, length), lower, upper, level in frontier:
-            if (
-                capacity.bytes_per_block is not None
-                and length > capacity.bytes_per_block
-            ) or (
-                capacity.blocks_per_query is not None
-                and obtained + 1 > capacity.blocks_per_query
-            ):
+            if not capacity.admits(length, obtained):
                 missing.append((identity, MISSING_CAPACITY))
                 continue
             data = reader.get(offset, length, identity)
@@ -2092,6 +2086,37 @@ def outcomes_entry(source: Source, snapshot: Snapshot) -> tuple[Files, object]:
     )
     if len(manifest.data) >= len(root.data):
         raise ValueError("the manifest must be shorter than the root")
+    for limit, label, note, outcome in (
+        (
+            0,
+            "zero-blocks",
+            "Only the trailer is read. The pin is missing for capacity.",
+            "incomplete/capacity",
+        ),
+        (
+            1,
+            "one-block",
+            "The manifest verifies. The root is missing for capacity.",
+            "incomplete/capacity",
+        ),
+        (
+            4,
+            "four-blocks",
+            "The manifest, root and two deciding pages fit exactly.",
+            "exact",
+        ),
+    ):
+        cases_out.append(
+            query_case(
+                snapshot.data,
+                manifest.identity,
+                label,
+                note,
+                slots_b,
+                capacity=Capacity(blocks_per_query=limit),
+                expect=outcome,
+            )
+        )
     cases_out.append(
         query_case(
             snapshot.data,

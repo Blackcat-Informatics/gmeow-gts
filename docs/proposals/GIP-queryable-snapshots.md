@@ -277,7 +277,8 @@ with the outcome `failed`.
    as the one missing block with the reason `withheld`, and no evidence. The transcript records that request as the suffix
    range of 33 bytes with `served` false and no resolved offset, since the reader does not learn the offset. When they are not a trailer of 4.4, or the manifest range does not end at the first byte
    of the trailer, the outcome is `failed` with the reason `trailer` and no block.
-2. MANIFEST. When the manifest range is longer than `bytes_per_block`, the manifest is not requested: the outcome is
+2. MANIFEST. The manifest is the first block charged to `blocks_per_query`. When that limit is zero or the manifest range
+   is longer than `bytes_per_block`, the manifest is not requested. The outcome is
    `incomplete` with no row, the pin as the one missing block with the reason `capacity`, and no evidence. Otherwise obtain
    the manifest range. When the reader cannot obtain it, the outcome is `incomplete` with no row, the pin as the one missing
    block with the reason `withheld`, and no evidence. Verify its `identity` (step 4), then check only
@@ -407,6 +408,9 @@ names its expected outcome:
 | `hostile` | snapshots whose blocks all verify against their own identities and are not the construction (a false fence, a false count, an omitted row, a non-deterministic block), a bad trailer, and a holder that replaces a block | each is `not certified` against the source; a query that meets a false fence or count is `failed` with `fence` or `count`, one that does not is `exact` (an omitted row always is); a non-deterministic block is `failed` with `structure`, a replaced page or manifest `failed` with `identity`, a trailer with another tag or a manifest range that does not end at the trailer `failed` with `trailer` |
 | `outcomes` | `unsupported` for each reason, `incomplete` with the missing reason `capacity` for a block over `bytes_per_block` and for a manifest over `bytes_per_block` and for a query over `blocks_per_query`, a withheld manifest, and a truncated, a stale and an other-layout block, and a manifest whose variant is not a uint (`failed` with `structure`) | `version`, `projection`, `audience`, `order`, `pattern`; `capacity` of the root, of a page and of the fourth block; the pin as the one missing block; `failed` with `identity` for the truncated, the stale and the other-layout block, and `failed` with `structure` for the non-uint variant |
 
+For the public hit, `zero-blocks` stops at the trailer, `one-block` obtains the manifest, and `four-blocks` obtains both
+deciding pages and returns the exact rows. The `capacity-block` case admits the manifest at its exact byte length.
+
 Step 4 checks only the blocks that a query visits. The three undetected cases (a false fence, a false count and an omitted row)
 pass every check for the query they record, and only certification against the source (4.7) finds the false snapshot. The
 vectors leave out no case that the text decides. The index of the vectors records each gap that remains.
@@ -429,7 +433,8 @@ it adds a CBOR layout that a reader decodes from an untrusted holder.
   writer is trusted only through the pin or a certification: step 4 detects a fence, row or count that contradicts the
   blocks a reader holds, and certification (4.7) detects one that is consistent with them and false against the source.
   How a caller comes to trust a pin is a non-goal of this proposal.
-- RESOURCES. A reader reads a fixed trailer, then at most `blocks_per_query` blocks of at most `bytes_per_block` bytes each.
+- RESOURCES. The fixed trailer is outside both limits. Starting with the manifest, a reader obtains at most
+  `blocks_per_query` blocks of at most `bytes_per_block` bytes each. Both limits are inclusive.
   The deciding pages of a served pattern are contiguous: the pages that hold a match and at most one page before them,
   at most `ceil(m / page_rows) + 2` pages for `m` matches, and exactly one page when nothing matches. The deciding
   directories are the ancestors of those pages.

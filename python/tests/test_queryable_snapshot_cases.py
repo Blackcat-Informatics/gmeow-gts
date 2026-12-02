@@ -91,7 +91,7 @@ def test_recorded_result_is_what_the_procedure_gives(name: str, case: Any) -> No
     order, slots = cbor2.loads(bytes.fromhex(case["query"]["pattern"]))
     bound = tuple(None if s == [1] else GEN.freeze(s[1]) for s in slots)
     capacity = read.get("capacity", {})
-    result, evidence, _ = GEN.query(
+    result, evidence, requests = GEN.query(
         (VECTORS / case["input_file"]).read_bytes(),
         bytes.fromhex(read["pin"]),
         order,
@@ -110,11 +110,38 @@ def test_recorded_result_is_what_the_procedure_gives(name: str, case: Any) -> No
     if "outcome" in case:
         assert GEN.outcome_name(result) == case["outcome"]
     transcript = case["transcript"]
+    assert [(r.offset, r.length, r.served) for r in requests] == [
+        (*r["range"], r["served"]) for r in transcript
+    ]
     assert transcript[0]["http_range"] == f"bytes=-{TRAILER_LENGTH}"
     if case.get("outcome") == "failed/identity":
         rejected = result[1][1].hex()
         assert transcript[-1]["served"] and transcript[-1]["block"] == rejected
         assert rejected not in recorded_evidence
+
+
+def test_capacity_stops_before_the_first_unadmitted_block() -> None:
+    """A capacity refusal records the deciding block without fetching its range."""
+    boundary = cases("outcomes")
+    complete = cases("")["hit"]
+    for label, obtained in (
+        ("zero-blocks", 0),
+        ("capacity-manifest", 0),
+        ("one-block", 1),
+        ("capacity-block", 1),
+    ):
+        case = boundary[label]
+        assert case["transcript"] == complete["transcript"][: 1 + obtained]
+        evidence = complete["evidence"][:obtained]
+        missing = bytes.fromhex(complete["evidence"][obtained]["identity"])
+        assert cbor2.loads(bytes.fromhex(case["result"])) == [
+            3,
+            [],
+            [[missing, 2]],
+            [bytes.fromhex(e["identity"]) for e in evidence],
+        ]
+    assert boundary["four-blocks"]["transcript"] == complete["transcript"]
+    assert boundary["four-blocks"]["result"] == complete["result"]
 
 
 def test_two_layouts_share_the_dataset_and_differ_in_identity() -> None:
