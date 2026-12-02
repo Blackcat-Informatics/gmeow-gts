@@ -89,9 +89,8 @@ that result. An `incomplete` result names the consulted scans, its transcript.
 
 The join of `A` and `B` holds the merge of every compatible pair.
 
-- When the left side is `exact` with no solution, the join is `exact` with no solution. That side alone decides it, even
-  when the other side is partial, and the right side is not read. When only the right side is `exact` with no solution,
-  the left side is read first and the result is `exact` with no solution, decided by the right side.
+- When either operand is `exact` with no solution, the join is `exact` with no solution. That operand proves the empty
+  join by itself, even when the other operand is partial, subject to the failures of the scans consulted.
 - When both sides are `exact`, the join is `exact`, decided by both. It can be empty: an EMPTY EXACT JOIN.
 - Otherwise the join is `incomplete`. Its observed solutions are the join of the observed solutions of the sides.
 
@@ -121,7 +120,7 @@ A boolean question asks whether an expression has a solution.
 
 - When the expression has an observed solution, the answer is `exact` true. One verified witness proves a positive answer,
   so a partial scan that holds a witness decides it, and the reader need not read further rows or unrelated scans. The
-  deciding scan is the one that supplied the witness.
+  deciding evidence is the proof of that solution.
 - When the expression is `exact` with no solution, the answer is `exact` false.
 - Otherwise the answer is `incomplete` and gives no value.
 
@@ -158,8 +157,8 @@ binding. The two kinds of assertion have different proofs, and a reader reports 
   is exact) is proved only by the operator's completeness proof, which never rests on a partial scan having no solution.
 
 A compound witness is a DERIVATION, not necessarily one scan: a positive assertion is proved by the proof of a verified solution
-(PROOF OF A SOLUTION), which may name several scans. A negative assertion is proved by the operator's own completeness proof: a
-complete scan with no solution, or every scan the operator relies on complete. An exact outer set, filter or count can be proved
+(PROOF OF A SOLUTION), which may name several scans. A negative assertion is proved by the operator's own completeness proof, which
+establishes completeness by the relevant operator law of section 3. An exact outer set, filter or count can be proved
 with a partial inner positive witness, because the operator's completeness proof does not need the inner scan to be complete. A
 nested negative witness carries its inner absence proof.
 
