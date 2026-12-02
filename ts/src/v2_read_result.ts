@@ -319,8 +319,12 @@ export interface Limits {
     labelledBytesPerRead: bigint;
 }
 
-/** The capacity of a read: the limits and the number of items per read, and the access. */
+/**
+ * The capacity of a read: the limits, the cryptographic credit of the work budget, the
+ * number of items per read, and the access. `labellingUnits` is the labelling credit.
+ */
 export interface Capacity extends Limits {
+    cryptographicUnits: bigint;
     itemsPerRead: bigint;
     access: Access;
 }
@@ -586,18 +590,19 @@ function readLimits(value: Tree, name: string): Limits {
 }
 
 function readCapacity(value: Tree): Capacity {
-    const f = items(value, "capacity", 10);
+    const f = items(value, "capacity", 11);
     return {
         storedBytesPerFrame: uint(f[0], "capacity"),
         decodedBytesPerFrame: uint(f[1], "capacity"),
         labellingUnits: uint(f[2], "capacity"),
-        labelledLines: uint(f[3], "capacity"),
-        decodedBytesPerRead: uint(f[4], "capacity"),
-        itemsPerRead: uint(f[5], "capacity"),
-        rebuiltBytesPerRead: uint(f[6], "capacity"),
-        formedBytesPerRead: uint(f[7], "capacity"),
-        labelledBytesPerRead: uint(f[8], "capacity"),
-        access: enumeration(f[9], "capacity.access", ACCESS),
+        cryptographicUnits: uint(f[3], "capacity"),
+        labelledLines: uint(f[4], "capacity"),
+        decodedBytesPerRead: uint(f[5], "capacity"),
+        itemsPerRead: uint(f[6], "capacity"),
+        rebuiltBytesPerRead: uint(f[7], "capacity"),
+        formedBytesPerRead: uint(f[8], "capacity"),
+        labelledBytesPerRead: uint(f[9], "capacity"),
+        access: enumeration(f[10], "capacity.access", ACCESS),
     };
 }
 
@@ -997,6 +1002,7 @@ function writeCapacity(c: Capacity): Tree {
         c.storedBytesPerFrame,
         c.decodedBytesPerFrame,
         c.labellingUnits,
+        c.cryptographicUnits,
         c.labelledLines,
         c.decodedBytesPerRead,
         c.itemsPerRead,

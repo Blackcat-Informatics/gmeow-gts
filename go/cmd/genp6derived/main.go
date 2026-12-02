@@ -27,6 +27,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -361,6 +362,7 @@ type capacity struct {
 	StoredBytesPerFrame  uint64 `json:"stored_bytes_per_frame"`
 	DecodedBytesPerFrame uint64 `json:"decoded_bytes_per_frame"`
 	LabellingUnits       uint64 `json:"labelling_units"`
+	CryptographicUnits   uint64 `json:"cryptographic_units"`
 	LabelledLines        uint64 `json:"labelled_lines"`
 	DecodedBytesPerRead  uint64 `json:"decoded_bytes_per_read"`
 	ItemsPerRead         uint64 `json:"items_per_read"`
@@ -372,6 +374,7 @@ type capacity struct {
 
 var wholeCapacity = capacity{
 	StoredBytesPerFrame: 67108864, DecodedBytesPerFrame: 67108864, LabelledLines: 67108864,
+	LabellingUnits: math.MaxUint64, CryptographicUnits: math.MaxUint64,
 	DecodedBytesPerRead: 68719476736, ItemsPerRead: 67108864,
 	RebuiltBytesPerRead: 137438953472, FormedBytesPerRead: 137438953472, LabelledBytesPerRead: 137438953472,
 	Access: "whole",
