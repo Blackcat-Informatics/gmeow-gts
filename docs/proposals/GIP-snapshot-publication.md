@@ -9,7 +9,8 @@ The [registry proposal](GIP-snapshot-registry.md) specifies the assigned shapes 
 ## Inputs and identity
 
 **QD-1.** The caller supplies an immutable public object extent, an exact range operation, and limits on requests,
-physical bytes per request and per operation, and decoded bytes per frame and per operation. A reader MUST
+physical bytes per request and per operation, encoded bytes per frame, decoded bytes per frame and per operation,
+and newly fetched role-2 blocks per query. A reader MUST
 account for every physical source used. A selector names a state, projected dataset or explicit layout manifest
 and a projection variant. An omitted selector chooses the publication's default. A trusted publication pin names
 the P5 commit of the final publication segment. An externally authenticated prefix length permits historical lookup.
@@ -109,6 +110,24 @@ logical ranges, attempted bytes, verified frames and decoded work are distinct q
 a refused request (`capacity`), a withheld extent (`withheld`), a short, stale or substituted identity (`identity`),
 an invalid relative address (`extent`), malformed authenticated structure (`structure`) or a wrong binding (`selector`).
 A conforming host may group or cache reads while preserving these evidence and capacity rules.
+
+**QD-7.** Admit every newly fetched role-2 block against `blocks_per_query` before issuing its first request.
+This includes selector pages, the manifest itself and each located family or shard block. Count each attempted
+fetch, including a withheld response. An inline family is already in its manifest. Reusing a previously verified
+block under its matching role, pin and lengths consumes no new block allowance. Record the origin of reused
+evidence. Admission of a referenced frame checks its encoded extent and declared decoded length even when a
+transport assembles it from smaller physical requests. Apply the physical and decode limits to each enclosing
+transport unit as well. No refused direct read consumes a request, block slot or decode work.
+
+The locator and closing segment consume physical requests and bytes when fetched. The closing root consumes
+decoded capacity when checked. Once the item boundaries inside the bounded close are known, admit the actual
+encoded sizes of both its snapshot root and its P5 commit before verifying the root identity or decoding its
+payload. Those bootstrap items carry no role-2 blocks. A previously checked close supplies
+the same manifest reference without further I/O. At a block allowance of zero a cold default lookup may establish
+the publication but cannot fetch its manifest. At one it may establish the manifest but cannot fetch a located
+deciding child. Report `incomplete/capacity`, the expected identity when known and previously verified evidence.
+A physical request limit of zero also precludes a cold suffix request. The [budget cases](../../vectors/v2/proposals/snapshot-budget/INDEX.md)
+give the exact traces and equality boundaries for fresh and reused evidence.
 
 ## Declared P4 objects
 
