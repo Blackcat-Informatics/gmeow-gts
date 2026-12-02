@@ -30,6 +30,14 @@ export class HeaderError extends Error {
 /** The registry code of the BLAKE3-256 hash. */
 export const BLAKE3_256 = 1n;
 
+/** P6 §1 compares the shortest encoded record through the first 3373 value octets. */
+export function signatureOrderKey(
+    record: Uint8Array,
+    valueLength: number,
+): Uint8Array {
+    return record.subarray(0, record.length - Math.max(0, valueLength - 3373));
+}
+
 /** The largest value the head of a code can carry. */
 const U64_MAX = (1n << 64n) - 1n;
 
