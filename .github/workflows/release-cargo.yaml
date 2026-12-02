@@ -96,6 +96,6 @@ jobs:
         working-directory: rust
         # cargo publish expects CARGO_REGISTRY_TOKEN; this value is the
         # short-lived Trusted Publishing token from crates.io, not a repo secret.
-        run: cargo publish --locked --no-verify
+        run: cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
