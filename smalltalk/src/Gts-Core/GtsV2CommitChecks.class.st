@@ -124,7 +124,7 @@ GtsV2CommitChecks >> observe: event rowsDo: rows classifiedFindingsDo: aBlock [
 					tailPosition := position.
 					tailOffset := event offset ].
 				tailFrames := tailFrames + 1 ] ].
-	(event frameType = 14 and: [ event problem isNil and: [ event frame content size <= (1 bitShift: 26) and: [ event payload state ~= #unchecked or: [ event payload reason = 'unknown_codec' ] ] ] ]) ifTrue: [
+	(event frameType = 14 and: [ event problem isNil and: [ event frame content size <= (1 bitShift: 26) and: [ event payload state ~= #unchecked or: [ event payload reason ~= 'stored_size' ] ] ] ]) ifTrue: [
 		validCommit := self check: event frame content link: event link findingsDo: aBlock ].
 	identifier ifNotNil: [
 		range add: identifier.
