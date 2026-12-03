@@ -45,6 +45,12 @@ Pass the input and the held keys to `gmeow_gts::v2::reader::read_wire_with_keys`
 
 Two signers sign one subject. The post-quantum half of the first signer joined to the classical half of the second signer is invalid under the key of the first signer, with the classical reason, while the first signer's own two halves are valid.
 
+**Signature records are ordered by their first 3373 value octets.** A difference at octet 3373 decides the order of two records of one signer. Records whose values agree over the first 3373 octets have equal order keys, so a frame that holds them is malformed as `unordered_or_repeated`, whatever follows octet 3373.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_frame::signature_order_includes_only_the_first_3373_value_octets -->
+
+**Algorithm and key decisions precede length checks.** Steps 1 to 3 of P6 6.2 run before the lengths are checked: an unknown algorithm is unverified, an absent key is `key_not_held`, and a held key that is inconsistent with its identifier is `key_mismatch`.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths -->
+
 ## Constraints
 
 - A composite value is the post-quantum half followed by the classical half, and both halves are checked over one representative of the subject.
@@ -56,13 +62,13 @@ Checking the classical half first and requiring both halves keeps the composite 
 
 ## Verification
 
-One vector test reads the `composite-halves` vectors, in which the halves of two valid composites over one subject are swapped, and checks the invalid status and the classical reason. One vector test reads a composite signature with only the Ed25519 half of its key held and checks the unverified status and the `key_not_held` reason.
+A vector test reads the `composite-halves` vectors, in which the halves of two valid composites over one subject are swapped, and checks the invalid status and the classical reason. A vector test reads a composite signature with only the Ed25519 half of its key held and checks the unverified status and the `key_not_held` reason. A frame test reads the `sig-order-prefix` vectors at octets 3373 and 3374, and a vector test reads the algorithm and key cases with their lengths.
 
 <!-- raf:generated:verification-matrix -->
 | Item | Kind | Section |
 | --- | --- | --- |
-| `gmeow_gts::test_crate::v2_frame::signature_order_includes_only_the_first_3373_value_octets` | test | [Verification](#verification) |
-| `gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths` | test | [Verification](#verification) |
+| `gmeow_gts::test_crate::v2_frame::signature_order_includes_only_the_first_3373_value_octets` | test | [Examples](#examples) |
+| `gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths` | test | [Examples](#examples) |
 | `gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half` | test | [Contract](#contract), [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::the_classical_half_of_a_composite_key_alone_does_not_hold_the_composite_key` | test | [Contract](#contract) |
 | `gmeow_gts::v2::reader::read_wire_with_keys` | doctest | [Usage](#usage) |
