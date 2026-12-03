@@ -153,8 +153,8 @@ serde_json = { workspace = true }
 # index does not compile on macOS, so the gates build and run on every other
 # target; they judge the sources, which do not differ by target.
 [target.'cfg(not(target_os = "macos"))'.dev-dependencies]
-raf-census = "=0.9.0"
-raf-workplan = "=0.9.0"
+raf-census = "=0.10.0"
+raf-workplan = "=0.10.0"
 
 # Versions shared by more than one member are declared once, here.
 [workspace.dependencies]
