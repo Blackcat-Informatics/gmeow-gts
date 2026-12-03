@@ -9,7 +9,7 @@ import (
 )
 
 // TestCosignAddSignatureIsWrittenByteForByte rebuilds P6/cosign-add-signature.bin: the ordinary
-// frames of the stored file, then one commit signed by the keys of seed 20..3f and seed 00..1f.
+// frames of the stored file, then one commit signed by composite keys A and B.
 // The commit carries two signatures, the one the first commit of the file held and a second one
 // added by the same frame. P6/cosign-remove-signature.two-signatures.bin, the input from which a
 // signature is removed, is the same written segment.
@@ -29,7 +29,7 @@ func TestCosignAddSignatureIsWrittenByteForByte(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := writer.CommitSigned(keyA, keyB); err != nil {
+	if _, err := writer.CommitSignedWith(keyA, keyB); err != nil {
 		t.Fatal(err)
 	}
 	got := writer.Bytes()

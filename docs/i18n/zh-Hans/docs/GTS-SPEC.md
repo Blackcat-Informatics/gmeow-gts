@@ -26,6 +26,7 @@ GTS 将 RDF 数据集及其二进制附件保存在一个可追加写入的文�
 - [P8 — 密封](../../../v2/P8.md)
 - [P9 — 转换](../../../v2/P9.md)
 - [P10 — 可查询快照](../../../v2/P10.md)
+- [P11 — 精确字节认证与存档证据续期](../../../v2/P11.md)
 - [L1 — 空白节点的规范标记](../../../v2/L1.md)
 
 配置文件 · [dist](../../../v2/PF-dist.md) · [evidence](../../../v2/PF-evidence.md) · [stream](../../../v2/PF-stream.md) · [bundle](../../../v2/PF-bundle.md) · [files](../../../v2/PF-files.md) · [container](../../../v2/PF-container.md)

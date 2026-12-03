@@ -131,26 +131,6 @@ func TestCompositeCraftedFilesAreDerivedFromTheWriter(t *testing.T) {
 		long = append(long[:valueStart+3373], append([]byte{0}, long[valueStart+3373:]...)...)
 		compareDerivedComposite(t, long, "composite-length-3374.bin")
 	})
-	t.Run("cosign-two-algorithms.bin", func(t *testing.T) {
-		// The honest blob, then a commit signed by the composite key and by the Ed25519 key of
-		// seed 00..1f, which is an input.
-		_, edKey := recoveredKeys()
-		signer, err := NewEd25519Key(edKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writer, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.CommitSignedWith(key, signer); err != nil {
-			t.Fatal(err)
-		}
-		compareDerivedComposite(t, writer.Bytes(), "cosign-two-algorithms.bin")
-	})
 	t.Run("sign-composite-reproduce", func(t *testing.T) {
 		// Inputs: the header identifier 00..1f and the frame identifier 20..3f of the subject. The
 		// value is the composite signature of the message of that subject, made deterministically.

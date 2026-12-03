@@ -538,15 +538,15 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
 
 ### FX-040 Explicit deterministic signing
 
-- Input: one fixed composite key in the explicit deterministic writer mode, one fixed `ed25519` key and one subject: a frame
+- Input: one fixed composite key in the explicit deterministic writer mode and one subject: a frame
   identifier, with the header identifier of its segment, as the worked example "The subject and its bytes" of `P6` forms one.
-  Each of two writers makes the signature twice with each key.
-- Result: four equal signature values for each key. The ML-DSA half is the output of the deterministic variant of FIPS 204,
+  Each of two writers makes the signature twice with the key.
+- Result: four equal signature values. The ML-DSA half is the output of the deterministic variant of FIPS 204,
   with `rnd` of 32 zero bytes. A writer that is given the signature a second time for the same frame leaves its `signatures`
   list unchanged.
 - Rule: `P6`, "Signing"; "Co-signing and pinning" (no signature equal to one already present).
-- Corpus: none is the case. The nearest are `P6/sign-ed25519-reproduce` and `P6/sign-composite-reproduce`, which record the
-  signature value for a subject of their own.
+- Corpus: none is the case. The nearest is `P6/sign-composite-reproduce`, which records the
+  signature value for its stated subject.
 
 ### FX-041 A hedged signature verifies
 

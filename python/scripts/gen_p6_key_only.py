@@ -9,7 +9,7 @@ is the composite key identifier, so no held key has it: the verifier reports
 
 The read record is built from `composite-honest.json`: its readers, registry version,
 profiles, capacity and marks are kept; the trusted key is the composite key identifier;
-the held key is the Ed25519 key identifier over the last 32 bytes of the composite
+the held key identifier uses algorithm 2 and only the last 32 bytes of the composite
 public key. Its `read_result` file element is recomputed by `gen_p6_read_results.py`.
 
 Usage, from `python/`:
@@ -35,7 +35,6 @@ from gts.v2.signatures import key_identifier
 P6_DIR = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P6"
 NAME = "composite-ed25519-key-only"
 ALGORITHM_COMPOSITE = 2
-ALGORITHM_ED25519 = 1
 MLDSA65_KEY_LENGTH = 1952
 COMPOSITE_KEY_LENGTH = 1984
 
@@ -59,14 +58,14 @@ def build_case() -> dict:
     if trusted != [composite_id]:
         raise ValueError("composite-honest.json does not trust its composite key")
     ed25519_key = composite_key[MLDSA65_KEY_LENGTH:]
-    ed25519_id = key_identifier(ALGORITHM_ED25519, ed25519_key)
+    truncated_id = key_identifier(ALGORITHM_COMPOSITE, ed25519_key)
     case = {
         "label": "",
         "input_file": "composite-honest.bin",
         "capacity": honest["capacity"],
         "read": {
             "trusted_keys": [composite_id.hex()],
-            "held_keys": [[ed25519_id.hex(), ALGORITHM_ED25519, ed25519_key.hex()]],
+            "held_keys": [[truncated_id.hex(), ALGORITHM_COMPOSITE, ed25519_key.hex()]],
         },
         "read_result": cbor2.dumps(
             [
@@ -75,7 +74,7 @@ def build_case() -> dict:
                 record[2],
                 record[3],
                 record[4],
-                [[composite_id], [[ed25519_id, ALGORITHM_ED25519, ed25519_key]]],
+                [[composite_id], [[truncated_id, ALGORITHM_COMPOSITE, ed25519_key]]],
                 record[6],
             ],
             canonical=True,

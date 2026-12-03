@@ -11,17 +11,12 @@ import (
 	"testing"
 )
 
-// TestEd25519HonestIsWrittenByteForByte rebuilds the corpus file P6/ed25519-honest.bin: its
-// header, its blob frame and its commit signed with the key of seed 00..1f. The writer's bytes
+// TestCompositeCommitIsReproduced rebuilds the corpus file P6/auth-all.bin: its
+// header, its blob frame and its commit signed with composite key B. The writer's bytes
 // must equal the stored file, which the verifier also accepts.
-func TestEd25519HonestIsWrittenByteForByte(t *testing.T) {
-	stored := vectorBytes(t, "ed25519-honest.bin")
-	seed := make([]byte, ed25519.SeedSize)
-	for i := range seed {
-		seed[i] = byte(i)
-	}
-	key := ed25519.NewKeyFromSeed(seed)
-
+func TestCompositeCommitIsReproduced(t *testing.T) {
+	stored := vectorBytes(t, "auth-all.bin")
+	_, key := recoveredKeys()
 	writer, err := NewSegmentWriter(SegmentOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +47,7 @@ func TestEd25519HonestIsWrittenByteForByte(t *testing.T) {
 	if _, err := writer.Append(9, content, payload); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.CommitSigned(key); err != nil {
+	if _, err := writer.CommitSignedWith(key); err != nil {
 		t.Fatal(err)
 	}
 	got := writer.Bytes()
@@ -67,15 +62,13 @@ func TestEd25519HonestIsWrittenByteForByte(t *testing.T) {
 }
 
 // honestSegmentFiles are the P6 input files that hold the honest segment of
-// TestEd25519HonestIsWrittenByteForByte unchanged. Their cases read it with other declared
-// inputs, such as the held and trusted keys, or check another value of it; auth-commit-valid
-// repeats the read of ed25519-honest.
+// TestCompositeCommitIsReproduced unchanged. Their cases read it with other declared
+// inputs, such as the held and trusted keys, or check another value of the same segment.
 var honestSegmentFiles = []string{
 	"auth-all.bin",
 	"auth-commit-valid.bin",
 	"auth-untrusted.bin",
 	"cov-simple.bin",
-	"ed25519-honest-reproduce.bin",
 	"key-held-not-trusted.bin",
 	"key-held-order.bin",
 	"key-mismatch-algorithm.bin",
@@ -90,16 +83,13 @@ var honestSegmentFiles = []string{
 // TestAppendSignedRefusesATransparentFrame: a transparent frame carries no signature (P6-3), so
 // the writer refuses to sign one and writes nothing.
 func TestAppendSignedRefusesATransparentFrame(t *testing.T) {
-	_, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, key := recoveredKeys()
 	writer, err := NewSegmentWriter(SegmentOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	before := writer.Bytes()
-	if _, err := writer.AppendSigned(parityType, nil, nil, key); err == nil || !strings.Contains(err.Error(), "P6-3") {
+	if _, err := writer.AppendSignedWith(parityType, nil, nil, key); err == nil || !strings.Contains(err.Error(), "P6-3") {
 		t.Fatalf("a transparent frame was not refused by P6-3: %v", err)
 	}
 	if !bytes.Equal(writer.Bytes(), before) {
@@ -110,17 +100,17 @@ func TestAppendSignedRefusesATransparentFrame(t *testing.T) {
 // TestSignaturesOfTwoKeysAreWrittenInOneOrder: the records of two keys are written in ascending
 // bytewise order of their encodings (P6-52), whatever order the caller gives the keys.
 func TestSignaturesOfTwoKeysAreWrittenInOneOrder(t *testing.T) {
-	first := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
-	second := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x02}, ed25519.SeedSize))
+	first := fixtureKey(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
+	second := fixtureKey(bytes.Repeat([]byte{0x02}, ed25519.SeedSize))
 	// A blob content record: [digest of its unit, [1]].
 	content := append(append([]byte{0x82, 0x58, 0x20}, bytes.Repeat([]byte{0x07}, 32)...), 0x81, 0x01)
 	payload := []byte("ab")
-	written := func(keys ...ed25519.PrivateKey) []byte {
+	written := func(keys ...SigningKey) []byte {
 		writer, err := NewSegmentWriter(SegmentOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := writer.AppendSigned(9, content, payload, keys...); err != nil {
+		if _, err := writer.AppendSignedWith(9, content, payload, keys...); err != nil {
 			t.Fatal(err)
 		}
 		return writer.Bytes()
@@ -225,7 +215,6 @@ func TestWriterBoundarySigningFailureWritesNothing(t *testing.T) {
 func TestZeroValueKeysAreRefusedNotPanicked(t *testing.T) {
 	for name, key := range map[string]SigningKey{
 		"nil":                nil,
-		"zero ed25519 key":   Ed25519Key{},
 		"zero composite key": CompositeKey{},
 	} {
 		t.Run(name, func(t *testing.T) {

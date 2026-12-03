@@ -206,7 +206,7 @@ private fun readSignatures(item: CborField, newer: Boolean): List<SignatureRecor
         val record = signatures.next()
         val fields = record.fields(3)
         val algorithm = fields.next().uint()
-        if (algorithm == 0uL || (!newer && algorithm > 2uL)) malformed("unregistered_value")
+        if (algorithm < 2uL || (!newer && algorithm > 2uL)) malformed("unregistered_value")
         val keyId = fields.next()
         val keyIdStart = keyId.bytes(32)
         val value = fields.next()

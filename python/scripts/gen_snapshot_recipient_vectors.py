@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any
 
 import cbor2
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
 
 import gen_native_snapshot_vectors as native
+from _fixture_composite import FixtureCompositeKey
 from _snapshot_frames import (
     AUTHORITY,
     HEADER,
@@ -164,13 +164,13 @@ def terms(names: list[str], base: int) -> tuple[list[object], bytes]:
     )
 
 
-def signed_statement(statement: list[Any], key: Ed25519PrivateKey) -> bytes:
+def signed_statement(statement: list[Any], key: FixtureCompositeKey) -> bytes:
     raw = snapshot_frame(opener(), AUTHORITY, statement)
     frame = decode_frame(raw, registry_version=REGISTRY)
     issuer = statement[2]
-    signature = key.sign(signature_message(1, issuer, opener(), frame.identifier))
+    signature = key.sign(signature_message(2, issuer, opener(), frame.identifier))
     assert raw[-1:] == b"\x80"
-    signed = raw[:-1] + cbor2.dumps([[1, issuer, signature]])
+    signed = raw[:-1] + cbor2.dumps([[2, issuer, signature]])
     tree = RangeAccumulator(opener())
     tree.append(frame.identifier)
     return (
@@ -207,9 +207,9 @@ def fixture() -> tuple[dict[str, bytes], dict[str, Any]]:
     keys_setup = publication.key("R")
     block = publication.sealed("R", 11, [], bytes(manifest.stored_payload))
     first_use = block
-    key = Ed25519PrivateKey.from_private_bytes(bytes([106]) * 32)
-    pubkey = key.public_key().public_bytes_raw()
-    issuer = key_identifier(1, pubkey)
+    key = FixtureCompositeKey(bytes([105]) * 32 + bytes([106]) * 32)
+    pubkey = key.public_bytes()
+    issuer = key_identifier(2, pubkey)
     statement = [
         "gts2 recipient snapshot derivation",
         1,

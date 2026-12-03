@@ -9,7 +9,7 @@ and their verification.
 | [Signed inputs](materials.json) | built and matches | Direct P6 signatures on native authority frames, complete segments and public keys |
 
 `python/scripts/gen_snapshot_authority_vectors.py` reproduces the signed inputs and checksums. The generator
-uses three deterministic Ed25519 fixture keys. The signed-input file provides the public keys as raw hex.
+uses three deterministic ML-DSA-65 + Ed25519 fixture keys and OpenSSL 3.5 or newer. The signed-input file provides the public keys as raw hex.
 Treat all three public keys as held and trusted. Apply the derivation and release grants separately.
 The caller associates the recorded history with `source_file` and its appended segment. All cases request
 the public audience, visible projection and coverage of all projected quads, empty graphs and advertised scan orders.

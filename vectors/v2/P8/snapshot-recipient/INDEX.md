@@ -7,7 +7,7 @@ the private publication and its disclosure, authority and confinement rules. The
 | --- | --- | --- |
 | [snapshot-recipient/hidden-suppression](cases.json) | derived from the text | Named source availability, complete visible rows, audience grants and cache isolation |
 | [Source](source.bin) | built and matches | Public source commit, sealed analysis and a later sealed suppression of a public row |
-| [Publication](publication.bin) | built and matches | Private inline native manifest, directly signed enclosed authority, private bootstrap root and ciphertext commit |
+| [Publication](publication.bin) | built and matches | Private inline native manifest, enclosed authority signed with the P6 composite, private bootstrap root and ciphertext commit |
 | [Fixture inputs](materials.json) | built and matches | Three test segment keys, source selectors, private bootstrap and delegated certifier |
 
 Read [the checker](../../../../python/tests/test_snapshot_recipient.py) against the frozen inputs.

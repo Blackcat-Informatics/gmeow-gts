@@ -4,10 +4,11 @@ This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPE
 
 ## What it holds
 
-One directory for each part that has vectors (`P1` to `P10`) and one for each of the six profile documents. The vectors of the
+One directory for each part that has vectors (`P1` to `P11`) and one for each of the six profile documents. The vectors of the
 labelling text `L1` stand in `P3`. Each directory has an `INDEX.md` that lists its entries.
 
 To enumerate the entries, read every path ending in `.json` in `SHA256SUMS`, expanding any packed file as described below.
+For P11, use the [certification suite index](P11/INDEX.md) for signed files, trust grants and negative cases.
 For P10, use the [snapshot suite index](P10/INDEX.md) for query-specific inputs and results. For P1 through P9 and the profiles,
 use the `name` field to look up the entry in its part's index. Resolve a case's `input_file` relative to the part directory.
 For example, the description `P7/read/value-after-term.json` names `read/value-after-term.same-segment.bin` within `P7`.
@@ -87,11 +88,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,396 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,352 files.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is: 6,312 files.
+A file of at most 1 MiB stands here as it is: 6,268 files.
 
 A larger input that compresses to at most 1 MiB stands here as `<name>.bin.zst`, a Zstandard frame of the input: 53 files,
 listed in `PACKED.md` with their expanded size and SHA-256. Expand one with `zstd -d` before use.

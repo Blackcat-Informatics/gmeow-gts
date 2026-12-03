@@ -74,6 +74,32 @@ judged. `encode_secure_acceptance` produces the normative result record.
 
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.
 
+## Verify a certification or append a renewal
+
+Use the following command with an independently supplied archive identity, purpose, certificates,
+issuers and timestamp policy. Supply each certificate in DER format. Repeat a role option to
+authorize a replacement key. A source of `-` reads from standard input.
+
+```bash
+python -m gts.v2 verify-certification archive.gts --policy archival \
+  --archive "$ARCHIVE_ID" --purpose "archived publication" \
+  --ml-signer ml.der issuer.der --hash-signer slh.der issuer.der \
+  --tsa tsa.der tsa-issuer.der --timestamp-policy "$TSA_POLICY"
+```
+
+Exit status zero requires a verified carrier at the end of the candidate. The JSON result gives
+the verified head and each required hash and signature result. Supply an independently retained
+head object with `--checkpoint head.json` to detect rollback. The `aligned` policy uses only the
+ML-DSA-87 signing role. The verifier requires an OpenSSL executable with the selected algorithms
+and a writable scratch directory.
+
+Use `gts.v2.append_certification` with an immutable file extent, a `CertificationTrust`, an
+`OpenSSLVerification` provider and one `CertificationSigner` per role. Each signing callback
+receives the exact statement bytes and returns detached DER CMS. The archival timestamp callback
+receives the completed evidence preimage and returns an RFC 3161 token. The function returns the
+verified carrier bytes. Serialize appends or compare the source extent and trusted head before
+publishing them. [Certification requirements](../docs/v2/P11.md)
+
 ## Convert to v2
 
 With the Python engine built from this source tree, convert a legacy file and

@@ -10,7 +10,7 @@ import (
 
 // TestCosignRemoveSecondRemovedIsWrittenByteForByte rebuilds
 // P6/cosign-remove-signature.second-removed.bin: the ordinary frames of the stored file, then one
-// commit signed by the key of seed 20..3f alone. The commit has one signature, the copy from
+// commit signed by composite key A alone. The commit has one signature, the copy from
 // which the second signature of the two-signature commit was removed.
 func TestCosignRemoveSecondRemovedIsWrittenByteForByte(t *testing.T) {
 	stored := vectorBytes(t, "cosign-remove-signature.second-removed.bin")
@@ -31,7 +31,7 @@ func TestCosignRemoveSecondRemovedIsWrittenByteForByte(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := writer.CommitSigned(keyA); err != nil {
+	if _, err := writer.CommitSignedWith(keyA); err != nil {
 		t.Fatal(err)
 	}
 	if got := writer.Bytes(); !bytes.Equal(got, stored) {

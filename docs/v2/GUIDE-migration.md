@@ -100,7 +100,7 @@ A writer stores payloads again. No identifier depends on the stored form, so a c
 ### Signatures
 
 Generation 1 signs with COSE structures over the identifier of a frame. Generation 2 signs with the signature record of `P6`
-over the one subject of `P6`, with the algorithms `ed25519` and `mldsa65_ed25519`. A key identifier is a digest of the
+using the `mldsa65_ed25519` composite algorithm. Both components verify the P6 subject through the composite construction. A key identifier is a digest of the
 algorithm and the public key (`P6`, "The key identifier").
 
 Conversion counts the signed frames of the source and carries no signature, no key and no statement about one (`P9`,

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Command-line conversion to canonical GTS v2."""
+"""Command-line conversion and certification of GTS v2."""
 
 import argparse
 import sys
@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import ConversionStop, Converted, convert
+from ._certification_cli import certify_parser, verify_cli
 
 
 def _publish(result: Converted, output: Path, proof: Path) -> None:
@@ -39,7 +40,10 @@ def main(argv: list[str] | None = None) -> int:
         "-o", "--output", type=Path, required=True, help="new GTS file"
     )
     command.add_argument("--proof", type=Path, required=True, help="new proof file")
+    certify_parser(commands)
     args = parser.parse_args(argv)
+    if args.command == "verify-certification":
+        return verify_cli(args)
     try:
         result = convert(args.source.read_bytes)
         if isinstance(result, ConversionStop):

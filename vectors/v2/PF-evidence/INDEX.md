@@ -13,8 +13,8 @@
 | `evidence-unauthenticated-untrusted` | built and matches | K held, not trusted |
 | `evidence-unauthenticated-not-held` | built and matches | inputs empty |
 | `evidence-unauthenticated-bad-root` | built and matches | the final commit's root altered, its signature made over the altered frame |
-| `evidence-algorithm` | built and matches | a second signature by J on the commit; K and J held and trusted |
-| `evidence-algorithm-only` | built and matches | the final commit signed by J only |
+| `evidence-algorithm` | built and matches | a registry version 4 commit carries a trusted composite signature and an unsupported algorithm 3 record |
+| `evidence-algorithm-only` | built and matches | a registry version 4 commit carries only an unsupported algorithm 3 record |
 | `evidence-suppress-pass` | built and matches | a suppress frame hiding one quad line before the final signed commit |
 | `evidence-suppress-tail` | built and matches | a suppress frame appended after the commit |
 | `evidence-suppress-other-segment` | built and matches | a second segment declaring no profile holding one unsigned suppress frame, then an unsigned commit |

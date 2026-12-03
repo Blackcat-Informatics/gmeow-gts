@@ -13,13 +13,12 @@ import org.bouncycastle.crypto.params.MLDSAPublicKeyParameters
 import org.bouncycastle.crypto.params.ParametersWithContext
 import org.bouncycastle.crypto.signers.MLDSASigner
 
-private const val ED25519 = 1uL
 private const val COMPOSITE = 2uL
 private const val DIGEST_LENGTH = 32
 private const val MLDSA_KEY_LENGTH = 1952
 private const val MLDSA_VALUE_LENGTH = 3309
-private val keyLengths = mapOf(ED25519 to 32, COMPOSITE to 1984)
-private val valueLengths = mapOf(ED25519 to 64, COMPOSITE to 3373)
+private val keyLengths = mapOf(COMPOSITE to 1984)
+private val valueLengths = mapOf(COMPOSITE to 3373)
 private val compositePrefix = "CompositeAlgorithmSignatures2025".encodeToByteArray()
 private val compositeLabel = "COMPSIG-MLDSA65-Ed25519-SHA512".encodeToByteArray()
 
@@ -96,12 +95,7 @@ internal fun verifySignature(
         return outcome(SignatureStatus.INVALID, "value_length")
     }
     val message = signatureMessage(algorithm, record.keyId, headerIdentifier, frameIdentifier)
-    val reason =
-        if (algorithm == ED25519) {
-            Ed25519Strict.check(key.publicKey, message, record.value)
-        } else {
-            compositeStrict(key.publicKey, message, record.value)
-        }
+    val reason = compositeStrict(key.publicKey, message, record.value)
     return outcome(if (reason == null) SignatureStatus.VALID else SignatureStatus.INVALID, reason)
 }
 

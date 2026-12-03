@@ -11,7 +11,6 @@ use sha2::{Digest, Sha512};
 use super::frame::Signature;
 use crate::wire;
 
-const ED25519: u64 = 1;
 const COMPOSITE: u64 = 2;
 const ED25519_KEY_LENGTH: usize = 32;
 const ED25519_VALUE_LENGTH: usize = 64;
@@ -219,11 +218,9 @@ pub(super) fn verify_signature(
     use SignatureReason::{KeyMismatch, KeyNotHeld, UnknownSignatureAlgorithm, ValueLength};
     use SignatureStatus::{Invalid, Unverified};
     let failure = |status, reason| SignatureResult::of(signature, Some((status, reason)));
-    let (key_length, value_length) = match signature.algorithm {
-        ED25519 => (ED25519_KEY_LENGTH, ED25519_VALUE_LENGTH),
-        COMPOSITE => (COMPOSITE_KEY_LENGTH, COMPOSITE_VALUE_LENGTH),
-        _ => return failure(Unverified, UnknownSignatureAlgorithm),
-    };
+    if signature.algorithm != COMPOSITE {
+        return failure(Unverified, UnknownSignatureAlgorithm);
+    }
     let mut filed = keys
         .as_slice()
         .iter()
@@ -235,18 +232,13 @@ pub(super) fn verify_signature(
     let Some(key) = filed.find(|key| key.is_consistent_with(signature)) else {
         return failure(Invalid, KeyMismatch);
     };
-    if key.public_key.len() != key_length || signature.value.len() != value_length {
+    if key.public_key.len() != COMPOSITE_KEY_LENGTH
+        || signature.value.len() != COMPOSITE_VALUE_LENGTH
+    {
         return failure(Invalid, ValueLength);
     }
     let message = subject_message(signature, h0, frame_identifier);
-    let reason = if signature.algorithm == ED25519 {
-        match (key.public_key.first_chunk(), signature.value.first_chunk()) {
-            (Some(key), Some(value)) => ed25519_strict(key, &message, value),
-            _ => Some(ValueLength),
-        }
-    } else {
-        composite_strict(&key.public_key, &message, signature.value)
-    };
+    let reason = composite_strict(&key.public_key, &message, signature.value);
     SignatureResult::of(signature, reason.map(|reason| (Invalid, reason)))
 }
 
