@@ -74,6 +74,40 @@ judged. `encode_secure_acceptance` produces the normative result record.
 
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.
 
+## Verify a certification or append a renewal
+
+Use the following command with an independently supplied archive identity, purpose, certificates,
+issuers, timestamp policy and infrastructure algorithm OIDs. Each role option takes the DER leaf,
+DER issuer and both endpoints of an inclusive grant. Use two positive sequence numbers or two
+ISO timestamps with time zones. Repeat the role option with the replacement key and its grant
+to authorize rotation. A source of `-` reads from standard input. This example uses a separate
+shell argument for each permitted infrastructure algorithm in the deployment's policy.
+
+```bash
+python -m gts.v2 verify-certification archive.gts --policy archival \
+  --archive "$ARCHIVE_ID" --purpose "archived publication" \
+  --ml-signer ml.der issuer.der 1 25 --hash-signer slh.der issuer.der 1 25 \
+  --tsa tsa.der tsa-issuer.der 1 25 --timestamp-policy "$TSA_POLICY" \
+  "${INFRASTRUCTURE_ALGORITHM_ARGS[@]}"
+```
+
+Exit status zero requires a verified carrier at the end of the candidate. The JSON result gives
+the verified head, checkpoint relation, role certificate fingerprints, infrastructure algorithm
+OIDs, and digest and signature results. Build the shell array from repeated
+`--infrastructure-algorithm OID` pairs taken from your trust policy. Supply an independently
+retained head object with `--checkpoint head.json` to accept that exact head or its verified
+archival successor. The `aligned` policy uses only the ML-DSA-87 signing role and requires a
+fresh independent issuer CRL via `--crl issuer.crl.der`. Set the maximum acceptable CRL age
+with `--max-crl-age-seconds` (default 86,400). The verifier requires an OpenSSL executable with the selected algorithms
+and a writable scratch directory.
+
+Use `gts.v2.append_certification` with an immutable file extent, a `CertificationTrust`, an
+`OpenSSLVerification` provider and one `CertificationSigner` per role. Each signing callback
+receives the exact statement bytes and returns detached DER CMS. The archival timestamp callback
+receives the completed evidence preimage and returns an RFC 3161 token. The function returns the
+verified carrier bytes. Serialize appends or compare the source extent and trusted head before
+publishing them. [Certification requirements](../docs/v2/P11.md)
+
 ## Convert to v2
 
 With the Python engine built from this source tree, convert a legacy file and

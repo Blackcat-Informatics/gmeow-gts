@@ -33,13 +33,11 @@ class SignatureRecordTest {
     }
 
     @Test
-    fun exposesClassicalRecordsWithTheEd25519ValueLength() {
-        val classical = records("ed25519-honest")
-        assertTrue(classical.isNotEmpty(), "the Ed25519 vector carries a signature record")
-        classical.forEach { record ->
-            assertEquals(1uL, record.algorithm, "ed25519 is registry code 1")
-            assertEquals(32, record.keyId.size, "key_id is a 32-byte digest (P6 section 1)")
-            assertEquals(64, record.value.size, "an Ed25519 value is 64 bytes (P6 section 3)")
+    fun refusesStandaloneSignaturesInEveryRegistryVersion() {
+        for (version in listOf("current", "newer")) {
+            val data = Path("../vectors/v2/P2/registry__signature__code-one.$version.bin").readBytes()
+            val wire = assertIs<WireInspection.VersionTwo>(inspectWire(data))
+            assertTrue(wire.events.filterIsInstance<WireEvent.Item>().any { it.problem == "unregistered_value" })
         }
     }
 }

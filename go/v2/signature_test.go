@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,31 +77,6 @@ func mustDigest(t *testing.T, value string) Digest {
 	var digest Digest
 	copy(digest[:], mustHex(t, value))
 	return digest
-}
-
-// TestEd25519ReproductionMatchesTheVector checks the key identifier, the subject
-// preimage, the signed message and the strict verification of the Ed25519 vector.
-func TestEd25519ReproductionMatchesTheVector(t *testing.T) {
-	c := loadSignCase(t, "sign-ed25519-reproduce")
-	publicKey := mustHex(t, c.Signer.PublicKey)
-	keyID := KeyIdentifier(Ed25519Algorithm, publicKey)
-	if keyID != mustDigest(t, c.Signer.KeyID) {
-		t.Fatalf("key id %x, want %s", keyID, c.Signer.KeyID)
-	}
-	h0 := mustDigest(t, c.SubjectFields.HeaderIdentifier)
-	frame := mustDigest(t, c.SubjectFields.FrameIdentifier)
-	record := SignatureRecord{Algorithm: Ed25519Algorithm, KeyID: keyID, Value: mustHex(t, c.Result.Value)}
-	if got := hex.EncodeToString(SubjectPreimage(record, h0, frame)); got != c.Result.Subject {
-		t.Fatalf("subject %s, want %s", got, c.Result.Subject)
-	}
-	if message := SignedMessage(record, h0, frame); hex.EncodeToString(message[:]) != c.Result.Message {
-		t.Fatalf("message %x, want %s", message, c.Result.Message)
-	}
-	held := []HeldKey{{KeyID: keyID, Algorithm: Ed25519Algorithm, PublicKey: publicKey}}
-	got := VerifySignature(record, h0, frame, held)
-	if got.Status != SignatureValid || got.Reason != "" {
-		t.Fatalf("honest Ed25519 signature: %+v", got)
-	}
 }
 
 // TestCompositeReproductionVerifies checks that the composite vector's value
@@ -204,7 +178,7 @@ func TestCompositeRefusesEachAlteredComponent(t *testing.T) {
 // match the record's key identifier is refused as a mismatch, not verified.
 func TestCompositeRefusesAKeyOfTheWrongAlgorithm(t *testing.T) {
 	record, h0, frame, held := compositeFixture(t)
-	held[0].Algorithm = Ed25519Algorithm
+	held[0].Algorithm = 1
 	if got := VerifySignature(record, h0, frame, held); got.Reason != ReasonKeyMismatch {
 		t.Fatalf("got %+v, want key_mismatch", got)
 	}
@@ -216,11 +190,11 @@ func heldReproductionKeys(t *testing.T) []HeldKey {
 	t.Helper()
 	composite := loadSignCase(t, "sign-composite-reproduce")
 	compositeKey := vectorBytes(t, composite.PublicKeyFile)
-	ed := loadSignCase(t, "sign-ed25519-reproduce")
-	edKey := mustHex(t, ed.Signer.PublicKey)
+	_, fixture := recoveredKeys()
+	edKey := fixture.PublicKey()
 	return []HeldKey{
 		{KeyID: KeyIdentifier(CompositeAlgorithm, compositeKey), Algorithm: CompositeAlgorithm, PublicKey: compositeKey},
-		{KeyID: KeyIdentifier(Ed25519Algorithm, edKey), Algorithm: Ed25519Algorithm, PublicKey: edKey},
+		{KeyID: KeyIdentifier(CompositeAlgorithm, edKey), Algorithm: CompositeAlgorithm, PublicKey: edKey},
 	}
 }
 
@@ -243,7 +217,6 @@ func TestFrameSignaturesMatchTheVectors(t *testing.T) {
 		{"composite-label-wrong", SignatureInvalid, ReasonCompositeClassical},
 		{"composite-post-quantum", SignatureInvalid, ReasonCompositePostQuantum},
 		{"composite-stripped-half", SignatureInvalid, ReasonCompositePostQuantum},
-		{"ed25519-honest", SignatureValid, ""},
 	}
 	keys := heldReproductionKeys(t)
 	for _, tc := range cases {
@@ -279,31 +252,12 @@ var smallOrderEncodingList = []string{
 	"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
 }
 
-// TestEd25519SmallOrderKeysAreRefused: an Ed25519 signature whose held key is one of the
-// eight points of small order is refused as small_order_key, whatever its value, and the
-// corpus gives that outcome for each of the eight vectors.
-func TestEd25519SmallOrderKeysAreRefused(t *testing.T) {
-	var keys []HeldKey
+// TestSmallOrderComponents exercises every forbidden Ed25519 encoding.
+func TestSmallOrderComponents(t *testing.T) {
 	for _, encoding := range smallOrderEncodingList {
 		point := mustHex(t, encoding)
-		keys = append(keys, HeldKey{KeyID: KeyIdentifier(Ed25519Algorithm, point), Algorithm: Ed25519Algorithm, PublicKey: point})
-	}
-	for index := 1; index <= 8; index++ {
-		name := fmt.Sprintf("ed25519-key-small-order-%d", index)
-		result := ReadWire(vectorBytes(t, name+".bin"), DefaultReadCapacity(), keys...)
-		var found *SignatureResult
-		for i := range result.Segments {
-			for _, item := range result.Segments[i].Items {
-				if item.Frame != nil && len(item.Frame.Signatures) > 0 && found == nil {
-					found = &item.Frame.Signatures[0]
-				}
-			}
-		}
-		if found == nil {
-			t.Fatalf("%s: no frame carries a signature result", name)
-		}
-		if found.Status != SignatureInvalid || found.Reason != ReasonSmallOrderKey {
-			t.Fatalf("%s: got %s %q, want invalid small_order_key", name, found.Status, found.Reason)
+		if got := ed25519Strict(point, nil, make([]byte, 64)); got != ReasonSmallOrderKey {
+			t.Fatalf("small-order key %s: %s", encoding, got)
 		}
 	}
 }
@@ -482,20 +436,14 @@ func vectorKeyOf(t *testing.T, name, keyID string) []byte {
 	}
 }
 
-// TestHeldKeysOutsideTheirEncodingGiveTheCorpusOutcomes: a held Ed25519 key that is not a
-// canonical, on-curve point, or a small-order key beside a bad nonce or scalar, or a composite
-// key of the wrong length, gives the outcome the corpus records for it.
+// TestHeldKeysOutsideTheirEncodingGiveTheCorpusOutcomes: a held composite key of the wrong
+// length produces the recorded length failure.
 func TestHeldKeysOutsideTheirEncodingGiveTheCorpusOutcomes(t *testing.T) {
 	cases := []struct {
 		name      string
 		algorithm uint64
 		reason    SignatureReason
 	}{
-		{"ed25519-key-non-canonical-sign", Ed25519Algorithm, ReasonEquationFailed},
-		{"ed25519-key-non-canonical-y", Ed25519Algorithm, ReasonEquationFailed},
-		{"ed25519-key-off-curve", Ed25519Algorithm, ReasonEquationFailed},
-		{"ed25519-order-key-nonce", Ed25519Algorithm, ReasonSmallOrderKey},
-		{"ed25519-order-scalar-key", Ed25519Algorithm, ReasonNonCanonicalScalar},
 		{"composite-key-1983", CompositeAlgorithm, ReasonValueLength},
 		{"composite-key-1985", CompositeAlgorithm, ReasonValueLength},
 	}
@@ -522,9 +470,9 @@ func TestSignatureListOrderIsAscendingAndEachRecordValid(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := file.Cases[0].Result["ABC"]
-	first, _ := rows[0][3].(string)
-	key := vectorKeyOf(t, "sig-list-independence", first)
-	keys := append(heldReproductionKeys(t), HeldKey{KeyID: KeyIdentifier(Ed25519Algorithm, key), Algorithm: Ed25519Algorithm, PublicKey: key})
+	fixture, _ := recoveredKeys()
+	key := fixture.PublicKey()
+	keys := append(heldReproductionKeys(t), HeldKey{KeyID: KeyIdentifier(CompositeAlgorithm, key), Algorithm: CompositeAlgorithm, PublicKey: key})
 	outcomes := frameSignatureOutcomes(t, "sig-list-order.bin", keys)
 	if len(outcomes) != len(rows) {
 		t.Fatalf("got %d results %v, want %d", len(outcomes), outcomes, len(rows))
@@ -574,5 +522,20 @@ func TestCompositeHeldKeyVectorsGiveTheCorpusOutcome(t *testing.T) {
 				t.Fatalf("got %v, want [%s %s]", outcomes, wantStatus, wantReason)
 			}
 		})
+	}
+}
+
+func TestRetiredSignatureCodeIsMalformedInEveryRegistry(t *testing.T) {
+	for _, version := range []string{"current", "newer"} {
+		name := "registry__signature__code-one." + version + ".bin"
+		data, err := os.ReadFile(filepath.Join("..", "..", "vectors", "v2", "P2", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := ReadWire(data, DefaultReadCapacity())
+		frame := read.Segments[0].Items[1].Frame
+		if frame.Malformed != UnregisteredValue || len(frame.Signatures) != 0 {
+			t.Errorf("%s: malformed %s, signature count %d", name, frame.Malformed, len(frame.Signatures))
+		}
 	}
 }

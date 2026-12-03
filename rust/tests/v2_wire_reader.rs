@@ -1024,61 +1024,11 @@ fn assert_signature_vectors(names: &[&str]) {
     }
 }
 
-/// P6 6.2 step 6: honest signatures of each algorithm are valid, including an ML-DSA half made
+/// P6 6.2 step 6: honest composite signatures are valid, including an ML-DSA half made
 /// with hedged signing, which the same verification accepts (P6 5).
 #[test]
-fn honest_signatures_of_both_algorithms_are_valid() {
-    assert_signature_vectors(&[
-        "sig-record-valid",
-        "ed25519-honest",
-        "ed25519-honest-reproduce",
-        "composite-honest",
-        "composite-hedged",
-        "cosign-two-algorithms",
-    ]);
-}
-
-/// P6 4.1 and P6-17: the first failing check of SCALAR, KEY, NONCE, EQUATION is the reason, over
-/// the whole input.
-#[test]
-fn ed25519_strict_reports_the_first_failing_check_in_policy_order() {
-    let mut names: Vec<String> = [
-        "ed25519-scalar-above-l",
-        "ed25519-scalar-equals-l",
-        "ed25519-scalar-max",
-        "ed25519-scalar-below-l",
-        "ed25519-order-scalar-key",
-        "ed25519-order-key-nonce",
-        "proc-case-5",
-        "proc-case-6",
-        "proc-case-7",
-    ]
-    .map(String::from)
-    .into();
-    for order in 1..=8 {
-        names.push(format!("ed25519-key-small-order-{order}"));
-        names.push(format!("ed25519-nonce-small-order-{order}"));
-    }
-    assert_signature_vectors(&names.iter().map(String::as_str).collect::<Vec<_>>());
-}
-
-/// P6 4.1 and P6-20: a key decodes only by the stated decoding, the equation is cofactorless, and
-/// a non-canonical or off-curve `R` never satisfies it.
-#[test]
-fn ed25519_equation_decodes_the_key_strictly_and_is_cofactorless() {
-    assert_signature_vectors(&[
-        "ed25519-key-off-curve",
-        "ed25519-key-alias",
-        "ed25519-key-non-canonical-sign",
-        "ed25519-key-non-canonical-y",
-        "ed25519-nonce-non-canonical",
-        "ed25519-nonce-off-curve",
-        "ed25519-equation-message",
-        "ed25519-mixed-order-valid",
-        "ed25519-mixed-order-cofactored-only",
-        "proc-case-8",
-        "proc-case-9",
-    ]);
+fn honest_composite_signatures_are_valid() {
+    assert_signature_vectors(&["sig-record-valid", "composite-honest", "composite-hedged"]);
 }
 
 /// P6 4.2 and P6-26: the classical half over `M'` is judged before the post-quantum half, and a
@@ -1096,6 +1046,12 @@ fn composite_reports_the_classical_half_over_the_representative_before_the_post_
         "composite-label-wrong",
         "composite-prehash-wrong",
         "composite-context-nonempty",
+        "proc-case-5",
+        "proc-case-6",
+        "proc-case-7",
+        "proc-case-8",
+        "proc-case-9",
+        "proc-case-10",
         "proc-case-11",
         "proc-case-13",
     ]);
@@ -1122,8 +1078,6 @@ fn composite_post_quantum_half_is_ml_dsa_verify_with_the_label_context() {
 #[test]
 fn a_key_or_value_of_the_wrong_length_is_value_length_before_any_algorithm_check() {
     assert_signature_vectors(&[
-        "ed25519-length-63",
-        "ed25519-length-65",
         "composite-length-3372",
         "composite-length-3374",
         "composite-key-1983",
@@ -1247,6 +1201,21 @@ fn frames_without_a_subject_or_in_grammar_carry_no_signature_result() {
                 case.input_file
             );
         }
+    }
+}
+
+#[test]
+fn retired_signature_code_is_malformed_even_in_a_newer_registry() {
+    for version in ["current", "newer"] {
+        let name = format!("registry__signature__code-one.{version}.bin");
+        let input = vector_in("P2", &name);
+        let read = read_wire(&input, ReadCapacity::default());
+        let frame = &read.segments[0].frames[0];
+        assert_eq!(
+            frame.envelope.as_ref().unwrap_err().reason,
+            MalformedReason::UnregisteredValue
+        );
+        assert_eq!(frame.signatures, []);
     }
 }
 

@@ -8,13 +8,13 @@ checks every recorded result byte for byte. Check the read results with
 
 The Go producer tests in `go/v2/*_test.go` rebuild stored inputs byte for byte (`…IsWrittenByteForByte`, `…IsDerived…`,
 `…DerivedFrom…`). The Python producer `python/scripts/gen_p6_negative_inputs.py` derives the two `sig-order-prefix` inputs
-from `sig-same-key-two-values.bin` and `composite-ed25519-zeroed.bin` from `composite-honest.bin`. The cases `composite-ed25519-key-only` and `composite-key-mismatch-ed25519` are derived by `python/scripts/gen_p6_key_only.py` and `python/scripts/gen_p6_key_mismatch.py`.
+from `sig-same-key-two-values.bin`. For these one-frame inputs, derive each forward end-result digest by setting the recorded access to `forward`, the file and segment content digests to absent (P7 §3.7), and hashing the deterministic CBOR result with SHA-256. The same producer derives `composite-ed25519-zeroed.bin` from `composite-honest.bin`. The cases `composite-ed25519-key-only` and `composite-key-mismatch-ed25519` are derived by `python/scripts/gen_p6_key_only.py` and `python/scripts/gen_p6_key_mismatch.py`.
 
-The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-id-ed25519`, `key-id-composite`, `subject-ed25519`, `subject-composite` and `composite-message-representative` are rebuilt by `go/cmd/genp6derived`, because explicit deterministic ML-DSA-65 signing is in the Go standard library and not in the Python toolchain used for the read results above. Check them with `go run ./cmd/genp6derived -check` from `go/`. The input file of `key-id-ed25519` is the 32-byte public key, that of `subject-ed25519` and `subject-composite` is K, H0 and F as 96 bytes in that order, and that of `composite-message-representative` is the 32-byte message; the recorded result of each follows from the bytes of its file, and no declared input file is empty.
+The derived entries `sign-composite-reproduce`, `key-id-composite`, `subject-composite` and `composite-message-representative` are rebuilt by `go/cmd/genp6derived`. Check them with `go run ./cmd/genp6derived -check` from `go/`. The subject input holds K, H0 and F as 96 bytes in that order. The representative input holds the 32-byte message.
 
 | vector | outcome | notes |
 |---|---|---|
-| `sig-record-valid` | built and matches | a blob frame with one signature of each algorithm |
+| `sig-record-valid` | built and matches | a blob frame signed by two independent composite keys |
 | `sig-grammar-not-array` | built and matches | the `signatures` element is the bytes of the entry; the frame is opaque `malformed`, no signature result |
 | `sig-grammar-element-not-array` | built and matches | the `signatures` element is the bytes of the entry; the frame is opaque `malformed`, no signature result |
 | `sig-grammar-two-fields` | built and matches | the `signatures` element is the bytes of the entry; the frame is opaque `malformed`, no signature result |
@@ -35,13 +35,11 @@ The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-i
 | `sig-duplicate-records` | built and matches | two equal records on one frame: unordered_or_repeated once, no signature result |
 | `sig-same-key-two-values` | built and matches | two records with one algorithm and key_id and different values, in ascending order: two results (P6-5 is a writer rule) |
 | `sig-order-prefix` | built and matches | whole reads and forward end-result digests for the last two values first increasing at octet 3373 or 3374, with the list above and below the stored limit |
-| `subject-ed25519` | built and matches | the typed subject [1, K, H0, F]: the 104 bytes and the 32-byte message |
 | `subject-composite` | built and matches | the same record with the code 2 |
 | `subject-healed-frame` | built and matches | a frame whose identifier field is damaged and healed, signed before the damage |
 | `subject-other-frame` | built and matches | a valid signature moved to another frame |
-| `subject-relabel-algorithm` | built and matches | a valid ed record with algorithm 2, the held key unchanged |
+| `subject-relabel-algorithm` | built and matches | A classical signature and its held key carry the composite algorithm code. The key identifier fails the composite key binding. |
 | `subject-relabel-key` | built and matches | a valid record with key_id of another held key |
-| `key-id-ed25519` | built and matches | E([1, PK]) is 36 bytes |
 | `key-id-composite` | built and matches | the key identifier of a composite key: the input file is the 1984-byte public key (the ML-DSA-65 key of the seed 40 to 5f, then the Ed25519 key of the seed 60 to 7f), E([2, PK2]) is 1989 bytes and begins 82 02 59 07 c0 |
 | `key-held-order` | built and matches | held_keys and trusted_keys reordered and repeated: the same results |
 | `key-held-not-trusted` | built and matches | valid, authenticated false |
@@ -49,42 +47,7 @@ The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-i
 | `key-mismatch-bytes` | built and matches | a held entry of the signature's key_id with another public_key |
 | `key-mismatch-algorithm` | built and matches | a held entry of the signature's key_id with the other algorithm |
 | `key-mismatch-two-entries` | built and matches | two held entries with one key_id, one inconsistent, one consistent: valid |
-| `key-length-short` | built and matches | a consistent held ed key of 31 bytes: value_length |
-| `ed25519-honest` | built and matches | a signature over a fixed subject |
-| `ed25519-honest-reproduce` | built and matches | the value of ed25519-honest is the deterministic Ed25519 signature of RFC 8032 for its seed and message |
-| `ed25519-length-63` | built and matches |  |
-| `ed25519-length-65` | built and matches |  |
-| `ed25519-scalar-equals-l` | built and matches |  |
-| `ed25519-scalar-above-l` | built and matches | S equal to S0 + L |
-| `ed25519-scalar-max` | built and matches |  |
-| `ed25519-scalar-below-l` | built and matches | S = L - 1 with a failing equation |
-| `ed25519-key-small-order-1` | built and matches |  |
-| `ed25519-nonce-small-order-1` | built and matches |  |
-| `ed25519-key-small-order-2` | built and matches |  |
-| `ed25519-nonce-small-order-2` | built and matches |  |
-| `ed25519-key-small-order-3` | built and matches |  |
-| `ed25519-nonce-small-order-3` | built and matches |  |
-| `ed25519-key-small-order-4` | built and matches |  |
-| `ed25519-nonce-small-order-4` | built and matches |  |
-| `ed25519-key-small-order-5` | built and matches |  |
-| `ed25519-nonce-small-order-5` | built and matches |  |
-| `ed25519-key-small-order-6` | built and matches |  |
-| `ed25519-nonce-small-order-6` | built and matches |  |
-| `ed25519-key-small-order-7` | built and matches |  |
-| `ed25519-nonce-small-order-7` | built and matches |  |
-| `ed25519-key-small-order-8` | built and matches |  |
-| `ed25519-nonce-small-order-8` | built and matches |  |
-| `ed25519-key-alias` | built and matches | the key y = p (ed ff .. 7f) and y = p + 1: equation_failed, not small_order_key |
-| `ed25519-key-non-canonical-y` | built and matches | a key with y at least p |
-| `ed25519-key-non-canonical-sign` | built and matches | 01 with the sign bit set |
-| `ed25519-key-off-curve` | built and matches | a key with no square root |
-| `ed25519-nonce-non-canonical` | built and matches | R with y at least p |
-| `ed25519-nonce-off-curve` | built and matches | R that does not decode |
-| `ed25519-order-scalar-key` | built and matches | S at least L and a small-order key |
-| `ed25519-order-key-nonce` | built and matches | a small-order key and a small-order R |
-| `ed25519-equation-message` | built and matches | a valid signature over a subject with one bit changed |
-| `ed25519-mixed-order-valid` | built and matches | a key A + T with T of order 8, a signature satisfying [S]B = R + [k mod L]A |
-| `ed25519-mixed-order-cofactored-only` | built and matches | a signature that satisfies only the cofactored equation |
+| `key-length-short` | built and matches | a consistent held composite key of 1983 bytes: value_length |
 | `composite-message-representative` | built and matches | the 127 bytes of M' for the message 00..1f |
 | `composite-honest` | built and matches | a composite signature over a fixed subject |
 | `composite-length-3372` | built and matches |  |
@@ -139,6 +102,7 @@ The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-i
 | `cov-healed` | built and matches | a healed frame inside the run: the run includes it |
 | `cov-transparent-between` | built and matches | a parity frame inside the run: the run is unchanged |
 | `cov-not-valid` | built and matches | an invalid and an unverified signature: coverage [o, o) each |
+| `auth-later-registry` | built and matches | a known composite commit authenticates under a later registry |
 | `auth-commit-valid` | built and matches | a signed commit that is valid |
 | `auth-commit-bad-root` | built and matches | a signed commit with a wrong root |
 | `auth-commit-bad-count` | built and matches | a signed commit with a wrong count |
@@ -157,15 +121,12 @@ The derived entries `sign-ed25519-reproduce`, `sign-composite-reproduce`, `key-i
 | `auth-payload-damaged` | built and matches | an authenticated frame whose payload is damaged: authenticated and integrity damaged |
 | `auth-proof-only` | built and matches | a root that holds (a valid commit over its frames) and no signature: authenticated false |
 | `cosign-add-signature` | built and matches | a frame rewritten with a second signature: identifiers, roots and the first result unchanged |
-| `cosign-two-algorithms` | built and matches | one commit signed by ed and by cp, different keys |
 | `sign-composite-reproduce` | built and matches | the deterministic composite signature for the stated private key and subject: the value file is the 3373 bytes, the ML-DSA-65 signature of M' with the context Label and rnd of 32 zero bytes, then the Ed25519 signature of M'; it verifies under the public key file |
-| `sign-ed25519-reproduce` | built and matches | the deterministic Ed25519 signature of RFC 8032 for the seed 00 to 1f, whose public key is that of key-id-ed25519, over the subject of the stated header and frame identifiers |
-| `ed25519-key-non-canonical` | built and matches | a key with y at least p, and 01 with the sign bit set: equation_failed |
 | `cosign-after-torn-nothing` | built and matches | the file H T Q C cut inside the last value of C: no byte is written (P6-54) |
 | `cosign-append-commit` | built and matches | a second commit signed by a second key: the second signature authenticated with coverage over both commits (P6) |
 | `cosign-capacity-spent` | built and matches | an undamaged file whose total decoded length exceeds the decoded_bytes_per_read of the co-signer: the commit is appended (P6-54) |
 | `cosign-item-limit` | built and matches | an undamaged file of more items than the items_per_read of the co-signer: the commit is appended (P6-54) |
-| `subject-other-segment` | built and matches | a valid signature copied to the same frame content in a segment of another opener: invalid, equation_failed (P6) |
+| `subject-other-segment` | built and matches | a valid signature copied to the same frame content in a segment of another opener: invalid, composite_classical_failed (P6) |
 | `parity-transparent-not-bool-signed` | built and matches | a signed `parity` frame whose `transparent` is not a `bool` is ordinary, has an effective identifier and has a signature result: `signature_unverified` `key_not_held` beside `parity_damaged` (P1 3.4, P6-3) |
 | `sig-detached-frame` | derived from the text | a valid signature on the frame that takes the anchor of a parity frame at which reading resumes, the anchor not being the identifier of the frame before the damaged region: the frame is detached, the coverage is [1, 2), one of two frames is authenticated and anchored_frames is 1 |
 | `sig-resumed-frame-anchor-true` | built and matches | a valid signature on the frame after a parity frame at which reading resumes, the anchor being the identifier of the frame before the damaged region: no frame is detached, the coverage is [0, 2), both frames are authenticated and anchored_frames is 2 |

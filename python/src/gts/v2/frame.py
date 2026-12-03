@@ -228,7 +228,11 @@ def _signatures(decoder: _Decoder, *, newer: bool) -> tuple[Signature, ...]:
     for _ in range(decoder.array()):
         start = decoder.offset
         decoder.record(3)
-        algorithm = _registry_code(decoder, 2, newer)
+        algorithm = decoder.uint(
+            minimum=2,
+            maximum=(1 << 64) - 1 if newer else 2,
+            reason="unregistered_value",
+        )
         key_id = bytes(decoder.bytes(32))
         value = decoder.bytes()
         # P6 §1 keeps the original length head, then at most 3373 value octets.

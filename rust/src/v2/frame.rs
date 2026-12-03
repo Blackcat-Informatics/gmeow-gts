@@ -375,7 +375,11 @@ impl<'a> Decoder<'a> {
         for _ in 0..self.head(4)? {
             let error = self.error(MalformedReason::UnorderedOrRepeated);
             self.record(3)?;
+            let algorithm_error = self.error(MalformedReason::UnregisteredValue);
             let algorithm = self.registry_code(2, newer)?;
+            if algorithm < 2 {
+                return Err(algorithm_error);
+            }
             let key_id = self.fixed::<32>()?;
             let value = self.byte_string(None)?;
             let key_end = self.offset - value.len().saturating_sub(ORDER_PREFIX);

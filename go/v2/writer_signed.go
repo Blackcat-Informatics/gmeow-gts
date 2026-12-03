@@ -11,8 +11,7 @@ import (
 	"slices"
 )
 
-// SigningKey is a private key that the writer signs with. The two implementations are
-// Ed25519Key and CompositeKey; the method set is closed to this package.
+// SigningKey is a private key that the writer signs with. CompositeKey implements the registry 1 suite.
 type SigningKey interface {
 	// Algorithm returns the algorithm code of the signature the key makes.
 	Algorithm() uint64
@@ -22,37 +21,6 @@ type SigningKey interface {
 	check() error
 	// sign returns the signature value over the signed message of P6 section 2.
 	sign(message []byte) ([]byte, error)
-}
-
-// Ed25519Key is an Ed25519 private key that the writer signs with.
-type Ed25519Key struct {
-	key ed25519.PrivateKey
-}
-
-// NewEd25519Key returns the signing key of an Ed25519 private key. It fails unless the key has
-// the length of an Ed25519 private key.
-func NewEd25519Key(key ed25519.PrivateKey) (Ed25519Key, error) {
-	if len(key) != ed25519.PrivateKeySize {
-		return Ed25519Key{}, fmt.Errorf("an ed25519 private key is %d bytes, not %d", len(key), ed25519.PrivateKeySize)
-	}
-	return Ed25519Key{key: key}, nil
-}
-
-// Algorithm returns Ed25519Algorithm.
-func (k Ed25519Key) Algorithm() uint64 { return Ed25519Algorithm }
-
-// PublicKey returns the 32-byte public key.
-func (k Ed25519Key) PublicKey() []byte { return k.key.Public().(ed25519.PublicKey) }
-
-func (k Ed25519Key) check() error {
-	if len(k.key) != ed25519.PrivateKeySize {
-		return fmt.Errorf("the ed25519 key is a zero value; make it with NewEd25519Key")
-	}
-	return nil
-}
-
-func (k Ed25519Key) sign(message []byte) ([]byte, error) {
-	return ed25519.Sign(k.key, message), nil
 }
 
 // CompositeKey is a composite ML-DSA-65 and Ed25519 signing key (P6 section 4.2). The ML-DSA-65
@@ -129,16 +97,6 @@ func (k CompositeKey) sign(message []byte) ([]byte, error) {
 	return append(mlHalf, ed25519.Sign(k.ed, representative)...), nil
 }
 
-// AppendSigned writes a frame whose signatures element holds one `ed25519` signature by each
-// key. It is AppendSignedWith for Ed25519 keys.
-func (w *SegmentWriter) AppendSigned(frameType uint64, content, payload []byte, keys ...ed25519.PrivateKey) (Digest, error) {
-	signers, err := ed25519Signers(keys)
-	if err != nil {
-		return Digest{}, err
-	}
-	return w.AppendSignedWith(frameType, content, payload, signers...)
-}
-
 // AppendSignedWith writes a frame whose signatures element holds one signature by each key, in
 // the algorithm of that key. Every signature is made over the effective identifier of the frame,
 // with the signed subject of P6 section 2, and is verified by VerifySignature before it is
@@ -154,16 +112,6 @@ func (w *SegmentWriter) AppendSignedWith(frameType uint64, content, payload []by
 	return w.append(frameType, content, payload, w.signer(keys))
 }
 
-// CommitSigned writes a commit over the current prefix with the Ed25519 signatures of
-// AppendSigned.
-func (w *SegmentWriter) CommitSigned(keys ...ed25519.PrivateKey) (Digest, error) {
-	signers, err := ed25519Signers(keys)
-	if err != nil {
-		return Digest{}, err
-	}
-	return w.CommitSignedWith(signers...)
-}
-
 // CommitSignedWith writes a commit over the current prefix with the signatures of
 // AppendSignedWith.
 func (w *SegmentWriter) CommitSignedWith(keys ...SigningKey) (Digest, error) {
@@ -174,18 +122,6 @@ func (w *SegmentWriter) CommitSignedWith(keys ...SigningKey) (Digest, error) {
 	content := appendHead(appendHead(nil, 4, 2), 0, w.rangePrefix.count-1)
 	content = appendByteString(content, root[:])
 	return w.append(commitType, content, nil, w.signer(keys))
-}
-
-func ed25519Signers(keys []ed25519.PrivateKey) ([]SigningKey, error) {
-	signers := make([]SigningKey, 0, len(keys))
-	for _, key := range keys {
-		signer, err := NewEd25519Key(key)
-		if err != nil {
-			return nil, err
-		}
-		signers = append(signers, signer)
-	}
-	return signers, nil
 }
 
 // signer returns the function that writes the signatures element of one frame.

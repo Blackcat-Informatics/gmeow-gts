@@ -19,6 +19,8 @@ by the part. They add no cipher, key derivation or wrap suite.
 first byte of that item, so the state a forward reader keeps is bounded independently of the input, and a refusal in a decoded
 payload refuses only its frame.
 
+The ordinary frame signature is the ML-DSA-65 and Ed25519 composite. The optional certification frame attests to an exact byte prefix with ML-DSA-87. Its archival policy requires a second hash-based signature, both SHA-512 and SHA3-512, and a trusted timestamp over both signatures and their revocation evidence. Each renewal checks updated issuer status for its predecessor's signers and timestamp authority. An independently held checkpoint anchors the verified chain. [P11](../docs/v2/P11.md)
+
 The project publishes [Implementer Draft 1](https://github.com/Blackcat-Informatics/gmeow-gts/releases/tag/spec-v2-draft-1)
 for public review. Cite the part, requirement or section and commit in feedback.
 [P6](../docs/v2/P6.md) uses hedged ML-DSA as the default composite signing mode, following the default of FIPS 204. It keeps an

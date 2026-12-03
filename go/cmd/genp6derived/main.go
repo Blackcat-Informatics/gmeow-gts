@@ -43,7 +43,6 @@ const compositePrefix = "CompositeAlgorithmSignatures2025"
 
 // The fixed inputs of the derived entries.
 var (
-	ed25519Seed   = sequence(0x00, 32)
 	compositeSeed = sequence(0x40, 64)
 	headerID      = digestOf(sequence(0x00, 32))
 	frameID       = digestOf(sequence(0x20, 32))
@@ -204,14 +203,6 @@ func build() (map[string][]byte, error) {
 		return nil
 	}
 
-	edKey := ed25519.NewKeyFromSeed(ed25519Seed)
-	edPublic := edKey.Public().(ed25519.PublicKey)
-	edID := v2.KeyIdentifier(v2.Ed25519Algorithm, edPublic)
-	edRecord := v2.SignatureRecord{Algorithm: v2.Ed25519Algorithm, KeyID: edID}
-	edSubject := v2.SubjectPreimage(edRecord, headerID, frameID)
-	edMessage := v2.SignedMessage(edRecord, headerID, frameID)
-	edValue := ed25519.Sign(edKey, edMessage[:])
-
 	cp, err := newCompositeKey(compositeSeed)
 	if err != nil {
 		return nil, err
@@ -228,18 +219,10 @@ func build() (map[string][]byte, error) {
 	cpValue := append(bytes.Clone(mlHalf), ed25519.Sign(cp.ed, cpRepresentative)...)
 	valueSum := sha256.Sum256(cpValue)
 
-	// Each derived signature must verify under the production verifier.
-	for _, check := range []struct {
-		record v2.SignatureRecord
-		value  []byte
-		key    []byte
-	}{{edRecord, edValue, edPublic}, {cpRecord, cpValue, cp.publicKey}} {
-		record := check.record
-		record.Value = check.value
-		held := v2.HeldKey{KeyID: record.KeyID, Algorithm: record.Algorithm, PublicKey: check.key}
-		if r := v2.VerifySignature(record, headerID, frameID, []v2.HeldKey{held}); r.Status != v2.SignatureValid {
-			return nil, fmt.Errorf("derived signature of algorithm %d does not verify: %s", record.Algorithm, r.Reason)
-		}
+	cpRecord.Value = cpValue
+	held := v2.HeldKey{KeyID: cpID, Algorithm: v2.CompositeAlgorithm, PublicKey: cp.publicKey}
+	if r := v2.VerifySignature(cpRecord, headerID, frameID, []v2.HeldKey{held}); r.Status != v2.SignatureValid {
+		return nil, fmt.Errorf("derived composite signature does not verify: %s", r.Reason)
 	}
 
 	subjects := func(algorithm uint64) (preimage []byte, message v2.Digest) {
@@ -251,15 +234,6 @@ func build() (map[string][]byte, error) {
 		name string
 		doc  any
 	}{
-		{"sign-ed25519-reproduce.json", signDoc{
-			Name: "sign-ed25519-reproduce", Section: "P6 5", Status: status,
-			Note: "the deterministic Ed25519 signature of RFC 8032 for the seed 00 to 1f, whose public key is that of key-id-ed25519, over the subject of the stated header and frame identifiers",
-			Cases: []signCase{{
-				Signer:        signer{Seed: h(ed25519Seed), PublicKey: h(edPublic), Algorithm: 1, KeyID: h(edID[:])},
-				SubjectFields: subjectFields{HeaderIdentifier: h(headerID[:]), FrameIdentifier: h(frameID[:])},
-				Result:        signResult{Subject: h(edSubject), Message: h(edMessage[:]), Value: h(edValue)},
-			}},
-		}},
 		{"sign-composite-reproduce.json", compositeSignDoc{
 			Name: "sign-composite-reproduce", Section: "P6 5", Status: status,
 			Note: "the deterministic composite signature for the stated private key and subject: the value file is the 3373 bytes, the ML-DSA-65 signature of M' with the context Label and rnd of 32 zero bytes, then the Ed25519 signature of M'; it verifies under the public key file",
@@ -272,13 +246,6 @@ func build() (map[string][]byte, error) {
 					Subject: h(cpSubject), Message: h(cpMessage[:]), MPrime: h(cpRepresentative),
 					ValueLength: len(cpValue), ValueSHA256: h(valueSum[:]),
 				},
-			}},
-		}},
-		{"key-id-ed25519.json", keyIDDoc[edKeyIDResult]{
-			Name: "key-id-ed25519", Status: status, Note: "E([1, PK]) is 36 bytes",
-			Cases: []keyIDCase[edKeyIDResult]{{
-				InputFile: "key-id-ed25519.bin", Capacity: &wholeCapacity,
-				Result: edKeyIDResult{PublicKey: h(edPublic), PreimageLength: 4 + len(edPublic), KeyID: h(edID[:])},
 			}},
 		}},
 		{"key-id-composite.json", keyIDDoc[cpKeyIDResult]{
@@ -303,7 +270,6 @@ func build() (map[string][]byte, error) {
 		name, note string
 		algorithm  uint64
 	}{
-		{"subject-ed25519", "the typed subject [1, K, H0, F]: the 104 bytes and the 32-byte message", 1},
 		{"subject-composite", "the same record with the code 2", 2},
 	} {
 		preimage, message := subjects(s.algorithm)
@@ -336,8 +302,6 @@ func build() (map[string][]byte, error) {
 	// Each of these input files holds the bytes its result is computed from: the public
 	// key, the three 32-byte fields K, H0 and F of the subject, and the message.
 	subjectInput := slices.Concat(subjectKey[:], subjectH0[:], subjectFrame[:])
-	files["key-id-ed25519.bin"] = bytes.Clone(edPublic)
-	files["subject-ed25519.bin"] = bytes.Clone(subjectInput)
 	files["subject-composite.bin"] = bytes.Clone(subjectInput)
 	files["composite-message-representative.bin"] = bytes.Clone(representedIn)
 	return files, nil
@@ -380,34 +344,6 @@ var wholeCapacity = capacity{
 type subjectFields struct {
 	HeaderIdentifier string `json:"header_identifier"`
 	FrameIdentifier  string `json:"frame_identifier"`
-}
-
-type signDoc struct {
-	Name    string     `json:"name"`
-	Section string     `json:"section"`
-	Status  string     `json:"status"`
-	Note    string     `json:"note"`
-	Cases   []signCase `json:"cases"`
-}
-
-type signCase struct {
-	Label         string        `json:"label"`
-	Signer        signer        `json:"signer"`
-	SubjectFields subjectFields `json:"subject_fields"`
-	Result        signResult    `json:"result"`
-}
-
-type signer struct {
-	Seed      string `json:"seed"`
-	PublicKey string `json:"public_key"`
-	Algorithm uint64 `json:"algorithm"`
-	KeyID     string `json:"key_id"`
-}
-
-type signResult struct {
-	Subject string `json:"subject"`
-	Message string `json:"message"`
-	Value   string `json:"value"`
 }
 
 type compositeSignDoc struct {
@@ -461,12 +397,6 @@ type compositeKeyFields struct {
 	Algorithm   uint64 `json:"algorithm"`
 	MLDSASeed   string `json:"mldsa_seed"`
 	Ed25519Seed string `json:"ed25519_seed"`
-}
-
-type edKeyIDResult struct {
-	PublicKey      string `json:"public_key"`
-	PreimageLength int    `json:"preimage_length"`
-	KeyID          string `json:"key_id"`
 }
 
 type cpKeyIDResult struct {

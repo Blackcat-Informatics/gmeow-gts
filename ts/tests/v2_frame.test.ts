@@ -80,3 +80,24 @@ test("a frame whose kind code is not a frame is refused as unregistered at the k
             error.offset === first.offset + 1,
     );
 });
+
+test("a standalone signature is malformed in the current and a newer registry", () => {
+    for (const [label, version] of [
+        ["current", 1n],
+        ["newer", 2n],
+    ] as const) {
+        const path = new URL(
+            `../P2/registry__signature__code-one.${label}.bin`,
+            P7,
+        );
+        const input = new Uint8Array(readFileSync(path));
+        const header = new ItemWalk(input, Number.MAX_SAFE_INTEGER).take();
+        assert.ok(header);
+        assert.throws(
+            () => decodeFrame(input, header.end, version),
+            (error: unknown) =>
+                error instanceof FrameError &&
+                error.reason === "unregistered_value",
+        );
+    }
+});

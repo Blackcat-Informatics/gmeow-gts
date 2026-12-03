@@ -28,8 +28,8 @@ type SignatureReason = (
     ]
 )
 
-_KEY_LENGTHS = {1: 32, 2: 1984}
-_VALUE_LENGTHS = {1: 64, 2: 3373}
+_KEY_LENGTHS = {2: 1984}
+_VALUE_LENGTHS = {2: 3373}
 _COMPOSITE_PREFIX = b"CompositeAlgorithmSignatures2025"
 _COMPOSITE_LABEL = b"COMPSIG-MLDSA65-Ed25519-SHA512"
 _MLDSA_KEY_LEN = 1952
@@ -59,7 +59,7 @@ def key_identifier(algorithm: int, public_key: bytes) -> bytes:
 def signature_message(
     algorithm: int, key_id: bytes, opener: bytes, effective_frame: bytes
 ) -> bytes:
-    """Hash the typed subject passed to either signature algorithm."""
+    """Hash the typed subject for a P6 signature record."""
     _check_algorithm(algorithm)
     for digest in (key_id, opener, effective_frame):
         _check_digest(digest)
@@ -163,10 +163,7 @@ class SignatureVerifier:
         ):
             return SignatureOutcome("invalid", "value_length")
         message = signature_message(algorithm, key_id, opener, effective_frame)
-        if algorithm == 1:
-            reason: SignatureReason | None = verify_ed25519(key, message, bytes(value))
-        else:
-            reason = _check_composite(key, message, bytes(value))
+        reason = _check_composite(key, message, bytes(value))
         return (
             SignatureOutcome("valid")
             if reason is None

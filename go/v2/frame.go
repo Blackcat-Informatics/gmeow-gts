@@ -320,7 +320,7 @@ func decodeSignatures(item []byte, newer bool) ([]SignatureRecord, Reason) {
 		if reason != "" {
 			return nil, reason
 		}
-		if algorithm == 0 || (!newer && algorithm > 2) {
+		if algorithm < 2 || (!newer && algorithm > 2) {
 			return nil, UnregisteredValue
 		}
 		keyID, reason := byteValue(fields.next(), 32)

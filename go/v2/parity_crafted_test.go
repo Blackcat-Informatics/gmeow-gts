@@ -21,10 +21,7 @@ import (
 // declared inputs are named at each file.
 func TestParityCraftedFilesAreDerivedFromTheEncoder(t *testing.T) {
 	_, key := recoveredKeys()
-	signer, err := NewEd25519Key(key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	signer := key
 	newWriter := func(t *testing.T) *SegmentWriter {
 		t.Helper()
 		writer, err := NewSegmentWriter(SegmentOptions{})
@@ -98,13 +95,12 @@ func TestParityCraftedFilesAreDerivedFromTheEncoder(t *testing.T) {
 		}
 		appendFrame(t, writer, frames[2])
 		sign := func(Digest) ([]byte, error) {
-			record := SignatureRecord{Algorithm: Ed25519Algorithm, KeyID: KeyIdentifier(Ed25519Algorithm, signer.PublicKey())}
-			message := SignedMessage(record, Digest{}, Digest{})
-			value, err := signer.sign(message[:])
-			if err != nil {
-				return nil, err
+			// A transparent frame has no subject. Its malformed signature
+			// list carries a fixed 64-byte string under the composite code.
+			record := SignatureRecord{
+				Algorithm: CompositeAlgorithm, KeyID: mustDigest(t, grammarKeyID),
+				Value: mustHex(t, "b1e0fcd59b1bab3b29dad72304c646019057cb10181e71a93e471b343781ff92967a9ff870c2038e7b46d9302be30d1f244e6b9228f6385823e94c6416014509"),
 			}
-			record.Value = value
 			return slices.Concat(arrayHead(1), encodeSignatureRecord(record)), nil
 		}
 		parityOverAll(t, writer, sign)
@@ -133,7 +129,7 @@ func TestParityCraftedFilesAreDerivedFromTheEncoder(t *testing.T) {
 		}
 		var held Digest
 		copy(held[:], keyID)
-		signatures := slices.Concat(arrayHead(1), encodeSignatureRecord(SignatureRecord{Algorithm: Ed25519Algorithm, KeyID: held, Value: make([]byte, 64)}))
+		signatures := slices.Concat(arrayHead(1), encodeSignatureRecord(SignatureRecord{Algorithm: CompositeAlgorithm, KeyID: held, Value: make([]byte, 64)}))
 		start := len(writer.Bytes())
 		parityOverAll(t, writer, func(Digest) ([]byte, error) { return signatures, nil })
 		written := writer.Bytes()

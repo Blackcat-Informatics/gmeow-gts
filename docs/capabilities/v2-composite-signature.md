@@ -10,6 +10,8 @@ bindings:
   code:
     - gmeow_gts::v2::signature::composite_strict
   tests:
+    - gmeow_gts::test_crate::v2_wire_reader::honest_composite_signatures_are_valid
+    - gmeow_gts::test_crate::v2_wire_reader::retired_signature_code_is_malformed_even_in_a_newer_registry
     - gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half
     - gmeow_gts::test_crate::v2_wire_reader::the_classical_half_of_a_composite_key_alone_does_not_hold_the_composite_key
     - gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths
@@ -27,6 +29,12 @@ depends:
 A composite signature joins a post-quantum half and a classical half over one subject. A verifier accepts the composite only when both halves hold for the key that the signature names, so a half taken from another signature cannot make a composite valid.
 
 ## Contract
+
+**Ordinary signatures require the composite algorithm.** A correctly signed frame with the matching held composite key verifies.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::honest_composite_signatures_are_valid -->
+
+Signature code 1 is malformed even in a segment that declares a newer registry.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::retired_signature_code_is_malformed_even_in_a_newer_registry -->
 
 **Halves are bound to one key and one subject.** The halves of two valid composite signatures over one subject, once swapped, do not verify. The classical half refuses the composite first, so the signature is invalid with the reason `composite_classical_failed`. An unswapped composite of the same key and subject is valid.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half -->
@@ -70,6 +78,8 @@ A vector test reads the `composite-halves` vectors, in which the halves of two v
 | `gmeow_gts::test_crate::v2_frame::signature_order_includes_only_the_first_3373_value_octets` | test | [Examples](#examples) |
 | `gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths` | test | [Examples](#examples) |
 | `gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half` | test | [Contract](#contract), [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_wire_reader::honest_composite_signatures_are_valid` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_wire_reader::retired_signature_code_is_malformed_even_in_a_newer_registry` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::the_classical_half_of_a_composite_key_alone_does_not_hold_the_composite_key` | test | [Contract](#contract) |
 | `gmeow_gts::v2::reader::read_wire_with_keys` | doctest | [Usage](#usage) |
 <!-- raf:generated:end -->

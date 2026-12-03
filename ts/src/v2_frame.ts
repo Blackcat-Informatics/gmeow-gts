@@ -167,7 +167,9 @@ export function readSignatures(decoder: Decoder, newer: boolean): Signature[] {
     for (let index = 0n; index < count; index++) {
         const error = decoder.error("unordered_or_repeated");
         decoder.record(3);
+        const algorithmError = decoder.error("unregistered_value");
         const algorithm = registryCode(decoder, 2n, newer);
+        if (algorithm < 2n) throw algorithmError;
         const keyId = decoder.byteString(32);
         const value = decoder.byteString();
         const orderKey = signatureOrderKey(

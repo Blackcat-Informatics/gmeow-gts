@@ -28,7 +28,7 @@ V = json.loads((CASES / "cases.json").read_bytes())
 V.update(json.loads((CASES / V["materials"]).read_bytes()))
 HISTORY = bytes.fromhex(V["history"])
 KEYS = {
-    role: HeldKey(key_identifier(1, bytes.fromhex(raw)), 1, bytes.fromhex(raw))
+    role: HeldKey(key_identifier(2, bytes.fromhex(raw)), 2, bytes.fromhex(raw))
     for role, raw in V["public_keys"].items()
 }
 TRUST = SignatureVerifier(
@@ -100,6 +100,7 @@ def statements():
         role, record = cbor2.loads(payload)
         assert role == 3 and cbor2.dumps([3, record]) == payload
         (sig,) = frame.signatures
+        assert sig.algorithm == 2
         assert sig.key_id == record[2] == KEYS[row["key"]].key_id
         assert (
             signature_message(

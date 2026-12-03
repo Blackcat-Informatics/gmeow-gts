@@ -10,9 +10,8 @@ import (
 
 // TestAuthTwoCommitsTwoSignersIsWrittenByteForByte rebuilds P6/auth-two-commits-two-signers.bin.
 // Each frame is written in the order of the stored file. The signatures of each frame are those
-// its stored signature list names: the commit of the first frame is signed by the key of seed
-// 00..1f, the second commit by the keys of seed 20..3f and seed 00..1f, and the ordinary frame
-// after it by the key of seed 00..1f. The other frames carry no signature.
+// its stored signature list names: the commit of the first frame is signed by composite key B, the second commit by composite keys A and B, and the ordinary frame
+// after it by composite key B. The other frames carry no signature.
 func TestAuthTwoCommitsTwoSignersIsWrittenByteForByte(t *testing.T) {
 	stored := vectorBytes(t, "auth-two-commits-two-signers.bin")
 	frames := storedFrames(t, stored)
@@ -30,14 +29,14 @@ func TestAuthTwoCommitsTwoSignersIsWrittenByteForByte(t *testing.T) {
 		}
 	}
 	appendFrame(frames[0])
-	if _, err := writer.CommitSigned(keyB); err != nil {
+	if _, err := writer.CommitSignedWith(keyB); err != nil {
 		t.Fatal(err)
 	}
 	appendFrame(frames[2])
-	if _, err := writer.CommitSigned(keyA, keyB); err != nil {
+	if _, err := writer.CommitSignedWith(keyA, keyB); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.AppendSigned(frames[4].frameType, frames[4].content, frames[4].payload, keyB); err != nil {
+	if _, err := writer.AppendSignedWith(frames[4].frameType, frames[4].content, frames[4].payload, keyB); err != nil {
 		t.Fatal(err)
 	}
 	appendFrame(frames[5])

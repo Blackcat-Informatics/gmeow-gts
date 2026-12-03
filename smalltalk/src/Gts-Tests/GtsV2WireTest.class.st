@@ -1224,3 +1224,12 @@ GtsV2WireTest >> testSegmentWriterRefusesAPayloadDeeperThanTheNestingBound [
 	segment appendType: 1 content: #(1) payload: (ByteArray new: 1023 withAll: 129), #[0].
 	self assert: segment bytes isNotEmpty
 ]
+
+{ #category : #tests }
+GtsV2WireTest >> testStandaloneSignatureIsMalformedInEveryRegistry [
+	#('current' 'newer') do: [ :label |
+		| path input |
+		path := '/workspace/vectors/v2/P2/registry__signature__code-one.', label, '.bin'.
+		input := path asFileReference binaryReadStreamDo: [ :stream | stream upToEnd ].
+		self assert: ((self events: input) anySatisfy: [ :event | event problem = 'unregistered_value' ]) ]
+]

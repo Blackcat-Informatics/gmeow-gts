@@ -14,6 +14,19 @@ from gts.v2 import FrameError, decode_frame, decode_header, encode_plain_frame, 
 P1 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P1"
 
 
+@pytest.mark.parametrize("label", ["current", "newer"])
+def test_standalone_signature_is_malformed_in_every_registry(label: str) -> None:
+    data = (
+        P1.parent / "P2" / f"registry__signature__code-one.{label}.bin"
+    ).read_bytes()
+    header = decode_header(data)
+    with pytest.raises(FrameError) as error:
+        decode_frame(
+            data, header.next_offset, registry_version=header.header.registry_version
+        )
+    assert error.value.reason == "unregistered_value"
+
+
 def test_plain_frame_writer_matches_preimage_vector() -> None:
     case = json.loads((P1 / "preimage-identity.json").read_text())["cases"][0]["result"]
     predecessor, frame_type, _, _, content, _, _ = cbor2.loads(

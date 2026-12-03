@@ -6,17 +6,17 @@ package v2
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha512"
 	"testing"
 )
 
 // signatureRecordPrefix returns the encoding of a signature record up to its value: the array
-// head, the algorithm 1 and the 32-byte key identifier, followed by the byte-string head of the
-// 64-byte value.
+// head, the composite algorithm and key identifier, followed by the signature byte-string head.
 func signatureRecordPrefix(keyID Digest) []byte {
 	out := arrayHead(3)
-	out = appendUint(out, Ed25519Algorithm)
+	out = appendUint(out, CompositeAlgorithm)
 	out = appendBytes(out, keyID[:])
-	return append(out, 0x58, 0x40)
+	return appendHead(out, 2, compositeValueLength)
 }
 
 // replaceOnce returns data with its single occurrence of old replaced by new. It fails the test
@@ -30,7 +30,7 @@ func replaceOnce(t *testing.T, data, old, replacement []byte) []byte {
 }
 
 // TestCovNotValidIsWrittenByteForByte rebuilds P6/cov-not-valid.bin. The frame is written by the
-// writer, signed by the keys of seed 20..3f and seed 00..1f; both signature values are then
+// writer, signed by composite keys A and B; both signature values are then
 // byte-edited into the stored values, which are not signatures: the first is zero, and the
 // second holds 00..3f, which the reader refuses as a non-canonical scalar. The identifiers do
 // not depend on signature values, so the edit changes no other byte.
@@ -47,40 +47,39 @@ func TestCovNotValidIsWrittenByteForByte(t *testing.T) {
 		t.Fatal(err)
 	}
 	frame := frames[0]
-	if _, err := writer.AppendSigned(frame.frameType, frame.content, frame.payload, keyA, keyB); err != nil {
+	if _, err := writer.AppendSignedWith(frame.frameType, frame.content, frame.payload, keyA, keyB); err != nil {
 		t.Fatal(err)
 	}
 	written := writer.Bytes()
 
-	idA := KeyIdentifier(Ed25519Algorithm, keyA.Public().(ed25519.PublicKey))
-	idB := KeyIdentifier(Ed25519Algorithm, keyB.Public().(ed25519.PublicKey))
+	idA := KeyIdentifier(CompositeAlgorithm, keyA.PublicKey())
+	idB := KeyIdentifier(CompositeAlgorithm, keyB.PublicKey())
 	signedA := signatureValueAfter(t, written, signatureRecordPrefix(idA))
 	signedB := signatureValueAfter(t, written, signatureRecordPrefix(idB))
 
-	edited := replaceOnce(t, written, append(signatureRecordPrefix(idA), signedA...), append(signatureRecordPrefix(idA), make([]byte, 64)...))
+	edited := replaceOnce(t, written, append(signatureRecordPrefix(idA), signedA...), append(signatureRecordPrefix(idA), append(bytes.Clone(signedA[:mldsa65ValueLength]), make([]byte, 64)...)...))
 	second := make([]byte, 64)
 	for i := range second {
 		second[i] = byte(i)
 	}
-	edited = replaceOnce(t, edited, append(signatureRecordPrefix(idB), signedB...), append(signatureRecordPrefix(idB), second...))
+	edited = replaceOnce(t, edited, append(signatureRecordPrefix(idB), signedB...), append(signatureRecordPrefix(idB), append(bytes.Clone(signedB[:mldsa65ValueLength]), second...)...))
 	if !bytes.Equal(edited, stored) {
 		t.Fatalf("the edited segment differs from the stored file:\n got % x\nwant % x", edited, stored)
 	}
 }
 
-// recoveredKeys returns the Ed25519 keys of seed 20..3f (key identifier 03ea0025...) and seed
-// 00..1f (key identifier 0b79463c...), the two recovered keys the corpus signs with.
-func recoveredKeys() (ed25519.PrivateKey, ed25519.PrivateKey) {
+// recoveredKeys returns the deterministic composite fixture signers A and B.
+func recoveredKeys() (CompositeKey, CompositeKey) {
 	seed03ea := make([]byte, ed25519.SeedSize)
 	seed0b79 := make([]byte, ed25519.SeedSize)
 	for i := range seed03ea {
 		seed03ea[i] = byte(0x20 + i)
 		seed0b79[i] = byte(i)
 	}
-	return ed25519.NewKeyFromSeed(seed03ea), ed25519.NewKeyFromSeed(seed0b79)
+	return fixtureKey(seed03ea), fixtureKey(seed0b79)
 }
 
-// signatureValueAfter returns the 64-byte value that follows prefix in data, failing the test
+// signatureValueAfter returns the composite signature value that follows prefix in data, failing the test
 // unless prefix occurs exactly once.
 func signatureValueAfter(t *testing.T, data, prefix []byte) []byte {
 	t.Helper()
@@ -88,5 +87,18 @@ func signatureValueAfter(t *testing.T, data, prefix []byte) []byte {
 		t.Fatalf("the signature record occurs %d times, want once", count)
 	}
 	start := bytes.Index(data, prefix) + len(prefix)
-	return data[start : start+64]
+	return data[start : start+compositeValueLength]
+}
+
+// fixtureKey reproduces the deterministic composite key assigned to a corpus identity.
+func fixtureKey(seed []byte) CompositeKey {
+	legacy := ed25519.NewKeyFromSeed(seed)
+	id := KeyIdentifier(1, legacy.Public().(ed25519.PublicKey))
+	input := append([]byte("gts2 fixture composite signer\x00"), id[:]...)
+	derived := sha512.Sum512(input)
+	key, err := NewDeterministicCompositeKey(derived[:])
+	if err != nil {
+		panic(err)
+	}
+	return key
 }

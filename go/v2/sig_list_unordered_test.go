@@ -5,15 +5,12 @@ package v2
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"testing"
 )
 
 // TestSigListUnorderedIsDerivedFromAWrittenFrame rebuilds P6/sig-list-unordered.bin. The writer
-// writes the frame of P6/sig-list-order.bin, signed by the Ed25519 keys of seed 00..1f and seed
-// 20..3f and by the composite key of seed 40..7f, with its records in ascending bytewise order.
-// The file is that segment with the two Ed25519 records exchanged: each record is 102 bytes, and
-// the edit refuses an input in which either record does not occur exactly once.
+// writes the three composite signatures of P6/sig-list-order.bin in ascending bytewise order.
+// Exchanging the records for A and B preserves their signatures and violates the list order.
 func TestSigListUnorderedIsDerivedFromAWrittenFrame(t *testing.T) {
 	stored := vectorBytes(t, "sig-list-unordered.bin")
 	frames := storedFrames(t, stored)
@@ -21,10 +18,6 @@ func TestSigListUnorderedIsDerivedFromAWrittenFrame(t *testing.T) {
 		t.Fatalf("got %d frames, want 1", len(frames))
 	}
 	keyA, keyB := recoveredKeys()
-	ed, err := ed25519Signers([]ed25519.PrivateKey{keyA, keyB})
-	if err != nil {
-		t.Fatal(err)
-	}
 	seed := make([]byte, 64)
 	for i := range seed {
 		seed[i] = byte(0x40 + i)
@@ -37,15 +30,15 @@ func TestSigListUnorderedIsDerivedFromAWrittenFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.AppendSignedWith(frames[0].frameType, frames[0].content, frames[0].payload, ed[0], ed[1], composite); err != nil {
+	if _, err := writer.AppendSignedWith(frames[0].frameType, frames[0].content, frames[0].payload, keyA, keyB, composite); err != nil {
 		t.Fatal(err)
 	}
 	ordered := writer.Bytes()
 
-	recordA := ed25519Record(t, ordered, ed[0])
-	recordB := ed25519Record(t, ordered, ed[1])
+	recordA := fixtureRecord(t, ordered, keyA)
+	recordB := fixtureRecord(t, ordered, keyB)
 	if len(recordA) != len(recordB) {
-		t.Fatalf("the Ed25519 records differ in length: %d and %d", len(recordA), len(recordB))
+		t.Fatalf("the composite records differ in length: %d and %d", len(recordA), len(recordB))
 	}
 	positionA := occurrenceOnce(t, ordered, recordA)
 	positionB := occurrenceOnce(t, ordered, recordB)
@@ -57,9 +50,9 @@ func TestSigListUnorderedIsDerivedFromAWrittenFrame(t *testing.T) {
 	}
 }
 
-// ed25519Record returns the encoded signature record of key within data: its prefix and its
-// 64-byte value, as written by the signer.
-func ed25519Record(t *testing.T, data []byte, key SigningKey) []byte {
+// fixtureRecord returns the encoded signature record of key within data: its prefix and its
+// composite signature value, as written by the signer.
+func fixtureRecord(t *testing.T, data []byte, key SigningKey) []byte {
 	t.Helper()
 	keyID := KeyIdentifier(key.Algorithm(), key.PublicKey())
 	prefix := signatureRecordPrefix(keyID)

@@ -5,12 +5,11 @@ package v2
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"testing"
 )
 
 // TestSigListIndependenceIsWrittenByteForByte rebuilds P6/sig-list-independence.bin. The frame is
-// signed by the writer with the keys of seed 20..3f and seed 00..1f. The first signature value
+// signed by the writer with composite keys A and B. The first signature value
 // is then byte-edited to 64 zero bytes, which is not a signature. The second is the writer's
 // valid signature, so one result is invalid beside one valid result: each is judged as if alone.
 func TestSigListIndependenceIsWrittenByteForByte(t *testing.T) {
@@ -25,14 +24,14 @@ func TestSigListIndependenceIsWrittenByteForByte(t *testing.T) {
 		t.Fatal(err)
 	}
 	frame := frames[0]
-	if _, err := writer.AppendSigned(frame.frameType, frame.content, frame.payload, keyA, keyB); err != nil {
+	if _, err := writer.AppendSignedWith(frame.frameType, frame.content, frame.payload, keyA, keyB); err != nil {
 		t.Fatal(err)
 	}
 	written := writer.Bytes()
 
-	idA := KeyIdentifier(Ed25519Algorithm, keyA.Public().(ed25519.PublicKey))
+	idA := KeyIdentifier(CompositeAlgorithm, keyA.PublicKey())
 	signedA := signatureValueAfter(t, written, signatureRecordPrefix(idA))
-	edited := replaceOnce(t, written, append(signatureRecordPrefix(idA), signedA...), append(signatureRecordPrefix(idA), make([]byte, 64)...))
+	edited := replaceOnce(t, written, append(signatureRecordPrefix(idA), signedA...), append(signatureRecordPrefix(idA), append(bytes.Clone(signedA[:mldsa65ValueLength]), make([]byte, 64)...)...))
 	if !bytes.Equal(edited, stored) {
 		t.Fatalf("the edited segment differs from the stored file:\n got % x\nwant % x", edited, stored)
 	}
