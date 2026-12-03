@@ -17,8 +17,10 @@ skip = [
 ]
 
 [sources]
-# Only the crates.io index is a dependency source; git and path-to-registry
-# sources would bypass the locked registry graph.
+# The crates.io index is the normal dependency source. The one Git repository
+# supplies the unreleased raf-source Apple-target fix; Cargo.toml and Cargo.lock
+# bind that exception to its reviewed commit.
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/Blackcat-Informatics/rust-agentic-foundations"]
