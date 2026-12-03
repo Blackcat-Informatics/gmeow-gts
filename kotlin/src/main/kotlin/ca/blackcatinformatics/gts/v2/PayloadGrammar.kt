@@ -8,6 +8,15 @@ import java.math.BigInteger
 private val UINT_MAX: BigInteger = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
 private val BLOCK_SIZES = intArrayOf(4, 7, 2, 4, 6, 2, 3)
 private const val LAST_FRAME_TYPE = 16
+private val UINT_32_LIMIT: ULong = 1uL shl 32
+
+/** The registry version that registers a frame type above 16: keys and sealed (P8 section 3.1), snapshot (P2 section 9b). */
+private fun frameTypeSince(code: Int): Int =
+    when (code) {
+        17, 18 -> 2
+        19 -> 3
+        else -> 0
+    }
 private val ROW_PAYLOAD_SIZES = mapOf(2 to 4, 3 to 3, 4 to 5, 5 to 1)
 
 /**
@@ -15,8 +24,8 @@ private val ROW_PAYLOAD_SIZES = mapOf(2 to 4, 3 to 3, 4 to 5, 5 to 1)
  * (1), rows (2 to 5), recipe and value entries (10, 11), packs (13) and indexes (15). It reads the fields in byte order
  * over the bytes of the walk, with the reasons and offsets of the reference reader, and builds nothing. The checks that
  * need other frames or the content record (counts, ordering across frames, running term IDs) are not part of it. A read
- * that needs a byte at or after the end ends the walk without a finding ([UnknownCode]), and so does a code that no version
- * registers in a segment of a later registry version; in a segment of version 1 that code is `unregistered_value`.
+ * that needs a byte at or after the end ends the walk without a finding ([UnknownCode]), and so does a code that P2
+ * section 2.7 does not let the walk call malformed (see [RecordWalk.beyondRegistry]).
  */
 internal class PayloadWalk(private val w: RecordWalk) {
     fun walk(frameType: Int) {
@@ -53,12 +62,18 @@ internal class PayloadWalk(private val w: RecordWalk) {
         w.offset += size.toInt()
     }
 
-    private fun code(last: Int): Int {
+    private fun code(last: Int, since: (Int) -> Int = { 0 }): Int {
         val at = w.offset
         val value = w.head(0)
         if (value < 1uL) w.fail("unregistered_value", at)
-        if (value > last.toULong()) w.beyondRegistry(at)
+        if (value > last.toULong()) w.beyondRegistry(at, if (value < UINT_32_LIMIT) since(value.toInt()) else 0)
         return value.toInt()
+    }
+
+    /** The content record of a row frame of type 2 to 4: the order code, then the count (P3 section 3). */
+    fun rowsContent() {
+        w.record(2)
+        code(2)
     }
 
     /** A signed integer: a head of major type 0 or 1, as a value. */
@@ -206,7 +221,7 @@ internal class PayloadWalk(private val w: RecordWalk) {
         w.record(6)
         list {
             w.record(2)
-            code(LAST_FRAME_TYPE)
+            code(LAST_FRAME_TYPE, ::frameTypeSince)
             uint()
         }
         list {
@@ -214,7 +229,7 @@ internal class PayloadWalk(private val w: RecordWalk) {
             graph()
             list {
                 w.record(4)
-                code(LAST_FRAME_TYPE)
+                code(LAST_FRAME_TYPE, ::frameTypeSince)
                 uint()
                 uint()
                 uint()

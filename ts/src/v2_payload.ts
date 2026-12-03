@@ -115,6 +115,7 @@ function nestingRefusal(
     decoded: Uint8Array,
     content: Uint8Array | undefined,
     registryVersion: bigint,
+    readerVersion: bigint,
 ): PayloadRefusal | undefined {
     if (!CBOR_PAYLOAD_TYPES.has(frameType)) return undefined;
     const refused = depthRefusal(decoded, NESTING_LIMIT);
@@ -127,6 +128,7 @@ function nestingRefusal(
             refused,
             content,
             registryVersion,
+            readerVersion,
         ) !== undefined
     ) {
         return undefined;
@@ -137,7 +139,7 @@ function nestingRefusal(
 /** The decoded bytes of a frame's payload, or the reason it does not hold (P1 section 5.4). */
 function checkPayload(
     frame: PayloadFields,
-    bounded: boolean,
+    readerVersion: bigint,
     registryVersion: bigint,
 ): PayloadState {
     const stored = frame.storedPayload;
@@ -165,12 +167,13 @@ function checkPayload(
     if (!equal(contextHash("gts2 payload", decoded), frame.payloadDigest)) {
         return { kind: "damaged", damage: "payload_digest" };
     }
-    if (bounded && frame.frameType !== undefined) {
+    if (readerVersion >= 3n && frame.frameType !== undefined) {
         const refusal = nestingRefusal(
             frame.frameType,
             decoded,
             frame.content instanceof Uint8Array ? frame.content : undefined,
             registryVersion,
+            readerVersion,
         );
         if (refusal !== undefined) return { kind: "unchecked", refusal };
     }
@@ -190,10 +193,14 @@ export class PayloadBudget {
     #refused = false;
     #prepaid: bigint | undefined;
 
-    /** `bounded`: the reader applies the nesting bound to decoded payloads (P1 section 6.3a). */
+    /**
+     * `readerVersion` is the registry version that the reader declares. From version 3 it applies
+     * the nesting bound to decoded payloads (P1 section 6.3a), and it is the version that a
+     * code of a segment is judged against (P2 section 2.7).
+     */
     constructor(
-        private readonly capacity: ReadCapacity = DEFAULT_CAPACITY,
-        private readonly bounded = false,
+        readonly capacity: ReadCapacity = DEFAULT_CAPACITY,
+        readonly readerVersion = 1n,
     ) {}
 
     /** Whether a charge has refused the total of the read. */
@@ -274,7 +281,7 @@ export class PayloadBudget {
         const refusal = this.admit(frame);
         const state =
             refusal === undefined
-                ? checkPayload(frame, this.bounded, registryVersion)
+                ? checkPayload(frame, this.readerVersion, registryVersion)
                 : { kind: "unchecked" as const, refusal };
         return { storedMatches, state };
     }

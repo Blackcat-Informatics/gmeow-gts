@@ -68,6 +68,11 @@ GtsV2PayloadBudget >> registryVersion: version [
 	registryVersion := version
 ]
 
+{ #category : #accessing }
+GtsV2PayloadBudget >> registryVersion [
+	^ registryVersion
+]
+
 { #category : #testing }
 GtsV2PayloadBudget >> boundsNesting [
 	^ registryVersion >= 3

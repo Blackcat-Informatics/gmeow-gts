@@ -1797,6 +1797,12 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
         "nesting-precedence-shallow-terms-typed-failure.json",
         "nesting-precedence-shallow-index-typed-failure.json",
         "nesting-precedence-shallow-unregistered-typed-failure.json",
+        "nesting-precedence-shallow-v2-later-frame-type-typed-failure.json",
+        "nesting-precedence-shallow-v2-graph-tag-typed-failure.json",
+        "nesting-precedence-shallow-v2-term-kind-typed-failure.json",
+        "nesting-precedence-shallow-v2-frame-type-typed-failure.json",
+        "nesting-precedence-shallow-v2-content-order-typed-failure.json",
+        "nesting-precedence-shallow-unsupported-version-depth-refusal.json",
         "ser-deep-list.json",
         "torn-deep.json",
         "delimited-deep.json",
@@ -1816,8 +1822,18 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
             if let Some(frame) = result.get("frame") {
                 // The payload byte of the failure: byte 1 for the bindings and suppression
                 // vectors, byte 2 for the rows, terms and index vectors, byte 4 for the unregistered code.
-                let failure_at = if entry.ends_with("-unregistered-typed-failure.json") {
+                let failure_at = if entry.ends_with("-unregistered-typed-failure.json")
+                    || entry.ends_with("-v2-graph-tag-typed-failure.json")
+                {
                     4
+                } else if entry.ends_with("-v2-later-frame-type-typed-failure.json")
+                    || entry.ends_with("-v2-term-kind-typed-failure.json")
+                    || entry.ends_with("-v2-frame-type-typed-failure.json")
+                {
+                    3
+                } else if entry.ends_with("-v2-content-order-typed-failure.json") {
+                    // A failure of the content record is decided before any payload byte.
+                    0
                 } else if entry.ends_with("-rows-typed-failure.json")
                     || entry.ends_with("-terms-typed-failure.json")
                     || entry.ends_with("-index-typed-failure.json")
@@ -1918,6 +1934,7 @@ fn assert_payload_state(
             let expected = match finding[1].as_str().expect("finding reason") {
                 "wrong_length" => MalformedReason::WrongLength,
                 "unregistered_value" => MalformedReason::UnregisteredValue,
+                "forbidden_combination" => MalformedReason::ForbiddenCombination,
                 other => panic!("{label}: finding reason {other}"),
             };
             assert_eq!(finding[2]["position"], frame["position"], "{label}");

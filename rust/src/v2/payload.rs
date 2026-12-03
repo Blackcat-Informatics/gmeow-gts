@@ -126,6 +126,8 @@ pub(super) struct PayloadFields<'a> {
     decoded_length: u64,
     digest: &'a [u8; 32],
     content_size: usize,
+    /// The content record of the frame; empty for a frame whose envelope is malformed.
+    content: &'a [u8],
     signatures_size: usize,
 }
 
@@ -140,6 +142,7 @@ impl<'a> From<&Frame<'a>> for PayloadFields<'a> {
             decoded_length: frame.decoded_length,
             digest: frame.payload_digest,
             content_size: frame.content.len(),
+            content: frame.content,
             signatures_size: frame.encoded_signatures_size,
         }
     }
@@ -171,6 +174,7 @@ pub(super) fn malformed_payload<'a>(
             decoded_length: decoded()?,
             digest: digest.fixed::<32>()?,
             content_size: fields[4] - fields[3],
+            content: &[],
             signatures_size: fields[10] - fields[9],
         })
     };
@@ -275,7 +279,12 @@ impl PayloadBudget {
         registry: u64,
     ) -> PayloadCheck<'a> {
         let (state, typed_failure) = match self.admit(fields) {
-            Ok(()) => check_payload(fields, self.bound_nesting, registry),
+            Ok(()) => check_payload(
+                fields,
+                self.bound_nesting,
+                registry,
+                self.capacity.registry_version,
+            ),
             Err(reason) => (PayloadState::Unchecked(reason), None),
         };
         PayloadCheck {
@@ -290,6 +299,7 @@ fn check_payload<'a>(
     fields: &PayloadFields<'a>,
     bound_nesting: bool,
     registry: u64,
+    reader: u64,
 ) -> (PayloadState<'a>, Option<HeaderError>) {
     use PayloadDamage::{CodecConstraint, DecodeFailed, DecodedLength};
     let decoded = match fields.storage {
@@ -323,8 +333,22 @@ fn check_payload<'a>(
     // (P1 6.3a, "Shallow findings"): the payload stays verified and the frame is malformed.
     // Without a too-deep item the walk covers the whole payload.
     let failure = match (fields.cbor_type, nesting) {
-        (Some(frame_type), Some(offset)) => typed_failure(frame_type, &decoded, offset, registry),
-        (Some(frame_type), None) => typed_failure(frame_type, &decoded, decoded.len(), registry),
+        (Some(frame_type), Some(offset)) => typed_failure(
+            frame_type,
+            &decoded,
+            Some(fields.content),
+            offset,
+            registry,
+            reader,
+        ),
+        (Some(frame_type), None) => typed_failure(
+            frame_type,
+            &decoded,
+            Some(fields.content),
+            decoded.len(),
+            registry,
+            reader,
+        ),
         _ => None,
     };
     match (nesting, failure) {

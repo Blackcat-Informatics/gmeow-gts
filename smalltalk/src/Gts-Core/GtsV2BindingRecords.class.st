@@ -3,29 +3,29 @@
 Class {
 	#name : #GtsV2BindingRecords,
 	#superclass : #Object,
-	#instVars : [ 'cursor', 'registry' ],
+	#instVars : [ 'cursor', 'registry', 'reader' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #decoding }
-GtsV2BindingRecords class >> firstFailureIn: bytes refusedAt: position registry: registry [
+GtsV2BindingRecords class >> firstFailureIn: bytes refusedAt: position registry: registry reader: reader [
 	"The reason of the first failure, in byte order, of the records grammar of a binding payload (P3 sections
 	6.3 and 9.1), or nil when the walk reaches no failure or stops at a code of a later registry version. The
 	checks that need the whole payload (the count of records, the pairs of triple leaves) are not part of the
 	walk. The registry is that of the segment that holds the frame: a code that no version registers is
-	unregistered_value in a segment of version 1 and ends the walk in a segment of a later one. A read of the byte at the one-based position or a later byte signals a GtsV2FramingError with the
+	judged by P2 section 2.7 against the reader's declared version. A read of the byte at the one-based position or a later byte signals a GtsV2FramingError with the
 	reason nesting_depth, which the caller handles."
-	^ [ (self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; yourself) walk.
+	^ [ (self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; reader: reader; yourself) walk.
 		nil ]
 		on: GtsV2UnknownContentCode
 		do: [ :unknown | nil ]
 ]
 
 { #category : #decoding }
-GtsV2BindingRecords class >> firstSuppressionFailureIn: bytes refusedAt: position registry: registry [
+GtsV2BindingRecords class >> firstSuppressionFailureIn: bytes refusedAt: position registry: registry reader: reader [
 	"The reason of the first failure, in byte order, of the entries grammar of a suppression payload (P3
-	section 9.1), under the rules of firstFailureIn:refusedAt:registry:."
-	^ [ (self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; yourself) walkSuppression.
+	section 9.1), under the rules of firstFailureIn:refusedAt:registry:reader:."
+	^ [ (self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; reader: reader; yourself) walkSuppression.
 		nil ]
 		on: GtsV2UnknownContentCode
 		do: [ :unknown | nil ]
@@ -41,12 +41,16 @@ GtsV2BindingRecords >> registry: version [
 	registry := version
 ]
 
+{ #category : #initialization }
+GtsV2BindingRecords >> reader: version [
+	reader := version
+]
+
 { #category : #private }
-GtsV2BindingRecords >> beyondRegistry [
-	"A code above the last that the grammar registers: unregistered_value in a segment of registry version 1,
-	and the end of the walk in a segment of a later version."
-	registry > 1 ifTrue: [ GtsV2UnknownContentCode signal ].
-	GtsV2EnvelopeError signal: 'unregistered_value'
+GtsV2BindingRecords >> beyondRegistry: code [
+	"A code above the last that the grammar registers, which no version registers here: judged by P2 section
+	2.7."
+	GtsV2UnknownContentCode signalCode: code segment: registry reader: reader introduced: 0
 ]
 
 { #category : #decoding }
@@ -93,7 +97,7 @@ GtsV2BindingRecords >> tag: last [
 	size = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
 	code := cursor readHead: 0.
 	code < 1 ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
-	code > last ifTrue: [ self beyondRegistry ].
+	code > last ifTrue: [ self beyondRegistry: code ].
 	size = 2 ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
 	^ code
 ]
@@ -138,6 +142,6 @@ GtsV2BindingRecords >> blob [
 	cursor requireArray: 2.
 	code := cursor readHead: 0.
 	code < 1 ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
-	code > 1 ifTrue: [ self beyondRegistry ].
+	code > 1 ifTrue: [ self beyondRegistry: code ].
 	cursor readDigest
 ]

@@ -26,21 +26,42 @@ const BLOCK_SIZES: [u64; 7] = [4, 7, 2, 4, 6, 2, 3];
 /// The first typed failure of the grammar of a CBOR payload (terms, rows, bindings, suppression,
 /// recipe, value, pack and index frames) at a byte offset before `cutoff`, with the reason and the
 /// payload-relative offset the grammar decides it at. The walk reads the records only and stops at
-/// `cutoff`: a read that needs bytes at or after it ends the walk without a finding, and so does a
-/// code of a later registry version in a segment of a later version. In a segment of registry
-/// version 1 a code that no version registers is `unregistered_value`. The checks that need the
-/// whole payload (the count of records, trailing bytes, the pairs of triple leaves) are not part
-/// of it.
+/// `cutoff`: a read that needs bytes at or after it ends the walk without a finding. A code that
+/// the segment's version does not hold is judged by P2 2.7 against the reader's version `reader`
+/// (see [`unknown_code`]). `content` is the content record of a row frame: its failure is decided
+/// before any payload byte and is reported at offset 0. The checks that need the whole payload (the count of records, trailing bytes, the pairs of
+/// triple leaves) are not part of it.
 pub(super) fn typed_failure(
     frame_type: u64,
     decoded: &[u8],
+    content: Option<&[u8]>,
     cutoff: usize,
     registry: u64,
+    reader: u64,
 ) -> Option<HeaderError> {
+    if let (Some(content), true) = (content, (ROWS..=EMPTY_GRAPHS).contains(&frame_type)) {
+        let mut record = RecordWalk {
+            data: content,
+            offset: 0,
+            registry,
+            reader,
+        };
+        match record.rows_content(frame_type) {
+            Err(WalkStop::Failure(failure)) => {
+                return Some(HeaderError {
+                    reason: failure.reason,
+                    offset: 0,
+                })
+            }
+            Err(WalkStop::Silent) => return None,
+            Ok(()) => {}
+        }
+    }
     let mut walk = RecordWalk {
         data: &decoded[..cutoff.min(decoded.len())],
         offset: 0,
         registry,
+        reader,
     };
     let walked = match frame_type {
         BINDINGS => walk.bindings(),
@@ -62,7 +83,7 @@ pub(super) fn typed_failure(
 enum WalkStop {
     /// A typed failure (P1 6.3) at an offset before the end of the readable bytes.
     Failure(HeaderError),
-    /// The walk needs a byte that it cannot read, or meets a code of a later registry version.
+    /// The walk needs a byte that it cannot read, or meets a code that it cannot judge (P2 2.7).
     Silent,
 }
 
@@ -71,6 +92,34 @@ struct RecordWalk<'a> {
     offset: usize,
     /// The registry version of the segment that holds the frame.
     registry: u64,
+    /// The registry version that the reader implements.
+    reader: u64,
+}
+
+/// The registry version that registers a frame type above 16: `keys` and `sealed` (P8 3.1) and
+/// `snapshot` (P2 9b).
+const fn frame_type_since(code: u64) -> u64 {
+    match code {
+        17 | 18 => 2,
+        19 => 3,
+        _ => 0,
+    }
+}
+
+/// Judges a code above the last code of registry version 1 in a segment of registry version
+/// `segment`, for a reader that implements `reader` (P2 2.7). `introduced` is the version that
+/// registers the code, or 0 when none does. A segment above the reader's version decides nothing,
+/// and neither does a code that the segment's own version registers and the grammar does not read
+/// (`None`). Otherwise the code is `forbidden_combination` when a later version that the reader
+/// implements registers it, and `unregistered_value` when none does.
+const fn unknown_code(segment: u64, reader: u64, introduced: u64) -> Option<MalformedReason> {
+    if segment > reader || (introduced != 0 && introduced <= segment) {
+        None
+    } else if introduced != 0 && introduced <= reader {
+        Some(MalformedReason::ForbiddenCombination)
+    } else {
+        Some(MalformedReason::UnregisteredValue)
+    }
 }
 
 /// A typed failure of the walk at `offset`.
@@ -163,20 +212,26 @@ impl RecordWalk<'_> {
     }
 
     /// A content code from 1 to `last`: `unregistered_value` at the code for zero. A larger code
-    /// is `unregistered_value` in a segment of registry version 1, and belongs to a later registry
-    /// version in a segment of a later one, which the walk does not judge (P2 section 7).
+    /// is judged by [`unknown_code`] with no later version that registers it.
     fn code(&mut self, last: u64) -> Result<u64, WalkStop> {
+        self.code_since(last, |_| 0)
+    }
+
+    /// A content code from 1 to `last`, where `since` gives the version that registers a larger
+    /// code, or 0 when none does.
+    fn code_since(&mut self, last: u64, since: fn(u64) -> u64) -> Result<u64, WalkStop> {
         let start = self.offset;
         let code = self.head(0)?;
         if code < 1 {
             return Err(stop(MalformedReason::UnregisteredValue, start));
         }
         if code > last {
-            return Err(if self.registry > 1 {
-                WalkStop::Silent
-            } else {
-                stop(MalformedReason::UnregisteredValue, start)
-            });
+            return Err(
+                match unknown_code(self.registry, self.reader, since(code)) {
+                    Some(reason) => stop(reason, start),
+                    None => WalkStop::Silent,
+                },
+            );
         }
         Ok(code)
     }
@@ -354,7 +409,7 @@ impl RecordWalk<'_> {
 
     /// A frame type code, which is registered up to the last frame type.
     fn frame_type(&mut self) -> Result<u64, WalkStop> {
-        self.code(LAST_FRAME_TYPE)
+        self.code_since(LAST_FRAME_TYPE, frame_type_since)
     }
 
     /// An optional field: an array of one field with the code 1, or of two with the code 2 and
@@ -382,14 +437,35 @@ impl RecordWalk<'_> {
         Ok(())
     }
 
-    /// A graph name: one field with the code 1, or two with the code 2 and a term ID.
+    /// A graph name, the variant of `graph_name_kind`: one field with the code 1, or two with the
+    /// code 2 and a term ID. The tag is a content code, judged like any other.
     fn graph(&mut self) -> Result<Option<u64>, WalkStop> {
-        let mut graph = None;
-        self.optional(|walk| {
-            graph = Some(walk.uint()?);
+        let start = self.offset;
+        let size = self.head(4)?;
+        if size == 0 {
+            return Err(stop(MalformedReason::WrongLength, start));
+        }
+        let tag = self.code(2)?;
+        if size != tag {
+            return Err(stop(MalformedReason::WrongLength, start));
+        }
+        Ok(if tag == 2 { Some(self.uint()?) } else { None })
+    }
+
+    /// The content record of a row frame: its order code and count (P3 3).
+    fn rows_content(&mut self, kind: u64) -> Result<(), WalkStop> {
+        if kind == EMPTY_GRAPHS {
+            self.record(1)?;
+        } else {
+            self.record(2)?;
+            self.code(2)?;
+        }
+        self.positive()?;
+        if self.offset == self.data.len() {
             Ok(())
-        })?;
-        Ok(graph)
+        } else {
+            Err(stop(MalformedReason::WrongLength, self.offset))
+        }
     }
 
     /// Runs of a value, each a record of the value and a positive length; `not_deterministic`

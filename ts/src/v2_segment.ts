@@ -357,6 +357,7 @@ function observeFrame(
                   refusedAt,
                   envelope.frame.content,
                   registryVersion,
+                  budget.readerVersion,
               )
             : undefined;
     const newer = registryVersion > REGISTRY_VERSION;
@@ -766,7 +767,7 @@ export function readWire(
         bounded ? NESTING_LIMIT : undefined,
     );
     const scanner = new ResyncScanner(data);
-    const budget = new PayloadBudget(capacity, bounded);
+    const budget = new PayloadBudget(capacity, readerVersion);
     const first = walk.take();
     if (first === undefined) return result;
     if (first.failure === "nesting_depth") {

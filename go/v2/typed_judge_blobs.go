@@ -158,7 +158,7 @@ func (p *cursor) packPayload(content *packContent) {
 			if member.kind == 4 {
 				kind = 11
 			}
-			entries := cursor{data: bodies[offset:end], version: p.version}
+			entries := cursor{data: bodies[offset:end], version: p.version, reader: p.reader}
 			declaration := entryDeclaration{kind: kind, length: member.length, entryCount: member.entryCount}
 			entries.entryList(&declaration)
 			if entries.stop != nil {

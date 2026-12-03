@@ -432,12 +432,14 @@ def _read_frame(
         envelope = decoded = _decode_frame_at(data, offset, newer=newer)
     except FrameError as error:
         envelope = error
+        budget.segment_version = segment.registry_version
         payload = budget._check_invalid_envelope(data, starts, newer=newer)
         try:
             frame_type = _Decoder(data, starts[0], FrameError).uint()
         except FrameError:
             frame_type = None
     else:
+        budget.segment_version = segment.registry_version
         payload = budget.check(decoded)
         frame_type = decoded.frame_type
     frame = WireFrame(
@@ -488,6 +490,7 @@ def read_wire(
     )
     bounded = registry_version >= 3
     budget.bound_nesting = bounded
+    budget.reader_version = registry_version
     walk = _ItemWalk(data, items_per_read, NESTING_LIMIT if bounded else None)
     scanner = ResyncScanner(data, budget)
     opening = _open_input(data, walk, scanner, first_and_second=first_and_second)

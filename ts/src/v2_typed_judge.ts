@@ -8,7 +8,8 @@
 //!
 //! The judge runs the grammar of the frame type in byte order over the bytes before `cutoff`.
 //! A failure decided on a byte before `cutoff` is the finding; a read that needs a byte at or
-//! after it, and a code that a later registry version registers, end the judgement without one.
+//! after it end the judgement without one, and so does a code that P2 section 2.7 does not let
+//! the judge call malformed (see `unknownCode`).
 //! A failure of the content record is decided before any payload byte and always stands. A
 //! `cutoff` at the payload length judges the whole payload, where missing bytes, trailing bytes
 //! and the checks across fields are failures too. The checks that need other frames of the
@@ -43,25 +44,42 @@ const ROW_RECORD_SIZES = new Map<bigint, number>([
 ]);
 
 /**
- * A content code above the last the grammar registers, at `offset`. In a segment of registry
- * version 1 it is `unregistered_value` (P2 section 7); in a segment of a later version it is a
- * code of a version the grammar does not read, and the judgement ends without a finding.
+ * A content code above the last the grammar registers, at `offset`. `introduced` is the registry
+ * version that registers it, or 0 when no version does. `unknownCode` judges it (P2 section 2.7).
  */
 export class UnknownCode extends Error {
-    constructor(readonly offset: number) {
+    constructor(
+        readonly offset: number,
+        readonly introduced = 0,
+    ) {
         super("unknown content code");
     }
+}
+
+/** The registry version that registers a frame type above 16: keys, sealed (P8 3.1), snapshot (P2 9b). */
+function frameTypeSince(code: number): number {
+    if (code === 17 || code === 18) return 2;
+    return code === 19 ? 3 : 0;
 }
 
 function fail(reason: HeaderError["reason"], offset: number): never {
     throw new HeaderError(reason, offset);
 }
 
-function contentCode(decoder: Decoder, last: number): number {
+function contentCode(
+    decoder: Decoder,
+    last: number,
+    since?: (code: number) => number,
+): number {
     const start = decoder.offset;
     const value = decoder.uint();
     if (value < 1n) fail("unregistered_value", start);
-    if (value > BigInt(last)) throw new UnknownCode(start);
+    if (value > BigInt(last)) {
+        throw new UnknownCode(
+            start,
+            since !== undefined && value < 1n << 32n ? since(Number(value)) : 0,
+        );
+    }
     return Number(value);
 }
 
@@ -443,7 +461,8 @@ function termsPayload(
 
 function indexPayload(payload: Uint8Array): void {
     const decoder = new Decoder(payload, 0);
-    const frameType = (): number => contentCode(decoder, LAST_FRAME_TYPE);
+    const frameType = (): number =>
+        contentCode(decoder, LAST_FRAME_TYPE, frameTypeSince);
     decoder.record(6);
     list(decoder, () => {
         decoder.record(2);
@@ -615,6 +634,7 @@ export function firstPayloadFailure(
     payload: Uint8Array,
     cutoff: number,
     registryVersion: bigint,
+    readerVersion: bigint,
 ): TypedFailure | undefined {
     const complete = cutoff >= payload.length;
     let judge: (decoder: Uint8Array) => void;
@@ -662,7 +682,7 @@ export function firstPayloadFailure(
             return { reason: error.reason, offset: error.offset };
         }
         if (error instanceof UnknownCode)
-            return unknownCode(error, registryVersion);
+            return unknownCode(error, registryVersion, readerVersion);
         throw error;
     }
     try {
@@ -674,18 +694,37 @@ export function firstPayloadFailure(
                 : undefined;
         }
         if (error instanceof UnknownCode)
-            return unknownCode(error, registryVersion);
+            return unknownCode(error, registryVersion, readerVersion);
         throw error;
     }
     return undefined;
 }
 
-/** The finding of a code no version the grammar reads registers, in a segment of `registryVersion`. */
+/**
+ * The finding of an unknown code of a segment of `registryVersion`, for a reader that implements
+ * `readerVersion` (P2 section 2.7). A segment above the reader's version has no malformed value
+ * for being unknown (the table of P2 section 3.3 handles it), and a code that the segment's own
+ * version registers is one the grammar does not read: neither gives a finding. Otherwise the code
+ * is `forbidden_combination` when a later version that the reader implements registers it, and
+ * `unregistered_value` when none does.
+ */
 export function unknownCode(
     error: UnknownCode,
     registryVersion: bigint,
+    readerVersion: bigint,
 ): TypedFailure | undefined {
-    return registryVersion > 1n
-        ? undefined
-        : { reason: "unregistered_value", offset: error.offset };
+    const introduced = BigInt(error.introduced);
+    if (
+        registryVersion > readerVersion ||
+        (introduced !== 0n && introduced <= registryVersion)
+    ) {
+        return undefined;
+    }
+    return {
+        reason:
+            introduced !== 0n && introduced <= readerVersion
+                ? "forbidden_combination"
+                : "unregistered_value",
+        offset: error.offset,
+    };
 }

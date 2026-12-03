@@ -29,9 +29,11 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from unittest import mock
 
 import cbor2
 
+from gts.v2 import header as _header_module
 from gts.v2.content import ContentCapacity, read_content
 from gts.v2.framing import depth_refusal
 from gts.v2.header import Header, encode_header
@@ -546,6 +548,18 @@ def suppression_precedence_entry() -> tuple[dict, dict[str, bytes]]:
     return entry, {f"{name}.bin": raw}
 
 
+def _segment_writer(registry_version: int) -> SegmentWriter:
+    """A writer of a segment whose header declares `registry_version`.
+
+    The writer writes registry version 1 only; the header of a segment of a later
+    version is an input under test, so the check of the header encoder is lifted.
+    """
+    if registry_version == 1:
+        return SegmentWriter()
+    with mock.patch.object(_header_module, "_REGISTRY_VERSION", registry_version):
+        return SegmentWriter(Header(registry_version=registry_version))
+
+
 def _typed_precedence_entry(
     name: str,
     frame_type: int,
@@ -554,7 +568,10 @@ def _typed_precedence_entry(
     noun: str,
     why: str,
     reason: str = "wrong_length",
-    at: int = 2,
+    at: int | None = 2,
+    subject: str = "decoded payload",
+    segment_version: int = 1,
+    reasons: dict[int, str] | None = None,
 ) -> tuple[dict, dict[str, bytes]]:
     """A typed failure at payload byte `at` before the first item at depth 1025 stands.
 
@@ -562,25 +579,37 @@ def _typed_precedence_entry(
     grammar of its frame type at payload byte `at` and whose later field is a chain of
     unary arrays that puts a scalar at depth 1025. A reader of registry version 2
     has no bound, and a reader of version 3 gives the same finding and no refusal.
+    `reasons` gives the reason of each reader's version when it differs (P2 2.7).
     """
     assert depth_refusal(payload) is not None
-    writer = SegmentWriter()
+    writer = _segment_writer(segment_version)
     # The payload is an input under test: it bypasses the writer check.
     writer._append(frame_type, content, payload)
     writer.commit()
     raw = writer.to_bytes()
-    result = {
-        "frame": {
-            "position": 1,
-            "opaque": "malformed",
-            "payload_state": "verified",
-            "finding": ["malformed_value", reason, {"position": 1}],
-            "no_depth_finding": True,
-        },
-        "end": "at_valid_commit",
-    }
+    where = "in the content record" if at is None else f"at payload byte {at}"
+    found = f"the same `malformed_value` `{reason}` at position 1"
+    if reasons:
+        found = (
+            "`malformed_value` at position 1 with `"
+            + f"{reasons[2]}` for version 2 and `{reasons[3]}` for version 3"
+        )
     cases = []
     for version in (2, 3):
+        result = {
+            "frame": {
+                "position": 1,
+                "opaque": "malformed",
+                "payload_state": "verified",
+                "finding": [
+                    "malformed_value",
+                    (reasons or {}).get(version, reason),
+                    {"position": 1},
+                ],
+                "no_depth_finding": True,
+            },
+            "end": "at_valid_commit",
+        }
         case = _case(f"reader-{version}", raw, result, version)
         case["input_file"] = f"{name}.bin"
         cases.append(case)
@@ -589,10 +618,10 @@ def _typed_precedence_entry(
         "section": "6.3a",
         "status": "built and matches",
         "note": (
-            f"{noun} whose decoded payload {why} (`{reason}` at payload byte {at}) "
+            f"{noun} whose {subject} {why} (`{reason}` {where}) "
             "before a chain of arrays that puts an item at depth 1025: a reader of "
-            "registry version 2 and a reader of registry version 3 give the same "
-            f"`malformed_value` `{reason}` at position 1, the frame opaque with "
+            "registry version 2 and a reader of registry version 3 give "
+            f"{found}, the frame opaque with "
             "`malformed`, and no `nesting_depth` refusal, since a typed failure "
             "decided before the refusal point stands (P1 6.3a, shallow findings)"
         ),
@@ -656,6 +685,144 @@ def unregistered_precedence_entry() -> tuple[dict, dict[str, bytes]]:
         reason="unregistered_value",
         at=4,
     )
+
+
+def later_version_precedence_entry() -> tuple[dict, dict[str, bytes]]:
+    """An index frame of a version 2 segment whose type run names a version 3 code.
+
+    The frame type 19 (`snapshot`) is added by registry version 3, so a segment of
+    version 2 does not hold it. A reader of version 3 knows it from a later version
+    and finds `forbidden_combination` (P2 2.7(a)); a reader of version 2 knows it from
+    none and finds `unregistered_value`. The finding stands before the chain.
+    """
+    return _typed_precedence_entry(
+        "nesting-precedence-shallow-v2-later-frame-type-typed-failure",
+        15,
+        [0, bytes(32)],
+        b"\x86\x81\x82\x13\x00" + _CHAIN + b"\x80" * 4,
+        "an index frame in a segment of registry version 2",
+        "holds a type run whose frame type 19 only registry version 3 adds",
+        reason="forbidden_combination",
+        at=3,
+        segment_version=2,
+        reasons={2: "unregistered_value", 3: "forbidden_combination"},
+    )
+
+
+def v2_graph_tag_entry() -> tuple[dict, dict[str, bytes]]:
+    """A quads frame of a version 2 segment whose graph tag 3 no version registers."""
+    return _typed_precedence_entry(
+        "nesting-precedence-shallow-v2-graph-tag-typed-failure",
+        2,
+        [1, 1],
+        b"\x84\x81\x82\x81\x03" + _CHAIN + b"\x80\x80",
+        "a quads frame in a segment of registry version 2",
+        "holds a graph tag that no registry version registers",
+        reason="unregistered_value",
+        at=4,
+        segment_version=2,
+    )
+
+
+def v2_term_kind_entry() -> tuple[dict, dict[str, bytes]]:
+    """A terms frame of a version 2 segment whose block kind 8 no version registers."""
+    return _typed_precedence_entry(
+        "nesting-precedence-shallow-v2-term-kind-typed-failure",
+        1,
+        [0, [[1, 1]], 1, 1],
+        b"\x82\x81\x82\x08" + _CHAIN,
+        "a terms frame in a segment of registry version 2",
+        "holds a block kind that no registry version registers",
+        reason="unregistered_value",
+        at=3,
+        segment_version=2,
+    )
+
+
+def v2_frame_type_entry() -> tuple[dict, dict[str, bytes]]:
+    """An index frame of a version 2 segment with frame type 20, in no version."""
+    return _typed_precedence_entry(
+        "nesting-precedence-shallow-v2-frame-type-typed-failure",
+        15,
+        [0, bytes(32)],
+        b"\x86\x81\x82\x14\x00" + _CHAIN + b"\x80" * 4,
+        "an index frame in a segment of registry version 2",
+        "holds a frame type that no registry version registers",
+        reason="unregistered_value",
+        at=3,
+        segment_version=2,
+    )
+
+
+def v2_content_order_entry() -> tuple[dict, dict[str, bytes]]:
+    """A quads frame of a version 2 segment with content order 3, in no version."""
+    return _typed_precedence_entry(
+        "nesting-precedence-shallow-v2-content-order-typed-failure",
+        2,
+        [3, 1],
+        b"\x84\x81\x82\x81\x01" + _CHAIN + b"\x80\x80",
+        "a quads frame in a segment of registry version 2",
+        "holds an order code that no registry version registers",
+        reason="unregistered_value",
+        at=None,
+        subject="content record",
+        segment_version=2,
+    )
+
+
+def unsupported_version_entry() -> tuple[dict, dict[str, bytes]]:
+    """A quads frame of a segment above the reader's version keeps its depth refusal.
+
+    The segment declares registry version 4 and the reader version 3, so the graph tag
+    3 is a value the reader does not know and nothing is malformed for being unknown
+    (P2 2.7(b)). It is no typed failure, so it does not stand before the refusal: the
+    frame is refused for the depth of its payload (P1 6.3a).
+    """
+    name = "nesting-precedence-shallow-unsupported-version-depth-refusal"
+    payload = b"\x84\x81\x82\x81\x03" + _CHAIN + b"\x80\x80"
+    assert depth_refusal(payload) is not None
+    writer = _segment_writer(4)
+    # The payload is an input under test: it bypasses the writer check.
+    writer._append(2, [1, 1], payload)
+    writer.commit()
+    raw = writer.to_bytes()
+    item = read_content(raw, _CAPACITY, registry_version=3).wire.segments[0].items[1]
+    result = {
+        "frame": {
+            "position": 1,
+            "opaque": "exceeds_capacity",
+            "payload_state": "unchecked",
+            "finding": [
+                "exceeds_capacity",
+                "nesting_depth",
+                {
+                    "position": 1,
+                    "offset": item.offset,
+                    "length": item.end - item.offset,
+                    "count": LIMIT + 1,
+                },
+            ],
+        },
+        "end": "at_valid_commit",
+    }
+    case = _case("reader-3", raw, result, 3)
+    case["input_file"] = f"{name}.bin"
+    entry = {
+        "name": name,
+        "section": "6.3a",
+        "status": "built and matches",
+        "note": (
+            "a quads frame in a segment of registry version 4 whose decoded payload "
+            "holds a graph tag that the reader of registry version 3 does not know "
+            "(tag 3) before a chain of arrays that puts an item at depth 1025: a "
+            "segment above the reader's version has no malformed value for being "
+            "unknown (P2 2.7(b)), so the value is no typed failure and the frame is "
+            "refused for its depth with `exceeds_capacity` `nesting_depth` at "
+            "position 1 (P1 6.3a, shallow findings)"
+        ),
+        "cases": [case],
+    }
+    return entry, {f"{name}.bin": raw}
 
 
 def deep_cases() -> dict[str, list[dict]]:
@@ -746,6 +913,12 @@ def build() -> tuple[dict[Path, bytes], list[str]]:
         terms_precedence_entry,
         index_precedence_entry,
         unregistered_precedence_entry,
+        later_version_precedence_entry,
+        v2_graph_tag_entry,
+        v2_term_kind_entry,
+        v2_frame_type_entry,
+        v2_content_order_entry,
+        unsupported_version_entry,
     ):
         entry, files = entry_factory()
         for name, raw in files.items():
@@ -802,6 +975,12 @@ def _index(rows: list[str]) -> bytes:
                 "| `nesting-precedence-shallow-terms-typed-failure`",
                 "| `nesting-precedence-shallow-index-typed-failure`",
                 "| `nesting-precedence-shallow-unregistered-typed-failure`",
+                "| `nesting-precedence-shallow-v2-later-frame-type-typed-failure`",
+                "| `nesting-precedence-shallow-v2-graph-tag-typed-failure`",
+                "| `nesting-precedence-shallow-v2-term-kind-typed-failure`",
+                "| `nesting-precedence-shallow-v2-frame-type-typed-failure`",
+                "| `nesting-precedence-shallow-v2-content-order-typed-failure`",
+                "| `nesting-precedence-shallow-unsupported-version-depth-refusal`",
                 "Totals:",
             )
         )

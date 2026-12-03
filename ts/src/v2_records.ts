@@ -98,6 +98,7 @@ export function firstTypedFailure(
     refused: number,
     content: Uint8Array | undefined,
     registryVersion: bigint,
+    readerVersion: bigint,
 ): TypedFailure | undefined {
     if (frameType !== BINDINGS && frameType !== SUPPRESSION) {
         return firstPayloadFailure(
@@ -106,6 +107,7 @@ export function firstTypedFailure(
             payload,
             refused,
             registryVersion,
+            readerVersion,
         );
     }
     const decoder = new Decoder(payload, 0);
@@ -123,7 +125,7 @@ export function firstTypedFailure(
                 : { reason: error.reason, offset: error.offset };
         }
         if (error instanceof UnknownCode)
-            return unknownCode(error, registryVersion);
+            return unknownCode(error, registryVersion, readerVersion);
         throw error;
     }
     return undefined;

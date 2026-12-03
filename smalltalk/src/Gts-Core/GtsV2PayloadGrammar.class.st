@@ -3,32 +3,32 @@
 Class {
 	#name : #GtsV2PayloadGrammar,
 	#superclass : #Object,
-	#instVars : [ 'cursor', 'registry' ],
+	#instVars : [ 'cursor', 'registry', 'reader' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #decoding }
-GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: bytes refusedAt: position registry: registry [
+GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
 	"The reason of the first failure, in byte order, of the typed grammar of a terms (1), rebuild entry (10,
 	11) or index (15) payload over the bytes before the one-based position, or nil when the walk reaches no
 	failure or stops at a code of a later registry version. The registry is that of the segment that holds
-	the frame: a code that no version registers is unregistered_value in a segment of version 1 and stops
-	the walk without a finding in a segment of a later one. A failure of the content record stands as it
+	the frame and the reader is the registry version that the reader declares: an unknown code is judged by
+	P2 section 2.7 (see GtsV2UnknownContentCode class >> signalCode:segment:reader:introduced:). A failure of the content record stands as it
 	does for the payload. The walk has no side effect and judges no check that needs a count of an earlier
 	frame. A read of the byte at that position or a later byte signals a GtsV2FramingError with the reason
 	nesting_depth, which the caller handles."
-	^ [ self walkType: type content: content bytes: bytes refusedAt: position registry: registry.
+	^ [ self walkType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader.
 		nil ]
 		on: GtsV2UnknownContentCode
 		do: [ :unknown | nil ]
 ]
 
 { #category : #private }
-GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refusedAt: position registry: registry [
+GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
 	| grammar |
 	type = 1 ifTrue: [ self checkTermsContent: content ].
 	(type = 10 or: [ type = 11 ]) ifTrue: [ self checkEntriesContent: content type: type ].
-	grammar := self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; yourself.
+	grammar := self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; reader: reader; yourself.
 	type = 1 ifTrue: [ ^ grammar terms ].
 	type = 15 ifTrue: [ ^ grammar index ].
 	^ grammar entries
@@ -67,6 +67,11 @@ GtsV2PayloadGrammar >> registry: version [
 	registry := version
 ]
 
+{ #category : #initialization }
+GtsV2PayloadGrammar >> reader: version [
+	reader := version
+]
+
 { #category : #private }
 GtsV2PayloadGrammar >> fail: reason [
 	^ GtsV2EnvelopeError signal: reason
@@ -74,15 +79,28 @@ GtsV2PayloadGrammar >> fail: reason [
 
 { #category : #private }
 GtsV2PayloadGrammar >> code: last [
-	"A content code from 1 to last. A larger code is unregistered_value in a segment of registry version 1
-	and ends the walk in a segment of a later version."
+	"A content code from 1 to last. A larger code is judged by P2 section 2.7."
+	^ self code: last introduced: [ :code | 0 ]
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> code: last introduced: introduced [
+	"A content code from 1 to last, where the block answers the registry version that registers a larger code
+	or 0 when none does."
 	| code |
 	code := cursor readHead: 0.
-	code < 1 ifTrue: [ self fail: 'unregistered_value' ].
-	code > last ifTrue: [
-		registry > 1 ifTrue: [ GtsV2UnknownContentCode signal ].
-		self fail: 'unregistered_value' ].
+	(code < 1 or: [ code > last ]) ifTrue: [
+		GtsV2UnknownContentCode
+			signalCode: code
+			segment: registry
+			reader: reader
+			introduced: (introduced value: code) ].
 	^ code
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> frameType [
+	^ self code: 16 introduced: [ :code | GtsV2UnknownContentCode frameTypeIntroduced: code ]
 ]
 
 { #category : #private }
@@ -192,14 +210,14 @@ GtsV2PayloadGrammar >> index [
 	cursor requireArray: 6.
 	self array: [
 		cursor requireArray: 2.
-		self code: 16.
+		self frameType.
 		cursor readHead: 0 ].
 	self array: [
 		cursor requireArray: 2.
 		self graph.
 		self array: [
 			cursor requireArray: 4.
-			self code: 16.
+			self frameType.
 			3 timesRepeat: [ cursor readHead: 0 ] ] ].
 	cursor requireArray: 4.
 	3 timesRepeat: [ cursor readHead: 0 ].

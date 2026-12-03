@@ -24,8 +24,8 @@ const (
 // the whole payload, where missing bytes and trailing bytes are failures too.
 // The checks that need more than the records (the count of records and the
 // pairs of triple leaves) are not part of it.
-func bindingsFailure(decoded []byte, cutoff int, version uint64) *PayloadFailure {
-	walk := recordWalk{data: decoded[:min(cutoff, len(decoded))], complete: cutoff >= len(decoded), version: version}
+func bindingsFailure(decoded []byte, cutoff int, version, reader uint64) *PayloadFailure {
+	walk := recordWalk{data: decoded[:min(cutoff, len(decoded))], complete: cutoff >= len(decoded), version: version, reader: reader}
 	if walk.bindings() == walkDone && walk.complete && walk.offset != len(walk.data) {
 		walk.fail(WrongLength, walk.offset)
 	}
@@ -43,6 +43,8 @@ type recordWalk struct {
 	complete bool
 	// version is the registry version of the segment that holds the frame.
 	version uint64
+	// reader is the registry version the reader implements.
+	reader uint64
 	// failure is the first typed failure, set when a walk returns walkFailure.
 	failure PayloadFailure
 }
@@ -109,9 +111,9 @@ func (w *recordWalk) byteString(length int64) walkStop {
 }
 
 // code reads a content code from 1 to last: unregistered_value for zero. A
-// larger code is unregistered_value in a segment of registry version 1, and
-// belongs to a later registry version in a segment of a later one, which the
-// walk does not judge (P2 section 7).
+// larger code is judged by P2 section 2.7 (see unknownCode): no version
+// registers one here, so it is unregistered_value, except in a segment above the
+// reader's version, which the walk does not judge.
 func (w *recordWalk) code(last uint64) (uint64, walkStop) {
 	start := w.offset
 	code, stop := w.head(0)
@@ -120,10 +122,11 @@ func (w *recordWalk) code(last uint64) (uint64, walkStop) {
 		return 0, stop
 	case code < 1:
 		return 0, w.fail(UnregisteredValue, start)
-	case code > last && w.version > 1:
-		return 0, walkSilent
 	case code > last:
-		return 0, w.fail(UnregisteredValue, start)
+		if reason, decided := unknownCode(w.version, w.reader, 0); decided {
+			return 0, w.fail(reason, start)
+		}
+		return 0, walkSilent
 	}
 	return code, walkDone
 }
@@ -279,9 +282,9 @@ func (w *recordWalk) suppression() walkStop {
 // reads no byte at or after cutoff, as bindingsFailure does; a cutoff at the
 // payload end judges the whole payload, where missing and trailing bytes are
 // failures too.
-func suppressionFailure(decoded []byte, cutoff int, version uint64) *PayloadFailure {
+func suppressionFailure(decoded []byte, cutoff int, version, reader uint64) *PayloadFailure {
 	complete := cutoff >= len(decoded)
-	walk := recordWalk{data: decoded[:min(cutoff, len(decoded))], complete: complete, version: version}
+	walk := recordWalk{data: decoded[:min(cutoff, len(decoded))], complete: complete, version: version, reader: reader}
 	count, stop := walk.head(4)
 	for index := uint64(0); stop == walkDone && index < count; index++ {
 		stop = walk.suppression()

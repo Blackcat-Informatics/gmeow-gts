@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal, cast
 
-from ._content import UnknownContentCode
+from ._content import ContentError, UnknownContentCode, judged
 from ._decode import WireError, _Decoder
 from ._fold_record_lines import record_bodies
 from ._labelling_result import ComponentStatistics, InputStatistics
@@ -502,10 +502,18 @@ def _read_segment_content(
     stored_limit: int,
     last_commit: int,
     findings: list[ContentFinding],
+    reader_version: int,
 ) -> _SegmentContent:
     opener = segment.opener.value
     assert not isinstance(opener, WireError) and opener.identifier is not None
     registry = opener.header.registry_version
+
+    def judge[E](error: E) -> E | ContentError | UnknownContentCode:
+        # An unknown code of a segment the reader implements is malformed (P2 2.7).
+        if isinstance(error, UnknownContentCode):
+            return judged(error, registry, reader_version)
+        return error
+
     graph = GraphContent(formed, registry_version=registry)
     graph_frames: list[_GraphAt] = []
     blob_frames: list[tuple[int, BlobContent]] = []
@@ -578,9 +586,15 @@ def _read_segment_content(
                 index_digests[position] = None
             if decoded is not None:
                 try:
-                    index = check_index_payload(
-                        decoded, registry_version=registry, after_stop=stopped
-                    )
+                    try:
+                        index = check_index_payload(
+                            decoded, registry_version=registry, after_stop=stopped
+                        )
+                    except UnknownContentCode as unknown:
+                        judgement = judge(unknown)
+                        if judgement is unknown:
+                            raise
+                        raise judgement from None
                 except WireError as error:
                     _record_content_error(error, ordinal, position, findings)
                     applies.setdefault(position, set()).add(_error_reason(error))
@@ -637,12 +651,11 @@ def _read_segment_content(
                 kind, content if len(content) <= stored_limit else None, decoded
             )
             if graph_frame.error is not None:
+                graph_error = judge(graph_frame.error)
                 stopped = _record_content_error(
-                    graph_frame.error, ordinal, position, findings
+                    graph_error, ordinal, position, findings
                 )
-                applies.setdefault(position, set()).add(
-                    _error_reason(graph_frame.error)
-                )
+                applies.setdefault(position, set()).add(_error_reason(graph_error))
                 if stopped and stopped_at is None:
                     stopped_at = position
                 if first_ineligible is None and not frame.transparent:
@@ -685,9 +698,12 @@ def _read_segment_content(
                 blob_content = decode_blob_content(
                     frame.envelope, decoded, registry_version=registry
                 )
-            except (WireError, UnknownContentCode) as error:
-                stopped = _record_content_error(error, ordinal, position, findings)
-                applies.setdefault(position, set()).add(_error_reason(error))
+            except (WireError, UnknownContentCode) as raised:
+                content_error = judge(raised)
+                stopped = _record_content_error(
+                    content_error, ordinal, position, findings
+                )
+                applies.setdefault(position, set()).add(_error_reason(content_error))
                 if stopped and stopped_at is None:
                     stopped_at = position
                 if first_ineligible is None and not frame.transparent:
@@ -1338,6 +1354,7 @@ def read_content(
             capacity.stored_bytes_per_frame,
             last_commit,
             findings,
+            registry_version,
         )
         opaque_reasons.update(
             ((ordinal, position), reason)

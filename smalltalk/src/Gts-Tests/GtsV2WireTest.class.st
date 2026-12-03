@@ -1049,13 +1049,17 @@ GtsV2WireTest >> testNestingBoundRefusesTheFirstItemAtDepth1025AndEndsTheRead [
 { #category : #tests }
 GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
 	"The payload of a bindings, suppression, quads, terms or index frame holds an empty first record before an item
-	at depth 1025, or a code that no registry version registers in a segment of version 1: both registry versions
-	keep the payload verified, report the failure the fixture records for the frame and read to a valid commit,
+	at depth 1025, or a code that the segment's registry version does not hold (P2 section 2.7: a frame type
+	that only version 3 registers in a segment of version 2 is forbidden_combination for a reader of version 3, a
+	code that no version registers is unregistered_value): both registry versions keep the payload verified, report the failure the fixture records for the frame and read to a valid commit,
 	with no depth refusal."
 	#(
 		'nesting-precedence-shallow-typed-failure' 'nesting-precedence-shallow-suppression-typed-failure'
 		'nesting-precedence-shallow-rows-typed-failure' 'nesting-precedence-shallow-terms-typed-failure'
-		'nesting-precedence-shallow-index-typed-failure' 'nesting-precedence-shallow-unregistered-typed-failure')
+		'nesting-precedence-shallow-index-typed-failure' 'nesting-precedence-shallow-unregistered-typed-failure'
+		'nesting-precedence-shallow-v2-later-frame-type-typed-failure' 'nesting-precedence-shallow-v2-graph-tag-typed-failure'
+		'nesting-precedence-shallow-v2-term-kind-typed-failure' 'nesting-precedence-shallow-v2-frame-type-typed-failure'
+		'nesting-precedence-shallow-v2-content-order-typed-failure')
 		do: [ :name |
 			| input fixture |
 			input := self nestingInput: name, '.bin'.
@@ -1096,18 +1100,36 @@ GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
 ]
 
 { #category : #tests }
+GtsV2WireTest >> testAnUnknownCodeOfASegmentAboveTheReaderIsNoTypedFailure [
+	"A quads frame of a segment of registry version 4 holds the graph tag 3 before an item at depth 1025. The
+	reader of version 3 does not know the value and nothing is malformed for being unknown (P2 section 2.7(b)):
+	the failure stands for no typed grammar and the frame is refused for its depth."
+	| name input fixture entry frames |
+	name := 'nesting-precedence-shallow-unsupported-version-depth-refusal'.
+	input := self nestingInput: name, '.bin'.
+	fixture := STONJSON fromString: ('/workspace/vectors/v2/P1/', name, '.json') asFileReference contents.
+	self assert: (fixture at: 'cases') size = 1.
+	entry := (fixture at: 'cases') first.
+	frames := (self events: input budget: (GtsV2PayloadBudget new registryVersion: ((entry at: 'read') at: 'registry_version')))
+		select: [ :event | event kind = #frame ].
+	self assert: frames first payload state = #unchecked.
+	self assert: frames first payload reason = 'nesting_depth'.
+	self assert: frames first payload count = 1025
+]
+
+{ #category : #tests }
 GtsV2WireTest >> testIndexGrammarJudgesOnlyTheBytesBeforeTheRefusal [
 	"A failure of the index grammar before the refused position is signalled; a walk that needs the refused
 	byte signals the depth refusal and leaves the decision to the caller."
 	| shallow refused |
 	shallow := #[134 129 128], (ByteArray new: 1023 withAll: 129), #[0 128 128 128 128].
 	self
-		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: shallow refusedAt: 1027 registry: 3 ]
+		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: shallow refusedAt: 1027 registry: 3 reader: 3 ]
 		raise: GtsV2EnvelopeError
 		withExceptionDo: [ :error | self assert: error messageText equals: 'wrong_length' ].
 	refused := #[134 128 128 132 0 0 0 128].
 	self
-		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: refused refusedAt: refused size + 1 registry: 3 ]
+		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: refused refusedAt: refused size + 1 registry: 3 reader: 3 ]
 		raise: GtsV2FramingError
 ]
 

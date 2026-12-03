@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2Pack,
 	#superclass : #Object,
-	#instVars : [ 'cursor', 'members', 'bodyStart', 'refusedAt', 'registry' ],
+	#instVars : [ 'cursor', 'members', 'bodyStart', 'refusedAt', 'registry', 'reader' ],
 	#category : #'Gts-Core'
 }
 
@@ -13,14 +13,14 @@ GtsV2Pack class >> read: content bytes: bytes [
 ]
 
 { #category : #decoding }
-GtsV2Pack class >> firstFailureIn: bytes content: content refusedAt: position registry: registry [
+GtsV2Pack class >> firstFailureIn: bytes content: content refusedAt: position registry: registry reader: reader [
 	"The reason of the first failure, in byte order, of a pack frame over the bytes before the one-based
 	position, or nil when the walk reaches no failure or stops at a code of a later registry version. The
-	registry is that of the segment that holds the frame: a member kind that no version registers is
-	unregistered_value in a segment of version 1 and ends the walk in a segment of a later one. A read
+	registry is that of the segment that holds the frame and the reader that the reader declares: a member
+	kind that no version registers is judged by P2 section 2.7. A read
 	of the byte at that position or a later byte signals a GtsV2FramingError with the reason nesting_depth,
 	which the caller handles."
-	^ [ self new refusedAt: position; registry: registry; read: content bytes: bytes.
+	^ [ self new refusedAt: position; registry: registry; reader: reader; read: content bytes: bytes.
 		nil ]
 		on: GtsV2UnknownContentCode
 		do: [ :unknown | nil ]
@@ -34,6 +34,11 @@ GtsV2Pack >> refusedAt: position [
 { #category : #initialization }
 GtsV2Pack >> registry: version [
 	registry := version
+]
+
+{ #category : #initialization }
+GtsV2Pack >> reader: version [
+	reader := version
 ]
 
 { #category : #decoding }
@@ -73,7 +78,8 @@ GtsV2Pack >> readMember [
 	arity := cursor readHead: 4.
 	arity = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
 	kind := cursor readHead: 0.
-	(refusedAt notNil and: [ kind > 4 and: [ registry > 1 ] ]) ifTrue: [ GtsV2UnknownContentCode signal ].
+	(refusedAt notNil and: [ kind > 4 ]) ifTrue: [
+		GtsV2UnknownContentCode signalCode: kind segment: registry reader: reader introduced: 0 ].
 	(kind between: 1 and: 4) ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 	arity = 3 ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
 	start := cursor offset.

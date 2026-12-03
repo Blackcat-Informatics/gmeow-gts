@@ -86,7 +86,7 @@ internal fun inspectWire(
         val version = nextHead(data, kind.end, end)
         return when {
             version?.major != 0 -> WireInspection.Unknown
-            version.argument == 2uL -> WireInspection.VersionTwo(items(data, end, retainDecoded, heldKeys, depthLimit))
+            version.argument == 2uL -> WireInspection.VersionTwo(items(data, end, retainDecoded, heldKeys, depthLimit, registryVersion))
             version.argument != null && version.argument > 2uL -> WireInspection.Unsupported(version.argument)
             else -> WireInspection.Unknown
         }
@@ -166,13 +166,14 @@ private fun items(
     retainDecoded: Boolean,
     heldKeys: List<HeldKey>?,
     depthLimit: Int?,
+    readerVersion: ULong,
 ): Sequence<WireEvent> =
     sequence {
         val resume = ScanResume()
         val source = scanItems(data, firstEnd, resume, depthLimit).iterator()
         fun advance(): ScannedItem? = if (source.hasNext()) source.next() else null
 
-        val budget = PayloadBudget(depthLimit = depthLimit)
+        val budget = PayloadBudget(depthLimit = depthLimit, readerVersion = readerVersion)
         val closing = ClosingClaims(data)
         var predecessor: ByteArray? = null
         var segmentOpener: ByteArray? = null
@@ -246,7 +247,7 @@ private fun items(
                 predecessor = link.effective ?: predecessor
                 val storedMatches = checkStored(frame.payload)
                 // A parity frame at which reading resumes was charged to the total in the scan, and is not charged again.
-                val payload = resumption?.payload ?: budget.check(frame.payload, retainDecoded, frame.type, segmentRegistry)
+                val payload = resumption?.payload ?: budget.check(frame.payload, retainDecoded, frame.type, segmentRegistry, frame.content)
                 spans.remember(frame, link.state, segmentRegistry > 1uL)
                 val problem = event.problem ?: payload.reason?.takeIf { it == "codec_constraint" } ?: payload.finding?.reason
                 val claim =

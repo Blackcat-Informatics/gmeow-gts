@@ -35,7 +35,7 @@ func TestTypedFailureBeforeTheRefusedItemStandsForEveryCborType(t *testing.T) {
 			if !deep {
 				t.Fatal("the payload does not nest deeper than the limit")
 			}
-			failure := firstTypedFailure(tc.frame, tc.content, tc.payload, refusal, 3)
+			failure := firstTypedFailure(tc.frame, tc.content, tc.payload, refusal, 3, 3)
 			if failure == nil || failure.Reason != WrongLength && failure.Reason != WrongType || failure.Offset != tc.offset {
 				t.Fatalf("failure = %+v, want a failure at payload byte %d", failure, tc.offset)
 			}
@@ -43,7 +43,7 @@ func TestTypedFailureBeforeTheRefusedItemStandsForEveryCborType(t *testing.T) {
 	}
 	// Well formed up to the refused item: the grammar needs bytes at or after it.
 	sound := append([]byte{0x84, 0x80, 0x80, 0x80}, chain...)
-	if failure := firstTypedFailure(2, []byte{0x82, 1, 1}, sound, 4, 3); failure != nil {
+	if failure := firstTypedFailure(2, []byte{0x82, 1, 1}, sound, 4, 3, 3); failure != nil {
 		t.Fatalf("failure = %+v, want none before the refused item", failure)
 	}
 }

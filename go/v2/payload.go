@@ -206,7 +206,7 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 		// limit, at every registry version; a payload that holds no such item has no
 		// refusal to precede, and the wire read judges no content.
 		if refusal, deep := firstDeepOffset(decoded, nestingLimit); deep {
-			if failure := firstTypedFailure(f.Type, f.Content, decoded, refusal, s.Opener.Registry); failure != nil {
+			if failure := firstTypedFailure(f.Type, f.Content, decoded, refusal, s.Opener.Registry, b.capacity.RegistryVersion); failure != nil {
 				f.PayloadFailure = failure
 				if f.Malformed == "" {
 					f.Malformed = failure.Reason

@@ -446,12 +446,18 @@ func nestingInput(t *testing.T, name string) []byte {
 // The position of a finding in the corpus is the position of the frame; the
 // payload byte that decides a typed failure is recorded here.
 func failureOffset(entry string) int {
-	if strings.HasSuffix(entry, "rows-typed-failure") || strings.HasSuffix(entry, "terms-typed-failure") ||
-		strings.HasSuffix(entry, "index-typed-failure") {
+	switch {
+	case strings.HasSuffix(entry, "rows-typed-failure"), strings.HasSuffix(entry, "terms-typed-failure"),
+		strings.HasSuffix(entry, "index-typed-failure"):
 		return 2
-	}
-	if strings.HasSuffix(entry, "unregistered-typed-failure") {
+	case strings.HasSuffix(entry, "unregistered-typed-failure"), strings.HasSuffix(entry, "v2-graph-tag-typed-failure"):
 		return 4
+	case strings.HasSuffix(entry, "v2-later-frame-type-typed-failure"), strings.HasSuffix(entry, "v2-term-kind-typed-failure"),
+		strings.HasSuffix(entry, "v2-frame-type-typed-failure"):
+		return 3
+	case strings.HasSuffix(entry, "v2-content-order-typed-failure"):
+		// A failure of the content record is decided before any payload byte.
+		return 0
 	}
 	return 1
 }

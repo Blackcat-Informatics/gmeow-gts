@@ -26,7 +26,11 @@ assert _spec is not None and _spec.loader is not None
 gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gen)
 
-_ENTRIES = ("nesting-wire", "nesting-payload")
+_ENTRIES = (
+    "nesting-wire",
+    "nesting-payload",
+    "nesting-precedence-shallow-unsupported-version-depth-refusal",
+)
 _CASES = [
     (f"{entry}:{case['label']}", entry, case)
     for entry in _ENTRIES
@@ -50,7 +54,12 @@ _FINDING = {
     20: "exceeds_capacity",
     22: "forward_reference",
 }
-_REASON = {5: "wrong_length", 7: "unregistered_value", 100: "nesting_depth"}
+_REASON = {
+    5: "wrong_length",
+    7: "unregistered_value",
+    10: "forbidden_combination",
+    100: "nesting_depth",
+}
 
 
 def _finding(record: list) -> list:
@@ -200,6 +209,11 @@ _PRECEDENCE = [
         "nesting-precedence-shallow-terms-typed-failure",
         "nesting-precedence-shallow-index-typed-failure",
         "nesting-precedence-shallow-unregistered-typed-failure",
+        "nesting-precedence-shallow-v2-later-frame-type-typed-failure",
+        "nesting-precedence-shallow-v2-graph-tag-typed-failure",
+        "nesting-precedence-shallow-v2-term-kind-typed-failure",
+        "nesting-precedence-shallow-v2-frame-type-typed-failure",
+        "nesting-precedence-shallow-v2-content-order-typed-failure",
     )
     for case in json.loads((gen.P1 / f"{name}.json").read_text(encoding="utf-8"))[
         "cases"

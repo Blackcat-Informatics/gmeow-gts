@@ -18,23 +18,24 @@ import (
 // trailing bytes and the checks between the fields of the payload are failures
 // too. A smaller cutoff is the offset of the first item deeper than the
 // nesting limit: only a failure decided at an offset before it stands, and a
-// read that needs a byte at or after it, or a code that a later registry
-// version registers, decides nothing. A failure of the content record is
+// read that needs a byte at or after it decides nothing. A failure of the content record is
 // decided before any payload byte and always stands; it is reported at offset
-// 0. The registry version is that of the segment that holds the frame: a code
-// no version registers is unregistered_value in a segment of version 1 and
-// decides nothing in a segment of a later one. The judge reads the frame alone:
+// 0. A code the segment's version does not hold is judged by P2 section 2.7
+// against the reader's version: in a segment above the reader's it decides
+// nothing; otherwise it is forbidden_combination when a later version that the
+// reader implements registers it, and unregistered_value when none does. The
+// judge reads the frame alone:
 // no running term count, no earlier frame and no term identity enter it. It
 // has no effect on any state.
-func firstTypedFailure(frameType uint64, content, decoded []byte, cutoff int, registryVersion uint64) *PayloadFailure {
+func firstTypedFailure(frameType uint64, content, decoded []byte, cutoff int, registryVersion, readerVersion uint64) *PayloadFailure {
 	switch frameType {
 	case bindingsType:
-		return bindingsFailure(decoded, cutoff, registryVersion)
+		return bindingsFailure(decoded, cutoff, registryVersion, readerVersion)
 	case suppressType:
-		return suppressionFailure(decoded, cutoff, registryVersion)
+		return suppressionFailure(decoded, cutoff, registryVersion, readerVersion)
 	}
 	judge := func(data []byte, run func(*cursor)) *cursorStop {
-		c := &cursor{data: data, version: registryVersion}
+		c := &cursor{data: data, version: registryVersion, reader: readerVersion}
 		run(c)
 		return c.stop
 	}
@@ -79,7 +80,7 @@ func firstTypedFailure(frameType uint64, content, decoded []byte, cutoff int, re
 }
 
 // cursorStop ends a walk: a typed failure at an offset of the bytes it reads,
-// or, when unknown is set, a code of a later registry version.
+// or, when unknown is set, a code that the walk cannot judge (P2 section 2.7).
 type cursorStop struct {
 	reason  Reason
 	offset  int
@@ -95,7 +96,9 @@ type cursor struct {
 	pos  int
 	// version is the registry version of the segment that holds the frame.
 	version uint64
-	stop    *cursorStop
+	// reader is the registry version the reader implements.
+	reader uint64
+	stop   *cursorStop
 }
 
 func (p *cursor) fail(reason Reason, offset int) {
@@ -157,22 +160,59 @@ func (p *cursor) uint() uint64 { return p.head(0) }
 // positive reads an unsigned integer of at least 1.
 func (p *cursor) positive() uint64 { return p.uintIn(1, math.MaxUint64, OutOfRange) }
 
-// code reads a content code from 1 to last. A larger code is
-// unregistered_value in a segment of registry version 1, and ends the walk as
-// unknown in a segment of a later version (P2 section 7).
-func (p *cursor) code(last uint64) uint64 {
+// code reads a content code from 1 to last. A larger code is judged by P2
+// section 2.7 (see unknownCode).
+func (p *cursor) code(last uint64) uint64 { return p.codeSince(last, nil) }
+
+// codeSince reads a content code from 1 to last, where since gives the registry
+// version that adds a larger code, or zero when no version registers it.
+func (p *cursor) codeSince(last uint64, since func(uint64) uint64) uint64 {
 	start := p.pos
 	value := p.uintIn(1, math.MaxUint64, UnregisteredValue)
-	if value > last {
-		if p.version > 1 {
-			if p.stop == nil {
-				p.stop = &cursorStop{unknown: true, offset: start}
-			}
+	if value > last && p.stop == nil {
+		var introduced uint64
+		if since != nil {
+			introduced = since(value)
+		}
+		if reason, decided := unknownCode(p.version, p.reader, introduced); decided {
+			p.fail(reason, start)
 		} else {
-			p.fail(UnregisteredValue, start)
+			p.stop = &cursorStop{unknown: true, offset: start}
 		}
 	}
 	return value
+}
+
+// unknownCode judges a code above the last code of registry version 1 in a
+// segment of registry version segment, for a reader that implements version
+// reader (P2 section 2.7). introduced is the version that registers the code, or
+// zero when none does. A segment above the reader's version decides nothing: the
+// table of P2 section 3.3 handles the value and nothing is malformed for being
+// unknown. So does a code that the segment's own version registers, which the
+// grammar does not read. Otherwise the value is forbidden_combination when a
+// later version that the reader implements registers it, and unregistered_value
+// when none does.
+func unknownCode(segment, reader, introduced uint64) (reason Reason, decided bool) {
+	switch {
+	case segment > reader, introduced != 0 && introduced <= segment:
+		return "", false
+	case introduced != 0 && introduced <= reader:
+		return ForbiddenCombination, true
+	}
+	return UnregisteredValue, true
+}
+
+// frameTypeSince gives the registry version that registers a frame type above
+// the last of version 1: the types keys and sealed (P8 section 3.1) and snapshot
+// (P2 section 9b).
+func frameTypeSince(code uint64) uint64 {
+	switch code {
+	case 17, 18:
+		return 2
+	case 19:
+		return 3
+	}
+	return 0
 }
 
 // integer reads an unsigned or negative integer.
@@ -411,7 +451,7 @@ func (p *cursor) indexPayload() {
 	p.record(6)
 	p.each(func() {
 		p.record(2)
-		p.code(lastFrameType)
+		p.codeSince(lastFrameType, frameTypeSince)
 		p.uint()
 	})
 	p.each(func() {
@@ -419,7 +459,7 @@ func (p *cursor) indexPayload() {
 		p.graph()
 		p.each(func() {
 			p.record(4)
-			p.code(lastFrameType)
+			p.codeSince(lastFrameType, frameTypeSince)
 			p.uint()
 			p.uint()
 			p.uint()

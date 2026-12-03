@@ -324,6 +324,12 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
         "nesting-precedence-shallow-terms-typed-failure",
         "nesting-precedence-shallow-index-typed-failure",
         "nesting-precedence-shallow-unregistered-typed-failure",
+        "nesting-precedence-shallow-v2-later-frame-type-typed-failure",
+        "nesting-precedence-shallow-v2-graph-tag-typed-failure",
+        "nesting-precedence-shallow-v2-term-kind-typed-failure",
+        "nesting-precedence-shallow-v2-frame-type-typed-failure",
+        "nesting-precedence-shallow-v2-content-order-typed-failure",
+        "nesting-precedence-shallow-unsupported-version-depth-refusal",
     ];
     let checked = 0;
     for (const entry of entries) {
@@ -388,13 +394,18 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
                     assert.equal(wire.position, where.position, id);
                     assert.equal(wire.typedFailure?.reason, reason, id);
                     // The finding's position is the frame's; the payload offset is 1 for the
-                    // bindings and suppression vectors, 4 for the unregistered code and 2
-                    // for the others.
-                    const early = entry.includes("unregistered")
+                    // bindings and suppression vectors, 4 for a graph tag that no version
+                    // registers, 3 for a block kind or a frame type that the segment does not
+                    // hold, 1 for the order of a content record and 2 for the others.
+                    const early = /graph-tag|unregistered/.test(entry)
                         ? 4
-                        : /rows|terms|index/.test(entry)
-                          ? 2
-                          : 1;
+                        : /v2-(later-frame-type|term-kind|frame-type)/.test(
+                                entry,
+                            )
+                          ? 3
+                          : /rows|terms|index/.test(entry)
+                            ? 2
+                            : 1;
                     assert.equal(wire.typedFailure?.offset, early, id);
                     assert.equal(wire.payload.state.kind, "verified", id);
                 }
@@ -457,6 +468,7 @@ test("a typed failure before the first item deeper than 1024 stands for every fr
                 bytes,
                 refused,
                 Uint8Array.from(content),
+                3n,
                 3n,
             ),
             {

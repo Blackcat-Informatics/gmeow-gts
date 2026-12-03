@@ -21,7 +21,14 @@ internal data class PayloadObservation(
  * What a payload check needs besides the bytes: whether to retain them, whether the reader bounds nesting for this frame, the
  * type of the frame and the registry version of its segment.
  */
-private class PayloadCheck(val retainDecoded: Boolean, val bounded: Boolean, val frameType: ULong?, val registry: ULong)
+private class PayloadCheck(
+    val retainDecoded: Boolean,
+    val bounded: Boolean,
+    val frameType: ULong?,
+    val registry: ULong,
+    val content: CborField?,
+    val reader: ULong,
+)
 
 internal val frameCapacity = 1uL shl 26
 
@@ -33,11 +40,21 @@ internal val cborPayloadTypes: Set<ULong> = setOf(1uL, 2uL, 3uL, 4uL, 5uL, 6uL, 
  * CBOR payload type is measured as a root once its digest is verified; an item deeper than the limit leaves the payload
  * `unchecked` with the reason `nesting_depth` and the count [NESTING_REFUSED_DEPTH].
  */
-internal class PayloadBudget(private val readCapacity: ULong = 1uL shl 36, private val depthLimit: Int? = null) {
+internal class PayloadBudget(
+    private val readCapacity: ULong = 1uL shl 36,
+    private val depthLimit: Int? = null,
+    private val readerVersion: ULong = 1uL,
+) {
     private var total = 0uL
     private var exhausted = false
 
-    fun check(payload: FramePayload, retainDecoded: Boolean = false, frameType: ULong? = null, registry: ULong = 1uL): PayloadObservation {
+    fun check(
+        payload: FramePayload,
+        retainDecoded: Boolean = false,
+        frameType: ULong? = null,
+        registry: ULong = 1uL,
+        content: CborField? = null,
+    ): PayloadObservation {
         val length = payload.length ?: return damaged()
         val digest = payload.digest ?: return damaged()
         val storage = payload.storage ?: return damaged()
@@ -47,7 +64,7 @@ internal class PayloadBudget(private val readCapacity: ULong = 1uL shl 36, priva
         val size = stored.end - start
         admit(payload, length, size)?.let { return it }
         val bounded = depthLimit != null && frameType != null && frameType in cborPayloadTypes
-        val check = PayloadCheck(retainDecoded, bounded, frameType, registry)
+        val check = PayloadCheck(retainDecoded, bounded, frameType, registry, content, readerVersion)
         return when {
             storage.tag == 1uL -> {
                 if (size.toULong() != length) damaged("decoded_length")
@@ -90,7 +107,7 @@ private fun checkDigest(digest: CborField, decoded: CborField, check: PayloadChe
     val frameType = check.frameType?.takeIf { it in cborPayloadTypes }
     val refusal = frameType?.let { depthRefusal(decoded.data, decoded.start, decoded.end) }
     // The typed walk reads no byte at or after the refused item.
-    val failure = if (frameType != null && refusal != null) firstTypedFailure(frameType, decoded.data, decoded.start, refusal, check.registry) else null
+    val failure = if (frameType != null && refusal != null) firstTypedFailure(frameType, decoded.data, decoded.start, refusal, check.registry, check.reader, check.content) else null
     if (refusal != null && failure == null && check.bounded) {
         return PayloadObservation(PayloadState.UNCHECKED, "nesting_depth", NESTING_REFUSED_DEPTH.toULong())
     }

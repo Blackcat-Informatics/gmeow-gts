@@ -76,8 +76,10 @@ class PayloadBudget:
         self._total_refused = False
         # Set by the reader of registry version 3 or later (P1 6.3a).
         self.bound_nesting = False
-        # The registry version under which a deep payload's typed grammar runs.
-        self.registry_version = 3
+        # The registry version the reader declares, and that of the segment whose
+        # frames are checked: a deep payload's typed grammar is judged by P2 2.7.
+        self.reader_version = 1
+        self.segment_version = 1
 
     @property
     def total_refused(self) -> bool:
@@ -190,7 +192,7 @@ class PayloadBudget:
             from ._nesting_probe import fails_before_refusal
 
             if refusal is not None and not fails_before_refusal(
-                frame, decoded, refusal, self.registry_version
+                frame, decoded, refusal, self.segment_version, self.reader_version
             ):
                 # P1 6.3a form 2: the frame is refused for the depth of its payload
                 # unless its typed grammar fails on bytes before the refused item.

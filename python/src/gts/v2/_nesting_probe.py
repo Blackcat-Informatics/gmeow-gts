@@ -10,7 +10,7 @@ point; no finding that depends on a byte at or after it is made.
 
 from collections.abc import Callable
 
-from ._content import UnknownContentCode
+from ._content import UnknownContentCode, judged
 from ._decode import WireError, _Decoder
 from .blobs import decode_blob_content
 from .frame import Frame
@@ -63,13 +63,20 @@ def _grammar(frame: Frame, registry_version: int) -> _Grammar:
     )
 
 
-def _failure(grammar: _Grammar, payload: bytes) -> tuple[str, int | None, int] | None:
+def _failure(
+    grammar: _Grammar, payload: bytes, segment_version: int, reader_version: int
+) -> tuple[str, int | None] | None:
     try:
         grammar(payload)
     except WireError as error:
-        return error.reason, error.offset, 0
+        return error.reason, error.offset
     except UnknownContentCode as error:
-        return "unknown_code", error.offset, error.code
+        # P2 2.7: a segment above the reader's version is judged by the table of 3.3,
+        # which calls nothing malformed for being unknown, so it is no typed failure.
+        judgement = judged(error, segment_version, reader_version)
+        if isinstance(judgement, WireError):
+            return judgement.reason, judgement.offset
+        return None
     except FormedCapacityError:
         return None
     return None
@@ -79,7 +86,8 @@ def fails_before_refusal(
     frame: Frame,
     decoded: bytes | memoryview,
     refusal: int,
-    registry_version: int,
+    segment_version: int,
+    reader_version: int,
 ) -> bool:
     """Whether the typed grammar of a frame fails before byte `refusal` of its payload.
 
@@ -87,12 +95,14 @@ def fails_before_refusal(
     decision that needs the refused item or a later byte is not made: the walk
     ends there with an offset at or after the refusal point. A failure of the
     content record is decided before any payload byte and always counts; it
-    repeats with an empty payload, which tells it from a payload failure.
+    repeats with an empty payload, which tells it from a payload failure. A code the
+    segment's registry version does not hold is judged by P2 2.7 against the
+    reader's version.
     """
-    grammar = _grammar(frame, registry_version)
-    first = _failure(grammar, bytes(decoded[:refusal]))
+    grammar = _grammar(frame, segment_version)
+    first = _failure(grammar, bytes(decoded[:refusal]), segment_version, reader_version)
     if first is None:
         return False
     if first[1] is not None and first[1] < refusal:
         return True
-    return _failure(grammar, b"") == first
+    return _failure(grammar, b"", segment_version, reader_version) == first

@@ -5,7 +5,7 @@ package ca.blackcatinformatics.gts.v2
 
 internal class WalkFailure(val reason: String, val offset: Int) : RuntimeException(reason)
 
-/** A code of a segment of a later registry version than the grammar: the walk stops without a finding. */
+/** A value that P2 section 2.7 does not let the walk call malformed: the walk stops without a finding. */
 internal class UnknownCode : RuntimeException()
 
 /**
@@ -14,8 +14,10 @@ internal class UnknownCode : RuntimeException()
  * walk reaches none. The walk reads no byte at or after [end]: a read that needs one stops without a finding, as does a
  * code of a later registry version. The walk reads the records only; the checks that need the whole payload (the count
  * of records, the pairs of triple leaves) are not part of it. The other CBOR payload types are walked by [PayloadWalk].
- * [registry] is the registry version of the segment that holds the frame: a code that no version registers is
- * `unregistered_value` in a segment of version 1, and decides nothing in a segment of a later version (P2 section 7).
+ * [registry] is the registry version of the segment that holds the frame and [reader] the registry version the reader
+ * implements. A code the segment's version does not hold is judged by P2 section 2.7 (see [RecordWalk.beyondRegistry]).
+ * [content] is the content record of the frame, whose failure is decided before any payload byte and is reported at
+ * offset 0.
  */
 internal fun firstTypedFailure(
     frameType: ULong,
@@ -23,9 +25,21 @@ internal fun firstTypedFailure(
     start: Int,
     end: Int,
     registry: ULong = 1uL,
+    reader: ULong = 1uL,
+    content: CborField? = null,
 ): TypedFailure? {
     if (frameType !in cborPayloadTypes) return null
-    val walk = RecordWalk(data, start, end, registry)
+    if (content != null && frameType in 2uL..4uL) {
+        val record = RecordWalk(content.data, content.start, content.end, registry, reader)
+        try {
+            PayloadWalk(record).rowsContent()
+        } catch (failure: WalkFailure) {
+            return TypedFailure(failure.reason, 0)
+        } catch (_: UnknownCode) {
+            // A content record that needs a byte it does not hold decides nothing here.
+        }
+    }
+    val walk = RecordWalk(data, start, end, registry, reader)
     return try {
         when (frameType) {
             6uL -> walk.bindings()
@@ -40,13 +54,27 @@ internal fun firstTypedFailure(
     }
 }
 
-internal class RecordWalk(private val data: ByteArray, start: Int, internal val end: Int, private val registry: ULong = 1uL) {
+internal class RecordWalk(
+    private val data: ByteArray,
+    start: Int,
+    internal val end: Int,
+    private val registry: ULong = 1uL,
+    private val reader: ULong = 1uL,
+) {
     internal var offset = start
 
     internal fun fail(reason: String, at: Int): Nothing = throw WalkFailure(reason, at)
 
-    /** A code above the last that the grammar registers: unregistered in a segment of version 1, undecided in a later one. */
-    internal fun beyondRegistry(at: Int): Nothing = if (registry > 1uL) throw UnknownCode() else fail("unregistered_value", at)
+    /**
+     * A code above the last that registry version 1 registers, judged by P2 section 2.7. [introduced] is the registry
+     * version that registers it, or 0 when none does. A segment above the reader's version decides nothing, nor does a
+     * code that the segment's own version registers and this grammar does not read. Otherwise the code is
+     * `forbidden_combination` when a later version that the reader implements registers it, else `unregistered_value`.
+     */
+    internal fun beyondRegistry(at: Int, introduced: Int = 0): Nothing {
+        if (registry > reader || (introduced != 0 && introduced.toULong() <= registry)) throw UnknownCode()
+        fail(if (introduced != 0 && introduced.toULong() <= reader) "forbidden_combination" else "unregistered_value", at)
+    }
 
     /** The argument of the head at the cursor, which must have major type [expected] (the deterministic head rules). */
     internal fun head(expected: Int): ULong {

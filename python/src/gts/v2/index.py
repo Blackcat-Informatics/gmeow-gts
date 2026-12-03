@@ -30,6 +30,10 @@ class IndexPayload:
     pack_member_count: int
 
 
+# Frame types that registry versions 2 and 3 add (P8 3.1, P2 9b).
+_FRAME_TYPE_INTRODUCED = {17: 2, 18: 2, 19: 3}
+
+
 def check_index_payload(
     payload: bytes | memoryview, *, registry_version: int = 1, after_stop: bool = False
 ) -> IndexPayload:
@@ -40,7 +44,9 @@ def check_index_payload(
     def frame_type() -> int:
         if after_stop and registry_version > 1:
             return reader.uint(minimum=1, reason="unregistered_value")
-        return content_code(reader, _LAST_FRAME_TYPE, registry_version)
+        return content_code(
+            reader, _LAST_FRAME_TYPE, registry_version, _FRAME_TYPE_INTRODUCED
+        )
 
     reader.record(6)
     runs = []
