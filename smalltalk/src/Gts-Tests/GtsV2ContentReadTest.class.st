@@ -69,8 +69,8 @@ GtsV2ContentReadTest >> testP4BlobReadResultsAreRebuiltExceptTheRecordedGaps [
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP3GraphReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P3: terms, rows, bindings and suppression of the whole access, resolved against the final graph, with the sealed frames opened. The entry listed is the gap of the reader: the anchored count of a frame whose broken link has no effective identifier."
-	self assertPart: 'P3' failsOnlyIn: #( 'broken-link-no-effective-identifier.json' )
+	"P3: terms, rows, bindings and suppression of the whole access, resolved against the final graph, with the sealed frames opened. Every case is rebuilt."
+	self assertPart: 'P3' failsOnlyIn: #()
 ]
 
 { #category : #private }
