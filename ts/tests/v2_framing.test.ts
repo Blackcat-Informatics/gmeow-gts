@@ -323,6 +323,7 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
         "nesting-precedence-shallow-rows-typed-failure",
         "nesting-precedence-shallow-terms-typed-failure",
         "nesting-precedence-shallow-index-typed-failure",
+        "nesting-precedence-shallow-unregistered-typed-failure",
     ];
     let checked = 0;
     for (const entry of entries) {
@@ -387,8 +388,13 @@ test("the nesting bound refuses the first item at depth 1025 and reads depth 102
                     assert.equal(wire.position, where.position, id);
                     assert.equal(wire.typedFailure?.reason, reason, id);
                     // The finding's position is the frame's; the payload offset is 1 for the
-                    // bindings and suppression vectors and 2 for the others.
-                    const early = /rows|terms|index/.test(entry) ? 2 : 1;
+                    // bindings and suppression vectors, 4 for the unregistered code and 2
+                    // for the others.
+                    const early = entry.includes("unregistered")
+                        ? 4
+                        : /rows|terms|index/.test(entry)
+                          ? 2
+                          : 1;
                     assert.equal(wire.typedFailure?.offset, early, id);
                     assert.equal(wire.payload.state.kind, "verified", id);
                 }
@@ -451,6 +457,7 @@ test("a typed failure before the first item deeper than 1024 stands for every fr
                 bytes,
                 refused,
                 Uint8Array.from(content),
+                3n,
             ),
             {
                 reason: frameType === 5n ? "wrong_type" : "wrong_length",

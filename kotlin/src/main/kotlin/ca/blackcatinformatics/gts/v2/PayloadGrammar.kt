@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 package ca.blackcatinformatics.gts.v2
@@ -15,11 +15,11 @@ private val ROW_PAYLOAD_SIZES = mapOf(2 to 4, 3 to 3, 4 to 5, 5 to 1)
  * (1), rows (2 to 5), recipe and value entries (10, 11), packs (13) and indexes (15). It reads the fields in byte order
  * over the bytes of the walk, with the reasons and offsets of the reference reader, and builds nothing. The checks that
  * need other frames or the content record (counts, ordering across frames, running term IDs) are not part of it. A read
- * that needs a byte at or after the end, and a code of a later registry version, end the walk without a finding
- * ([UnknownCode]).
+ * that needs a byte at or after the end ends the walk without a finding ([UnknownCode]), and so does a code that no version
+ * registers in a segment of a later registry version; in a segment of version 1 that code is `unregistered_value`.
  */
 internal class PayloadWalk(private val w: RecordWalk) {
-    fun walk(frameType: Int, complete: Boolean) {
+    fun walk(frameType: Int) {
         when (frameType) {
             1 -> terms()
             in 2..5 -> rows(frameType)
@@ -29,7 +29,6 @@ internal class PayloadWalk(private val w: RecordWalk) {
             13 -> pack()
             15 -> index()
         }
-        if (complete && w.offset != w.end) w.fail("wrong_length", w.offset)
     }
 
     private fun uint(minimum: ULong = 0uL, reason: String = "out_of_range"): ULong {
@@ -58,7 +57,7 @@ internal class PayloadWalk(private val w: RecordWalk) {
         val at = w.offset
         val value = w.head(0)
         if (value < 1uL) w.fail("unregistered_value", at)
-        if (value > last.toULong()) throw UnknownCode()
+        if (value > last.toULong()) w.beyondRegistry(at)
         return value.toInt()
     }
 
@@ -216,6 +215,7 @@ internal class PayloadWalk(private val w: RecordWalk) {
             list {
                 w.record(4)
                 code(LAST_FRAME_TYPE)
+                uint()
                 uint()
                 uint()
             }

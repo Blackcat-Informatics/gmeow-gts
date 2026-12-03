@@ -13,7 +13,7 @@ use super::{
         byte_chunks, nesting_refusal, CBOR_PAYLOAD_TYPES, NESTING_LIMIT, NESTING_REFUSED_DEPTH,
         NESTING_REGISTRY_VERSION,
     },
-    typed_probe::typed_failure,
+    typed_judge::typed_failure,
     Decoder, HeaderError,
 };
 
@@ -272,9 +272,10 @@ impl PayloadBudget {
         &mut self,
         fields: &PayloadFields<'a>,
         stored_matches: Option<bool>,
+        registry: u64,
     ) -> PayloadCheck<'a> {
         let (state, typed_failure) = match self.admit(fields) {
-            Ok(()) => check_payload(fields, self.bound_nesting),
+            Ok(()) => check_payload(fields, self.bound_nesting, registry),
             Err(reason) => (PayloadState::Unchecked(reason), None),
         };
         PayloadCheck {
@@ -288,6 +289,7 @@ impl PayloadBudget {
 fn check_payload<'a>(
     fields: &PayloadFields<'a>,
     bound_nesting: bool,
+    registry: u64,
 ) -> (PayloadState<'a>, Option<HeaderError>) {
     use PayloadDamage::{CodecConstraint, DecodeFailed, DecodedLength};
     let decoded = match fields.storage {
@@ -321,8 +323,8 @@ fn check_payload<'a>(
     // (P1 6.3a, "Shallow findings"): the payload stays verified and the frame is malformed.
     // Without a too-deep item the walk covers the whole payload.
     let failure = match (fields.cbor_type, nesting) {
-        (Some(frame_type), Some(offset)) => typed_failure(frame_type, &decoded, offset),
-        (Some(frame_type), None) => typed_failure(frame_type, &decoded, decoded.len()),
+        (Some(frame_type), Some(offset)) => typed_failure(frame_type, &decoded, offset, registry),
+        (Some(frame_type), None) => typed_failure(frame_type, &decoded, decoded.len(), registry),
         _ => None,
     };
     match (nesting, failure) {

@@ -14,7 +14,7 @@ type entryDeclaration struct {
 }
 
 // entryContent reads the content record of a recipe or value frame.
-func (p *probe) entryContent(frameType uint64) entryDeclaration {
+func (p *cursor) entryContent(frameType uint64) entryDeclaration {
 	declaration := entryDeclaration{kind: frameType}
 	if frameType == 10 {
 		p.record(4)
@@ -32,7 +32,7 @@ func (p *probe) entryContent(frameType uint64) entryDeclaration {
 
 // entryList reads the payload of a recipe or value frame, or of a pack member
 // that declares one: the list of [digest, length] entries and its agreement with the declaration (P4 section 3).
-func (p *probe) entryList(declaration *entryDeclaration) {
+func (p *cursor) entryList(declaration *entryDeclaration) {
 	minimum := uint64(1)
 	if declaration.kind == 10 {
 		minimum = 2
@@ -69,7 +69,7 @@ type packContent struct {
 	unitLength uint64
 }
 
-func (p *probe) packContent() packContent {
+func (p *cursor) packContent() packContent {
 	p.record(2)
 	return packContent{members: p.uint(), unitLength: p.uint()}
 }
@@ -82,7 +82,7 @@ type packMember struct {
 	bodyLength uint64
 }
 
-func (p *probe) packMember() packMember {
+func (p *cursor) packMember() packMember {
 	start := p.pos
 	size := p.array()
 	if size == 0 {
@@ -91,6 +91,9 @@ func (p *probe) packMember() packMember {
 	member := packMember{kind: p.code(4)}
 	if size != 3 {
 		p.fail(WrongLength, start)
+	}
+	if p.stopped() {
+		return member
 	}
 	p.record([...]uint64{1, 2, 4, 3}[member.kind-1])
 	p.bytes(32)
@@ -110,17 +113,22 @@ func (p *probe) packMember() packMember {
 // packPayload reads the payload of a pack frame: its directory, the bodies and
 // the agreement of both with the content record, then the entry list of each
 // recipe and value member.
-func (p *probe) packPayload(content *packContent) {
+func (p *cursor) packPayload(content *packContent) {
 	if content.members == 0 {
 		p.fail(OutOfRange, 0)
+		return
 	}
 	p.record(2)
 	var directory []packMember
 	p.each(func() { directory = append(directory, p.packMember()) })
 	bodies := p.bytes(-1)
 	p.end()
+	if p.stopped() {
+		return
+	}
 	if uint64(len(directory)) != content.members {
 		p.fail(inconsistentCounts, 0)
+		return
 	}
 	var total, units uint64
 	overflow := false
@@ -135,6 +143,7 @@ func (p *probe) packPayload(content *packContent) {
 	}
 	if overflow || total != uint64(len(bodies)) || units != content.unitLength {
 		p.fail(inconsistentCounts, 0)
+		return
 	}
 	bodyStart := p.pos - len(bodies)
 	offset := 0
@@ -142,33 +151,21 @@ func (p *probe) packPayload(content *packContent) {
 		end := offset + int(member.bodyLength)
 		if member.kind == 1 && member.bodyLength == 0 {
 			p.fail(OutOfRange, bodyStart+offset)
+			return
 		}
 		if member.kind >= 3 {
 			kind := uint64(10)
 			if member.kind == 4 {
 				kind = 11
 			}
-			entries := probe{data: bodies[offset:end], version: p.version}
+			entries := cursor{data: bodies[offset:end], version: p.version}
 			declaration := entryDeclaration{kind: kind, length: member.length, entryCount: member.entryCount}
-			if stop := entries.entryStop(&declaration); stop != nil {
-				p.fail(stop.reason, bodyStart+offset+stop.offset)
+			entries.entryList(&declaration)
+			if entries.stop != nil {
+				p.fail(entries.stop.reason, bodyStart+offset+entries.stop.offset)
+				return
 			}
 		}
 		offset = end
 	}
-}
-
-// entryStop runs entryList and returns its failure, if any.
-func (p *probe) entryStop(declaration *entryDeclaration) (stop *probeStop) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			failure, ok := recovered.(probeStop)
-			if !ok {
-				panic(recovered)
-			}
-			stop = &failure
-		}
-	}()
-	p.entryList(declaration)
-	return nil
 }

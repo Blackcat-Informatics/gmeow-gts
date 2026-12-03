@@ -26,7 +26,7 @@ pub mod read_result;
 pub mod reader;
 mod resync;
 pub mod signature;
-mod typed_probe;
+mod typed_judge;
 pub mod writer;
 
 pub use import::{from_nquads, ImportError};

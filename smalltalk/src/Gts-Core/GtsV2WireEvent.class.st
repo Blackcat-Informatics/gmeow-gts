@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireEvent,
 	#superclass : #Object,
-	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'unreadableOpenerOffset', 'unknownParityGeometry' ],
+	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry' ],
 	#category : #'Gts-Core'
 }
 
@@ -193,6 +193,17 @@ GtsV2WireEvent >> checkPayloadWith: budget retainDecoded: retain [
 			ifNotNil: [ payload := GtsV2PayloadResult state: #damaged reason: nil count: nil ] ]
 ]
 
+{ #category : #accessing }
+GtsV2WireEvent >> segmentRegistry [
+	"The registry version of the segment that holds the frame; 1 when the segment has no readable opener."
+	^ segmentRegistry ifNil: [ 1 ]
+]
+
+{ #category : #initialization }
+GtsV2WireEvent >> segmentRegistry: version [
+	segmentRegistry := version
+]
+
 { #category : #validation }
 GtsV2WireEvent >> typedFailureIn: bytes before: position [
 	"The reason of the first failure of the typed grammar of the frame type that the bytes before the
@@ -200,13 +211,13 @@ GtsV2WireEvent >> typedFailureIn: bytes before: position [
 	no payload grammar here."
 	(problem isNil and: [ #(1 2 3 4 5 6 7 10 11 13 15) includes: self frameType ]) ifFalse: [ ^ nil ].
 	^ [ [ self frameType = 6
-			ifTrue: [ GtsV2BindingRecords firstFailureIn: bytes refusedAt: position ]
+			ifTrue: [ GtsV2BindingRecords firstFailureIn: bytes refusedAt: position registry: self segmentRegistry ]
 			ifFalse: [
 				self frameType = 7
-					ifTrue: [ GtsV2BindingRecords firstSuppressionFailureIn: bytes refusedAt: position ]
+					ifTrue: [ GtsV2BindingRecords firstSuppressionFailureIn: bytes refusedAt: position registry: self segmentRegistry ]
 					ifFalse: [
 						self frameType = 13
-							ifTrue: [ GtsV2Pack firstFailureIn: bytes content: frame content refusedAt: position ]
+							ifTrue: [ GtsV2Pack firstFailureIn: bytes content: frame content refusedAt: position registry: self segmentRegistry ]
 							ifFalse: [
 								(self frameType between: 2 and: 5)
 									ifTrue: [
@@ -217,7 +228,8 @@ GtsV2WireEvent >> typedFailureIn: bytes before: position [
 											firstFailureOfType: self frameType
 											content: frame content
 											bytes: bytes
-											refusedAt: position ] ] ] ] ]
+											refusedAt: position
+											registry: self segmentRegistry ] ] ] ] ]
 		on: GtsV2EnvelopeError
 		do: [ :error | error messageText ] ]
 		on: GtsV2FramingError

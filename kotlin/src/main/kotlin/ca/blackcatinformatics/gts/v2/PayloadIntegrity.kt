@@ -17,8 +17,11 @@ internal data class PayloadObservation(
     val finding: TypedFailure? = null,
 )
 
-/** What a payload check needs besides the bytes: whether to retain them, the depth limit and the type of the frame. */
-private class PayloadCheck(val retainDecoded: Boolean, val depthLimit: Int?, val frameType: ULong?)
+/**
+ * What a payload check needs besides the bytes: whether to retain them, whether the reader bounds nesting for this frame, the
+ * type of the frame and the registry version of its segment.
+ */
+private class PayloadCheck(val retainDecoded: Boolean, val bounded: Boolean, val frameType: ULong?, val registry: ULong)
 
 internal val frameCapacity = 1uL shl 26
 
@@ -34,7 +37,7 @@ internal class PayloadBudget(private val readCapacity: ULong = 1uL shl 36, priva
     private var total = 0uL
     private var exhausted = false
 
-    fun check(payload: FramePayload, retainDecoded: Boolean = false, frameType: ULong? = null): PayloadObservation {
+    fun check(payload: FramePayload, retainDecoded: Boolean = false, frameType: ULong? = null, registry: ULong = 1uL): PayloadObservation {
         val length = payload.length ?: return damaged()
         val digest = payload.digest ?: return damaged()
         val storage = payload.storage ?: return damaged()
@@ -43,8 +46,8 @@ internal class PayloadBudget(private val readCapacity: ULong = 1uL shl 36, priva
         val start = stored.head().end
         val size = stored.end - start
         admit(payload, length, size)?.let { return it }
-        val limit = depthLimit?.takeIf { frameType != null && frameType in cborPayloadTypes }
-        val check = PayloadCheck(retainDecoded, limit, frameType)
+        val bounded = depthLimit != null && frameType != null && frameType in cborPayloadTypes
+        val check = PayloadCheck(retainDecoded, bounded, frameType, registry)
         return when {
             storage.tag == 1uL -> {
                 if (size.toULong() != length) damaged("decoded_length")
@@ -75,19 +78,20 @@ internal class PayloadBudget(private val readCapacity: ULong = 1uL shl 36, priva
 private fun damaged(reason: String? = null) = PayloadObservation(PayloadState.DAMAGED, reason)
 
 /**
- * With a depth limit, a typed failure of the grammar of a binding payload at an offset before the first item deeper than
- * the limit stands: the payload stays `verified` and the frame is judged malformed, with no depth refusal (P1 section
- * 6.3a). Any other too-deep payload is `unchecked` with the reason `nesting_depth`.
+ * The decoded payload of a frame of a CBOR payload type is measured as a root once its digest is verified, at every registry
+ * version. When it holds an item deeper than the nesting limit, a typed failure of its grammar at an offset before that
+ * item stands: the payload stays `verified` and the frame is judged malformed, with no depth refusal (P1 section 6.3a).
+ * Otherwise a reader that bounds nesting leaves the payload `unchecked` with the reason `nesting_depth`, and a reader that
+ * does not leaves it `verified`. A payload with no item that deep is not judged here.
  */
 private fun checkDigest(digest: CborField, decoded: CborField, check: PayloadCheck): PayloadObservation {
     if (!digest.matchesBytes(payloadDigest(decoded.data, decoded.start, decoded.end))) return damaged("payload_digest")
     val retained = decoded.takeIf { check.retainDecoded }
-    val refusal = check.depthLimit?.let { depthRefusal(decoded.data, decoded.start, decoded.end, it) }
-    // The typed walk reads no byte at or after the refused item, or the payload end when nothing is refused. A typed
-    // failure decided before the refused item stands in place of the refusal.
-    val failure =
-        check.frameType?.let { firstTypedFailure(it, decoded.data, decoded.start, refusal ?: decoded.end, complete = refusal == null) }
-    if (refusal != null && failure == null) {
+    val frameType = check.frameType?.takeIf { it in cborPayloadTypes }
+    val refusal = frameType?.let { depthRefusal(decoded.data, decoded.start, decoded.end) }
+    // The typed walk reads no byte at or after the refused item.
+    val failure = if (frameType != null && refusal != null) firstTypedFailure(frameType, decoded.data, decoded.start, refusal, check.registry) else null
+    if (refusal != null && failure == null && check.bounded) {
         return PayloadObservation(PayloadState.UNCHECKED, "nesting_depth", NESTING_REFUSED_DEPTH.toULong())
     }
     return PayloadObservation(PayloadState.VERIFIED, decoded = retained, finding = failure)

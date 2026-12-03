@@ -1796,6 +1796,7 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
         "nesting-precedence-shallow-rows-typed-failure.json",
         "nesting-precedence-shallow-terms-typed-failure.json",
         "nesting-precedence-shallow-index-typed-failure.json",
+        "nesting-precedence-shallow-unregistered-typed-failure.json",
         "ser-deep-list.json",
         "torn-deep.json",
         "delimited-deep.json",
@@ -1814,8 +1815,10 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
             let read = read_wire(&input, capacity);
             if let Some(frame) = result.get("frame") {
                 // The payload byte of the failure: byte 1 for the bindings and suppression
-                // vectors, byte 2 for the rows, terms and index vectors.
-                let failure_at = if entry.ends_with("-rows-typed-failure.json")
+                // vectors, byte 2 for the rows, terms and index vectors, byte 4 for the unregistered code.
+                let failure_at = if entry.ends_with("-unregistered-typed-failure.json") {
+                    4
+                } else if entry.ends_with("-rows-typed-failure.json")
                     || entry.ends_with("-terms-typed-failure.json")
                     || entry.ends_with("-index-typed-failure.json")
                 {
@@ -1914,6 +1917,7 @@ fn assert_payload_state(
             assert_eq!(frame["no_depth_finding"], true, "{label}");
             let expected = match finding[1].as_str().expect("finding reason") {
                 "wrong_length" => MalformedReason::WrongLength,
+                "unregistered_value" => MalformedReason::UnregisteredValue,
                 other => panic!("{label}: finding reason {other}"),
             };
             assert_eq!(finding[2]["position"], frame["position"], "{label}");

@@ -24,15 +24,23 @@ const MAX_NANOSECOND: u64 = 999_999_999;
 const BLOCK_SIZES: [u64; 7] = [4, 7, 2, 4, 6, 2, 3];
 
 /// The first typed failure of the grammar of a CBOR payload (terms, rows, bindings, suppression,
-/// recipe, value, pack and index frames) at a byte offset before `cutoff`, with the reason and the payload-relative offset the
-/// grammar decides it at. The walk reads the records only and stops at `cutoff`: a read that needs
-/// bytes at or after it, and a code that a later registry version registers, end the walk without
-/// a finding. The checks that need the whole payload (the count of records, trailing bytes, the
-/// pairs of triple leaves) are not part of it.
-pub(super) fn typed_failure(frame_type: u64, decoded: &[u8], cutoff: usize) -> Option<HeaderError> {
+/// recipe, value, pack and index frames) at a byte offset before `cutoff`, with the reason and the
+/// payload-relative offset the grammar decides it at. The walk reads the records only and stops at
+/// `cutoff`: a read that needs bytes at or after it ends the walk without a finding, and so does a
+/// code of a later registry version in a segment of a later version. In a segment of registry
+/// version 1 a code that no version registers is `unregistered_value`. The checks that need the
+/// whole payload (the count of records, trailing bytes, the pairs of triple leaves) are not part
+/// of it.
+pub(super) fn typed_failure(
+    frame_type: u64,
+    decoded: &[u8],
+    cutoff: usize,
+    registry: u64,
+) -> Option<HeaderError> {
     let mut walk = RecordWalk {
         data: &decoded[..cutoff.min(decoded.len())],
         offset: 0,
+        registry,
     };
     let walked = match frame_type {
         BINDINGS => walk.bindings(),
@@ -50,7 +58,7 @@ pub(super) fn typed_failure(frame_type: u64, decoded: &[u8], cutoff: usize) -> O
     }
 }
 
-/// How the walk of a binding payload ends early.
+/// How the walk of a payload ends early.
 enum WalkStop {
     /// A typed failure (P1 6.3) at an offset before the end of the readable bytes.
     Failure(HeaderError),
@@ -61,6 +69,8 @@ enum WalkStop {
 struct RecordWalk<'a> {
     data: &'a [u8],
     offset: usize,
+    /// The registry version of the segment that holds the frame.
+    registry: u64,
 }
 
 /// A typed failure of the walk at `offset`.
@@ -153,7 +163,8 @@ impl RecordWalk<'_> {
     }
 
     /// A content code from 1 to `last`: `unregistered_value` at the code for zero. A larger code
-    /// belongs to a later registry version, which the walk does not judge.
+    /// is `unregistered_value` in a segment of registry version 1, and belongs to a later registry
+    /// version in a segment of a later one, which the walk does not judge (P2 section 7).
     fn code(&mut self, last: u64) -> Result<u64, WalkStop> {
         let start = self.offset;
         let code = self.head(0)?;
@@ -161,7 +172,11 @@ impl RecordWalk<'_> {
             return Err(stop(MalformedReason::UnregisteredValue, start));
         }
         if code > last {
-            return Err(WalkStop::Silent);
+            return Err(if self.registry > 1 {
+                WalkStop::Silent
+            } else {
+                stop(MalformedReason::UnregisteredValue, start)
+            });
         }
         Ok(code)
     }

@@ -246,7 +246,7 @@ private fun items(
                 predecessor = link.effective ?: predecessor
                 val storedMatches = checkStored(frame.payload)
                 // A parity frame at which reading resumes was charged to the total in the scan, and is not charged again.
-                val payload = resumption?.payload ?: budget.check(frame.payload, retainDecoded, frame.type)
+                val payload = resumption?.payload ?: budget.check(frame.payload, retainDecoded, frame.type, segmentRegistry)
                 spans.remember(frame, link.state, segmentRegistry > 1uL)
                 val problem = event.problem ?: payload.reason?.takeIf { it == "codec_constraint" } ?: payload.finding?.reason
                 val claim =

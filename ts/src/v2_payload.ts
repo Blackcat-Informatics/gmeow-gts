@@ -27,6 +27,7 @@ import {
     depthRefusal,
     NESTING_LIMIT,
 } from "./v2_framing.js";
+import { REGISTRY_VERSION } from "./v2_header.js";
 import { firstTypedFailure } from "./v2_records.js";
 import { mustEncode } from "./wire.js";
 
@@ -113,19 +114,32 @@ function nestingRefusal(
     frameType: bigint,
     decoded: Uint8Array,
     content: Uint8Array | undefined,
+    registryVersion: bigint,
 ): PayloadRefusal | undefined {
     if (!CBOR_PAYLOAD_TYPES.has(frameType)) return undefined;
     const refused = depthRefusal(decoded, NESTING_LIMIT);
     if (refused === undefined) return undefined;
     // A typed failure decided before the refused item stands; the payload is then not refused.
-    if (firstTypedFailure(frameType, decoded, refused, content) !== undefined) {
+    if (
+        firstTypedFailure(
+            frameType,
+            decoded,
+            refused,
+            content,
+            registryVersion,
+        ) !== undefined
+    ) {
         return undefined;
     }
     return { kind: "nesting_depth", count: BigInt(NESTING_LIMIT + 1) };
 }
 
 /** The decoded bytes of a frame's payload, or the reason it does not hold (P1 section 5.4). */
-function checkPayload(frame: PayloadFields, bounded: boolean): PayloadState {
+function checkPayload(
+    frame: PayloadFields,
+    bounded: boolean,
+    registryVersion: bigint,
+): PayloadState {
     const stored = frame.storedPayload;
     const length = frame.decodedLength;
     let decoded: Uint8Array;
@@ -156,6 +170,7 @@ function checkPayload(frame: PayloadFields, bounded: boolean): PayloadState {
             frame.frameType,
             decoded,
             frame.content instanceof Uint8Array ? frame.content : undefined,
+            registryVersion,
         );
         if (refusal !== undefined) return { kind: "unchecked", refusal };
     }
@@ -254,11 +269,12 @@ export class PayloadBudget {
     check(
         frame: PayloadFields,
         storedMatches: boolean | undefined,
+        registryVersion: bigint = REGISTRY_VERSION,
     ): PayloadCheck {
         const refusal = this.admit(frame);
         const state =
             refusal === undefined
-                ? checkPayload(frame, this.bounded)
+                ? checkPayload(frame, this.bounded, registryVersion)
                 : { kind: "unchecked" as const, refusal };
         return { storedMatches, state };
     }

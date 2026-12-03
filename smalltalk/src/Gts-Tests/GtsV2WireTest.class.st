@@ -1049,20 +1049,22 @@ GtsV2WireTest >> testNestingBoundRefusesTheFirstItemAtDepth1025AndEndsTheRead [
 { #category : #tests }
 GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
 	"The payload of a bindings, suppression, quads, terms or index frame holds an empty first record before an item
-	at depth 1025: both registry versions keep the payload verified, report the wrong_length of the frame and read to
-	a valid commit, with no depth refusal."
+	at depth 1025, or a code that no registry version registers in a segment of version 1: both registry versions
+	keep the payload verified, report the failure the fixture records for the frame and read to a valid commit,
+	with no depth refusal."
 	#(
 		'nesting-precedence-shallow-typed-failure' 'nesting-precedence-shallow-suppression-typed-failure'
 		'nesting-precedence-shallow-rows-typed-failure' 'nesting-precedence-shallow-terms-typed-failure'
-		'nesting-precedence-shallow-index-typed-failure')
+		'nesting-precedence-shallow-index-typed-failure' 'nesting-precedence-shallow-unregistered-typed-failure')
 		do: [ :name |
 			| input fixture |
 			input := self nestingInput: name, '.bin'.
 			fixture := STONJSON fromString: ('/workspace/vectors/v2/P1/', name, '.json') asFileReference contents.
 			self assert: (fixture at: 'cases') size = 2 description: name.
 			(fixture at: 'cases') do: [ :entry |
-				| version events frames report file frame expected |
+				| version events frames report file frame expected reason |
 				version := (entry at: 'read') at: 'registry_version'.
+				reason := (((entry at: 'result') at: 'frame') at: 'finding') second.
 				events := self events: input budget: (GtsV2PayloadBudget new registryVersion: version).
 				frames := events select: [ :event | event kind = #frame ].
 				self assert: frames size >= 1 description: (entry at: 'label').
@@ -1070,7 +1072,7 @@ GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
 				"A reader that bounds nesting judges the payload as it reads it; one that does not leaves the
 				grammar to the report, which the frame findings below compare."
 				version >= 3 ifTrue: [
-					self assert: frames first problem = 'wrong_length' description: (entry at: 'label') ].
+					self assert: frames first problem = reason description: (entry at: 'label') ].
 				report := (GtsV2Wire inspect: input budget: (GtsV2PayloadBudget new registryVersion: version))
 					typedWireFindings.
 				self assert: report fileFindings isEmpty description: (entry at: 'label').
@@ -1100,12 +1102,12 @@ GtsV2WireTest >> testIndexGrammarJudgesOnlyTheBytesBeforeTheRefusal [
 	| shallow refused |
 	shallow := #[134 129 128], (ByteArray new: 1023 withAll: 129), #[0 128 128 128 128].
 	self
-		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: shallow refusedAt: 1027 ]
+		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: shallow refusedAt: 1027 registry: 3 ]
 		raise: GtsV2EnvelopeError
 		withExceptionDo: [ :error | self assert: error messageText equals: 'wrong_length' ].
 	refused := #[134 128 128 132 0 0 0 128].
 	self
-		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: refused refusedAt: refused size + 1 ]
+		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: refused refusedAt: refused size + 1 registry: 3 ]
 		raise: GtsV2FramingError
 ]
 

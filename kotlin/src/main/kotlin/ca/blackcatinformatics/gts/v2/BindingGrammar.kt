@@ -5,7 +5,7 @@ package ca.blackcatinformatics.gts.v2
 
 internal class WalkFailure(val reason: String, val offset: Int) : RuntimeException(reason)
 
-/** A code that a later registry version registers: the walk stops without a finding. */
+/** A code of a segment of a later registry version than the grammar: the walk stops without a finding. */
 internal class UnknownCode : RuntimeException()
 
 /**
@@ -13,17 +13,24 @@ internal class UnknownCode : RuntimeException()
  * order in [data] before [end], the absolute offset of the first item deeper than the nesting limit, or null when the
  * walk reaches none. The walk reads no byte at or after [end]: a read that needs one stops without a finding, as does a
  * code of a later registry version. The walk reads the records only; the checks that need the whole payload (the count
- * of records, the pairs of triple leaves) are not part of it. The other CBOR payload types are walked by [PayloadWalk]; with [complete], true when [end] is the payload end, bytes
- * left after the last record are a `wrong_length` failure there.
+ * of records, the pairs of triple leaves) are not part of it. The other CBOR payload types are walked by [PayloadWalk].
+ * [registry] is the registry version of the segment that holds the frame: a code that no version registers is
+ * `unregistered_value` in a segment of version 1, and decides nothing in a segment of a later version (P2 section 7).
  */
-internal fun firstTypedFailure(frameType: ULong, data: ByteArray, start: Int, end: Int, complete: Boolean = false): TypedFailure? {
+internal fun firstTypedFailure(
+    frameType: ULong,
+    data: ByteArray,
+    start: Int,
+    end: Int,
+    registry: ULong = 1uL,
+): TypedFailure? {
     if (frameType !in cborPayloadTypes) return null
-    val walk = RecordWalk(data, start, end)
+    val walk = RecordWalk(data, start, end, registry)
     return try {
         when (frameType) {
             6uL -> walk.bindings()
             7uL -> walk.suppressions()
-            else -> PayloadWalk(walk).walk(frameType.toInt(), complete)
+            else -> PayloadWalk(walk).walk(frameType.toInt())
         }
         null
     } catch (failure: WalkFailure) {
@@ -33,10 +40,13 @@ internal fun firstTypedFailure(frameType: ULong, data: ByteArray, start: Int, en
     }
 }
 
-internal class RecordWalk(private val data: ByteArray, start: Int, internal val end: Int) {
+internal class RecordWalk(private val data: ByteArray, start: Int, internal val end: Int, private val registry: ULong = 1uL) {
     internal var offset = start
 
     internal fun fail(reason: String, at: Int): Nothing = throw WalkFailure(reason, at)
+
+    /** A code above the last that the grammar registers: unregistered in a segment of version 1, undecided in a later one. */
+    internal fun beyondRegistry(at: Int): Nothing = if (registry > 1uL) throw UnknownCode() else fail("unregistered_value", at)
 
     /** The argument of the head at the cursor, which must have major type [expected] (the deterministic head rules). */
     internal fun head(expected: Int): ULong {
@@ -97,7 +107,7 @@ internal class RecordWalk(private val data: ByteArray, start: Int, internal val 
         val at = offset
         val code = head(0)
         if (code < 1uL) fail("unregistered_value", at)
-        if (code > last.toULong()) throw UnknownCode()
+        if (code > last.toULong()) beyondRegistry(at)
         if (size != 2uL) fail("wrong_length", start)
         return code.toInt()
     }
@@ -126,7 +136,7 @@ internal class RecordWalk(private val data: ByteArray, start: Int, internal val 
         val at = offset
         val code = head(0)
         if (code < 1uL) fail("unregistered_value", at)
-        if (code > 1uL) throw UnknownCode()
+        if (code > 1uL) beyondRegistry(at)
         byteString(32)
     }
 

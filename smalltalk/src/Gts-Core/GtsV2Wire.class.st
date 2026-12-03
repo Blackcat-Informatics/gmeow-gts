@@ -390,6 +390,7 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 		event ifNil: [
 			event := self classifyAt: offset limit: finish registry: registry.
 			event frame ifNotNil: [
+				event segmentRegistry: registry.
 				prepare value: event value: [
 					count + 1 < itemLimit ifTrue: [
 						self frameWitnessAt: finish registry: registry held: held ] ] ].

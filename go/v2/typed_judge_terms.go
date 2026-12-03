@@ -16,7 +16,7 @@ type termsContent struct {
 	restart uint64
 }
 
-// termBlock is one block of a term payload as the probe reads it.
+// termBlock is one block of a term payload as the walk reads it.
 type termBlock struct {
 	kind   uint64
 	offset int
@@ -34,7 +34,7 @@ type termBlock struct {
 var termBlockSizes = [...]uint64{4, 7, 2, 4, 6, 2, 3}
 
 // termsContent reads the content record of a term frame.
-func (p *probe) termsContent() termsContent {
+func (p *cursor) termsContent() termsContent {
 	var content termsContent
 	p.record(4)
 	base := p.uint()
@@ -43,7 +43,7 @@ func (p *probe) termsContent() termsContent {
 	if size == 0 {
 		p.fail(OutOfRange, start)
 	}
-	for range size {
+	for index := uint64(0); index < size && !p.stopped(); index++ {
 		p.record(2)
 		at := p.pos
 		kind := p.code(7)
@@ -73,13 +73,13 @@ func termIDsFit(base uint64, counts []uint64) bool {
 	return sum.Cmp(limit) <= 0
 }
 
-func (p *probe) uints() []uint64 {
+func (p *cursor) uints() []uint64 {
 	var values []uint64
 	p.each(func() { values = append(values, p.uint()) })
 	return values
 }
 
-func (p *probe) typedValue() {
+func (p *cursor) typedValue() {
 	start := p.pos
 	size := p.array()
 	if size == 0 {
@@ -112,27 +112,32 @@ func (p *probe) typedValue() {
 	}
 }
 
-func (p *probe) formsOf(block *termBlock) {
+func (p *cursor) formsOf(block *termBlock) {
 	block.hasForms = true
 	p.each(func() { block.forms = append(block.forms, p.code(4)) })
-	block.datatypes = int(p.array())
-	for range block.datatypes {
+	datatypes := p.array()
+	for index := uint64(0); index < datatypes && !p.stopped(); index++ {
 		p.uint()
 	}
+	block.datatypes = int(datatypes)
 	p.each(func() { block.indexes = append(block.indexes, p.uint()) })
 	block.counts = append(block.counts, len(block.forms))
 }
 
 // termBlock reads one block of a term payload.
-func (p *probe) termBlock() termBlock {
+func (p *cursor) termBlock() termBlock {
 	block := termBlock{offset: p.pos}
 	size := p.array()
 	if size == 0 {
 		p.fail(WrongLength, block.offset)
 	}
 	block.kind = p.code(7)
+	if p.stopped() {
+		return block
+	}
 	if size != termBlockSizes[block.kind-1] {
 		p.fail(WrongLength, block.offset)
+		return block
 	}
 	switch block.kind {
 	case 1, 2:
@@ -165,7 +170,7 @@ func (p *probe) termBlock() termBlock {
 
 // termsPayload reads the payload of a term frame and the checks between its
 // blocks and the content record (P3 section 2).
-func (p *probe) termsPayload(content *termsContent) {
+func (p *cursor) termsPayload(content *termsContent) {
 	p.record(2)
 	blocksAt := p.pos
 	var blocks []termBlock
@@ -178,8 +183,12 @@ func (p *probe) termsPayload(content *termsContent) {
 		languages = append(languages, string(p.data[start:p.pos]))
 	})
 	p.end()
+	if p.stopped() {
+		return
+	}
 	if len(blocks) != len(content.kinds) {
 		p.fail(inconsistentCounts, blocksAt)
+		return
 	}
 	for index, block := range blocks {
 		block.checkCounts(p, content.counts[index])
@@ -190,9 +199,15 @@ func (p *probe) termsPayload(content *termsContent) {
 		}
 	}
 	for index := range blocks {
+		if p.stopped() {
+			return
+		}
 		if blocks[index].hasFront {
 			blocks[index].expand(p, content.restart)
 		}
+	}
+	if p.stopped() {
+		return
 	}
 	var used []uint64
 	seen := map[uint64]bool{}
@@ -220,7 +235,7 @@ func (p *probe) termsPayload(content *termsContent) {
 	}
 }
 
-func (b *termBlock) checkCounts(p *probe, expected uint64) {
+func (b *termBlock) checkCounts(p *cursor, expected uint64) {
 	for _, count := range b.counts {
 		if uint64(count) != expected {
 			p.fail(inconsistentCounts, b.offset)
@@ -240,16 +255,18 @@ func (b *termBlock) checkCounts(p *probe, expected uint64) {
 }
 
 // expand checks the front coding of a text block against the restart interval.
-func (b *termBlock) expand(p *probe, restart uint64) {
+func (b *termBlock) expand(p *cursor, restart uint64) {
 	var total uint64
 	for _, length := range b.lengths {
 		if total > math.MaxUint64-length {
 			p.fail(inconsistentCounts, b.offset)
+			return
 		}
 		total += length
 	}
 	if total != uint64(len(b.suffixes)) {
 		p.fail(inconsistentCounts, b.offset)
+		return
 	}
 	var previous []byte
 	start := uint64(0)
@@ -257,13 +274,16 @@ func (b *termBlock) expand(p *probe, restart uint64) {
 		prefix, length := b.prefixes[index], b.lengths[index]
 		if index > 0 && prefix > uint64(len(previous)) {
 			p.fail(OutOfRange, b.offset)
+			return
 		}
 		if uint64(index)%restart == 0 {
 			if prefix != 0 {
 				p.fail(ForbiddenCombination, b.offset)
+				return
 			}
 		} else if prefix < uint64(len(previous)) && length > 0 && previous[prefix] == b.suffixes[start] {
 			p.fail(NotDeterministic, b.offset)
+			return
 		}
 		end := start + length
 		previous = append(append([]byte(nil), previous[:prefix]...), b.suffixes[start:end]...)

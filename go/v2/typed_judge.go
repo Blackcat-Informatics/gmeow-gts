@@ -21,49 +21,44 @@ import (
 // read that needs a byte at or after it, or a code that a later registry
 // version registers, decides nothing. A failure of the content record is
 // decided before any payload byte and always stands; it is reported at offset
-// 0. The judge reads the frame alone: no running term count, no earlier frame
-// and no term identity enter it. It has no effect on any state.
+// 0. The registry version is that of the segment that holds the frame: a code
+// no version registers is unregistered_value in a segment of version 1 and
+// decides nothing in a segment of a later one. The judge reads the frame alone:
+// no running term count, no earlier frame and no term identity enter it. It
+// has no effect on any state.
 func firstTypedFailure(frameType uint64, content, decoded []byte, cutoff int, registryVersion uint64) *PayloadFailure {
 	switch frameType {
 	case bindingsType:
-		return bindingsFailure(decoded, cutoff)
+		return bindingsFailure(decoded, cutoff, registryVersion)
 	case suppressType:
-		return suppressionFailure(decoded, cutoff)
+		return suppressionFailure(decoded, cutoff, registryVersion)
 	}
-	judge := func(data []byte, run func(*probe)) (stop *probeStop) {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				failure, ok := recovered.(probeStop)
-				if !ok {
-					panic(recovered)
-				}
-				stop = &failure
-			}
-		}()
-		run(&probe{data: data, version: registryVersion})
-		return nil
+	judge := func(data []byte, run func(*cursor)) *cursorStop {
+		c := &cursor{data: data, version: registryVersion}
+		run(c)
+		return c.stop
 	}
-	var payloadGrammar func(*probe)
-	contentGrammar := func(p *probe) {}
+	var payloadGrammar func(*cursor)
+	contentGrammar := func(p *cursor) {}
 	switch frameType {
 	case 1:
 		var terms termsContent
-		contentGrammar = func(p *probe) { terms = p.termsContent() }
-		payloadGrammar = func(p *probe) { p.termsPayload(&terms) }
+		contentGrammar = func(p *cursor) { terms = p.termsContent() }
+		payloadGrammar = func(p *cursor) { p.termsPayload(&terms) }
 	case 2, 3, 4, 5:
 		var count uint64
-		contentGrammar = func(p *probe) { count = p.rowsContent(frameType) }
-		payloadGrammar = func(p *probe) { p.rowsPayload(frameType, count) }
+		contentGrammar = func(p *cursor) { count = p.rowsContent(frameType) }
+		payloadGrammar = func(p *cursor) { p.rowsPayload(frameType, count) }
 	case 10, 11:
 		var declaration entryDeclaration
-		contentGrammar = func(p *probe) { declaration = p.entryContent(frameType) }
-		payloadGrammar = func(p *probe) { p.entryList(&declaration) }
+		contentGrammar = func(p *cursor) { declaration = p.entryContent(frameType) }
+		payloadGrammar = func(p *cursor) { p.entryList(&declaration) }
 	case 13:
 		var pack packContent
-		contentGrammar = func(p *probe) { pack = p.packContent() }
-		payloadGrammar = func(p *probe) { p.packPayload(&pack) }
+		contentGrammar = func(p *cursor) { pack = p.packContent() }
+		payloadGrammar = func(p *cursor) { p.packPayload(&pack) }
 	case 15:
-		payloadGrammar = func(p *probe) { p.indexPayload() }
+		payloadGrammar = func(p *cursor) { p.indexPayload() }
 	default:
 		return nil
 	}
@@ -83,30 +78,41 @@ func firstTypedFailure(frameType uint64, content, decoded []byte, cutoff int, re
 	return &PayloadFailure{Reason: stop.reason, Offset: stop.offset}
 }
 
-// probeStop ends a probe: a typed failure at an offset of the bytes it reads,
+// cursorStop ends a walk: a typed failure at an offset of the bytes it reads,
 // or, when unknown is set, a code of a later registry version.
-type probeStop struct {
+type cursorStop struct {
 	reason  Reason
 	offset  int
 	unknown bool
 }
 
-// probe is a cursor over the deterministic grammar of the P3 records. Every
-// read is checked in byte order and the first failure ends the walk by panic,
-// which firstTypedFailure recovers.
-type probe struct {
-	data    []byte
-	pos     int
+// cursor is a cursor over the deterministic grammar of the P3 records. Every
+// read is checked in byte order. The first failure is kept in stop and ends the
+// walk: once it is set a read consumes nothing and returns zero, and a loop
+// over a declared count ends.
+type cursor struct {
+	data []byte
+	pos  int
+	// version is the registry version of the segment that holds the frame.
 	version uint64
+	stop    *cursorStop
 }
 
-func (p *probe) fail(reason Reason, offset int) {
-	panic(probeStop{reason: reason, offset: offset})
+func (p *cursor) fail(reason Reason, offset int) {
+	if p.stop == nil {
+		p.stop = &cursorStop{reason: reason, offset: offset}
+	}
 }
+
+// stopped reports whether the walk has ended.
+func (p *cursor) stopped() bool { return p.stop != nil }
 
 // head reads the argument of the head at the cursor, which must have major
 // type expected.
-func (p *probe) head(expected byte) uint64 {
+func (p *cursor) head(expected byte) uint64 {
+	if p.stopped() {
+		return 0
+	}
 	start := p.pos
 	h, reason := readHead(p.data, start)
 	switch {
@@ -121,20 +127,23 @@ func (p *probe) head(expected byte) uint64 {
 	case h.major != expected || h.indefinite:
 		p.fail(WrongType, start)
 	}
+	if p.stopped() {
+		return 0
+	}
 	p.pos = h.end
 	return h.value
 }
 
-func (p *probe) array() uint64 { return p.head(4) }
+func (p *cursor) array() uint64 { return p.head(4) }
 
-func (p *probe) record(length uint64) {
+func (p *cursor) record(length uint64) {
 	start := p.pos
 	if p.head(4) != length {
 		p.fail(WrongLength, start)
 	}
 }
 
-func (p *probe) uintIn(minimum, maximum uint64, reason Reason) uint64 {
+func (p *cursor) uintIn(minimum, maximum uint64, reason Reason) uint64 {
 	start := p.pos
 	value := p.head(0)
 	if value < minimum || value > maximum {
@@ -143,27 +152,31 @@ func (p *probe) uintIn(minimum, maximum uint64, reason Reason) uint64 {
 	return value
 }
 
-func (p *probe) uint() uint64 { return p.head(0) }
+func (p *cursor) uint() uint64 { return p.head(0) }
 
 // positive reads an unsigned integer of at least 1.
-func (p *probe) positive() uint64 { return p.uintIn(1, math.MaxUint64, OutOfRange) }
+func (p *cursor) positive() uint64 { return p.uintIn(1, math.MaxUint64, OutOfRange) }
 
-// code reads a content code from 1 to last. A larger code ends the probe as
-// unknown from registry version 2, and is unregistered_value before.
-func (p *probe) code(last uint64) uint64 {
+// code reads a content code from 1 to last. A larger code is
+// unregistered_value in a segment of registry version 1, and ends the walk as
+// unknown in a segment of a later version (P2 section 7).
+func (p *cursor) code(last uint64) uint64 {
 	start := p.pos
 	value := p.uintIn(1, math.MaxUint64, UnregisteredValue)
 	if value > last {
 		if p.version > 1 {
-			panic(probeStop{unknown: true, offset: start})
+			if p.stop == nil {
+				p.stop = &cursorStop{unknown: true, offset: start}
+			}
+		} else {
+			p.fail(UnregisteredValue, start)
 		}
-		p.fail(UnregisteredValue, start)
 	}
 	return value
 }
 
 // integer reads an unsigned or negative integer.
-func (p *probe) integer() *big.Int {
+func (p *cursor) integer() *big.Int {
 	if p.pos < len(p.data) && p.data[p.pos]>>5 == 1 {
 		value := new(big.Int).SetUint64(p.head(1))
 		return value.Neg(value).Sub(value, big.NewInt(1))
@@ -171,7 +184,7 @@ func (p *probe) integer() *big.Int {
 	return new(big.Int).SetUint64(p.head(0))
 }
 
-func (p *probe) boolean() {
+func (p *cursor) boolean() {
 	start := p.pos
 	value := p.head(7)
 	if p.pos != start+1 || (value != 20 && value != 21) {
@@ -181,36 +194,40 @@ func (p *probe) boolean() {
 
 // bytes reads a byte string of length bytes, or of any length when length is
 // negative.
-func (p *probe) bytes(length int) []byte {
+func (p *cursor) bytes(length int) []byte {
 	start := p.pos
 	size := p.head(2)
 	if length >= 0 && size != uint64(length) {
 		p.fail(WrongLength, start)
+		return nil
 	}
 	if size > uint64(len(p.data)-p.pos) {
 		p.fail(WrongLength, p.pos)
+		return nil
 	}
 	body := p.data[p.pos : p.pos+int(size)]
 	p.pos += int(size)
 	return body
 }
 
-func (p *probe) text() {
+func (p *cursor) text() {
 	start := p.pos
 	size := p.head(3)
 	if size > uint64(len(p.data)-p.pos) {
 		p.fail(WrongLength, p.pos)
+		return
 	}
 	body := p.data[p.pos : p.pos+int(size)]
 	if !utf8.Valid(body) {
 		p.fail(WrongType, start)
+		return
 	}
 	p.pos += int(size)
 }
 
 // option reads an optional field: an array of one element with the code 1, or
 // of two with the code 2 and the field.
-func (p *probe) option(read func()) {
+func (p *cursor) option(read func()) {
 	start := p.pos
 	length := p.array()
 	if length == 0 {
@@ -226,23 +243,23 @@ func (p *probe) option(read func()) {
 }
 
 // each reads the elements of an array and returns their count.
-func (p *probe) each(read func()) uint64 {
+func (p *cursor) each(read func()) uint64 {
 	count := p.array()
-	for range count {
+	for index := uint64(0); index < count && !p.stopped(); index++ {
 		read()
 	}
 	return count
 }
 
 // end fails with wrong_length at the cursor unless it is at the end.
-func (p *probe) end() {
+func (p *cursor) end() {
 	if p.pos != len(p.data) {
 		p.fail(WrongLength, p.pos)
 	}
 }
 
 // graph reads the graph option of a row run or of an index directory entry.
-func (p *probe) graph() {
+func (p *cursor) graph() {
 	start := p.pos
 	size := p.array()
 	if size == 0 {
@@ -259,7 +276,7 @@ func (p *probe) graph() {
 
 // runs reads a list of [value, count] runs whose neighbours differ; read
 // returns the value, and the total of the counts is returned.
-func (p *probe) runs(read func() uint64) (total uint64, overflow bool) {
+func (p *cursor) runs(read func() uint64) (total uint64, overflow bool) {
 	var previous uint64
 	seen := false
 	p.each(func() {
@@ -280,7 +297,7 @@ func (p *probe) runs(read func() uint64) (total uint64, overflow bool) {
 }
 
 // graphRuns is runs for the graph option, where equal graphs have equal bytes.
-func (p *probe) graphRuns() (total uint64, overflow bool) {
+func (p *cursor) graphRuns() (total uint64, overflow bool) {
 	var previous []byte
 	p.each(func() {
 		p.record(2)
@@ -307,7 +324,7 @@ const (
 )
 
 // rowsContent reads the content record of a row frame and returns its count.
-func (p *probe) rowsContent(frameType uint64) uint64 {
+func (p *cursor) rowsContent(frameType uint64) uint64 {
 	if frameType == 5 {
 		p.record(1)
 	} else {
@@ -323,7 +340,7 @@ var deltaDomain = new(big.Int).SetUint64(math.MaxUint64)
 
 // deltas reads a column of delta-coded values that stay within minimum and the
 // largest unsigned integer, and returns its length.
-func (p *probe) deltas(minimum int64) uint64 {
+func (p *cursor) deltas(minimum int64) uint64 {
 	value := new(big.Int)
 	return p.each(func() {
 		at := p.pos
@@ -335,7 +352,7 @@ func (p *probe) deltas(minimum int64) uint64 {
 }
 
 // rowsPayload reads the payload of a row frame (P3 sections 1.4 and 3).
-func (p *probe) rowsPayload(frameType, count uint64) {
+func (p *cursor) rowsPayload(frameType, count uint64) {
 	switch frameType {
 	case 5:
 		p.record(1)
@@ -390,7 +407,7 @@ func (p *probe) rowsPayload(frameType, count uint64) {
 }
 
 // indexPayload reads the payload of an index frame (P5 sections 4.1 and 4.3).
-func (p *probe) indexPayload() {
+func (p *cursor) indexPayload() {
 	p.record(6)
 	p.each(func() {
 		p.record(2)
@@ -403,6 +420,7 @@ func (p *probe) indexPayload() {
 		p.each(func() {
 			p.record(4)
 			p.code(lastFrameType)
+			p.uint()
 			p.uint()
 			p.uint()
 		})

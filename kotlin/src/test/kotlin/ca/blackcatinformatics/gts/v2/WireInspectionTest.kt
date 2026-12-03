@@ -327,25 +327,27 @@ class WireInspectionTest {
     fun aShallowTypedFailureStandsBeforeTheNestingRefusal() {
         // The payload of a bindings, suppression, rows, terms or index frame holds an empty first item before an item at
         // depth 1025: both registry versions keep the payload verified and read to a valid commit, with no depth
-        // refusal. The failure stands at payload byte 1 for the first two and at payload byte 2 for the others.
-        val offsets =
+        // refusal. The failure stands at payload byte 1 for the first two, at payload byte 2 for the next three, and at
+        // payload byte 4 for the last, a graph tag that no registry version registers in a segment of version 1.
+        val failures =
             mapOf(
-                "nesting-precedence-shallow-typed-failure" to 1,
-                "nesting-precedence-shallow-suppression-typed-failure" to 1,
-                "nesting-precedence-shallow-rows-typed-failure" to 2,
-                "nesting-precedence-shallow-terms-typed-failure" to 2,
-                "nesting-precedence-shallow-index-typed-failure" to 2,
+                "nesting-precedence-shallow-typed-failure" to TypedFailure("wrong_length", 1),
+                "nesting-precedence-shallow-suppression-typed-failure" to TypedFailure("wrong_length", 1),
+                "nesting-precedence-shallow-rows-typed-failure" to TypedFailure("wrong_length", 2),
+                "nesting-precedence-shallow-terms-typed-failure" to TypedFailure("wrong_length", 2),
+                "nesting-precedence-shallow-index-typed-failure" to TypedFailure("wrong_length", 2),
+                "nesting-precedence-shallow-unregistered-typed-failure" to TypedFailure("unregistered_value", 4),
             )
-        for ((name, offset) in offsets) {
+        for ((name, failure) in failures) {
             val data = vector(name)
             for (registry in listOf(2uL, 3uL)) {
                 val events = events(data, registry)
                 assertTrue(events.none { it is WireEvent.Stop }, "$name registry $registry")
                 val frame = events.filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
                 assertEquals(PayloadState.VERIFIED, frame.payload?.state, "$name registry $registry")
-                // The frame is malformed: wrong_length at the payload offset, and no depth reason on the payload.
-                assertEquals("wrong_length", frame.problem, "$name registry $registry")
-                assertEquals(TypedFailure("wrong_length", offset), frame.payload?.finding, "$name registry $registry")
+                // The frame is malformed with the typed failure at its payload offset, and no depth reason on the payload.
+                assertEquals(failure.reason, frame.problem, "$name registry $registry")
+                assertEquals(failure, frame.payload?.finding, "$name registry $registry")
                 assertNull(frame.payload?.reason, "$name registry $registry")
             }
         }

@@ -42,8 +42,16 @@ const ROW_RECORD_SIZES = new Map<bigint, number>([
     [EMPTY_GRAPHS, 1],
 ]);
 
-/** A code that a later registry version registers: the judgement ends without a finding. */
-class UnknownCode extends Error {}
+/**
+ * A content code above the last the grammar registers, at `offset`. In a segment of registry
+ * version 1 it is `unregistered_value` (P2 section 7); in a segment of a later version it is a
+ * code of a version the grammar does not read, and the judgement ends without a finding.
+ */
+export class UnknownCode extends Error {
+    constructor(readonly offset: number) {
+        super("unknown content code");
+    }
+}
 
 function fail(reason: HeaderError["reason"], offset: number): never {
     throw new HeaderError(reason, offset);
@@ -53,7 +61,7 @@ function contentCode(decoder: Decoder, last: number): number {
     const start = decoder.offset;
     const value = decoder.uint();
     if (value < 1n) fail("unregistered_value", start);
-    if (value > BigInt(last)) throw new UnknownCode();
+    if (value > BigInt(last)) throw new UnknownCode(start);
     return Number(value);
 }
 
@@ -450,6 +458,7 @@ function indexPayload(payload: Uint8Array): void {
             frameType();
             decoder.uint();
             decoder.uint();
+            decoder.uint();
         });
     });
     decoder.record(4);
@@ -605,6 +614,7 @@ export function firstPayloadFailure(
     content: Uint8Array | undefined,
     payload: Uint8Array,
     cutoff: number,
+    registryVersion: bigint,
 ): TypedFailure | undefined {
     const complete = cutoff >= payload.length;
     let judge: (decoder: Uint8Array) => void;
@@ -651,7 +661,8 @@ export function firstPayloadFailure(
         if (error instanceof HeaderError) {
             return { reason: error.reason, offset: error.offset };
         }
-        if (error instanceof UnknownCode) return undefined;
+        if (error instanceof UnknownCode)
+            return unknownCode(error, registryVersion);
         throw error;
     }
     try {
@@ -662,8 +673,19 @@ export function firstPayloadFailure(
                 ? { reason: error.reason, offset: error.offset }
                 : undefined;
         }
-        if (error instanceof UnknownCode) return undefined;
+        if (error instanceof UnknownCode)
+            return unknownCode(error, registryVersion);
         throw error;
     }
     return undefined;
+}
+
+/** The finding of a code no version the grammar reads registers, in a segment of `registryVersion`. */
+export function unknownCode(
+    error: UnknownCode,
+    registryVersion: bigint,
+): TypedFailure | undefined {
+    return registryVersion > 1n
+        ? undefined
+        : { reason: "unregistered_value", offset: error.offset };
 }

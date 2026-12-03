@@ -7,13 +7,14 @@
 //! after every byte and are not part of it.
 
 import { Decoder, HeaderError, type HeaderReason } from "./v2_decoder.js";
-import { firstPayloadFailure } from "./v2_typed_probe.js";
+import {
+    firstPayloadFailure,
+    UnknownCode,
+    unknownCode,
+} from "./v2_typed_judge.js";
 
 export const BINDINGS = 6n;
 export const SUPPRESSION = 7n;
-
-/** A code that a later registry version registers: the walk stops without a finding. */
-class UnknownCode extends Error {}
 
 function tag(decoder: Decoder, last: number): number {
     const start = decoder.offset;
@@ -21,7 +22,7 @@ function tag(decoder: Decoder, last: number): number {
     if (size === 0n) throw new HeaderError("wrong_length", start);
     const code = decoder.uint();
     if (code < 1n) throw new HeaderError("unregistered_value", start + 1);
-    if (code > BigInt(last)) throw new UnknownCode();
+    if (code > BigInt(last)) throw new UnknownCode(start + 1);
     if (size !== 2n) throw new HeaderError("wrong_length", start);
     return Number(code);
 }
@@ -49,7 +50,7 @@ function blob(decoder: Decoder): void {
     const start = decoder.offset;
     const code = decoder.uint();
     if (code < 1n) throw new HeaderError("unregistered_value", start);
-    if (code > 1n) throw new UnknownCode();
+    if (code > 1n) throw new UnknownCode(start);
     decoder.byteString(32);
 }
 
@@ -88,17 +89,24 @@ export interface TypedFailure {
  * finds in byte order, among the bytes before `refused`, the offset of the first item deeper
  * than the nesting limit, or the payload length when there is none. The walk reads no byte at or after `refused`: a read that needs one
  * stops without a finding, as does a code of a later registry version. The other frame types
- * whose payload is CBOR are judged by the grammar of `v2_typed_probe.ts`, which also reads the
+ * whose payload is CBOR are judged by the grammar of `v2_typed_judge.ts`, which also reads the
  * content record when `content` is given; a frame type with no grammar gives `undefined`.
  */
 export function firstTypedFailure(
     frameType: bigint,
     payload: Uint8Array,
     refused: number,
-    content?: Uint8Array,
+    content: Uint8Array | undefined,
+    registryVersion: bigint,
 ): TypedFailure | undefined {
     if (frameType !== BINDINGS && frameType !== SUPPRESSION) {
-        return firstPayloadFailure(frameType, content, payload, refused);
+        return firstPayloadFailure(
+            frameType,
+            content,
+            payload,
+            refused,
+            registryVersion,
+        );
     }
     const decoder = new Decoder(payload, 0);
     decoder.readLimit = refused;
@@ -114,7 +122,8 @@ export function firstTypedFailure(
                 ? undefined
                 : { reason: error.reason, offset: error.offset };
         }
-        if (error instanceof UnknownCode) return undefined;
+        if (error instanceof UnknownCode)
+            return unknownCode(error, registryVersion);
         throw error;
     }
     return undefined;

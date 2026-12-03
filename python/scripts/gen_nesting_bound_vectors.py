@@ -547,12 +547,19 @@ def suppression_precedence_entry() -> tuple[dict, dict[str, bytes]]:
 
 
 def _typed_precedence_entry(
-    name: str, frame_type: int, content: list, payload: bytes, noun: str, why: str
+    name: str,
+    frame_type: int,
+    content: list,
+    payload: bytes,
+    noun: str,
+    why: str,
+    reason: str = "wrong_length",
+    at: int = 2,
 ) -> tuple[dict, dict[str, bytes]]:
-    """A typed failure at payload byte 2 before the first item at depth 1025 stands.
+    """A typed failure at payload byte `at` before the first item at depth 1025 stands.
 
     The payload of every entry made here is a record whose first field fails the
-    grammar of its frame type at payload byte 2 and whose second field is a chain of
+    grammar of its frame type at payload byte `at` and whose later field is a chain of
     unary arrays that puts a scalar at depth 1025. A reader of registry version 2
     has no bound, and a reader of version 3 gives the same finding and no refusal.
     """
@@ -567,7 +574,7 @@ def _typed_precedence_entry(
             "position": 1,
             "opaque": "malformed",
             "payload_state": "verified",
-            "finding": ["malformed_value", "wrong_length", {"position": 1}],
+            "finding": ["malformed_value", reason, {"position": 1}],
             "no_depth_finding": True,
         },
         "end": "at_valid_commit",
@@ -582,10 +589,10 @@ def _typed_precedence_entry(
         "section": "6.3a",
         "status": "built and matches",
         "note": (
-            f"{noun} whose decoded payload {why} (`wrong_length` at payload byte 2) "
+            f"{noun} whose decoded payload {why} (`{reason}` at payload byte {at}) "
             "before a chain of arrays that puts an item at depth 1025: a reader of "
             "registry version 2 and a reader of registry version 3 give the same "
-            "`malformed_value` `wrong_length` at position 1, the frame opaque with "
+            f"`malformed_value` `{reason}` at position 1, the frame opaque with "
             "`malformed`, and no `nesting_depth` refusal, since a typed failure "
             "decided before the refusal point stands (P1 6.3a, shallow findings)"
         ),
@@ -630,6 +637,24 @@ def index_precedence_entry() -> tuple[dict, dict[str, bytes]]:
         b"\x86\x81\x80" + _CHAIN + b"\x80" * 4,
         "an index frame",
         "holds a type run that is an empty array",
+    )
+
+
+def unregistered_precedence_entry() -> tuple[dict, dict[str, bytes]]:
+    """A quads frame whose graph tag is no code of any version, then a chain.
+
+    The segment is of registry version 1, so the tag 3 (the last graph tag is 2) is
+    `unregistered_value` by P2-57 at payload byte 4, before the chain.
+    """
+    return _typed_precedence_entry(
+        "nesting-precedence-shallow-unregistered-typed-failure",
+        2,
+        [1, 1],
+        b"\x84\x81\x82\x81\x03" + _CHAIN + b"\x80\x80",
+        "a quads frame in a segment of registry version 1",
+        "holds a graph tag that no registry version registers",
+        reason="unregistered_value",
+        at=4,
     )
 
 
@@ -720,6 +745,7 @@ def build() -> tuple[dict[Path, bytes], list[str]]:
         rows_precedence_entry,
         terms_precedence_entry,
         index_precedence_entry,
+        unregistered_precedence_entry,
     ):
         entry, files = entry_factory()
         for name, raw in files.items():
@@ -775,6 +801,7 @@ def _index(rows: list[str]) -> bytes:
                 "| `nesting-precedence-shallow-rows-typed-failure`",
                 "| `nesting-precedence-shallow-terms-typed-failure`",
                 "| `nesting-precedence-shallow-index-typed-failure`",
+                "| `nesting-precedence-shallow-unregistered-typed-failure`",
                 "Totals:",
             )
         )

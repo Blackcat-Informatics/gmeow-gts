@@ -450,6 +450,9 @@ func failureOffset(entry string) int {
 		strings.HasSuffix(entry, "index-typed-failure") {
 		return 2
 	}
+	if strings.HasSuffix(entry, "unregistered-typed-failure") {
+		return 4
+	}
 	return 1
 }
 

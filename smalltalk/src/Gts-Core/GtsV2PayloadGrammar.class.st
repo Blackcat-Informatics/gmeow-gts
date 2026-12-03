@@ -3,30 +3,32 @@
 Class {
 	#name : #GtsV2PayloadGrammar,
 	#superclass : #Object,
-	#instVars : [ 'cursor' ],
+	#instVars : [ 'cursor', 'registry' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #decoding }
-GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: bytes refusedAt: position [
+GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: bytes refusedAt: position registry: registry [
 	"The reason of the first failure, in byte order, of the typed grammar of a terms (1), rebuild entry (10,
 	11) or index (15) payload over the bytes before the one-based position, or nil when the walk reaches no
-	failure or stops at a code of a later registry version. A failure of the content record stands as it
+	failure or stops at a code of a later registry version. The registry is that of the segment that holds
+	the frame: a code that no version registers is unregistered_value in a segment of version 1 and stops
+	the walk without a finding in a segment of a later one. A failure of the content record stands as it
 	does for the payload. The walk has no side effect and judges no check that needs a count of an earlier
 	frame. A read of the byte at that position or a later byte signals a GtsV2FramingError with the reason
 	nesting_depth, which the caller handles."
-	^ [ self walkType: type content: content bytes: bytes refusedAt: position.
+	^ [ self walkType: type content: content bytes: bytes refusedAt: position registry: registry.
 		nil ]
 		on: GtsV2UnknownContentCode
 		do: [ :unknown | nil ]
 ]
 
 { #category : #private }
-GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refusedAt: position [
+GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refusedAt: position registry: registry [
 	| grammar |
 	type = 1 ifTrue: [ self checkTermsContent: content ].
 	(type = 10 or: [ type = 11 ]) ifTrue: [ self checkEntriesContent: content type: type ].
-	grammar := self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position).
+	grammar := self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; yourself.
 	type = 1 ifTrue: [ ^ grammar terms ].
 	type = 15 ifTrue: [ ^ grammar index ].
 	^ grammar entries
@@ -60,6 +62,11 @@ GtsV2PayloadGrammar >> cursor: aCursor [
 	cursor := aCursor
 ]
 
+{ #category : #initialization }
+GtsV2PayloadGrammar >> registry: version [
+	registry := version
+]
+
 { #category : #private }
 GtsV2PayloadGrammar >> fail: reason [
 	^ GtsV2EnvelopeError signal: reason
@@ -67,11 +74,14 @@ GtsV2PayloadGrammar >> fail: reason [
 
 { #category : #private }
 GtsV2PayloadGrammar >> code: last [
-	"A content code from 1 to last; a larger code belongs to a later registry version."
+	"A content code from 1 to last. A larger code is unregistered_value in a segment of registry version 1
+	and ends the walk in a segment of a later version."
 	| code |
 	code := cursor readHead: 0.
 	code < 1 ifTrue: [ self fail: 'unregistered_value' ].
-	code > last ifTrue: [ GtsV2UnknownContentCode signal ].
+	code > last ifTrue: [
+		registry > 1 ifTrue: [ GtsV2UnknownContentCode signal ].
+		self fail: 'unregistered_value' ].
 	^ code
 ]
 

@@ -50,7 +50,7 @@ _FINDING = {
     20: "exceeds_capacity",
     22: "forward_reference",
 }
-_REASON = {5: "wrong_length", 100: "nesting_depth"}
+_REASON = {5: "wrong_length", 7: "unregistered_value", 100: "nesting_depth"}
 
 
 def _finding(record: list) -> list:
@@ -199,6 +199,7 @@ _PRECEDENCE = [
         "nesting-precedence-shallow-rows-typed-failure",
         "nesting-precedence-shallow-terms-typed-failure",
         "nesting-precedence-shallow-index-typed-failure",
+        "nesting-precedence-shallow-unregistered-typed-failure",
     )
     for case in json.loads((gen.P1 / f"{name}.json").read_text(encoding="utf-8"))[
         "cases"
@@ -220,5 +221,6 @@ def test_a_shallow_typed_failure_before_the_refusal_point_is_not_a_depth_refusal
     assert gen._wrapper_hex(raw, version) == case["read_result"]
     frame = _recorded(case)[-1][1][0][-2][0]
     findings = [_finding(f) for f in frame[-1]]
-    assert [f[:2] for f in findings] == [["malformed_value", "wrong_length"]]
+    expected = case["result"]["frame"]["finding"][1]
+    assert [f[:2] for f in findings] == [["malformed_value", expected]]
     assert findings[0][2]["position"] == 1

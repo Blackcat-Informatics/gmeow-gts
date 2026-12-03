@@ -11,6 +11,7 @@
 
 import {
     CBOR_PAYLOAD_TYPES,
+    depthRefusal,
     FramingError,
     itemEnd,
     NESTING_LIMIT,
@@ -309,6 +310,7 @@ function observeFrame(
         payload = budget.check(
             decoded.frame,
             storedMatches(decoded.frame.storage, [decoded.frame.storedPayload]),
+            registryVersion,
         );
     } else {
         const raw = malformedPayload(
@@ -322,7 +324,7 @@ function observeFrame(
                       storedMatches: raw.storedMatches,
                       state: { kind: "damaged", damage: "malformed_fields" },
                   }
-                : budget.check(raw.fields, raw.storedMatches);
+                : budget.check(raw.fields, raw.storedMatches, registryVersion);
     }
     let envelope: WireFrame["envelope"];
     if (decoded === undefined) {
@@ -337,15 +339,24 @@ function observeFrame(
             envelope = { error };
         }
     }
-    const typedFailure =
+    // The grammar decides only what stands before the first item deeper than the limit, at every
+    // registry version; a payload that holds no such item has no refusal to precede.
+    const refusedAt =
         "frame" in envelope &&
         CBOR_PAYLOAD_TYPES.has(envelope.frame.frameType) &&
+        payload.state.kind === "verified"
+            ? depthRefusal(payload.state.decoded, NESTING_LIMIT)
+            : undefined;
+    const typedFailure =
+        refusedAt !== undefined &&
+        "frame" in envelope &&
         payload.state.kind === "verified"
             ? firstTypedFailure(
                   envelope.frame.frameType,
                   payload.state.decoded,
-                  payload.state.decoded.length,
+                  refusedAt,
                   envelope.frame.content,
+                  registryVersion,
               )
             : undefined;
     const newer = registryVersion > REGISTRY_VERSION;

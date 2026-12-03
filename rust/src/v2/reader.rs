@@ -820,13 +820,13 @@ fn read_frame<'a>(
         fields.stored.or(computed)
     };
     let payload = if let Ok((frame, _)) = &envelope {
-        budget.check(&frame.into(), frame.check_storage())
+        budget.check(&frame.into(), frame.check_storage(), registry)
     } else {
         let offsets = offsets.ok_or(FramingReason::UndelimitableInput)?;
         let (stored_matches, input) =
             malformed_payload(data, &offsets, registry > REGISTRY_VERSION);
         match input {
-            Ok(input) => budget.check(&input, stored_matches),
+            Ok(input) => budget.check(&input, stored_matches, registry),
             Err(_) => PayloadCheck {
                 stored_matches,
                 state: PayloadState::Damaged(PayloadDamage::MalformedFields),
