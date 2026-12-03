@@ -7,9 +7,25 @@ internal enum class StopReason {
     TORN_TAIL,
     UNDELIMITABLE_INPUT,
     ITEMS_PER_READ,
+
+    /** The first item at depth [NESTING_LIMIT] + 1 (P1 section 6.3a); its first byte is the offset of the failure. */
+    NESTING_DEPTH,
 }
 
-internal class FramingException(val reason: StopReason) : RuntimeException(reason.name)
+/** The greatest depth of an item in any root for a reader that declares registry version 3 or later (P1 section 6.3a). */
+internal const val NESTING_LIMIT = 1024
+
+/** The `count` of a refusal for nesting depth. */
+internal const val NESTING_REFUSED_DEPTH = NESTING_LIMIT + 1
+
+/** The registry version from which a reader applies the nesting bound. */
+internal const val NESTING_BOUND_REGISTRY = 3uL
+
+/** The nesting bound of a reader that declares [registry], or null when that reader applies none. */
+internal fun nestingLimitFor(registry: ULong): Int? = if (registry >= NESTING_BOUND_REGISTRY) NESTING_LIMIT else null
+
+/** A framing failure; [offset] is set for [StopReason.NESTING_DEPTH] to the first byte of the refused item, else -1. */
+internal class FramingException(val reason: StopReason, val offset: Int = -1) : RuntimeException(reason.name)
 
 internal data class CborHead(
     val major: Int,
@@ -58,7 +74,12 @@ private class Container(
     var needsValue: Boolean = false,
 )
 
-internal fun itemEnd(data: ByteArray, start: Int, limit: Int = data.size): Int {
+/**
+ * Walks one item and returns its exclusive end. With a [depthLimit] the first item deeper than the limit raises
+ * [StopReason.NESTING_DEPTH] before any other check of that item; the chunks of an indefinite-length string and a
+ * break byte are not items of their own (P1 section 6.3a). The walk is iterative for any depth.
+ */
+internal fun itemEnd(data: ByteArray, start: Int, limit: Int = data.size, depthLimit: Int? = null): Int {
     val pending = ArrayDeque<Container>()
     pending.addLast(Container(4, 1uL))
     var offset = start
@@ -70,6 +91,13 @@ internal fun itemEnd(data: ByteArray, start: Int, limit: Int = data.size): Int {
         }
         if (offset == limit) throw FramingException(StopReason.TORN_TAIL)
         val first = data.octet(offset)
+        if (depthLimit != null) {
+            val isBreak = first == 0xff && parent.remaining == null && !parent.needsValue
+            val stringParent = parent.major in 2..3
+            if (!isBreak && pending.size - (if (stringParent) 1 else 0) > depthLimit) {
+                throw FramingException(StopReason.NESTING_DEPTH, offset)
+            }
+        }
         if (first == 0xff) {
             if (parent.remaining != null || parent.needsValue) {
                 throw FramingException(StopReason.UNDELIMITABLE_INPUT)
@@ -100,4 +128,22 @@ internal fun itemEnd(data: ByteArray, start: Int, limit: Int = data.size): Int {
         }
     }
     return offset
+}
+
+/**
+ * The offset of the first byte of the first item deeper than [limit] in [data] from [start] to [end], read as one
+ * root whose top-level items stand at depth 1, or null when no item is that deep. The walk stops without a result
+ * at bytes that are torn or malformed before such an item; the grammar that owns the bytes judges them.
+ */
+internal fun depthRefusal(data: ByteArray, start: Int, end: Int, limit: Int = NESTING_LIMIT): Int? {
+    var offset = start
+    while (offset < end) {
+        offset =
+            try {
+                itemEnd(data, offset, end, limit)
+            } catch (error: FramingException) {
+                return if (error.reason == StopReason.NESTING_DEPTH) error.offset else null
+            }
+    }
+    return null
 }

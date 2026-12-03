@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2PayloadResult,
 	#superclass : #Object,
-	#instVars : [ 'state', 'reason', 'count', 'decoded' ],
+	#instVars : [ 'state', 'reason', 'count', 'decoded', 'typedFailure' ],
 	#category : #'Gts-Core'
 }
 
@@ -44,4 +44,15 @@ GtsV2PayloadResult >> decoded [
 GtsV2PayloadResult >> keepDecoded: bytes [
 	decoded := bytes.
 	^ self
+]
+
+{ #category : #accessing }
+GtsV2PayloadResult >> typedFailure [
+	"The reason of a typed-grammar failure that the bytes before the first too-deep item decide, or nil."
+	^ typedFailure
+]
+
+{ #category : #accessing }
+GtsV2PayloadResult >> typedFailure: aReason [
+	typedFailure := aReason
 ]

@@ -11,6 +11,9 @@
 //! depends on no preferred provider, so no registry archive is sealed and the plain
 //! disk check applies.
 
+// The gate crates do not build on macOS (see the manifest).
+#![cfg(not(target_os = "macos"))]
+
 use std::error::Error;
 use std::path::{Path, PathBuf};
 

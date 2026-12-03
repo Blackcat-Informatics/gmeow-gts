@@ -52,9 +52,22 @@ type container struct {
 	needsValue bool
 }
 
-// itemEnd walks heads iteratively. Map counts track pairs to avoid doubling a
-// count that may use the entire uint64 range.
+// nestingLimit is the greatest depth of an item in any root. The top-level
+// items of a root stand at depth 1; arrays, tags and maps enclose.
+const nestingLimit = 1024
+
+// itemEnd walks heads iteratively and applies no depth bound.
 func itemEnd(data []byte, offset int) (int, Reason) {
+	return itemEndWithin(data, offset, 0)
+}
+
+// itemEndWithin walks heads iteratively. Map counts track pairs to avoid
+// doubling a count that may use the entire uint64 range. With a depthLimit
+// above zero, the first item deeper than the limit ends the walk with the
+// reason NestingDepth and the offset of its first byte, before any other check
+// of that item. The chunks of an indefinite string and the break that closes
+// an enclosure are not items of their own.
+func itemEndWithin(data []byte, offset, depthLimit int) (int, Reason) {
 	open := []container{{count: 1}}
 	for len(open) != 0 {
 		parent := &open[len(open)-1]
@@ -66,6 +79,15 @@ func itemEnd(data []byte, offset int) (int, Reason) {
 			return 0, TornTail
 		}
 		first := data[offset]
+		if depthLimit > 0 && (first != 0xff || !parent.indefinite || parent.needsValue) {
+			depth := len(open)
+			if parent.indefinite && (parent.major == 2 || parent.major == 3) {
+				depth--
+			}
+			if depth > depthLimit {
+				return offset, NestingDepth
+			}
+		}
 		if first == 0xff {
 			if !parent.indefinite || parent.needsValue {
 				return 0, UndelimitableInput
@@ -162,4 +184,19 @@ func generation(item []byte) (grammar Grammar, version uint64) {
 		at, _ = itemEnd(item, value)
 	}
 	return "", 0
+}
+
+// firstDeepOffset returns the offset of the first byte of the first item of a
+// complete decoded payload, one CBOR root, that is deeper than the limit. It
+// reports false when the walk meets bytes that are torn or malformed before
+// such an item, or none is deeper.
+func firstDeepOffset(data []byte, limit int) (int, bool) {
+	for offset := 0; offset < len(data); {
+		end, reason := itemEndWithin(data, offset, limit)
+		if reason != "" {
+			return end, reason == NestingDepth
+		}
+		offset = end
+	}
+	return 0, false
 }

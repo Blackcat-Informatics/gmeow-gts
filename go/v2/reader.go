@@ -12,6 +12,7 @@ type Reason string
 const (
 	TornTail             Reason = "torn_tail"
 	UndelimitableInput   Reason = "undelimitable_input"
+	NestingDepth         Reason = "nesting_depth"
 	ItemLimit            Reason = "items_per_read"
 	NotDeterministic     Reason = "not_deterministic"
 	WrongType            Reason = "wrong_type"
@@ -102,10 +103,12 @@ type FramingGap struct {
 // WireResult holds the generation decision and observations from the wire walk.
 // Dispatch can be empty if the first item could not be delimited.
 type WireResult struct {
-	Dispatch      Dispatch
-	Grammar       Grammar
-	Generation    uint64
-	Segments      []Segment
+	Dispatch   Dispatch
+	Grammar    Grammar
+	Generation uint64
+	Segments   []Segment
+	// Stop is the reason forward framing stopped. For NestingDepth, StopOffset
+	// is the offset of the one byte of the refused item and nothing after it is read.
 	Stop          Reason
 	StopOffset    int
 	PrefixGap     *FramingGap
@@ -144,7 +147,7 @@ func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []Hel
 		return result
 	}
 
-	walk := itemWalk{data: data, limit: capacity.ItemsPerRead}
+	walk := itemWalk{data: data, limit: capacity.ItemsPerRead, depthLimit: capacity.depthLimit()}
 	scanner := resyncScanner{data: data}
 	budget := payloadBudget{capacity: capacity}
 	segment := result.firstSegment(&walk, &scanner, &budget)
@@ -153,7 +156,7 @@ func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []Hel
 	}
 	for current, ok := walk.take(); ok; current, ok = walk.take() {
 		item, next, failed := segment.inspect(&walk, current, &budget, retainPayload, keys)
-		if failed {
+		if failed && current.reason != NestingDepth {
 			last := &segment.Items[len(segment.Items)-1]
 			start := last.Offset + 1
 			if last.Frame != nil && last.Frame.Link == Healed {
@@ -175,7 +178,7 @@ func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []Hel
 			}
 		}
 		if current.reason != "" {
-			result.Stop, result.StopOffset = current.reason, current.offset
+			result.Stop, result.StopOffset = current.reason, current.stopOffset()
 			break
 		}
 		if next != nil {
@@ -200,6 +203,9 @@ func (result *WireResult) firstSegment(walk *itemWalk, scanner *resyncScanner, b
 	}
 	var segment *Segment
 	switch {
+	case first.reason == NestingDepth:
+		result.Stop, result.StopOffset = first.reason, first.refusedAt
+		return nil
 	case first.reason != "":
 		result.Stop = first.reason
 	case result.dispatch(walk.data[:first.end]):
@@ -321,7 +327,7 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 				}
 			}
 		}
-		fields.Payload = budget.check(&fields)
+		fields.Payload = budget.check(&fields, s)
 		if !retainPayload {
 			fields.Payload.Decoded = nil
 		}

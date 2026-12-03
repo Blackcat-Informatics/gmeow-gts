@@ -1821,8 +1821,6 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::a_walked_resync_reports_the_byte_cap_where_it_is_reached
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::an_index_with_bad_payload_grammar_is_not_compared
@@ -3269,8 +3267,6 @@ lines:
     orphans: 13
   - item: gmeow_gts::test_crate::v2_frame::unknown_content_judges_the_head_before_the_type
     orphans: 19
-  - item: gmeow_gts::test_crate::v2_frame::vector
-    orphans: 6
   - item: gmeow_gts::test_crate::v2_from_nquads::deep_triple_objects_use_earlier_ids_without_recursive_parsing
     orphans: 30
   - item: gmeow_gts::test_crate::v2_header::array
@@ -3358,8 +3354,6 @@ lines:
   - item: gmeow_gts::test_crate::v2_wire_reader::a_walked_resync_opens_a_segment_using_the_computed_identifier
     orphans: 17
   - item: gmeow_gts::test_crate::v2_wire_reader::a_walked_resync_reports_the_byte_cap_where_it_is_reached
-    orphans: 18
-  - item: gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths
     orphans: 18
   - item: gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix
     orphans: 24

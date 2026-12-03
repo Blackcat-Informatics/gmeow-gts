@@ -1,0 +1,82 @@
+{
+ "name": "nesting-precedence-shallow-rows-typed-failure",
+ "section": "6.3a",
+ "status": "built and matches",
+ "note": "a quads frame whose decoded payload holds a graph run that is an empty array (`wrong_length` at payload byte 2) before a chain of arrays that puts an item at depth 1025: a reader of registry version 2 and a reader of registry version 3 give the same `malformed_value` `wrong_length` at position 1, the frame opaque with `malformed`, and no `nesting_depth` refusal, since a typed failure decided before the refusal point stands (P1 6.3a, shallow findings)",
+ "cases": [
+  {
+   "label": "reader-2",
+   "input_file": "nesting-precedence-shallow-rows-typed-failure.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 2
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 0,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870102808a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001904d7810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc820201820201810103030202008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e828b010b19045a82020201810181018082030280818707820205810182020182020b820219045a81018b02190465187282020e01810181018081028080808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000201",
+   "result": {
+    "frame": {
+     "position": 1,
+     "opaque": "malformed",
+     "payload_state": "verified",
+     "finding": [
+      "malformed_value",
+      "wrong_length",
+      {
+       "position": 1
+      }
+     ],
+     "no_depth_finding": true
+    },
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "reader-3",
+   "input_file": "nesting-precedence-shallow-rows-typed-failure.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 0,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001904d7810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc820201820201810103030202008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e828b010b19045a82020201810181018082030280818707820205810182020182020b820219045a81018b02190465187282020e01810181018081028080808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000201",
+   "result": {
+    "frame": {
+     "position": 1,
+     "opaque": "malformed",
+     "payload_state": "verified",
+     "finding": [
+      "malformed_value",
+      "wrong_length",
+      {
+       "position": 1
+      }
+     ],
+     "no_depth_finding": true
+    },
+    "end": "at_valid_commit"
+   }
+  }
+ ]
+}

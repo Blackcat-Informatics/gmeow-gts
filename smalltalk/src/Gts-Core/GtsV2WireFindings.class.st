@@ -155,6 +155,11 @@ GtsV2WireFindings >> framingStoppedAt: offset reason: reason [
 		fileFindings add: (self code: 20 reason: 87 position: nil offset: offset
 			length: inputLength - offset count: itemLimit + 1).
 		^ self ].
+	reason = 'nesting_depth' ifTrue: [
+		fileEnd := 7.
+		fileFindings add: (self code: 20 reason: 100 position: nil offset: offset length: 1
+			count: GtsV2CborWalker nestingLimit + 1).
+		^ self ].
 	fileEnd := reason = 'torn_tail' ifTrue: [ 5 ] ifFalse: [ 6 ].
 	self recordGapAt: offset to: inputLength reason: reason
 ]
@@ -538,9 +543,9 @@ GtsV2WireFindings >> recordPayload: event into: records [
 	index > 0 ifTrue: [
 		records add: (self rangedCode: 13 reason: (#(12 13 16) at: index) event: event count: nil).
 		^ self ].
-	index := #('decoded_size' 'stored_size' 'total_decoded') indexOf: reason.
+	index := #('decoded_size' 'stored_size' 'total_decoded' 'nesting_depth') indexOf: reason.
 	index > 0 ifTrue: [
-		records add: (self rangedCode: 20 reason: (#(30 31 86) at: index) event: event count: result count) ]
+		records add: (self rangedCode: 20 reason: (#(30 31 86 100) at: index) event: event count: result count) ]
 ]
 
 { #category : #private }

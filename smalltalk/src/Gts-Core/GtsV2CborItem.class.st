@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2CborItem,
 	#superclass : #Object,
-	#instVars : [ 'walker', 'pending', 'position', 'examinedEnd' ],
+	#instVars : [ 'walker', 'pending', 'position', 'examinedEnd', 'depthLimit' ],
 	#category : #'Gts-Core'
 }
 
@@ -40,6 +40,8 @@ GtsV2CborItem >> endUpTo: limit [
 				position = limit ifTrue: [ examinedEnd := limit. ^ nil ].
 				octet := bytes at: position.
 				examinedEnd := position + 1.
+				(depthLimit notNil and: [ self refusesDepthOf: parent octet: octet ])
+					ifTrue: [ GtsV2FramingError new refusedAt: position - 1; signal: 'nesting_depth' ].
 				octet = 255
 					ifTrue: [
 						parent acceptsBreak ifFalse: [ GtsV2FramingError signal: 'undelimitable_input' ].
@@ -50,6 +52,21 @@ GtsV2CborItem >> endUpTo: limit [
 							ifFalse: [ GtsV2FramingError signal: 'undelimitable_input' ].
 						(self readChildOf: parent headByte: octet limit: limit) ifFalse: [ ^ nil ] ] ] ].
 	^ (pending isEmpty and: [ position <= limit ]) ifTrue: [ position ]
+]
+
+{ #category : #accessing }
+GtsV2CborItem >> depthLimit: limit [
+	depthLimit := limit
+]
+
+{ #category : #private }
+GtsV2CborItem >> refusesDepthOf: parent octet: octet [
+	"The item that begins at this byte stands under every pending context but the root marker, and a chunk
+	of an indefinite string stands beside its string. A break byte closes an item and is none."
+	| depth |
+	(octet = 255 and: [ parent acceptsBreak ]) ifTrue: [ ^ false ].
+	depth := parent isString ifTrue: [ pending size - 1 ] ifFalse: [ pending size ].
+	^ depth > depthLimit
 ]
 
 { #category : #accessing }

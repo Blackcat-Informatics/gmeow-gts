@@ -282,3 +282,39 @@ fn unknown_content_judges_the_head_before_the_type() {
         );
     }
 }
+
+/// P1 6.3a, writers: an item at depth 1025 is refused before anything is written. The content
+/// record stands at depth 2 of the envelope and a CBOR payload is a root of its own; a payload
+/// that is not CBOR is not walked.
+#[test]
+fn the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound() {
+    let data = vector("P5/commit-valid.bin");
+    let header = decode_header(&data, 0).expect("header");
+    let mut writer = SegmentWriter::new(header.header).expect("write header");
+    let written = writer.as_bytes().len();
+    let nested = |depth: usize| {
+        let mut bytes = vec![0x81; depth - 1];
+        bytes.push(0x00);
+        bytes
+    };
+    for payload in [nested(1025), nested(1_000_000)] {
+        assert_eq!(
+            writer.append(1, &[0x80], &payload),
+            Err(SegmentWriteError::NestingDepth)
+        );
+    }
+    assert_eq!(
+        writer.append(5, &nested(1024), &[]),
+        Err(SegmentWriteError::NestingDepth),
+        "a content record at depth 1024 of its own stands at depth 1025 of the envelope"
+    );
+    assert_eq!(writer.as_bytes().len(), written, "a refusal writes nothing");
+    assert!(!matches!(
+        writer.append(1, &[0x80], &nested(1024)),
+        Err(SegmentWriteError::NestingDepth)
+    ));
+    assert!(!matches!(
+        writer.append(9, &[0x80], &nested(1_000_000)),
+        Err(SegmentWriteError::NestingDepth)
+    ));
+}

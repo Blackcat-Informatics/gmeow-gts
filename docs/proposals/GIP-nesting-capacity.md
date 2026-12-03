@@ -3,7 +3,7 @@
 
 # GIP — Bounded nesting capacity for generation 2 reads
 
-**Decision status** — `proposed`. Change class: core (grammar admission, reader requirements and conformance corpus of P1, P2, P3,
+**Decision status** — `accepted`. Change class: core (grammar admission, reader requirements and conformance corpus of P1, P2, P3,
 P7 and, for the decoded domain, P4 and P8). Adoption is in registry version `3` (P2, section 9a).
 
 ## Summary

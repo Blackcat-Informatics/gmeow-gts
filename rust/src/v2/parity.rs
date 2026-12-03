@@ -312,7 +312,7 @@ pub(super) fn judge(
         }
         PayloadState::Damaged(_) | PayloadState::Verified(_) => Judgement::Damaged,
         PayloadState::Unchecked(PayloadRefusal::UnknownCodec) => Judgement::Unchecked,
-        PayloadState::Unchecked(_) => Judgement::ExceedsCapacity,
+        PayloadState::Unchecked(_) | PayloadState::Deep { .. } => Judgement::ExceedsCapacity,
     })
 }
 

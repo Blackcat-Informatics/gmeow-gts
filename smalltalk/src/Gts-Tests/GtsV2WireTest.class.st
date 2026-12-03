@@ -1033,3 +1033,194 @@ GtsV2WireTest >> testMalformedLengthAfterMismatchStillReportsGrammarError [
 	self assert: event closingClaimFailure isNil.
 	self assert: event problem equals: 'wrong_type'
 ]
+
+{ #category : #tests }
+GtsV2WireTest >> testNestingBoundRefusesTheFirstItemAtDepth1025AndEndsTheRead [
+	#( 'nesting-wire' 'ser-deep-list' 'torn-deep' 'delimited-deep' 'undelimitable-deep' ) do: [ :name |
+		| fixture |
+		fixture := STONJSON fromString: ('/workspace/vectors/v2/P1/', name, '.json') asFileReference contents.
+		(fixture at: 'cases') do: [ :entry |
+			| version |
+			version := (entry at: 'read') at: 'registry_version' ifAbsent: [ 1 ].
+			(version >= 3 or: [ (entry at: 'label') = 'array-1025-reader-version-2' ])
+				ifTrue: [ self assertNestingWireCase: entry registry: version ] ] ]
+]
+
+{ #category : #tests }
+GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
+	"The payload of a bindings, suppression, quads, terms or index frame holds an empty first record before an item
+	at depth 1025, or a code that the segment's registry version does not hold (P1 section 2.7: a frame type
+	that only version 3 registers in a segment of version 2 is forbidden_combination for a reader of version 3, a
+	code that no version registers is unregistered_value): both registry versions keep the payload verified, report the failure the fixture records for the frame and read to a valid commit,
+	with no depth refusal."
+	#(
+		'nesting-precedence-shallow-typed-failure' 'nesting-precedence-shallow-suppression-typed-failure'
+		'nesting-precedence-shallow-rows-typed-failure' 'nesting-precedence-shallow-terms-typed-failure'
+		'nesting-precedence-shallow-index-typed-failure' 'nesting-precedence-shallow-unregistered-typed-failure'
+		'nesting-precedence-shallow-v2-later-frame-type-typed-failure' 'nesting-precedence-shallow-v2-graph-tag-typed-failure' 'nesting-precedence-shallow-v3-graph-tag-typed-failure'
+		'nesting-precedence-shallow-v2-term-kind-typed-failure' 'nesting-precedence-shallow-v2-frame-type-typed-failure'
+		'nesting-precedence-shallow-v2-content-order-typed-failure')
+		do: [ :name |
+			| input fixture |
+			input := self nestingInput: name, '.bin'.
+			fixture := STONJSON fromString: ('/workspace/vectors/v2/P1/', name, '.json') asFileReference contents.
+			"A code that only version 3 registers is read by the reader of version 3 alone."
+			self
+				assert: (fixture at: 'cases') size
+					= (name = 'nesting-precedence-shallow-v3-graph-tag-typed-failure' ifTrue: [ 1 ] ifFalse: [ 2 ])
+				description: name.
+			(fixture at: 'cases') do: [ :entry |
+				| version events frames report file frame expected reason |
+				version := (entry at: 'read') at: 'registry_version'.
+				reason := (((entry at: 'result') at: 'frame') at: 'finding') second.
+				events := self events: input budget: (GtsV2PayloadBudget new registryVersion: version).
+				frames := events select: [ :event | event kind = #frame ].
+				self assert: frames size >= 1 description: (entry at: 'label').
+				self assert: frames first payload state = #verified description: (entry at: 'label').
+				"A reader that bounds nesting judges the payload as it reads it; one that does not leaves the
+				grammar to the report, which the frame findings below compare."
+				version >= 3 ifTrue: [
+					self assert: frames first problem = reason description: (entry at: 'label') ].
+				report := (GtsV2Wire inspect: input budget: (GtsV2PayloadBudget new registryVersion: version))
+					typedWireFindings.
+				self assert: report fileFindings isEmpty description: (entry at: 'label').
+				self assert: report fileEnd = 2 description: (entry at: 'label').
+				file := (GtsCborReader decode: (GtsHex decode: (entry at: 'read_result'))) seventh.
+				file second do: [ :segment |
+					self assert: (report frameWireFieldsAt: segment first)
+						= ((segment at: 17) collect: [ :each | each copyFrom: 1 to: 7 ]) asArray
+						description: (entry at: 'label').
+					"The wire report judges a payload's grammar only for a reader that bounds nesting."
+					version >= 3 ifTrue: [
+						(segment at: 17) do: [ :each |
+							| actual |
+							frame := each.
+							actual := (report frameFindingsAt: frame second) select: [ :finding | #(7 20) includes: finding first ].
+							expected := ((frame at: 11) select: [ :finding | #(7 20) includes: finding first ]) asArray.
+							self assert: actual = expected
+								description: (entry at: 'label'), ' ', actual printString, ' expected ', expected printString.
+							self assert: (actual select: [ :finding | finding first = 20 ]) isEmpty
+								description: (entry at: 'label') ] ] ] ] ]
+]
+
+{ #category : #tests }
+GtsV2WireTest >> testAnUnknownCodeOfASegmentAboveTheReaderIsNoTypedFailure [
+	"A quads frame of a segment of registry version 4 holds the graph tag 3 before an item at depth 1025. The
+	reader of version 3 does not know the value and nothing is malformed for being unknown (P1 section 2.7(b)):
+	the failure stands for no typed grammar and the frame is refused for its depth."
+	| name input fixture entry frames |
+	name := 'nesting-precedence-shallow-unsupported-version-depth-refusal'.
+	input := self nestingInput: name, '.bin'.
+	fixture := STONJSON fromString: ('/workspace/vectors/v2/P1/', name, '.json') asFileReference contents.
+	self assert: (fixture at: 'cases') size = 1.
+	entry := (fixture at: 'cases') first.
+	frames := (self events: input budget: (GtsV2PayloadBudget new registryVersion: ((entry at: 'read') at: 'registry_version')))
+		select: [ :event | event kind = #frame ].
+	self assert: frames first payload state = #unchecked.
+	self assert: frames first payload reason = 'nesting_depth'.
+	self assert: frames first payload count = 1025
+]
+
+{ #category : #tests }
+GtsV2WireTest >> testIndexGrammarJudgesOnlyTheBytesBeforeTheRefusal [
+	"A failure of the index grammar before the refused position is signalled; a walk that needs the refused
+	byte signals the depth refusal and leaves the decision to the caller."
+	| shallow refused |
+	shallow := #[134 129 128], (ByteArray new: 1023 withAll: 129), #[0 128 128 128 128].
+	self
+		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: shallow refusedAt: 1027 registry: 3 reader: 3 ]
+		raise: GtsV2EnvelopeError
+		withExceptionDo: [ :error | self assert: error messageText equals: 'wrong_length' ].
+	refused := #[134 128 128 132 0 0 0 128].
+	self
+		should: [ GtsV2PayloadGrammar firstFailureOfType: 15 content: nil bytes: refused refusedAt: refused size + 1 registry: 3 reader: 3 ]
+		raise: GtsV2FramingError
+]
+
+{ #category : #private }
+GtsV2WireTest >> assertNestingWireCase: entry registry: version [
+	| input report expected result option codes ends |
+	input := self nestingInput: (entry at: 'input_file').
+	report := (GtsV2Wire inspect: input budget: (GtsV2PayloadBudget new registryVersion: version))
+		typedWireFindings.
+	result := entry at: 'result'.
+	option := [ :value | value ifNil: [ #(1) ] ifNotNil: [ { 2. value } ] ].
+	codes := Dictionary newFrom: { 'exceeds_capacity' -> 20. 'torn_tail' -> 9. 'undelimitable_input' -> 8 }.
+	ends := Dictionary newFrom: { 'at_valid_commit' -> 2. 'torn' -> 5. 'undelimitable' -> 6. 'not_read' -> 7 }.
+	expected := (result at: 'file') collect: [ :finding |
+		| facts |
+		facts := finding third.
+		{ codes at: finding first. option value: (finding second ifNotNil: [ 100 ]). #(1). #(1).
+			option value: (facts at: 'offset'). option value: (facts at: 'length' ifAbsent: [ nil ]).
+			option value: (facts at: 'count' ifAbsent: [ nil ]) } ].
+	"A reader that declares registry version 2 reads the input without a bound: no refusal."
+	version < 3 ifTrue: [ expected := #() ].
+	self assert: report fileFindings asArray = expected asArray description: (entry at: 'label').
+	version >= 3 ifTrue: [
+		self assert: report fileEnd = (ends at: (result at: 'end')) description: (entry at: 'label') ]
+]
+
+{ #category : #private }
+GtsV2WireTest >> nestingInput: fileName [
+	| file |
+	file := ('/workspace/vectors/v2/P1/', fileName) asFileReference.
+	file exists ifFalse: [
+		"The map input of delimited-deep is stored as one zstd frame."
+		^ GtsZstd decompress: (('/workspace/vectors/v2/P1/', fileName, '.zst') asFileReference
+			binaryReadStreamDo: [ :stream | stream upToEnd ]) ].
+	^ file binaryReadStreamDo: [ :stream | stream upToEnd ]
+]
+
+{ #category : #tests }
+GtsV2WireTest >> testNestingBoundRefusesAFrameWhoseDecodedPayloadIsTooDeep [
+	| fixture |
+	fixture := STONJSON fromString: '/workspace/vectors/v2/P1/nesting-payload.json' asFileReference contents.
+	(fixture at: 'cases') do: [ :entry |
+		| name capacity budget report file |
+		name := entry at: 'label'.
+		capacity := entry at: 'capacity'.
+		budget := (GtsV2PayloadBudget withReadLimit: (capacity at: 'decoded_bytes_per_read'))
+			itemLimit: (capacity at: 'items_per_read');
+			registryVersion: ((entry at: 'read') at: 'registry_version').
+		report := (GtsV2Wire inspect: (self nestingInput: (entry at: 'input_file')) budget: budget) typedWireFindings.
+		file := (GtsCborReader decode: (GtsHex decode: (entry at: 'read_result'))) seventh.
+		file second do: [ :segment |
+			| expected |
+			expected := (segment at: 17) collect: [ :frame | frame copyFrom: 1 to: 7 ].
+			self assert: (report frameWireFieldsAt: segment first) = expected asArray description: name.
+			(segment at: 17) do: [ :frame |
+				self assert: ((report frameFindingsAt: frame second) select: [ :finding | finding first = 20 ])
+					= ((frame at: 11) select: [ :finding | finding first = 20 ]) asArray
+					description: name ] ] ]
+]
+
+{ #category : #tests }
+GtsV2WireTest >> testNestingBoundAppliesOnlyToAReaderOfRegistryVersionThree [
+	| header deep |
+	header := self vector: 'gen-record-two'.
+	deep := (ByteArray new: 1025 withAll: 129), #[0].
+	self assert: (GtsV2Wire inspect: header, deep budget: (GtsV2PayloadBudget new registryVersion: 2))
+		typedWireFindings fileFindings isEmpty.
+	self assert: (GtsV2Wire inspect: header, deep budget: (GtsV2PayloadBudget new registryVersion: 3))
+		typedWireFindings fileFindings equals:
+		{ { 20. #(2 100). #(1). #(1). { 2. header size + 1024 }. #(2 1). #(2 1025) } }
+]
+
+{ #category : #tests }
+GtsV2WireTest >> testNestingBoundWalkIsIterativeAtAMillionLevels [
+	| bytes |
+	bytes := (ByteArray new: 1000000 withAll: 129), #[0].
+	self assert: (GtsV2CborWalker hasItemDeeperThan: 1024 in: bytes).
+	self deny: (GtsV2CborWalker hasItemDeeperThan: 1024 in: (bytes copyFrom: 1 to: 1024)).
+	self assert: ((GtsV2CborWalker on: bytes) itemEndAt: 1 limit: bytes size + 1) equals: bytes size + 1
+]
+
+{ #category : #tests }
+GtsV2WireTest >> testSegmentWriterRefusesAPayloadDeeperThanTheNestingBound [
+	| segment |
+	segment := GtsV2SegmentWriter new.
+	self should: [ segment appendType: 1 content: #(1) payload: (ByteArray new: 1025 withAll: 129), #[0] ]
+		raise: GtsArchiveError.
+	segment appendType: 1 content: #(1) payload: (ByteArray new: 1023 withAll: 129), #[0].
+	self assert: segment bytes isNotEmpty
+]
