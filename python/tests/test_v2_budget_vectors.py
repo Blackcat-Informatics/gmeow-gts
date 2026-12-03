@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import cbor2
@@ -36,6 +37,12 @@ from gts.v2.budget import (
 )
 from gts.v2.content import ContentCapacity, read_content
 from gts.v2.conversion import convert
+from gts.v2.sealed import (
+    RecipientKey,
+    SealingInput,
+    SealingInputRefused,
+    SegmentKey,
+)
 from gts.v2.signatures import HeldKey
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "gen_work_budget_vectors.py"
@@ -53,23 +60,45 @@ def test_one_sort_of_five_keys_is_charged_ninety() -> None:
     assert sort_charge([8, 24, 40, 40, 88]) == 90
 
 
-def test_the_cryptographic_worked_example_fails_its_last_debit_at_199() -> None:
-    ledger = [
-        Debit(CRYPTOGRAPHIC, tag, item, units)
-        for tag, item, units in (
-            (9, "scan", 10),
-            (9, "identifier", 12),
-            (9, "scan", 10),
-            (9, "identifier", 68),
-            (1, "unwrap", 38),
-            (2, "opening", 22),
-            (5, "first", 20),
-            (5, "second", 20),
-        )
+def test_the_sealed_worked_example_debits_match_the_worked_table() -> None:
+    """The worked example's debits, from the production read of its corpus file."""
+    case = _case_of("read__budget__sealed-example", "credit-200")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    ledger = gen._ledger(raw, _keys(case), _readers(case), _sealing(case))
+    assert [(d.stage, d.units) for d in ledger] == [
+        (9, 10),
+        (9, 12),
+        (9, 10),
+        (9, 68),
+        (1, 38),
+        (2, 22),
+        (5, 20),
+        (5, 20),
     ]
     assert first_refusal(ledger, (UINT_MAX, 200)) is None
     assert first_refusal(ledger, (UINT_MAX, 199)) == BudgetRefusal(CRYPTOGRAPHIC, 5)
-    assert first_refusal(ledger, (UINT_MAX, 100)) == BudgetRefusal(CRYPTOGRAPHIC, 1)
+
+
+def test_a_wrong_recipient_identifier_is_refused_before_the_file() -> None:
+    """P8 4.4: an invalid sealing input ends the read before any byte of the file."""
+    case = _case_of("read__budget__sealed-example", "credit-200")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    (recipient,) = _sealing(case).recipient_keys
+    wrong = SealingInput(
+        recipient_keys=(replace(recipient, recipient_key_id=bytes(32)),)
+    )
+    with pytest.raises(SealingInputRefused) as refused:
+        read_content(raw, ContentCapacity(), sealing_input=wrong)
+    assert (refused.value.reason, refused.value.index) == ("recipient_key_mismatch", 0)
+
+
+def test_a_sealed_frame_read_without_its_key_is_opaque_and_counted() -> None:
+    """P8 7.2 and 3.6: a keyless reader leaves the sealed frame opaque and unopened."""
+    case = _case_of("read__budget__sealed-example", "credit-200")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    result = read_content(raw, ContentCapacity())
+    assert result.opaque_reasons[(0, 2)] == "missing_key"
+    assert result.visibility.unopened_sealed == 1
 
 
 def test_a_credit_is_debited_before_the_operation_and_never_below_zero() -> None:
@@ -86,6 +115,7 @@ _READ_NAMES = (
     "read__budget__signature",
     "read__budget__signatures-repeated",
     "read__budget__cancelled",
+    "read__budget__sealed-example",
     "read__labelling__limit",
 )
 
@@ -99,6 +129,31 @@ def _keys(case: dict):
             for k, a, p in declared.get("held_keys", [])
         ),
     )
+
+
+def _sealing(case: dict) -> SealingInput | None:
+    declared = case.get("read", {}).get("sealing_input")
+    if declared is None:
+        return None
+    return SealingInput(
+        segment_keys=tuple(
+            SegmentKey(bytes.fromhex(k), bytes.fromhex(s))
+            for k, s in declared["segment_keys"]
+        ),
+        recipient_keys=tuple(
+            RecipientKey(
+                entry["suite"],
+                bytes.fromhex(entry["recipient_key_id"]),
+                bytes.fromhex(entry["seed"]),
+            )
+            for entry in declared["recipient_keys"]
+        ),
+    )
+
+
+def _case_of(name: str, label: str) -> dict:
+    document = json.loads((_CORPUS / "P7" / f"{name}.json").read_text(encoding="utf-8"))
+    return next(case for case in document["cases"] if case["label"] == label)
 
 
 def _read_pairs(part: str, names: tuple[str, ...]):
@@ -125,7 +180,12 @@ def test_a_vector_read_stops_or_returns_as_recorded(part: str, case: dict) -> No
     credits = (capacity["labelling_units"], capacity["cryptographic_units"])
     signalled = "signal" in case.get("read", {})
     stop, result = gen._read(
-        raw, credits, _keys(case), readers=_readers(case), signalled=signalled
+        raw,
+        credits,
+        _keys(case),
+        readers=_readers(case),
+        signalled=signalled,
+        sealing=_sealing(case),
     )
     if "read_stopped" in case:
         assert stop.hex() == case["read_stopped"]

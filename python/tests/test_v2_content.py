@@ -919,7 +919,8 @@ def _transparent_stop() -> tuple[bytes, bytes, bytes]:
     first_header = cbor2.dumps([1, 2, 2, 1, [1], [1], [1]])
     first_head = decode_header(first_header).identifier
     assert first_head is not None
-    identity = [17, True, True, [0], 0, _payload_digest(b"")]
+    # Type 19 is a critical frame type that registry version 2 does not define.
+    identity = [19, True, True, [0], 0, _payload_digest(b"")]
     fields = b"".join(map(cbor2.dumps, identity))
     transparent = cbor2.dumps(
         [2, *identity, [1], b"", _identifier(first_head, fields), []]

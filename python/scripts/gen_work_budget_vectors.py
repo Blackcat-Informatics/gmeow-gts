@@ -22,10 +22,12 @@ from collections.abc import Callable
 from dataclasses import replace
 
 import cbor2
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import gts.v2.conversion as conversion_module
 from _v2_sums import CORPUS, refresh
 from gts.v2._conversion_output import ConversionCapacity
+from gts.v2._decode import WireError
 from gts.v2.budget import (
     CANCELLED_ENCODING,
     CRYPTOGRAPHIC,
@@ -39,9 +41,13 @@ from gts.v2.budget import (
 )
 from gts.v2.content import ContentCapacity, read_content
 from gts.v2.conversion import convert
+from gts.v2.frame import _identifier, _payload_digest, decode_frame, encode_plain_frame
+from gts.v2.range import RangeAccumulator
 from gts.v2.read_encoding import encode_file
+from gts.v2.reader import read_wire
 from gts.v2.rows import QuadRow, encode_rows
-from gts.v2.signatures import HeldKey
+from gts.v2.sealed import RecipientKey, SealingInput
+from gts.v2.signatures import HeldKey, key_identifier, signature_message
 from gts.v2.terms import BlankTerm, IriTerm, encode_terms
 from gts.v2.typed_file import file_result
 from gts.v2.writer import SegmentWriter
@@ -50,6 +56,7 @@ P3 = CORPUS / "P3"
 P5 = CORPUS / "P5"
 P6 = CORPUS / "P6"
 P7 = CORPUS / "P7"
+P8 = CORPUS / "P8"
 P9 = CORPUS / "P9"
 CAPACITY_FIELDS = (
     "stored_bytes_per_frame",
@@ -116,6 +123,7 @@ def _read(
     readers: int,
     signalled: bool = False,
     capacity: ContentCapacity | None = None,
+    sealing: SealingInput | None = None,
 ) -> tuple[bytes, bytes | None]:
     """Return the stop encoding and the result encoding of one read; one is None.
 
@@ -136,6 +144,7 @@ def _read(
             held_keys=held,
             first_and_second=readers == 2,
             budget=budget,
+            sealing_input=sealing,
         )
     except BudgetExhausted as stop:
         return stop.refusal.encode(), None
@@ -159,7 +168,7 @@ def _read(
     return b"", cbor2.dumps(record, canonical=True)
 
 
-def _ledger(raw: bytes, keys: Keys, readers: int):
+def _ledger(raw: bytes, keys: Keys, readers: int, sealing: SealingInput | None = None):
     trusted, held = keys
     budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
     read_content(
@@ -169,9 +178,27 @@ def _ledger(raw: bytes, keys: Keys, readers: int):
         held_keys=held,
         first_and_second=readers == 2,
         budget=budget,
+        sealing_input=sealing,
     )
     assert budget.ledger is not None
     return budget.ledger
+
+
+def _sealing_json(sealing: SealingInput) -> dict[str, object]:
+    return {
+        "segment_keys": [
+            [entry.key_id.hex(), entry.segment_key.hex()]
+            for entry in sealing.segment_keys
+        ],
+        "recipient_keys": [
+            {
+                "suite": entry.suite,
+                "recipient_key_id": entry.recipient_key_id.hex(),
+                "seed": entry.seed.hex(),
+            }
+            for entry in sealing.recipient_keys
+        ],
+    }
 
 
 def _keys_json(keys: Keys) -> dict[str, object]:
@@ -192,8 +219,11 @@ def _case(
     *,
     readers: int,
     signalled: bool = False,
+    sealing: SealingInput | None = None,
 ) -> dict[str, object]:
-    stop, result = _read(raw, credits, keys, readers=readers, signalled=signalled)
+    stop, result = _read(
+        raw, credits, keys, readers=readers, signalled=signalled, sealing=sealing
+    )
     expected = first_refusal(ledger, credits)
     if not signalled:
         assert (expected.encode() if expected else None) == (stop or None), label
@@ -204,6 +234,8 @@ def _case(
     }
     if keys != ((), ()):
         case["read"] = _keys_json(keys)
+    if sealing is not None:
+        case["read"] = {**case.get("read", {}), "sealing_input": _sealing_json(sealing)}
     if signalled:
         case["read"] = {**case.get("read", {}), "signal": "observed at the first debit"}  # type: ignore[dict-item]
     if stop:
@@ -605,9 +637,153 @@ def _conversion_case(
     return moved
 
 
+def sealed_example(out: Output) -> None:
+    """Write the worked example of the cryptographic credit (P7 2.2), read end to end.
+
+    The keys frame and the sealed frame are those of the P8 wrap vector, unchanged: one
+    recipient entry that unwraps the segment key, and one sealed pack whose 96-byte
+    padded plaintext gives a 112-byte ciphertext. Two terms frames, each signed by one
+    held Ed25519 key, follow, and a commit covers the segment.
+    """
+    kat = json.loads((P8 / "p8-wrap-kat.json").read_text(encoding="utf-8"))["cases"][0]
+    kat_raw = (P8 / "p8-wrap-kat.bin").read_bytes()
+    limits = ContentCapacity()
+    (segment,) = read_wire(
+        kat_raw,
+        items_per_read=limits.items_per_read,
+        stored_bytes_per_frame=limits.stored_bytes_per_frame,
+        decoded_bytes_per_frame=limits.decoded_bytes_per_frame,
+        decoded_bytes_per_read=limits.decoded_bytes_per_read,
+        first_and_second=True,
+    ).segments
+    assert [frame.frame_type for frame in segment.frames] == [17, 18, 14]
+    header, keys_item, sealed_item = segment.items[:3]
+    assert header.offset == 0 and keys_item.end == sealed_item.offset
+    raw = b"".join(
+        kat_raw[item.offset : item.end] for item in (header, keys_item, sealed_item)
+    )
+    opener = segment.opener.value
+    assert not isinstance(opener, WireError) and opener.identifier is not None
+    head = opener.identifier
+    rng = RangeAccumulator(head)
+    identifiers = [frame.link.effective_identifier for frame in segment.frames[:2]]
+    assert all(identifier is not None for identifier in identifiers)
+    previous = identifiers[-1]
+    assert previous is not None
+    for identifier in identifiers:
+        assert identifier is not None
+        rng.append(identifier)
+    signing = Ed25519PrivateKey.from_private_bytes(bytes([0x42]) * 32)
+    public = signing.public_key().public_bytes_raw()
+    signer = key_identifier(1, public)
+    for id_base, label in enumerate(("a", "b")):
+        content, payload = encode_terms(
+            [IriTerm(f"urn:gts:p7-example:{label}".encode())], id_base=id_base
+        )
+        fields = b"".join(
+            cbor2.dumps(field)
+            for field in (
+                1,
+                True,
+                False,
+                content,
+                len(payload),
+                _payload_digest(payload),
+            )
+        )
+        identifier = _identifier(previous, fields)
+        signature = signing.sign(signature_message(1, signer, head, identifier))
+        frame_bytes = cbor2.dumps(
+            [
+                2,
+                1,
+                True,
+                False,
+                content,
+                len(payload),
+                _payload_digest(payload),
+                [1],
+                payload,
+                identifier,
+                [[1, signer, signature]],
+            ]
+        )
+        assert (
+            decode_frame(frame_bytes, registry_version=2).computed_identifier(previous)
+            == identifier
+        )
+        raw += frame_bytes
+        rng.append(identifier)
+        previous = identifier
+    root = rng.root()
+    raw += encode_plain_frame(previous, 14, [root.count - 1, root.digest], b"")
+
+    recipient = kat["read"]["sealing_input"]["recipient_keys"][0]
+    sealing = SealingInput(
+        recipient_keys=(
+            RecipientKey(
+                recipient["suite"],
+                bytes.fromhex(recipient["recipient_key_id"]),
+                bytes.fromhex(recipient["seed"]),
+            ),
+        )
+    )
+    keys: Keys = ((), (HeldKey(signer, 1, public),))
+    ledger = _ledger(raw, keys, 2, sealing)
+    totals = {
+        tag: sum(
+            d.units for d in ledger if d.resource == CRYPTOGRAPHIC and d.stage == tag
+        )
+        for tag in (1, 2, 5, 9)
+    }
+    # P7 2.2, the worked example of the cryptographic credit.
+    assert totals == {1: 38, 2: 22, 5: 40, 9: 100}, totals
+    assert first_refusal(ledger, (UINT_MAX, 200)) is None
+    assert first_refusal(ledger, (UINT_MAX, 199)) == BudgetRefusal(CRYPTOGRAPHIC, 5)
+    name = "read__budget__sealed-example"
+    out.put(f"P7/{name}.bin", raw)
+    cases = []
+    for label, credit in (("credit-199", 199), ("credit-200", 200)):
+        case = _case(
+            f"{name}.bin",
+            raw,
+            label,
+            (UINT_MAX, credit),
+            keys,
+            ledger,
+            readers=2,
+            sealing=sealing,
+        )
+        case["result"] = {"cryptographic_key_input": 100, "cryptographic_total": 200}
+        cases.append(case)
+    out.put_json(
+        f"P7/{name}.json",
+        {
+            "name": "read/budget/sealed-example",
+            "status": "built and matches",
+            "note": (
+                "the worked example of the cryptographic credit: the keys and sealed "
+                "frames of the P8 wrap vector, whose recipient entry unwraps with the "
+                "seed of its recipient key (tag 1, 38 units) and whose sealed pack "
+                "opens "
+                "(tag 2, 22 units), with the tag-9 schedule of the held Ed25519 key "
+                "(22 units) and of the recipient entry (78 units), and two terms "
+                "frames "
+                "each signed by the held key (20 units each at stage 5); the credit "
+                "200 spends the total of 200 exactly, and the credit 199 stops at the "
+                "second "
+                "signature with budget, cryptographic, stage 5"
+            ),
+            "section": "P7 2.2",
+            "cases": cases,
+        },
+    )
+
+
 def build() -> Output:
     out = Output()
     one_quad(out)
+    sealed_example(out)
     lowering_twins(out)
     index_labelling_refused(out)
     signature(out)

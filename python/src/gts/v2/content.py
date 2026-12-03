@@ -71,6 +71,12 @@ from .record_fold import (
 )
 from .records import BlobReference, decode_bindings, decode_suppression
 from .rows import DecodedRows, QuadRow, Row
+from .sealed import (
+    OpenedSegment,
+    SealingInput,
+    open_segment,
+    validate_sealing_input,
+)
 from .signatures import HeldKey, SignatureVerifier
 from .terms import (
     BlankTerm,
@@ -85,6 +91,9 @@ from .terms import (
 )
 
 _LAST_FRAME = 16
+# The frame types of registry version 2 that the sealed frames of P8 introduce.
+_KEYS_FRAME = 17
+_SEALED_FRAME = 18
 
 # The `opaque_reason` values of P2, in the precedence order of P2-30.
 OpaqueReason = Literal[
@@ -95,6 +104,7 @@ OpaqueReason = Literal[
     "unsupported_critical",
     "unknown_codec",
     "exceeds_capacity",
+    "missing_key",
     "unknown_frame_type",
 ]
 _OPAQUE_PRECEDENCE: tuple[OpaqueReason, ...] = (
@@ -105,6 +115,7 @@ _OPAQUE_PRECEDENCE: tuple[OpaqueReason, ...] = (
     "unsupported_critical",
     "unknown_codec",
     "exceeds_capacity",
+    "missing_key",
     "unknown_frame_type",
 )
 
@@ -503,6 +514,7 @@ def _read_segment_content(
     stored_limit: int,
     last_commit: int,
     findings: list[ContentFinding],
+    opened: OpenedSegment,
 ) -> _SegmentContent:
     opener = segment.opener.value
     assert not isinstance(opener, WireError) and opener.identifier is not None
@@ -528,7 +540,9 @@ def _read_segment_content(
     stopped_at: int | None = None
     index_digests: dict[int, bytes | None] = {}
     checked_indexes: dict[int, IndexPayload] = {}
-    for frame in segment.frames:
+    for listed in segment.frames:
+        # An opened sealed frame is folded as its inner frame at its position (P8 6.7).
+        frame = opened.inner.get(listed.position, listed)
         position = frame.position
         kind = frame.frame_type
         if isinstance(frame.envelope, FrameError):
@@ -606,6 +620,17 @@ def _read_segment_content(
                         opaque_positions.remove(position)
                         if index.content_digest is not None:
                             index_digests[position] = index.content_digest
+            continue
+        if registry >= 2 and kind == _KEYS_FRAME:
+            if position in opened.applied_keys:
+                opaque_positions.discard(position)
+            else:
+                applies.setdefault(position, set()).add("malformed")
+            continue
+        if registry >= 2 and kind == _SEALED_FRAME:
+            # A sealed frame that did not open stays opaque (P8 7.2, 3.6).
+            if position in opened.reasons:
+                applies.setdefault(position, set()).add(opened.reasons[position])
             continue
         if kind > _LAST_FRAME:
             _, critical = _raw_content_and_flags(data, segment, frame)
@@ -1241,6 +1266,7 @@ def read_content(
     first_and_second: bool = True,
     holds_reference_encoder: bool = False,
     budget: WorkBudget | None = None,
+    sealing_input: SealingInput | None = None,
 ) -> ContentRead:
     """Read wire bytes and fold the supported graph and blob content.
 
@@ -1255,6 +1281,13 @@ def read_content(
     stage boundary: before tag 9, between tag 9 and the first file byte, before the
     authentication and the own-fold labelling of each segment, before the labelling
     of the file fold, before the canonical checks and before the result is returned.
+
+    ``sealing_input`` is the reader's own key input for sealed frames (P8 4.4). It is
+    validated under the tag-9 schedule before the file is read, and raises
+    ``SealingInputRefused`` when it is not valid. A sealed frame is opened only when
+    the input holds the key its key entry needs; the unwraps and openings are debited
+    at tags 1 and 2 (P7 2.2). A sealed frame that stays unopened is opaque and counts
+    in ``unopened_sealed``.
 
     The result retains generation dispatch, damage, and graph states named by
     resolved bindings, and reports authentication and suppression separately.
@@ -1282,6 +1315,8 @@ def read_content(
     verifier = SignatureVerifier(
         trusted_keys=trusted_keys, held_keys=held_keys, budget=budget
     )
+    sealing = validate_sealing_input(sealing_input or SealingInput(), budget)
+    failed_openings: dict[bytes, int] = {}
     budget.boundary()
     wire = read_wire(
         data,
@@ -1342,6 +1377,12 @@ def read_content(
             )
             for note in segment.parity.findings
         )
+        opened = open_segment(
+            segment,
+            budget=budget,
+            sealing=sealing,
+            failed_openings=failed_openings,
+        )
         segment_content = _read_segment_content(
             data,
             segment,
@@ -1350,6 +1391,7 @@ def read_content(
             capacity.stored_bytes_per_frame,
             last_commit,
             findings,
+            opened,
         )
         opaque_reasons.update(
             ((ordinal, position), reason)
@@ -1393,8 +1435,12 @@ def read_content(
                     unfolded += 1
                 elif frame.position not in authenticity.authenticated_positions:
                     unauthenticated += 1
-            elif registry >= 2 and frame.frame_type == 18:
-                # Registry-2 sealing is not opened by this reader.
+            elif (
+                registry >= 2
+                and frame.frame_type == _SEALED_FRAME
+                and frame.position in segment_content.opaque_positions
+            ):
+                # A sealed frame that the fold does not fold is not opened (P8 7.2).
                 unopened += 1
         run_start = lineages[ordinal].run_start
         if run_start == ordinal:

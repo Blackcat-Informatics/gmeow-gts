@@ -36,11 +36,24 @@ ED25519 = 1
 MLDSA65_ED25519 = 2
 SIGNATURE_CHARGES = {ED25519: 16, MLDSA65_ED25519: 64}
 KEY_IDENTIFIER_CHARGES = {ED25519: 8, MLDSA65_ED25519: 64}
+# `(base, per_block)` of the sealed suites (P7 table): the unwrap of one recipient
+# entry (tag 1, `hpke_base_xwing`, `n` the length of `wrapped`), the opening of one
+# sealed frame (tag 2, `aes256_gcm_siv`, `n` the length of `C`), and the derivation of
+# one caller recipient public key (tag 9, `hpke_base_xwing`, `n` the seed length).
+UNWRAP_CHARGE = (32, 1)
+OPENING_CHARGE = (8, 1)
+RECIPIENT_KEY_CHARGE = (64, 1)
 
 
 def blocks(length: int) -> int:
     """Return `ceil(length / 8)`."""
     return (length + 7) // 8
+
+
+def primitive_charge(constant: tuple[int, int], length: int) -> int:
+    """Return `base + per_block * ceil(n / 8)` for the constant of one row of P7."""
+    base, per_block = constant
+    return base + per_block * blocks(length)
 
 
 def rounds(items: int) -> int:

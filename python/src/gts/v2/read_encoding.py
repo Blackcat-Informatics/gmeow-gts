@@ -45,6 +45,7 @@ _OPAQUE = {
     "chain_break": 6,
     "exceeds_capacity": 7,
     "unknown_codec": 8,
+    "missing_key": 9,
 }
 _CANONICAL_CHECK = {
     "header": 1,
