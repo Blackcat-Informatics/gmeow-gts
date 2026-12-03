@@ -186,8 +186,9 @@ def _case(migration: Migration, case: object) -> object:
         return migration.node(case)
     moved = migration.node(case)
     assert isinstance(moved, dict)
+    node: dict[str, object] = moved
     for key in sorted(READ_RESULT_KEYS):
-        after = moved.get(key)
+        after = node.get(key)
         if not isinstance(after, str) or len(after) % 2:
             continue
         value = _stable(bytes.fromhex(after))
@@ -198,8 +199,10 @@ def _case(migration: Migration, case: object) -> object:
             continue
         old = hashlib.sha256(_encode(prior)).hexdigest()
         new = hashlib.sha256(bytes.fromhex(after)).hexdigest()
-        moved = _follow(moved, old, new)  # type: ignore[assignment]
-    return moved
+        followed = _follow(node, old, new)
+        assert isinstance(followed, dict)
+        node = followed
+    return node
 
 
 def migrate(check: bool) -> int:

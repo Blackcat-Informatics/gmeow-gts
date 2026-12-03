@@ -9,7 +9,7 @@ from .canonical_labelling import LabellingDifference
 from .canonical_structure import StructureDifference
 
 type UncheckedReason = Literal[
-    "not_claimed", "exceeds_capacity", "labelling_refused", "encoder_not_held"
+    "not_claimed", "exceeds_capacity", "labelling_refused", "encoder_not_held", "access"
 ]
 type Difference = StructureDifference | LabellingDifference
 
@@ -33,6 +33,9 @@ _NO_CLAIM = CheckState("unchecked", "not_claimed")
 NOT_CLAIMED = CanonicalResult(False, _NO_CLAIM, _NO_CLAIM, _NO_CLAIM, None)
 _CAPACITY = CheckState("unchecked", "exceeds_capacity")
 ITEM_LIMIT = CanonicalResult(True, _CAPACITY, _CAPACITY, _CAPACITY, None)
+_ACCESS = CheckState("unchecked", "access")
+# A claimed segment under the access forward: the canonical check is not run (P7 3.7).
+ACCESS_NOT_CHECKED = CanonicalResult(True, _ACCESS, _ACCESS, _ACCESS, None)
 
 
 def checked(

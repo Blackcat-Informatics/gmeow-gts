@@ -32,6 +32,10 @@ type PayloadReason = Literal[
 ]
 
 
+# The frame type of a sealed frame (P8 3.1); the container checks its stored bytes only.
+_SEALED_FRAME_TYPE = 18
+
+
 @dataclass(frozen=True, slots=True)
 class PayloadCheck:
     state: Literal["verified", "unchecked", "damaged"]
@@ -120,6 +124,15 @@ class PayloadBudget:
             return PayloadCheck(result.state, result.stored_matches)
         return result
 
+    def _check_sealed(self, frame: Frame, stored: bool | None) -> PayloadCheck:
+        """Check a sealed frame's stored bytes as its container payload (P8 6.1)."""
+        payload = frame.stored_payload
+        if frame.decoded_length != len(payload):
+            return PayloadCheck("damaged", stored, "decoded_length")
+        if _payload_digest(payload) != frame.payload_digest:
+            return PayloadCheck("damaged", stored, "payload_digest")
+        return PayloadCheck("verified", stored, decoded=payload)
+
     def _check(
         self, frame: Frame | _PayloadFields, stored: bool | None
     ) -> PayloadCheck:
@@ -135,6 +148,10 @@ class PayloadBudget:
 
             if length > self._decoded_limit:
                 return PayloadCheck("unchecked", stored, "decoded_size", length)
+        if isinstance(frame, Frame) and frame.frame_type == _SEALED_FRAME_TYPE:
+            # P8 7.2 step 1: the container payload of a sealed frame is its stored
+            # bytes, with no codec run and no charge to the decoded total (step 9).
+            return self._check_sealed(frame, stored)
         refused = self.charge_decoded(length)
         if refused is not None:
             return PayloadCheck("unchecked", stored, "total_decoded", refused)

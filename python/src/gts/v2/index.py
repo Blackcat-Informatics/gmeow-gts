@@ -10,7 +10,7 @@ import cbor2
 
 from ._content import ContentError, UnknownContentCode, content_code
 from ._decode import _Decoder
-from .frame import _LAST_FRAME_TYPE, Frame
+from .frame import _LAST_FRAME_TYPE, _REGISTRY_2_LAST_FRAME_TYPE, Frame
 from .index_claims import IndexStatistics, _IndexClaims
 from .pack import PackMember
 from .range import RangeAccumulator
@@ -38,9 +38,11 @@ def check_index_payload(
     reader = _Decoder(view, 0, ContentError)
 
     def frame_type() -> int:
-        if after_stop and registry_version > 1:
+        if after_stop:
             return reader.uint(minimum=1, reason="unregistered_value")
-        return content_code(reader, _LAST_FRAME_TYPE, registry_version)
+        # Registry version 2 adds the types `keys` and `sealed` (P8-5, P2-57).
+        last = _REGISTRY_2_LAST_FRAME_TYPE if registry_version > 1 else _LAST_FRAME_TYPE
+        return content_code(reader, last, registry_version)
 
     reader.record(6)
     runs = []

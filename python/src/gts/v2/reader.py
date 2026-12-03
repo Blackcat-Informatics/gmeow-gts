@@ -9,7 +9,14 @@ from typing import Literal
 from ._decode import WireError, _Decoder
 from ._parity_repair import _Patch
 from ._parity_verify import SegmentParity, check_parity
-from .frame import _PARITY, Frame, FrameError, _decode_frame_at, _frame_field_offsets
+from .frame import (
+    _PARITY,
+    _REGISTRY_2_LAST_FRAME_TYPE,
+    Frame,
+    FrameError,
+    _decode_frame_at,
+    _frame_field_offsets,
+)
 from .framing import FramingReason, ItemFramingError, _generation_field, _head, item_end
 from .header import DecodedHeader, decode_header
 from .items import (
@@ -103,9 +110,14 @@ class WireRead:
     """Generation dispatch and item observations for a whole byte input."""
 
     opening: _Opening
+    # The decoded total of the read: the inner payloads of sealed frames charge it too.
+    payload_budget: PayloadBudget
     segments: tuple[WireSegment, ...] = ()
     item_limit_offset: int | None = None
     repaired_copy: bytes | None = None
+    # The registry version the reader implements (P1 2.7). A header above it is
+    # case (b).
+    reader_registry: int = 2
 
 
 @dataclass(slots=True)
@@ -381,6 +393,7 @@ def _read_frame(
     segment: _Segment,
     offset: int,
     predecessor: bytes,
+    known: int | None,
 ) -> tuple[WireFrame, FrameLink]:
     starts = _frame_field_offsets(data, offset)
     fields = _inspect_frame_link(data, offset, starts)
@@ -405,7 +418,7 @@ def _read_frame(
     newer = segment.registry_version > 1
     envelope: Frame | FrameError
     try:
-        envelope = decoded = _decode_frame_at(data, offset, newer=newer)
+        envelope = decoded = _decode_frame_at(data, offset, newer=newer, known=known)
     except FrameError as error:
         envelope = error
         payload = budget._check_invalid_envelope(data, starts, newer=newer)
@@ -436,6 +449,7 @@ def read_wire(
     decoded_bytes_per_frame: int,
     decoded_bytes_per_read: int,
     first_and_second: bool = True,
+    _reader_registry: int = 2,
 ) -> WireRead:
     """Walk GTS v2 bytes and check openers, links, payloads and closing claims.
 
@@ -461,10 +475,14 @@ def read_wire(
     opening = _open_input(data, walk, scanner, first_and_second=first_and_second)
     if not isinstance(opening.decision, _Opener):
         return WireRead(
-            opening, item_limit_offset=0 if opening.decision == "item_count" else None
+            opening,
+            payload_budget=budget,
+            item_limit_offset=0 if opening.decision == "item_count" else None,
         )
 
     segments: list[WireSegment] = []
+    # A reader of registry version 2 knows the frame types above version 1 (P1 2.7).
+    known = _REGISTRY_2_LAST_FRAME_TYPE if _reader_registry > 1 else None
     repairs: list[_Patch] = []
 
     def record_segment(complete: WireSegment) -> None:
@@ -493,7 +511,13 @@ def read_wire(
             elif segment.predecessor is not None:
                 if item.kind == "frame":
                     frame, without_witness = _read_frame(
-                        data, walk, budget, segment, item.offset, segment.predecessor
+                        data,
+                        walk,
+                        budget,
+                        segment,
+                        item.offset,
+                        segment.predecessor,
+                        known,
                     )
                     failed = (
                         isinstance(frame.envelope, FrameError)
@@ -553,4 +577,11 @@ def read_wire(
         for patch in repairs:
             patch.apply(output)
         repaired = bytes(output)
-    return WireRead(opening, tuple(segments), walk.stopped_at, repaired)
+    return WireRead(
+        opening,
+        budget,
+        tuple(segments),
+        walk.stopped_at,
+        repaired,
+        reader_registry=_reader_registry,
+    )

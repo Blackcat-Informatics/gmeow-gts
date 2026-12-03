@@ -81,14 +81,14 @@ def _align(first: Call, second: Call) -> _Permutation:
     }
 
 
-def _carried(nested: list[_Walked]) -> tuple[_Permutation, ...]:
-    maps = [permutation for item in nested for permutation in item.maps]
-    for left, right in pairwise(nested):
-        if compare_certificates(left.call, right.call) == 0:
-            exchange = _align(left.call, right.call)
-            reverse = {image: node for node, image in exchange.items()}
-            maps.append(exchange | reverse)
-    return tuple(maps)
+def _join_map(
+    moved: _Permutation, target: frozenset[bytes], orbits: TwinClasses, known: list
+) -> None:
+    for node, image in moved.items():
+        if node in target:
+            assert image in target
+            orbits.join(node, image)
+    known.append(moved)
 
 
 class _ComponentWalk:
@@ -168,7 +168,7 @@ class _ComponentWalk:
                 )
             elif len(witnesses) < witness_limit:
                 witnesses.append(result.call)
-            self._add_maps(result.maps, free, target_nodes, orbits, known)
+            self._inherit_maps(result.maps, free, target_nodes, orbits, known)
             self._merge_twins(target, orbits)
             comparison = (
                 -1 if best is None else compare_certificates(result.call, best.call)
@@ -238,7 +238,7 @@ class _ComponentWalk:
                 fix_units + split_units,
                 weight=weight,
             )
-            return _Walked(call, _carried(nested))
+            return _Walked(call, self._carried(nested, component))
 
     def _test_twins(self, target: tuple[bytes, ...]) -> None:
         first = target[0]
@@ -261,6 +261,23 @@ class _ComponentWalk:
             root = self.twins.representative(vertex)
             orbits.join(representatives.setdefault(root, vertex), vertex)
 
+    def _carried(
+        self, nested: list[_Walked], component: RefinedComponent
+    ) -> tuple[_Permutation, ...]:
+        maps = [permutation for item in nested for permutation in item.maps]
+        for left, right in pairwise(nested):
+            if compare_certificates(left.call, right.call) == 0:
+                exchange = _align(left.call, right.call)
+                reverse = {image: node for node, image in exchange.items()}
+                moved = exchange | reverse
+                # The check of this EXCHANGE map is debited once, by
+                # `debit_completion` (L1 8.6 item 11, `equal * line_units`); the
+                # check itself charges nothing here. The maps that the nested calls
+                # carry are not checked again.
+                if self.search.permutation_index().preserves(moved):
+                    maps.append(moved)
+        return tuple(maps)
+
     def _add_maps(
         self,
         maps: Iterable[_Permutation],
@@ -269,17 +286,30 @@ class _ComponentWalk:
         orbits: TwinClasses,
         known: list[_Permutation],
     ) -> None:
+        """Check each map formed at this call and join the ones that pass.
+
+        The caller debits the check (L1 8.6 item 11) before it calls this method.
+        """
         index = self.search.permutation_index()
         for moved in maps:
-            if not moved.keys() <= free or not index.preserves(moved):
-                continue
-            # With fixed ancestors and free nodes in this component, the affected
-            # full lines are exactly the affected lines of this call.
-            for node, image in moved.items():
-                if node in target:
-                    assert image in target
-                    orbits.join(node, image)
-            known.append(moved)
+            if moved.keys() <= free and index.preserves(moved):
+                _join_map(moved, target, orbits, known)
+
+    def _inherit_maps(
+        self,
+        maps: Iterable[_Permutation],
+        free: frozenset[bytes],
+        target: frozenset[bytes],
+        orbits: TwinClasses,
+        known: list[_Permutation],
+    ) -> None:
+        """Join the maps a completed child carries, without a second check.
+
+        Each of these maps was checked and debited when it was formed (L1 8.6 item 11).
+        """
+        for moved in maps:
+            if moved.keys() <= free:
+                _join_map(moved, target, orbits, known)
 
 
 def walk(

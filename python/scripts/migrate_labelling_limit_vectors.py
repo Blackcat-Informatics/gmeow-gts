@@ -19,7 +19,7 @@ import json
 import cbor2
 
 from _v2_sums import CORPUS, refresh
-from gts.v2.budget import UINT_MAX, BudgetExhausted, WorkBudget
+from gts.v2.budget import UINT_MAX, BudgetRefusal, WorkBudget
 from gts.v2.content import ContentCapacity, read_content
 
 P3 = CORPUS / "P3"
@@ -32,15 +32,16 @@ def _total(raw: bytes) -> int:
 
 
 def _stops(raw: bytes, credit: int) -> tuple[int, int]:
-    try:
-        read_content(raw, ContentCapacity(labelling_units=credit))
-    except BudgetExhausted as stop:
-        return stop.refusal.resource, stop.refusal.stage
-    raise AssertionError(f"a read at the credit {credit} does not stop")
+    outcome = read_content(raw, ContentCapacity(labelling_units=credit))
+    if not isinstance(outcome, BudgetRefusal):
+        raise AssertionError(f"a read at the credit {credit} does not stop")
+    return outcome.resource, outcome.stage
 
 
 def _with_credit(template: dict, record: str, credit: int) -> tuple[dict, str]:
     value = cbor2.loads(bytes.fromhex(record))
+    # The work budget is read by the registry-2 reader, which declares version 2.
+    value[1] = 2
     value[3][2] = credit
     case = json.loads(json.dumps(template))
     case["capacity"]["labelling_units"] = credit
@@ -79,24 +80,29 @@ def _rewrite_limit_cases() -> None:
     path = CORPUS / "P7" / "read__labelling__limit.json"
     document = json.loads(path.read_text(encoding="utf-8"))
     by_label = {case["label"]: case for case in document["cases"]}
-    large = by_label["paley13-limit-large"]
+
+    def find(*labels: str) -> dict:
+        # The labels of the first restatement are replaced by the second when re-run.
+        return next(by_label[label] for label in labels if label in by_label)
+
+    large = find("paley13-limit-large", "paley13-credit-large")
     raw = (path.parent / large["input_file"]).read_bytes()
     total = _total(raw)
     cases = []
     for label, template, credit in (
-        ("paley13-credit-zero", by_label["paley13-limit-zero"], 0),
+        ("paley13-credit-zero", find("paley13-limit-zero", "paley13-credit-zero"), 0),
         ("paley13-credit-total-minus-1", large, total - 1),
         ("paley13-credit-total", large, total),
         ("paley13-credit-large", large, large["capacity"]["labelling_units"]),
-        ("cube-credit-zero", by_label["cube-limit-zero"], 0),
+        ("cube-credit-zero", find("cube-limit-zero", "cube-credit-zero"), 0),
     ):
-        case, hex_result = _with_credit(template, template["read_result"], credit)
+        case, hex_result = _with_credit(template, large["read_result"], credit)
         case["label"] = label
         source = (path.parent / template["input_file"]).read_bytes()
         if credit < _total(source):
             resource, stage = _stops(source, credit)
             assert resource == 0
-            del case["read_result"]
+            case.pop("read_result", None)
             case["read_stopped"] = cbor2.dumps([1, resource, stage]).hex()
         else:
             case["read_result"] = hex_result

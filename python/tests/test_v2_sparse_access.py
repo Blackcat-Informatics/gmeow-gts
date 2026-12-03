@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+"""The access `sparse` of a GTS v2 file: recorded P7 3.9 cases.
+
+Each recorded case gives a file, a query, a capacity, the ranges the procedure reads in
+order, the total charged and the answer. The reader must read exactly those ranges,
+charge exactly that total and return exactly that answer record.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import cbor2
+import pytest
+import zstandard
+
+from gts.v2.access import Access
+from gts.v2.content import ContentCapacity
+from gts.v2.sparse import Query, encode_answer, read_by_range
+
+P7 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P7"
+
+
+def _cases() -> list[object]:
+    params = []
+    for path in sorted(P7.glob("idx-*.json")):
+        for case in json.loads(path.read_text())["cases"]:
+            if "answer" in case:
+                label = f"{path.stem}:{case['label']}"
+                params.append(pytest.param(path, case, id=label))
+    return params
+
+
+def _input(path: Path, case: dict) -> bytes:
+    plain = path.parent / case["input_file"]
+    if plain.exists():
+        return plain.read_bytes()
+    with (path.parent / (case["input_file"] + ".zst")).open("rb") as stream:
+        return zstandard.ZstdDecompressor().stream_reader(stream).read(-1)
+
+
+def _query(case: dict) -> Query:
+    query = case["query"]
+    target = query["target"]
+    if target[0] == "graph":
+        named = ("graph", target[1])
+    else:
+        named = ("unit", bytes.fromhex(target[1]))
+    return Query(query["segment_end"], named, query["suppression"])
+
+
+@pytest.mark.parametrize(("path", "case"), _cases())
+def test_sparse_read_matches_recorded_case(path: Path, case: dict) -> None:
+    fields = dict(case["capacity"])
+    fields["access"] = Access.SPARSE
+    capacity = ContentCapacity(**fields)
+    registry = case["read"]["registry_version"]
+    failure = case["read"].get("read_failure")
+    failure_range = None if failure is None else (failure["offset"], failure["length"])
+    answer, holder = read_by_range(
+        _input(path, case),
+        _query(case),
+        capacity,
+        registry_version=registry,
+        read_failure=failure_range,
+    )
+    assert holder.ranges == [tuple(read) for read in case["ranges"]]
+    assert holder.charged == case["charged"]
+    record = encode_answer(answer, _query(case), capacity, registry)
+    assert cbor2.dumps(record) == bytes.fromhex(case["answer"])

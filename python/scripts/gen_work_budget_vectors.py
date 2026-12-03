@@ -29,17 +29,15 @@ from _v2_sums import CORPUS, refresh
 from gts.v2._conversion_output import ConversionCapacity
 from gts.v2._decode import WireError
 from gts.v2.budget import (
-    CANCELLED_ENCODING,
     CRYPTOGRAPHIC,
     LABELLING,
     UINT_MAX,
-    BudgetExhausted,
     BudgetRefusal,
-    ReadCancelled,
+    Cancelled,
     WorkBudget,
     first_refusal,
 )
-from gts.v2.content import ContentCapacity, read_content
+from gts.v2.content import ContentCapacity, ContentRead, read_content
 from gts.v2.conversion import convert
 from gts.v2.frame import _identifier, _payload_digest, decode_frame, encode_plain_frame
 from gts.v2.range import RangeAccumulator
@@ -107,9 +105,14 @@ def _capacity_json(capacity: ContentCapacity) -> dict[str, object]:
     }
 
 
-def _capacity_record(capacity: ContentCapacity) -> list[int]:
+def _capacity_record(capacity: ContentCapacity) -> list[object]:
     values = _capacity_json(capacity)
-    return [values[name] for name in CAPACITY_FIELDS] + [WHOLE]  # type: ignore[misc]
+    return [values[name] for name in CAPACITY_FIELDS] + [WHOLE]
+
+
+def _source(data: bytes) -> Callable[[], bytes]:
+    """Return a source that gives ``data`` on each call (a conversion reads twice)."""
+    return lambda: data
 
 
 Keys = tuple[tuple[bytes, ...], tuple[HeldKey, ...]]
@@ -136,29 +139,26 @@ def _read(
         cryptographic_units=credits[1],
     )
     budget = WorkBudget(*credits, cancelled=(lambda: True) if signalled else None)
-    try:
-        read = read_content(
-            raw,
-            capacity,
-            trusted_keys=trusted,
-            held_keys=held,
-            first_and_second=readers == 2,
-            budget=budget,
-            sealing_input=sealing,
-        )
-    except BudgetExhausted as stop:
-        return stop.refusal.encode(), None
-    except ReadCancelled:
-        return CANCELLED_ENCODING, None
-    inputs = [
+    read = read_content(
+        raw,
+        capacity,
+        trusted_keys=trusted,
+        held_keys=held,
+        first_and_second=readers == 2,
+        budget=budget,
+        sealing_input=sealing,
+    )
+    if isinstance(read, BudgetRefusal | Cancelled):
+        return read.encode(), None
+    inputs: tuple[list[bytes], list[HeldKey]] = (
         sorted(set(trusted)),
         sorted(
             set(held), key=lambda k: cbor2.dumps([k.key_id, k.algorithm, k.public_key])
         ),
-    ]
+    )
     record = [
         readers,
-        1,
+        2,
         [],
         _capacity_record(capacity),
         [1],
@@ -232,12 +232,15 @@ def _case(
         "input_file": input_file,
         "capacity": _capacity_json(_capacity(*credits)),
     }
+    read: dict[str, object] = {}
     if keys != ((), ()):
-        case["read"] = _keys_json(keys)
+        read.update(_keys_json(keys))
     if sealing is not None:
-        case["read"] = {**case.get("read", {}), "sealing_input": _sealing_json(sealing)}
+        read["sealing_input"] = _sealing_json(sealing)
     if signalled:
-        case["read"] = {**case.get("read", {}), "signal": "observed at the first debit"}  # type: ignore[dict-item]
+        read["signal"] = "observed at the first debit"
+    if read:
+        case["read"] = read
     if stop:
         case["read_stopped"] = stop.hex()
     else:
@@ -363,6 +366,7 @@ def index_labelling_refused(out: Output) -> None:
     out.put(f"P5/{stem}.bin", raw)
     capacity = ContentCapacity(labelled_lines=1)
     read = read_content(raw, capacity)
+    assert isinstance(read, ContentRead)
     refused = [f for f in read.findings if f.code == "labelling_refused"]
     # Once in the segment's list (the own fold) and once in the file's list.
     assert [(f.segment, f.reason) for f in refused] == [
@@ -603,7 +607,7 @@ def conversion(out: Output) -> None:
             expected = first_refusal(ledger, (credit, UINT_MAX))
             assert expected is not None
             outcome = convert(
-                lambda raw=raw: raw,
+                _source(raw),
                 ConversionCapacity(labelling_units=credit),
             )
             assert outcome == expected, (stem, label, outcome, expected)

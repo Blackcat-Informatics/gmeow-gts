@@ -31,7 +31,7 @@ from pathlib import Path
 
 import cbor2
 
-from gts.v2.content import ContentCapacity, read_content
+from gts.v2.content import ContentCapacity, ContentRead, read_content
 from gts.v2.read_encoding import encode_file
 from gts.v2.signatures import HeldKey
 from gts.v2.typed_file import file_result
@@ -147,7 +147,9 @@ def rebuild(folder: Path, case: dict) -> str:
         trusted_keys=trusted,
         held_keys=[HeldKey(*key) for key in held],
         first_and_second=readers == 2,
+        reader_registry=registry_version,
     )
+    assert isinstance(read, ContentRead)
     file = encode_file(file_result(read, raw, capacity))
     rebuilt = [
         readers,

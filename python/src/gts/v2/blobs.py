@@ -3,7 +3,7 @@
 """Collect folded GTS v2 blobs, units and values (P4 §§3–6)."""
 
 from bisect import bisect_left
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -117,7 +117,11 @@ class BlobDeclaration:
 class BlobFinding:
     location: BlobLocation
     code: Literal[
-        "damaged_frame", "missing_dependency", "exceeds_capacity", "unreferenced_unit"
+        "damaged_frame",
+        "missing_dependency",
+        "exceeds_capacity",
+        "unreferenced_unit",
+        "seal_scope_violated",
     ]
     reason: (
         Literal[
@@ -126,6 +130,38 @@ class BlobFinding:
         | None
     ) = None
     count: int | None = None
+
+
+def _seal_scope_violations(
+    records: Sequence[tuple[BlobLocation, PackMember | ExternalBlob]],
+    sealed_positions: frozenset[int],
+) -> list[BlobLocation]:
+    """Return the first clear frame of each position that names a sealed-only unit.
+
+    A unit is held where a chunk or blob member sits. A unit held only by sealed frames
+    is named by a clear recipe, value or pack member, in the order of the records.
+    """
+    held_clear: set[bytes] = set()
+    held_sealed: set[bytes] = set()
+    for location, record in records:
+        if isinstance(record, ExternalBlob) or record.kind > MemberKind.BLOB:
+            continue
+        if location.position in sealed_positions:
+            held_sealed.add(record.digest)
+        else:
+            held_clear.add(record.digest)
+    sealed_only = held_sealed - held_clear
+    violations: list[BlobLocation] = []
+    seen: set[int] = set()
+    for location, record in records:
+        if isinstance(record, ExternalBlob) or location.position in sealed_positions:
+            continue
+        if record.kind <= MemberKind.BLOB or location.position in seen:
+            continue
+        if any(entry.digest in sealed_only for entry in record.entries):
+            seen.add(location.position)
+            violations.append(location)
+    return violations
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,8 +335,15 @@ class BlobRead:
         frames: Iterable[tuple[int, BlobContent]],
         *,
         algorithm: int = 1,
+        sealed_positions: frozenset[int] = frozenset(),
     ) -> BlobSegment:
-        """Collect folded P4 frames in item order, processing segments in file order."""
+        """Collect folded P4 frames in item order, processing segments in file order.
+
+        `sealed_positions` are the positions of the sealed frames that opened in the
+        segment. A clear recipe, value or pack member that names a unit held only in a
+        sealed pack gets `seal_scope_violated` once for its frame (P8 8.2, P8-42); the
+        fold itself is unchanged.
+        """
         units = UnitIndex()
         chunks: list[tuple[bytes, BlobLocation]] = []
         referenced: set[bytes] = set()
@@ -394,6 +437,10 @@ class BlobRead:
                     candidates = self._values[key] = _ValueCandidates()
                 candidates.add(location, outcome)
 
+        findings.extend(
+            BlobFinding(location, "seal_scope_violated")
+            for location in _seal_scope_violations(records, sealed_positions)
+        )
         if self._whole:
             findings.extend(
                 BlobFinding(location, "unreferenced_unit")

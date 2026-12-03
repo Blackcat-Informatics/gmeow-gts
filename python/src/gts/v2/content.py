@@ -3,7 +3,7 @@
 """Whole-input graph and blob content reading for GTS v2."""
 
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, cast
 
@@ -14,6 +14,8 @@ from ._labelling_result import ComponentStatistics, InputStatistics
 from ._labelling_structure import Diagnostic
 from ._read_coverage import SegmentCoverage, file_coverage
 from ._zstd import reference_encoder_available
+from .access import Access
+from .arrival import ArrivalCollector
 from .authentication import (
     AuthenticationFrame,
     SegmentAuthentication,
@@ -25,12 +27,23 @@ from .blobs import (
     BlobRead,
     BlobSegment,
     BlobSet,
+    ExternalBlob,
     StateValueScope,
     blob_set,
     decode_blob_content,
 )
-from .budget import FOLD_LABELLING, OWN_FOLD_LABELLING, UINT_MAX, WorkBudget
+from .budget import (
+    FOLD_LABELLING,
+    OWN_FOLD_LABELLING,
+    UINT_MAX,
+    BudgetExhausted,
+    BudgetRefusal,
+    Cancelled,
+    ReadCancelled,
+    WorkBudget,
+)
 from .canonical_check import (
+    ACCESS_NOT_CHECKED,
     ITEM_LIMIT,
     NOT_CLAIMED,
     CanonicalResult,
@@ -58,6 +71,7 @@ from .index import ClosingIndex, IndexPayload, check_index_payload, check_prefix
 from .index_claims import IndexStatistics
 from .lineage import SegmentLineage, check_lineages
 from .lines import LineFold, LineResult
+from .pack import MemberKind, PackMember
 from .payload import PayloadCheck
 from .range import RangeAccumulator
 from .reader import WireFrame, WireRead, WireSegment, read_wire
@@ -70,14 +84,25 @@ from .record_fold import (
     ResolvedBinding,
     fold_records,
 )
-from .records import BlobReference, decode_bindings, decode_suppression
+from .records import (
+    Binding,
+    BlankPair,
+    BlobReference,
+    Leaf,
+    LineTarget,
+    SuppressionEntry,
+    decode_bindings,
+    decode_suppression,
+)
 from .rows import DecodedRows, QuadRow, Row
 from .sealed import (
     OpenedSegment,
     SealingInput,
     open_segment,
+    sealed_key_index,
     validate_sealing_input,
 )
+from .sealed_members import FrameView, judge_member_indexes
 from .signatures import HeldKey, SignatureVerifier
 from .terms import (
     BlankTerm,
@@ -95,6 +120,8 @@ _LAST_FRAME = 16
 # The frame types of registry version 2 that the sealed frames of P8 introduce.
 _KEYS_FRAME = 17
 _SEALED_FRAME = 18
+# The frame type of a pack, which a sealed pack's inner frame takes (P8 3.2).
+_PACK_FRAME = 13
 
 # The `opaque_reason` values of P2, in the precedence order of P2-30.
 OpaqueReason = Literal[
@@ -133,9 +160,26 @@ class ContentCapacity:
     labelled_bytes_per_read: int = 1 << 37
     labelling_units: int = UINT_MAX
     cryptographic_units: int = UINT_MAX
+    access: Access = Access.WHOLE
+
+    def __post_init__(self) -> None:
+        """Refuse an `access` that is not a value of the P2 enumeration."""
+        value = self.access
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"access {value!r} is not an access of P2")
+        try:
+            object.__setattr__(self, "access", Access(value))
+        except ValueError:
+            raise ValueError(f"access {value!r} is not an access of P2") from None
 
 
 _DEFAULT_CAPACITY = ContentCapacity()
+
+# The reader implements the access `whole` only; each message names the stage that adds
+# the access.
+_ACCESS_NOT_IMPLEMENTED = {
+    Access.SPARSE: "access sparse (P7 3.9) is not implemented: stage S3",
+}
 
 
 # The step of the P7 procedure that produces every finding of a sealed frame: CONTENT
@@ -155,6 +199,8 @@ class ContentFinding:
     # The step of the P7 procedure that produces the finding, when it is not the step
     # that its code and reason give (P7 1.4): the CONTENT step of an inner payload.
     step: int | None = None
+    # The typed subject (`subject_kind`, subject value) of a finding that states one.
+    subject: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,6 +364,8 @@ class _SegmentContent:
     index_digests: dict[int, bytes | None]
     closing_index: ClosingIndex | None
     opaque_reasons: dict[int, OpaqueReason]
+    # The positions of the index frames that were checked (P5), in ascending order.
+    checked: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -518,6 +566,77 @@ def _blocks_state_prefix(frame: WireFrame) -> bool:
     )
 
 
+def _judge_member_indexes(
+    ordinal: int,
+    segment: WireSegment,
+    opened: OpenedSegment,
+    content: _SegmentContent,
+) -> list[ContentFinding]:
+    """Judge the layout, claims and runs of a segment's sealed member indexes (P8 8.3).
+
+    Runs after the fold: a pack counts its members only when its inner frame passes
+    the fold. A refused member index becomes opaque with `malformed`; each failed claim
+    or run is one `index_claim_failed` with the reason `sealed_members` (P8-44, P8-45).
+    """
+    packs = {
+        position: blob for position, blob in content.blobs if isinstance(blob, tuple)
+    }
+    views: list[FrameView] = []
+    counted = 0
+    for frame in segment.frames:
+        identified = (
+            not frame.transparent and frame.link.effective_identifier is not None
+        )
+        frame_ordinal = counted if identified else None
+        if identified:
+            counted += 1
+        position = frame.position
+        inner = opened.inner.get(position)
+        resolved = inner is not None or position in opened.members
+        is_pack = inner is not None and inner.frame_type == _PACK_FRAME
+        pack_units = None
+        if is_pack and position in packs:
+            pack_units = {
+                index: member.digest
+                for index, member in enumerate(packs[position])
+                if member.kind in (MemberKind.CHUNK, MemberKind.BLOB)
+            }
+        views.append(
+            FrameView(
+                position,
+                frame_ordinal,
+                frame.transparent,
+                sealed=frame.frame_type == _SEALED_FRAME,
+                key_index=sealed_key_index(frame),
+                resolved=resolved,
+                is_pack=is_pack,
+                pack_units=pack_units,
+                is_member_index=position in opened.members,
+                member_index=opened.members.get(position),
+            )
+        )
+    judgement = judge_member_indexes(views)
+    found: list[ContentFinding] = []
+    for position, reason in judgement.broken.items():
+        content.opaque_positions.add(position)
+        content.opaque_reasons[position] = "malformed"
+        found.append(
+            ContentFinding(
+                ordinal,
+                position,
+                "malformed_value",
+                reason,
+                step=_SEALED_FINDING_STEP,
+            )
+        )
+    # The claims take the step of their code (P7 1.4: index claims are step 19).
+    found.extend(
+        ContentFinding(ordinal, position, "index_claim_failed", "sealed_members")
+        for position in judgement.claims
+    )
+    return found
+
+
 def _read_segment_content(
     data: bytes,
     segment: WireSegment,
@@ -527,10 +646,15 @@ def _read_segment_content(
     last_commit: int,
     findings: list[ContentFinding],
     opened: OpenedSegment,
+    reader_registry: int,
+    forward: bool = False,
 ) -> _SegmentContent:
     opener = segment.opener.value
     assert not isinstance(opener, WireError) and opener.identifier is not None
-    registry = opener.header.registry_version
+    # A segment is read at the lower of its header version and the reader's registry
+    # (P1 2.7). A header above the reader's registry is case (b).
+    later = opener.header.registry_version > reader_registry
+    registry = min(opener.header.registry_version, reader_registry)
     graph = GraphContent(formed, registry_version=registry)
     graph_frames: list[_GraphAt] = []
     blob_frames: list[tuple[int, BlobContent]] = []
@@ -552,6 +676,16 @@ def _read_segment_content(
     stopped_at: int | None = None
     index_digests: dict[int, bytes | None] = {}
     checked_indexes: dict[int, IndexPayload] = {}
+    # P8-28: a segment that holds a `keys` or `sealed` frame has no `index` frame. The
+    # header's `canonical` is then a finding at position 0; each index frame is a
+    # malformed_value of forbidden_combination and is opaque with malformed.
+    sealed_segment = registry >= 2 and any(
+        item.frame_type in (_KEYS_FRAME, _SEALED_FRAME) for item in segment.frames
+    )
+    if sealed_segment and opener.header.canonical is not None:
+        findings.append(
+            ContentFinding(ordinal, 0, "malformed_value", "forbidden_combination")
+        )
     for listed in segment.frames:
         # An opened sealed frame is folded as its inner frame at its position (P8 6.7).
         frame = opened.inner.get(listed.position, listed)
@@ -596,6 +730,14 @@ def _read_segment_content(
                 opaque_positions.remove(position)
             continue
         if kind == 15:
+            if sealed_segment:
+                findings.append(
+                    ContentFinding(
+                        ordinal, position, "malformed_value", "forbidden_combination"
+                    )
+                )
+                applies.setdefault(position, set()).add("malformed")
+                continue
             if (
                 not stopped
                 and isinstance(frame.envelope, Frame)
@@ -641,14 +783,20 @@ def _read_segment_content(
             continue
         if registry >= 2 and kind == _SEALED_FRAME:
             # A sealed frame that did not open stays opaque (P8 7.2, 3.6).
+            if opened.members.get(position) is not None:
+                # An admitted member index gives the fold nothing; its layout is judged
+                # after the fold (P8 8.3), which keeps it opaque when it is refused.
+                opaque_positions.discard(position)
             if position in opened.reasons:
                 applies.setdefault(position, set()).add(opened.reasons[position])
             continue
         if kind > _LAST_FRAME:
             _, critical = _raw_content_and_flags(data, segment, frame)
             # A critical unknown type stops the fold only from registry version 2;
-            # version 1 reports it as an unknown type.
-            if registry > 1 and critical is True:
+            # version 1 reports it as an unknown type. A header above the reader's
+            # registry is case (b) of P1 2.7: its values are judged as unknown (P1 3.3)
+            # and a critical one stops the fold.
+            if (registry > 1 or later) and critical is True:
                 findings.append(
                     ContentFinding(ordinal, position, "unsupported_critical")
                 )
@@ -657,7 +805,7 @@ def _read_segment_content(
                 stopped_at = position if stopped_at is None else stopped_at
             else:
                 applies.setdefault(position, set()).add("unknown_frame_type")
-                if registry > 1 and critical is False:
+                if (registry > 1 or later) and critical is False:
                     findings.append(
                         ContentFinding(
                             ordinal,
@@ -697,7 +845,7 @@ def _read_segment_content(
                     position,
                     graph_frame,
                     position >= doubt_at,
-                    previous_cutoff if position >= last_commit else 0,
+                    previous_cutoff if forward or position >= last_commit else 0,
                 )
             )
         elif isinstance(frame.envelope, Frame) and decoded is not None:
@@ -714,7 +862,9 @@ def _read_segment_content(
                             RecordLocation(ordinal, position),
                             records,
                             graph.next_id,
-                            previous_cutoff if position >= last_commit else 0,
+                            previous_cutoff
+                            if forward or position >= last_commit
+                            else 0,
                             position >= doubt_at,
                         )
                     )
@@ -789,6 +939,7 @@ def _read_segment_content(
         index_digests,
         closing_index,
         opaque_reasons,
+        checked=tuple(sorted(checked_indexes)),
     )
 
 
@@ -878,6 +1029,178 @@ def _value_reference(term: WireTerm) -> ValueReference | None:
             return None
 
 
+def _collect_graph_items(
+    arrival: ArrivalCollector,
+    ordinal: int,
+    position: int,
+    frame: GraphFrame,
+    result: TermResolution | RowResolution,
+) -> None:
+    """Record the term and row items of one folded graph frame (P7 3.8)."""
+    if isinstance(result, TermResolution):
+        for index, outcome in enumerate(result.outcomes):
+            arrival.add(ordinal, position, "term", index, outcome)
+    elif isinstance(result, RowResolution):
+        batch = frame.contribution
+        assert isinstance(batch, DecodedRows)
+        for index, outcome in enumerate(result.outcomes):
+            arrival.add(
+                ordinal,
+                position,
+                "row",
+                index,
+                outcome,
+                _row_finality(batch.frame_type, outcome),
+            )
+
+
+def _holds_blank(leaves: Iterable[Leaf]) -> bool:
+    """Return whether a leaf holds a node of tag 2, a blank node (P7 3.8, finality)."""
+    return any(isinstance(node, BlankPair) for leaf in leaves for node in leaf)
+
+
+def _suppression_leaves(entry: SuppressionEntry) -> tuple[Leaf, ...]:
+    """Return the leaves a suppression entry names (P3, "The hiding rule")."""
+    target = entry.target
+    if isinstance(target, Binding):
+        return (target.term,)
+    if isinstance(target, LineTarget):
+        graph = () if target.graph is None else (target.graph,)
+        return (*target.terms, *graph)
+    if isinstance(target, BlobReference):
+        return ()
+    return (target,)
+
+
+def _collect_record_items(
+    arrival: ArrivalCollector, segments: dict[int, _SegmentContent]
+) -> None:
+    """Record the binding and entry items of the folded record frames (P7 3.8)."""
+    for ordinal, segment in segments.items():
+        for frame in segment.records:
+            position = frame.location.position
+            entries: Sequence[Binding | SuppressionEntry] = frame.entries
+            for index, entry in enumerate(entries):
+                if isinstance(entry, Binding):
+                    finality = (
+                        ("name", "referent", "hiding")
+                        if _holds_blank((entry.term,))
+                        else ("referent", "hiding")
+                    )
+                    arrival.add(ordinal, position, "binding", index, "folded", finality)
+                else:
+                    named = _holds_blank(_suppression_leaves(entry))
+                    arrival.add(
+                        ordinal,
+                        position,
+                        "entry",
+                        index,
+                        "folded",
+                        ("name",) if named else None,
+                    )
+
+
+def _collect_blob_items(
+    arrival: ArrivalCollector,
+    segments: dict[int, _SegmentContent],
+    blob_segments: Sequence[BlobSegment | None],
+) -> None:
+    """Record the declaration, unit and claim items of a segment (P7 3.8)."""
+    for ordinal, segment in segments.items():
+        rebuilt = blob_segments[ordinal]
+        values = _value_members(segment)
+        # A recipe's units stand in the chunk frames it uses, collected as they arrive;
+        # other declarations deliver their unit at their own position.
+        recipe_positions = {
+            frame.position
+            for frame in arrival.segments[ordinal].frames
+            if frame.frame_type == _RECIPE_FRAME
+        }
+        if rebuilt is not None:
+            for declaration in rebuilt.declarations:
+                location = declaration.location
+                member_index = 0 if location.member is None else location.member
+                if (
+                    declaration.state == "complete"
+                    and location.position not in recipe_positions
+                    and (
+                        location.position,
+                        member_index,
+                    )
+                    not in values
+                ):
+                    arrival.add(
+                        ordinal, location.position, "unit", member_index, "folded"
+                    )
+        for position, content in segment.blobs:
+            if isinstance(content, ExternalBlob):
+                _collect_member(arrival, ordinal, position, 0, None)
+            elif isinstance(content, PackMember):
+                _collect_member(arrival, ordinal, position, 0, content)
+            else:
+                for index, member in enumerate(content):
+                    _collect_member(arrival, ordinal, position, index, member)
+        for position in segment.checked:
+            for code in _CHECKED_CLAIMS:
+                arrival.add(ordinal, position, "index_claim", code, "unverified")
+
+
+def _value_members(segment: _SegmentContent) -> set[tuple[int, int]]:
+    """Return the (position, index) of each member of a value frame (P4 `value`)."""
+    found: set[tuple[int, int]] = set()
+    for position, content in segment.blobs:
+        if isinstance(content, PackMember) and content.kind is MemberKind.VALUE:
+            found.add((position, 0))
+        elif isinstance(content, tuple):
+            for index, member in enumerate(content):
+                if member.kind is MemberKind.VALUE:
+                    found.add((position, index))
+    return found
+
+
+_RECIPE_FRAME = 10
+
+# The claims of an index that a reader with the access forward compares are 1 and 5; the
+# others are its arrival items (P2, index_claim).
+_CHECKED_CLAIMS = (2, 3, 4, 6, 7)
+
+
+def _collect_member(
+    arrival: ArrivalCollector,
+    ordinal: int,
+    position: int,
+    index: int,
+    member: PackMember | None,
+) -> None:
+    """Record the items of one blob declaration or member (P7 3.8, P4)."""
+    if member is None:
+        arrival.add(
+            ordinal, position, "declaration", index, "folded", ("blob_entry", "hiding")
+        )
+        return
+    if member.kind is MemberKind.CHUNK:
+        arrival.add(ordinal, position, "unit", index, "folded")
+    elif member.kind is MemberKind.VALUE:
+        arrival.add(ordinal, position, "declaration", index, "folded")
+    else:
+        arrival.add(
+            ordinal, position, "declaration", index, "folded", ("blob_entry", "hiding")
+        )
+
+
+def _row_finality(frame_type: int, status: str) -> tuple[str, ...] | None:
+    """Return the open kinds of a row (P7 3.8 table of finality), None when settled."""
+    if status not in ("folded", "by_reference"):
+        return None
+    if frame_type in (2, 3):
+        return ("hiding",)
+    if frame_type == 4:
+        return ("count", "hiding")
+    if frame_type == 5:
+        return ("empty_graph", "hiding")
+    return None
+
+
 def _fold_graph(
     graphs: Iterable[tuple[int, list[_GraphAt]]],
     blob_read: BlobRead,
@@ -886,6 +1209,7 @@ def _fold_graph(
     prefix: _StatePrefix | None = None,
     *,
     own: bool = False,
+    arrival: ArrivalCollector | None = None,
 ) -> _GraphResult | None:
     pool = TermPool()
     lines = LineFold()
@@ -915,6 +1239,10 @@ def _fold_graph(
             )
             if result is None:
                 continue
+            if arrival is not None and prefix is None and not own:
+                _collect_graph_items(
+                    arrival, ordinal, event.position, event.frame, result
+                )
             if prefix is None and findings is not None:
                 findings.extend(
                     ContentFinding(ordinal, event.position, code)
@@ -1020,6 +1348,12 @@ def _blank_origins(
                     ref = dictionary.resolved_id(local)
                     if ref is not None:
                         yield BlankOrigin(ref, event.position)
+
+
+# The findings of the record fold that `R16` makes at the frame under `forward`; the
+# others resolve a referent, match an entry or anchor a binding, which is `R17` and is
+# not run (P7 3.7, STEPS BY ACCESS).
+_FORWARD_RECORD_FINDINGS = frozenset(("forward_reference", "opaque_term"))
 
 
 _COUNTED_FINDINGS = {
@@ -1279,8 +1613,56 @@ def read_content(
     holds_reference_encoder: bool = False,
     budget: WorkBudget | None = None,
     sealing_input: SealingInput | None = None,
+    reader_registry: int = 2,
+) -> ContentRead | BudgetRefusal | Cancelled:
+    """Read wire bytes and fold the supported graph and blob content.
+
+    Return the read's `ContentRead`, or the `read_stopped` that ends it (P7 1.1, 2.2):
+    the `BudgetRefusal` of a debit that its credit cannot cover, or `Cancelled` when the
+    caller's signal is observed. A stopped read has no `ContentRead`. The other
+    arguments and their errors are those of `_read_content_raising`.
+    """
+    try:
+        return _read_content_raising(
+            data,
+            capacity,
+            trusted_keys=trusted_keys,
+            held_keys=held_keys,
+            first_and_second=first_and_second,
+            holds_reference_encoder=holds_reference_encoder,
+            budget=budget,
+            sealing_input=sealing_input,
+            reader_registry=reader_registry,
+        )
+    except BudgetExhausted as exhausted:
+        return exhausted.refusal
+    except ReadCancelled:
+        return Cancelled()
+
+
+def _read_content_raising(
+    data: bytes,
+    capacity: ContentCapacity = _DEFAULT_CAPACITY,
+    *,
+    trusted_keys: Iterable[bytes] = (),
+    held_keys: Iterable[HeldKey] = (),
+    first_and_second: bool = True,
+    holds_reference_encoder: bool = False,
+    budget: WorkBudget | None = None,
+    sealing_input: SealingInput | None = None,
+    reader_registry: int = 2,
+    arrival: ArrivalCollector | None = None,
 ) -> ContentRead:
     """Read wire bytes and fold the supported graph and blob content.
+
+    `reader_registry` is the registry version the reader implements (P1 2.7): the
+    content is interpreted at that version, whatever the header of a segment declares.
+    A header above it is case (b): its values above the reader's version are judged
+    as unknown values (P1 3.3) and no sealed frame is opened.
+
+    Raise `BudgetExhausted` at a failed debit and `ReadCancelled` at an observed signal.
+    The callers inside the engine that propagate those exceptions use this function;
+    `read_content` is the public form that returns them.
 
     ``trusted_keys`` and ``held_keys`` are the caller's typed verifier inputs of P6
     3.3, as the caller offers them. The read canonicalizes them under the schedule of
@@ -1314,8 +1696,13 @@ def read_content(
     reports ``verified`` or ``failed`` (the ``differs`` of P7 4.4).
 
     Raises ``ValueError`` when ``holds_reference_encoder`` is true and this runtime
-    does not run the reference encoder of P7 4.4.
+    does not run the reference encoder of P7 4.4, and ``NotImplementedError`` when the
+    ``access`` of ``capacity`` is ``sparse``, which is not implemented: no partial
+    result is returned for it. The access ``forward`` runs the steps of P7 3.7.
     """
+    if capacity.access is Access.SPARSE:
+        raise NotImplementedError(_ACCESS_NOT_IMPLEMENTED[capacity.access])
+    forward = capacity.access is Access.FORWARD
     if holds_reference_encoder and not reference_encoder_available():
         raise ValueError(
             "holds_reference_encoder requires the reference encoder of P7 4.4: "
@@ -1337,7 +1724,10 @@ def read_content(
         decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
         decoded_bytes_per_read=capacity.decoded_bytes_per_read,
         first_and_second=first_and_second,
+        _reader_registry=reader_registry,
     )
+    if arrival is not None:
+        arrival.segments = wire.segments
     lineages = check_lineages(wire.segments)
     formed = FormedBudget(capacity.formed_bytes_per_read)
     blob_read = BlobRead(capacity.rebuilt_bytes_per_read)
@@ -1395,7 +1785,9 @@ def read_content(
             budget=budget,
             sealing=sealing,
             failed_openings=failed_openings,
+            payload_budget=wire.payload_budget,
             decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
+            _reader_registry=reader_registry,
         )
         findings.extend(
             ContentFinding(
@@ -1407,6 +1799,7 @@ def read_content(
                 note.offset,
                 note.length,
                 step=_SEALED_FINDING_STEP,
+                subject=note.subject,
             )
             for note in opened.findings
         )
@@ -1422,12 +1815,17 @@ def read_content(
             last_commit,
             findings,
             opened,
+            reader_registry,
+            forward=forward,
+        )
+        findings.extend(
+            _judge_member_indexes(ordinal, segment, opened, segment_content)
         )
         opaque_reasons.update(
             ((ordinal, position), reason)
             for position, reason in segment_content.opaque_reasons.items()
         )
-        registry = opener.header.registry_version
+        registry = min(opener.header.registry_version, reader_registry)
         budget.boundary()
         authenticity = authenticate_segment(
             opener.identifier,
@@ -1488,7 +1886,10 @@ def read_content(
             run_is_usable = first_ineligible is None
         segments[ordinal] = segment_content
         rebuilt = blob_read.fold_segment(
-            ordinal, segment_content.blobs, algorithm=opener.header.hash_algorithm
+            ordinal,
+            segment_content.blobs,
+            algorithm=opener.header.hash_algorithm,
+            sealed_positions=frozenset(opened.inner),
         )
         blob_segments.append(rebuilt)
         findings.extend(
@@ -1501,7 +1902,11 @@ def read_content(
             )
             for note in rebuilt.findings
         )
-        if wire.item_limit_offset is None:
+        if forward:
+            # P7 3.7: no own labelling, no canonical check and no index statistics.
+            if _claims_canonical(segment):
+                canonical_reports[ordinal] = ACCESS_NOT_CHECKED
+        elif wire.item_limit_offset is None:
             budget.boundary()
             report, canonical = _own_labelling(
                 wire,
@@ -1601,9 +2006,10 @@ def read_content(
         (record for segment in segments.values() for record in segment.records),
         len(declarations),
     )
-    file_size_admitted = True
+    file_size_admitted = not forward
     try:
-        labelling_budget.check_size(file_size)
+        if file_size_admitted:
+            labelling_budget.check_size(file_size)
     except FoldLabellingRefused as exc:
         findings.append(ContentFinding(None, None, "labelling_refused", exc.reason))
         file_size_admitted = False
@@ -1613,6 +2019,7 @@ def read_content(
         blob_read,
         cache,
         findings,
+        arrival=arrival,
     )
     assert graph is not None
     blobs = blob_set(declarations)
@@ -1680,7 +2087,11 @@ def read_content(
             note.location.segment, note.location.position, note.code, note.reason
         )
         for note in records.findings
+        if not forward or note.code in _FORWARD_RECORD_FINDINGS
     )
+    if arrival is not None:
+        _collect_record_items(arrival, segments)
+        _collect_blob_items(arrival, segments, blob_segments)
     budget.boundary()
     labelled = (
         _label_fold(labelling_budget, file_size, graph, records, blobs, findings, None)

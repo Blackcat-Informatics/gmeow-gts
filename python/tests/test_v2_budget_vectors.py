@@ -27,15 +27,14 @@ from gts.v2.budget import (
     CRYPTOGRAPHIC,
     LABELLING,
     UINT_MAX,
-    BudgetExhausted,
     BudgetRefusal,
+    Cancelled,
     Debit,
-    ReadCancelled,
     WorkBudget,
     first_refusal,
     sort_charge,
 )
-from gts.v2.content import ContentCapacity, read_content
+from gts.v2.content import ContentCapacity, ContentRead, read_content
 from gts.v2.conversion import convert
 from gts.v2.sealed import (
     RecipientKey,
@@ -328,13 +327,12 @@ def test_the_key_inputs_are_charged_before_the_first_file_byte(
     file_reads: list[bytes],
 ) -> None:
     raw = (_CORPUS / "P7" / "read__budget__signature.bin").read_bytes()
-    with pytest.raises(BudgetExhausted) as stop:
-        read_content(
-            raw,
-            ContentCapacity(cryptographic_units=21),
-            held_keys=[_held_key()],
-        )
-    assert stop.value.refusal == BudgetRefusal(CRYPTOGRAPHIC, 9)
+    stopped = read_content(
+        raw,
+        ContentCapacity(cryptographic_units=21),
+        held_keys=[_held_key()],
+    )
+    assert stopped == BudgetRefusal(CRYPTOGRAPHIC, 9)
     assert file_reads == []
 
 
@@ -363,13 +361,12 @@ def test_a_hostile_large_entry_is_refused_without_encoding_or_copying_it(
         if list_name == "trusted_keys"
         else HeldKey(bytes(32), 1, _Hostile(b""))
     )
-    with pytest.raises(BudgetExhausted) as stop:
-        read_content(
-            b"",
-            ContentCapacity(cryptographic_units=1 << 30),
-            **{list_name: [entry]},
-        )
-    assert stop.value.refusal == BudgetRefusal(CRYPTOGRAPHIC, 9)
+    stopped = read_content(
+        b"",
+        ContentCapacity(cryptographic_units=1 << 30),
+        **{list_name: [entry]},
+    )
+    assert stopped == BudgetRefusal(CRYPTOGRAPHIC, 9)
     assert file_reads == []
 
 
@@ -388,16 +385,15 @@ class _Signal:
         return self.at is not None and self.observations >= self.at
 
 
-def _read_signalled(raw: bytes, signal: _Signal) -> None:
+def _read_signalled(raw: bytes, signal: _Signal) -> ContentRead | Cancelled:
     budget = WorkBudget(UINT_MAX, UINT_MAX, cancelled=signal, record=True)
-    read_content(raw, ContentCapacity(), budget=budget)
+    return read_content(raw, ContentCapacity(), budget=budget)
 
 
 def test_a_signal_before_tag_9_ends_the_read_before_the_file(
     file_reads: list[bytes],
 ) -> None:
-    with pytest.raises(ReadCancelled):
-        _read_signalled(b"", _Signal(at=1))
+    assert _read_signalled(b"", _Signal(at=1)) == Cancelled()
     assert file_reads == []
 
 
@@ -406,10 +402,9 @@ def test_a_signal_at_the_boundary_after_an_empty_tag_9_ends_the_read(
 ) -> None:
     # Empty lists: the boundary before tag 9, the two ordering debits of zero units,
     # then the boundary between tag 9 and the first file byte, which debits nothing.
-    with pytest.raises(ReadCancelled):
-        _read_signalled(b"", _Signal(at=4))
+    assert _read_signalled(b"", _Signal(at=4)) == Cancelled()
     assert file_reads == []
-    _read_signalled(b"", _Signal())
+    assert isinstance(_read_signalled(b"", _Signal()), ContentRead)
     assert file_reads == [b""]
 
 
@@ -418,6 +413,5 @@ def test_a_signal_at_a_stage_boundary_with_no_debit_ends_the_read(
 ) -> None:
     # An empty input makes no debit after tag 9; only its stage boundaries observe.
     signal = _Signal(after_file=file_reads)
-    with pytest.raises(ReadCancelled):
-        _read_signalled(b"", signal)
+    assert _read_signalled(b"", signal) == Cancelled()
     assert file_reads == [b""]

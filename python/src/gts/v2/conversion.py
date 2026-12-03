@@ -19,7 +19,7 @@ from .budget import (
     ReadCancelled,
     WorkBudget,
 )
-from .content import ContentCapacity, ContentRead, read_content
+from .content import ContentCapacity, ContentRead, _read_content_raising
 from .conversion_fold import ConversionStop
 from .items import DamagedRegion
 from .reader import WireSegment
@@ -129,7 +129,7 @@ def _read_result(
     data: bytes, capacity: ConversionCapacity, budget: WorkBudget | None = None
 ) -> ResultRead:
     """Project the independent reader's observations for P9 result admission."""
-    read = read_content(
+    read = _read_content_raising(
         data,
         ContentCapacity(
             stored_bytes_per_frame=capacity.stored_bytes_per_frame,

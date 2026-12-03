@@ -1,16 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-"""The findings of a sealed frame's opening, read against the P8 corpus (P8 3.4, 9.4).
+"""The findings of a sealed frame's opening, read against the P8 corpus (P8 3.4, 8.3).
 
 Each case reads one P8 vector with its sealing input and its verifier inputs through the
 production reader. The `file` record (element 6 of `read_result`, P7 1.1) must equal the
-file result of that read. The vectors below name the findings `segment_key_not_held`,
-`unwrap_failed`, `key_conflict` and `seal_failed`, and the segments whose sealed frames
-open or stay opaque, and `p8-inner-count-and-decode` the damage of a compressed inner
-payload. The vectors `p8-wrap-conflict` and `p8-wrap-kat` are not listed:
-they also name `index_claim_failed` for the sealed member index (P8 8.3), which the
-reader does not yet judge.
+file result of that read. The vectors cover the findings `segment_key_not_held`,
+`unwrap_failed`, `key_conflict`, `seal_failed`, `seal_scope_violated`, the
+`malformed_value` of the sealed frame's content, the layout and claims of the sealed
+member index, and the damage of a compressed inner payload.
 """
 
 from __future__ import annotations
@@ -41,13 +39,60 @@ _CAPACITY_FIELDS = (
     "labelled_bytes_per_read",
 )
 _VECTORS = (
-    "p8-recipient-conflict",
-    "p8-wrap-trial-order",
-    "p8-state-sealed-blob",
-    "p8-audiences",
-    "p8-committing-ciphertext",
     "p8-16.5-mutations",
+    "p8-aead",
+    "p8-audiences",
+    "p8-audiences-suppress",
+    "p8-commitment",
+    "p8-committing-ciphertext",
+    "p8-context",
+    "p8-continue",
+    "p8-failed-openings",
+    "p8-failed-openings-order",
+    "p8-failed-openings-storage",
+    "p8-index-out-of-range",
+    "p8-inner-count",
     "p8-inner-count-and-decode",
+    "p8-inner-count-and-digest",
+    "p8-inner-external-length",
+    "p8-inner-grammar",
+    "p8-inner-payload",
+    "p8-inner-precedence",
+    "p8-inner-type",
+    "p8-input-duplicate",
+    "p8-input-mismatch",
+    "p8-keys-context",
+    "p8-layout-pass",
+    "p8-members",
+    "p8-members-grammar",
+    "p8-members-layout-empty",
+    "p8-members-layout-misplaced",
+    "p8-members-layout-missing-small",
+    "p8-members-lookup",
+    "p8-members-order",
+    "p8-ordinal",
+    "p8-padding",
+    "p8-private-dictionary",
+    "p8-recipient-conflict",
+    "p8-seal-kat",
+    "p8-seal-kat-keyless",
+    "p8-seal-scope",
+    "p8-sealed-pack",
+    "p8-sealed-pack-charge",
+    "p8-sealed-storage",
+    "p8-segment-lift",
+    "p8-state-sealed-blob",
+    "p8-two-audiences",
+    "p8-two-keys",
+    "p8-wrap-conflict",
+    "p8-wrap-kat",
+    "p8-wrap-order",
+    "p8-wrap-partial",
+    "p8-wrap-tamper",
+    "p8-wrap-trial-order",
+    "p8-writer-layout",
+    "sealed-inner-newer-value",
+    "sealed-inner-newer-value-terms",
 )
 
 

@@ -11,7 +11,7 @@ from typing import Literal
 import cbor2
 from blake3 import blake3
 
-from .content import ContentCapacity, ContentRead, read_content
+from .content import ContentCapacity, ContentRead, _read_content_raising
 from .read_encoding import encode_file
 from .signatures import HeldKey
 from .typed_file import file_result
@@ -169,7 +169,7 @@ def evaluate_secure_acceptance(
 
     try:
         read_capacity = ContentCapacity() if capacity is None else capacity
-        read = read_content(
+        read = _read_content_raising(
             data,
             read_capacity,
             trusted_keys=trusted_keys,

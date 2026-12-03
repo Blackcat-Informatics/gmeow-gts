@@ -16,9 +16,6 @@ from .resync import RESYNC_MAX
 
 _PARITY = 16
 _REGISTRY_VERSION = 1
-# The highest registry version this reader folds (P8 is registry version 2). A segment
-# that declares a higher version is `unsupported_registry_version`.
-_READER_REGISTRY_VERSION = 2
 
 # The finding codes of registry version 1 (P2, 5.1).
 FINDING_CODES = {
@@ -76,6 +73,7 @@ FINDING_CODES = {
     "unwrap_failed": 50,
     "key_conflict": 51,
     "seal_failed": 52,
+    "seal_scope_violated": 53,
 }
 
 # The reasons of registry version 1 (P2, 6.1).
@@ -173,6 +171,9 @@ REASON_CODES = {
     "refusal_weight": 91,
     "refusal_term_node": 92,
     # The reasons of registry version 2 that a sealed frame's opening gives (P8 3.5)
+    "padding": 93,
+    "sealed_ordinal": 94,
+    "sealed_members": 95,
     "failed_openings": 96,
     "aead": 97,
     "commitment": 98,
@@ -236,6 +237,8 @@ _STEPS = {
     "binding_unanchored": 17,
     "labelling_refused": 18,
     "index_claim_failed": 19,
+    # P8 3.4: a clear frame that names a unit only sealed packs hold (P8-42, CONTENT).
+    "seal_scope_violated": 11,
     "signature_invalid": 20,
     "signature_unverified": 20,
     "profile_violation": 21,
@@ -368,7 +371,11 @@ def finding_record(
         offset,
         length,
         finding.count,
-        subject=_subject(read, finding.segment, finding),
+        subject=(
+            finding.subject
+            if finding.subject is not None
+            else _subject(read, finding.segment, finding)
+        ),
         step=(
             _step(finding.code, finding.reason)
             if finding.step is None
@@ -550,7 +557,7 @@ def segment_findings(read: ContentRead, segment: int) -> tuple[FindingRecord, ..
     found: list[FindingRecord] = []
     opener = wire.opener.value
     if not isinstance(opener, WireError):
-        if opener.header.registry_version > _READER_REGISTRY_VERSION:
+        if opener.header.registry_version > read.wire.reader_registry:
             found.append(
                 FindingRecord(
                     FINDING_CODES["unsupported_registry_version"],
