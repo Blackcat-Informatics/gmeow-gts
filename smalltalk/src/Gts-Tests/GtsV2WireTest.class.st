@@ -1064,7 +1064,11 @@ GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
 			| input fixture |
 			input := self nestingInput: name, '.bin'.
 			fixture := STONJSON fromString: ('/workspace/vectors/v2/P1/', name, '.json') asFileReference contents.
-			self assert: (fixture at: 'cases') size = 2 description: name.
+			"A code that only version 3 registers is read by the reader of version 3 alone."
+			self
+				assert: (fixture at: 'cases') size
+					= (name = 'nesting-precedence-shallow-v3-graph-tag-typed-failure' ifTrue: [ 1 ] ifFalse: [ 2 ])
+				description: name.
 			(fixture at: 'cases') do: [ :entry |
 				| version events frames report file frame expected reason |
 				version := (entry at: 'read') at: 'registry_version'.
