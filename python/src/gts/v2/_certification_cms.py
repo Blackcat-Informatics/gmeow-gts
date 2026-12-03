@@ -5,10 +5,11 @@
 from __future__ import annotations
 
 import subprocess
+from bisect import bisect_left
 from calendar import timegm
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from functools import wraps
 from hashlib import sha512, shake_256
 from pathlib import Path
@@ -48,6 +49,45 @@ _RSA_DIGEST = {
 _NULL = b"\x05\x00"
 type Infrastructure = frozenset[tuple[str, str]]
 
+# The IERS dates below are the first UTC midnights after positive leaps.
+# Store the preceding POSIX second as the anchor of each insertion.
+# The initial offset on 1972-01-01 is a baseline. CGPM Resolution 5 (2026)
+# establishes continuous UTC from 2027-05-20.
+# https://www.bipm.org/en/cgpm-2026/resolution-5
+# https://data.iana.org/time-zones/tzdb-2026f/leap-seconds.list
+_LEAP_ANCHORS = tuple(
+    datetime(year, month, 1, tzinfo=UTC) - timedelta(seconds=1)
+    for year, month in (
+        (1972, 7),
+        (1973, 1),
+        (1974, 1),
+        (1975, 1),
+        (1976, 1),
+        (1977, 1),
+        (1978, 1),
+        (1979, 1),
+        (1980, 1),
+        (1981, 7),
+        (1982, 7),
+        (1983, 7),
+        (1985, 7),
+        (1988, 1),
+        (1990, 1),
+        (1991, 1),
+        (1992, 7),
+        (1993, 7),
+        (1994, 7),
+        (1996, 1),
+        (1997, 7),
+        (1999, 1),
+        (2006, 1),
+        (2009, 1),
+        (2012, 7),
+        (2015, 7),
+        (2017, 1),
+    )
+)
+
 
 class CertificationRevoked(CertificationUntrusted):
     """Authenticated new status revokes a leaf at its predecessor's time."""
@@ -55,9 +95,14 @@ class CertificationRevoked(CertificationUntrusted):
 
 @dataclass(frozen=True, order=True)
 class CertificationTime:
-    """A whole UTC second and its canonical decimal fraction, at DER precision."""
+    """A UTC instant at DER precision.
+
+    During an insertion, `second` holds the preceding POSIX second and
+    `leap_second` places the instant after all fractions of that second.
+    """
 
     second: datetime
+    leap_second: bool = field(default=False, kw_only=True)
     fraction: bytes = b""
 
     def __post_init__(self) -> None:
@@ -67,6 +112,8 @@ class CertificationTime:
             not self.fraction.isdigit() or self.fraction.endswith(b"0")
         ):
             raise ValueError("noncanonical certification time fraction")
+        if self.leap_second and self.second not in _LEAP_ANCHORS:
+            raise ValueError("no UTC leap second at this instant")
 
     @classmethod
     def from_datetime(cls, clock: datetime) -> CertificationTime:
@@ -89,23 +136,34 @@ class CertificationTime:
         ):
             raise CertificationError("noncanonical RFC 3161 generation time")
         try:
+            seconds = int(fixed[12:14])
             second = datetime(
                 int(fixed[:4]),
                 int(fixed[4:6]),
                 int(fixed[6:8]),
                 int(fixed[8:10]),
                 int(fixed[10:12]),
-                int(fixed[12:14]),
+                59 if seconds == 60 else seconds,
                 tzinfo=UTC,
             )
-            return cls(second, fraction)
+            return cls(second, fraction, leap_second=seconds == 60)
         except ValueError as exc:
             raise CertificationError("invalid RFC 3161 generation time") from exc
 
     def isoformat(self) -> str:
         date = self.second.replace(tzinfo=None).isoformat()
+        if self.leap_second:
+            date = date[:-2] + "60"
         digits = "." + self.fraction.decode("ascii") if self.fraction else ""
         return f"{date}{digits}+00:00"
+
+    def _elapsed_whole_seconds(self, since: datetime) -> int:
+        """Count whole UTC seconds from a CRL's whole-second issuance time."""
+        delta = self.second - since
+        insertions = bisect_left(_LEAP_ANCHORS, self.second) - bisect_left(
+            _LEAP_ANCHORS, since
+        )
+        return delta.days * 86400 + delta.seconds + insertions + self.leap_second
 
 
 @dataclass(frozen=True)
@@ -497,8 +555,7 @@ def _status_at(
     until = status.next_update_utc
     if issued > when or until is None or when >= CertificationTime.from_datetime(until):
         raise CertificationUntrusted("CRL outside its validity interval")
-    elapsed = when.second - issued.second
-    seconds = elapsed.days * 86400 + elapsed.seconds
+    seconds = when._elapsed_whole_seconds(issued.second)
     if seconds > age or (seconds == age and when.fraction):
         raise CertificationUntrusted("CRL older than the permitted maximum")
     if previous is not None and issued <= previous:
@@ -704,6 +761,18 @@ class OpenSSLVerification:
     ) -> tuple[list[str], Infrastructure]:
         auth.require_grant(when, sequence)
         leaf = x509.load_der_x509_certificate(auth.certificate)
+        issuer = x509.load_der_x509_certificate(auth.issuer)
+        # OpenSSL's -attime accepts only a POSIX second. Enforce the exact
+        # instant for both pinned certificates before handing off the path.
+        for certificate in (leaf, issuer):
+            if not (
+                CertificationTime.from_datetime(certificate.not_valid_before_utc)
+                <= when
+                <= CertificationTime.from_datetime(certificate.not_valid_after_utc)
+            ):
+                raise CertificationUntrusted(
+                    "certificate outside its validity interval"
+                )
         try:
             if leaf.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
                 raise CertificationUntrusted("signing authority must be an end entity")

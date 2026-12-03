@@ -155,12 +155,9 @@ def _check_opener(raw: bytes) -> None:
     if raw.startswith(b"\x87\x01"):
         decode_header(raw)
     elif raw.startswith(b"\x8b\x05"):
-        opener = decode_resync(raw)
-        if (
-            opener.identifier is not None
-            and opener.identifier != opener.stored_identifier
-        ):
-            raise CertificationError("resync identifier mismatch")
+        # P1-92 judges a walked opener by its grammar. Only recovery scanning
+        # requires its stored identifier to match.
+        decode_resync(raw)
     else:
         raise CertificationError("expected a generation 2 segment opener")
 
