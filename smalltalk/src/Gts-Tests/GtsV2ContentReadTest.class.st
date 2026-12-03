@@ -45,8 +45,8 @@ GtsV2ContentReadTest >> testP2FindingReadResultsAreRebuiltExceptTheRecordedGaps 
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP5ReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P5: index claims, parity, recovery and proofs of the whole access, the closing index compared with the labelling of the own fold. The entries listed are the gaps of the reader: index claims of a segment above the reader's registry version, and the anchored count of an ill-typed identifier."
-	self assertPart: 'P5' failsOnlyIn: #( 'index-after-stop.json' 'range-ill-typed-identifier.json' 'recover-header.json' )
+	"P5: index claims, parity, recovery and proofs of the whole access, the closing index compared with the labelling of the own fold. The entries listed are the gaps of the reader: index claims of a segment above the reader's registry version."
+	self assertPart: 'P5' failsOnlyIn: #( 'index-after-stop.json' 'recover-header.json' )
 ]
 
 { #category : #tests }
