@@ -3,17 +3,23 @@
 Class {
 	#name : #GtsV2SignatureChecks,
 	#superclass : #Object,
-	#instVars : [ 'heldKeys', 'ed25519' ],
+	#instVars : [ 'heldKeys', 'ed25519', 'work' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #'instance creation' }
 GtsV2SignatureChecks class >> held: entries [
-	^ self new initializeHeld: entries
+	^ self held: entries work: GtsV2WorkBudget unlimited
+]
+
+{ #category : #'instance creation' }
+GtsV2SignatureChecks class >> held: entries work: work [
+	^ self new initializeHeld: entries work: work
 ]
 
 { #category : #initialization }
-GtsV2SignatureChecks >> initializeHeld: entries [
+GtsV2SignatureChecks >> initializeHeld: entries work: aWorkBudget [
+	work := aWorkBudget.
 	heldKeys := Dictionary new.
 	entries do: [ :entry |
 		| kid algorithm key candidates existing |
@@ -22,6 +28,11 @@ GtsV2SignatureChecks >> initializeHeld: entries [
 		algorithm := entry second.
 		key := entry third.
 		candidates := heldKeys at: kid ifAbsentPut: [ Dictionary new ].
+		(#(1 2) includes: algorithm) ifTrue: [
+			"The reader hashes the key of a performed algorithm only; its derivation is debited first."
+			work debit: GtsV2WorkBudget cryptographicResource
+				stage: GtsV2WorkBudget keyInputValidationStage item: 'held_key_identifier'
+				units: (GtsV2WorkBudget keyIdentifierCharge: algorithm) + (GtsV2WorkBudget blocks: key size) ].
 		(self keyId: key algorithm: algorithm) = kid ifTrue: [
 			existing := candidates at: algorithm ifAbsent: [ nil ].
 			(existing isNil or: [ self key: key precedes: existing ]) ifTrue: [
@@ -64,6 +75,9 @@ GtsV2SignatureChecks >> reasonFor: value algorithm: algorithm keyId: kid header:
 	(key size = keyLength and: [ value end - start = signatureLength ]) ifFalse: [ ^ 'value_length' ].
 	message := GtsBlake3 deriveWith: 'gts2 signature subject' bytes:
 		(GtsCborWriter encode: { algorithm. kid. header. frame }).
+	work debit: GtsV2WorkBudget cryptographicResource
+		stage: GtsV2WorkBudget signatureVerificationStage item: 'signature'
+		units: (GtsV2WorkBudget signatureCharge: algorithm) + (GtsV2WorkBudget blocks: message size).
 	signature := value bytesStartingAt: start.
 	algorithm = 1 ifTrue: [ ^ ed25519 failureFor: signature message: message publicKey: key ].
 	^ self compositeFailureFor: signature message: message publicKey: key

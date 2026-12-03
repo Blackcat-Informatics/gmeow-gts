@@ -1,0 +1,232 @@
+"SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0"
+
+Class {
+	#name : #GtsV2FileResult,
+	#superclass : #Object,
+	#instVars : [ 'report', 'labelling', 'visibility', 'canonicalFeed' ],
+	#category : #'Gts-Core'
+}
+
+{ #category : #'instance creation' }
+GtsV2FileResult class >> from: aWireFindings labelling: aLabellingSource [
+	^ self new setReport: aWireFindings labelling: aLabellingSource
+]
+
+{ #category : #'instance creation' }
+GtsV2FileResult class >> from: aWireFindings labelling: aLabellingSource canonicalFeed: aFeed [
+	^ (self from: aWireFindings labelling: aLabellingSource) setCanonicalFeed: aFeed
+]
+
+{ #category : #initialization }
+GtsV2FileResult >> setCanonicalFeed: aFeed [
+	canonicalFeed := aFeed
+]
+
+{ #category : #initialization }
+GtsV2FileResult >> setReport: aWireFindings labelling: aLabellingSource [
+	report := aWireFindings.
+	labelling := aLabellingSource.
+	^ self
+]
+
+{ #category : #assembling }
+GtsV2FileResult >> record [
+	"The second-generation file_result of P7 1.1 as nested arrays, ready for GtsCborWriter."
+	| segments fileOutcome |
+	segments := (0 to: report segmentCount - 1) collect: [ :ordinal | self segmentAt: ordinal ].
+	visibility := self visibilityOf: segments.
+	fileOutcome := self fileLabelling: segments.
+	report work boundary.
+	labelling flushCanonical.
+	report work boundary.
+	^ { 2. segments. self fileFindingsWith: fileOutcome.
+		fileOutcome ifNil: [ #(1) ] ifNotNil: [ fileOutcome digestOption ].
+		visibility. report fileEnd. report wireLeftOut }
+]
+
+{ #category : #private }
+GtsV2FileResult >> fileLabelling: segments [
+	"A file with no segment has no fold to label (P7 1.2, content_digest)."
+	(segments isEmpty or: [ report fileEnd = 7 ]) ifTrue: [ ^ nil ].
+	^ labelling outcomeOfFile
+]
+
+{ #category : #private }
+GtsV2FileResult >> fileFindingsWith: outcome [
+	| findings |
+	findings := report fileFindings.
+	outcome ifNil: [ ^ findings ].
+	^ report orderedFindings: findings , outcome findings
+]
+
+{ #category : #private }
+GtsV2FileResult >> visibilityOf: segments [
+	"P3, the visible dataset and visibility: the suppress frames that the fold does not fold or that no authenticating signature covers, and the sealed frames that stay unopened."
+	| unfolded unopened unauthenticated |
+	unfolded := unopened := unauthenticated := 0.
+	segments do: [ :segment |
+		| ordinal authenticated |
+		ordinal := segment first.
+		authenticated := report segmentFact: #authenticatedOffsets at: ordinal.
+		(segment at: 17) do: [ :frame |
+			| type opaque |
+			type := frame fourth size = 2 ifTrue: [ frame fourth second ].
+			opaque := frame ninth first = 3.
+			type = 7 ifTrue: [
+				opaque
+					ifTrue: [ unfolded := unfolded + 1 ]
+					ifFalse: [ (authenticated includes: frame second) ifFalse: [ unauthenticated := unauthenticated + 1 ] ] ].
+			(type = 18 and: [ opaque and: [ segment sixth second >= 2 ] ]) ifTrue: [ unopened := unopened + 1 ] ] ].
+	unopened := report unopenedSealedCount ifNil: [ unopened ].
+	^ (unfolded = 0 and: [ unopened = 0 ])
+		ifTrue: [ { 1. unauthenticated } ]
+		ifFalse: [ { 2. unfolded. unopened. unauthenticated } ]
+]
+
+{ #category : #private }
+GtsV2FileResult >> labelledOutcomeOf: ordinal [
+	"The item limit stops the read before any fold is labelled: the segment has no digest and no labelling finding (P7 1.2)."
+	^ report fileEnd = 7
+		ifTrue: [ canonicalFeed ifNotNil: [ GtsV2LabellingOutcome digest: nil findings: #() ] ]
+		ifFalse: [ labelling outcomeOfSegment: ordinal ]
+]
+
+{ #category : #private }
+GtsV2FileResult >> segmentAt: ordinal [
+	| opener range readable authentication frames findings outcome |
+	opener := report openerFieldsAt: ordinal.
+	range := report segmentRangeAt: ordinal.
+	readable := opener second size = 2.
+	authentication := report authenticationAt: ordinal.
+	outcome := readable ifTrue: [ self labelledOutcomeOf: ordinal ].
+	(outcome notNil and: [ canonicalFeed notNil ]) ifTrue: [ outcome := canonicalFeed decorate: outcome ordinal: ordinal ].
+	frames := readable
+		ifTrue: [ self framesAt: ordinal outcome: outcome ]
+		ifFalse: [ #() ].
+	findings := report segmentFindingsAt: ordinal.
+	outcome ifNotNil: [ findings := report orderedFindings: findings , outcome findings ].
+	^ { ordinal. range first. range second. opener first. opener second. opener third. opener fourth. opener fifth.
+		(self integrityAt: ordinal opener: opener frames: frames findings: findings).
+		authentication first.
+		readable ifTrue: [ report anchoredFramesAt: ordinal ] ifFalse: [ 0 ].
+		readable ifTrue: [ report committedFramesAt: ordinal ] ifFalse: [ 0 ].
+		readable ifTrue: [ authentication second ] ifFalse: [ 0 ].
+		readable ifTrue: [ report transparentFramesAt: ordinal ] ifFalse: [ #() ].
+		self canonicalAt: ordinal outcome: outcome.
+		outcome ifNil: [ #(1) ] ifNotNil: [ outcome digestOption ].
+		frames.
+		findings }
+]
+
+{ #category : #private }
+GtsV2FileResult >> framesAt: ordinal outcome: outcome [
+	| closing |
+	closing := self closingIndexOf: ordinal outcome: outcome.
+	^ (report frameWireFieldsAt: ordinal) collect: [ :fields |
+		| offset findings |
+		offset := fields second.
+		findings := report frameFindingsAt: offset.
+		(closing notNil and: [ closing first = offset ]) ifTrue: [
+			findings := report orderedFindings: findings , closing second ].
+		outcome ifNotNil: [
+			| added |
+			added := outcome frameFindingsAt: fields first.
+			added isEmpty ifFalse: [ findings := report orderedFindings: findings , added ] ].
+		(report sealedFrameAt: ordinal position: fields first)
+			ifNil: [
+				fields , {
+					report signaturesAt: offset.
+					(report wireFoldStateAt: offset) ifNil: [ #(1) ].
+					(report rebuildsAt: offset).
+					findings } ]
+			ifNotNil: [ :sealed | self sealedFrame: sealed fields: fields signatures: (report signaturesAt: offset) findings: findings ] ]
+]
+
+{ #category : #private }
+GtsV2FileResult >> closingIndexOf: ordinal outcome: outcome [
+	"{ offset. findings } of the index that closes the segment when its claim disagrees with the labelling of the own fold of the segment (P5): the statistics under the reason index_directory unless the directory already failed, the content digest under index_digest."
+	| frames transparent last claim statistics reasons position failedDirectory |
+	(outcome isNil or: [ outcome statistics isNil ]) ifTrue: [ ^ nil ].
+	transparent := (report transparentFramesAt: ordinal) asSet.
+	frames := (report frameWireFieldsAt: ordinal) reject: [ :fields | transparent includes: fields first ].
+	frames isEmpty ifTrue: [ ^ nil ].
+	last := frames last.
+	(last fourth size = 2 and: [ last fourth second = 15 ]) ifFalse: [ ^ nil ].
+	frames allButLast do: [ :fields |
+		((report wireFoldStateAt: fields second) ifNil: [ #(1) ]) first = 3 ifTrue: [ ^ nil ] ].
+	claim := report indexClaimAt: last second.
+	(claim isArray and: [ claim size = 6 and: [ (claim at: 3) isArray ] ]) ifFalse: [ ^ nil ].
+	position := last first.
+	reasons := OrderedCollection new.
+	failedDirectory := (report frameFindingsAt: last second) anySatisfy: [ :finding |
+		finding first = 18 and: [ finding second = #(2 22) ] ].
+	statistics := outcome statistics.
+	(failedDirectory not and: [ (self statistics: statistics matches: (claim at: 3)) not ]) ifTrue: [ reasons add: 22 ].
+	(claim at: 5) = outcome digestOption ifFalse: [ reasons add: 20 ].
+	^ { last second. (reasons collect: [ :reason | report indexClaimFinding: reason at: position ]) asArray }
+]
+
+{ #category : #private }
+GtsV2FileResult >> statistics: statistics matches: claimed [
+	| predicates |
+	predicates := (statistics at: #predicates) asSortedCollection: [ :a :b | a first <= b first ].
+	^ claimed size = 4 and: [
+		claimed first = (statistics at: #lines) and: [
+		(claimed at: 2) = (statistics at: #records) and: [
+		(claimed at: 3) = (statistics at: #blanks) and: [
+		(claimed at: 4) asArray = (predicates collect: [ :pair | { pair first. pair second } ]) asArray ] ] ] ]
+]
+
+{ #category : #private }
+GtsV2FileResult >> sealedFrame: sealed fields: fields signatures: signatures findings: wireFindings [
+	"A keys or sealed frame as the sealing layer judged it (P8 7.2): its findings, fold state, payload state and rebuilds replace those of the wire read, which knows no frame type above 16; the uncommitted tail stays."
+	| typedPayload state resultFields kept |
+	(sealed opaqueReason isNil and: [ sealed isResolved not and: [ sealed isApplied not ] ]) ifTrue: [
+		^ fields , { signatures. #(1). #(). wireFindings } ].
+	typedPayload := sealed payloadState
+		ifNil: [ #(1) ]
+		ifNotNil: [ :payloadState |
+			payloadState isArray
+				ifTrue: [ { 3. payloadState second isInteger ifTrue: [ payloadState second ] ifFalse: [ 2 ] } ]
+				ifFalse: [ payloadState == #damaged ifTrue: [ #(2) ] ifFalse: [ #(1) ] ] ].
+	state := (sealed isFolded or: [ sealed isApplied ]) ifTrue: [ #(1) ] ifFalse: [ { 3. sealed opaqueReason } ].
+	kept := wireFindings select: [ :finding | finding first = 17 ].
+	resultFields := fields copy.
+	resultFields at: 6 put: typedPayload.
+	^ resultFields , { signatures. state. sealed rebuilds asArray.
+		(report orderedSealed: kept , sealed typedFindings asArray) }
+]
+
+{ #category : #private }
+GtsV2FileResult >> canonicalAt: ordinal outcome: outcome [
+	"A segment that makes no canonical claim has every state not_claimed. The judgement of a claim belongs to the canonical check."
+	(report segmentFact: #claimsCanonical at: ordinal) ifFalse: [ ^ { false. #(2 5). #(2 5). #(2 5). #(1) } ].
+	(outcome notNil and: [ outcome canonical notNil ]) ifTrue: [
+		| judged |
+		judged := outcome canonical.
+		(outcome digest notNil and: [ judged third first ~= 2 ]) ifTrue: [ labelling deferCanonicalOfSegment: ordinal ].
+		^ judged ].
+	^ GtsV2EnvelopeError signal: 'the canonical claim of segment ', ordinal printString, ' is not checked by this reader'
+]
+
+{ #category : #private }
+GtsV2FileResult >> integrityAt: ordinal opener: opener frames: frames findings: segmentFindings [
+	"P7 1.3, INTEGRITY: 1 intact, 2 intact_unchecked, 3 damaged, 4 not_checked."
+	| transparent damagedCodes damaged unchecked |
+	opener second size = 2 ifFalse: [
+		^ opener third size = 1 ifTrue: [ 3 ] ifFalse: [ 4 ] ].
+	transparent := (report transparentFramesAt: ordinal) asSet.
+	damagedCodes := #(7 13 52).
+	damaged := (report segmentFact: #damagedRegion at: ordinal)
+		or: [ (segmentFindings anySatisfy: [ :finding | damagedCodes includes: finding first ])
+		or: [ frames anySatisfy: [ :frame |
+			(transparent includes: frame first) not and: [
+				frame fifth = 3 or: [ frame sixth first = 2
+					or: [ frame last anySatisfy: [ :finding | damagedCodes includes: finding first ] ] ] ] ] ] ].
+	damaged ifTrue: [ ^ 3 ].
+	unchecked := frames anySatisfy: [ :frame |
+		(transparent includes: frame first) not and: [
+			frame sixth first = 3 or: [ frame last anySatisfy: [ :finding |
+				finding first = 20 and: [ #(30 89 90) includes: finding second second ] ] ] ] ].
+	^ unchecked ifTrue: [ 2 ] ifFalse: [ 1 ]
+]

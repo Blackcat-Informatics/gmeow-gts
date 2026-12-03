@@ -15,7 +15,7 @@ GtsV2RdfRows class >> readType: type content: content bytes: bytes into: fold [
 	subjects := columns second.
 	predicates := columns third.
 	objects := columns fourth.
-	type = 4 ifTrue: [ self checkAnnotations: columns identity: [ :id | id ] ].
+	type = 4 ifTrue: [ self checkAnnotations: (columns first: 4) identity: [ :id | id ] ].
 	1 to: subjects size do: [ :index |
 		| subject object terms |
 		subject := fold node: (subjects at: index).
@@ -28,6 +28,13 @@ GtsV2RdfRows class >> readType: type content: content bytes: bytes into: fold [
 
 { #category : #decoding }
 GtsV2RdfRows class >> decodeType: type content: content bytes: bytes [
+	"The graph, subject, predicate and object columns of a row frame, with the counts of an annotation frame as a fifth column; the empty graph frame has the graph column only."
+	^ self decodeColumns: type content: content bytes: bytes
+]
+
+{ #category : #decoding }
+GtsV2RdfRows class >> decodeColumns: type content: content bytes: bytes [
+	"The columns of a row frame, with the annotation counts as a fifth column of an annotation frame."
 	| head count body graphs graphRuns subjects predicates predicateRuns objects counts order |
 	head := content fields: (type = 5 ifTrue: [ 1 ] ifFalse: [ 2 ]).
 	type ~= 5 ifTrue: [
@@ -70,7 +77,9 @@ GtsV2RdfRows class >> decodeType: type content: content bytes: bytes [
 			GtsV2RdfColumns requireCount: count in: objects.
 			type = 4 ifTrue: [ GtsV2RdfColumns requireCount: count in: counts ] ].
 	graphs := self expand: graphRuns count: count.
-	^ { graphs. subjects. predicates. objects }
+	^ type = 4
+		ifTrue: [ { graphs. subjects. predicates. objects. counts } ]
+		ifFalse: [ { graphs. subjects. predicates. objects } ]
 ]
 
 { #category : #validation }

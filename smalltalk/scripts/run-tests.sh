@@ -15,6 +15,12 @@ testClasses := {
   Smalltalk globals at: #GtsCborReaderTest.
   Smalltalk globals at: #GtsV2WireTest.
   Smalltalk globals at: #GtsV2ParityTest.
+  Smalltalk globals at: #GtsV2WorkBudgetTest.
+  Smalltalk globals at: #GtsV2LabellingTest.
+  Smalltalk globals at: #GtsV2SealedPrimitivesTest.
+  Smalltalk globals at: #GtsV2SealedVectorTest.
+  Smalltalk globals at: #GtsV2ContentReadTest.
+  Smalltalk globals at: #GtsV2CanonicalTest.
   Smalltalk globals at: #GtsCborWriterTest.
   Smalltalk globals at: #GtsReaderTest.
   Smalltalk globals at: #GtsBlake3Test.

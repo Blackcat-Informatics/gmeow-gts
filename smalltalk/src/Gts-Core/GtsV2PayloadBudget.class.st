@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2PayloadBudget,
 	#superclass : #Object,
-	#instVars : [ 'storedLimit', 'frameLimit', 'readLimit', 'itemLimit', 'total', 'exhausted', 'formedLimit', 'formed', 'formedExhausted' ],
+	#instVars : [ 'storedLimit', 'frameLimit', 'readLimit', 'itemLimit', 'total', 'exhausted', 'formedLimit', 'formed', 'formedExhausted', 'rebuiltLimit' ],
 	#category : #'Gts-Core'
 }
 
@@ -23,7 +23,8 @@ GtsV2PayloadBudget >> initialize [
 	exhausted := false.
 	formedLimit := 1 bitShift: 37.
 	formed := 0.
-	formedExhausted := false
+	formedExhausted := false.
+	rebuiltLimit := 1 bitShift: 37
 ]
 
 { #category : #initialization }
@@ -58,6 +59,17 @@ GtsV2PayloadBudget >> storedLimit: stored frameLimit: decoded [
 { #category : #initialization }
 GtsV2PayloadBudget >> formedLimit: limit [
 	formedLimit := limit.
+	^ self
+]
+
+{ #category : #accessing }
+GtsV2PayloadBudget >> rebuiltLimit [
+	^ rebuiltLimit
+]
+
+{ #category : #initialization }
+GtsV2PayloadBudget >> rebuiltLimit: limit [
+	rebuiltLimit := limit.
 	^ self
 ]
 

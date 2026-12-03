@@ -133,9 +133,37 @@ GtsV2Wire >> typedWireFindings [
 
 { #category : #accessing }
 GtsV2Wire >> typedWireFindingsHeld: held trusted: trusted [
+	^ self typedWireFindingsHeld: held trusted: trusted work: GtsV2WorkBudget unlimited
+]
+
+{ #category : #accessing }
+GtsV2Wire >> typedWireFindingsHeld: held trusted: trusted work: work [
+	^ self typedWireFindingsHeld: held trusted: trusted work: work beforeEvents: [ :found | ]
+]
+
+{ #category : #configuring }
+GtsV2Wire >> readerGenerations: aCode [
+	"1 reads the second generation only, 2 both: a first-generation file is then the legacy reader's."
+	aCode = 1 ifTrue: [ self readSecondGenerationOnly ]
+]
+
+{ #category : #configuring }
+GtsV2Wire >> readSecondGenerationOnly [
+	"A reader of the second generation alone meets a first-generation file as one of an unsupported generation (P1)."
+	format = #legacy ifTrue: [ format := #unsupported ]
+]
+
+{ #category : #accessing }
+GtsV2Wire >> typedWireFindingsHeld: held trusted: trusted work: work beforeEvents: aBlock [
+	"The findings of the read under the work budget. A debit that its credit cannot cover signals GtsV2BudgetExhausted and the caller's signal signals GtsV2ReadCancelled; the read then has no findings."
 	| report repair |
-	format = #legacy ifTrue: [ GtsV2EnvelopeError signal: 'the legacy reader has a separate result' ].
-	report := GtsV2WireFindings on: bytes budget: initialBudget held: held trusted: trusted.
+	report := GtsV2WireFindings on: bytes budget: initialBudget held: held trusted: trusted work: work.
+	aBlock value: report.
+	format = #legacy ifTrue: [
+		report markLegacy.
+		report finishOpeners.
+		work boundary.
+		^ report ].
 	format = #v2 ifTrue: [
 		repair := self eventsDo: [ :event | report observe: event ]
 			decodedWhen: [ :event | GtsV2CommitChecks needsDecoded: event ]
@@ -143,12 +171,14 @@ GtsV2Wire >> typedWireFindingsHeld: held trusted: trusted [
 		report finishSegment.
 		repair findings do: [ :finding | report addRepair: finding ].
 		report finishOpeners.
+		work boundary.
 		^ report ].
 	format = #framingError
 		ifTrue: [ report framingStoppedAt: 0 reason: stopReason ]
 		ifFalse: [ report rejectedGeneration: format firstLength: dispatchEnd ].
 	initialResyncRefusal ifNotNil: [ report observe: initialResyncRefusal ].
 	report finishOpeners.
+	work boundary.
 	^ report
 ]
 

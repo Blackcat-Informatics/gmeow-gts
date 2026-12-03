@@ -3,22 +3,42 @@
 Class {
 	#name : #GtsV2WireFindings,
 	#superclass : #Object,
-	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'authentication', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'rowsAwaitingCommit' ],
+	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'authentication', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #'instance creation' }
-GtsV2WireFindings class >> on: bytes budget: budget held: held trusted: trusted [
-	^ self new initializeOn: bytes budget: budget held: held trusted: trusted
+GtsV2WireFindings class >> on: bytes budget: budget held: held trusted: trusted work: work [
+	^ self new initializeOn: bytes budget: budget held: held trusted: trusted work: work
 ]
 
 { #category : #initialization }
-GtsV2WireFindings >> initializeOn: bytes budget: budget held: held trusted: trusted [
+GtsV2WireFindings >> initializeOn: bytes budget: budget held: held trusted: trusted work: aWorkBudget [
+	work := aWorkBudget.
+	work boundary.
 	inputLength := bytes size.
 	itemLimit := budget ifNil: [ 0 ] ifNotNil: [ budget itemLimit ].
 	termBudget := budget copy.
 	openers := GtsV2OpenerResults on: bytes limit: (budget ifNil: [ 0 ] ifNotNil: [ budget readLimit ]).
 	fileFindings := OrderedCollection new.
+	segmentFacts := OrderedCollection new.
+	blobFold := GtsV2BlobFold limit: (budget ifNil: [ GtsV2PayloadBudget new ]) rebuiltLimit.
+	blobFrames := OrderedCollection new.
+	declarations := OrderedCollection new.
+	rebuildRecords := Dictionary new.
+	graphFold := GtsV2GraphFold new.
+	indexClaims := Dictionary new.
+	graphFrames := OrderedCollection new.
+	graphCommitted := 0.
+	valueIndex := Dictionary new.
+	recordFrames := OrderedCollection new.
+	identifierLists := OrderedCollection new.
+	contents := OrderedCollection new.
+	blobNames := Set new.
+	validCommits := Set new.
+	commitLocations := Dictionary new.
+	refusedValues := Set new.
+	refusedTerms := OrderedCollection new.
 	segmentFindings := OrderedCollection new.
 	segmentRanges := OrderedCollection new.
 	frameFindings := Dictionary new.
@@ -26,17 +46,44 @@ GtsV2WireFindings >> initializeOn: bytes budget: budget held: held trusted: trus
 	positions := Dictionary new.
 	claimSteps := IdentityDictionary new.
 	committedCounts := OrderedCollection new.
+	self chargeScanOf: trusted length: [ :kid | (GtsV2WorkBudget headLengthOf: kid size) + kid size ].
+	self chargeScanOf: held length: [ :entry | self encodedLengthOfHeld: entry ].
 	inputs := {
 		self orderedSet: (trusted collect: [ :kid | kid copy ]).
 		self orderedSet: (held collect: [ :entry | { entry first copy. entry second. entry third copy } ]) }.
 	signatureChecks := GtsV2SignatureChecks held: (inputs second collect: [ :entry |
-		{ GtsHex encode: entry first. entry second. entry third } ]).
+		{ GtsHex encode: entry first. entry second. entry third } ]) work: work.
 	signatureResults := Dictionary new.
 	segmentAuthentication := OrderedCollection new.
 	segmentFrameResults := OrderedCollection new.
 	fileEnd := 4.
 	leftOut := 0.
 	^ self
+]
+
+{ #category : #private }
+GtsV2WireFindings >> chargeScanOf: entries length: lengthBlock [
+	"Take a caller list entry by entry, debiting each scan before the entry is inspected, then its ordering: R(m) times the sum of the scan charges (P7 2.2, tag 9)."
+	| total count resource stage |
+	resource := GtsV2WorkBudget cryptographicResource.
+	stage := GtsV2WorkBudget keyInputValidationStage.
+	total := 0.
+	count := 0.
+	entries do: [ :entry |
+		| charge |
+		charge := 1 + (GtsV2WorkBudget blocks: (lengthBlock value: entry)).
+		work debit: resource stage: stage item: 'key_scan' units: charge.
+		total := total + charge.
+		count := count + 1 ].
+	work debit: resource stage: stage item: 'key_order' units: (GtsV2WorkBudget rounds: count) * total
+]
+
+{ #category : #private }
+GtsV2WireFindings >> encodedLengthOfHeld: entry [
+	"The length of the deterministic encoding of the entry { key identifier. algorithm. public key }, from its fields."
+	^ 1 + (GtsV2WorkBudget headLengthOf: entry first size) + entry first size
+		+ (GtsV2WorkBudget headLengthOf: entry second)
+		+ (GtsV2WorkBudget headLengthOf: entry third size) + entry third size
 ]
 
 { #category : #accessing }
@@ -69,6 +116,24 @@ GtsV2WireFindings >> fileFindings [
 ]
 
 { #category : #accessing }
+GtsV2WireFindings >> orderedFindings: findings [
+	"The findings in the order of P7 1.4."
+	^ self ordered: findings
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> segmentFact: key at: ordinal [
+	"A fact the wire read observed of a segment: #claimsCanonical or #damagedRegion."
+	^ (segmentFacts at: ordinal + 1) at: key
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> segmentCount [
+	"The number of segments that the read opened."
+	^ segmentFindings size
+]
+
+{ #category : #accessing }
 GtsV2WireFindings >> segmentFindingsAt: ordinal [
 	^ self ordered: (segmentFindings at: ordinal + 1)
 ]
@@ -81,6 +146,59 @@ GtsV2WireFindings >> frameFindingsAt: offset [
 { #category : #accessing }
 GtsV2WireFindings >> committedFramesAt: ordinal [
 	^ committedCounts at: ordinal + 1
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> unopenedSealedCount [
+	^ sealedReader ifNotNil: [ :reader | reader unopenedSealedCount ]
+]
+
+{ #category : #ordering }
+GtsV2WireFindings >> orderedSealed: findings [
+	"The findings of a sealed frame in order: an index claim sits at the step of the index checks."
+	findings do: [ :finding | finding first = 18 ifTrue: [ claimSteps at: finding put: 19 ] ].
+	^ self ordered: findings
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> work [
+	"The work budget of the read."
+	^ work
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> markLegacy [
+	"The input is a first-generation file: it has no segment here and no fold, and its result is the legacy reader's."
+	legacy := true
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> isLegacy [
+	^ legacy = true
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> readerRegistry [
+	"The registry version the reader implements."
+	^ readerRegistry ifNil: [ 1 ]
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> readerRegistry: aVersion [
+	readerRegistry := aVersion
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> sealedReader: aSealedReader [
+	sealedReader := aSealedReader
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> sealedFrameAt: ordinal position: aPosition [
+	"The sealing layer's frame at a position of a segment, or nil."
+	sealedReader ifNil: [ ^ nil ].
+	^ (sealedReader segments at: ordinal + 1 ifAbsent: [ #() ])
+		detect: [ :each | each position = aPosition ] ifNone: [ nil ]
 ]
 
 { #category : #accessing }
@@ -124,12 +242,45 @@ GtsV2WireFindings >> wireFoldStateAt: offset [
 { #category : #accessing }
 GtsV2WireFindings >> wireLeftOut [
 	"Items already known to be left out, before completing content processing."
-	^ leftOut
+	^ leftOut + self sealedLeftOutAdjustment
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> sealedLeftOutAdjustment [
+	"The sealing layer decides whether a keys or sealed frame is left out of the fold, which the wire read counted by its own state."
+	| adjustment |
+	sealedReader ifNil: [ ^ 0 ].
+	adjustment := 0.
+	sealedReader segments do: [ :frames |
+		frames do: [ :frame |
+			(frame opaqueReason notNil or: [ frame isResolved or: [ frame isApplied ] ]) ifTrue: [
+				| wireOpaque sealedOpaque |
+				wireOpaque := ((frameFoldStates at: frame offset ifAbsent: [ #(1) ]) first = 3).
+				sealedOpaque := (frame isFolded or: [ frame isApplied ]) not.
+				wireOpaque = sealedOpaque ifFalse: [ adjustment := adjustment + (sealedOpaque ifTrue: [ 1 ] ifFalse: [ -1 ]) ] ] ] ].
+	^ adjustment
 ]
 
 { #category : #observing }
 GtsV2WireFindings >> finishOpeners [
-	openers finish
+	openers finish.
+	self foldRecords.
+	self addDeclarationConflicts
+]
+
+{ #category : #private }
+GtsV2WireFindings >> addDeclarationConflicts [
+	"A blob name that two declarations give different lengths: each declaration longer than the shortest is a conflict (P4)."
+	| shortest |
+	shortest := Dictionary new.
+	declarations do: [ :each |
+		shortest at: each first put: ((shortest at: each first ifAbsent: [ each second ]) min: each second) ].
+	declarations do: [ :each |
+		each second = (shortest at: each first) ifFalse: [
+			| record |
+			record := self positionalCode: 45 reason: nil position: each third count: nil.
+			(frameFindings at: each fourth ifAbsentPut: [ OrderedCollection new ]) add: record ] ].
+	declarations := OrderedCollection new
 ]
 
 { #category : #accessing }
@@ -171,10 +322,21 @@ GtsV2WireFindings >> observe: event [
 		termChecks := GtsV2TermChecks new.
 		dictionaryInDoubt := false.
 		hiddenTermsBefore := 0.
-		rowsAwaitingCommit := OrderedCollection new.
 		position := 0.
 		segment := OrderedCollection new.
 		segmentFindings add: segment.
+		segmentFacts add: (Dictionary new
+			at: #claimsCanonical put: (event kind = #header and: [ event opener notNil and: [
+				event effectiveIdentifier notNil and: [ event opener claimsCanonical ] ] ]);
+			at: #damagedRegion put: false;
+			yourself).
+		blobFrames := OrderedCollection new.
+		segmentOrdinal := segmentFacts size - 1.
+		graphFrames := OrderedCollection new.
+		contents add: (Dictionary new at: #graph put: graphFrames; at: #blobs put: blobFrames; at: #values put: #(); at: #rebuilds put: Dictionary new; yourself).
+		(segmentFacts last at: #claimsCanonical) ifTrue: [ contents last at: #events put: (OrderedCollection with: event) ].
+		graphCommitted := 0.
+		identifierLists add: OrderedCollection new.
 		frames := OrderedCollection new.
 		anchoredCount := 0.
 		anchorLost := false.
@@ -182,12 +344,15 @@ GtsV2WireFindings >> observe: event [
 		headerIdentifier := event effectiveIdentifier.
 		claimChecks := headerIdentifier ifNotNil: [
 			GtsV2CommitChecks openedBy: headerIdentifier checkingIndexes: (GtsV2CommitChecks supportsOpener: event) ].
+		work boundary.
 		authentication := headerIdentifier ifNotNil: [ GtsV2Authentication trusted: inputs first ].
 		self remember: event.
 		^ self recordOpener: event ].
 	event kind = #stop ifTrue: [ ^ self framingStoppedAt: event offset reason: event problem ].
 	(#(parityRefused resyncRefused) includes: event kind) ifTrue: [ ^ self recordRefusal: event ].
 	event kind = #framingGap ifTrue: [
+		(event problem = 'undelimitable_input' and: [ segmentFacts notEmpty ])
+			ifTrue: [ segmentFacts last at: #damagedRegion put: true ].
 		self recordGapAt: event offset to: event end reason: event problem.
 		event problem = 'torn_tail' ifTrue: [
 			segmentCut := event offset.
@@ -196,6 +361,9 @@ GtsV2WireFindings >> observe: event [
 	(#(opaque framingGap) includes: event kind) ifTrue: [ dictionaryInDoubt := true ].
 	position := position + 1.
 	self remember: event.
+	contents last at: #events ifPresent: [ :kept | kept add: event ].
+	(event frame notNil and: [ event effectiveIdentifier notNil ]) ifTrue: [
+		identifierLists last add: { event effectiveIdentifier. event frameType = 14. event link = #broken } ].
 	event frame
 		ifNil: [
 			(#(opaque unchecked) includes: event kind) ifTrue: [ leftOut := leftOut + 1 ].
@@ -203,11 +371,15 @@ GtsV2WireFindings >> observe: event [
 		ifNotNil: [ self recordFrame: event ].
 	(event frame notNil and: [ event link = #broken and: [ event frame isTransparent not ] ])
 		ifTrue: [ hiddenTermsBefore := termChecks nextId ].
+	event frameType = 15 ifTrue: [ self recordIndexClaimOf: event ].
 	event frameType = 1 ifTrue: [
 		self recordTermsOf: event.
 		termChecks markReservedUnreadable ].
+	(event frameType notNil and: [ event frameType between: 8 and: 13 ]) ifTrue: [ self recordBlobOf: event ].
+	(event frameType = 6 or: [ event frameType = 7 ]) ifTrue: [ self recordRecordsOf: event ].
 	validCommit := claimChecks ifNil: [ false ] ifNotNil: [ self checkClaimsOf: event ].
-	validCommit ifTrue: [ self finishRowFindingsCommitted: true ].
+	validCommit ifTrue: [
+		self markGraphFramesCommitted: event ].
 	event frame ifNotNil: [ self recordWireFoldStateOf: event ].
 	self observeEndAt: event validCommit: validCommit.
 	authentication ifNotNil: [ self checkSignaturesOf: event validCommit: validCommit ]
@@ -222,12 +394,14 @@ GtsV2WireFindings >> finishSegment [
 GtsV2WireFindings >> finishSegmentAt: boundary [
 	| segmentEnd |
 	segment ifNil: [ ^ self ].
-	self finishRowFindingsCommitted: false.
+	self foldBlobFrames.
+	self resolveGraphFrames.
 	segmentEnd := segmentCut ifNil: [ boundary ].
 	segmentRanges add: { segmentStart. segmentEnd - segmentStart }.
 	segmentFrameResults add: { frames asArray. anchoredCount. transparentPositions asArray }.
 	committedCounts add: (claimChecks ifNil: [ 0 ] ifNotNil: [ claimChecks committedFrames ]).
 	segmentAuthentication add: (authentication ifNil: [ #(3 0) ] ifNotNil: [ authentication summaryFields ]).
+	segmentFacts last at: #authenticatedOffsets put: (authentication ifNil: [ Set new ] ifNotNil: [ authentication authenticatedOffsets ]).
 	claimChecks ifNotNil: [
 		claimChecks tailOffset ifNotNil: [ :offset |
 			(frameFindings at: offset ifAbsentPut: [ OrderedCollection new ]) add:
@@ -262,10 +436,11 @@ GtsV2WireFindings >> recordWireFoldStateOf: event [
 
 { #category : #private }
 GtsV2WireFindings >> recordTermsOf: event [
-	| base terms reason finding refused termFindings |
+	| base terms reason finding refused termFindings payloadRead |
 	base := termChecks nextId.
 	terms := GtsV2TermsContent read: event frame content expecting: base newer: newerRegistry.
 	termChecks reserve: terms.
+	foldStopped ifFalse: [ graphFrames add: { #reserve. position. (terms runs ifNil: [ #() ]) } ].
 	(foldStopped or: [ event problem notNil or: [ event link = #broken or: [
 		event payload state ~= #verified ] ] ]) ifTrue: [ ^ self ].
 	reason := terms problem.
@@ -273,6 +448,7 @@ GtsV2WireFindings >> recordTermsOf: event [
 		[
 			| payload |
 			payload := GtsV2TermsPayload read: event payload decoded content: terms newer: newerRegistry.
+			payloadRead := payload.
 			refused := termBudget admitFormed: payload formedCost.
 			refused ifNil: [ termFindings := termChecks findingsOf: payload from: base ]
 		] on: GtsV2EnvelopeError do: [ :error | reason := error messageText ] ].
@@ -281,6 +457,7 @@ GtsV2WireFindings >> recordTermsOf: event [
 		claimChecks observeUnreadableTerms.
 		^ self ].
 	reason ifNil: [
+		graphFrames at: graphFrames size put: { #terms. position. event offset. payloadRead. dictionaryInDoubt. terms isCanonical }.
 		frameFoldStates at: event offset put: #(1).
 		termFindings do: [ :code |
 			(frameFindings at: event offset ifAbsentPut: [ OrderedCollection new ]) add:
@@ -290,6 +467,256 @@ GtsV2WireFindings >> recordTermsOf: event [
 		ifTrue: [ self unsupportedCritical: 1 ]
 		ifFalse: [ self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil ].
 	self addContentFinding: finding to: event
+]
+
+{ #category : #private }
+GtsV2WireFindings >> recordBlobOf: event [
+	"The declarations and units of a blob frame (P4), kept for the rebuilds of the segment; a violation is a malformed value."
+	| members reason |
+	(foldStopped or: [ event problem notNil or: [ event link = #broken or: [
+		event payload state ~= #verified ] ] ]) ifTrue: [ ^ self ].
+	[ members := GtsV2BlobFold membersOfFrameType: event frameType content: event frame content
+		bytes: event payload decoded ]
+		on: GtsV2EnvelopeError
+		do: [ :error | reason := error messageText ].
+	reason ifNotNil: [
+		"The commit checks report a malformed pack."
+		(event frameType = 13 and: [ claimChecks notNil and: [ claimChecks checksIndexes ] ]) ifTrue: [ ^ self ].
+		^ self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil) to: event ].
+	members do: [ :member |
+		(#(0 2 3) includes: member first) ifTrue: [
+			declarations add: { member second. member third. position. event offset }.
+			blobNames add: member second ] ].
+	blobFrames add: { position. members. event frameType = 13. event offset. event end - event offset }
+]
+
+{ #category : #private }
+GtsV2WireFindings >> recordIndexClaimOf: event [
+	"The decoded claim of an index frame the read can hold: its statistics and content digest are compared with the labelling of the segment at the end of the read."
+	(event problem isNil and: [ (#(linked healed) includes: event link) and: [
+		event payload state = #verified and: [ event payload decoded notNil ] ] ]) ifFalse: [ ^ self ].
+	[ indexClaims at: event offset put: (GtsCborReader decode: event payload decoded) ]
+		on: Error do: [ :error | ]
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> indexClaimAt: offset [
+	^ indexClaims at: offset ifAbsent: [ nil ]
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> indexClaimFinding: reason at: position [
+	"An index_claim_failed finding of the closing index, at the step of the index checks."
+	| record |
+	record := self positionalCode: 18 reason: reason position: position count: nil.
+	claimSteps at: record put: 19.
+	^ record
+]
+
+{ #category : #private }
+GtsV2WireFindings >> recordRecordsOf: event [
+	"The records of a bindings or suppression frame must be well formed (P3); a violation is a malformed value."
+	| reason entries |
+	(foldStopped or: [ event problem notNil or: [ event link = #broken or: [
+		event payload state ~= #verified ] ] ]) ifTrue: [ ^ self ].
+	[ GtsV2RecordsContent checkType: event frameType content: event frame content bytes: event payload decoded.
+		entries := GtsV2RecordsContent entriesOfType: event frameType content: event frame content bytes: event payload decoded ]
+		on: GtsV2EnvelopeError, GtsV2FramingError
+		do: [ :error | reason := (error isKindOf: GtsV2FramingError) ifTrue: [ 'wrong_length' ] ifFalse: [ error messageText ] ].
+	reason ifNotNil: [
+		^ self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil) to: event ].
+	headerIdentifier ifNil: [ ^ self ].
+	graphFrames add: { #records. (recordFrames add: { segmentOrdinal. position. entries. termChecks nextId.
+		hiddenTermsBefore. dictionaryInDoubt. event offset }) }
+]
+
+{ #category : #private }
+GtsV2WireFindings >> markGraphFramesCommitted: event [
+	"A valid commit lifts the hidden term prefix of every graph frame before it."
+	(event payload state = #verified and: [ event effectiveIdentifier notNil ]) ifTrue: [
+		validCommits add: event effectiveIdentifier.
+		(commitLocations at: event effectiveIdentifier ifAbsentPut: [ OrderedCollection new ]) add: { segmentOrdinal. position } ].
+	graphCommitted + 1 to: graphFrames size do: [ :index |
+		| entry |
+		entry := graphFrames at: index.
+		entry first = #rows ifTrue: [ entry at: 6 put: 0 ].
+		entry first = #records ifTrue: [ entry second at: 5 put: 0 ] ].
+	graphCommitted := graphFrames size
+]
+
+{ #category : #private }
+GtsV2WireFindings >> indexValues: values [
+	"Remember the first declaration and the first verified rebuild of each value, in file order."
+	values do: [ :value |
+		| entry |
+		value fourth first = 3 ifTrue: [ refusedValues add: { value first. value second } ].
+		entry := valueIndex at: { value first. value second } ifAbsentPut: [ Array new: 2 ].
+		entry first ifNil: [ entry at: 1 put: { segmentOrdinal. value third } ].
+		(entry second isNil and: [ value fourth first = 1 ]) ifTrue: [
+			entry at: 2 put: { segmentOrdinal. value third. (ByteArray streamContents: [ :stream |
+				value fourth fourth do: [ :part | stream nextPutAll: part ] ]) } ] ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> valueBlockAt: position [
+	"The rebuilt octets of a value as the frame at a position of this segment sees them: nil where declared and not rebuilt, #absent where nothing before declares it."
+	^ [ :digest :length |
+		| entry |
+		entry := valueIndex at: { digest. length } ifAbsent: [ nil ].
+		(entry isNil or: [ (self isBefore: entry first position: position) not ])
+			ifTrue: [ #absent ]
+			ifFalse: [
+				(entry second notNil and: [ self isBefore: entry second position: position ])
+					ifTrue: [ entry second third ]
+					ifFalse: [ nil ] ] ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> isBefore: location position: position [
+	^ location first < segmentOrdinal or: [ location first = segmentOrdinal and: [ location second < position ] ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> resolveGraphFrames [
+	"Resolve the terms and rows of the segment, in item order, and keep its lines and records for the read."
+	| terms |
+	headerIdentifier ifNil: [ ^ self ].
+	terms := graphFold termsOf: segmentOrdinal.
+	graphFrames do: [ :entry |
+		entry first = #reserve ifTrue: [ terms reserve: entry third ].
+		entry first = #terms ifTrue: [ self resolveTermsFrame: entry in: terms ].
+		entry first = #rows ifTrue: [ self resolveRowsFrame: entry in: terms ] ].
+	graphFrames := OrderedCollection new
+]
+
+{ #category : #private }
+GtsV2WireFindings >> resolveRowsFrame: entry in: terms [
+	| result |
+	result := terms resolveRows: (entry at: 3) type: (entry at: 2) hiddenBefore: (entry at: 6) inDoubt: (entry at: 7).
+	result first do: [ :row | graphFold addRow: row ].
+	result second do: [ :problem |
+		(frameFindings at: (entry at: 5) ifAbsentPut: [ OrderedCollection new ]) add:
+			(self positionalCode: (problem caseOf: { [ #forward ] -> [ 22 ]. [ #opaque ] -> [ 25 ]. [ #position ] -> [ 23 ] })
+				reason: nil position: (entry at: 4) count: nil) ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> resolveTermsFrame: entry in: terms [
+	| result block unrebuilt |
+	block := self valueBlockAt: (entry at: 2).
+	unrebuilt := OrderedCollection new.
+	result := terms addPayload: (entry at: 4) values: [ :digest :length |
+			| octets |
+			octets := block value: digest value: length.
+			octets ifNil: [ unrebuilt add: { digest. length } ].
+			octets ]
+		inDoubt: (entry at: 5) canonical: (entry at: 6).
+	(unrebuilt anySatisfy: [ :reference | refusedValues includes: reference ])
+		ifTrue: [ refusedTerms add: { segmentOrdinal. entry second } ].
+	result second do: [ :reference |
+		(graphFold noteMissingValue: reference) ifTrue: [
+			(frameFindings at: (entry at: 3) ifAbsentPut: [ OrderedCollection new ]) add:
+				(self positionalCode: 19 reason: 26 position: (entry at: 2) count: nil) ] ].
+	result first do: [ :problem |
+		(frameFindings at: (entry at: 3) ifAbsentPut: [ OrderedCollection new ]) add:
+			(self positionalCode: (problem caseOf: { [ #ill ] -> [ 24 ]. [ #forward ] -> [ 22 ]. [ #position ] -> [ 23 ] })
+				reason: nil position: (entry at: 2) count: nil) ].
+	result third = false ifTrue: [
+		(frameFindings at: (entry at: 3) ifAbsentPut: [ OrderedCollection new ]) add:
+			(self positionalCode: 21 reason: nil position: (entry at: 2) count: nil) ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> stateAvailable: identifier [
+	"A state exists for a valid commit when the fold up to it holds no term whose value the rebuild refused (P3, state_unavailable)."
+	^ (commitLocations at: identifier ifAbsent: [ ^ false ]) anySatisfy: [ :commit |
+		refusedTerms noneSatisfy: [ :term |
+			term first < commit first or: [ term first = commit first and: [ term second < commit second ] ] ] ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> recordFoldFound [
+	"The findings of the bindings and suppression records of the read against its final graph (P3), as { ordinal. position. code. reason }."
+	| dictionaries holders frameIds commitIds scope |
+	recordFrames isEmpty ifTrue: [ ^ #() ].
+	dictionaries := Dictionary new.
+	holders := Dictionary new.
+	frameIds := Set new.
+	commitIds := Set new.
+	identifierLists doWithIndex: [ :list :index |
+		| ordinal |
+		ordinal := index - 1.
+		(graphFold hasSegment: ordinal) ifTrue: [
+			dictionaries at: ordinal put: (graphFold termsOf: ordinal).
+			list do: [ :each |
+				frameIds add: each first.
+				each second ifTrue: [ commitIds add: each first ].
+				each third ifFalse: [
+					| owners |
+					owners := holders at: each first ifAbsentPut: [ OrderedCollection new ].
+					(owners size < 2 and: [ owners isEmpty or: [ owners last ~= ordinal ] ]) ifTrue: [ owners add: ordinal ] ] ] ] ].
+	scope := Dictionary new.
+	scope at: #dictionaries put: dictionaries; at: #holders put: holders; at: #blobs put: blobNames;
+		at: #frames put: frameIds; at: #commits put: commitIds;
+		at: #state put: [ :identifier | self stateAvailable: identifier ].
+	^ GtsV2RecordFold fold: recordFrames over: graphFold scope: scope
+]
+
+{ #category : #private }
+GtsV2WireFindings >> foldRecords [
+	"Resolve the bindings and suppression records of the read against its final graph (P3). Where the read opened sealed frames the graph is that of the replay in which each stands as its inner frame (P8 6.7)."
+	| subject |
+	subject := self labellingSubject.
+	subject recordFoldFound do: [ :each |
+		| frame offset |
+		frame := subject retainedRecordFrames detect: [ :candidate | candidate first = each first and: [ candidate second = each second ] ].
+		offset := frame seventh.
+		(frameFindings at: offset ifAbsentPut: [ OrderedCollection new ]) add:
+			(self positionalCode: each third reason: each fourth position: each second count: nil) ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> foldBlobFrames [
+	| result |
+	blobFrames isEmpty ifTrue: [ ^ self ].
+	result := blobFold foldSegment: (blobFrames collect: [ :frame | { frame first. frame second. frame third } ]).
+	self indexValues: (result at: #values).
+	contents last at: #values put: (result at: #values); at: #rebuilds put: result.
+	blobFrames do: [ :frame |
+		| entry |
+		entry := result at: frame first ifAbsent: [ nil ].
+		entry ifNotNil: [
+			rebuildRecords at: frame fourth put: (entry first collect: [ :record |
+				{ self option: record first.
+					record second = 1
+						ifTrue: [ #(1) ]
+						ifFalse: [ record second = 3 ifTrue: [ #(3) ] ifFalse: [ { 2. record third } ] ] } ]) asArray.
+			entry second do: [ :found | self addBlobFinding: found of: frame ] ] ].
+	(result at: #unreferenced) do: [ :at |
+		| frame record |
+		frame := blobFrames detect: [ :each | each first = at ].
+		record := self positionalCode: 44 reason: nil position: at count: nil.
+		claimSteps at: record put: 14.
+		(frameFindings at: frame fourth ifAbsentPut: [ OrderedCollection new ]) add: record ].
+	blobFrames := OrderedCollection new
+]
+
+{ #category : #private }
+GtsV2WireFindings >> addBlobFinding: found of: frame [
+	"found is { code. reason. count } of a blob rebuild or unit; frame is { position. members. pack. offset. length }."
+	| record |
+	record := (#(13 20) includes: found first)
+		ifTrue: [ self code: found first reason: found second position: frame first offset: frame fourth length: frame fifth count: found third ]
+		ifFalse: [ self positionalCode: found first reason: found second position: frame first count: nil ].
+	found first = 20 ifTrue: [ claimSteps at: record put: 14 ].
+	(found first = 19) ifTrue: [ claimSteps at: record put: 11 ].
+	(frameFindings at: frame fourth ifAbsentPut: [ OrderedCollection new ]) add: record
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> rebuildsAt: offset [
+	"The rebuild records of the declarations of the frame at an offset."
+	^ rebuildRecords at: offset ifAbsent: [ #() ]
 ]
 
 { #category : #private }
@@ -314,7 +741,7 @@ GtsV2WireFindings >> wireFoldStateOf: event findings: findings unsupported: unsu
 		ifTrue: [ ^ #(3 7) ].
 	(event hasUnknownParityGeometry or: [ findings anySatisfy: [ :finding |
 		finding first = 5 and: [ finding second second = 2 ] ] ]) ifTrue: [ ^ #(3 3) ].
-	(event frameType = 14 or: [ event frameType = 15 and: [ newerRegistry not ] ]) ifTrue: [ ^ #(2) ].
+	(event frameType = 14 or: [ event frameType = 15 ]) ifTrue: [ ^ #(2) ].
 	^ nil
 ]
 
@@ -348,39 +775,9 @@ GtsV2WireFindings >> checkClaimsOf: event [
 
 { #category : #private }
 GtsV2WireFindings >> recordRowsOf: event columns: columns [
-	| kinds ordinary exempt |
+	"The rows of a frame are resolved when the segment ends, against its dictionary, with the hidden prefix a later valid commit lifts."
 	foldStopped ifTrue: [ ^ self ].
-	kinds := #(((1 3) (1 3) (1) ()) ((1 3) (1 3) () (4)) ((1 3) (1 3) (1) ()) ((1 3)))
-		at: event frameType - 1.
-	ordinary := Set new.
-	exempt := Set new.
-	1 to: columns first size do: [ :index |
-		| ids reason withoutBreak |
-		ids := columns collect: [ :column | column ifNotNil: [ column at: index ] ].
-		reason := termChecks row: ids kinds: kinds hiddenBefore: hiddenTermsBefore inDoubt: dictionaryInDoubt.
-		withoutBreak := hiddenTermsBefore > 0
-			ifTrue: [ termChecks row: ids kinds: kinds hiddenBefore: 0 inDoubt: dictionaryInDoubt ]
-			ifFalse: [ reason ].
-		reason ifNotNil: [ ordinary add: reason ].
-		withoutBreak ifNotNil: [ exempt add: withoutBreak ] ].
-	ordinary = exempt
-		ifTrue: [ self addRowFindings: ordinary at: position offset: event offset ]
-		ifFalse: [ rowsAwaitingCommit add: { position. event offset. ordinary. exempt } ]
-]
-
-{ #category : #private }
-GtsV2WireFindings >> finishRowFindingsCommitted: committed [
-	rowsAwaitingCommit do: [ :entry |
-		self addRowFindings: (committed ifTrue: [ entry fourth ] ifFalse: [ entry third ])
-			at: entry first offset: entry second ].
-	rowsAwaitingCommit removeAll
-]
-
-{ #category : #private }
-GtsV2WireFindings >> addRowFindings: codes at: at offset: offset [
-	codes do: [ :code |
-		(frameFindings at: offset ifAbsentPut: [ OrderedCollection new ]) add:
-			(self positionalCode: code reason: nil position: at count: nil) ]
+	graphFrames add: { #rows. event frameType. columns. position. event offset. hiddenTermsBefore. dictionaryInDoubt }
 ]
 
 { #category : #private }
@@ -422,7 +819,7 @@ GtsV2WireFindings >> recordOpener: event [
 	lineageOrdinal := nil.
 	newerRegistry := false.
 	event opener ifNil: [ self recordProblem: event into: segment. ^ self ].
-	newerRegistry := event opener registry > 1.
+	newerRegistry := event opener registry > self readerRegistry.
 	newerRegistry ifTrue: [
 		segment add: (self positionalCode: 4 reason: nil position: nil count: nil) ].
 	head ifNotNil: [
@@ -481,7 +878,6 @@ GtsV2WireFindings >> recordFrameWireFields: event [
 	event frame isTransparent ifTrue: [
 		transparentPositions add: position.
 		^ self ].
-	event effectiveIdentifier ifNil: [ ^ self ].
 	(anchorLost or: [ event detached or: [ event link = #broken ] ])
 		ifTrue: [ anchorLost := true ]
 		ifFalse: [ anchoredCount := anchoredCount + 1 ]
@@ -552,7 +948,8 @@ GtsV2WireFindings >> unknown: reason subject: subject [
 GtsV2WireFindings >> recordGapAt: offset to: end reason: reason [
 	| torn |
 	torn := reason = 'torn_tail'.
-	(torn or: [ end < inputLength ]) ifTrue: [ leftOut := leftOut + 1 ].
+	"Before the first opener no segment holds a damaged region: a torn prefix counts by its finding alone."
+	(torn or: [ end < inputLength and: [ segmentFindings notEmpty ] ]) ifTrue: [ leftOut := leftOut + 1 ].
 	fileFindings add: (self code: (torn ifTrue: [ 9 ] ifFalse: [ 8 ])
 		reason: nil position: nil offset: offset length: end - offset count: nil)
 ]
@@ -683,6 +1080,10 @@ GtsV2WireFindings >> stepOf: finding parity: parity [
 	(#(40 41) includes: code) ifTrue: [ ^ 20 ].
 	code = 48 ifTrue: [ ^ 21 ].
 	code = 20 ifTrue: [ ^ finding second second = 87 ifTrue: [ 2 ] ifFalse: [ 7 ] ].
+	(#(44 45) includes: code) ifTrue: [ ^ 14 ].
+	(#(19 28 29) includes: code) ifTrue: [ ^ 17 ].
+	code = 26 ifTrue: [ ^ 18 ].
+	code = 27 ifTrue: [ ^ 22 ].
 	code <= 33 ifTrue: [ ^ 8 ].
 	code <= 35 ifTrue: [ ^ 9 ].
 	^ 10

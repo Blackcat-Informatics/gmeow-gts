@@ -78,19 +78,8 @@ GtsV2FramePayload >> checkZstdRetaining: retain [
 
 { #category : #private }
 GtsV2FramePayload >> zstdHeader [
-	| prefix length width suffix |
-	prefix := #[40 181 47 253].
-	length := decodedLength.
-	length < 256
-		ifTrue: [ prefix := prefix, #[32]. width := 1 ]
-		ifFalse: [
-			length <= 65791
-				ifTrue: [ prefix := prefix, #[96]. width := 2. length := length - 256 ]
-				ifFalse: [ prefix := prefix, #[160]. width := 4 ] ].
-	suffix := ByteArray new: width.
-	1 to: width do: [ :index |
-		suffix at: index put: ((length bitShift: (1 - index) * 8) bitAnd: 255) ].
-	^ prefix, suffix
+	"The sole compressed frame header assigned to the decoded length (P1)."
+	^ GtsV2CanonicalStorage headerFor: decodedLength
 ]
 
 { #category : #private }

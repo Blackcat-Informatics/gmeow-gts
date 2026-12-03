@@ -122,20 +122,3 @@ GtsV2TermChecks >> availabilityOf: sources pending: pending [
 		state = #pending ifTrue: [ uncertain := true ] ].
 	^ uncertain ifTrue: [ #pending ] ifFalse: [ #readable ]
 ]
-
-{ #category : #validation }
-GtsV2TermChecks >> row: ids kinds: kinds hiddenBefore: hiddenBefore inDoubt: inDoubt [
-	| state present |
-	present := ids reject: [ :id | id isNil ].
-	(present anySatisfy: [ :id | id >= nextId ]) ifTrue: [ ^ 22 ].
-	(inDoubt or: [ present anySatisfy: [ :id | id < hiddenBefore ] ]) ifTrue: [ ^ 25 ].
-	state := self availabilityOf: present pending: false.
-	state = #unreadable ifTrue: [ ^ 25 ].
-	state = #pending ifTrue: [ ^ nil ].
-	ids withIndexDo: [ :id :index |
-		| allowed |
-		allowed := kinds at: index.
-		(id notNil and: [ allowed isNotEmpty and: [ (self id: id hasAnyKindOf: allowed) not ] ])
-			ifTrue: [ ^ 23 ] ].
-	^ nil
-]

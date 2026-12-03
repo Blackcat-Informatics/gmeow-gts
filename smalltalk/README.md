@@ -95,6 +95,13 @@ Pass P6 held-key records and trusted key identifiers to
 through `verificationInputs`, signature records through `signaturesAt:`
 by frame byte offset, and the authenticity code and authenticated frame
 count through `authenticationAt:` by segment ordinal.
+Pass a `GtsV2WorkBudget` to `typedWireFindingsHeld:trusted:work:` to meter the
+cryptographic credit of P7: the key inputs at tag 9 and each signature
+verification at tag 5. A debit the credit cannot cover signals
+`GtsV2BudgetExhausted`, and the caller's signal (`cancelledWhen:`) signals
+`GtsV2ReadCancelled`; the `encoding` of each is the `read_stopped` result. The
+labelling credit and the sealed-frame tags 1 and 2 are not metered, because
+the engine has no L1 labelling and does not open sealed frames.
 
 `gts verify` also checks v2 commit counts and Merkle range roots for registry
 version 1. It reports each segment's committed prefix and uncommitted tail.

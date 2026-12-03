@@ -4,7 +4,8 @@ Class {
 	#name : #GtsV2Authentication,
 	#superclass : #Object,
 	#instVars : [ 'trusted', 'position', 'runFirst', 'holds', 'commitValid', 'frameType',
-		'counted', 'linkedCount', 'runCount', 'authenticatedRunCount', 'authenticatedCount' ],
+		'counted', 'linkedCount', 'runCount', 'authenticatedRunCount', 'authenticatedCount',
+		'frameRecords', 'runEnds', 'lastCommit' ],
 	#category : #'Gts-Core'
 }
 
@@ -21,6 +22,9 @@ GtsV2Authentication >> initializeTrusted: keys [
 	counted := 0.
 	linkedCount := 0.
 	authenticatedCount := 0.
+	frameRecords := OrderedCollection new.
+	runEnds := Dictionary new.
+	lastCommit := -1.
 	^ self
 ]
 
@@ -45,6 +49,7 @@ GtsV2Authentication >> observe: event validCommit: valid [
 	frameType := event frameType.
 	commitValid := valid.
 	holds := #(linked healed) includes: event link.
+	frameRecords add: { event offset. runFirst. holds }.
 	frameType = 15 ifFalse: [
 		counted := counted + 1.
 		holds ifTrue: [
@@ -69,6 +74,9 @@ GtsV2Authentication >> coverageFieldsFor: status keyId: kid [
 	covered := status = 'valid' and: [ holds ].
 	authenticating := covered and: [ (trusted includes: kid) and: [ frameType ~= 14 or: [ commitValid ] ] ].
 	authenticating ifTrue: [
+		frameType = 14
+			ifTrue: [ lastCommit := position ]
+			ifFalse: [ runEnds at: runFirst put: position + 1 ].
 		authenticatedCount := frameType = 14
 			ifTrue: [ linkedCount ]
 			ifFalse: [ authenticatedCount + runCount - authenticatedRunCount ].
@@ -92,4 +100,15 @@ GtsV2Authentication >> summaryFields [
 		ifTrue: [ 3 ]
 		ifFalse: [ authenticatedCount = counted ifTrue: [ 1 ] ifFalse: [ 2 ] ].
 	^ { authenticity. authenticatedCount }
+]
+
+{ #category : #authentication }
+GtsV2Authentication >> authenticatedOffsets [
+	"The stream offsets of the frames that the authenticating signatures cover (P6, Authentication)."
+	| offsets |
+	offsets := Set new.
+	frameRecords doWithIndex: [ :record :index |
+		(record third and: [ index - 1 <= lastCommit or: [ index - 1 < (runEnds at: record second ifAbsent: [ 0 ]) ] ])
+			ifTrue: [ offsets add: record first ] ].
+	^ offsets
 ]

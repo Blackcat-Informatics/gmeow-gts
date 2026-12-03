@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2Opener,
 	#superclass : #Object,
-	#instVars : [ 'registry', 'hashAlgorithm', 'identifier', 'digestLength', 'statedOffset', 'end', 'lineage', 'profile', 'past', 'marksIgnored' ],
+	#instVars : [ 'registry', 'hashAlgorithm', 'identifier', 'digestLength', 'statedOffset', 'end', 'lineage', 'profile', 'past', 'marksIgnored', 'canonicalClaim' ],
 	#category : #'Gts-Core'
 }
 
@@ -41,6 +41,12 @@ GtsV2Opener >> identifier [
 { #category : #accessing }
 GtsV2Opener >> profile [
 	^ profile
+]
+
+{ #category : #accessing }
+GtsV2Opener >> claimsCanonical [
+	"Whether the header states the canonical form (P7, the canonical claim)."
+	^ canonicalClaim = 1
 ]
 
 { #category : #accessing }
@@ -108,7 +114,8 @@ GtsV2Opener >> readPrefix: fields resync: isResync bound: bound candidate: isCan
 			| code |
 			code := claim uint.
 			(code = 0 or: [ registry = 1 and: [ code ~= 1 ] ])
-				ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ] ] ].
+				ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
+			canonicalClaim := code ] ].
 	fields next optionUpTo: bound do: [ :encodedLineage |
 		| pair previous body ordinal |
 		pair := encodedLineage fields: 2 bound: bound.
