@@ -11,8 +11,9 @@ bindings:
     - gmeow_gts::v2::signature::composite_strict
   tests:
     - gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half
-    - gmeow_gts::v2::signature::composite_halves::swapped_halves_of_two_valid_composites_are_refused_by_the_classical_half
     - gmeow_gts::test_crate::v2_wire_reader::the_classical_half_of_a_composite_key_alone_does_not_hold_the_composite_key
+    - gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths
+    - gmeow_gts::test_crate::v2_frame::signature_order_includes_only_the_first_3373_value_octets
   examples:
     - gmeow_gts::v2::reader::read_wire_with_keys
 depends:
@@ -28,7 +29,7 @@ A composite signature joins a post-quantum half and a classical half over one su
 ## Contract
 
 **Halves are bound to one key and one subject.** The halves of two valid composite signatures over one subject, once swapped, do not verify. The classical half refuses the composite first, so the signature is invalid with the reason `composite_classical_failed`. An unswapped composite of the same key and subject is valid.
-<!-- raf:tested-by gmeow_gts::v2::signature::composite_halves::swapped_halves_of_two_valid_composites_are_refused_by_the_classical_half -->
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half -->
 
 **Classical half first.** The classical half over the representative of the subject is judged before the post-quantum half. A composite whose two halves both fail is `composite_classical_failed`, and so is a composite whose classical half fails for any reason the strict classical check names.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half -->
@@ -47,7 +48,7 @@ Two signers sign one subject. The post-quantum half of the first signer joined t
 ## Constraints
 
 - A composite value is the post-quantum half followed by the classical half, and both halves are checked over one representative of the subject.
-<!-- raf:tested-by gmeow_gts::v2::signature::composite_halves::swapped_halves_of_two_valid_composites_are_refused_by_the_classical_half -->
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half -->
 
 ## Explanation
 
@@ -55,13 +56,14 @@ Checking the classical half first and requiring both halves keeps the composite 
 
 ## Verification
 
-One unit test builds two composite signers, checks that an unswapped composite is valid, then swaps the halves and checks the invalid status and the classical reason. One vector test reads a composite signature with only the Ed25519 half of its key held and checks the unverified status and the `key_not_held` reason.
+One vector test reads the `composite-halves` vectors, in which the halves of two valid composites over one subject are swapped, and checks the invalid status and the classical reason. One vector test reads a composite signature with only the Ed25519 half of its key held and checks the unverified status and the `key_not_held` reason.
 
 <!-- raf:generated:verification-matrix -->
 | Item | Kind | Section |
 | --- | --- | --- |
-| `gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_frame::signature_order_includes_only_the_first_3373_value_octets` | test | [Verification](#verification) |
+| `gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths` | test | [Verification](#verification) |
+| `gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half` | test | [Contract](#contract), [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::the_classical_half_of_a_composite_key_alone_does_not_hold_the_composite_key` | test | [Contract](#contract) |
 | `gmeow_gts::v2::reader::read_wire_with_keys` | doctest | [Usage](#usage) |
-| `gmeow_gts::v2::signature::composite_halves::swapped_halves_of_two_valid_composites_are_refused_by_the_classical_half` | test | [Contract](#contract), [Constraints](#constraints) |
 <!-- raf:generated:end -->
