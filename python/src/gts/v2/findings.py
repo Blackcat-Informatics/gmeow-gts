@@ -16,6 +16,9 @@ from .resync import RESYNC_MAX
 
 _PARITY = 16
 _REGISTRY_VERSION = 1
+# The highest registry version this reader folds (P8 is registry version 2). A segment
+# that declares a higher version is `unsupported_registry_version`.
+_READER_REGISTRY_VERSION = 2
 
 # The finding codes of registry version 1 (P2, 5.1).
 FINDING_CODES = {
@@ -67,6 +70,12 @@ FINDING_CODES = {
     "profile_violation": 46,
     "conversion_stopped": 47,
     "profile_not_checked": 48,
+    # The finding codes of registry version 2 that the opening of a sealed frame gives
+    # (P8 3.4).
+    "segment_key_not_held": 49,
+    "unwrap_failed": 50,
+    "key_conflict": 51,
+    "seal_failed": 52,
 }
 
 # The reasons of registry version 1 (P2, 6.1).
@@ -163,6 +172,10 @@ REASON_CODES = {
     "total_formed": 90,
     "refusal_weight": 91,
     "refusal_term_node": 92,
+    # The reasons of registry version 2 that a sealed frame's opening gives (P8 3.5)
+    "failed_openings": 96,
+    "aead": 97,
+    "commitment": 98,
 }
 
 
@@ -356,7 +369,11 @@ def finding_record(
         length,
         finding.count,
         subject=_subject(read, finding.segment, finding),
-        step=_step(finding.code, finding.reason),
+        step=(
+            _step(finding.code, finding.reason)
+            if finding.step is None
+            else finding.step
+        ),
     )
 
 
@@ -533,7 +550,7 @@ def segment_findings(read: ContentRead, segment: int) -> tuple[FindingRecord, ..
     found: list[FindingRecord] = []
     opener = wire.opener.value
     if not isinstance(opener, WireError):
-        if opener.header.registry_version > _REGISTRY_VERSION:
+        if opener.header.registry_version > _READER_REGISTRY_VERSION:
             found.append(
                 FindingRecord(
                     FINDING_CODES["unsupported_registry_version"],

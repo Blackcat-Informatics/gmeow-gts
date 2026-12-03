@@ -116,6 +116,7 @@ _READ_NAMES = (
     "read__budget__signatures-repeated",
     "read__budget__cancelled",
     "read__budget__sealed-example",
+    "read__budget__guaranteed-quads",
     "read__labelling__limit",
 )
 

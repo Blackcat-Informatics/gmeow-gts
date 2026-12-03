@@ -743,7 +743,17 @@ def sealed_example(out: Output) -> None:
     name = "read__budget__sealed-example"
     out.put(f"P7/{name}.bin", raw)
     cases = []
-    for label, credit in (("credit-199", 199), ("credit-200", 200)):
+    # The running sums of the debits are 10, 22, 32, 100, 138, 160, 180 and 200.
+    for label, credit in (
+        ("credit-0", 0),
+        ("credit-99", 99),
+        ("credit-100", 100),
+        ("credit-137", 137),
+        ("credit-138", 138),
+        ("credit-159", 159),
+        ("credit-199", 199),
+        ("credit-200", 200),
+    ):
         case = _case(
             f"{name}.bin",
             raw,
@@ -780,10 +790,75 @@ def sealed_example(out: Output) -> None:
     )
 
 
+def guaranteed_quads(out: Output) -> None:
+    """Write the budget boundaries of a guaranteed labelled input (P7 2.2, L1 7.10).
+
+    Three blank subjects hold the same predicate and object, so every two of them are
+    twins: each rule 3 target cell is one twin class and the input is `guaranteed`. Its
+    walk is search-free, and both credits still apply (P7 2.2, GUARANTEED INPUTS).
+    """
+    terms_record, terms_payload = encode_terms(
+        [
+            BlankTerm(b"a"),
+            BlankTerm(b"b"),
+            BlankTerm(b"c"),
+            IriTerm(b"urn:p"),
+            IriTerm(b"urn:o"),
+        ]
+    )
+    rows_type, rows_record, rows_payload = encode_rows(
+        [QuadRow(subject, 3, 4) for subject in range(3)]
+    )
+    writer = SegmentWriter()
+    writer.append(1, terms_record, terms_payload)
+    writer.append(rows_type, rows_record, rows_payload)
+    raw = writer.to_bytes()
+    name = "read__budget__guaranteed-quads"
+    out.put(f"P7/{name}.bin", raw)
+    ledger = _ledger(raw, ((), ()), 2)
+    total = sum(d.units for d in ledger if d.resource == LABELLING)
+    assert total > 0, total
+    cases = [
+        _case(
+            f"{name}.bin",
+            raw,
+            label,
+            (credit, UINT_MAX),
+            ((), ()),
+            ledger,
+            readers=2,
+        )
+        for label, credit in (
+            ("credit-0", 0),
+            ("credit-total-minus-1", total - 1),
+            ("credit-total", total),
+        )
+    ]
+    for case in cases:
+        case["result"] = {"labelling_total": total}
+    out.put_json(
+        f"P7/{name}.json",
+        {
+            "name": "read/budget/guaranteed-quads",
+            "status": "built and matches",
+            "note": (
+                "three blank subjects with one predicate and object, so every two are "
+                "twins and the input is guaranteed: read with the labelling credit 0, "
+                "total minus 1 and the total; the walk is search-free and every debit "
+                "is still made, so the total minus 1 stops at the labelling resource "
+                "and the total reads"
+            ),
+            "section": "P7 2.2, L1 7.10 and 8.6",
+            "cases": cases,
+        },
+    )
+
+
 def build() -> Output:
     out = Output()
     one_quad(out)
     sealed_example(out)
+    guaranteed_quads(out)
     lowering_twins(out)
     index_labelling_refused(out)
     signature(out)

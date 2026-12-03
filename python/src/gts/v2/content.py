@@ -58,6 +58,7 @@ from .index import ClosingIndex, IndexPayload, check_index_payload, check_prefix
 from .index_claims import IndexStatistics
 from .lineage import SegmentLineage, check_lineages
 from .lines import LineFold, LineResult
+from .payload import PayloadCheck
 from .range import RangeAccumulator
 from .reader import WireFrame, WireRead, WireSegment, read_wire
 from .rebuild import RefusedRebuild
@@ -137,6 +138,11 @@ class ContentCapacity:
 _DEFAULT_CAPACITY = ContentCapacity()
 
 
+# The step of the P7 procedure that produces every finding of a sealed frame: CONTENT
+# (R11, P7 1.4 and the sealed frame of its step 3.6).
+_SEALED_FINDING_STEP = 11
+
+
 @dataclass(frozen=True, slots=True)
 class ContentFinding:
     segment: int | None
@@ -146,6 +152,9 @@ class ContentFinding:
     count: int | None = None
     offset: int | None = None
     length: int | None = None
+    # The step of the P7 procedure that produces the finding, when it is not the step
+    # that its code and reason give (P7 1.4): the CONTENT step of an inner payload.
+    step: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +241,9 @@ class ContentRead:
     canonical: tuple[CanonicalResult, ...] = ()
     # The P2 opaque reason of each opaque frame, keyed by (segment ordinal, position).
     opaque_reasons: dict[tuple[int, int], OpaqueReason] = field(default_factory=dict)
+    # The payload state that the opening of a sealed frame gives it (P8 7.2), keyed by
+    # (segment ordinal, position). A sealed frame not listed keeps its own check.
+    sealed_payloads: dict[tuple[int, int], PayloadCheck] = field(default_factory=dict)
     # The position of the last valid commit of each segment that has one.
     last_commits: dict[int, int] = field(default_factory=dict)
 
@@ -1346,6 +1358,7 @@ def read_content(
     run_is_usable = False
     findings: list[ContentFinding] = []
     opaque_reasons: dict[tuple[int, int], OpaqueReason] = {}
+    sealed_payloads: dict[tuple[int, int], PayloadCheck] = {}
     last_commits: dict[int, int] = {}
     for ordinal, segment in enumerate(wire.segments):
         segment_findings_at = len(findings)
@@ -1382,6 +1395,23 @@ def read_content(
             budget=budget,
             sealing=sealing,
             failed_openings=failed_openings,
+            decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
+        )
+        findings.extend(
+            ContentFinding(
+                ordinal,
+                note.position,
+                note.code,
+                note.reason,
+                note.count,
+                note.offset,
+                note.length,
+                step=_SEALED_FINDING_STEP,
+            )
+            for note in opened.findings
+        )
+        sealed_payloads.update(
+            ((ordinal, position), check) for position, check in opened.payloads.items()
         )
         segment_content = _read_segment_content(
             data,
@@ -1674,4 +1704,5 @@ def read_content(
         tuple(canonical_reports),
         opaque_reasons=opaque_reasons,
         last_commits=last_commits,
+        sealed_payloads=sealed_payloads,
     )

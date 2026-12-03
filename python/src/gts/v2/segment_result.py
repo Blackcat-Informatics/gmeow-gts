@@ -147,7 +147,8 @@ _CLAIM_REASONS = frozenset(("index_offsets", "index_locator"))
 # The refusals by the total rebuilt and total formed lengths (P4, P3).
 _REFUSED_TOTALS = frozenset(("total_rebuilt", "total_formed"))
 _PARITY = 16
-_DAMAGE_FINDINGS = frozenset(("malformed_value", "damaged_frame"))
+# The findings of a frame whose payload state is `damaged` (P7 1.3, P8 7.2 steps 6, 7).
+_DAMAGE_FINDINGS = frozenset(("malformed_value", "damaged_frame", "seal_failed"))
 
 
 def _damaged_item(item: Item | DamagedRegion) -> bool:
@@ -190,7 +191,7 @@ def _integrity(
     if any(frame.payload.state == "unchecked" for frame in ordinary) or any(
         finding.segment == ordinal
         and finding.code == "exceeds_capacity"
-        and finding.reason in _REFUSED_TOTALS
+        and finding.reason in _REFUSED_TOTALS | {"decoded_size"}
         for finding in read.findings
     ):
         return "intact_unchecked"
@@ -330,7 +331,9 @@ def frame_results(read: ContentRead, segment: int) -> tuple[FrameResult, ...]:
                 item.end - item.offset,
                 frame.frame_type,
                 frame.link.state,
-                payload_state(frame.payload),
+                payload_state(
+                    read.sealed_payloads.get((segment, frame.position), frame.payload)
+                ),
                 None if stored is None else ("matches" if stored else "mismatch"),
                 signed.get(frame.position, ()),
                 fold_state(read, segment, frame),
