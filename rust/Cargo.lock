@@ -2055,9 +2055,9 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "raf-census"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a56dbf67b573c3b0161f258ebb50739e77a75161b29a009e63ef1083f95498f"
+checksum = "15d25764bcf314476f5130f15721b2789cdaaed44fbd7e7ca16fee688c2b9a2c"
 dependencies = [
  "capnp",
  "proc-macro2",
@@ -2077,9 +2077,9 @@ dependencies = [
 
 [[package]]
 name = "raf-okf"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c34a11a15cf6b47fc43fd92a71d2b71c244ad18241d9e6a826e0a7b51a84cb45"
+checksum = "336ac9e4462f0fce766848b32e37af397198eebcd26dd901269548695f871c64"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -2091,9 +2091,9 @@ dependencies = [
 
 [[package]]
 name = "raf-rdf"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "783132e1ef69fd1f8e74907fe4ccdb3920b4974694a92e038ad17002e65c0a16"
+checksum = "5a9c59aee22357f4bec0fbea890e0f5321fa8efb7989492ededc2b50e64c0c09"
 dependencies = [
  "purrdf-core",
  "purrdf-deflate",
@@ -2106,8 +2106,9 @@ dependencies = [
 
 [[package]]
 name = "raf-source"
-version = "0.9.0"
-source = "git+https://github.com/Blackcat-Informatics/rust-agentic-foundations?rev=a67452ed5e424da211322a9307ee1e039b13f3b6#a67452ed5e424da211322a9307ee1e039b13f3b6"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac53405077d34b6115ab8eb0dac49e0b3987df86f095f34ffe31998f5f612206"
 dependencies = [
  "gix",
  "libc",
@@ -2128,9 +2129,9 @@ dependencies = [
 
 [[package]]
 name = "raf-workplan"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51ac48fa9e0d8e0f9e82731acd32e0fbeed195a6f55d6ac732573cf27abd5c74"
+checksum = "46e22023ce8c80e7ce29fd0bfe272dd49916549bc391c6f306077b6de8e14106"
 dependencies = [
  "imara-diff",
  "proc-macro2",
