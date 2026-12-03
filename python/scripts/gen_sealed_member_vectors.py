@@ -666,6 +666,117 @@ def case_certain_cut_after_unresolved(seg: Seg) -> dict[str, Any]:
     }
 
 
+def _lost_size_run(seg: Seg, unlisted: bool) -> tuple[int, int, int]:
+    """Keys, a pack of Nr members, an unattributed frame, a pack of one member, and
+    an index with first 0 that lists every member, or every member but the last."""
+    seg.keys()
+    big = [b"a"] * NR
+    pack = seg.pack(big, compress=True, label=f"pack of {NR} members (Nr)")
+    odd = seg.unattributed()
+    last = seg.pack(ONE_B)
+    listed = entries(pack, big) + ([] if unlisted else entries(last, ONE_B))
+    index = seg.index(0, listed, compress=True)
+    seg.commit()
+    return pack, odd, index
+
+
+def case_lost_size_finding(seg: Seg) -> dict[str, Any]:
+    pack, odd, index = _lost_size_run(seg, unlisted=False)
+    return {
+        "trace": "unattributed-frame-loses-size-finding",
+        "note": (
+            "the size break of the unattributed-frame case of the proposal, which the "
+            "unattributed frame between the two packs loses: the index with first 0 "
+            "is admitted with no "
+            "layout finding, and its entries list every member, so the whole read "
+            "gives no P8-44 finding. The run of the pack of Nr members is followed "
+            "by the unattributed frame and not by its index, so the whole read gives "
+            "the missing-run claim at that pack; the forward read makes no claim"
+        ),
+        "expect": {
+            "opening": [finding(seg, odd, "malformed_value", "wrong_length")],
+            "index": [],
+            "admitted": [index],
+            "claims": [finding(seg, pack, "index_claim_failed", "sealed_members")],
+        },
+    }
+
+
+def case_lost_size_finding_unlisted(seg: Seg) -> dict[str, Any]:
+    pack, odd, index = _lost_size_run(seg, unlisted=True)
+    return {
+        "trace": "unattributed-frame-loses-size-finding",
+        "note": (
+            "the segment of case unattributed-frame-loses-size-finding with the entry "
+            "of the one-member pack left out of the index: the layout outcome is the "
+            "same, and the whole read adds index_claim_failed at the index for the "
+            "member no entry lists; the forward read makes no claim, so the claim "
+            "is judged on the whole read alone"
+        ),
+        "expect": {
+            "opening": [finding(seg, odd, "malformed_value", "wrong_length")],
+            "index": [],
+            "admitted": [index],
+            "claims": [
+                finding(seg, pack, "index_claim_failed", "sealed_members"),
+                finding(seg, index, "index_claim_failed", "sealed_members"),
+            ],
+        },
+    }
+
+
+def case_reset_at_opener(first: Seg, second: Seg) -> dict[str, Any]:
+    """Segment 1 ends with U set and counters at their cap; segment 2 must not see them.
+
+    In segment 1 the unresolved frame sets U and the counting start, the pack of Nr
+    members and the pack of one member leave n at 2 and s at Nr + 1. Segment 2 holds
+    one counted pack and an index with first 0. With the state reset at its opener,
+    n is 1 and the index is admitted. If the state of segment 1 carried over, U would
+    make the candidate window [0, 1] and n = 2 with s >= Nr + 1 would break the size
+    condition, so the index would be refused.
+    """
+    first.keys()
+    lost = first.pack(ONE_A, tamper=True, label="pack, ciphertext changed")
+    first.pack([b"a"] * NR, compress=True, label=f"pack of {NR} members (Nr)")
+    first.pack(ONE_B)
+    first.commit()
+    second.keys()
+    counted = second.pack(ONE_C)
+    index = second.index(0, entries(counted, ONE_C))
+    second.commit()
+    return {
+        "trace": "segment-reset-at-opener",
+        "note": (
+            "two segments. Segment 1 leaves an unresolved frame, a pack of Nr members "
+            "and a pack of one member: U, the counting start and the counters n and s "
+            "are dirty at its end. Segment 2 opens with its own keys frame, then one "
+            "counted pack and an index with first 0 that the admitted layout accepts "
+            "with clean state; a carried-over state would refuse it. Both segments "
+            "are judged separately, each with its own opening and claims"
+        ),
+        "expect": {
+            "segments": [
+                {
+                    "opening": [finding(first, lost, "seal_failed", "aead")],
+                    "index": [],
+                    "admitted": [],
+                    "claims": [],
+                },
+                {
+                    "opening": [],
+                    "index": [],
+                    "admitted": [index],
+                    "claims": [],
+                },
+            ]
+        },
+    }
+
+
+SEGMENTED: dict[str, Callable[[Seg, Seg], dict[str, Any]]] = {
+    "segment-reset-at-opener": case_reset_at_opener,
+}
+
 CASES: dict[str, Callable[[Seg], dict[str, Any]]] = {
     "two-runs-at-the-bound": case_two_runs,
     "unattributed-frame-named-by-first": case_unattributed_names_first,
@@ -688,16 +799,34 @@ CASES: dict[str, Callable[[Seg], dict[str, Any]]] = {
     "unattributed-frame-before-an-oversized-run": case_certain_cut,
     "index-naming-an-index-refused-by-size": case_cascade_after_size,
     "oversized-run-after-an-unresolved-frame": case_certain_cut_after_unresolved,
+    "unattributed-frame-loses-size-finding": case_lost_size_finding,
+    "unattributed-frame-loses-size-finding-unlisted-member": (
+        case_lost_size_finding_unlisted
+    ),
 }
 
 
 def build(name: str) -> tuple[bytes, dict[str, Any], Seg]:
-    seg = Seg()
-    case = CASES[name](seg)
+    """The bytes of a case: one segment, or the segments of `SEGMENTED` in order.
+
+    The items of the case are offsets into the bytes. The returned Seg is the first.
+    """
+    if name in SEGMENTED:
+        segs = [Seg(), Seg(registry=2)]
+        case = SEGMENTED[name](*segs)
+    else:
+        segs = [Seg()]
+        case = CASES[name](segs[0])
     case["name"] = name
-    case["layout"] = [f"{i} {text}" for i, text in enumerate(seg.layout)]
-    case["items"] = seg.items
-    return bytes(seg.data), case, seg
+    layout = [text for seg in segs for text in seg.layout]
+    case["layout"] = [f"{i} {text}" for i, text in enumerate(layout)]
+    data, items, offset = bytearray(), [], 0
+    for seg in segs:
+        data += seg.data
+        items += [(start + offset, end + offset) for start, end in seg.items]
+        offset += len(seg.data)
+    case["items"] = items
+    return bytes(data), case, segs[0]
 
 
 P8 = Path(__file__).resolve().parents[2] / "vectors/v2/P8"
@@ -904,7 +1033,7 @@ def main() -> None:
     PHYSICAL.mkdir(exist_ok=True)
     sums: dict[str, str] = {}
     records = []
-    for name in CASES:
+    for name in [*CASES, *SEGMENTED]:
         data, case, _ = build(name)
         digest = hashlib.sha256(data).hexdigest()
         if len(data) <= STORE_LIMIT:

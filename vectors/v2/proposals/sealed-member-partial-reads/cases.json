@@ -1287,6 +1287,60 @@
     }
    ],
    "name": "unresolved-admission-resets-state-for-next-run"
+  },
+  {
+   "expect": {
+    "admitted": [
+     2
+    ],
+    "findings": []
+   },
+   "frames": [
+    {
+     "inner": "unresolved",
+     "key": "K",
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1048576,
+     "o": 2,
+     "outer": "sealed"
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1,
+     "o": 3,
+     "outer": "sealed"
+    },
+    {
+     "opener": true
+    },
+    {
+     "counted": true,
+     "inner": "pack",
+     "key": "K",
+     "members": 1,
+     "o": 1,
+     "outer": "sealed"
+    },
+    {
+     "count_ok": true,
+     "first": 0,
+     "inner": "sealed_members",
+     "key": "K",
+     "o": 2,
+     "order_ok": true,
+     "outer": "sealed"
+    }
+   ],
+   "name": "segment-reset-at-opener",
+   "note": "two segments. Segment 1 leaves an unresolved frame under K, a counted pack of Nr members and a counted pack of one member: U, the counting start, n and s are dirty at its end. The opener of segment 2 resets the state; a counted pack and an index with first 0 are then admitted, with no layout finding. Carried-over state would refuse the index: U would widen the window, and n = 2 with s >= Nr + 1 would break the size condition"
   }
  ],
  "name": "sealed-member-partial-reads",
