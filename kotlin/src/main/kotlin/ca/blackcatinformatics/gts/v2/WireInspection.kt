@@ -86,7 +86,7 @@ internal fun inspectWire(
         val version = nextHead(data, kind.end, end)
         return when {
             version?.major != 0 -> WireInspection.Unknown
-            version.argument == 2uL -> WireInspection.VersionTwo(items(data, end, retainDecoded, heldKeys, depthLimit, registryVersion))
+            version.argument == 2uL -> WireInspection.VersionTwo(items(data, end, retainDecoded, heldKeys, registryVersion))
             version.argument != null && version.argument > 2uL -> WireInspection.Unsupported(version.argument)
             else -> WireInspection.Unknown
         }
@@ -165,15 +165,14 @@ private fun items(
     firstEnd: Int,
     retainDecoded: Boolean,
     heldKeys: List<HeldKey>?,
-    depthLimit: Int?,
     readerVersion: ULong,
 ): Sequence<WireEvent> =
     sequence {
         val resume = ScanResume()
-        val source = scanItems(data, firstEnd, resume, depthLimit).iterator()
+        val source = scanItems(data, firstEnd, resume, nestingLimitFor(readerVersion)).iterator()
         fun advance(): ScannedItem? = if (source.hasNext()) source.next() else null
 
-        val budget = PayloadBudget(depthLimit = depthLimit, readerVersion = readerVersion)
+        val budget = PayloadBudget(depthLimit = nestingLimitFor(readerVersion), readerVersion = readerVersion)
         val closing = ClosingClaims(data)
         var predecessor: ByteArray? = null
         var segmentOpener: ByteArray? = null

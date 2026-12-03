@@ -8,27 +8,31 @@ internal class WalkFailure(val reason: String, val offset: Int) : RuntimeExcepti
 /** A value that P1 section 2.7 does not let the walk call malformed: the walk stops without a finding. */
 internal class UnknownCode : RuntimeException()
 
+/** The registry version of a segment and the registry version a reader implements (P1 section 2.7). */
+internal data class RegistryVersions(val registry: ULong, val reader: ULong)
+
 /**
  * The first typed failure that the grammar of a binding payload (frame type 6; P3 sections 6.3 and 7.1) finds in byte
  * order in [data] before [end], the absolute offset of the first item deeper than the nesting limit, or null when the
  * walk reaches none. The walk reads no byte at or after [end]: a read that needs one stops without a finding, as does a
  * code of a later registry version. The walk reads the records only; the checks that need the whole payload (the count
  * of records, the pairs of triple leaves) are not part of it. The other CBOR payload types are walked by [PayloadWalk].
- * [registry] is the registry version of the segment that holds the frame and [reader] the registry version the reader
- * implements. A code the segment's version does not hold is judged by P1 section 2.7 (see [RecordWalk.beyondRegistry]).
- * [content] is the content record of the frame, whose failure is decided before any payload byte and is reported at
- * offset 0.
+ * [field] holds the payload bytes, whose walk ends before [CborField.end]. [versions] gives the registry version of the
+ * segment that holds the frame and the registry version the reader implements. A code the segment's version does not
+ * hold is judged by P1 section 2.7 (see [RecordWalk.beyondRegistry]). [content] is the content record of the frame,
+ * whose failure is decided before any payload byte and is reported at offset 0.
  */
 internal fun firstTypedFailure(
     frameType: ULong,
-    data: ByteArray,
-    start: Int,
-    end: Int,
-    registry: ULong = 1uL,
-    reader: ULong = 1uL,
+    field: CborField,
+    versions: RegistryVersions,
     content: CborField? = null,
 ): TypedFailure? {
     if (frameType !in cborPayloadTypes) return null
+    val (registry, reader) = versions
+    val data = field.data
+    val start = field.start
+    val end = field.end
     if (content != null && frameType in 2uL..4uL) {
         val record = RecordWalk(content.data, content.start, content.end, registry, reader)
         try {

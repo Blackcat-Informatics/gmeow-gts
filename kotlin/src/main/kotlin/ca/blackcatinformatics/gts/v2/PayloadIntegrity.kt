@@ -107,7 +107,17 @@ private fun checkDigest(digest: CborField, decoded: CborField, check: PayloadChe
     val frameType = check.frameType?.takeIf { it in cborPayloadTypes }
     val refusal = frameType?.let { depthRefusal(decoded.data, decoded.start, decoded.end) }
     // The typed walk reads no byte at or after the refused item.
-    val failure = if (frameType != null && refusal != null) firstTypedFailure(frameType, decoded.data, decoded.start, refusal, check.registry, check.reader, check.content) else null
+    val failure =
+        if (frameType != null && refusal != null) {
+            firstTypedFailure(
+                frameType,
+                CborField(decoded.data, decoded.start, refusal),
+                RegistryVersions(check.registry, check.reader),
+                check.content,
+            )
+        } else {
+            null
+        }
     if (refusal != null && failure == null && check.bounded) {
         return PayloadObservation(PayloadState.UNCHECKED, "nesting_depth", NESTING_REFUSED_DEPTH.toULong())
     }

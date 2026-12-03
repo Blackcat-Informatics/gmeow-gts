@@ -1785,6 +1785,33 @@ fn corpus_cases(entry: &str) -> Vec<serde_json::Value> {
 /// first byte, whatever the bytes of the item and whatever follows, and a reader of an earlier
 /// version applies no bound, even at depth 1,000,000. The payload of a frame with a CBOR payload
 /// is a root of its own: depth 1025 makes the frame unchecked, depth 1024 verifies it.
+/// The payload byte at which a typed failure of the corpus vector `entry` stands (P1 section 6.3a).
+fn payload_failure_byte(entry: &str) -> usize {
+    // The payload byte of the failure: byte 1 for the bindings and suppression
+    // vectors, byte 2 for the rows, terms and index vectors, byte 4 for the unregistered code.
+    if entry.ends_with("-unregistered-typed-failure.json")
+        || entry.ends_with("-v2-graph-tag-typed-failure.json")
+        || entry.ends_with("-v3-graph-tag-typed-failure.json")
+    {
+        4
+    } else if entry.ends_with("-v2-later-frame-type-typed-failure.json")
+        || entry.ends_with("-v2-term-kind-typed-failure.json")
+        || entry.ends_with("-v2-frame-type-typed-failure.json")
+    {
+        3
+    } else if entry.ends_with("-v2-content-order-typed-failure.json") {
+        // A failure of the content record is decided before any payload byte.
+        0
+    } else if entry.ends_with("-rows-typed-failure.json")
+        || entry.ends_with("-terms-typed-failure.json")
+        || entry.ends_with("-index-typed-failure.json")
+    {
+        2
+    } else {
+        1
+    }
+}
+
 #[test]
 fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads() {
     let mut judged = 0;
@@ -1821,29 +1848,7 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
             };
             let read = read_wire(&input, capacity);
             if let Some(frame) = result.get("frame") {
-                // The payload byte of the failure: byte 1 for the bindings and suppression
-                // vectors, byte 2 for the rows, terms and index vectors, byte 4 for the unregistered code.
-                let failure_at = if entry.ends_with("-unregistered-typed-failure.json")
-                    || entry.ends_with("-v2-graph-tag-typed-failure.json")
-                    || entry.ends_with("-v3-graph-tag-typed-failure.json")
-                {
-                    4
-                } else if entry.ends_with("-v2-later-frame-type-typed-failure.json")
-                    || entry.ends_with("-v2-term-kind-typed-failure.json")
-                    || entry.ends_with("-v2-frame-type-typed-failure.json")
-                {
-                    3
-                } else if entry.ends_with("-v2-content-order-typed-failure.json") {
-                    // A failure of the content record is decided before any payload byte.
-                    0
-                } else if entry.ends_with("-rows-typed-failure.json")
-                    || entry.ends_with("-terms-typed-failure.json")
-                    || entry.ends_with("-index-typed-failure.json")
-                {
-                    2
-                } else {
-                    1
-                };
+                let failure_at = payload_failure_byte(entry);
                 assert_payload_state(&label, &read, frame, failure_at);
                 continue;
             }
