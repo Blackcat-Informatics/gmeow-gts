@@ -34,7 +34,9 @@ _NOT_CONTENT_TYPES = frozenset((14, 15, 16))
 
 # The three size reasons of a payload check are the `exceeds_capacity` reason of
 # the typed result (P2-28, and the R7 findings of P7).
-_CAPACITY_REASONS = frozenset(("stored_size", "decoded_size", "total_decoded"))
+_CAPACITY_REASONS = frozenset(
+    ("stored_size", "decoded_size", "total_decoded", "nesting_depth")
+)
 
 
 def payload_state(check: PayloadCheck) -> PayloadState:

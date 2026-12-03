@@ -3,7 +3,7 @@
 """Write a header-led GTS v2 segment with its links and closing items."""
 
 from ._zstd import reference_compressor
-from .frame import _COMMIT, _PARITY, _encode_frame
+from .frame import _COMMIT, _PARITY, _check_depth, _encode_frame
 from .header import Header, decode_header, encode_header
 from .index_claims import IndexStatistics, _IndexClaims
 from .items import encode_locator, encode_offsets
@@ -64,6 +64,7 @@ class SegmentWriter:
         """Append an envelope using this segment's predecessor and return its ID."""
         if frame_type == _COMMIT:
             raise ValueError("use commit to append a commit frame")
+        _check_depth(frame_type, content, payload)
         return self._append(frame_type, content, payload)
 
     def commit(self) -> bytes:

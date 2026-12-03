@@ -26,6 +26,11 @@ GtsV2CborContext >> isComplete [
 ]
 
 { #category : #testing }
+GtsV2CborContext >> isString [
+	^ major between: 2 and: 3
+]
+
+{ #category : #testing }
 GtsV2CborContext >> acceptsBreak [
 	^ remaining isNil and: [ needsValue not ]
 ]

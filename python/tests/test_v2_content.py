@@ -91,6 +91,9 @@ _REASONS = {
 def _read_results(part: str, name: str):
     folder = _VECTORS / part
     for case in json.loads((folder / f"{name}.json").read_text())["cases"]:
+        # A frame refused for its depth has no fold; the nesting tests judge it
+        if "frame" in (case.get("result") or {}):
+            continue
         source = folder / case["input_file"]
         raw = (
             source.read_bytes()

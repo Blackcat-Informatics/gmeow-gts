@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireEvent,
 	#superclass : #Object,
-	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'unreadableOpenerOffset', 'unknownParityGeometry' ],
+	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry' ],
 	#category : #'Gts-Core'
 }
 
@@ -183,11 +183,67 @@ GtsV2WireEvent >> checkPayloadWith: budget retainDecoded: retain [
 	frame ifNil: [ ^ self ].
 	raw := frame payload.
 	storedMatches := raw storedMatches.
-	payload := raw checkWith: budget retainDecoded: retain.
+	payload := raw checkWith: budget retainDecoded: retain
+		nestingTyped: ((budget boundsNesting and: [ #(1 2 3 4 5 6 7 10 11 13 15) includes: self frameType ])
+			ifTrue: [ [ :bytes :position | self typedFailureIn: bytes before: position reader: budget registryVersion ] ]).
+	payload typedFailure ifNotNil: [ :reason | problem ifNil: [ problem := reason ] ].
 	payload reason = 'codec_constraint' ifTrue: [
 		problem
 			ifNil: [ problem := payload reason ]
 			ifNotNil: [ payload := GtsV2PayloadResult state: #damaged reason: nil count: nil ] ]
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> segmentRegistry [
+	"The registry version of the segment that holds the frame; 1 when the segment has no readable opener."
+	^ segmentRegistry ifNil: [ 1 ]
+]
+
+{ #category : #initialization }
+GtsV2WireEvent >> segmentRegistry: version [
+	segmentRegistry := version
+]
+
+{ #category : #validation }
+GtsV2WireEvent >> typedFailureIn: bytes before: position reader: reader [
+	"The reason of the first failure of the typed grammar of the frame type that the bytes before the
+	one-based position decide, or nil when the grammar reaches that position first or the frame type has
+	no payload grammar here. An unknown code is judged by P1 section 2.7 against the segment's registry
+	version and the reader's."
+	(problem isNil and: [ #(1 2 3 4 5 6 7 10 11 13 15) includes: self frameType ]) ifFalse: [ ^ nil ].
+	^ [ [ self frameType = 6
+			ifTrue: [ GtsV2BindingRecords firstFailureIn: bytes refusedAt: position registry: self segmentRegistry reader: reader ]
+			ifFalse: [
+				self frameType = 7
+					ifTrue: [ GtsV2BindingRecords firstSuppressionFailureIn: bytes refusedAt: position registry: self segmentRegistry reader: reader ]
+					ifFalse: [
+						self frameType = 13
+							ifTrue: [ GtsV2Pack firstFailureIn: bytes content: frame content refusedAt: position registry: self segmentRegistry reader: reader ]
+							ifFalse: [
+								(self frameType between: 2 and: 5)
+									ifTrue: [
+										[ GtsV2RdfRows
+											decodeType: self frameType
+											content: frame content
+											bytes: bytes
+											refusedAt: position
+											registry: self segmentRegistry
+											reader: reader.
+										nil ]
+											on: GtsV2UnknownContentCode
+											do: [ :unknown | nil ] ]
+									ifFalse: [
+										GtsV2PayloadGrammar
+											firstFailureOfType: self frameType
+											content: frame content
+											bytes: bytes
+											refusedAt: position
+											registry: self segmentRegistry
+											reader: reader ] ] ] ] ]
+		on: GtsV2EnvelopeError
+		do: [ :error | error messageText ] ]
+		on: GtsV2FramingError
+		do: [ :error | error messageText = 'nesting_depth' ifFalse: [ 'wrong_length' ] ]
 ]
 
 { #category : #testing }

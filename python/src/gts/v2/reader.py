@@ -10,7 +10,14 @@ from ._decode import WireError, _Decoder
 from ._parity_repair import _Patch
 from ._parity_verify import SegmentParity, check_parity
 from .frame import _PARITY, Frame, FrameError, _decode_frame_at, _frame_field_offsets
-from .framing import FramingReason, ItemFramingError, _generation_field, _head, item_end
+from .framing import (
+    NESTING_LIMIT,
+    FramingReason,
+    ItemFramingError,
+    _generation_field,
+    _head,
+    item_end,
+)
 from .header import DecodedHeader, decode_header
 from .items import (
     ClosingFinding,
@@ -40,6 +47,7 @@ type _Dispatch = (
         "unsupported_generation",
         "not_this_format",
         "item_count",
+        "nesting_depth",
     ]
 )
 
@@ -106,6 +114,10 @@ class WireRead:
     segments: tuple[WireSegment, ...] = ()
     item_limit_offset: int | None = None
     repaired_copy: bytes | None = None
+    # The offset of the first byte of the item at depth `NESTING_LIMIT + 1` that
+    # ended the read (P1 6.3a); the first item of the input is refused through
+    # `opening.decision`.
+    depth_refusal: int | None = None
 
 
 @dataclass(slots=True)
@@ -212,8 +224,11 @@ class _Segment:
 class _ItemWalk:
     """Delimit and count items, holding look-ahead without judging it."""
 
-    def __init__(self, data: bytes, items_per_read: int) -> None:
+    def __init__(
+        self, data: bytes, items_per_read: int, depth_limit: int | None = None
+    ) -> None:
         self._input = memoryview(data)
+        self._depth_limit = depth_limit
         self._limit = items_per_read
         self._count = 0
         self._offset = 0
@@ -231,10 +246,17 @@ class _ItemWalk:
             return None
         failure = None
         try:
-            next_offset = item_end(self._input[:end], offset)
+            next_offset = item_end(self._input[:end], offset, self._depth_limit)
         except ItemFramingError as error:
-            if error.reason == "torn_tail" and end < len(self._input):
+            if error.reason in ("torn_tail", "nesting_depth") and end < len(
+                self._input
+            ):
                 return None
+            if error.reason == "nesting_depth":
+                # The read ends at the first byte of the refused item (P1 6.3a):
+                # nothing after it is delimited, counted or held. `end` is that byte.
+                self._offset = len(self._input)
+                return _Boundary(offset, error.examined_end, "nesting_depth")
             failure = error.reason
             next_offset = len(self._input)
 
@@ -338,6 +360,8 @@ def _open_input(
     first = walk.take()
     if first is None:
         return _Opening("item_count")
+    if first.failure == "nesting_depth":
+        return _Opening("nesting_depth", first_item=first)
 
     decision: _Opener | _Dispatch
     if first.failure is not None:
@@ -408,12 +432,14 @@ def _read_frame(
         envelope = decoded = _decode_frame_at(data, offset, newer=newer)
     except FrameError as error:
         envelope = error
+        budget.segment_version = segment.registry_version
         payload = budget._check_invalid_envelope(data, starts, newer=newer)
         try:
             frame_type = _Decoder(data, starts[0], FrameError).uint()
         except FrameError:
             frame_type = None
     else:
+        budget.segment_version = segment.registry_version
         payload = budget.check(decoded)
         frame_type = decoded.frame_type
     frame = WireFrame(
@@ -436,6 +462,7 @@ def read_wire(
     decoded_bytes_per_frame: int,
     decoded_bytes_per_read: int,
     first_and_second: bool = True,
+    registry_version: int = 1,
 ) -> WireRead:
     """Walk GTS v2 bytes and check openers, links, payloads and closing claims.
 
@@ -448,6 +475,11 @@ def read_wire(
     not read. Later or unknown generations are ``unsupported_generation`` either
     way. The wire observations are inputs to parity recovery, content folding and
     construction of the typed read result.
+
+    ``registry_version`` is the registry version the reader declares. From
+    version 3 it applies the nesting bound of P1 6.3a: the first item at depth
+    ``NESTING_LIMIT + 1`` ends the read in the wire framing, or refuses its frame
+    when it stands in a decoded payload.
     """
     if type(items_per_read) is not int or not 0 <= items_per_read < 1 << 64:
         raise ValueError("item limit must be a uint")
@@ -456,7 +488,10 @@ def read_wire(
         decoded_bytes_per_frame=decoded_bytes_per_frame,
         decoded_bytes_per_read=decoded_bytes_per_read,
     )
-    walk = _ItemWalk(data, items_per_read)
+    bounded = registry_version >= 3
+    budget.bound_nesting = bounded
+    budget.reader_version = registry_version
+    walk = _ItemWalk(data, items_per_read, NESTING_LIMIT if bounded else None)
     scanner = ResyncScanner(data, budget)
     opening = _open_input(data, walk, scanner, first_and_second=first_and_second)
     if not isinstance(opening.decision, _Opener):
@@ -476,7 +511,14 @@ def read_wire(
     if opening.refusal is not None:
         segment.refusals.append(opening.refusal)
     previous = segment.opener.item
+    depth_refusal = None
     while (boundary := walk.take()) is not None:
+        if boundary.failure == "nesting_depth":
+            # P1 6.3a stop rule: no scan, no later item; a pending frame has no witness.
+            segment.settle_witness(kept=False)
+            record_segment(segment.finish(data, previous.end))
+            depth_refusal = boundary.end
+            break
         item = None
         opener = None
         frame = None
@@ -553,4 +595,4 @@ def read_wire(
         for patch in repairs:
             patch.apply(output)
         repaired = bytes(output)
-    return WireRead(opening, tuple(segments), walk.stopped_at, repaired)
+    return WireRead(opening, tuple(segments), walk.stopped_at, repaired, depth_refusal)

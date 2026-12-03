@@ -3,8 +3,11 @@
 
 import { Buffer } from "node:buffer";
 import {
+    CBOR_PAYLOAD_TYPES,
+    depthRefusal,
     frameContentProblem,
     framePayloadLengthProblem,
+    NESTING_LIMIT,
 } from "./v2_framing.js";
 import { contextHash, frameIdentifier } from "./v2_integrity.js";
 import { V2Range } from "./v2_range.js";
@@ -116,6 +119,17 @@ export class V2SegmentWriter {
         if (lengthProblem !== undefined) {
             throw new RangeError(
                 `GTS v2 frame type ${type} payload length: ${lengthProblem}`,
+            );
+        }
+        // P1 section 6.3a: the content record stands at depth 2 of the envelope, and the
+        // payload of a frame whose payload is CBOR is a root of its own.
+        if (
+            depthRefusal(ownedContent, NESTING_LIMIT - 1) !== undefined ||
+            (CBOR_PAYLOAD_TYPES.has(BigInt(type)) &&
+                depthRefusal(stored, NESTING_LIMIT) !== undefined)
+        ) {
+            throw new RangeError(
+                `GTS v2 frame type ${type} nests deeper than ${NESTING_LIMIT}`,
             );
         }
         return this.#append(type, ownedContent, stored);

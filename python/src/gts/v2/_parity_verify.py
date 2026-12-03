@@ -146,6 +146,7 @@ def check_parity(
     opener = segment.opener.value
     assert not isinstance(opener, WireError) and opener.identifier is not None
     predecessor = opener.identifier
+    budget.segment_version = opener.header.registry_version
     parity_frames = _ParityFrames(data, predecessor, opener.header.registry_version)
     frames = {frame.position: frame for frame in segment.frames}
     first_ordinary = next(

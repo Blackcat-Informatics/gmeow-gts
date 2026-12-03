@@ -44,7 +44,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
 from gts.v2._zstd import zstd_header
 from gts.v2.frame import Frame, _payload_digest
 from gts.v2.pack import MemberKind, PackError, decode_pack
-from gts.v2.reader import WireFrame, read_wire
+from gts.v2.reader import WireFrame, WireSegment, read_wire
 from gts.v2.rebuild import unit_digest
 from test_sealed_member_partial_reads import NR, Judge
 
@@ -224,15 +224,21 @@ def _record(position: int, ordinal: int, code: str, reason: str) -> dict[str, An
 class Segment:
     """The decisions of one segment, one delivered frame at a time."""
 
-    def __init__(self, h0: bytes, segment_keys: dict[bytes, bytes]) -> None:
+    def __init__(
+        self, h0: bytes, segment_keys: dict[bytes, bytes], judge: Judge
+    ) -> None:
         self.h0 = h0
         self.segment_keys = segment_keys
         self.table: list[tuple[bytes, bytes]] = []
-        self.judge = Judge()
+        self.judge = judge
         self.ordinal = 0
         self.result = Result()
         self.frames: list[tuple[int, int, WireFrame, Opened | None]] = []
-        self._judged = 0
+        self.finished = False
+        # The judge is shared by the segments of a file; this segment reports only
+        # the findings and admissions that its own frames produce.
+        self._judged = len(judge.findings)
+        self._admitted0 = len(judge.admitted)
         # A keys frame is judged and applied when the next item that is not a
         # transparent frame has arrived (P8-61; P7 section 3.8).
         self._keys: (
@@ -257,6 +263,7 @@ class Segment:
 
     def finish(self) -> None:
         self._settle_keys(None)
+        self.finished = True
 
     def deliver(self, wf: WireFrame) -> None:
         if not wf.transparent:
@@ -299,7 +306,7 @@ class Segment:
                 _record(wf.position, o, finding["code"], finding["reason"])
             )
         self._judged = len(self.judge.findings)
-        self.result.admitted = list(self.judge.admitted)
+        self.result.admitted = self.judge.admitted[self._admitted0 :]
 
     @staticmethod
     def _sealed(o: int, opened: Opened) -> dict[str, Any]:
@@ -339,7 +346,7 @@ class Segment:
             ):
                 continue  # not every sealed frame of the key was opened
             packs = {o: v for o, v in of_key.items() if v[1].inner == "pack"}
-            admitted = [o for o in self.judge.admitted if o in of_key]
+            admitted = [o for o in self.result.admitted if o in of_key]
             for o in admitted:
                 pos, op = of_key[o]
                 bad = 0
@@ -402,10 +409,9 @@ def _envelope_key_index(wf: WireFrame | None) -> int | None:
     return readable_key_index(cbor2.loads(bytes(wf.envelope.content)))
 
 
-def _segment_of(wire: Any) -> Any:
-    assert len(wire.segments) == 1, "the oracle reads one segment"
-    assert wire.segments[0].opener.value.identifier is not None
-    return wire.segments[0]
+def _opener_of(wire: WireSegment) -> bytes | None:
+    """The identifier of a segment's opener, or None until the opener has arrived."""
+    return getattr(wire.opener.value, "identifier", None)
 
 
 def read(
@@ -413,11 +419,16 @@ def read(
     capacity: dict[str, int],
     keys: dict[bytes, bytes],
     cuts: list[int] | None = None,
-) -> Result:
+    mutant: str | None = None,
+) -> list[Result]:
     """Read `data` whole (`cuts` is None) or forward, delivered in pieces cut at `cuts`.
 
+    One Result is returned for each segment, in file order. Each opener starts its
+    segment with a reset judge (`Judge.open_segment`), so no candidate, counter or
+    neighbour state crosses an opener. `mutant` names a departure for `Judge`.
+
     The forward reader reads each prefix with the wire reader and delivers the frames
-    that the one item after them has decided; each delivered frame must equal the frame
+    that the item after them has decided; each delivered frame must equal the frame
     of the whole read, which is the wire classification that the transitions rely on.
     """
     limits = {
@@ -426,31 +437,48 @@ def read(
         "decoded_bytes_per_frame": capacity["decoded_bytes_per_frame"],
         "decoded_bytes_per_read": capacity["decoded_bytes_per_read"],
     }
-    whole = _segment_of(read_wire(data, **limits))
+    whole = read_wire(data, **limits).segments
+    assert all(_opener_of(s) is not None for s in whole), "an opener did not decode"
+    judge = Judge(mutant)
     if cuts is None:
-        segment = Segment(whole.opener.value.identifier, keys)
-        for wf in whole.frames:
-            segment.deliver(wf)
-        segment.finish()
-        segment.result.opening.sort(key=lambda f: f["position"])
-        segment.result.claims = segment.claims()
-        return segment.result
-    segment = Segment(whole.opener.value.identifier, keys)
-    delivered = 0
+        results = []
+        for wire_segment in whole:
+            judge.open_segment()
+            segment = Segment(_opener_of(wire_segment), keys, judge)
+            for wf in wire_segment.frames:
+                segment.deliver(wf)
+            segment.finish()
+            segment.result.opening.sort(key=lambda f: f["position"])
+            segment.result.claims = segment.claims()
+            results.append(segment.result)
+        return results
+    started: list[Segment] = []
+    delivered: list[int] = []
     for cut in [*cuts, len(data)]:
-        wire = read_wire(data[:cut], **limits)
-        if not wire.segments:
-            continue
-        frames = wire.segments[0].frames
-        ready = len(frames) if cut == len(data) else len(frames) - 1
-        for i in range(delivered, ready):
-            assert _same(frames[i], whole.frames[i]), (cut, i)
-            segment.deliver(frames[i])
-        delivered = max(delivered, ready)
-    assert delivered == len(whole.frames)
-    segment.finish()
-    segment.result.opening.sort(key=lambda f: f["position"])
-    return segment.result
+        final = cut == len(data)
+        opened = [s for s in read_wire(data[:cut], **limits).segments if _opener_of(s)]
+        for j, wire_segment in enumerate(opened):
+            if j == len(started):
+                judge.open_segment()
+                started.append(Segment(_opener_of(wire_segment), keys, judge))
+                delivered.append(0)
+            segment = started[j]
+            frames = wire_segment.frames
+            # A segment is closed once the next opener has arrived, or at the end.
+            closed = final or j < len(opened) - 1
+            ready = len(frames) if closed else len(frames) - 1
+            for i in range(delivered[j], ready):
+                assert _same(frames[i], whole[j].frames[i]), (cut, j, i)
+                segment.deliver(frames[i])
+            delivered[j] = max(delivered[j], ready)
+            if closed and not segment.finished:
+                segment.finish()
+    assert len(started) == len(whole)
+    assert delivered == [len(s.frames) for s in whole]
+    results = [segment.result for segment in started]
+    for result in results:
+        result.opening.sort(key=lambda f: f["position"])
+    return results
 
 
 def _same(a: WireFrame, b: WireFrame) -> bool:

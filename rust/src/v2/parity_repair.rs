@@ -576,7 +576,8 @@ fn exceeds_capacity(
         PayloadRefusal::StoredSize(count) => (ParityReason::StoredSize, count),
         PayloadRefusal::DecodedSize(count) => (ParityReason::DecodedSize, count),
         PayloadRefusal::TotalDecoded(count) => (ParityReason::TotalDecoded, count),
-        PayloadRefusal::UnknownCodec => return None,
+        // A parity payload is not a CBOR root, so the nesting bound never refuses it.
+        PayloadRefusal::UnknownCodec | PayloadRefusal::NestingDepth(_) => return None,
     };
     Some(ParityFinding {
         reason: Some(reason),

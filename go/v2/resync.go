@@ -58,6 +58,16 @@ func (s *resyncScanner) scan(start, end int, budget *payloadBudget) (*Segment, *
 type boundary struct {
 	offset, end int
 	reason      Reason
+	// refusedAt is the offset of the first byte of the refused item when the
+	// reason is NestingDepth.
+	refusedAt int
+}
+
+func (b boundary) stopOffset() int {
+	if b.reason == NestingDepth {
+		return b.refusedAt
+	}
+	return b.offset
 }
 
 type itemWalk struct {
@@ -65,7 +75,9 @@ type itemWalk struct {
 	offset int
 	count  uint64
 	limit  uint64
-	held   []boundary
+	// depthLimit is zero when no nesting bound applies.
+	depthLimit int
+	held       []boundary
 }
 
 func (w *itemWalk) delimit(limit int) (boundary, bool) {
@@ -73,9 +85,13 @@ func (w *itemWalk) delimit(limit int) (boundary, bool) {
 	if offset >= limit || w.count == w.limit {
 		return boundary{}, false
 	}
-	end, reason := itemEnd(w.data[:limit], offset)
+	end, reason := itemEndWithin(w.data[:limit], offset, w.depthLimit)
 	if reason == TornTail && limit < len(w.data) {
 		return boundary{}, false
+	}
+	refusedAt := 0
+	if reason == NestingDepth {
+		refusedAt = end
 	}
 	if reason != "" {
 		end = len(w.data)
@@ -84,7 +100,7 @@ func (w *itemWalk) delimit(limit int) (boundary, bool) {
 		w.count++
 	}
 	w.offset = end
-	return boundary{offset, end, reason}, true
+	return boundary{offset, end, reason, refusedAt}, true
 }
 
 func (w *itemWalk) take() (boundary, bool) {

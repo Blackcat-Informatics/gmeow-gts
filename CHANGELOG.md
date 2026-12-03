@@ -18,6 +18,11 @@ Package release numbers below identify the software being released.
 
 ### Added
 
+- P1 bounds CBOR nesting at `1024` for a reader of registry version `3` or later. The first item at depth `1025` is refused with
+  `exceeds_capacity` and the new reason `nesting_depth` (P2 §9b, reason `100`). A refusal in the wire framing ends the read at the
+  first byte of the item with `length` `1` and `count` `1025`; a refusal in a decoded payload refuses its frame and the read
+  continues. The corpus adds `P1/nesting-wire` and `P1/nesting-payload` and cases of registry version `3` for the inputs that nest a
+  million deep, whose results for readers of earlier versions are unchanged. Writers refuse an item at depth `1025`.
 - Registry version `2` is labelled as an intentional forward-looking suite pinned to
   `draft-connolly-cfrg-xwing-kem-11`. P2 defines the comparison with a future final X-Wing specification: exact equivalence can
   be documented in place, while any difference requires a new registry version and leaves version `2` semantics unchanged.

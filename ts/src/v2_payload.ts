@@ -15,13 +15,20 @@ export type PayloadFields = Pick<
     | "decodedLength"
     | "payloadDigest"
     | "encodedSignaturesSize"
-> & { content: { length: number } };
+> & { content: { length: number }; frameType?: bigint };
 import {
     contextHash,
     contextHashParts,
     decodeZstd,
     zstdHeader,
 } from "./v2_integrity.js";
+import {
+    CBOR_PAYLOAD_TYPES,
+    depthRefusal,
+    NESTING_LIMIT,
+} from "./v2_framing.js";
+import { REGISTRY_VERSION } from "./v2_header.js";
+import { firstTypedFailure } from "./v2_records.js";
 import { mustEncode } from "./wire.js";
 
 /** The capacity of one read (P1 section 5.4). */
@@ -45,6 +52,7 @@ export type PayloadRefusal =
     | { kind: "stored_size"; count: bigint }
     | { kind: "decoded_size"; count: bigint }
     | { kind: "total_decoded"; count: bigint }
+    | { kind: "nesting_depth"; count: bigint }
     | { kind: "unknown_codec" };
 
 /** Why a payload that was checked does not hold. */
@@ -97,8 +105,43 @@ function startsWith(data: Uint8Array, prefix: Uint8Array): boolean {
     );
 }
 
+/**
+ * The depth refusal of a decoded payload that is a CBOR root of its own with an item at depth
+ * 1025 (P1 section 6.3a). The scan only locates the refused item; a typed failure that the
+ * grammar finds at an earlier offset stands, and no refusal is made for the payload.
+ */
+function nestingRefusal(
+    frameType: bigint,
+    decoded: Uint8Array,
+    content: Uint8Array | undefined,
+    registryVersion: bigint,
+    readerVersion: bigint,
+): PayloadRefusal | undefined {
+    if (!CBOR_PAYLOAD_TYPES.has(frameType)) return undefined;
+    const refused = depthRefusal(decoded, NESTING_LIMIT);
+    if (refused === undefined) return undefined;
+    // A typed failure decided before the refused item stands; the payload is then not refused.
+    if (
+        firstTypedFailure(
+            frameType,
+            decoded,
+            refused,
+            content,
+            registryVersion,
+            readerVersion,
+        ) !== undefined
+    ) {
+        return undefined;
+    }
+    return { kind: "nesting_depth", count: BigInt(NESTING_LIMIT + 1) };
+}
+
 /** The decoded bytes of a frame's payload, or the reason it does not hold (P1 section 5.4). */
-function checkPayload(frame: PayloadFields): PayloadState {
+function checkPayload(
+    frame: PayloadFields,
+    readerVersion: bigint,
+    registryVersion: bigint,
+): PayloadState {
     const stored = frame.storedPayload;
     const length = frame.decodedLength;
     let decoded: Uint8Array;
@@ -124,6 +167,16 @@ function checkPayload(frame: PayloadFields): PayloadState {
     if (!equal(contextHash("gts2 payload", decoded), frame.payloadDigest)) {
         return { kind: "damaged", damage: "payload_digest" };
     }
+    if (readerVersion >= 3n && frame.frameType !== undefined) {
+        const refusal = nestingRefusal(
+            frame.frameType,
+            decoded,
+            frame.content instanceof Uint8Array ? frame.content : undefined,
+            registryVersion,
+            readerVersion,
+        );
+        if (refusal !== undefined) return { kind: "unchecked", refusal };
+    }
     return { kind: "verified", decoded };
 }
 
@@ -140,7 +193,15 @@ export class PayloadBudget {
     #refused = false;
     #prepaid: bigint | undefined;
 
-    constructor(private readonly capacity: ReadCapacity = DEFAULT_CAPACITY) {}
+    /**
+     * `readerVersion` is the registry version that the reader declares. From version 3 it applies
+     * the nesting bound to decoded payloads (P1 section 6.3a), and it is the version that a
+     * code of a segment is judged against (P1 section 2.7).
+     */
+    constructor(
+        readonly capacity: ReadCapacity = DEFAULT_CAPACITY,
+        readonly readerVersion = 1n,
+    ) {}
 
     /** Whether a charge has refused the total of the read. */
     get totalRefused(): boolean {
@@ -215,11 +276,12 @@ export class PayloadBudget {
     check(
         frame: PayloadFields,
         storedMatches: boolean | undefined,
+        registryVersion: bigint = REGISTRY_VERSION,
     ): PayloadCheck {
         const refusal = this.admit(frame);
         const state =
             refusal === undefined
-                ? checkPayload(frame)
+                ? checkPayload(frame, this.readerVersion, registryVersion)
                 : { kind: "unchecked" as const, refusal };
         return { storedMatches, state };
     }

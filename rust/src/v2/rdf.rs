@@ -318,8 +318,9 @@ impl WireRead<'_> {
                 if observed.payload.stored_matches == Some(false) {
                     return Err(at(FrameIssue::StoredCheck));
                 }
-                let bytes = match &observed.payload.state {
-                    PayloadState::Verified(bytes) => bytes,
+                let (bytes, refused_at) = match &observed.payload.state {
+                    PayloadState::Verified(bytes) => (bytes.as_ref(), None),
+                    PayloadState::Deep { payload, offset } => (&payload[..*offset], Some(*offset)),
                     PayloadState::Damaged(reason) => {
                         return Err(at(FrameIssue::DamagedPayload(*reason)))
                     }
@@ -327,19 +328,34 @@ impl WireRead<'_> {
                         return Err(at(FrameIssue::UncheckedPayload(*reason)))
                     }
                 };
-                match frame.frame_type {
-                    1 => projector
-                        .read_terms(&mut dictionary, segment, frame.content, bytes, &mut rebuild)
-                        .map_err(at)?,
+                let read = match frame.frame_type {
+                    1 => projector.read_terms(
+                        &mut dictionary,
+                        segment,
+                        frame.content,
+                        bytes,
+                        &mut rebuild,
+                    ),
                     2..=5 => projector
                         .read_rows(&dictionary, frame.frame_type, frame.content, bytes)
-                        .map_err(|error| at(error.into()))?,
+                        .map_err(FrameIssue::from),
                     CHUNK | BLOB | RECIPE | VALUE | PACK => rebuild
                         .frame(frame.frame_type, frame.content, bytes)
-                        .map_err(|error| at(error.into()))?,
-                    6 | 12 | COMMIT | 15 | PARITY => {}
-                    kind => return Err(at(FrameIssue::UnsupportedFrameType(kind))),
+                        .map_err(FrameIssue::from),
+                    6 | 12 | COMMIT | 15 | PARITY => Ok(()),
+                    kind => Err(FrameIssue::UnsupportedFrameType(kind)),
+                };
+                if let Some(refused) = refused_at {
+                    // The grammar ran over the bytes before the first too-deep item: only a
+                    // failure it decides strictly before that item stands (P1 6.3a).
+                    return Err(at(match read {
+                        Err(FrameIssue::Content(error)) if error.offset < refused => {
+                            FrameIssue::Content(error)
+                        }
+                        _ => FrameIssue::UncheckedPayload(PayloadRefusal::TOO_DEEP),
+                    }));
                 }
+                read.map_err(at)?;
             }
         }
         Ok(projector.finish())

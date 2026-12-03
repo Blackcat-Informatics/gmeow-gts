@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2
 
+import com.github.luben.zstd.ZstdInputStream
+import java.io.ByteArrayInputStream
 import kotlin.io.path.Path
 import kotlin.io.path.readBytes
 import kotlin.test.Test
@@ -10,6 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class WireInspectionTest {
     private fun vector(name: String): ByteArray = Path("../vectors/v2/P1/$name.bin").readBytes()
@@ -318,6 +321,172 @@ class WireInspectionTest {
         val parity = original.single { it.frameType == 16uL }
         assertEquals(parity.offset + region.size - 1, resumed.single { it.frameType == 16uL }.offset)
         assertEquals(region.size, resumed.single { it.kind == ItemKind.DAMAGED }.let { it.end - it.offset })
+    }
+
+    @Test
+    fun aShallowTypedFailureStandsBeforeTheNestingRefusal() {
+        // The payload of a bindings, suppression, rows, terms or index frame holds an empty first item before an item at
+        // depth 1025: both registry versions keep the payload verified and read to a valid commit, with no depth
+        // refusal. The failure stands at payload byte 1 for the first two, at payload byte 2 for the next three, and at
+        // payload byte 4 for the last, a graph tag that no registry version registers in a segment of version 1.
+        val failures =
+            mapOf(
+                "nesting-precedence-shallow-typed-failure" to TypedFailure("wrong_length", 1),
+                "nesting-precedence-shallow-suppression-typed-failure" to TypedFailure("wrong_length", 1),
+                "nesting-precedence-shallow-rows-typed-failure" to TypedFailure("wrong_length", 2),
+                "nesting-precedence-shallow-terms-typed-failure" to TypedFailure("wrong_length", 2),
+                "nesting-precedence-shallow-index-typed-failure" to TypedFailure("wrong_length", 2),
+                "nesting-precedence-shallow-unregistered-typed-failure" to TypedFailure("unregistered_value", 4),
+                "nesting-precedence-shallow-v2-graph-tag-typed-failure" to TypedFailure("unregistered_value", 4),
+                "nesting-precedence-shallow-v3-graph-tag-typed-failure" to TypedFailure("unregistered_value", 4),
+                "nesting-precedence-shallow-v2-term-kind-typed-failure" to TypedFailure("unregistered_value", 3),
+                "nesting-precedence-shallow-v2-frame-type-typed-failure" to TypedFailure("unregistered_value", 3),
+                // A failure of the content record is decided before any payload byte and is reported at offset 0.
+                "nesting-precedence-shallow-v2-content-order-typed-failure" to TypedFailure("unregistered_value", 0),
+            )
+        for ((name, failure) in failures) {
+            val data = vector(name)
+            // The vector of a version 3 graph tag is read by the reader of version 3 alone (its case names `second_only`).
+            val readers = if (name == "nesting-precedence-shallow-v3-graph-tag-typed-failure") listOf(3uL) else listOf(2uL, 3uL)
+            for (registry in readers) {
+                val events = events(data, registry)
+                assertTrue(events.none { it is WireEvent.Stop }, "$name registry $registry")
+                val frame = events.filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
+                assertEquals(PayloadState.VERIFIED, frame.payload?.state, "$name registry $registry")
+                // The frame is malformed with the typed failure at its payload offset, and no depth reason on the payload.
+                assertEquals(failure.reason, frame.problem, "$name registry $registry")
+                assertEquals(failure, frame.payload?.finding, "$name registry $registry")
+                assertNull(frame.payload?.reason, "$name registry $registry")
+            }
+        }
+    }
+
+    @Test
+    fun aFrameTypeOfALaterVersionIsJudgedAgainstTheReadersVersion() {
+        // A version 2 segment holds no frame type 19: a reader of version 2 knows it from no version, and a reader of
+        // version 3 knows it from a later one (P1 section 2.7).
+        val name = "nesting-precedence-shallow-v2-later-frame-type-typed-failure"
+        val expected = mapOf(2uL to "unregistered_value", 3uL to "forbidden_combination")
+        for ((registry, reason) in expected) {
+            val frame = events(vector(name), registry).filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
+            assertEquals(PayloadState.VERIFIED, frame.payload?.state, "registry $registry")
+            assertEquals(TypedFailure(reason, 3), frame.payload?.finding, "registry $registry")
+            assertNull(frame.payload?.reason, "registry $registry")
+        }
+    }
+
+    @Test
+    fun anUnknownCodeOfASegmentAboveTheReadersVersionIsNoTypedFailure() {
+        // The segment declares version 4 and the reader version 3: nothing is malformed for being unknown, so the
+        // depth refusal stands (P1 section 2.7, case b).
+        val name = "nesting-precedence-shallow-unsupported-version-depth-refusal"
+        val frame = events(vector(name), 3uL).filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
+        assertEquals(PayloadState.UNCHECKED, frame.payload?.state)
+        assertEquals("nesting_depth", frame.payload?.reason)
+        assertNull(frame.payload?.finding)
+    }
+
+    private fun events(data: ByteArray, registry: ULong): List<WireEvent> =
+        assertIs<WireInspection.VersionTwo>(inspectWire(data, registryVersion = registry)).events.toList()
+
+    private fun assertRefusedAt(offset: Int, data: ByteArray, name: String) {
+        val events = events(data, 3uL)
+        assertEquals(WireEvent.Stop(offset, StopReason.NESTING_DEPTH), events.last(), name)
+        assertEquals(1, events.count { it is WireEvent.Stop }, name)
+    }
+
+    private fun assertReadsToAValidCommit(data: ByteArray, registry: ULong, name: String) {
+        val events = events(data, registry)
+        assertTrue(events.none { it is WireEvent.Stop }, name)
+        assertEquals(14uL, assertIs<WireEvent.Item>(events.last(), name).frameType, name)
+    }
+
+    @Test
+    fun aReaderOfRegistryThreeRefusesTheFirstItemAtDepth1025AtItsFirstByte() {
+        val refused =
+            mapOf(
+                "array-1025-refused-with-tail" to 1035,
+                "array-1025-fragment-with" to 1035,
+                "tag-1025-refused-with-tail" to 1035,
+                "tag-1025-fragment-with" to 1035,
+                "map-1025-refused-with-tail" to 2058,
+                "map-1025-fragment-with" to 2058,
+                "mixed-1025-refused" to 1376,
+                "indefinite-1025-refused" to 1035,
+                "malformed-at-1025-reserved-byte" to 1035,
+                "malformed-at-1025-empty-map" to 1035,
+                "commit-before-refusal" to 1149,
+            )
+        for ((label, offset) in refused) assertRefusedAt(offset, vector("nesting-wire.$label"), label)
+        // A refused first item ends the read before any item is read: the inspection is the stop itself.
+        assertEquals(
+            WireEvent.Stop(1024, StopReason.NESTING_DEPTH),
+            inspectWire(vector("nesting-wire.first-item-refused"), registryVersion = 3uL),
+        )
+
+        for (label in listOf("array", "tag", "map", "mixed", "indefinite")) {
+            assertReadsToAValidCommit(vector("nesting-wire.$label-1024-accepted"), 3uL, label)
+        }
+        // A fragment that ends before the refused byte is torn, and an undelimitable byte before it stays undelimitable.
+        for (label in listOf("array", "tag")) {
+            val data = vector("nesting-wire.$label-1025-fragment-before")
+            assertEquals(WireEvent.Stop(11, StopReason.TORN_TAIL), events(data, 3uL).last(), label)
+        }
+        val map = vector("nesting-wire.map-1025-fragment-before")
+        assertEquals(WireEvent.Stop(11, StopReason.TORN_TAIL), events(map, 3uL).last())
+        val undelimitable = vector("nesting-wire.undelimitable-before-refusal")
+        assertEquals(WireEvent.Stop(11, StopReason.UNDELIMITABLE_INPUT), events(undelimitable, 3uL).last())
+
+        // A reader that declares registry version 2 applies no bound.
+        assertReadsToAValidCommit(vector("nesting-wire.array-1025-reader-version-2"), 2uL, "version 2")
+        assertReadsToAValidCommit(vector("nesting-wire.array-1025-reader-version-2"), 1uL, "version 1")
+
+        for (name in listOf("ser-deep-list.array-00", "ser-deep-list.array-a0")) {
+            assertRefusedAt(1040, Path("../vectors/v2/P1/$name.bin").readBytes(), name)
+        }
+        val zstd = Path("../vectors/v2/P1/delimited-deep.map.bin.zst").readBytes()
+        val unzipped = ZstdInputStream(ByteArrayInputStream(zstd)).use { it.readBytes() }
+        assertRefusedAt(2058, unzipped, "delimited-deep.map")
+        assertRefusedAt(1035, vector("delimited-deep.array"), "delimited-deep.array")
+        assertRefusedAt(1035, vector("delimited-deep.tag"), "delimited-deep.tag")
+    }
+
+    @Test
+    fun aMillionLevelsOfNestingNeverFailTheProcess() {
+        val torn = vector("torn-deep")
+        val undelimitable = vector("undelimitable-deep")
+        assertRefusedAt(1035, torn, "torn-deep")
+        assertRefusedAt(1035, undelimitable, "undelimitable-deep")
+        assertEquals(WireEvent.Stop(11, StopReason.TORN_TAIL), events(torn, 1uL).last())
+        assertEquals(WireEvent.Stop(11, StopReason.UNDELIMITABLE_INPUT), events(undelimitable, 1uL).last())
+        val array = vector("delimited-deep.array")
+        assertTrue(events(array, 1uL).none { it is WireEvent.Stop })
+    }
+
+    @Test
+    fun aFrameWhoseDecodedPayloadNestsPastDepth1024IsUncheckedWithTheNestingDepthReason() {
+        val verified = PayloadObservation(PayloadState.VERIFIED)
+        val refused = PayloadObservation(PayloadState.UNCHECKED, "nesting_depth", 1025uL)
+        val cases =
+            mapOf(
+                "plain-1023-accepted" to verified,
+                "plain-1024-accepted" to verified,
+                "plain-1025-refused" to refused,
+                "compressed-1024-accepted" to verified,
+                "compressed-1025-refused" to refused,
+                "binary-blob-no-walk" to verified,
+            )
+        for ((label, payload) in cases) {
+            val events = events(vector("nesting-payload.$label"), 3uL)
+            // The read continues after the refused frame and ends at a valid commit.
+            assertTrue(events.none { it is WireEvent.Stop }, label)
+            assertEquals(14uL, assertIs<WireEvent.Item>(events.last(), label).frameType, label)
+            val frame = events.filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
+            assertEquals(payload, frame.payload, label)
+        }
+        // Registry version 2 measures nothing.
+        val frame = events(vector("nesting-payload.plain-1025-refused"), 2uL).filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
+        assertEquals(verified, frame.payload)
     }
 
     private fun frames(name: String): List<WireEvent.Item> =

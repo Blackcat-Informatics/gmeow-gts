@@ -14,7 +14,29 @@ import {
     type Storage,
 } from "./v2_integrity.js";
 
-export type FramingReason = "torn_tail" | "undelimitable_input";
+export type FramingReason =
+    "torn_tail" | "undelimitable_input" | "nesting_depth";
+
+/** The greatest depth of an item in any root (P1 sections 1.1 and 6.3a). */
+export const NESTING_LIMIT = 1024;
+
+/**
+ * The frame types whose decoded payload is a CBOR root of its own (P1 section 6.3a): the
+ * `terms` to `suppress` frames, `recipe`, `value`, `pack` and `index`.
+ */
+export const CBOR_PAYLOAD_TYPES: ReadonlySet<bigint> = new Set([
+    1n,
+    2n,
+    3n,
+    4n,
+    5n,
+    6n,
+    7n,
+    10n,
+    11n,
+    13n,
+    15n,
+]);
 type EnvelopeReason =
     | "wrong_type"
     | "wrong_length"
@@ -48,7 +70,8 @@ const resyncMarker = Uint8Array.of(
 export class FramingError extends Error {
     /**
      * `examinedEnd`: the offset that the delimiting read examined up to (P1 section 6.3),
-     * so that a repair walk holds the bytes through it.
+     * so that a repair walk holds the bytes through it. For the reason `nesting_depth` it is
+     * the offset of the first byte of the refused item at depth `NESTING_LIMIT + 1`.
      */
     constructor(
         readonly reason: FramingReason,
@@ -107,12 +130,32 @@ type Open =
 
 /**
  * The exclusive end of a well-formed CBOR item without decoding its values. A
- * failure carries the offset that the read examined up to (P1 section 6.3).
+ * failure carries the offset that the read examined up to (P1 section 6.3). With a
+ * `depthLimit`, the first item deeper than the limit fails with the reason `nesting_depth`
+ * before any other check of that item (P1 section 6.3a); the chunks of an indefinite
+ * string and the break that closes an indefinite item are no items of their own.
  */
-export function itemEnd(data: Uint8Array, offset: number): number {
+export function itemEnd(
+    data: Uint8Array,
+    offset: number,
+    depthLimit?: number,
+): number {
     const open: Open[] = [{ kind: "definite", count: 1n }];
     while (open.length > 0) {
         const parent = open[open.length - 1];
+        if (
+            depthLimit !== undefined &&
+            offset < data.length &&
+            !(
+                data[offset] === 0xff &&
+                (parent.kind === "array" ||
+                    parent.kind === "string" ||
+                    (parent.kind === "map" && !parent.needsValue))
+            ) &&
+            open.length - (parent.kind === "string" ? 1 : 0) > depthLimit
+        ) {
+            throw new FramingError("nesting_depth", offset);
+        }
         if (parent.kind === "string") {
             if (offset >= data.length) {
                 throw new FramingError("torn_tail", offset);
@@ -170,6 +213,30 @@ export function itemEnd(data: Uint8Array, offset: number): number {
         }
     }
     return offset;
+}
+
+/**
+ * The offset of the first byte of the first item deeper than `limit` in `data`, one CBOR
+ * root whose top-level items stand at depth 1 (P1 section 6.3a), or `undefined` when no item
+ * is that deep. The walk stops without a result at bytes that are torn or undelimitable
+ * before such an item; the part that owns the bytes judges them.
+ */
+export function depthRefusal(
+    data: Uint8Array,
+    limit: number = NESTING_LIMIT,
+): number | undefined {
+    let offset = 0;
+    while (offset < data.length) {
+        try {
+            offset = itemEnd(data, offset, limit);
+        } catch (error) {
+            if (!(error instanceof FramingError)) throw error;
+            return error.reason === "nesting_depth"
+                ? error.examinedEnd
+                : undefined;
+        }
+    }
+    return undefined;
 }
 
 function isVersionKey(key: Uint8Array): boolean {

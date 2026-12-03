@@ -58,6 +58,12 @@ export class Decoder {
     offset: number;
     /** The offset at which a field may no longer start, when the reader sets one. */
     fieldStartLimit: number | undefined;
+    /**
+     * The offset at which reading stops, when the reader sets one: a byte at or after it is not
+     * read. A read that needs such a byte refuses with `out_of_range` at this offset, which is
+     * not a finding about the bytes read before it.
+     */
+    readLimit: number | undefined;
 
     constructor(
         readonly bytes: Uint8Array,
@@ -65,6 +71,7 @@ export class Decoder {
     ) {
         this.offset = offset;
         this.fieldStartLimit = undefined;
+        this.readLimit = undefined;
     }
 
     /** A refusal of `reason` at the current offset. */
@@ -75,6 +82,9 @@ export class Decoder {
     /** The next `size` bytes, consumed. */
     take(size: number): Uint8Array {
         const end = this.offset + size;
+        if (this.readLimit !== undefined && end > this.readLimit) {
+            throw new HeaderError("out_of_range", this.readLimit);
+        }
         if (!Number.isSafeInteger(end) || end > this.bytes.length) {
             throw this.error("wrong_length");
         }

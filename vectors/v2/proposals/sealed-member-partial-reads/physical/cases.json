@@ -1096,6 +1096,244 @@
    "name": "oversized-run-after-an-unresolved-frame",
    "note": "a frame under the key that does not open, a pack of Nr members, a pack of one member and an index with first 0 and no entry: first 0 lies in the window from the last admitted index to the unresolved frame, but the two counted packs after the unresolved frame exceed Nr, so both accesses refuse the index for layout; a whole read makes no claim for a key with a frame it did not open",
    "trace": null
+  },
+  {
+   "expect": {
+    "admitted": [
+     4
+    ],
+    "claims": [
+     {
+      "code": "index_claim_failed",
+      "ordinal": 1,
+      "position": 2,
+      "reason": "sealed_members"
+     }
+    ],
+    "index": [],
+    "opening": [
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "position": 3,
+      "reason": "wrong_length"
+     }
+    ]
+   },
+   "input": {
+    "generated": true,
+    "length": 1217124,
+    "sha256": "6d411ff23a946c5b4e0978f0a7ef05a3beac81f50201b5eb0789f7f86c12dbf6"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     4121
+    ],
+    [
+     4121,
+     4234
+    ],
+    [
+     4234,
+     4455
+    ],
+    [
+     4455,
+     1217010
+    ],
+    [
+     1217010,
+     1217124
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 1048576 members (Nr)",
+    "2 sealed, content gives no key_index",
+    "3 pack of 1 member(s)",
+    "4 member index, first 0",
+    "5 commit"
+   ],
+   "name": "unattributed-frame-loses-size-finding",
+   "note": "the size break of the unattributed-frame case of the proposal, which the unattributed frame between the two packs loses: the index with first 0 is admitted with no layout finding, and its entries list every member, so the whole read gives no P8-44 finding. The run of the pack of Nr members is followed by the unattributed frame and not by its index, so the whole read gives the missing-run claim at that pack; the forward read makes no claim",
+   "trace": "unattributed-frame-loses-size-finding"
+  },
+  {
+   "expect": {
+    "admitted": [
+     4
+    ],
+    "claims": [
+     {
+      "code": "index_claim_failed",
+      "ordinal": 1,
+      "position": 2,
+      "reason": "sealed_members"
+     },
+     {
+      "code": "index_claim_failed",
+      "ordinal": 4,
+      "position": 5,
+      "reason": "sealed_members"
+     }
+    ],
+    "index": [],
+    "opening": [
+     {
+      "code": "malformed_value",
+      "ordinal": 2,
+      "position": 3,
+      "reason": "wrong_length"
+     }
+    ]
+   },
+   "input": {
+    "generated": true,
+    "length": 1217124,
+    "sha256": "f41a6fea9777d1f504b09d45ebe91bd89c68ddea90146d1cf41e1f16ea1b315a"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     4121
+    ],
+    [
+     4121,
+     4234
+    ],
+    [
+     4234,
+     4455
+    ],
+    [
+     4455,
+     1217010
+    ],
+    [
+     1217010,
+     1217124
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack of 1048576 members (Nr)",
+    "2 sealed, content gives no key_index",
+    "3 pack of 1 member(s)",
+    "4 member index, first 0",
+    "5 commit"
+   ],
+   "name": "unattributed-frame-loses-size-finding-unlisted-member",
+   "note": "the segment of case unattributed-frame-loses-size-finding with the entry of the one-member pack left out of the index: the layout outcome is the same, and the whole read adds index_claim_failed at the index for the member no entry lists; the forward read makes no claim, so the claim is judged on the whole read alone",
+   "trace": "unattributed-frame-loses-size-finding"
+  },
+  {
+   "expect": {
+    "segments": [
+     {
+      "admitted": [],
+      "claims": [],
+      "index": [],
+      "opening": [
+       {
+        "code": "seal_failed",
+        "ordinal": 1,
+        "position": 2,
+        "reason": "aead"
+       }
+      ]
+     },
+     {
+      "admitted": [
+       2
+      ],
+      "claims": [],
+      "index": [],
+      "opening": []
+     }
+    ]
+   },
+   "input": {
+    "file": "segment-reset-at-opener.bin",
+    "length": 5379,
+    "sha256": "89800d554ed091fa2d77243380d53b806724d2f77f526eb783fa86af50ca7076"
+   },
+   "items": [
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     146
+    ],
+    [
+     146,
+     367
+    ],
+    [
+     367,
+     4342
+    ],
+    [
+     4342,
+     4563
+    ],
+    [
+     4563,
+     4677
+    ],
+    [
+     4677,
+     4688
+    ],
+    [
+     4688,
+     4823
+    ],
+    [
+     4823,
+     5044
+    ],
+    [
+     5044,
+     5265
+    ],
+    [
+     5265,
+     5379
+    ]
+   ],
+   "layout": [
+    "0 keys",
+    "1 pack, ciphertext changed",
+    "2 pack of 1048576 members (Nr)",
+    "3 pack of 1 member(s)",
+    "4 commit",
+    "5 keys",
+    "6 pack of 1 member(s)",
+    "7 member index, first 0",
+    "8 commit"
+   ],
+   "name": "segment-reset-at-opener",
+   "note": "two segments. Segment 1 leaves an unresolved frame, a pack of Nr members and a pack of one member: U, the counting start and the counters n and s are dirty at its end. Segment 2 opens with its own keys frame, then one counted pack and an index with first 0 that the admitted layout accepts with clean state; a carried-over state would refuse it. Both segments are judged separately, each with its own opening and claims",
+   "trace": "segment-reset-at-opener"
   }
  ],
  "name": "sealed-member-partial-reads/physical",
