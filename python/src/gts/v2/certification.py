@@ -81,6 +81,7 @@ class _Usage:
     limits: CertificationLimits
     items: int = 0
     links: int = 0
+    crls: int = 0
     work: int = 0
 
     def claim_items(self, count: int) -> None:
@@ -93,9 +94,12 @@ class _Usage:
             raise CertificationRefusal("certification count limit")
         self.links += 1
 
-    def claim_crypto(self, policy: Policy, crls: int) -> None:
-        if crls > min(MAX_CRLS, self.limits.crls):
+    def claim_crls(self, count: int) -> None:
+        if count > min(MAX_CRLS, self.limits.crls - self.crls):
             raise CertificationRefusal("too many CRLs")
+        self.crls += count
+
+    def claim_crypto(self, policy: Policy, crls: int) -> None:
         self.work += (crls + 1) * (policy + (2 if policy == 2 else 0))
         if self.work > self.limits.crypto_operations:
             raise CertificationRefusal("cryptographic work limit")
@@ -272,7 +276,8 @@ def _scan(
                 return result("torn", "missing certification commit")
             if commit != expected_commit:
                 raise CertificationError("wrong certification commit")
-            ev = evidence(payload, max_crls=usage.limits.crls)
+            ev = evidence(payload, max_crls=usage.limits.crls - usage.crls)
+            usage.claim_crls(len(ev.crls))
             s = parse_statement(ev.statement)
             if len(ev.signatures) != s.policy or (ev.timestamp is not None) != (
                 s.policy == 2
@@ -409,6 +414,7 @@ def append_certification(
         )
     usage.claim_items(3)
     usage.claim_link()
+    usage.claim_crls(len(crls))
     usage.claim_crypto(trust.policy, len(crls))
     maximum = min(MAX_PAYLOAD, limits.evidence_bytes)
     for signer, grants in zip(

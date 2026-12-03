@@ -271,6 +271,35 @@ def test_predecessor_and_both_hashes_are_checked_before_authority(tmp_path):
     assert result.status == "invalid" and result.head.sequence == 1
 
 
+def test_crl_budget_spans_the_scan_and_append(tmp_path):
+    provider = OpenSSLVerification(tmp_path)
+    policy = trust()
+    first = (CORPUS / "archival-1.gts").read_bytes()
+    second = (CORPUS / "archival-2.gts").read_bytes()
+    head = read(first, policy, provider).head
+    limits = CertificationLimits(crls=1)
+    result = read(second, policy, provider, limits=limits)
+    assert (result.status, result.head) == ("refused", head)
+    assert result.reason == "too many CRLs"
+
+    def unexpected_signing(_message):
+        pytest.fail("CRL exhaustion must be detected before signing")
+
+    with pytest.raises(CertificationRefusal, match="too many CRLs"):
+        append_certification(
+            first,
+            policy,
+            provider,
+            [
+                CertificationSigner(grant("ml-1"), unexpected_signing),
+                CertificationSigner(grant("slh-1"), unexpected_signing),
+            ],
+            crls=((CORPUS / "issuer.crl.der").read_bytes(),),
+            timestamp=unexpected_signing,
+            limits=limits,
+        )
+
+
 def test_writer_budgets_apply_to_completed_carrier(tmp_path, monkeypatch):
     raw = (CORPUS / "archival-1.gts").read_bytes()
     source = (CORPUS / "source.gts").read_bytes()

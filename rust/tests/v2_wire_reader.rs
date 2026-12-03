@@ -1215,7 +1215,7 @@ fn retired_signature_code_is_malformed_even_in_a_newer_registry() {
             frame.envelope.as_ref().unwrap_err().reason,
             MalformedReason::UnregisteredValue
         );
-        assert!(frame.signatures.is_empty());
+        assert_eq!(frame.signatures, []);
     }
 }
 
