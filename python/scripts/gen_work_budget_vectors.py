@@ -416,7 +416,7 @@ def _p6_inputs(stem: str) -> tuple[bytes, Keys, int]:
 
 def signature(out: Output) -> None:
     raw, keys, readers = _p6_inputs("auth-commit-valid")
-    (trusted,), (held,) = keys
+    (_trusted,), (held,) = keys
     name = "read__budget__signature"
     out.put(f"P7/{name}.bin", raw)
     variants: list[tuple[str, Keys, tuple[int, ...]]] = [
