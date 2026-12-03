@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2LabellingGraph,
 	#superclass : #GtsV2GraphFold,
-	#instVars : [ 'counts', 'widthRefused', 'heldRows', 'terms' ],
+	#instVars : [ 'counts', 'widthRefused', 'heldRows', 'terms', 'predicateRows' ],
 	#category : #'Gts-Core'
 }
 
@@ -13,7 +13,8 @@ GtsV2LabellingGraph >> initialize [
 	counts := Dictionary new.
 	widthRefused := false.
 	heldRows := false.
-	terms := OrderedCollection new
+	terms := OrderedCollection new.
+	predicateRows := Dictionary new
 ]
 
 { #category : #segments }
@@ -34,11 +35,18 @@ GtsV2LabellingGraph >> dictionaries [
 GtsV2LabellingGraph >> addRow: row count: count [
 	"Fold a row; the counts of the annotation rows with the same key sum, to at most 2^64 - 1 (P3 5.1)."
 	| sum |
+	row first = #quad ifTrue: [ predicateRows at: (row at: 3) put: (predicateRows at: (row at: 3) ifAbsent: [ 0 ]) + 1 ].
 	row first = #annotation ifFalse: [ ^ self addRow: row ].
 	sum := (counts at: row ifAbsent: [ 0 ]) + count.
 	sum > GtsV2LabellingInput maxUint ifTrue: [ widthRefused := true ].
 	counts at: row put: (sum min: GtsV2LabellingInput maxUint).
 	^ self addRow: row
+]
+
+{ #category : #accessing }
+GtsV2LabellingGraph >> predicateRows [
+	"The accepted quad rows per predicate, a repeated row counted each time (P5, the statistics claim): pooled term -> count."
+	^ predicateRows
 ]
 
 { #category : #lines }

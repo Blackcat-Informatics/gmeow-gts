@@ -58,12 +58,8 @@ GtsV2LabellingFolded >> blankCount [
 
 { #category : #accessing }
 GtsV2LabellingFolded >> predicateOccurrences [
-	"The quad lines per predicate as { pooled term. count } sorted by the term (the statistics of an index claim)."
-	| found |
-	found := Dictionary new.
-	graph lines do: [ :row |
-		row first = #quad ifTrue: [ found at: (row at: 3) put: (found at: (row at: 3) ifAbsent: [ 0 ]) + 1 ] ].
-	^ found associations collect: [ :each | { each key. each value } ]
+	"The accepted quad rows per predicate as { pooled term. count } (a repeated row counted each time), the statistics of an index claim."
+	^ graph predicateRows associations collect: [ :each | { each key. each value } ]
 ]
 
 { #category : #accessing }

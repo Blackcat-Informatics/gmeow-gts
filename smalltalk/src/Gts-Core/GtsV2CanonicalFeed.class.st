@@ -43,7 +43,7 @@ GtsV2CanonicalFeed >> forward: aBoolean [
 
 { #category : #decorating }
 GtsV2CanonicalFeed >> decorate: outcome ordinal: ordinal [
-	"The outcome with the canonical_result record of the segment and the canonical_violated finding of its first difference."
+	"The outcome with the canonical_result record of the segment and the canonical_violated finding of its first difference: on the frame at that position, or on the segment when the position names a missing item (P7 4.6)."
 	| check result |
 	(report segmentFact: #claimsCanonical at: ordinal) ifFalse: [ ^ outcome ].
 	forward ifTrue: [ outcome canonical: GtsV2CanonicalCheck accessNotChecked. ^ outcome ].
@@ -52,8 +52,10 @@ GtsV2CanonicalFeed >> decorate: outcome ordinal: ordinal [
 	result := check result.
 	outcome canonical: result.
 	check difference ifNotNil: [ :found |
-		outcome frameFindings: (Dictionary new
-			at: found second put: { { 27. { 2. (self class reasonCodes at: found first) }. #(1). { 2. found second }. #(1). #(1). #(1) } };
-			yourself) ].
+		| record |
+		record := { 27. { 2. (self class reasonCodes at: found first) }. #(1). { 2. found second }. #(1). #(1). #(1) }.
+		((report frameWireFieldsAt: ordinal) anySatisfy: [ :fields | fields first = found second ])
+			ifTrue: [ outcome frameFindings: (Dictionary new at: found second put: { record }; yourself) ]
+			ifFalse: [ outcome addFindings: { record } ] ].
 	^ outcome
 ]
