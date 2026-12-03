@@ -48,8 +48,12 @@ class AsOf(datetime):
 
 
 def grant(name):
+    first, last = MANIFEST["grant_sequences"][name]
     return Authority(
-        (CORPUS / (name + ".der")).read_bytes(), (CORPUS / "root.der").read_bytes()
+        (CORPUS / (name + ".der")).read_bytes(),
+        (CORPUS / "root.der").read_bytes(),
+        first_sequence=first,
+        last_sequence=last,
     )
 
 
@@ -62,6 +66,11 @@ def trust(policy=2):
         (grant("slh-1"), grant("slh-2")),
         (grant("tsa"),),
         frozenset({MANIFEST["timestamp_policy"]}),
+        aligned_crls=tuple((CORPUS / n).read_bytes() for n in MANIFEST["aligned_crls"])
+        if policy == 1
+        else (),
+        max_crl_age_seconds=MANIFEST["max_crl_age_seconds"],
+        infrastructure_algorithms=frozenset(MANIFEST["infrastructure_algorithms"]),
     )
 
 
@@ -81,6 +90,10 @@ def read(data, policy, provider, **options):
 def test_shared_negative_recipes(case, tmp_path):
     positive = {c["name"]: c for c in MANIFEST["cases"]}
     raw = bytearray((CORPUS / positive[case["source"]]["wire"]).read_bytes())
+    if "replace_carrier" in case:
+        raw[positive[case["source"]]["source_extent"] :] = (
+            CORPUS / case["replace_carrier"]
+        ).read_bytes()
     for offset, encoded in case.get("patches", []):
         patch = bytes.fromhex(encoded)
         raw[offset : offset + len(patch)] = patch
@@ -105,16 +118,55 @@ def test_shared_negative_recipes(case, tmp_path):
             ml_signers=tuple(g for g in policy.ml_signers if g != denied),
             hash_signers=tuple(g for g in policy.hash_signers if g != denied),
         )
+    if "grant_bounds" in case:
+        subject, first, last = case["grant_bounds"]
+        original = grant(subject)
+        policy = replace(
+            policy,
+            ml_signers=tuple(
+                replace(g, first_sequence=first, last_sequence=last)
+                if g == original
+                else g
+                for g in policy.ml_signers
+            ),
+        )
+    if "extra_ml_grant" in case:
+        policy = replace(
+            policy, ml_signers=(*policy.ml_signers, grant(case["extra_ml_grant"]))
+        )
+    if "tsa_grant" in case:
+        assert case["expect"] == {"status": "invalid_policy", "head": None}
+        with pytest.raises(ValueError, match="multiple roles"):
+            replace(policy, time_authorities=(grant(case["tsa_grant"]),))
+        return
+    if "aligned_crls" in case:
+        policy = replace(
+            policy,
+            aligned_crls=tuple((CORPUS / n).read_bytes() for n in case["aligned_crls"]),
+        )
+    if "max_crl_age_seconds" in case:
+        policy = replace(policy, max_crl_age_seconds=case["max_crl_age_seconds"])
+    if "omit_infrastructure_oid" in case:
+        policy = replace(
+            policy,
+            infrastructure_algorithms=policy.infrastructure_algorithms
+            - {case["omit_infrastructure_oid"]},
+        )
     outcome = verify_certifications(
         bytes(raw),
         policy,
         OpenSSLVerification(tmp_path),
         checkpoint=head_of(case.get("checkpoint")),
         limits=CertificationLimits(**case.get("limits", {})),
-        verification_time=datetime.fromisoformat(NEGATIVE["verification_time"]),
+        verification_time=datetime.fromisoformat(
+            case.get("verification_time", NEGATIVE["verification_time"])
+        ),
     )
-    assert outcome.status == case["expect"]["status"]
+    assert outcome.status == case["expect"]["status"], outcome.reason
     assert outcome.head == head_of(case["expect"]["head"])
+    assert outcome.checkpoint_relation == case["expect"].get(
+        "checkpoint_relation", "not_supplied"
+    )
 
 
 @pytest.mark.parametrize("case", MANIFEST["cases"], ids=lambda c: c["name"])
@@ -129,6 +181,11 @@ def test_public_chain_agrees_on_whole_and_fragmented_reads(case, tmp_path):
     assert whole == read(ShortReads(raw), policy, provider, checkpoint=expected)
     assert (whole.status, whole.head) == ("certified", expected)
     assert whole.hashes == whole.signers == (True,) * case["mode"]
+    assert whole.checkpoint_relation == "exact"
+    mode = "aligned" if case["mode"] == 1 else "archival"
+    assert (
+        dict(whole.infrastructure_algorithms) == MANIFEST["infrastructure_usage"][mode]
+    )
 
 
 def test_historical_time_and_independent_signer_grants(tmp_path):
@@ -148,7 +205,11 @@ def test_historical_time_and_independent_signer_grants(tmp_path):
     )
 
     # A valid certificate can outlive its independently delegated archival authority.
-    expired = replace(grant("ml-1"), valid_until=datetime(2026, 1, 1, tzinfo=UTC))
+    expired = replace(
+        grant("ml-1"),
+        valid_from=datetime(2025, 1, 1, tzinfo=UTC),
+        valid_until=datetime(2026, 1, 1, tzinfo=UTC),
+    )
     scoped = read(raw, replace(policy, ml_signers=(expired,)), provider)
     assert scoped.status == "untrusted" and scoped.signers == (None, True)
 
@@ -167,7 +228,7 @@ def test_each_signer_authenticates_the_exact_statement(tmp_path):
     st = parse_statement(ev.statement)
     provider = OpenSSLVerification(tmp_path)
     policy = trust()
-    when = provider.timestamp(ev, policy, OBSERVED)
+    when, _, _ = provider.timestamp(ev, policy, OBSERVED, st.sequence)
     for role, signature in enumerate(ev.signatures, 1):
         provider.signer(signature, role, st, ev.statement, policy, ev.crls, when)
         invalid = signature[:-1] + bytes([signature[-1] ^ 1])
@@ -193,9 +254,10 @@ def test_renewal_time_cannot_precede_genesis(tmp_path, monkeypatch):
     times = iter((b"00000002", b"00000001"))
     monkeypatch.setattr(certification, "datetime", AsOf)
 
-    def trusted_out_of_order(ev, policy, now):
-        stamp = verify_time(ev, policy, now)
-        return replace(stamp, fraction=next(times))
+    def trusted_out_of_order(ev, policy, now, sequence):
+        stamp, tsa, infrastructure = verify_time(ev, policy, now, sequence)
+        second = datetime(2026, 12, 3, 17, 53, 8, tzinfo=UTC)
+        return replace(stamp, second=second, fraction=next(times)), tsa, infrastructure
 
     monkeypatch.setattr(provider, "timestamp", trusted_out_of_order)
     result = read((CORPUS / "archival-2.gts").read_bytes(), trust(), provider)
@@ -235,9 +297,9 @@ def test_der_clock_and_grant_bounds_preserve_fractional_seconds(tmp_path):
     boundary = stamp.second.replace(microsecond=123456)
     stamp_at_boundary = CertificationTime.from_datetime(boundary)
     limited = replace(grant("ml-1"), valid_from=boundary, valid_until=boundary)
-    limited.require_grant(stamp_at_boundary)
+    limited.require_grant(stamp_at_boundary, 1)
     with pytest.raises(certification.CertificationUntrusted, match="grant window"):
-        limited.require_grant(stamp)
+        limited.require_grant(stamp, 1)
     for invalid in (b".Z", b".0Z", b".10Z", b".1+0000", b",1Z", b""):
         with pytest.raises(CertificationError, match="generation time"):
             CertificationTime.from_der_contents(whole + invalid)
@@ -245,7 +307,7 @@ def test_der_clock_and_grant_bounds_preserve_fractional_seconds(tmp_path):
     token["content"]["encap_content_info"]["content"] = info
     future = replace(ev, timestamp=token.dump())
     with pytest.raises(certification.CertificationUntrusted, match="postdates"):
-        OpenSSLVerification(tmp_path).timestamp(future, trust(), boundary)
+        OpenSSLVerification(tmp_path).timestamp(future, trust(), boundary, 1)
 
 
 def test_predecessor_and_both_hashes_are_checked_before_authority(tmp_path):

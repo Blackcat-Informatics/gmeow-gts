@@ -11,6 +11,7 @@ from typing import BinaryIO, Literal
 
 from ._certification_cms import (
     Authority,
+    CertificationRevoked,
     CertificationTime,
     CertificationTrust,
     OpenSSLVerification,
@@ -74,6 +75,11 @@ class CertificationResult:
     signers: tuple[bool | None, ...]
     time: CertificationTime | None
     reason: str | None = None
+    checkpoint_relation: Literal["not_supplied", "exact", "ancestor", "unseen"] = (
+        "not_supplied"
+    )
+    authority_fingerprints: tuple[bytes, ...] = ()
+    infrastructure_algorithms: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -99,8 +105,9 @@ class _Usage:
             raise CertificationRefusal("too many CRLs")
         self.crls += count
 
-    def claim_crypto(self, policy: Policy, crls: int) -> None:
-        self.work += (crls + 1) * (policy + (2 if policy == 2 else 0))
+    def claim_crypto(self, policy: Policy, crls: int, renewal: bool) -> None:
+        parties = 3 if policy == 2 else 1
+        self.work += parties * (4 + crls) + (3 * (1 + crls) if renewal else 0)
         if self.work > self.limits.crypto_operations:
             raise CertificationRefusal("cryptographic work limit")
 
@@ -214,6 +221,63 @@ class _Input:
                 want -= len(block)
 
 
+def _admit_evidence(
+    usage: _Usage, trust: CertificationTrust, carried: tuple[bytes, ...], renewal: bool
+) -> None:
+    if trust.policy == 1:
+        if carried:
+            raise CertificationError("policy 1 requires external CRLs")
+        crls = trust.aligned_crls
+        usage.claim_crls(len(crls))
+        if sum(map(len, crls)) > min(MAX_PAYLOAD, usage.limits.evidence_bytes):
+            raise CertificationRefusal("external CRL evidence size limit")
+    else:
+        crls = carried
+    usage.claim_crypto(trust.policy, len(crls), renewal)
+
+
+def _verify_authorities(
+    ev: Evidence,
+    s: Statement,
+    trust: CertificationTrust,
+    provider: OpenSSLVerification,
+    now: datetime,
+    prior_time: CertificationTime | None,
+    prior_authorities: tuple[bytes, ...],
+    checks: list[bool | None],
+) -> tuple[CertificationTime | None, tuple[bytes, ...], set[tuple[str, str]]]:
+    algorithms: set[tuple[str, str]] = set()
+    pins = s.signers
+    stamp = None
+    if s.policy == 2:
+        stamp, tsa, observed = provider.timestamp(ev, trust, now, s.sequence)
+        algorithms.update(observed)
+        pins = (*pins, tsa)
+        if prior_time is not None and stamp < prior_time:
+            raise CertificationError("renewal timestamp predates its predecessor")
+    when = stamp or CertificationTime.from_datetime(now)
+    errors = []
+    for i, signature in enumerate(ev.signatures):
+        try:
+            algorithms.update(
+                provider.signer(signature, i + 1, s, ev.statement, trust, ev.crls, when)
+            )
+            checks[i] = True
+        except CertificationUntrusted as error:
+            errors.append(str(error))
+        except CertificationError as error:
+            checks[i] = False
+            errors.append(str(error))
+    if errors:
+        error_type = CertificationError if False in checks else CertificationUntrusted
+        raise error_type(" | ".join(errors))
+    if prior_time is not None:
+        algorithms.update(
+            provider.predecessor(trust, prior_authorities, prior_time, ev.crls, when)
+        )
+    return stamp, pins, algorithms
+
+
 def _scan(
     stream: BinaryIO,
     trust: CertificationTrust,
@@ -228,15 +292,35 @@ def _scan(
     hashes: tuple[bool, ...] = ()
     signers: tuple[bool | None, ...] = ()
     trusted_time = None
+    authorities: tuple[bytes, ...] = ()
+    algorithms: set[tuple[str, str]] = set()
+    checkpoint_seen = False
     before_header: tuple[bytes, bytes] | None = None
     opened_at = 0
     expect_opener = False
     reader = iter(_Input(stream, usage).items())
 
     def result(status, reason=None):
+        relation: Literal["not_supplied", "exact", "ancestor", "unseen"]
+        if checkpoint is None:
+            relation = "not_supplied"
+        elif checkpoint == verified:
+            relation = "exact"
+        elif checkpoint_seen:
+            relation = "ancestor"
+        else:
+            relation = "unseen"
         return (
             CertificationResult(
-                status, verified, hashes, signers, trusted_time, reason
+                status,
+                verified,
+                hashes,
+                signers,
+                trusted_time,
+                reason,
+                relation,
+                authorities,
+                tuple(sorted(algorithms)),
             ),
             offset,
             (sha2.digest(), sha3.digest()),
@@ -283,6 +367,8 @@ def _scan(
                 s.policy == 2
             ):
                 raise CertificationError("evidence disagrees with suite")
+            if s.policy == 1 and ev.crls:
+                raise CertificationError("policy 1 requires external CRLs")
             if (s.archive, s.purpose, s.policy) == (
                 trust.archive,
                 trust.purpose,
@@ -300,42 +386,28 @@ def _scan(
                     raise CertificationError(
                         "certification does not extend the verified head"
                     )
-                # Admit certificate, revocation and timestamp verification together.
-                usage.claim_crypto(s.policy, len(ev.crls))
-                stamp = None
-                if ev.timestamp is not None:
-                    stamp = provider.timestamp(ev, trust, now)
-                    if trusted_time is not None and stamp < trusted_time:
-                        raise CertificationError(
-                            "renewal timestamp predates its predecessor"
-                        )
-                when = stamp or CertificationTime.from_datetime(now)
-                errors = []
-                invalid = False
-                for i, signature in enumerate(ev.signatures):
-                    try:
-                        provider.signer(
-                            signature, i + 1, s, ev.statement, trust, ev.crls, when
-                        )
-                        checks[i] = True
-                    except CertificationUntrusted as error:
-                        errors.append(str(error))
-                    except CertificationError as error:
-                        invalid = True
-                        checks[i] = False
-                        errors.append(str(error))
-                signers = tuple(checks)
-                if errors:
-                    return result(
-                        "invalid" if invalid else "untrusted", " | ".join(errors)
+                _admit_evidence(
+                    usage, trust, ev.crls, verified is not None and s.policy == 2
+                )
+                try:
+                    stamp, pins, observed = _verify_authorities(
+                        ev, s, trust, provider, now, trusted_time, authorities, checks
                     )
+                finally:
+                    signers = tuple(checks)
                 verified = head(s.sequence, opened_at, raw, commit)
+                if s.policy == 2 and verified == checkpoint:
+                    checkpoint_seen = True
                 trusted_time = stamp
+                authorities = pins
+                if s.policy == 1:
+                    algorithms.clear()
+                algorithms.update(observed)
             absorb(raw)
             absorb(commit)
             before_header = None
             expect_opener = True
-        if checkpoint is not None and checkpoint != verified:
+        if checkpoint is not None and checkpoint != verified and not checkpoint_seen:
             return result("checkpoint_mismatch")
         if verified is None:
             return result("absent")
@@ -350,6 +422,11 @@ def _scan(
         return result("torn" if error.reason == "torn_tail" else "invalid", str(error))
     except (CertificationRefusal, OSError) as error:
         return result("refused", str(error))
+    except CertificationRevoked as error:
+        verified, trusted_time, authorities = None, None, ()
+        algorithms.clear()
+        checkpoint_seen = False
+        return result("untrusted", str(error))
     except CertificationUntrusted as error:
         return result("untrusted", str(error))
     except (
@@ -415,7 +492,7 @@ def append_certification(
     usage.claim_items(3)
     usage.claim_link()
     usage.claim_crls(len(crls))
-    usage.claim_crypto(trust.policy, len(crls))
+    _admit_evidence(usage, trust, crls, trust.policy == 2 and result.head is not None)
     maximum = min(MAX_PAYLOAD, limits.evidence_bytes)
     for signer, grants in zip(
         signers, (trust.ml_signers, trust.hash_signers)[: trust.policy], strict=True
@@ -466,13 +543,14 @@ def append_certification(
     if length + len(HEADER) + len(raw) + len(commit) > limits.scan_bytes:
         raise CertificationRefusal("input byte limit")
     # Check the writer's credentials and completed evidence before releasing bytes.
-    when = (
-        provider.timestamp(ev, trust, datetime.now(UTC))
-        if ev.timestamp is not None
-        else CertificationTime.from_datetime(now)
+    _verify_authorities(
+        ev,
+        s,
+        trust,
+        provider,
+        datetime.now(UTC),
+        result.time,
+        result.authority_fingerprints,
+        [None] * trust.policy,
     )
-    if result.time is not None and when < result.time:
-        raise CertificationError("renewal timestamp predates its predecessor")
-    for role, signature in enumerate(sigs, 1):
-        provider.signer(signature, role, s, subject, trust, crls, when)
     return HEADER + raw + commit

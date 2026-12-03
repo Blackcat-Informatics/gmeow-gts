@@ -40,6 +40,18 @@ class ArchiveHead:
     sha512: bytes
     sha3_512: bytes
 
+    def __post_init__(self) -> None:
+        if any(
+            type(v) is not int or not 0 <= v < 2**64
+            for v in (self.sequence, self.offset, self.length)
+        ) or not (self.sequence and self.length):
+            raise ValueError("invalid certification head extent or sequence")
+        if any(
+            not isinstance(digest, bytes) or len(digest) != 64
+            for digest in (self.sha512, self.sha3_512)
+        ):
+            raise ValueError("certification head requires two 64-byte digests")
+
     def reference(self) -> list[object]:
         return [self.offset, self.length, self.sha512, self.sha3_512]
 

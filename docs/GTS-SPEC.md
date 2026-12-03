@@ -21,6 +21,10 @@ readers. For RDF interoperability, P3 §10a defines the projection, the informat
 it in an RDF syntax. Report a discrepancy with the document version or commit, the part and requirement or section, and,
 where possible, the smallest input and the two outcomes. [GTS issue tracker](https://github.com/Blackcat-Informatics/gmeow-gts/issues)
 
+Ordinary v2 signatures require the ML-DSA-65 and Ed25519 composite. P11 adds optional
+certification of an exact byte prefix. An archival renewal checks fresh revocation evidence
+for the preceding signers and timestamp authority and can advance an independent checkpoint.
+
 The specification consists of the following eighteen normative documents.
 
 | document | title |

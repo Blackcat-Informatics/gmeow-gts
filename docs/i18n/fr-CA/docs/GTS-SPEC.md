@@ -13,6 +13,11 @@ La version `2` du registre est volontairement prospective. Sa suite X-Wing fixe 
 la comparaison à effectuer lors de la publication d'une spécification X-Wing finale et préserve le sens exact des fichiers
 existants.
 
+Les signatures ordinaires de la version 2 combinent ML-DSA-65 et Ed25519. La partie P11
+permet aussi de certifier les octets d’un préfixe du fichier. À chaque renouvellement, le
+vérificateur contrôle les nouvelles listes de révocation pour les signataires et l’autorité
+d’horodatage du maillon précédent avant d’avancer un point de contrôle conservé séparément.
+
 [Spécification complète](../../../GTS-SPEC.md) · [Corpus de conformité](../../../../vectors/v2/README.md)
 
 ## Parties normatives

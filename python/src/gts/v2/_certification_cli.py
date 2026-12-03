@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ._certification_cms import Authority, CertificationTrust, OpenSSLVerification
-from ._certification_wire import ArchiveHead
+from ._certification_wire import MAX_CRLS, MAX_PAYLOAD, ArchiveHead
 from .certification import verify_certifications
 
 
@@ -26,16 +26,36 @@ def certify_parser(commands: argparse._SubParsersAction) -> None:
     for role in ("ml-signer", "hash-signer", "tsa"):
         command.add_argument(
             f"--{role}",
-            nargs=2,
-            type=Path,
+            nargs=4,
             action="append",
             required=role == "ml-signer",
             default=[],
-            metavar=("LEAF_DER", "ISSUER_DER"),
-            help="authorized certificate and issuer, repeat for key rotation",
+            metavar=("LEAF_DER", "ISSUER_DER", "FROM", "UNTIL"),
+            help="leaf, issuer and inclusive bounds (sequences or ISO times)",
         )
     command.add_argument(
         "--timestamp-policy", action="append", default=[], metavar="OID"
+    )
+    command.add_argument(
+        "--infrastructure-algorithm",
+        action="append",
+        required=True,
+        metavar="OID",
+        help="allowed issuer, revocation or timestamp algorithm; repeat for each OID",
+    )
+    command.add_argument(
+        "--max-crl-age-seconds",
+        type=int,
+        default=86400,
+        help="maximum age of a CRL at the time being verified (default 86400 seconds)",
+    )
+    command.add_argument(
+        "--crl",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="CRL_DER",
+        help="independent current CRL for the aligned policy",
     )
     command.add_argument(
         "--checkpoint", type=Path, help="trusted JSON head from an earlier verification"
@@ -43,10 +63,35 @@ def certify_parser(commands: argparse._SubParsersAction) -> None:
     command.add_argument("--verification-time", type=datetime.fromisoformat)
 
 
-def _grants(paths: list[list[Path]]) -> tuple[Authority, ...]:
-    return tuple(
-        Authority(leaf.read_bytes(), issuer.read_bytes()) for leaf, issuer in paths
-    )
+def _grants(rows: list[list[str]]) -> tuple[Authority, ...]:
+    grants = []
+    for leaf, issuer, start, end in rows:
+        certs = Path(leaf).read_bytes(), Path(issuer).read_bytes()
+        if start.isdecimal() and end.isdecimal():
+            grant = Authority(*certs, first_sequence=int(start), last_sequence=int(end))
+        else:
+            grant = Authority(
+                *certs,
+                valid_from=datetime.fromisoformat(start),
+                valid_until=datetime.fromisoformat(end),
+            )
+        grants.append(grant)
+    return tuple(grants)
+
+
+def _crls(paths: list[Path]) -> tuple[bytes, ...]:
+    if len(paths) > MAX_CRLS:
+        raise ValueError("too many external CRLs")
+    remaining = MAX_PAYLOAD
+    records = []
+    for path in paths:
+        with path.open("rb") as source:
+            record = source.read(remaining + 1)
+        remaining -= len(record)
+        if remaining < 0:
+            raise ValueError("external CRL evidence size limit")
+        records.append(record)
+    return tuple(records)
 
 
 def verify_cli(args: argparse.Namespace) -> int:
@@ -60,6 +105,9 @@ def verify_cli(args: argparse.Namespace) -> int:
             _grants(args.hash_signer),
             _grants(args.tsa),
             frozenset(args.timestamp_policy),
+            max_crl_age_seconds=args.max_crl_age_seconds,
+            aligned_crls=_crls(args.crl),
+            infrastructure_algorithms=frozenset(args.infrastructure_algorithm),
         )
         checkpoint = None
         if args.checkpoint:
@@ -100,6 +148,11 @@ def verify_cli(args: argparse.Namespace) -> int:
                     },
                     "hashes": result.hashes,
                     "signers": result.signers,
+                    "checkpoint_relation": result.checkpoint_relation,
+                    "infrastructure_algorithms": result.infrastructure_algorithms,
+                    "authority_fingerprints": [
+                        pin.hex() for pin in result.authority_fingerprints
+                    ],
                     "time": result.time.isoformat() if result.time else None,
                     "reason": result.reason,
                 }
