@@ -1057,7 +1057,7 @@ GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
 		'nesting-precedence-shallow-typed-failure' 'nesting-precedence-shallow-suppression-typed-failure'
 		'nesting-precedence-shallow-rows-typed-failure' 'nesting-precedence-shallow-terms-typed-failure'
 		'nesting-precedence-shallow-index-typed-failure' 'nesting-precedence-shallow-unregistered-typed-failure'
-		'nesting-precedence-shallow-v2-later-frame-type-typed-failure' 'nesting-precedence-shallow-v2-graph-tag-typed-failure'
+		'nesting-precedence-shallow-v2-later-frame-type-typed-failure' 'nesting-precedence-shallow-v2-graph-tag-typed-failure' 'nesting-precedence-shallow-v3-graph-tag-typed-failure'
 		'nesting-precedence-shallow-v2-term-kind-typed-failure' 'nesting-precedence-shallow-v2-frame-type-typed-failure'
 		'nesting-precedence-shallow-v2-content-order-typed-failure')
 		do: [ :name |

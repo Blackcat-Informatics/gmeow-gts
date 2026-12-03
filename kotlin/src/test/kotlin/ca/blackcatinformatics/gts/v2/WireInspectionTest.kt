@@ -338,6 +338,7 @@ class WireInspectionTest {
                 "nesting-precedence-shallow-index-typed-failure" to TypedFailure("wrong_length", 2),
                 "nesting-precedence-shallow-unregistered-typed-failure" to TypedFailure("unregistered_value", 4),
                 "nesting-precedence-shallow-v2-graph-tag-typed-failure" to TypedFailure("unregistered_value", 4),
+                "nesting-precedence-shallow-v3-graph-tag-typed-failure" to TypedFailure("unregistered_value", 4),
                 "nesting-precedence-shallow-v2-term-kind-typed-failure" to TypedFailure("unregistered_value", 3),
                 "nesting-precedence-shallow-v2-frame-type-typed-failure" to TypedFailure("unregistered_value", 3),
                 // A failure of the content record is decided before any payload byte and is reported at offset 0.

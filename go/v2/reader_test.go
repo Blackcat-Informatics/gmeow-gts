@@ -450,7 +450,8 @@ func failureOffset(entry string) int {
 	case strings.HasSuffix(entry, "rows-typed-failure"), strings.HasSuffix(entry, "terms-typed-failure"),
 		strings.HasSuffix(entry, "index-typed-failure"):
 		return 2
-	case strings.HasSuffix(entry, "unregistered-typed-failure"), strings.HasSuffix(entry, "v2-graph-tag-typed-failure"):
+	case strings.HasSuffix(entry, "unregistered-typed-failure"), strings.HasSuffix(entry, "v2-graph-tag-typed-failure"),
+		strings.HasSuffix(entry, "v3-graph-tag-typed-failure"):
 		return 4
 	case strings.HasSuffix(entry, "v2-later-frame-type-typed-failure"), strings.HasSuffix(entry, "v2-term-kind-typed-failure"),
 		strings.HasSuffix(entry, "v2-frame-type-typed-failure"):

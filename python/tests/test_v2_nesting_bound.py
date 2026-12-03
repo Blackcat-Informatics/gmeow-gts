@@ -211,6 +211,7 @@ _PRECEDENCE = [
         "nesting-precedence-shallow-unregistered-typed-failure",
         "nesting-precedence-shallow-v2-later-frame-type-typed-failure",
         "nesting-precedence-shallow-v2-graph-tag-typed-failure",
+        "nesting-precedence-shallow-v3-graph-tag-typed-failure",
         "nesting-precedence-shallow-v2-term-kind-typed-failure",
         "nesting-precedence-shallow-v2-frame-type-typed-failure",
         "nesting-precedence-shallow-v2-content-order-typed-failure",

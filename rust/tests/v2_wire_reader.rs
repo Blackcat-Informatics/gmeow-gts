@@ -1799,6 +1799,7 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
         "nesting-precedence-shallow-unregistered-typed-failure.json",
         "nesting-precedence-shallow-v2-later-frame-type-typed-failure.json",
         "nesting-precedence-shallow-v2-graph-tag-typed-failure.json",
+        "nesting-precedence-shallow-v3-graph-tag-typed-failure.json",
         "nesting-precedence-shallow-v2-term-kind-typed-failure.json",
         "nesting-precedence-shallow-v2-frame-type-typed-failure.json",
         "nesting-precedence-shallow-v2-content-order-typed-failure.json",
@@ -1824,6 +1825,7 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
                 // vectors, byte 2 for the rows, terms and index vectors, byte 4 for the unregistered code.
                 let failure_at = if entry.ends_with("-unregistered-typed-failure.json")
                     || entry.ends_with("-v2-graph-tag-typed-failure.json")
+                    || entry.ends_with("-v3-graph-tag-typed-failure.json")
                 {
                     4
                 } else if entry.ends_with("-v2-later-frame-type-typed-failure.json")

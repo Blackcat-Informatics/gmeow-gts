@@ -572,6 +572,7 @@ def _typed_precedence_entry(
     subject: str = "decoded payload",
     segment_version: int = 1,
     reasons: dict[int, str] | None = None,
+    readers: tuple[int, ...] = (2, 3),
 ) -> tuple[dict, dict[str, bytes]]:
     """A typed failure at payload byte `at` before the first item at depth 1025 stands.
 
@@ -595,7 +596,7 @@ def _typed_precedence_entry(
             + f"{reasons[2]}` for version 2 and `{reasons[3]}` for version 3"
         )
     cases = []
-    for version in (2, 3):
+    for version in readers:
         result = {
             "frame": {
                 "position": 1,
@@ -620,7 +621,8 @@ def _typed_precedence_entry(
         "note": (
             f"{noun} whose {subject} {why} (`{reason}` {where}) "
             "before a chain of arrays that puts an item at depth 1025: a reader of "
-            "registry version 2 and a reader of registry version 3 give "
+            + ("registry version 2 and a reader of " if 2 in readers else "")
+            + "registry version 3 give "
             f"{found}, the frame opaque with "
             "`malformed`, and no `nesting_depth` refusal, since a typed failure "
             "decided before the refusal point stands (P1 6.3a, shallow findings)"
@@ -721,6 +723,25 @@ def v2_graph_tag_entry() -> tuple[dict, dict[str, bytes]]:
         reason="unregistered_value",
         at=4,
         segment_version=2,
+    )
+
+
+def v3_graph_tag_entry() -> tuple[dict, dict[str, bytes]]:
+    """A quads frame of a version 3 segment whose graph tag 3 no version registers.
+
+    Only a reader of registry version 3 reads a segment of version 3 as its own.
+    """
+    return _typed_precedence_entry(
+        "nesting-precedence-shallow-v3-graph-tag-typed-failure",
+        2,
+        [1, 1],
+        b"\x84\x81\x82\x81\x03" + _CHAIN + b"\x80\x80",
+        "a quads frame in a segment of registry version 3",
+        "holds a graph tag that no registry version registers",
+        reason="unregistered_value",
+        at=4,
+        segment_version=3,
+        readers=(3,),
     )
 
 
@@ -915,6 +936,7 @@ def build() -> tuple[dict[Path, bytes], list[str]]:
         unregistered_precedence_entry,
         later_version_precedence_entry,
         v2_graph_tag_entry,
+        v3_graph_tag_entry,
         v2_term_kind_entry,
         v2_frame_type_entry,
         v2_content_order_entry,
@@ -977,6 +999,7 @@ def _index(rows: list[str]) -> bytes:
                 "| `nesting-precedence-shallow-unregistered-typed-failure`",
                 "| `nesting-precedence-shallow-v2-later-frame-type-typed-failure`",
                 "| `nesting-precedence-shallow-v2-graph-tag-typed-failure`",
+                "| `nesting-precedence-shallow-v3-graph-tag-typed-failure`",
                 "| `nesting-precedence-shallow-v2-term-kind-typed-failure`",
                 "| `nesting-precedence-shallow-v2-frame-type-typed-failure`",
                 "| `nesting-precedence-shallow-v2-content-order-typed-failure`",
