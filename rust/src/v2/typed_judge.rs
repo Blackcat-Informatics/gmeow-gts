@@ -27,7 +27,7 @@ const BLOCK_SIZES: [u64; 7] = [4, 7, 2, 4, 6, 2, 3];
 /// recipe, value, pack and index frames) at a byte offset before `cutoff`, with the reason and the
 /// payload-relative offset the grammar decides it at. The walk reads the records only and stops at
 /// `cutoff`: a read that needs bytes at or after it ends the walk without a finding. A code that
-/// the segment's version does not hold is judged by P2 2.7 against the reader's version `reader`
+/// the segment's version does not hold is judged by P1 2.7 against the reader's version `reader`
 /// (see [`unknown_code`]). `content` is the content record of a row frame: its failure is decided
 /// before any payload byte and is reported at offset 0. The checks that need the whole payload (the count of records, trailing bytes, the pairs of
 /// triple leaves) are not part of it.
@@ -83,7 +83,7 @@ pub(super) fn typed_failure(
 enum WalkStop {
     /// A typed failure (P1 6.3) at an offset before the end of the readable bytes.
     Failure(HeaderError),
-    /// The walk needs a byte that it cannot read, or meets a code that it cannot judge (P2 2.7).
+    /// The walk needs a byte that it cannot read, or meets a code that it cannot judge (P1 2.7).
     Silent,
 }
 
@@ -107,7 +107,7 @@ const fn frame_type_since(code: u64) -> u64 {
 }
 
 /// Judges a code above the last code of registry version 1 in a segment of registry version
-/// `segment`, for a reader that implements `reader` (P2 2.7). `introduced` is the version that
+/// `segment`, for a reader that implements `reader` (P1 2.7). `introduced` is the version that
 /// registers the code, or 0 when none does. A segment above the reader's version decides nothing,
 /// and neither does a code that the segment's own version registers and the grammar does not read
 /// (`None`). Otherwise the code is `forbidden_combination` when a later version that the reader

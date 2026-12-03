@@ -71,7 +71,7 @@ def _failure(
     except WireError as error:
         return error.reason, error.offset
     except UnknownContentCode as error:
-        # P2 2.7: a segment above the reader's version is judged by the table of 3.3,
+        # P1 2.7: a segment above the reader's version is judged by the table of 3.3,
         # which calls nothing malformed for being unknown, so it is no typed failure.
         judgement = judged(error, segment_version, reader_version)
         if isinstance(judgement, WireError):
@@ -96,7 +96,7 @@ def fails_before_refusal(
     ends there with an offset at or after the refusal point. A failure of the
     content record is decided before any payload byte and always counts; it
     repeats with an empty payload, which tells it from a payload failure. A code the
-    segment's registry version does not hold is judged by P2 2.7 against the
+    segment's registry version does not hold is judged by P1 2.7 against the
     reader's version.
     """
     grammar = _grammar(frame, segment_version)

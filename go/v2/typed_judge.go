@@ -20,7 +20,7 @@ import (
 // nesting limit: only a failure decided at an offset before it stands, and a
 // read that needs a byte at or after it decides nothing. A failure of the content record is
 // decided before any payload byte and always stands; it is reported at offset
-// 0. A code the segment's version does not hold is judged by P2 section 2.7
+// 0. A code the segment's version does not hold is judged by P1 section 2.7
 // against the reader's version: in a segment above the reader's it decides
 // nothing; otherwise it is forbidden_combination when a later version that the
 // reader implements registers it, and unregistered_value when none does. The
@@ -80,7 +80,7 @@ func firstTypedFailure(frameType uint64, content, decoded []byte, cutoff int, re
 }
 
 // cursorStop ends a walk: a typed failure at an offset of the bytes it reads,
-// or, when unknown is set, a code that the walk cannot judge (P2 section 2.7).
+// or, when unknown is set, a code that the walk cannot judge (P1 section 2.7).
 type cursorStop struct {
 	reason  Reason
 	offset  int
@@ -185,7 +185,7 @@ func (p *cursor) codeSince(last uint64, since func(uint64) uint64) uint64 {
 
 // unknownCode judges a code above the last code of registry version 1 in a
 // segment of registry version segment, for a reader that implements version
-// reader (P2 section 2.7). introduced is the version that registers the code, or
+// reader (P1 section 2.7). introduced is the version that registers the code, or
 // zero when none does. A segment above the reader's version decides nothing: the
 // table of P2 section 3.3 handles the value and nothing is malformed for being
 // unknown. So does a code that the segment's own version registers, which the

@@ -346,7 +346,9 @@ class WireInspectionTest {
             )
         for ((name, failure) in failures) {
             val data = vector(name)
-            for (registry in listOf(2uL, 3uL)) {
+            // The vector of a version 3 graph tag is read by the reader of version 3 alone (its case names `second_only`).
+            val readers = if (name == "nesting-precedence-shallow-v3-graph-tag-typed-failure") listOf(3uL) else listOf(2uL, 3uL)
+            for (registry in readers) {
                 val events = events(data, registry)
                 assertTrue(events.none { it is WireEvent.Stop }, "$name registry $registry")
                 val frame = events.filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
@@ -362,7 +364,7 @@ class WireInspectionTest {
     @Test
     fun aFrameTypeOfALaterVersionIsJudgedAgainstTheReadersVersion() {
         // A version 2 segment holds no frame type 19: a reader of version 2 knows it from no version, and a reader of
-        // version 3 knows it from a later one (P2 section 2.7).
+        // version 3 knows it from a later one (P1 section 2.7).
         val name = "nesting-precedence-shallow-v2-later-frame-type-typed-failure"
         val expected = mapOf(2uL to "unregistered_value", 3uL to "forbidden_combination")
         for ((registry, reason) in expected) {
@@ -376,7 +378,7 @@ class WireInspectionTest {
     @Test
     fun anUnknownCodeOfASegmentAboveTheReadersVersionIsNoTypedFailure() {
         // The segment declares version 4 and the reader version 3: nothing is malformed for being unknown, so the
-        // depth refusal stands (P2 section 2.7, case b).
+        // depth refusal stands (P1 section 2.7, case b).
         val name = "nesting-precedence-shallow-unsupported-version-depth-refusal"
         val frame = events(vector(name), 3uL).filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
         assertEquals(PayloadState.UNCHECKED, frame.payload?.state)

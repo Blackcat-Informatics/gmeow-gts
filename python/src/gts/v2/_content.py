@@ -17,7 +17,7 @@ class UnknownContentCode(ValueError):
     """A content code that the segment's registry version does not let the grammar read.
 
     `introduced` is the registry version that first holds the code, or 0 when no
-    version holds it. `judged` turns it into the finding of P2 2.7.
+    version holds it. `judged` turns it into the finding of P1 2.7.
     """
 
     def __init__(self, code: int, offset: int, introduced: int = 0) -> None:
@@ -37,7 +37,7 @@ def content_code(
 
     `introduced` maps a code above `last` to the registry version that adds it. A
     code that a later version adds is raised as unknown under any version below it,
-    so that a caller can judge it by P2 2.7; any other code above `last` is
+    so that a caller can judge it by P1 2.7; any other code above `last` is
     unregistered under version 1 and unknown above it.
     """
     offset = decoder.offset
@@ -53,7 +53,7 @@ def content_code(
 def judged(
     error: UnknownContentCode, segment_version: int, reader_version: int
 ) -> ContentError | UnknownContentCode:
-    """Judge an unknown code of a segment of `segment_version` for a reader (P2 2.7).
+    """Judge an unknown code of a segment of `segment_version` for a reader (P1 2.7).
 
     Returns the error unchanged when the segment's version is above the reader's, or
     when the segment's own version holds the code and this grammar does not read it.

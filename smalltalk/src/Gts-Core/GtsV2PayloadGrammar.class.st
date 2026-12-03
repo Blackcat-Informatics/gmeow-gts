@@ -13,7 +13,7 @@ GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: by
 	11) or index (15) payload over the bytes before the one-based position, or nil when the walk reaches no
 	failure or stops at a code of a later registry version. The registry is that of the segment that holds
 	the frame and the reader is the registry version that the reader declares: an unknown code is judged by
-	P2 section 2.7 (see GtsV2UnknownContentCode class >> signalCode:segment:reader:introduced:). A failure of the content record stands as it
+	P1 section 2.7 (see GtsV2UnknownContentCode class >> signalCode:segment:reader:introduced:). A failure of the content record stands as it
 	does for the payload. The walk has no side effect and judges no check that needs a count of an earlier
 	frame. A read of the byte at that position or a later byte signals a GtsV2FramingError with the reason
 	nesting_depth, which the caller handles."
@@ -79,7 +79,7 @@ GtsV2PayloadGrammar >> fail: reason [
 
 { #category : #private }
 GtsV2PayloadGrammar >> code: last [
-	"A content code from 1 to last. A larger code is judged by P2 section 2.7."
+	"A content code from 1 to last. A larger code is judged by P1 section 2.7."
 	^ self code: last introduced: [ :code | 0 ]
 ]
 

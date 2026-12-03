@@ -9,7 +9,7 @@ Class {
 { #category : #judging }
 GtsV2UnknownContentCode class >> signalCode: code segment: segment reader: reader introduced: introduced [
 	"Judge a content code above the last that registry version 1 registers, in a segment of registry version
-	segment, for a reader that implements version reader (P2 section 2.7). The introduced version is the one
+	segment, for a reader that implements version reader (P1 section 2.7). The introduced version is the one
 	that registers the code, or 0 when none does. A segment above the reader's version, and a code that the
 	segment's own version registers (which the grammar does not read), end the walk without a finding by
 	signalling this error. Otherwise the code is forbidden_combination when a later version that the reader

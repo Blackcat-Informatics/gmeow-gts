@@ -77,7 +77,7 @@ class PayloadBudget:
         # Set by the reader of registry version 3 or later (P1 6.3a).
         self.bound_nesting = False
         # The registry version the reader declares, and that of the segment whose
-        # frames are checked: a deep payload's typed grammar is judged by P2 2.7.
+        # frames are checked: a deep payload's typed grammar is judged by P1 2.7.
         self.reader_version = 1
         self.segment_version = 1
 

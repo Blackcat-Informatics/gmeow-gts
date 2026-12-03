@@ -2,7 +2,7 @@
  "name": "nesting-precedence-shallow-unsupported-version-depth-refusal",
  "section": "6.3a",
  "status": "built and matches",
- "note": "a quads frame in a segment of registry version 4 whose decoded payload holds a graph tag that the reader of registry version 3 does not know (tag 3) before a chain of arrays that puts an item at depth 1025: a segment above the reader's version has no malformed value for being unknown (P2 2.7(b)), so the value is no typed failure and the frame is refused for its depth with `exceeds_capacity` `nesting_depth` at position 1 (P1 6.3a, shallow findings)",
+ "note": "a quads frame in a segment of registry version 4 whose decoded payload holds a graph tag that the reader of registry version 3 does not know (tag 3) before a chain of arrays that puts an item at depth 1025: a segment above the reader's version has no malformed value for being unknown (P1 2.7(b)), so the value is no typed failure and the frame is refused for its depth with `exceeds_capacity` `nesting_depth` at position 1 (P1 6.3a, shallow findings)",
  "cases": [
   {
    "label": "reader-3",

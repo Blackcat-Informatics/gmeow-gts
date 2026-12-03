@@ -111,7 +111,7 @@ func (w *recordWalk) byteString(length int64) walkStop {
 }
 
 // code reads a content code from 1 to last: unregistered_value for zero. A
-// larger code is judged by P2 section 2.7 (see unknownCode): no version
+// larger code is judged by P1 section 2.7 (see unknownCode): no version
 // registers one here, so it is unregistered_value, except in a segment above the
 // reader's version, which the walk does not judge.
 func (w *recordWalk) code(last uint64) (uint64, walkStop) {

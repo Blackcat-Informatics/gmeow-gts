@@ -54,7 +54,7 @@ GtsV2RdfRows class >> decodeType: type content: content bytes: bytes refusedAt: 
 	"A nil position applies no nesting bound. Otherwise a read of the byte at that one-based position
 	or a later byte signals a GtsV2FramingError with the reason nesting_depth, so a failure that the
 	earlier bytes decide is signalled first. The order of the content record and the graph tag of a run
-	are content codes of the segment's registry version, judged by P2 section 2.7 for the reader's version
+	are content codes of the segment's registry version, judged by P1 section 2.7 for the reader's version
 	(see GtsV2UnknownContentCode class >> signalCode:segment:reader:introduced:)."
 	| head count body graphs graphRuns subjects predicates predicateRuns objects counts order |
 	head := content fields: (type = 5 ifTrue: [ 1 ] ifFalse: [ 2 ]).

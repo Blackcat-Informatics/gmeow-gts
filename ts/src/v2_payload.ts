@@ -196,7 +196,7 @@ export class PayloadBudget {
     /**
      * `readerVersion` is the registry version that the reader declares. From version 3 it applies
      * the nesting bound to decoded payloads (P1 section 6.3a), and it is the version that a
-     * code of a segment is judged against (P2 section 2.7).
+     * code of a segment is judged against (P1 section 2.7).
      */
     constructor(
         readonly capacity: ReadCapacity = DEFAULT_CAPACITY,

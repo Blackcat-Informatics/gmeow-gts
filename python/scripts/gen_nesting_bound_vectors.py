@@ -580,7 +580,7 @@ def _typed_precedence_entry(
     grammar of its frame type at payload byte `at` and whose later field is a chain of
     unary arrays that puts a scalar at depth 1025. A reader of registry version 2
     has no bound, and a reader of version 3 gives the same finding and no refusal.
-    `reasons` gives the reason of each reader's version when it differs (P2 2.7).
+    `reasons` gives the reason of each reader's version when it differs (P1 2.7).
     """
     assert depth_refusal(payload) is not None
     writer = _segment_writer(segment_version)
@@ -694,7 +694,7 @@ def later_version_precedence_entry() -> tuple[dict, dict[str, bytes]]:
 
     The frame type 19 (`snapshot`) is added by registry version 3, so a segment of
     version 2 does not hold it. A reader of version 3 knows it from a later version
-    and finds `forbidden_combination` (P2 2.7(a)); a reader of version 2 knows it from
+    and finds `forbidden_combination` (P1 2.7(a)); a reader of version 2 knows it from
     none and finds `unregistered_value`. The finding stands before the chain.
     """
     return _typed_precedence_entry(
@@ -796,7 +796,7 @@ def unsupported_version_entry() -> tuple[dict, dict[str, bytes]]:
 
     The segment declares registry version 4 and the reader version 3, so the graph tag
     3 is a value the reader does not know and nothing is malformed for being unknown
-    (P2 2.7(b)). It is no typed failure, so it does not stand before the refusal: the
+    (P1 2.7(b)). It is no typed failure, so it does not stand before the refusal: the
     frame is refused for the depth of its payload (P1 6.3a).
     """
     name = "nesting-precedence-shallow-unsupported-version-depth-refusal"
@@ -837,7 +837,7 @@ def unsupported_version_entry() -> tuple[dict, dict[str, bytes]]:
             "holds a graph tag that the reader of registry version 3 does not know "
             "(tag 3) before a chain of arrays that puts an item at depth 1025: a "
             "segment above the reader's version has no malformed value for being "
-            "unknown (P2 2.7(b)), so the value is no typed failure and the frame is "
+            "unknown (P1 2.7(b)), so the value is no typed failure and the frame is "
             "refused for its depth with `exceeds_capacity` `nesting_depth` at "
             "position 1 (P1 6.3a, shallow findings)"
         ),
@@ -978,6 +978,14 @@ def _sums(changed: dict[Path, bytes]) -> bytes:
         entries[name] = digest
     for file, raw in changed.items():
         entries[file.relative_to(CORPUS).as_posix()] = hashlib.sha256(raw).hexdigest()
+    # A shallow-nesting vector that is no longer built is retired with its checksum.
+    built = {file.relative_to(CORPUS).as_posix() for file in changed}
+    for name in [
+        name
+        for name in entries
+        if name.startswith("P1/nesting-precedence-shallow-") and name not in built
+    ]:
+        del entries[name]
     return "".join(f"{entries[name]}  {name}\n" for name in sorted(entries)).encode()
 
 

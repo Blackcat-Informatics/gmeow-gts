@@ -509,7 +509,7 @@ def _read_segment_content(
     registry = opener.header.registry_version
 
     def judge[E](error: E) -> E | ContentError | UnknownContentCode:
-        # An unknown code of a segment the reader implements is malformed (P2 2.7).
+        # An unknown code of a segment the reader implements is malformed (P1 2.7).
         if isinstance(error, UnknownContentCode):
             return judged(error, registry, reader_version)
         return error

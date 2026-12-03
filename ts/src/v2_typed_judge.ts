@@ -8,7 +8,7 @@
 //!
 //! The judge runs the grammar of the frame type in byte order over the bytes before `cutoff`.
 //! A failure decided on a byte before `cutoff` is the finding; a read that needs a byte at or
-//! after it end the judgement without one, and so does a code that P2 section 2.7 does not let
+//! after it end the judgement without one, and so does a code that P1 section 2.7 does not let
 //! the judge call malformed (see `unknownCode`).
 //! A failure of the content record is decided before any payload byte and always stands. A
 //! `cutoff` at the payload length judges the whole payload, where missing bytes, trailing bytes
@@ -45,7 +45,7 @@ const ROW_RECORD_SIZES = new Map<bigint, number>([
 
 /**
  * A content code above the last the grammar registers, at `offset`. `introduced` is the registry
- * version that registers it, or 0 when no version does. `unknownCode` judges it (P2 section 2.7).
+ * version that registers it, or 0 when no version does. `unknownCode` judges it (P1 section 2.7).
  */
 export class UnknownCode extends Error {
     constructor(
@@ -702,7 +702,7 @@ export function firstPayloadFailure(
 
 /**
  * The finding of an unknown code of a segment of `registryVersion`, for a reader that implements
- * `readerVersion` (P2 section 2.7). A segment above the reader's version has no malformed value
+ * `readerVersion` (P1 section 2.7). A segment above the reader's version has no malformed value
  * for being unknown (the table of P2 section 3.3 handles it), and a code that the segment's own
  * version registers is one the grammar does not read: neither gives a finding. Otherwise the code
  * is `forbidden_combination` when a later version that the reader implements registers it, and

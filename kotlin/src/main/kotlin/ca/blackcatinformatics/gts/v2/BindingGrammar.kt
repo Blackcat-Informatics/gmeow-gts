@@ -5,7 +5,7 @@ package ca.blackcatinformatics.gts.v2
 
 internal class WalkFailure(val reason: String, val offset: Int) : RuntimeException(reason)
 
-/** A value that P2 section 2.7 does not let the walk call malformed: the walk stops without a finding. */
+/** A value that P1 section 2.7 does not let the walk call malformed: the walk stops without a finding. */
 internal class UnknownCode : RuntimeException()
 
 /**
@@ -15,7 +15,7 @@ internal class UnknownCode : RuntimeException()
  * code of a later registry version. The walk reads the records only; the checks that need the whole payload (the count
  * of records, the pairs of triple leaves) are not part of it. The other CBOR payload types are walked by [PayloadWalk].
  * [registry] is the registry version of the segment that holds the frame and [reader] the registry version the reader
- * implements. A code the segment's version does not hold is judged by P2 section 2.7 (see [RecordWalk.beyondRegistry]).
+ * implements. A code the segment's version does not hold is judged by P1 section 2.7 (see [RecordWalk.beyondRegistry]).
  * [content] is the content record of the frame, whose failure is decided before any payload byte and is reported at
  * offset 0.
  */
@@ -36,7 +36,8 @@ internal fun firstTypedFailure(
         } catch (failure: WalkFailure) {
             return TypedFailure(failure.reason, 0)
         } catch (_: UnknownCode) {
-            // A content record that needs a byte it does not hold decides nothing here.
+            // A value the walk cannot judge stops the walk without a finding, as in every other engine.
+            return null
         }
     }
     val walk = RecordWalk(data, start, end, registry, reader)
@@ -66,7 +67,7 @@ internal class RecordWalk(
     internal fun fail(reason: String, at: Int): Nothing = throw WalkFailure(reason, at)
 
     /**
-     * A code above the last that registry version 1 registers, judged by P2 section 2.7. [introduced] is the registry
+     * A code above the last that registry version 1 registers, judged by P1 section 2.7. [introduced] is the registry
      * version that registers it, or 0 when none does. A segment above the reader's version decides nothing, nor does a
      * code that the segment's own version registers and this grammar does not read. Otherwise the code is
      * `forbidden_combination` when a later version that the reader implements registers it, else `unregistered_value`.

@@ -1049,7 +1049,7 @@ GtsV2WireTest >> testNestingBoundRefusesTheFirstItemAtDepth1025AndEndsTheRead [
 { #category : #tests }
 GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
 	"The payload of a bindings, suppression, quads, terms or index frame holds an empty first record before an item
-	at depth 1025, or a code that the segment's registry version does not hold (P2 section 2.7: a frame type
+	at depth 1025, or a code that the segment's registry version does not hold (P1 section 2.7: a frame type
 	that only version 3 registers in a segment of version 2 is forbidden_combination for a reader of version 3, a
 	code that no version registers is unregistered_value): both registry versions keep the payload verified, report the failure the fixture records for the frame and read to a valid commit,
 	with no depth refusal."
@@ -1106,7 +1106,7 @@ GtsV2WireTest >> testShallowTypedFailureStandsBeforeTheNestingRefusal [
 { #category : #tests }
 GtsV2WireTest >> testAnUnknownCodeOfASegmentAboveTheReaderIsNoTypedFailure [
 	"A quads frame of a segment of registry version 4 holds the graph tag 3 before an item at depth 1025. The
-	reader of version 3 does not know the value and nothing is malformed for being unknown (P2 section 2.7(b)):
+	reader of version 3 does not know the value and nothing is malformed for being unknown (P1 section 2.7(b)):
 	the failure stands for no typed grammar and the frame is refused for its depth."
 	| name input fixture entry frames |
 	name := 'nesting-precedence-shallow-unsupported-version-depth-refusal'.
