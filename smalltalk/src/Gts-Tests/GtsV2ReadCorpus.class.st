@@ -75,7 +75,7 @@ GtsV2ReadCorpus class >> run: aCase in: part [
 	contentRead := GtsV2ContentRead on: input.
 	contentRead capacity: (GtsV2ReadCapacity fromDictionary: capacity).
 	contentRead trusted: trusted held: held.
-	contentRead holdsReferenceEncoder: (read at: 'holds_reference_encoder' ifAbsent: [ false ]).
+	contentRead holdsReferenceEncoder: (read at: 'holds_reference_encoder' ifAbsent: [ self recordHoldsEncoder: expected ]).
 	self sealingOf: read into: contentRead.
 	expected ifNotNil: [
 		contentRead readers: expected first registryVersion: expected second.
@@ -89,6 +89,13 @@ GtsV2ReadCorpus class >> run: aCase in: part [
 		on: GtsV2BudgetExhausted, GtsV2ReadCancelled
 		do: [ :stop | stopped := stop encoding. nil ].
 	^ self compare: outcome stopped: stopped to: aCase expected: expected
+]
+
+{ #category : #running }
+GtsV2ReadCorpus class >> recordHoldsEncoder: expected [
+	"A case that does not declare holds_reference_encoder was recorded by a reader that holds it, unless its record has a claimed segment whose storage level is unchecked because no encoder was held (P7 4.4)."
+	^ expected isNil or: [ (expected seventh second anySatisfy: [ :segment |
+		(segment at: 15) first and: [ (segment at: 15) fourth = #(2 4) ] ]) not ]
 ]
 
 { #category : #running }

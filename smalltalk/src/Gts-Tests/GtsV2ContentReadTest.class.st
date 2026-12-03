@@ -39,9 +39,8 @@ GtsV2ContentReadTest >> testWorkBudgetCasesAreReadByTheContentReader [
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP2FindingReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P2: one case per finding and per registry value of the whole access. The entries listed are the gaps of the reader: a frame over the stored capacity that carries the commit, a refusal by the limit of a mark, an anchored count after a forbidden registry version, and an integrity of a segment with an unregistered member kind."
-	self assertPart: 'P2' failsOnlyIn: #( 'finding__exceeds_capacity__stored_size.json' 'finding__labelling_refused__refusal_limit.json'
-		'registry__version__forbidden.json' 'registry__zero__member_kind.json' 'registry__zero__tag__member.json' )
+	"P2: one case per finding and per registry value of the whole access. The entries listed are the gaps of the reader: a refusal by the limit of a mark and an anchored count after a forbidden registry version."
+	self assertPart: 'P2' failsOnlyIn: #( 'finding__labelling_refused__refusal_limit.json' 'registry__version__forbidden.json' )
 ]
 
 { #category : #tests }
