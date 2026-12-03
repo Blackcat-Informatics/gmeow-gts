@@ -26,6 +26,7 @@ const REASONS: Record<ParityReason, number> = {
     decoded_size: 30,
     stored_size: 31,
     total_decoded: 86,
+    nesting_depth: 100,
     data: 40,
     parity: 41,
     too_many_erasures: 42,

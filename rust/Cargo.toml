@@ -147,6 +147,15 @@ libc = "0.2"
 [dev-dependencies]
 serde_json = { workspace = true }
 
+# The census and workplan gates (tests/census.rs, tests/workplan.rs). Both stay
+# dev-only at one exact release, the version of the `cargo-raf-census` command
+# that captures the production Clippy receipt. Release 0.9.0 of their source
+# index does not compile on macOS, so the gates build and run on every other
+# target; they judge the sources, which do not differ by target.
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
+raf-census = "=0.9.0"
+raf-workplan = "=0.9.0"
+
 # Versions shared by more than one member are declared once, here.
 [workspace.dependencies]
 serde_json = "1"

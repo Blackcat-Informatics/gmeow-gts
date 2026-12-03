@@ -44,7 +44,9 @@ export interface Boundary {
 
 /**
  * Walks the items of an input in order, holding the boundaries that a caller
- * peeked at. The walk stops at `limit` items (the item limit of the reader).
+ * peeked at. The walk stops at `limit` items (the item limit of the reader). With a
+ * `depthLimit`, the first item deeper than it ends the walk with a boundary whose failure is
+ * `nesting_depth` and whose `end` is the offset of the first byte of the refused item.
  */
 export class ItemWalk {
     private offset = 0;
@@ -54,6 +56,7 @@ export class ItemWalk {
     constructor(
         private readonly data: Uint8Array,
         private readonly limit: number,
+        private readonly depthLimit?: number,
     ) {}
 
     /** The boundary of the next item that ends by `end`, or `undefined` when there is none. */
@@ -63,11 +66,25 @@ export class ItemWalk {
         let stop = this.data.length;
         let failure: FramingReason | undefined;
         try {
-            stop = itemEnd(this.data.subarray(0, end), offset);
+            stop = itemEnd(this.data.subarray(0, end), offset, this.depthLimit);
         } catch (error) {
             if (!(error instanceof FramingError)) throw error;
-            if (error.reason === "torn_tail" && end < this.data.length) {
+            if (
+                (error.reason === "torn_tail" ||
+                    error.reason === "nesting_depth") &&
+                end < this.data.length
+            ) {
                 return undefined;
+            }
+            if (error.reason === "nesting_depth") {
+                // The read ends at the first byte of the refused item (P1 section 6.3a):
+                // nothing after it is delimited, counted or held.
+                this.offset = this.data.length;
+                return {
+                    offset,
+                    end: error.examinedEnd,
+                    failure: "nesting_depth",
+                };
             }
             failure = error.reason;
         }

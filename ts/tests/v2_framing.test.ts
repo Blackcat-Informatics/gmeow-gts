@@ -4,7 +4,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { FramingError, inspectFraming, itemEnd } from "../src/v2_framing.js";
+import { zstdDecompressSync } from "node:zlib";
+import {
+    depthRefusal,
+    FramingError,
+    inspectFraming,
+    itemEnd,
+    NESTING_LIMIT,
+} from "../src/v2_framing.js";
+import { firstTypedFailure } from "../src/v2_records.js";
+import { readWire } from "../src/v2_segment.js";
+import { V2SegmentWriter } from "../src/v2_writer.js";
 import { projectRdf, rdfNQuads } from "../src/v2_rdf_projection.js";
 
 test("framing reports unsupported wire generations without rounding", () => {
@@ -268,4 +278,234 @@ test("a break inside a definite array reports the byte after the break as the ex
             error.reason === "undelimitable_input" &&
             error.examinedEnd === 2,
     );
+});
+
+interface NestingCase {
+    label: string;
+    input_file: string;
+    read: { registry_version?: number };
+    result: {
+        file?: [string, string | null, { offset: number; length: number }][];
+        end?: string;
+        frame?: {
+            payload_state: string;
+            opaque?: string;
+            finding?: [string, string, { position: number }];
+            no_depth_finding?: boolean;
+        };
+    };
+}
+
+const P1 = new URL("../../../vectors/v2/P1/", import.meta.url);
+
+function nestingCases(entry: string): NestingCase[] {
+    const cases = JSON.parse(readFileSync(new URL(`${entry}.json`, P1), "utf8"))
+        .cases as NestingCase[];
+    return cases.filter((c) => c.result !== undefined);
+}
+
+function nestingInput(file: string): Uint8Array {
+    const packed = file === "delimited-deep.map.bin";
+    const bytes = readFileSync(new URL(packed ? `${file}.zst` : file, P1));
+    return new Uint8Array(packed ? zstdDecompressSync(bytes) : bytes);
+}
+
+test("the nesting bound refuses the first item at depth 1025 and reads depth 1024 as the corpus states", () => {
+    const entries = [
+        "nesting-wire",
+        "nesting-payload",
+        "ser-deep-list",
+        "torn-deep",
+        "delimited-deep",
+        "undelimitable-deep",
+        "nesting-precedence-shallow-typed-failure",
+        "nesting-precedence-shallow-suppression-typed-failure",
+        "nesting-precedence-shallow-rows-typed-failure",
+        "nesting-precedence-shallow-terms-typed-failure",
+        "nesting-precedence-shallow-index-typed-failure",
+        "nesting-precedence-shallow-unregistered-typed-failure",
+        "nesting-precedence-shallow-v2-later-frame-type-typed-failure",
+        "nesting-precedence-shallow-v2-graph-tag-typed-failure",
+        "nesting-precedence-shallow-v3-graph-tag-typed-failure",
+        "nesting-precedence-shallow-v2-term-kind-typed-failure",
+        "nesting-precedence-shallow-v2-frame-type-typed-failure",
+        "nesting-precedence-shallow-v2-content-order-typed-failure",
+        "nesting-precedence-shallow-unsupported-version-depth-refusal",
+    ];
+    let checked = 0;
+    for (const entry of entries) {
+        for (const c of nestingCases(entry)) {
+            const version = c.read.registry_version;
+            if (version === undefined) continue;
+            const read = readWire(
+                nestingInput(c.input_file),
+                undefined,
+                [],
+                BigInt(version),
+            );
+            const id = `${entry}:${c.label}`;
+            const [finding] = c.result.file ?? [];
+            if (finding?.[0] === "exceeds_capacity") {
+                assert.equal(finding[2].length, 1, id);
+                assert.deepEqual(
+                    read.stop,
+                    { kind: "nesting_depth", offset: finding[2].offset },
+                    id,
+                );
+            } else if (finding !== undefined) {
+                assert.deepEqual(
+                    read.stop,
+                    {
+                        kind: "framing",
+                        reason: finding[0],
+                        offset: finding[2].offset,
+                    },
+                    id,
+                );
+            } else if (c.result.end === "at_valid_commit") {
+                assert.equal(read.stop, undefined, id);
+            }
+            const frame = c.result.frame;
+            if (frame !== undefined) {
+                const state = read.segments[0].frames[0].payload.state;
+                assert.equal(state.kind, frame.payload_state, id);
+                const depthRefusal =
+                    state.kind === "unchecked" && state.refusal;
+                if (frame.opaque === "exceeds_capacity") {
+                    assert.deepEqual(
+                        depthRefusal,
+                        { kind: "nesting_depth", count: 1025n },
+                        id,
+                    );
+                } else {
+                    assert.notDeepEqual(
+                        depthRefusal,
+                        { kind: "nesting_depth", count: 1025n },
+                        id,
+                    );
+                }
+                if (frame.opaque === "malformed") {
+                    const wire = read.segments[0].frames[0];
+                    const [, reason, where] = frame.finding as [
+                        string,
+                        string,
+                        { position: number },
+                    ];
+                    assert.equal(frame.finding?.[0], "malformed_value", id);
+                    assert.equal(wire.position, where.position, id);
+                    assert.equal(wire.typedFailure?.reason, reason, id);
+                    // The finding's position is the frame's; the payload offset is 1 for the
+                    // bindings and suppression vectors, 4 for a graph tag that no version
+                    // registers, 3 for a block kind or a frame type that the segment does not
+                    // hold, 1 for the order of a content record and 2 for the others.
+                    const early = /graph-tag|unregistered/.test(entry)
+                        ? 4
+                        : /v2-(later-frame-type|term-kind|frame-type)/.test(
+                                entry,
+                            )
+                          ? 3
+                          : /rows|terms|index/.test(entry)
+                            ? 2
+                            : 1;
+                    assert.equal(wire.typedFailure?.offset, early, id);
+                    assert.equal(wire.payload.state.kind, "verified", id);
+                }
+                if (frame.no_depth_finding === true) {
+                    assert.notEqual(read.stop?.kind, "nesting_depth", id);
+                }
+                assert.equal(read.stop, undefined, id);
+            }
+            checked += 1;
+        }
+    }
+    assert.ok(checked > 30, "the corpus cases were read");
+});
+
+const ZEROS_32 = [0x58, 0x20, ...new Array<number>(32).fill(0)];
+const CHAIN = [...new Array<number>(1023).fill(0x81), 0x00];
+
+// Each payload fails its grammar at the second byte or the third, before an item at depth 1025.
+const SHALLOW_FAILURES: [string, bigint, number[], number[], number][] = [
+    [
+        "reifier bindings",
+        3n,
+        [0x82, 1, 1],
+        [0x83, 0x81, 0x80, ...CHAIN, 0x80],
+        2,
+    ],
+    [
+        "annotations",
+        4n,
+        [0x82, 1, 1],
+        [0x85, 0x81, 0x80, ...CHAIN, 0x80, 0x80, 0x80],
+        2,
+    ],
+    ["empty graphs", 5n, [0x81, 1], [0x81, 0x81, ...CHAIN], 2],
+    [
+        "recipe",
+        10n,
+        [0x84, ...ZEROS_32, 1, 0x81, 1, 2],
+        [0x82, 0x80, ...CHAIN],
+        1,
+    ],
+    ["value", 11n, [0x83, ...ZEROS_32, 1, 1], [0x82, 0x80, ...CHAIN], 1],
+    ["pack", 13n, [0x82, 1, 1], [0x82, 0x81, 0x80, ...CHAIN], 2],
+];
+
+test("a typed failure before the first item deeper than 1024 stands for every frame type with a CBOR payload", () => {
+    for (const [
+        name,
+        frameType,
+        content,
+        payload,
+        offset,
+    ] of SHALLOW_FAILURES) {
+        const bytes = Uint8Array.from(payload);
+        const refused = depthRefusal(bytes, NESTING_LIMIT);
+        assert.ok(refused !== undefined && refused > offset, name);
+        assert.deepEqual(
+            firstTypedFailure(
+                frameType,
+                bytes,
+                refused,
+                Uint8Array.from(content),
+                3n,
+                3n,
+            ),
+            {
+                reason: frameType === 5n ? "wrong_type" : "wrong_length",
+                offset,
+            },
+            name,
+        );
+    }
+});
+
+test("a reader below registry version 3 applies no bound to a million-deep item and version 3 refuses it without failing", () => {
+    const wire = nestingInput("nesting-wire.array-1025-reader-version-2.bin");
+    assert.equal(readWire(wire, undefined, [], 2n).stop, undefined);
+    const deep = Buffer.concat([
+        wire.subarray(0, 11),
+        Buffer.alloc(1_000_000, 0x81),
+        Buffer.of(0x00),
+    ]);
+    for (const version of [1n, 2n]) {
+        assert.doesNotThrow(() => readWire(deep, undefined, [], version));
+    }
+    assert.deepEqual(readWire(deep, undefined, [], 3n).stop, {
+        kind: "nesting_depth",
+        offset: 11 + NESTING_LIMIT,
+    });
+});
+
+test("a writer refuses a payload deeper than the bound and writes the deepest one it may", () => {
+    const nested = (depth: number): Uint8Array =>
+        Buffer.concat([Buffer.alloc(depth - 1, 0x81), Buffer.of(0x00)]);
+    const writer = new V2SegmentWriter();
+    const content = Buffer.from("8100", "hex");
+    assert.throws(
+        () => writer.append(5, content, nested(NESTING_LIMIT + 1)),
+        RangeError,
+    );
+    writer.append(5, content, nested(NESTING_LIMIT));
 });

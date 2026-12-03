@@ -121,12 +121,11 @@ fn named_graph_reifier_and_annotation_roundtrip() {
 #[test]
 fn literals_lang_and_datatype_roundtrip() {
     let xsd_int = "http://www.w3.org/2001/XMLSchema#integer";
-    let nq = format!(
-        "<https://ex/s> <https://ex/label> \"Cat\"@en .\n\
+    let nq = "<https://ex/s> <https://ex/label> \"Cat\"@en .\n\
          <https://ex/s> <https://ex/n> \"42\"^^<{xsd_int}> .\n\
          <https://ex/s> <https://ex/q> \"plain\" .\n\
          _:b0 <https://ex/p> <https://ex/s> .\n"
-    );
+        .replace("{xsd_int}", xsd_int);
     let imported = from_nquads(&nq).expect("N-Quads parses");
     let graph = read(&imported, true, None);
     let plain = graph
@@ -171,14 +170,12 @@ fn compact_blank_node_and_language_tag_delimiters_roundtrip() {
 
 #[test]
 fn quoted_triple_adjacent_delimiters_roundtrip() {
-    let nq = format!(
-        "<https://ex/r1> <{RDF_REIFIES}> <<( _:b0 <https://ex/p> _:b1)>> .\n\
+    let nq = "<https://ex/r1> <{RDF_REIFIES}> <<( _:b0 <https://ex/p> _:b1)>> .\n\
          <https://ex/r2> <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> \"Cat\"@en)>> .\n"
-    );
-    let expected = format!(
-        "<https://ex/r1> <{RDF_REIFIES}> <<( _:b0 <https://ex/p> _:b1 )>> .\n\
+        .replace("{RDF_REIFIES}", RDF_REIFIES);
+    let expected = "<https://ex/r1> <{RDF_REIFIES}> <<( _:b0 <https://ex/p> _:b1 )>> .\n\
          <https://ex/r2> <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> \"Cat\"@en )>> .\n"
-    );
+        .replace("{RDF_REIFIES}", RDF_REIFIES);
     let imported = from_nquads(&nq).expect("N-Quads parses");
     let out = to_nquads(&read(&imported, true, None));
     assert_eq!(sorted_lines(&out), sorted_lines(&expected));
@@ -254,10 +251,10 @@ fn writer_allows_multiple_reifiers_for_the_same_statement() {
 
 #[test]
 fn nquads_import_preserves_multiple_reifiers_for_the_same_statement() {
-    let nq = format!(
+    let nq =
         "<https://ex/r1> <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> .\n\
          <https://ex/r2> <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> .\n"
-    );
+            .replace("{RDF_REIFIES}", RDF_REIFIES);
     let graph = read(&from_nquads(&nq).expect("N-Quads parses"), true, None);
     assert_eq!(graph.reifiers.len(), 2);
     assert_eq!(graph.reifiers[0].1, graph.reifiers[1].1);
@@ -269,13 +266,15 @@ fn reifier_rows_carry_their_graph_and_collapse_only_exact_repeats() {
     let first_triple = "<<( <https://ex/s> <https://ex/p> <https://ex/o> )>>";
     let second_predicate_triple = "<<( <https://ex/s> <https://ex/p2> <https://ex/o> )>>";
     let nested = "<<( <https://ex/s> <https://ex/p> <<( <https://ex/a> <https://ex/b> <https://ex/c> )>> )>>";
-    let nq = format!(
-        "<https://ex/r1> <{RDF_REIFIES}> {first_triple} <https://ex/g> .\n\
+    let nq = "<https://ex/r1> <{RDF_REIFIES}> {first_triple} <https://ex/g> .\n\
          <https://ex/r1> <{RDF_REIFIES}> {first_triple} <https://ex/g> .\n\
          <https://ex/r1> <{RDF_REIFIES}> {second_predicate_triple} <https://ex/g> .\n\
          <https://ex/r1> <{RDF_REIFIES}> {first_triple} .\n\
          <https://ex/r3> <{RDF_REIFIES}> {nested} .\n"
-    );
+        .replace("{RDF_REIFIES}", RDF_REIFIES)
+        .replace("{first_triple}", first_triple)
+        .replace("{second_predicate_triple}", second_predicate_triple)
+        .replace("{nested}", nested);
     let graph = read(&from_nquads(&nq).expect("N-Quads parses"), true, None);
     assert_eq!(
         graph.reifiers.len(),
@@ -302,14 +301,14 @@ fn reifier_rows_carry_their_graph_and_collapse_only_exact_repeats() {
 
 #[test]
 fn reifier_and_annotation_statements_become_rows_and_not_quads() {
-    let nq = format!(
+    let nq =
         "<https://ex/r> <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> .\n\
          _:r2 <{RDF_REIFIES}> <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> .\n\
          <https://ex/r> <https://ex/conf> \"0.9\" .\n\
          _:r2 <https://ex/conf> \"0.1\" .\n\
          <<( <https://ex/s> <https://ex/p> <https://ex/o> )>> <https://ex/q> <https://ex/o2> .\n\
          <https://ex/s> <https://ex/p> <https://ex/o> _:g .\n"
-    );
+            .replace("{RDF_REIFIES}", RDF_REIFIES);
     let graph = read(&from_nquads(&nq).expect("N-Quads parses"), true, None);
     assert_eq!(graph.reifiers.len(), 2);
     assert_eq!(graph.annotations.len(), 2);
@@ -394,7 +393,8 @@ fn rejects_invalid_rdf_term_positions() {
 #[test]
 fn rejects_forbidden_iri_characters() {
     for ch in ['{', '}', '|', '\\', '^', '`'] {
-        let nq = format!("<https://ex/{ch}> <https://ex/p> <https://ex/o> .\n");
+        let nq =
+            "<https://ex/{ch}> <https://ex/p> <https://ex/o> .\n".replace("{ch}", &ch.to_string());
         let Err(err) = from_nquads(&nq) else {
             panic!("forbidden IRI character {ch:?} should be rejected");
         };
@@ -415,8 +415,9 @@ fn skips_comment_and_blank_lines_and_ends_a_statement_at_the_first_dot() {
                     <https://ex/s> <https://ex/q> \"a . b\" .\n\
                     <https://ex/s> <https://ex/r> <https://ex/o> .\n";
     let imported = from_nquads(nq).expect("N-Quads parses");
-    let out = to_nquads(&read(&imported, true, None));
-    assert_eq!(sorted_lines(&out), sorted_lines(expected));
+    let graph = read(&imported, true, None);
+    assert_eq!(graph.quads.len(), 3, "comments and blank lines add no row");
+    assert_eq!(sorted_lines(&to_nquads(&graph)), sorted_lines(expected));
 }
 
 #[test]
@@ -428,7 +429,7 @@ fn rejects_iris_without_a_scheme_or_with_whitespace_or_quotes() {
         "https://ex/a b",
         "https://ex/a\"b",
     ] {
-        let nq = format!("<https://ex/s> <https://ex/p> <{iri}> .\n");
+        let nq = "<https://ex/s> <https://ex/p> <{iri}> .\n".replace("{iri}", iri);
         assert!(from_nquads(&nq).is_err(), "IRI {iri:?} should be rejected");
     }
 }

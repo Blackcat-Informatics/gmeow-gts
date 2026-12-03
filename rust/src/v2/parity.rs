@@ -107,7 +107,7 @@ fn shard_length(span: u64) -> u64 {
 }
 
 /// The size of the head of a definite-length item with `count` as its argument.
-fn head_size(count: u64) -> u64 {
+pub(super) fn head_size(count: u64) -> u64 {
     match count {
         0..=23 => 1,
         24..=0xff => 2,
@@ -312,7 +312,7 @@ pub(super) fn judge(
         }
         PayloadState::Damaged(_) | PayloadState::Verified(_) => Judgement::Damaged,
         PayloadState::Unchecked(PayloadRefusal::UnknownCodec) => Judgement::Unchecked,
-        PayloadState::Unchecked(_) => Judgement::ExceedsCapacity,
+        PayloadState::Unchecked(_) | PayloadState::Deep { .. } => Judgement::ExceedsCapacity,
     })
 }
 

@@ -207,7 +207,7 @@ impl Walk<'_, '_> {
         }
         let frame = decode_frame(self.working, cursor, self.registry).ok()?;
         if frame.computed_identifier(predecessor) != *frame.identifier
-            || !recheck(self.budget, &frame)
+            || !recheck(self.budget, &frame, self.registry)
         {
             return None;
         }
@@ -221,15 +221,18 @@ impl Walk<'_, '_> {
 
 /// The payload recheck of a walked frame: a matching stored check, and a verified payload or, for
 /// a compressed frame, an unchecked one (P5 7.2, step 5, substep 3).
-fn recheck(budget: &mut PayloadBudget, frame: &Frame<'_>) -> bool {
+fn recheck(budget: &mut PayloadBudget, frame: &Frame<'_>, registry: u64) -> bool {
     let stored = frame.check_storage();
     if frame.storage != Storage::Plain && stored != Some(true) {
         return false;
     }
-    let check = budget.check(&PayloadFields::from(frame), stored);
+    let check = budget.check(&PayloadFields::from(frame), stored, registry);
     matches!(check.state, PayloadState::Verified(_))
         || (matches!(frame.storage, Storage::Compressed { .. })
-            && matches!(check.state, PayloadState::Unchecked(_)))
+            && matches!(
+                check.state,
+                PayloadState::Unchecked(_) | PayloadState::Deep { .. }
+            ))
 }
 
 /// Apply the patches of every repair to the copy, and map each data patch to the item it lies in.

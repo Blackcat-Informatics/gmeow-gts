@@ -6,8 +6,15 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
-type FramingReason = Literal["torn_tail", "undelimitable_input"]
+type FramingReason = Literal["torn_tail", "undelimitable_input", "nesting_depth"]
 type GenerationGrammar = Literal["record", "first_generation"]
+
+# The greatest depth of an item in any root (P1 1.1 and 6.3a).
+NESTING_LIMIT = 1024
+
+# The frame types whose decoded payload is a CBOR root of its own (P1 6.3a): the
+# `terms` to `suppress` frames, `recipe`, `value`, `pack` and `index`.
+CBOR_PAYLOAD_TYPES = frozenset((1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15))
 
 # Positive stack entries count outstanding children of a definite item.
 # Negative entries describe the current position inside an indefinite item.
@@ -19,7 +26,11 @@ _TEXT = -5
 
 
 class ItemFramingError(ValueError):
-    """A framing failure with the offset of the first byte of the item."""
+    """A framing failure with the offset of the first byte of the item.
+
+    For the reason `nesting_depth`, `examined_end` is the offset of the first
+    byte of the refused item at depth `NESTING_LIMIT + 1` (P1 6.3a).
+    """
 
     def __init__(
         self, reason: FramingReason, offset: int, examined_end: int | None = None
@@ -59,11 +70,17 @@ def _head(
     raise ItemFramingError("undelimitable_input", item_start, offset)
 
 
-def item_end(data: bytes | memoryview, offset: int = 0) -> int:
+def item_end(
+    data: bytes | memoryview, offset: int = 0, depth_limit: int | None = None
+) -> int:
     """Walk one CBOR item at a known boundary and return its exclusive end.
 
     This walk checks well-formedness without allocating decoded values. The
     field decoder checks UTF-8 and deterministic encoding when required.
+    With a `depth_limit`, the first item deeper than the limit raises
+    ItemFramingError with the reason `nesting_depth`, before any other check
+    of that item (P1 6.3a); chunks of an indefinite string and breaks are no
+    items of their own.
     """
     if not 0 <= offset <= len(data):
         raise ValueError("item offset is outside the input")
@@ -71,6 +88,13 @@ def item_end(data: bytes | memoryview, offset: int = 0) -> int:
     parents = [1]
     while parents:
         parent = parents[-1]
+        if (
+            depth_limit is not None
+            and offset < len(data)
+            and not (data[offset] == 0xFF and parent < 0 and parent != _MAP_VALUE)
+            and len(parents) - (parent in (_BYTES, _TEXT)) > depth_limit
+        ):
+            raise ItemFramingError("nesting_depth", item_start, offset)
         # P1 §6.3 decides a bad chunk from its initial byte even if its
         # announced head or body is cut short.
         if parent in (_BYTES, _TEXT) and offset < len(data):
@@ -104,6 +128,23 @@ def item_end(data: bytes | memoryview, offset: int = 0) -> int:
         while parents and parents[-1] == 0:
             parents.pop()
     return offset
+
+
+def depth_refusal(data: bytes | memoryview, limit: int = NESTING_LIMIT) -> int | None:
+    """Return the offset of the first byte of the first item deeper than `limit`.
+
+    The bytes are one CBOR root: its top-level items stand at depth 1 (P1 6.3a).
+    Return None when no item is that deep. The walk stops without a result at
+    bytes that are torn or malformed before such an item, which the grammar of
+    the part that owns the bytes judges.
+    """
+    offset = 0
+    while offset < len(data):
+        try:
+            offset = item_end(data, offset, limit)
+        except ItemFramingError as error:
+            return error.examined_end if error.reason == "nesting_depth" else None
+    return None
 
 
 def _byte_string_chunks(data: bytes, offset: int) -> Iterator[memoryview]:

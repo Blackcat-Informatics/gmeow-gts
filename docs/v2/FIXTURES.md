@@ -80,6 +80,37 @@ profiles of the read.
   no offset); `P7`, "The records" (`segment_result.ordinal`).
 - Corpus: `P3/state-repeated-segment` is the file and its read. No entry records a cursor.
 
+### FX-109 Items at the greatest accepted depth and at the first refused depth
+
+- Input: a header and one top-level item of arrays, tags, maps or indefinite-length arrays nested around one integer, followed
+  by a valid commit frame. In the accepted input the deepest item stands at depth `1024`. In the refused input an item stands
+  at depth `1025`, and the input has a fragment that ends before the first byte of that item and a fragment that holds it.
+- Built: the nesting is written byte by byte, and the offset of the first item at depth `1025` follows from counting depth
+  alone: arrays and tags add one level, a map of one pair adds one level around its key and its value.
+- Read: registry version `3`, with the capacity of the default read.
+- Result: the accepted input has its ordinary result and the read continues to the commit. For the refused input the file holds
+  one finding `exceeds_capacity` with the reason `nesting_depth`, no `position`, `offset` the first byte of the item, `length`
+  `1` and `count` `1025`, `end` is `not_read`, and the commit is not read, whatever bytes follow the item. The fragment before
+  that byte is `torn_tail`. A malformed item at depth `1025` is refused for its depth with no grammar finding, and bytes that
+  cannot be delimited before the refusal point give `undelimitable_input`. A reader of registry version `2` reads the same
+  input as an ordinary item.
+- Rule: `P1`, "Nesting depth"; `P7`, "The reader procedure" (the fate of a depth refusal).
+- Corpus: `P1/nesting-wire`.
+
+### FX-110 A payload at the greatest accepted depth and at the first refused depth
+
+- Input: a segment of one `bindings` frame and a commit. The payload is a root of its own: the list stands at depth `1`, the
+  binding at `2`, and each nested `triple` leaf adds two levels. One payload holds its deepest item at depth `1024`, another at
+  depth `1025`, in a plain and in a compressed frame.
+- Read: registry version `3`, with the capacity of the default read.
+- Result: the payload with its deepest item at depth `1024` is judged by its grammar. The payload with an item at depth `1025`
+  gives a frame that is opaque with `exceeds_capacity`, payload state `unchecked`, and the finding `exceeds_capacity` with the
+  reason `nesting_depth` at the position of the frame with the offset and length of the frame on the wire and `count` `1025`.
+  The commit that follows is valid and `end` is `at_valid_commit`. A compressed payload is measured after decompression. A blob
+  of bytes that nest like CBOR is walked by no reader.
+- Rule: `P1`, "Nesting depth"; `P3`, "Naming a blank node in a binding or an entry".
+- Corpus: `P1/nesting-payload`.
+
 ## 3. `P3`: content, the fold, suppression and the projection
 
 ### FX-004 A replayed segment with an annotation

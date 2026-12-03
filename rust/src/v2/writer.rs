@@ -13,6 +13,7 @@ use ciborium::value::Value;
 use super::{
     encode_header,
     frame::{encode_plain_frame_with_identifier, FrameError, COMMIT, PARITY},
+    framing::{nesting_refusal, CBOR_PAYLOAD_TYPES, NESTING_LIMIT},
     range::{Digest, Range, RangeFull},
     Header, HeaderWriteError, HEADER_CONTEXT,
 };
@@ -29,6 +30,9 @@ pub enum SegmentWriteError {
     Frame(FrameError),
     /// A commit frame is required before more frames can be written.
     CommitRequired,
+    /// An item of the content record or of a CBOR payload stands deeper than the nesting bound
+    /// (P1 6.3a).
+    NestingDepth,
     /// The segment has too many frames to address.
     RangeFull,
 }
@@ -38,6 +42,7 @@ impl fmt::Display for SegmentWriteError {
         match self {
             Self::Frame(error) => error.fmt(formatter),
             Self::CommitRequired => formatter.write_str("use commit to append a commit frame"),
+            Self::NestingDepth => formatter.write_str("an item nests deeper than 1024"),
             Self::RangeFull => formatter.write_str("segment range leaf count exceeds uint64"),
         }
     }
@@ -47,7 +52,7 @@ impl Error for SegmentWriteError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Frame(error) => Some(error),
-            Self::CommitRequired | Self::RangeFull => None,
+            Self::CommitRequired | Self::NestingDepth | Self::RangeFull => None,
         }
     }
 }
@@ -141,6 +146,13 @@ impl SegmentWriter {
         content: &[u8],
         payload: &[u8],
     ) -> Result<Digest, SegmentWriteError> {
+        // The content record stands at depth 2 of the envelope; a CBOR payload is a root.
+        if nesting_refusal(content, NESTING_LIMIT - 1).is_some()
+            || (CBOR_PAYLOAD_TYPES.contains(&frame_type)
+                && nesting_refusal(payload, NESTING_LIMIT).is_some())
+        {
+            return Err(SegmentWriteError::NestingDepth);
+        }
         let (encoded, identifier) =
             encode_plain_frame_with_identifier(&self.head, frame_type, content, payload)
                 .map_err(SegmentWriteError::Frame)?;

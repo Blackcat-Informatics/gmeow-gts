@@ -31,13 +31,19 @@ type suppressScan struct {
 	forbidden bool
 }
 
+// fail records the violation decided at the start of the slice at, which is a
+// slice of the payload.
+func (sc *suppressScan) fail(at []byte) suppressVerdict {
+	return suppressMalformed
+}
+
 // unregistered is the verdict for a tag outside the registry: a value that the
 // reader does not know in a newer segment, and a malformed value otherwise.
-func (sc *suppressScan) unregistered() suppressVerdict {
+func (sc *suppressScan) unregistered(at []byte) suppressVerdict {
 	if sc.newer {
 		return suppressUnknownValue
 	}
-	return suppressMalformed
+	return sc.fail(at)
 }
 
 // judgeSuppress judges a suppress frame by P3-46 and step 1.4 of P3: the
@@ -88,17 +94,17 @@ func (s Segment) judgeSuppress(content, payload []byte) suppressVerdict {
 func (sc *suppressScan) entry(data []byte) ([]byte, suppressVerdict) {
 	entry, reason := array(data, 2)
 	if reason != "" {
-		return nil, suppressMalformed
+		return nil, sc.fail(data)
 	}
 	tagEnd, _ := itemEnd(entry.remaining, 0)
 	kind, reason := uintValue(entry.remaining[:tagEnd])
 	if reason != "" || kind == 0 {
-		return nil, suppressMalformed
+		return nil, sc.fail(entry.remaining)
 	}
 	body := entry.remaining[tagEnd:]
 	bodyEnd, bodyReason := itemEnd(body, 0)
 	if bodyReason != "" {
-		return nil, suppressMalformed
+		return nil, sc.fail(body)
 	}
 	after := body[bodyEnd:]
 	var leaves int
@@ -106,7 +112,7 @@ func (sc *suppressScan) entry(data []byte) ([]byte, suppressVerdict) {
 	case 1, 3, 4:
 		rest, verdict := sc.leaf(body)
 		if verdict == suppressFolds && len(rest) != len(after) {
-			verdict = suppressMalformed
+			verdict = sc.fail(after)
 		}
 		return after, verdict
 	case 2, 7:
@@ -118,11 +124,11 @@ func (sc *suppressScan) entry(data []byte) ([]byte, suppressVerdict) {
 	case 8:
 		return after, sc.binding(body[:bodyEnd])
 	default:
-		return nil, sc.unregistered()
+		return nil, sc.unregistered(entry.remaining)
 	}
 	fields, reason := array(body, uint64(leaves+1))
 	if reason != "" {
-		return nil, suppressMalformed
+		return nil, sc.fail(body)
 	}
 	rest := fields.remaining
 	for range leaves {
@@ -133,7 +139,7 @@ func (sc *suppressScan) entry(data []byte) ([]byte, suppressVerdict) {
 	}
 	rest, verdict := sc.optionalLeaf(rest)
 	if verdict == suppressFolds && len(rest) != len(after) {
-		verdict = suppressMalformed
+		verdict = sc.fail(after)
 	}
 	return after, verdict
 }
@@ -143,17 +149,19 @@ func (sc *suppressScan) entry(data []byte) ([]byte, suppressVerdict) {
 func (sc *suppressScan) qualifiedName(item []byte) suppressVerdict {
 	fields, reason := array(item, 2)
 	if reason != "" {
-		return suppressMalformed
+		return sc.fail(item)
 	}
+	head := fields.remaining
 	algorithm, reason := uintValue(fields.next())
 	switch {
 	case reason != "" || algorithm == 0:
-		return suppressMalformed
+		return sc.fail(head)
 	case algorithm != 1:
-		return sc.unregistered()
+		return sc.unregistered(head)
 	}
+	digest := fields.remaining
 	if _, reason := byteValue(fields.next(), 32); reason != "" {
-		return suppressMalformed
+		return sc.fail(digest)
 	}
 	return suppressFolds
 }
@@ -162,7 +170,7 @@ func (sc *suppressScan) qualifiedName(item []byte) suppressVerdict {
 func (sc *suppressScan) binding(item []byte) suppressVerdict {
 	fields, reason := array(item, 2)
 	if reason != "" {
-		return suppressMalformed
+		return sc.fail(item)
 	}
 	rest, verdict := sc.leaf(fields.remaining)
 	if verdict != suppressFolds {
@@ -170,42 +178,42 @@ func (sc *suppressScan) binding(item []byte) suppressVerdict {
 	}
 	referent, reason := array(rest, 2)
 	if reason != "" {
-		return suppressMalformed
+		return sc.fail(rest)
 	}
 	tagEnd, _ := itemEnd(referent.remaining, 0)
 	kind, reason := uintValue(referent.remaining[:tagEnd])
 	value := referent.remaining[tagEnd:]
 	switch {
 	case reason != "" || kind == 0:
-		return suppressMalformed
+		return sc.fail(referent.remaining)
 	case kind == 1:
 		return sc.qualifiedName(value)
 	case kind == 2 || kind == 3:
 		if _, reason := byteValue(value, sc.digestLength); reason != "" {
-			return suppressMalformed
+			return sc.fail(value)
 		}
 		return suppressFolds
 	}
-	return sc.unregistered()
+	return sc.unregistered(referent.remaining)
 }
 
 // optionalLeaf judges option(leaf): [1] or [2, leaf].
 func (sc *suppressScan) optionalLeaf(data []byte) ([]byte, suppressVerdict) {
 	head, reason := typedHead(data, 4)
 	if reason != "" || head.value == 0 {
-		return nil, suppressMalformed
+		return nil, sc.fail(data)
 	}
 	values := itemValues{remaining: data[head.end:]}
 	tag, reason := uintValue(values.next())
 	switch {
 	case reason != "" || tag != head.value:
-		return nil, suppressMalformed
+		return nil, sc.fail(data)
 	case tag == 1:
 		return values.remaining, suppressFolds
 	case tag == 2:
 		return sc.leaf(values.remaining)
 	}
-	return nil, suppressMalformed
+	return nil, sc.fail(data)
 }
 
 // leaf judges the leaf at the start of data (P3 section 6.3) and returns the
@@ -221,12 +229,12 @@ func (sc *suppressScan) leaf(data []byte) ([]byte, suppressVerdict) {
 	for {
 		fields, reason := array(rest, 2)
 		if reason != "" {
-			return nil, suppressMalformed
+			return nil, sc.fail(rest)
 		}
 		tagEnd, _ := itemEnd(fields.remaining, 0)
 		tag, reason := uintValue(fields.remaining[:tagEnd])
 		if reason != "" || tag == 0 {
-			return nil, suppressMalformed
+			return nil, sc.fail(fields.remaining)
 		}
 		body := fields.remaining[tagEnd:]
 		var blank bool
@@ -234,31 +242,31 @@ func (sc *suppressScan) leaf(data []byte) ([]byte, suppressVerdict) {
 		case 1:
 			end, _ := itemEnd(body, 0)
 			if _, reason := uintValue(body[:end]); reason != "" {
-				return nil, suppressMalformed
+				return nil, sc.fail(body)
 			}
 			rest = body[end:]
 		case 2:
 			end, _ := itemEnd(body, 0)
 			pair, reason := array(body[:end], 2)
 			if reason != "" {
-				return nil, suppressMalformed
+				return nil, sc.fail(body)
 			}
 			_, first := byteValue(pair.next(), sc.digestLength)
 			_, second := byteValue(pair.next(), -1)
 			if first != "" || second != "" {
-				return nil, suppressMalformed
+				return nil, sc.fail(body)
 			}
 			rest, blank = body[end:], true
 		case 3:
 			components, reason := array(body, 3)
 			if reason != "" {
-				return nil, suppressMalformed
+				return nil, sc.fail(body)
 			}
 			open = append(open, triple{left: 3})
 			rest = components.remaining
 			continue
 		default:
-			return nil, sc.unregistered()
+			return nil, sc.unregistered(fields.remaining)
 		}
 		// A leaf is complete: count it in the triple that holds it, and close
 		// each triple that it completes.

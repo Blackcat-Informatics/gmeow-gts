@@ -3,13 +3,57 @@
 Class {
 	#name : #GtsV2CborWalker,
 	#superclass : #Object,
-	#instVars : [ 'bytes' ],
+	#instVars : [ 'bytes', 'depthLimit' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #'instance creation' }
 GtsV2CborWalker class >> on: bytes [
 	^ self new initializeOn: bytes
+]
+
+{ #category : #'instance creation' }
+GtsV2CborWalker class >> nestingLimit [
+	"The greatest depth of an item in any root."
+	^ 1024
+]
+
+{ #category : #'instance creation' }
+GtsV2CborWalker class >> on: bytes depthLimit: limit [
+	^ (self on: bytes) depthLimit: limit
+]
+
+{ #category : #testing }
+GtsV2CborWalker class >> hasItemDeeperThan: limit in: bytes [
+	^ (self positionOfFirstItemDeeperThan: limit in: bytes) isNotNil
+]
+
+{ #category : #testing }
+GtsV2CborWalker class >> positionOfFirstItemDeeperThan: limit in: bytes [
+	"The one-based position of the first byte of the first item deeper than the limit, or nil. The bytes
+	are one root: its top-level items stand at depth 1. Bytes that end or break before such an item are
+	judged by the grammar of the part that owns them."
+	| walker offset |
+	walker := self on: bytes depthLimit: limit.
+	offset := 1.
+	[ offset <= bytes size ] whileTrue: [
+		offset := [ walker itemEndAt: offset limit: bytes size + 1 ]
+			on: GtsV2FramingError
+			do: [ :error |
+				^ error messageText = 'nesting_depth' ifTrue: [ error refusedAt + 1 ] ] ].
+	^ nil
+]
+
+{ #category : #accessing }
+GtsV2CborWalker >> depthLimit [
+	"Nil applies no bound. Otherwise the first item deeper than the limit signals a GtsV2FramingError
+	with the reason nesting_depth before any other check of that item."
+	^ depthLimit
+]
+
+{ #category : #accessing }
+GtsV2CborWalker >> depthLimit: limit [
+	depthLimit := limit
 ]
 
 { #category : #initialization }
@@ -57,7 +101,7 @@ GtsV2CborWalker >> itemEndAt: start limit: limit [
 
 { #category : #parsing }
 GtsV2CborWalker >> itemAt: start [
-	^ GtsV2CborItem walker: self at: start
+	^ (GtsV2CborItem walker: self at: start) depthLimit: depthLimit
 ]
 
 { #category : #accessing }

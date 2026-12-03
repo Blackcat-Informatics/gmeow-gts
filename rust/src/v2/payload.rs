@@ -9,11 +9,15 @@ use structured_zstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
 use super::{
     frame::{check_stored_chunks, payload_digest, Frame, Storage},
-    framing::byte_chunks,
+    framing::{
+        byte_chunks, nesting_refusal, CBOR_PAYLOAD_TYPES, NESTING_LIMIT, NESTING_REFUSED_DEPTH,
+        NESTING_REGISTRY_VERSION,
+    },
+    typed_judge::typed_failure,
     Decoder, HeaderError,
 };
 
-/// The byte and item limits that bound one read.
+/// The byte and item limits that bound one read, and the registry version the reader declares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReadCapacity {
     /// The largest stored payload accepted for one frame, in bytes.
@@ -24,6 +28,10 @@ pub struct ReadCapacity {
     pub decoded_bytes_per_read: u64,
     /// The largest number of items accepted for one read.
     pub items_per_read: u64,
+    /// The registry version that the reader declares. From version 3 the reader bounds nesting
+    /// depth at 1024 in the wire framing and in each decoded payload (P1 6.3a); an earlier
+    /// version applies no bound.
+    pub registry_version: u64,
 }
 
 impl Default for ReadCapacity {
@@ -33,6 +41,7 @@ impl Default for ReadCapacity {
             decoded_bytes_per_frame: 1 << 26,
             decoded_bytes_per_read: 1 << 36,
             items_per_read: 1 << 26,
+            registry_version: 1,
         }
     }
 }
@@ -63,6 +72,15 @@ pub enum PayloadRefusal {
     TotalDecoded(u64),
     /// The payload uses a codec that this reader does not implement.
     UnknownCodec,
+    /// The decoded payload holds an item deeper than the nesting bound; holds the depth of the
+    /// first refused item, 1025 (P1 6.3a). The result of a [`PayloadState::Deep`] payload that
+    /// no earlier typed failure replaces.
+    NestingDepth(u64),
+}
+
+impl PayloadRefusal {
+    /// The refusal of a payload whose first too-deep item no earlier typed failure precedes.
+    pub(super) const TOO_DEEP: Self = Self::NestingDepth(NESTING_REFUSED_DEPTH);
 }
 
 /// The check state of the payload of a frame.
@@ -70,6 +88,16 @@ pub enum PayloadRefusal {
 pub enum PayloadState<'a> {
     /// The payload was verified; holds the decoded bytes.
     Verified(Cow<'a, [u8]>),
+    /// The decoded payload holds an item deeper than the nesting bound, which begins at `offset`.
+    /// The typed grammar of the frame runs over the bytes before `offset` in order. A failure it
+    /// decides there stands as the frame's finding; with none, the frame is refused with
+    /// [`PayloadRefusal::NestingDepth`] (P1 6.3a, "Shallow findings").
+    Deep {
+        /// The decoded payload.
+        payload: Cow<'a, [u8]>,
+        /// The offset of the first item deeper than the bound.
+        offset: usize,
+    },
     /// The payload is damaged.
     Damaged(PayloadDamage),
     /// The payload was not checked.
@@ -83,25 +111,38 @@ pub struct PayloadCheck<'a> {
     pub stored_matches: Option<bool>,
     /// The check state of the payload.
     pub state: PayloadState<'a>,
+    /// The first typed failure of the payload of a CBOR frame (P3 7.1), with its offset
+    /// relative to the start of the decoded payload. Set only for a [`PayloadState::Verified`]
+    /// payload, and also when a deeper item follows the failure (P1 6.3a, "Shallow findings"):
+    /// the frame is then malformed, not refused for its depth.
+    pub typed_failure: Option<HeaderError>,
 }
 
 pub(super) struct PayloadFields<'a> {
+    /// The frame type when the payload is a CBOR root that the nesting bound applies to.
+    cbor_type: Option<u64>,
     storage: Storage<'a>,
     stored: &'a [u8],
     decoded_length: u64,
     digest: &'a [u8; 32],
     content_size: usize,
+    /// The content record of the frame; empty for a frame whose envelope is malformed.
+    content: &'a [u8],
     signatures_size: usize,
 }
 
 impl<'a> From<&Frame<'a>> for PayloadFields<'a> {
     fn from(frame: &Frame<'a>) -> Self {
         Self {
+            cbor_type: CBOR_PAYLOAD_TYPES
+                .contains(&frame.frame_type)
+                .then_some(frame.frame_type),
             storage: frame.storage,
             stored: frame.stored_payload,
             decoded_length: frame.decoded_length,
             digest: frame.payload_digest,
             content_size: frame.content.len(),
+            content: frame.content,
             signatures_size: frame.encoded_signatures_size,
         }
     }
@@ -126,11 +167,14 @@ pub(super) fn malformed_payload<'a>(
         let stored = stored?;
         let mut digest = Decoder::new(data, fields[5]);
         Ok(PayloadFields {
+            // The type of a frame whose envelope is malformed is not read for the bound.
+            cbor_type: None,
             storage,
             stored,
             decoded_length: decoded()?,
             digest: digest.fixed::<32>()?,
             content_size: fields[4] - fields[3],
+            content: &[],
             signatures_size: fields[10] - fields[9],
         })
     };
@@ -151,6 +195,7 @@ pub(super) struct PayloadBudget {
     total: u64,
     refused: bool,
     prepaid: Option<u64>,
+    bound_nesting: bool,
 }
 
 impl PayloadBudget {
@@ -160,6 +205,7 @@ impl PayloadBudget {
             total: 0,
             refused: false,
             prepaid: None,
+            bound_nesting: capacity.registry_version >= NESTING_REGISTRY_VERSION,
         }
     }
 
@@ -230,44 +276,90 @@ impl PayloadBudget {
         &mut self,
         fields: &PayloadFields<'a>,
         stored_matches: Option<bool>,
+        registry: u64,
     ) -> PayloadCheck<'a> {
-        let state = match self.admit(fields) {
-            Ok(()) => check_payload(fields),
-            Err(reason) => PayloadState::Unchecked(reason),
+        let (state, typed_failure) = match self.admit(fields) {
+            Ok(()) => check_payload(
+                fields,
+                self.bound_nesting,
+                registry,
+                self.capacity.registry_version,
+            ),
+            Err(reason) => (PayloadState::Unchecked(reason), None),
         };
         PayloadCheck {
             stored_matches,
             state,
+            typed_failure,
         }
     }
 }
 
-fn check_payload<'a>(fields: &PayloadFields<'a>) -> PayloadState<'a> {
-    use PayloadDamage::{CodecConstraint, DecodeFailed, DecodedLength, PayloadDigest};
+fn check_payload<'a>(
+    fields: &PayloadFields<'a>,
+    bound_nesting: bool,
+    registry: u64,
+    reader: u64,
+) -> (PayloadState<'a>, Option<HeaderError>) {
+    use PayloadDamage::{CodecConstraint, DecodeFailed, DecodedLength};
     let decoded = match fields.storage {
         Storage::Plain if fields.stored.len() as u64 == fields.decoded_length => {
             Cow::Borrowed(fields.stored)
         }
-        Storage::Plain => return PayloadState::Damaged(DecodedLength),
+        Storage::Plain => return (PayloadState::Damaged(DecodedLength), None),
         Storage::Compressed { codec: 1, .. } => {
             if fields.decoded_length == 0
                 || !fields
                     .stored
                     .starts_with(&zstd_header(fields.decoded_length))
             {
-                return PayloadState::Damaged(CodecConstraint);
+                return (PayloadState::Damaged(CodecConstraint), None);
             }
             let Some(decoded) = decompress(fields.stored, fields.decoded_length) else {
-                return PayloadState::Damaged(DecodeFailed);
+                return (PayloadState::Damaged(DecodeFailed), None);
             };
             Cow::Owned(decoded)
         }
-        _ => return PayloadState::Unchecked(PayloadRefusal::UnknownCodec),
+        _ => return (PayloadState::Unchecked(PayloadRefusal::UnknownCodec), None),
     };
-    if &payload_digest(&decoded) == fields.digest {
-        PayloadState::Verified(decoded)
-    } else {
-        PayloadState::Damaged(PayloadDigest)
+    if &payload_digest(&decoded) != fields.digest {
+        return (PayloadState::Damaged(PayloadDamage::PayloadDigest), None);
+    }
+    let nesting = fields
+        .cbor_type
+        .filter(|_| bound_nesting)
+        .and_then(|_| nesting_refusal(&decoded, NESTING_LIMIT));
+    // A typed failure decided before the first too-deep item stands in place of the refusal
+    // (P1 6.3a, "Shallow findings"): the payload stays verified and the frame is malformed.
+    // Without a too-deep item the walk covers the whole payload.
+    let failure = match (fields.cbor_type, nesting) {
+        (Some(frame_type), Some(offset)) => typed_failure(
+            frame_type,
+            &decoded,
+            Some(fields.content),
+            offset,
+            registry,
+            reader,
+        ),
+        (Some(frame_type), None) => typed_failure(
+            frame_type,
+            &decoded,
+            Some(fields.content),
+            decoded.len(),
+            registry,
+            reader,
+        ),
+        _ => None,
+    };
+    match (nesting, failure) {
+        (Some(offset), None) => (
+            PayloadState::Deep {
+                payload: decoded,
+                offset,
+            },
+            None,
+        ),
+        (_, failure) => (PayloadState::Verified(decoded), failure),
     }
 }
 
