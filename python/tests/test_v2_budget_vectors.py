@@ -15,6 +15,7 @@ import importlib.util
 import json
 import sys
 from collections.abc import Iterator
+from copy import copy
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
@@ -44,7 +45,12 @@ from gts.v2.content import ContentCapacity, ContentRead, read_content
 from gts.v2.conversion import convert
 from gts.v2.framing import ItemFramingError, item_end
 from gts.v2.header import decode_header
-from gts.v2.read_result import ReadDeclaration, encode_read_result, read_result
+from gts.v2.read_result import (
+    ReadDeclaration,
+    _admit_declaration,
+    encode_read_result,
+    read_result,
+)
 from gts.v2.sealed import (
     RecipientKey,
     SealingInput,
@@ -511,6 +517,166 @@ def test_forward_result_and_point_charge_both_subjects_of_a_healed_frame(
                 assert isinstance(point, StreamPoint)
                 assert point.read_result == normal
                 assert len(point.listing) == (0 if at == 3540 else 6)
+
+
+@pytest.mark.parametrize("credit", [595, 663, 664])
+def test_complete_recovered_prefix_keeps_its_opening_and_signature_debits(
+    credit: int,
+) -> None:
+    case = _case_of("stream-recovered-segment-budget", f"credit-{credit}")
+    data = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    trusted, held = _keys(case)
+    declaration = ReadDeclaration(
+        readers={"second_only": 1, "first_and_second": 2}[case["read"]["readers"]],
+        registry_version=case["read"]["registry_version"],
+        trusted_keys=trusted,
+        held_keys=held,
+    )
+    capacity = ContentCapacity(**(case["capacity"] | {"access": Access.FORWARD}))
+    sealing = _sealing(case)
+    complete = item_end(data, item_end(data))
+    # The scope becomes visible at the complete lost item and is gone at the
+    # following decision. Each direct read includes the same paid operations.
+    for at in (complete, len(data)):
+        normal = read_result(data[:at], capacity, declaration, sealing_input=sealing)
+        for end in (False, True):
+            budget = WorkBudget(0, credit, record=True)
+            point = stream_point(
+                data,
+                at,
+                end=end,
+                capacity=capacity,
+                declaration=declaration,
+                sealing_input=sealing,
+                budget=budget,
+            )
+            assert budget.ledger is not None
+            assert [d.stage for d in budget.ledger] == {
+                595: [9, 9, 9],
+                663: [9, 9, 9, 2],
+                664: [9, 9, 9, 2, 5],
+            }[credit]
+            if credit < 664:
+                assert (
+                    point
+                    == normal
+                    == BudgetRefusal(CRYPTOGRAPHIC, 2 if credit == 595 else 5)
+                )
+            else:
+                assert isinstance(point, StreamPoint) and point.read_result == normal
+                expected = next(
+                    p
+                    for p in case["stream_points"]
+                    if p["at"] == at and p["end"] is end
+                )
+                assert point.listing == expected["listing"]
+                assert (
+                    hashlib.sha256(cbor2.dumps(normal, canonical=True)).hexdigest()
+                    == expected["result_sha256"]
+                )
+
+
+def test_held_successor_preserves_the_source_count_for_resumption() -> None:
+    case = _case_of("stream-recovered-segment-budget", "credit-664")
+    _, held = _keys(case)
+    capacity = ContentCapacity(access=Access.FORWARD, items_per_read=10)
+    admitted = _admit_declaration(
+        ReadDeclaration(held_keys=held), capacity, budget=WorkBudget(0, 664)
+    )
+    data = (_CORPUS / "P1" / "resync-heal-next-item-only.i-forward.bin").read_bytes()
+    wire = admitted.wire(data)
+    assert [
+        (prefix.opener.offset, prefix.boundary, prefix.walk._count)
+        for prefix in wire.recovery_prefixes
+    ] == [(199, 299, 4), (199, 302, 5)]
+
+
+def test_later_boundary_first_exposes_a_recovered_signature() -> None:
+    case = _case_of("stream-recovered-segment-budget", "credit-664")
+    data = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    _, held = _keys(case)
+    budget = WorkBudget(0, 664, record=True)
+    capacity = ContentCapacity(**(case["capacity"] | {"access": Access.FORWARD}))
+    admitted = _admit_declaration(
+        ReadDeclaration(held_keys=held),
+        capacity,
+        budget=budget,
+        sealing_input=_sealing(case),
+    )
+    wire = admitted.wire(data)
+    (complete,) = wire.recovery_prefixes
+    (segment,) = complete.read(data).segments
+    # Schedule the two established boundaries at the end of the authenticated
+    # opening and the end of the signed keys frame, using their original bytes.
+    opening_end = segment.items[segment.frames[1].position].end
+    partial_walk = copy(complete.walk)
+    partial_walk._input = partial_walk._input[:opening_end]
+    first = replace(complete, walk=partial_walk, boundary=opening_end)
+    later_walk = copy(complete.walk)
+    later_walk._count += 1  # One further held item has been delimited.
+    later = replace(complete, walk=later_walk)
+    scheduled = replace(wire, recovery_prefixes=(first, later))
+    recovery = content_module._RecoveryWork(data, admitted, scheduled, {})
+    recovery.advance(opening_end, 0)
+    assert budget.spent(CRYPTOGRAPHIC) == 596
+    recovery.advance(complete.boundary, 0)
+    assert budget.ledger is not None
+    assert [(debit.stage, debit.units) for debit in budget.ledger] == [
+        (9, 254),
+        (9, 312),
+        (9, 10),
+        (2, 20),
+        (5, 68),
+    ]
+
+
+@pytest.mark.parametrize(("registry", "spent"), [(1, 634), (2, 566)])
+def test_projected_signature_list_uses_the_declared_registry(
+    registry: int, spent: int
+) -> None:
+    data = (_CORPUS / "P6" / "sig-list-reader-registry.bin").read_bytes()
+    budget = WorkBudget(0, UINT_MAX, record=True)
+    admitted = _admit_declaration(
+        ReadDeclaration(registry_version=registry, held_keys=(_held_key(),)),
+        ContentCapacity(access=Access.FORWARD),
+        budget=budget,
+    )
+    wire = admitted.wire(data)
+    recovery = content_module._RecoveryWork(data, admitted, wire, {})
+    recovery.observe(wire)
+    assert budget.spent(CRYPTOGRAPHIC) == spent
+
+
+def test_reexposing_a_sealed_frame_reuses_its_unwrap_and_opening() -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    data = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    budget = WorkBudget(0, UINT_MAX, record=True)
+    capacity = ContentCapacity(access=Access.FORWARD)
+    admitted = _admit_declaration(
+        ReadDeclaration(),
+        capacity,
+        budget=budget,
+        sealing_input=_sealing(case),
+    )
+    shared = sealed_module.SealingReplay(lambda _: True)
+    for _ in range(2):
+        wire = admitted.wire(data)
+        segment = wire.segments[0]
+        opened = sealed_module.begin_opening(
+            segment,
+            budget=budget,
+            sealing=admitted.sealing,
+            failed_openings={},
+            payload_budget=wire.payload_budget,
+            decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
+            reader_registry=2,
+        )
+        opened.replay = shared
+        for at, frame in enumerate(segment.frames[:2]):
+            opened.judge(at, frame, at)
+        assert opened.inner[2].frame_type == 13
+    assert budget.ledger is not None
+    assert [debit.stage for debit in budget.ledger if debit.stage != 9] == [1, 2]
 
 
 def test_healing_signature_checks_follow_their_witness_opening() -> None:

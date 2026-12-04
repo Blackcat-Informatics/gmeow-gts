@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Resync opener records for GTS v2 (P1 §§2.4a–2.4b)."""
 
+from __future__ import annotations
+
 import codecs
 from collections.abc import Sequence
 from copy import copy
@@ -270,6 +272,7 @@ class ResyncScanner:
 
     def __init__(self, data: bytes, budget: PayloadBudget) -> None:
         self._data = data
+        self.through = len(data)
         self._budget = budget
         self._tested_until = 0
         self._last_start = 0
@@ -280,13 +283,22 @@ class ResyncScanner:
         Supply runs in ascending order of their starts. Runs may overlap and
         a candidate's final bytes may lie past the end of its run.
         """
-        return self._scan(start, end, len(self._data))
+        return self._scan(start, end, self.through)
 
-    def accepts_at_boundary(self, start: int, end: int, through: int) -> bool:
-        """Project a run with its input ending at this boundary (P7 3.8)."""
+    def project_at_boundary(
+        self, start: int, end: int, through: int
+    ) -> tuple[DecodedResync, ResyncScanner] | None:
+        probe, _ = self.fork(through)
+        candidate = probe.scan(start, end)
+        if isinstance(candidate, DecodedResync):
+            return candidate, probe
+        return None
+
+    def fork(self, through: int) -> tuple[ResyncScanner, PayloadBudget]:
         probe = copy(self)
+        probe.through = through
         probe._budget = copy(self._budget)
-        return isinstance(probe._scan(start, end, through), DecodedResync)
+        return probe, probe._budget
 
     def _scan(
         self, start: int, end: int, through: int

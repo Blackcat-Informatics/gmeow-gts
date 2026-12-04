@@ -23,7 +23,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import io
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 import cbor2
@@ -43,6 +44,7 @@ from cryptography.hazmat.primitives.hpke import (
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from ._decode import WireError, _Decoder
+from ._replay import ReplayCache
 from ._zstd import ZSTD_CODEC, zstd_header
 from .budget import (
     CRYPTOGRAPHIC,
@@ -257,6 +259,7 @@ class _KeyEntry:
     cipher: int
     context: bytes
     recipients: tuple[_Recipient, ...]
+    source: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,10 +402,12 @@ def _judge_keys(
     envelope = frame.envelope
     if not isinstance(envelope, Frame) or frame.link.state == "broken":
         return None
-    if frame.payload.state != "verified" or frame.payload.decoded is None:
+    if frame.payload.state != "verified":
         return None
     if envelope.storage is not None:  # P8-12
         return _refused("forbidden_combination")
+    if frame.payload.decoded is None:
+        return None
     decoder = _Decoder(envelope.content, 0, WireError)
     try:
         decoder.record(2)
@@ -455,6 +460,19 @@ def _under_each_entry(frames: tuple[WireFrame, ...]) -> dict[int, tuple[int, int
 
 
 @dataclass(slots=True)
+class SealingReplay:
+    """Outcomes of the same P8 operations in an earlier complete prefix."""
+
+    has_projection: Callable[[int], bool]
+    resolutions: ReplayCache[tuple[int, bytes, _KeyEntry], _Resolution] = field(
+        default_factory=ReplayCache
+    )
+    openings: ReplayCache[
+        tuple[int, int, bytes, bytes, bytes], bytes | Literal["aead", "commitment"]
+    ] = field(default_factory=ReplayCache)
+
+
+@dataclass(slots=True)
 class SegmentOpening:
     """The state of the opening of one segment: its key table, caches and findings."""
 
@@ -468,6 +486,8 @@ class SegmentOpening:
     newer: bool
     # The first sealed frame under each key index and the number of those frames.
     under: dict[int, tuple[int, int]]
+    replay: SealingReplay | None = None
+    record_replay: bool = False
     table: list[_KeyEntry] = field(default_factory=list)
     key_indexes: dict[bytes, int] = field(default_factory=dict)
     resolved: dict[int, bytes | None] = field(default_factory=dict)
@@ -524,7 +544,9 @@ class SegmentOpening:
                 )  # fmt: skip
             if verdict.entry is not None:
                 self.key_indexes[verdict.entry.key_id] = len(self.table)
-                self.table.append(verdict.entry)
+                self.table.append(
+                    replace(verdict.entry, source=self.segment.items[position].offset)
+                )
                 self.applied_keys.add(position)
             return
         if frame.frame_type != SEALED_FRAME:
@@ -537,6 +559,10 @@ class SegmentOpening:
         if not isinstance(frame.envelope, Frame):
             self.reasons[position] = "malformed"
             return
+        if self.replay is not None:
+            self.record_replay = self.replay.has_projection(
+                self.span(frame.position)[0]
+            )
         opened = _open_sealed(frame, ordinal, self)
         if isinstance(opened, WireFrame):
             self.inner[position] = opened
@@ -634,45 +660,57 @@ def _open_sealed(
     segment_key = _resolve_entry(state, key_index)
     if segment_key is None:  # P8 9.4: no candidate, or a conflict
         return "missing_key"
-    if state.failed_openings.get(segment_key, 0) >= _MAX_FAILED_OPENINGS:  # P8-37
-        state.findings.append(
-            SealedFinding(
-                frame.position,
-                "exceeds_capacity",
-                "failed_openings",
-                _MAX_FAILED_OPENINGS,
-                *state.span(frame.position),
-            )
-        )
-        return "exceeds_capacity"
-    state.budget.debit(
-        CRYPTOGRAPHIC,
-        SEALED_OPENING,
-        "sealed_opening",
-        primitive_charge(OPENING_CHARGE, len(ciphertext)),
-    )
     entry = state.table[key_index]
-    aead_key, commit_key = _derive(segment_key)
     associated = cbor2.dumps(
         [state.header, entry.key_id, entry.context, key_index, claimed]
     )
     span = state.span(frame.position)
-    try:
-        plain = AESGCMSIV(aead_key).decrypt(sv[:12], ciphertext, associated)
-    except InvalidTag:
-        _count_failed_opening(state, segment_key)
+    replay = state.replay
+    # The immutable source offset identifies the ciphertext. The remaining
+    # inputs distinguish a frame reprojection under another key or context.
+    key = state.segment.opener.item.offset, span[0], segment_key, associated, bytes(sv)
+    checked = None if replay is None else replay.openings.get(key)
+    if checked is None:
+        if state.failed_openings.get(segment_key, 0) >= _MAX_FAILED_OPENINGS:
+            state.findings.append(
+                SealedFinding(
+                    frame.position,
+                    "exceeds_capacity",
+                    "failed_openings",
+                    _MAX_FAILED_OPENINGS,
+                    *span,
+                )
+            )
+            return "exceeds_capacity"
+        state.budget.debit(
+            CRYPTOGRAPHIC,
+            SEALED_OPENING,
+            "sealed_opening",
+            primitive_charge(OPENING_CHARGE, len(ciphertext)),
+        )
+        aead_key, commit_key = _derive(segment_key)
+        try:
+            plain = AESGCMSIV(aead_key).decrypt(sv[:12], ciphertext, associated)
+        except InvalidTag:
+            checked = "aead"
+        else:
+            checked = (
+                plain
+                if hmac.compare_digest(
+                    hmac.digest(commit_key, associated + plain, "sha256"), sv
+                )
+                else "commitment"
+            )
+        if isinstance(checked, str):
+            _count_failed_opening(state, segment_key)
+        if replay is not None and state.record_replay:
+            replay.openings.remember(span[0], key, checked)
+    if isinstance(checked, str):
         state.findings.append(
-            SealedFinding(frame.position, "seal_failed", "aead", None, *span)
+            SealedFinding(frame.position, "seal_failed", checked, None, *span)
         )
         return _damaged_payload(state, frame.position)
-    if not hmac.compare_digest(
-        hmac.digest(commit_key, associated + plain, "sha256"), sv
-    ):  # P8 7.2 step 7
-        _count_failed_opening(state, segment_key)
-        state.findings.append(
-            SealedFinding(frame.position, "seal_failed", "commitment", None, *span)
-        )
-        return _damaged_payload(state, frame.position)
+    plain = checked
     return _inner(frame, plain, state, ordinal, key_index)
 
 
@@ -711,9 +749,17 @@ def _resolve_entry(state: SegmentOpening, index: int) -> bytes | None:
     when there is no candidate.
     """
     if index not in state.resolved:
-        resolution = _resolve(
-            state.table[index], state.header, state.sealing, state.budget
-        )
+        entry = state.table[index]
+        replay = state.replay
+        key = state.segment.opener.item.offset, state.header, entry
+        resolution = None if replay is None else replay.resolutions.get(key)
+        if resolution is None:
+            resolution = _resolve(entry, state.header, state.sealing, state.budget)
+            if replay is not None and state.record_replay:
+                assert entry.source is not None
+                replay.resolutions.remember(
+                    state.span(state.under[index][0])[0], key, resolution
+                )
         first, count = state.under[index]
         state.findings.extend(
             SealedFinding(first, "unwrap_failed")

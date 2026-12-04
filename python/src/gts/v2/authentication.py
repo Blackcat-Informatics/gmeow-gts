@@ -76,7 +76,11 @@ class SegmentAuthenticator:
         self.run_first = 0
         self.last_commit = -1
 
-    def observe(self, frame: AuthenticationFrame) -> None:
+    def observe(
+        self,
+        frame: AuthenticationFrame,
+        outcomes: tuple[SignatureOutcome, ...] | None = None,
+    ) -> None:
         if frame.transparent:
             return
         position = len(self.ordinary)
@@ -89,9 +93,11 @@ class SegmentAuthenticator:
             self.run_first = position
         self.ordinary.append((frame, self.run_first))
         results: list[SignatureResult] = []
-        for signature in frame.signatures:
-            outcome = self.verifier.verify(
-                signature, self.opener, identifier, self.budget
+        for index, signature in enumerate(frame.signatures):
+            outcome = (
+                self.verifier.verify(signature, self.opener, identifier, self.budget)
+                if outcomes is None
+                else outcomes[index]
             )
             covered = holds and outcome.status == "valid"
             trusted = covered and self.verifier.trusts(signature.key_id)
