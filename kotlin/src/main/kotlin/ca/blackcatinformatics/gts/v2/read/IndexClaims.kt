@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 /** Build P5 index claims from the ordinary frames and their labelled fold. */
 
 private const val PACK_FRAME = 13uL
@@ -103,12 +105,12 @@ class IndexClaims {
         var rows: List<Row> = emptyList()
         var packed: List<PackMember> = emptyList()
         if (frameType in 2uL..5uL) {
-            rows = decodeRows(frameType.toInt(), CborOut.encode(content), payload).rows
+            rows = decodeRows(frameType.toInt(), WireBytes.of(CborOut.encode(content)), WireBytes.of(payload)).rows
             for (row in rows) {
                 if (row is QuadRow) predicateCounts[row.predicate] = (predicateCounts[row.predicate] ?: 0) + 1
             }
         } else if (frameType == PACK_FRAME) {
-            packed = decodePack(payload, uintOf(content[0]), uintOf(content[1]))
+            packed = decodePack(WireBytes.of(payload), uintOf(content[0]), uintOf(content[1]))
         }
         observe(frameType, rows, packed)
     }

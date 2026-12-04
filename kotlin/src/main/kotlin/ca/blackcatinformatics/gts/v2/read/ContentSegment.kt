@@ -294,7 +294,7 @@ private class SegmentReader(
             return
         }
         if (kind == INDEX_FRAME) {
-            indexFrame(frame, decoded?.bytes)
+            indexFrame(frame, decoded?.view)
             return
         }
         if (registry >= 2uL && kind == KEYS_FRAME) {
@@ -311,9 +311,9 @@ private class SegmentReader(
         }
         if (stopped) return
         if (kind <= 5uL) {
-            graphFrame(frame, kind.toInt(), previousCutoff, decoded?.bytes)
+            graphFrame(frame, kind.toInt(), previousCutoff, decoded?.view)
         } else if (frame.envelope is Frame && decoded != null) {
-            recordOrBlob(frame, kind, previousCutoff, decoded.bytes)
+            recordOrBlob(frame, kind, previousCutoff, decoded.view)
         }
     }
 
@@ -330,7 +330,7 @@ private class SegmentReader(
         if (content.firstIneligible == null && !frame.transparent) content.firstIneligible = position
     }
 
-    private fun indexFrame(frame: WireFrame, decoded: ByteArray?) {
+    private fun indexFrame(frame: WireFrame, decoded: WireBytes?) {
         val position = frame.position
         if (sealedSegment) {
             findings.add(ContentFinding(ordinal, position, "malformed_value", "forbidden_combination"))
@@ -390,10 +390,10 @@ private class SegmentReader(
         }
     }
 
-    private fun graphFrame(frame: WireFrame, kind: Int, previousCutoff: ULong, decoded: ByteArray?) {
+    private fun graphFrame(frame: WireFrame, kind: Int, previousCutoff: ULong, decoded: WireBytes?) {
         val position = frame.position
         val raw = rawContent(scan.data, segment, frame)
-        val graphFrame = graph.read(kind, if (raw.size.toULong() <= scan.storedLimit) raw.toByteArray() else null, decoded)
+        val graphFrame = graph.read(kind, if (raw.size.toULong() <= scan.storedLimit) raw else null, decoded)
         val error = graphFrame.error
         if (error != null) {
             stopped = recordContentError(error, ordinal, position, findings)
@@ -407,13 +407,13 @@ private class SegmentReader(
         content.graph.add(GraphAt(position, graphFrame, position >= doubtAt, if (scan.forward || position >= lastCommit) previousCutoff else 0uL))
     }
 
-    private fun recordOrBlob(frame: WireFrame, kind: ULong, previousCutoff: ULong, decoded: ByteArray) {
+    private fun recordOrBlob(frame: WireFrame, kind: ULong, previousCutoff: ULong, decoded: WireBytes) {
         val position = frame.position
         val envelope = frame.envelope as Frame
         try {
             if (kind == 6uL || kind == 7uL) {
                 val entries: List<Any> =
-                    if (kind == 6uL) decodeBindings(envelope.content.bytes, decoded, headerRegistry) else decodeSuppression(envelope.content.bytes, decoded, headerRegistry)
+                    if (kind == 6uL) decodeBindings(envelope.content.view, decoded, headerRegistry) else decodeSuppression(envelope.content.view, decoded, headerRegistry)
                 content.records.add(
                     RecordFrame(
                         RecordLocation(ordinal, position),

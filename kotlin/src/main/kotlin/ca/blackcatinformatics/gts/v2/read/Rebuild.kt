@@ -54,7 +54,7 @@ class Entry(val digest: ByteArray, val length: ULong) {
  * Validates the decoded entry list against its enclosing declaration. Throws [EntryListError]
  * for the first violation.
  */
-fun decodeEntries(payload: ByteArray, kind: RebuildKind, entryCount: ULong, totalLength: ULong): List<Entry> {
+fun decodeEntries(payload: WireBytes, kind: RebuildKind, entryCount: ULong, totalLength: ULong): List<Entry> {
     if (entryCount < (if (kind == RebuildKind.RECIPE) 2uL else 1uL)) throw EntryListError(WireReason.OUT_OF_RANGE, 0)
     val cursor = Decoder(payload, 0) { reason, offset -> EntryListError(reason, offset) }
     val length = cursor.array()
@@ -65,7 +65,7 @@ fun decodeEntries(payload: ByteArray, kind: RebuildKind, entryCount: ULong, tota
         entries.add(Entry(cursor.bytes(32), cursor.uint()))
         done += 1uL
     }
-    if (cursor.offset != payload.size.toLong()) throw EntryListError(WireReason.WRONG_LENGTH, cursor.offset)
+    if (cursor.offset != payload.size) throw EntryListError(WireReason.WRONG_LENGTH, cursor.offset)
     if (length != entryCount) throw EntryListError(WireReason.INCONSISTENT_COUNTS, 0)
     if (entries.any { it.length == 0uL }) throw EntryListError(WireReason.OUT_OF_RANGE, 0)
     val actual = sumOrNull(entries.map { it.length }) ?: throw EntryListError(WireReason.OUT_OF_RANGE, 0)
@@ -78,7 +78,7 @@ fun unitDigest(data: ByteArray): ByteArray = contextDigest(UNIT_CONTEXT, data)
 
 fun unitDigest(data: WireBytes): ByteArray = blake3Derive(UNIT_CONTEXT) { data.forEachChunk(0, data.size, it::update) }
 
-private class VerifiedUnit(val position: Int, val data: ByteArray)
+private class VerifiedUnit(val position: Int, val data: WireBytes)
 
 private fun digestKey(digest: ByteArray): String = String(digest, Charsets.ISO_8859_1)
 
@@ -91,14 +91,14 @@ class UnitIndex {
      * enclosing payload passed its own checks, and index all units of a pack before processing any
      * declaration in that pack. A false result means the copy has the P4 payload_digest finding.
      */
-    fun add(position: Int, digest: ByteArray, data: ByteArray): Boolean {
+    fun add(position: Int, digest: ByteArray, data: WireBytes): Boolean {
         if (!unitDigest(data).contentEquals(digest)) return false
         units.getOrPut(digestKey(digest)) { VerifiedUnit(position, data) }
         return true
     }
 
     /** Finds the first verified copy when it is in range for a declaration. */
-    fun atOrBefore(position: Int, digest: ByteArray): ByteArray? {
+    fun atOrBefore(position: Int, digest: ByteArray): WireBytes? {
         val unit = units[digestKey(digest)]
         if (unit == null || unit.position > position) return null
         return unit.data
@@ -112,8 +112,8 @@ class UnitIndex {
 sealed interface RebuildResult
 
 /** Verified octets held as references to their stored units. */
-class VerifiedRebuild(val parts: List<ByteArray>) : RebuildResult {
-    val source: WireBytes by lazy { WireBytes.of(parts) }
+class VerifiedRebuild(val source: WireBytes) : RebuildResult {
+    constructor(parts: List<ByteArray>) : this(WireBytes.of(parts))
 }
 
 /** A failed rebuild; `laterUnitMissing` is not part of equality. */
@@ -177,7 +177,7 @@ class RebuildBudget(private val limit: ULong, private val enabled: Boolean = tru
 
         val hasher = Blake3Digest(256)
         hasher.init(Blake3Parameters.context(UNIT_CONTEXT.toByteArray(Charsets.UTF_8)))
-        val parts = ArrayList<ByteArray>()
+        val parts = ArrayList<WireBytes>()
         for ((ordinal, entry) in declaration.entries.withIndex()) {
             val unit = index.atOrBefore(declaration.position, entry.digest) ?: return IncompleteRebuild(RebuildFailure.CHUNK)
             if (unit.size.toULong() != entry.length) {
@@ -192,11 +192,11 @@ class RebuildBudget(private val limit: ULong, private val enabled: Boolean = tru
                 return IncompleteRebuild(RebuildFailure.BLOB_LENGTH, missing)
             }
             parts.add(unit)
-            hasher.update(unit, 0, unit.size)
+            unit.forEachChunk(0, unit.size, hasher::update)
         }
         val digest = ByteArray(32)
         hasher.doFinal(digest, 0)
         if (!digest.contentEquals(declaration.digest)) return IncompleteRebuild(RebuildFailure.BLOB_DIGEST)
-        return VerifiedRebuild(parts)
+        return VerifiedRebuild(WireBytes.join(parts))
     }
 }

@@ -161,6 +161,11 @@ private fun bigOf(value: Any): BigInteger =
     }
 
 private fun compareElement(left: Any, right: Any): Int {
+    if (left is ByteKey || right is ByteKey) {
+        val lhs = if (left is ByteKey) left.view else WireBytes.of(left as ByteArray)
+        val rhs = if (right is ByteKey) right.view else WireBytes.of(right as ByteArray)
+        return lhs.compareTo(rhs)
+    }
     if (left is ByteArray && right is ByteArray) {
         for (index in 0 until minOf(left.size, right.size)) {
             val order = (left[index].toInt() and 0xff).compareTo(right[index].toInt() and 0xff)

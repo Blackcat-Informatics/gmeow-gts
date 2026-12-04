@@ -309,7 +309,7 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
     /** Encodes one line, using free or fixed leaves for its blank nodes. */
     fun mask(index: Int, fixed: Positions): WireBytes {
         val line = lines[index]
-        val out = LineBytes()
+        val out = EncodedBytes()
         out.write(line.kind)
         if (line.count != null) out.write(uint(line.count))
         if (line.payload != null) {
@@ -330,7 +330,7 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
 
     fun mask(index: Int, fixed: Map<ByteKey, Int>): WireBytes = mask(index) { fixed[it] }
 
-    private fun encodeTerms(out: LineBytes, refs: List<Int>, fixed: Positions) {
+    private fun encodeTerms(out: EncodedBytes, refs: List<Int>, fixed: Positions) {
         walkTerms(refs, false) { term ->
             when (term) {
                 is LabellingIri -> {
@@ -352,7 +352,7 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
         }
     }
 
-    private fun encodeLiteral(out: LineBytes, term: LabellingLiteral) {
+    private fun encodeLiteral(out: EncodedBytes, term: LabellingLiteral) {
         out.write(2)
         out.octets(term.lexical)
         out.octets(term.datatype)

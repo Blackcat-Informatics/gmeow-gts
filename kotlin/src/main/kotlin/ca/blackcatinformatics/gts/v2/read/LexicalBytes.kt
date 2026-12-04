@@ -31,10 +31,11 @@ private val HEX = "0123456789ABCDEF".encodeToByteArray()
 /** A repeated recipe unit contributes the same uppercase hexadecimal text on every occurrence. */
 internal fun hexLexical(data: WireBytes): ByteKey {
     val parts = ArrayList<ByteArray>()
-    val encoded = IdentityHashMap<ByteArray, List<ByteArray>>()
+    val encoded = IdentityHashMap<ByteArray, MutableMap<Pair<Int, Int>, List<ByteArray>>>()
     data.forEachChunk(0, data.size) { source, start, count ->
-        val complete = start == 0 && count == source.size
-        val previous = if (complete) encoded[source] else null
+        val spans = encoded.getOrPut(source) { HashMap() }
+        val range = start to count
+        val previous = spans[range]
         if (previous != null) {
             parts.addAll(previous)
         } else {
@@ -52,7 +53,7 @@ internal fun hexLexical(data: WireBytes): ByteKey {
                 chunks.add(block)
                 offset += length
             }
-            if (complete) encoded[source] = chunks
+            spans[range] = chunks
             parts.addAll(chunks)
         }
     }
@@ -60,20 +61,31 @@ internal fun hexLexical(data: WireBytes): ByteKey {
 }
 
 /** Short structural fields share a buffer. Existing large byte strings keep their backing chunks. */
-internal class LineBytes {
-    private val parts = ArrayList<ByteArray>()
+internal class EncodedBytes : java.io.OutputStream() {
+    private val parts = ArrayList<WireBytes>()
     private val fields = ByteArrayOutputStream()
 
-    fun write(value: Int) = fields.write(value)
+    override fun write(value: Int) = fields.write(value)
 
-    fun write(bytes: ByteArray) = fields.write(bytes)
+    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+        if (length < 4096) {
+            fields.write(bytes, offset, length)
+            if (fields.size() >= 65536) flush()
+        } else {
+            flush()
+            parts.add(WireBytes.of(bytes).slice(offset.toLong(), offset.toLong() + length))
+        }
+    }
+
+    override fun flush() {
+        if (fields.size() == 0) return
+        parts.add(WireBytes.of(fields.toByteArray()))
+        fields.reset()
+    }
 
     fun append(data: WireBytes) {
-        if (fields.size() > 0) {
-            parts.add(fields.toByteArray())
-            fields.reset()
-        }
-        data.appendTo(parts)
+        flush()
+        parts.add(data)
     }
 
     fun octets(value: ByteKey) {
@@ -82,8 +94,8 @@ internal class LineBytes {
     }
 
     fun finish(): WireBytes {
-        if (fields.size() > 0) parts.add(fields.toByteArray())
-        return WireBytes.of(parts)
+        flush()
+        return WireBytes.join(parts)
     }
 }
 
@@ -93,7 +105,7 @@ private fun majorHead(major: Int, length: Long): ByteArray = CborOut.encode(leng
 }
 
 internal fun cborSequence(values: List<WireBytes>): WireBytes {
-    val out = LineBytes()
+    val out = EncodedBytes()
     out.write(majorHead(4, values.size.toLong()))
     for (value in values) {
         out.write(majorHead(2, value.size))
@@ -104,7 +116,7 @@ internal fun cborSequence(values: List<WireBytes>): WireBytes {
 
 /** Wraps the deterministic literal record in the L1 nested source byte string. */
 internal fun literalSource(lexical: ByteKey, form: Int, suffix: String): WireBytes {
-    val record = LineBytes()
+    val record = EncodedBytes()
     record.write(majorHead(4, 4))
     record.write(2)
     record.write(majorHead(3, lexical.size))
@@ -112,7 +124,7 @@ internal fun literalSource(lexical: ByteKey, form: Int, suffix: String): WireByt
     record.write(form)
     record.write(CborOut.encode(suffix))
     val body = record.finish()
-    val out = LineBytes()
+    val out = EncodedBytes()
     out.write(majorHead(2, body.size))
     out.append(body)
     return out.finish()

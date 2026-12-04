@@ -464,6 +464,30 @@ class ReadConformanceTest {
     }
 
     @Test
+    fun raisedFrameCapacityAdmitsInlineOctetsAcrossTheArrayBoundary() {
+        val length = 1L shl 31
+        val unit = ByteArray(1 shl 18) { 0xab.toByte() }
+        val octets = WireBytes.of(List(8192) { unit })
+        val block = listOf(6, listOf(listOf(5, octets)))
+        val payload = CborOut.encodeView(listOf(listOf(block), emptyList<Any>()))
+        val content = listOf(0, listOf(listOf(6, 1)), 2, 64)
+        val digest = hex("cd22ec7d6345710a953bf352872c97c09b863117a63788629a4249126d441575")
+        val opener = V2SegmentWriter()
+        val fields = listOf(1, true, false, content, payload.size, digest)
+        val identity = frameIdentifier(opener.head, WireBytes.join(fields.map { WireBytes.of(CborOut.encode(it)) }))
+        val frame = CborOut.encodeView(listOf(2) + fields + listOf(listOf(1), payload, identity, emptyList<Any>()))
+        val raw = WireBytes.join(listOf(WireBytes.of(opener.toBytes()), frame))
+        val capacity = ContentCapacity(storedBytesPerFrame = payload.size.toULong(), decodedBytesPerFrame = payload.size.toULong())
+        val budget = WorkBudget(capacity.labellingUnits, capacity.cryptographicUnits)
+        val read = readContent(raw, capacity, ReadInputs(), ReadSetup(budget, SignatureVerifier(budget = budget), ValidatedSealing()))
+        val fold = requireNotNull(read.fold)
+        val (ref, _) = fold.values.single()
+        assertEquals(length, ProfileDataset(fold).octets(ref)?.size)
+        assertContentEquals(hex("4ec51546fbb977b6989e04d413408977413992ddcdd33ecfb13f8d4dbe24043f"), fold.contentDigest?.bytes)
+        assertEquals(0uL, read.usage.rebuilt)
+    }
+
+    @Test
     fun nestedRecipeSpansFourGiBAndPreservesPhysicalOffsets() {
         val capacity = ContentCapacity()
         val inputs = ReadInputs(profiles = listOf(4uL to 5uL))

@@ -37,8 +37,8 @@ data class ExternalBlob(val name: BlobName, val length: ULong, val mediaType: St
  * [UnknownContentCode], [PackError] or [EntryListError] for the first violation, and
  * [IllegalArgumentException] for a frame outside the blob part.
  */
-fun decodeBlobContent(frame: Frame, decoded: ByteArray, registryVersion: ULong = 1uL): BlobContent {
-    val decoder = Decoder(frame.content.bytes, 0, ::ContentError)
+fun decodeBlobContent(frame: Frame, decoded: WireBytes, registryVersion: ULong = 1uL): BlobContent {
+    val decoder = Decoder(frame.content.view, 0, ::ContentError)
     val memberKind: MemberKind
     when (frame.frameType) {
         12uL -> {
@@ -331,7 +331,7 @@ class BlobRead(rebuiltBytesPerRead: ULong, private val whole: Boolean = true) {
 
         // Index the segment's units before any rebuild. Their positions limit which declarations
         // can use them, including every member of one pack.
-        val verifiedBlobs = HashMap<BlobLocation, ByteArray>()
+        val verifiedBlobs = HashMap<BlobLocation, WireBytes>()
         for ((location, record) in records) {
             if (record !is PackMember || record.kind.code > MemberKind.BLOB.code) continue
             val verified = units.add(location.position, record.digest, record.body)

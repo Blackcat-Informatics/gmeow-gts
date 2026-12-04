@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 import ca.blackcatinformatics.gts.ByteString
 
 /** Validate the grammar of a decoded GTS v2 index (P5 sections 4.1 and 4.3). */
@@ -44,7 +46,7 @@ private fun indexGraph(decoder: Decoder, registryVersion: ULong) {
 }
 
 /** Checks the index payload grammar and retains its prefix and digest claims. */
-fun checkIndexPayload(payload: ByteArray, registryVersion: ULong = 1uL, afterStop: Boolean = false): IndexPayload {
+fun checkIndexPayload(payload: WireBytes, registryVersion: ULong = 1uL, afterStop: Boolean = false): IndexPayload {
     val reader = Decoder(payload, 0, ::ContentError)
 
     fun frameType(): ULong =
@@ -87,7 +89,7 @@ fun checkIndexPayload(payload: ByteArray, registryVersion: ULong = 1uL, afterSto
         }
     }
 
-    val directory = reader.data.copyOfRange(directoryAt, reader.offset)
+    val directory = reader.data.slice(directoryAt, reader.offset)
     val statisticsAt = reader.offset
     reader.record(4)
     reader.uint()
@@ -99,7 +101,7 @@ fun checkIndexPayload(payload: ByteArray, registryVersion: ULong = 1uL, afterSto
         reader.uint()
     }
 
-    val statistics = reader.data.copyOfRange(statisticsAt, reader.offset)
+    val statistics = reader.data.slice(statisticsAt, reader.offset)
     val root = reader.bytes(DIGEST_SIZE)
     val digest = reader.option { reader.bytes(DIGEST_SIZE) }
     val membersAt = reader.offset
@@ -118,7 +120,7 @@ fun checkIndexPayload(payload: ByteArray, registryVersion: ULong = 1uL, afterSto
         ByteString(statistics),
         ByteString(root),
         digest?.let { ByteString(it) },
-        ByteString(reader.data.copyOfRange(membersAt, reader.data.size)),
+        ByteString(reader.data.slice(membersAt, reader.data.size)),
         memberCount,
     )
 }
@@ -139,7 +141,7 @@ enum class IndexReason {
 data class ClosingIndex(val position: Int, val claim: IndexPayload, val directoryFailed: Boolean) {
     fun disagrees(statistics: IndexStatistics, predicates: List<Pair<Int, Int>>, digest: ByteArray?): List<IndexReason> {
         val reasons = ArrayList<IndexReason>()
-        if (!directoryFailed && claim.statistics.bytes.contentEquals(CborOut.encode(statistics.record(predicates))).not()) {
+        if (!directoryFailed && claim.statistics.view.compareTo(CborOut.encodeView(statistics.record(predicates))) != 0) {
             reasons.add(IndexReason.INDEX_DIRECTORY)
         }
         if (claim.contentDigest?.bytes.contentEquals(digest).not()) reasons.add(IndexReason.INDEX_DIGEST)
@@ -184,7 +186,7 @@ fun checkPrefixClaims(
         val payload = indexes[position]
         if (payload != null) {
             val envelope = frame.envelope as Frame
-            val content = Decoder(envelope.content.bytes, 0, ::ContentError)
+            val content = Decoder(envelope.content.view, 0, ::ContentError)
             content.record(2)
             val count = content.uint()
             val claimedHead = content.bytes(DIGEST_SIZE)
@@ -197,14 +199,14 @@ fun checkPrefixClaims(
                         graphAvailable &&
                             (
                                 payload.graphDirectorySize != Pair(claims.graphDirectorySize.first.toULong(), claims.graphDirectorySize.second.toULong()) ||
-                                    !payload.graphDirectory.bytes.contentEquals(CborOut.encode(claims.graphDirectory()))
+                                    payload.graphDirectory.view.compareTo(CborOut.encodeView(claims.graphDirectory())) != 0
                             )
                     )
             if (directoryFailed && !forward) findings.add(Pair(position, IndexReason.INDEX_DIRECTORY))
             if (!forward && packsAvailable &&
                 (
                     payload.packMemberCount != claims.packMemberCount.toULong() ||
-                        !payload.packMembers.bytes.contentEquals(CborOut.encode(claims.packMembers().map { listOf(it.digest, it.position, it.index) }))
+                        payload.packMembers.view.compareTo(CborOut.encodeView(claims.packMembers().map { listOf(it.digest, it.position, it.index) })) != 0
                 )
             ) {
                 findings.add(Pair(position, IndexReason.INDEX_MEMBERS))
