@@ -38,7 +38,7 @@ internal class SignatureRecord(val algorithm: ULong, val keyId: ByteArray, val o
 
 internal data class FrameStorage(val tag: ULong, val codec: CborField? = null, val check: CborField? = null)
 
-internal fun readFrame(item: CborField, registry: ULong): FrameEnvelope {
+internal fun readFrame(item: CborField, registry: ULong, readerVersion: ULong = 1uL): FrameEnvelope {
     val problems = FrameProblems()
     val newer = registry > 1uL
     val fields = item.fields(11)
@@ -67,7 +67,7 @@ internal fun readFrame(item: CborField, registry: ULong): FrameEnvelope {
     val identifier = fields.next()
     problems.observe { identifier.bytes(32) }
     val signatures = fields.next()
-    val records = problems.observe { readSignatures(signatures, newer) } ?: emptyList()
+    val records = problems.observe { readSignatures(signatures, registry > readerVersion) } ?: emptyList()
     problems.record(parity && records.isNotEmpty(), "forbidden_combination")
     problems.record(
         invalidPayloadLength(code, length),

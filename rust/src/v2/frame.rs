@@ -462,7 +462,17 @@ pub fn decode_frame(
     offset: usize,
     registry_version: u64,
 ) -> Result<Frame<'_>, FrameError> {
-    let (frame, length_offset) = decode_frame_envelope(data, offset, registry_version)?;
+    decode_frame_for_reader(data, offset, registry_version, REGISTRY_VERSION)
+}
+
+pub(super) fn decode_frame_for_reader(
+    data: &[u8],
+    offset: usize,
+    registry_version: u64,
+    reader_version: u64,
+) -> Result<Frame<'_>, FrameError> {
+    let (frame, length_offset) =
+        decode_frame_envelope(data, offset, registry_version, reader_version)?;
     check_type_length(frame, length_offset)
 }
 
@@ -480,8 +490,9 @@ pub(super) fn decode_frame_envelope(
     data: &[u8],
     offset: usize,
     registry_version: u64,
+    reader_version: u64,
 ) -> Result<(Frame<'_>, usize), FrameError> {
-    decode_envelope(data, offset, registry_version, false)
+    decode_envelope(data, offset, registry_version, reader_version, false)
 }
 
 /// Read the envelope of a candidate parity frame, judging each element as it is reached.
@@ -495,13 +506,14 @@ pub(super) fn decode_parity_candidate(
     offset: usize,
     registry_version: u64,
 ) -> Result<(Frame<'_>, usize), FrameError> {
-    decode_envelope(data, offset, registry_version, true)
+    decode_envelope(data, offset, registry_version, REGISTRY_VERSION, true)
 }
 
 fn decode_envelope(
     data: &[u8],
     offset: usize,
     registry_version: u64,
+    reader_version: u64,
     parity_only: bool,
 ) -> Result<(Frame<'_>, usize), FrameError> {
     let mut decoder = Decoder::new(data, offset);
@@ -536,7 +548,7 @@ fn decode_envelope(
     if parity_only && !decoder.starts_with(&NO_SIGNATURES) {
         return Err(error.into());
     }
-    let signatures = decoder.signatures(newer)?;
+    let signatures = decoder.signatures(registry_version > reader_version)?;
     if frame_type == PARITY && !signatures.is_empty() {
         return Err(error.into());
     }

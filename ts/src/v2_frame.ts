@@ -250,6 +250,7 @@ export function decodeEnvelope(
     offset: number,
     registryVersion: bigint,
     parityOnly: boolean,
+    readerVersion = 1n,
 ): { frame: Frame; lengthOffset: number } {
     const decoder = new Decoder(data, offset);
     const newer = registryVersion > 1n;
@@ -273,7 +274,7 @@ export function decodeEnvelope(
     if (parityOnly && !startsWithAt(data, decoder.offset, NO_SIGNATURES)) {
         throw error;
     }
-    const signatures = readSignatures(decoder, newer);
+    const signatures = readSignatures(decoder, registryVersion > readerVersion);
     if (identity.frameType === PARITY && signatures.length !== 0) throw error;
     return {
         frame: {
@@ -324,9 +325,10 @@ export function decodeFrame(
     data: Uint8Array,
     offset: number,
     registryVersion: bigint,
+    readerVersion = 1n,
 ): Frame {
     const { frame, lengthOffset } = asFrameError(() =>
-        decodeEnvelope(data, offset, registryVersion, false),
+        decodeEnvelope(data, offset, registryVersion, false, readerVersion),
     );
     return checkTypeLength(frame, lengthOffset);
 }

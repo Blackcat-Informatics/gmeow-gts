@@ -415,10 +415,10 @@ impl<'a> WireSegment<'a> {
         &mut self,
         data: &'a [u8],
         h0: &[u8; 32],
-        stored_limit: u64,
+        capacity: ReadCapacity,
         verifier: &mut WireVerifier<'_, '_>,
     ) -> Result<(), WireWorkStop> {
-        let newer = self.opener.state().0 > REGISTRY_VERSION;
+        let newer = self.opener.state().0 > capacity.registry_version;
         for frame in &mut self.frames {
             let Some(identifier) = frame
                 .link
@@ -432,7 +432,7 @@ impl<'a> WireSegment<'a> {
             else {
                 continue;
             };
-            if u64::try_from(size).is_ok_and(|size| size <= stored_limit) {
+            if u64::try_from(size).is_ok_and(|size| size <= capacity.stored_bytes_per_frame) {
                 frame.signatures = records
                     .iter()
                     .map(|signature| verify_signature(signature, h0, &identifier, verifier))
@@ -784,6 +784,24 @@ fn judge_parity(
     }
 }
 
+/// The common framing grammar can admit an algorithm the declared reader rejects.
+/// Recheck the remaining signature fields before deciding whether framing was lost.
+fn read_envelope(
+    data: &[u8],
+    offset: usize,
+    registry: u64,
+    reader: u64,
+) -> (Result<(Frame<'_>, usize), FrameError>, bool) {
+    let envelope = decode_frame_envelope(data, offset, registry, reader);
+    let framing_failed = envelope.as_ref().is_err_and(|error| {
+        error.reason != MalformedReason::UnregisteredValue
+            || registry <= REGISTRY_VERSION
+            || registry > reader
+            || decode_frame_envelope(data, offset, registry, REGISTRY_VERSION).is_err()
+    });
+    (envelope, framing_failed)
+}
+
 fn read_frame<'a>(
     data: &'a [u8],
     item: WireItem,
@@ -793,8 +811,8 @@ fn read_frame<'a>(
     budget: &mut PayloadBudget,
 ) -> Result<(WireFrame<'a>, bool), FramingReason> {
     let (registry, _) = segment.opener.state();
-    let envelope = decode_frame_envelope(data, item.offset, registry);
-    let malformed_grammar = envelope.is_err();
+    let (envelope, malformed_grammar) =
+        read_envelope(data, item.offset, registry, budget.reader_version());
     let mut offsets = None;
     let (frame_type, fields) = if let Ok((frame, _)) = &envelope {
         (
@@ -1270,12 +1288,7 @@ pub fn read_wire_with_trust<'a>(
     for segment in &mut result.segments {
         verifier.boundary()?;
         if let Some(identifier) = segment.opener.state().1 {
-            segment.verify_signatures(
-                data,
-                &identifier,
-                capacity.stored_bytes_per_frame,
-                &mut verifier,
-            )?;
+            segment.verify_signatures(data, &identifier, capacity, &mut verifier)?;
             segment.finish_authentication(&verifier);
         }
     }

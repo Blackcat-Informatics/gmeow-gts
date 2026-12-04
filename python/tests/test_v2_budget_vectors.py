@@ -571,6 +571,43 @@ def test_signed_seal_waits_for_healing_to_open_and_reuses_a_broken_subject() -> 
         assert [d.stage for d in budget.ledger if d.stage != 9] == stages
 
 
+@pytest.mark.parametrize("access", [Access.WHOLE, Access.FORWARD])
+def test_reader_registry_admits_all_or_none_of_a_signature_list(access: Access) -> None:
+    raw = (_CORPUS / "P6" / "sig-list-reader-registry.bin").read_bytes()
+    stream = BytesIO(raw)
+    header, first, signed = (cbor2.load(stream) for _ in range(3))
+    future = signed[-1][-1]
+    # A malformed stored field precedes the list. A short key follows the algorithm.
+    earlier = signed.copy()
+    earlier[8] = 0
+    later = signed.copy()
+    later[-1] = [[future[0], b"", future[2]]]
+    for frame, old_count, old_reason, known_reason in (
+        (signed, 2, (41, 53), (7, 7)),
+        (earlier, 2, (7, 4), (7, 4)),
+        (later, 0, (7, 5), (7, 7)),
+    ):
+        data = b"".join(
+            cbor2.dumps(item, canonical=True) for item in (header, first, frame)
+        )
+        for version in (1, 2):
+            budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+            result = read_result(
+                data,
+                ContentCapacity(access=access),
+                ReadDeclaration(registry_version=version, held_keys=[_held_key()]),
+                budget=budget,
+            )
+            assert isinstance(result, list)
+            last = result[6][1][0][16][-1]
+            assert len(last[7]) == (old_count if version == 1 else 0)
+            reasons = [(f[0], f[1][1]) for f in last[10] if f[1][0] == 2]
+            assert (old_reason if version == 1 else known_reason) in reasons
+            assert budget.spent(CRYPTOGRAPHIC) == 566 + (
+                68 if version == 1 and old_count else 0
+            )
+
+
 def test_the_key_inputs_are_charged_before_the_first_file_byte(
     file_reads: list[bytes],
 ) -> None:

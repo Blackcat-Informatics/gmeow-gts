@@ -41,7 +41,7 @@ def _walk_run(
     working: memoryview,
     boundaries: set[int],
     opener_end: int,
-    newer: bool,
+    segment_version: int,
     predecessor: bytes,
     budget: PayloadBudget,
 ) -> tuple[int, bool, bytes | None]:
@@ -63,7 +63,8 @@ def _walk_run(
                 frame = _decode_frame_at(
                     working,
                     cursor,
-                    newer=newer,
+                    newer=segment_version > 1,
+                    future_signatures=segment_version > budget.reader_version,
                     known=_known_frame_types(budget.reader_version),
                 )
             except FrameError:
@@ -110,7 +111,7 @@ def _rejected_spans(
     opener = segment.opener.value
     assert not isinstance(opener, WireError) and opener.identifier is not None
     predecessor = opener.identifier
-    newer = opener.header.registry_version > 1
+    segment_version = opener.header.registry_version
     opener_end = segment.opener.item.end - first
     view = memoryview(working)
 
@@ -129,7 +130,14 @@ def _rejected_spans(
             continue
 
         examined_end, holds, last_ordinary = _walk_run(
-            cursor, source, view, boundaries, opener_end, newer, predecessor, budget
+            cursor,
+            source,
+            view,
+            boundaries,
+            opener_end,
+            segment_version,
+            predecessor,
+            budget,
         )
         covered_until = bisect_left(starts, examined_end, index + 1)
         participants = {

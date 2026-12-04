@@ -1895,7 +1895,7 @@ def _fold_content(
     canonical_checks: dict[int, Callable[[], CanonicalResult]] = {}
 
     def signature_observer(
-        ordinal: int, opener_id: bytes, registry: int
+        ordinal: int, opener_id: bytes, segment_version: int
     ) -> tuple[
         SegmentAuthenticator,
         Callable[[WireFrame], None],
@@ -1918,7 +1918,7 @@ def _fold_content(
                         segment.items[frame.position].offset,
                         frame,
                         capacity.stored_bytes_per_frame,
-                        registry,
+                        segment_version > registry_version,
                     ),
                     frame.transparent,
                     frame.detached,
@@ -1928,7 +1928,11 @@ def _fold_content(
 
         def pending_check(frame: WireFrame | None, offset: int, subject: bytes) -> None:
             signatures = _read_signatures(
-                data, offset, frame, capacity.stored_bytes_per_frame, registry
+                data,
+                offset,
+                frame,
+                capacity.stored_bytes_per_frame,
+                segment_version > registry_version,
             )
             for signature in signatures:
                 verifier.verify(signature, opener_id, subject, budget)
@@ -1949,7 +1953,9 @@ def _fold_content(
         registry = min(opener.header.registry_version, registry_version)
         if auth is None:
             budget.boundary()
-            auth, observe, _ = signature_observer(ordinal, opener.identifier, registry)
+            auth, observe, _ = signature_observer(
+                ordinal, opener.identifier, opener.header.registry_version
+            )
             for frame in segment.frames:
                 observe(frame)
         authenticity = auth.finish()
@@ -2044,7 +2050,7 @@ def _fold_content(
             signature_observer(
                 ordinal,
                 opener.identifier,
-                min(opener.header.registry_version, registry_version),
+                opener.header.registry_version,
             )
             if forward
             else (None, None, None)
