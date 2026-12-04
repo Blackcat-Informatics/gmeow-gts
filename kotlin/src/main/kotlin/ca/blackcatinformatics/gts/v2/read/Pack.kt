@@ -18,19 +18,24 @@ enum class MemberKind(val code: Int) {
 }
 
 /** A decoded pack member: `totalLength` is the body length for chunks and blobs, `entries` the recipe or value list. */
-class PackMember(
+class PackMember internal constructor(
     val kind: MemberKind,
     val digest: ByteArray,
-    val mediaType: String?,
+    internal val media: BlobMedia,
     val totalLength: ULong,
     val body: WireBytes,
     val entries: List<Entry>,
-)
+) {
+    constructor(kind: MemberKind, digest: ByteArray, mediaType: String?, totalLength: ULong, body: WireBytes, entries: List<Entry>) :
+        this(kind, digest, BlobMedia.from(mediaType), totalLength, body, entries)
+
+    val mediaType: String? get() = media.text
+}
 
 private class DirectoryEntry(
     val kind: MemberKind,
     val digest: ByteArray,
-    val mediaType: String?,
+    internal val media: BlobMedia,
     val bodyLength: ULong,
     val totalLength: ULong,
     val entryCount: ULong,
@@ -46,7 +51,7 @@ private fun decodeMember(cursor: Decoder, registryVersion: ULong): DirectoryEntr
     val digest = cursor.bytes(32)
     val declaration = kind.code >= MemberKind.RECIPE.code
     val totalLength = if (declaration) cursor.uint() else 0uL
-    val mediaType = if (kind == MemberKind.BLOB || kind == MemberKind.RECIPE) cursor.option { cursor.textValue() } else null
+    val mediaType = if (kind == MemberKind.BLOB || kind == MemberKind.RECIPE) BlobMedia(cursor.option { cursor.textView() }) else BlobMedia(null)
     val entryCount = if (declaration) cursor.uint() else 0uL
     val bodyLength = cursor.uint()
     return DirectoryEntry(kind, digest, mediaType, bodyLength, if (declaration) totalLength else bodyLength, entryCount)
@@ -97,7 +102,7 @@ fun decodePack(payload: WireBytes, memberCount: ULong, unitLength: ULong, regist
                 throw PackError(error.reason, bodyStart + offset + error.offset).also { it.initCause(error) }
             }
         }
-        members.add(PackMember(entry.kind, entry.digest, entry.mediaType, entry.totalLength, body, entries))
+        members.add(PackMember(entry.kind, entry.digest, entry.media, entry.totalLength, body, entries))
         offset = end
     }
     return members

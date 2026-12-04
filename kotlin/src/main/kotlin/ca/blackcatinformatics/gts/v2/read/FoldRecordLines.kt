@@ -3,7 +3,9 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
-import java.io.ByteArrayOutputStream
+import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.EncodedBytes
+import java.io.OutputStream
 import java.math.BigInteger
 
 /** P3 record payloads and term slots, including unresolved pairs. */
@@ -85,17 +87,29 @@ fun recordBodies(records: RecordFold, blobs: BlobSet, values: Iterable<Pair<Int,
 
 /** Expands a body into array heads, slots and scalars; an unresolved pair or triple becomes its tagged form. */
 fun recordParts(body: RecordBody, ground: List<GroundTerm>, wire: Boolean = false): Sequence<Any> =
+    wideRecordParts(body, ground, wire).map {
+        when (it) {
+            is ByteString -> it.bytes
+            is Utf8Field -> it.octets.bytes.decodeToString()
+            else -> it
+        }
+    }
+
+internal fun wideRecordParts(body: RecordBody, ground: List<GroundTerm>, wire: Boolean = false): Sequence<Any> =
     sequence {
         val pending = arrayListOf<Any>(body)
         while (pending.isNotEmpty()) {
             val field = pending.removeAt(pending.lastIndex)
-            if (field is List<*>) {
+            if (field is BlobMediaList) {
+                yield(ArrayHead(field.keys.size))
+                for (key in field.keys) yield(Utf8Field(key))
+            } else if (field is List<*>) {
                 yield(ArrayHead(field.size))
                 for (element in field.asReversed()) pending.add(requireNotNull(element))
             } else if (field is RecordSlot && field.term is GroundRef) {
                 when (val term = ground[field.term.index]) {
                     is GroundBlank -> {
-                        val pair = listOf(term.pair.frame.bytes, term.pair.label.bytes)
+                        val pair = listOf(term.pair.frame.bytes, term.pair.label)
                         pending.add(if (wire) listOf(2, pair) else listOf<Any>(2) + pair)
                     }
                     is GroundTriple -> {
@@ -113,7 +127,7 @@ fun recordParts(body: RecordBody, ground: List<GroundTerm>, wire: Boolean = fals
 fun namedRecordTerms(records: RecordFold): Sequence<Int> =
     sequence {
         for (body in graphBodies(records)) {
-            for (part in recordParts(body, records.groundTerms)) {
+            for (part in wideRecordParts(body, records.groundTerms)) {
                 if (part is RecordSlot && part.term is TermRef) yield(part.term.id)
             }
         }
@@ -140,7 +154,7 @@ private fun numberOf(part: Any): ULong? =
 fun recordWeight(body: RecordBody, ground: List<GroundTerm>, terms: FoldTerms): BigInteger {
     // Line tag, payload byte count, and term list count.
     var weight = BigInteger.valueOf(17)
-    for (part in recordParts(body, ground)) {
+    for (part in wideRecordParts(body, ground)) {
         val number = numberOf(part)
         if (part is RecordSlot && part.term is TermRef) {
             weight += BigInteger.TWO + terms.weight(part.term.id)
@@ -148,11 +162,15 @@ fun recordWeight(body: RecordBody, ground: List<GroundTerm>, terms: FoldTerms): 
             weight += headSize(part.length.toULong()).toBigInteger()
         } else if (number != null) {
             weight += headSize(number).toBigInteger()
-        } else if (part is String || part is ByteArray) {
-            val length = if (part is String) part.toByteArray(Charsets.UTF_8).size else (part as ByteArray).size
-            weight += (headSize(length.toULong()) + length).toBigInteger()
         } else {
-            throw AssertionError("unresolved record slot")
+            val length = when (part) {
+                is ByteString -> part.view.size
+                is Utf8Field -> part.octets.size
+                is String -> part.toByteArray(Charsets.UTF_8).size.toLong()
+                is ByteArray -> part.size.toLong()
+                else -> throw AssertionError("unresolved record slot")
+            }
+            weight += headSize(length.toULong()).toBigInteger() + length.toBigInteger()
         }
     }
     return weight
@@ -160,24 +178,26 @@ fun recordWeight(body: RecordBody, ground: List<GroundTerm>, terms: FoldTerms): 
 
 /** Lowers a record body to an L1 record line, taking each slot from the lowered terms. */
 fun recordLine(body: RecordBody, ground: List<GroundTerm>, terms: FoldTerms): RecordLine {
-    val payload = ByteArrayOutputStream()
+    val payload = EncodedBytes()
     val refs = ArrayList<Int>()
-    for (part in recordParts(body, ground)) {
+    for (part in wideRecordParts(body, ground)) {
         if (part is RecordSlot) {
             if (part.term !is TermRef) throw AssertionError("unresolved record slot")
             payload.write(byteArrayOf(0x81.toByte(), 0x01))
             refs.add(terms.lowered(part.term.id))
         } else {
-            payload.write(encodePart(part))
+            writeRecordPart(payload, part)
         }
     }
-    return RecordLine(payload.toByteArray(), refs)
+    return RecordLine(ByteKey(payload.finish()), refs)
 }
 
-private fun arrayHead(length: Int): ByteArray {
+internal fun arrayHead(length: Int): ByteArray {
     val argument = CborOut.encode(length)
     argument[0] = (0x80 or argument[0].toInt()).toByte()
     return argument
 }
 
-private fun encodePart(part: Any): ByteArray = if (part is ArrayHead) arrayHead(part.length) else CborOut.encode(part)
+internal fun writeRecordPart(out: OutputStream, part: Any) {
+    if (part is ArrayHead) out.write(arrayHead(part.length)) else CborOut.write(out, if (part is ByteString) part.view else part)
+}

@@ -19,22 +19,30 @@ sealed interface Term
 /** A term whose lexical or structural value is available to the labeller. */
 sealed interface LabelTerm : Term
 
-data class Iri(val text: String) : LabelTerm
+data class Iri(val octets: ByteKey) : LabelTerm {
+    constructor(text: String) : this(ByteKey(text.encodeToByteArray()))
+    val text: String get() = octets.bytes.decodeToString()
+}
 
-data class TypedLiteral(val lexical: ByteKey, val datatype: String) : LabelTerm {
+data class TypedLiteral(val lexical: ByteKey, val datatypeIri: Iri) : LabelTerm {
+    constructor(lexical: ByteKey, datatype: String) : this(lexical, Iri(datatype))
     constructor(lexical: String, datatype: String) : this(ByteKey(lexical.encodeToByteArray()), datatype)
+    val datatype: String get() = datatypeIri.text
 }
 
-data class LanguageLiteral(val lexical: ByteKey, val language: String, val direction: Direction?) : LabelTerm {
+data class LanguageLiteral(val lexical: ByteKey, val languageTag: ByteKey, val direction: Direction?) : LabelTerm {
+    constructor(lexical: ByteKey, language: String, direction: Direction?) : this(lexical, ByteKey(language.encodeToByteArray()), direction)
     constructor(lexical: String, language: String, direction: Direction?) : this(ByteKey(lexical.encodeToByteArray()), language, direction)
+    val language: String get() = languageTag.bytes.decodeToString()
 }
 
-class Blank(val segment: Int, val label: ByteArray) : LabelTerm {
-    override fun equals(other: Any?): Boolean = other is Blank && segment == other.segment && label.contentEquals(other.label)
+class Blank(val segment: Int, val octets: ByteKey) : LabelTerm {
+    constructor(segment: Int, label: ByteArray) : this(segment, ByteKey(label))
+    val label: ByteArray get() = octets.bytes
 
-    override fun hashCode(): Int = 31 * segment + label.contentHashCode()
-
-    override fun toString(): String = "Blank($segment, ${label.size} bytes)"
+    override fun equals(other: Any?): Boolean = other is Blank && segment == other.segment && octets == other.octets
+    override fun hashCode(): Int = 31 * segment + octets.hashCode()
+    override fun toString(): String = "Blank($segment, ${octets.size} bytes)"
 }
 
 /** A resolved triple term. Within the read package this name stands for it, not for `kotlin.Triple`. */
@@ -190,9 +198,12 @@ fun compareOrderKeys(left: OrderKey, right: OrderKey): Int {
 
 /** Returns the dictionary-order key of a term, or null when its datatype text is not known. */
 fun termOrderKey(term: WireTerm, datatypeText: (Int) -> ByteArray?, depth: Int): OrderKey? =
+    wideOrderKey(term, { datatypeText(it)?.let(::ByteKey) }, depth)?.map { if (it is ByteKey && term !is TypedValueTerm) it.bytes else it }
+
+internal fun wideOrderKey(term: WireTerm, datatypeText: (Int) -> ByteKey?, depth: Int): OrderKey? =
     when (term) {
-        is IriTerm -> listOf(0, term.text)
-        is BlankTerm -> listOf(5, term.label)
+        is IriTerm -> listOf(0, term.octets)
+        is BlankTerm -> listOf(5, term.octets)
         is TripleTerm -> listOf(6, depth, term.subject, term.predicate, term.obj)
         is TypedValueTerm ->
             when (val value = term.value) {
@@ -204,15 +215,15 @@ fun termOrderKey(term: WireTerm, datatypeText: (Int) -> ByteArray?, depth: Int):
                     }
             }
         is LiteralTerm -> {
-            val formValue: ByteArray? =
-                if (term.datatype != null) datatypeText(term.datatype) else requireNotNull(term.language).toByteArray(Charsets.UTF_8)
+            val formValue: ByteKey? =
+                if (term.datatype != null) datatypeText(term.datatype) else requireNotNull(term.languageTag)
             if (formValue == null) {
                 null
             } else {
                 val suffix = listOf(literalForm(term), formValue)
                 when (val lexical = term.lexical) {
                     is ValueReference -> listOf<Any>(2, lexical.digest, lexical.length) + suffix
-                    is InlineText -> listOf<Any>(1, lexical.bytes) + suffix
+                    is InlineText -> listOf<Any>(1, lexical.text) + suffix
                 }
             }
         }
@@ -278,7 +289,8 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
     }
 
     /** Finds a readable blank label defined by this segment. */
-    fun blankId(label: ByteArray): Int? = pool.lookup(Blank(segment, label))
+    fun blankId(label: ByteArray): Int? = blankId(ByteKey(label))
+    internal fun blankId(label: ByteKey): Int? = pool.lookup(Blank(segment, label))
 
     private fun kindAt(termId: Int): ULong? {
         val entry = entries[termId.toLong()]
@@ -301,7 +313,7 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
         return written.getOrPut(key) { written.size }
     }
 
-    private fun datatypeText(termId: Int): ByteArray? = (entries[termId.toLong()]?.wire as? IriTerm)?.text
+    private fun datatypeText(termId: Int): ByteKey? = (entries[termId.toLong()]?.wire as? IriTerm)?.octets
 
     private fun orderKey(term: WireTerm): Pair<OrderKey?, Int?> {
         var depth = 0
@@ -317,43 +329,43 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
             }
             depth += 1
         }
-        return termOrderKey(term, ::datatypeText, depth) to depth
+        return wideOrderKey(term, ::datatypeText, depth) to depth
     }
 
     private fun beyondNext(source: Int): Boolean = BigInteger.valueOf(source.toLong()) >= next
 
     private fun literal(term: LiteralTerm, termId: ULong, values: Map<ValueReference, WireBytes?>): Resolved {
         val lexical = term.lexical
-        val octets = if (lexical is ValueReference) values[lexical] else WireBytes.of((lexical as InlineText).bytes)
+        val octets = if (lexical is ValueReference) values[lexical] else (lexical as InlineText).text.view
         var text: ByteKey? = null
         if (octets != null) {
             text = if (lexical is ValueReference) pool.referenceText(lexical, octets) else validatedText(octets)
             if (text == null) return Resolved(null, TermFinding.ILL_FORMED_TERM)
         }
-        var datatype: String? = null
+        var datatype: Iri? = null
         val declared = term.datatype
         if (declared != null) {
             if (declared.toULong() >= termId) return Resolved(null, TermFinding.FORWARD_REFERENCE)
             if (invalidPosition(declared, listOf(1))) return Resolved(null, TermFinding.POSITION_CONSTRAINT)
             val resolved = resolvedId(declared) ?: return Resolved(null)
-            datatype = (pool.term(resolved) as Iri).text
+            datatype = pool.term(resolved) as Iri
         }
         if (text == null) {
             val reference = lexical as ValueReference
-            if (byReference && values.containsKey(reference)) return Resolved(ByReference(reference, termKind(term), listOf(datatype, term.language, term.direction)))
+            if (byReference && values.containsKey(reference)) return Resolved(ByReference(reference, termKind(term), listOf(datatype, term.languageTag, term.direction)))
             return Resolved(null, null, if (values.containsKey(reference)) null else reference)
         }
         if (datatype != null) return Resolved(TypedLiteral(text, datatype))
-        return Resolved(LanguageLiteral(text, requireNotNull(term.language), term.direction))
+        return Resolved(LanguageLiteral(text, requireNotNull(term.languageTag), term.direction))
     }
 
     private fun resolve(term: WireTerm, termId: ULong, values: Map<ValueReference, WireBytes?>): Resolved =
         when (term) {
             is IriTerm -> {
-                val text = strictUtf8(term.text)
+                val text = validatedText(term.octets.view)
                 if (text == null) Resolved(null, TermFinding.ILL_FORMED_TERM) else Resolved(Iri(text))
             }
-            is BlankTerm -> Resolved(Blank(segment, term.label))
+            is BlankTerm -> Resolved(Blank(segment, term.octets))
             is LiteralTerm -> literal(term, termId, values)
             is TripleTerm -> resolveTriple(term, termId)
             is TypedValueTerm -> {

@@ -192,7 +192,7 @@ class FoldLabellingBudget(
         return LabelledFold(
             result,
             if (missing) null else result.sequence.digest,
-            terms.blankSources.mapValues { result.labels.getValue(ByteKey(it.value)).position },
+            terms.blankKeys.mapValues { result.labels.getValue(it.value).position },
             terms.nodeSources.mapValues { result.labels.getValue(ByteKey(it.value)).position },
             meter.entries.toList(),
         )

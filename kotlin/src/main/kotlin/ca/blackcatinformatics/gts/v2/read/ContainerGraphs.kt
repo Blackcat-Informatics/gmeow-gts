@@ -99,7 +99,7 @@ internal fun ProfileDataset.checkContainerStates(
                 val earlier = stateEntries[name]
                 if (ResolvedBinding(TermRef(terms.ref(o)), blob) !in state.records.bindings || earlier == null ||
                     entry == null || earlier.present != entry.present || earlier.length != entry.length ||
-                    earlier.mediaTypes != entry.mediaTypes || earlier.state == BlobState.INCOMPLETE) failed[17].add(o)
+                    earlier.mediaKeys != entry.mediaKeys || earlier.state == BlobState.INCOMPLETE) failed[17].add(o)
             }
         }
     }

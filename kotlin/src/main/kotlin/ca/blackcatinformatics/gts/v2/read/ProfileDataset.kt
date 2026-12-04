@@ -13,15 +13,21 @@ internal class ProfileDataset(val fold: ContentFold) {
     val visible = fold.visibleDataset
     val statements = visible.lines.filterIsInstance<QuadRow>().filter { it.graph == null }
     private val properties = statements.groupBy { it.subject }.mapValues { (_, rows) ->
-        rows.groupBy({ (fold.terms.term(it.predicate) as Iri).text }, { it.obj })
+        rows.groupBy({ it.predicate }, { it.obj })
     }
     private val incoming by lazy { statements.groupingBy { it.obj }.eachCount() }
     private val bindings by lazy { visible.bindings.groupBy { it.term } }
     private val values by lazy { fold.values.groupBy({ it.first }, { it.second }) }
 
-    fun objects(subject: Int, iri: String): List<Int> = properties[subject]?.get(iri).orEmpty()
+    fun objects(subject: Int, iri: String): List<Int> = properties[subject]?.get(fold.terms.lookup(Iri(iri))).orEmpty()
 
-    fun iri(ref: Int): String? = (fold.terms.term(ref) as? Iri)?.text
+    fun isIri(ref: Int): Boolean = fold.terms.term(ref) is Iri
+    fun matchesIri(ref: Int, iri: String): Boolean = fold.terms.term(ref) == Iri(iri)
+
+    /** Resolve the finite profile vocabulary to term IDs without decoding arbitrary graph names. */
+    fun names(namespace: String, local: Set<String>): Map<Int, String> = buildMap {
+        for (name in local) fold.terms.lookup(Iri(namespace + name))?.let { put(it, name) }
+    }
 
     fun isBlank(ref: Int): Boolean = fold.terms.term(ref) is Blank
 
@@ -40,7 +46,7 @@ internal class ProfileDataset(val fold: ContentFold) {
     fun value(subject: Int, kind: Int): TypedValue? = values[subject]?.firstOrNull { it.kind == kind }
 
     fun text(subject: Int): ByteKey? =
-        (fold.terms.term(subject) as? TypedLiteral)?.takeIf { it.datatype == XSD_NS + "string" }?.lexical
+        (fold.terms.term(subject) as? TypedLiteral)?.takeIf { it.datatypeIri == Iri(XSD_NS + "string") }?.lexical
 
     fun octets(subject: Int): WireBytes? = value(subject, 5)?.octetView()
 }

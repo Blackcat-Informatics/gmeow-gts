@@ -3,11 +3,15 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.EncodedBytes
 import ca.blackcatinformatics.gts.WireBytes
 
 import java.io.OutputStream
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
+
+/** A validated UTF-8 field carried as CBOR text. */
+internal class Utf8Field(val octets: ByteKey)
 
 /**
  * The deterministic encoding of the typed results (P1). A value is an unsigned or signed integer
@@ -51,7 +55,7 @@ object CborOut {
         }
     }
 
-    private fun write(out: OutputStream, value: Any?) {
+    internal fun write(out: OutputStream, value: Any?) {
         when (value) {
             is Boolean -> out.write(if (value) 0xf5 else 0xf4)
             is ULong -> head(out, 0, value)
@@ -60,10 +64,8 @@ object CborOut {
             is Long -> signed(out, value)
             is BigInteger ->
                 if (value.signum() >= 0) head(out, 0, value.toLong().toULong()) else head(out, 1, (-1L - value.toLong()).toULong())
-            is WireBytes -> {
-                head(out, 2, value.size.toULong())
-                if (out is EncodedBytes) out.append(value) else value.forEachChunk(0, value.size, out::write)
-            }
+            is WireBytes -> writeString(out, 2, value)
+            is Utf8Field -> writeString(out, 3, value.octets.view)
             is ByteArray -> {
                 head(out, 2, value.size.toULong())
                 out.write(value)
@@ -73,12 +75,24 @@ object CborOut {
                 head(out, 3, bytes.size.toULong())
                 out.write(bytes)
             }
+            is BlobMediaList -> {
+                head(out, 4, value.keys.size.toULong())
+                for (key in value.keys) writeString(out, 3, key.view)
+            }
+            is BlobMedia -> {
+                write(out, value.key?.let { listOf(2, Utf8Field(it)) } ?: listOf(1))
+            }
             is List<*> -> {
                 head(out, 4, value.size.toULong())
                 for (element in value) write(out, element)
             }
             else -> throw IllegalArgumentException("not a typed result value: ${value?.javaClass}")
         }
+    }
+
+    private fun writeString(out: OutputStream, major: Int, value: WireBytes) {
+        head(out, major, value.size.toULong())
+        if (out is EncodedBytes) out.append(value) else value.forEachChunk(0, value.size, out::write)
     }
 
     private fun signed(out: OutputStream, value: Long) {

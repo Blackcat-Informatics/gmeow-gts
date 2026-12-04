@@ -31,7 +31,7 @@ class CanonicalGraph(
     fun frames(): Sequence<EncodedFrame> =
         sequence {
             var first = 0
-            var used = 0
+            var used = 0L
             for ((index, term) in terms.withIndex()) {
                 val weight = 8 + termTextLength(term)
                 if (index > first && used + weight > TERMS_FRAME_BYTES) {
@@ -58,15 +58,15 @@ class CanonicalGraph(
 
 private fun termsFrame(terms: List<WireTerm>, base: Int): EncodedFrame {
     val encoded = encodeTermsRecord(terms, base.toULong(), RESTART_GROUP, canonical = true)
-    return EncodedFrame(1uL, encoded.content, encoded.payload)
+    return EncodedFrame(1uL, encoded.content, encoded.payloadView)
 }
 
-private fun termTextLength(term: WireTerm): Int =
+private fun termTextLength(term: WireTerm): Long =
     when {
-        term is IriTerm -> term.text.size
-        term is BlankTerm -> term.label.size
-        term is LiteralTerm && term.lexical is InlineText -> term.lexical.bytes.size
-        term is TypedValueTerm && term.value is TypedValue -> CborOut.encode(valueRecord(term.value)).size
+        term is IriTerm -> term.octets.size
+        term is BlankTerm -> term.octets.size
+        term is LiteralTerm && term.lexical is InlineText -> term.lexical.text.size
+        term is TypedValueTerm && term.value is TypedValue -> CborOut.encodeView(valueRecord(term.value)).size
         else -> 0
     }
 
@@ -110,7 +110,7 @@ private fun reference(octets: WireBytes, values: MutableMap<ByteString, ValueRef
 private fun literal(
     term: Term,
     value: TypedValue?,
-    iris: Map<String, Int>,
+    iris: Map<ByteKey, Int>,
     stored: MutableMap<ByteString, ValueReference>,
 ): WireTerm {
     if (value != null) {
@@ -124,9 +124,9 @@ private fun literal(
     val lexicalText = if (term is TypedLiteral) term.lexical else (term as LanguageLiteral).lexical
     val lexical = lexicalText.view
     val text: Lexical = if (lexical.size >= LITERAL_REF_BYTES) reference(lexical, stored) else InlineText(lexical.toByteArray())
-    if (term is TypedLiteral) return LiteralTerm(text, datatype = iris.getValue(term.datatype))
+    if (term is TypedLiteral) return LiteralTerm(text, datatype = iris.getValue(term.datatypeIri.octets))
     val language = term as LanguageLiteral
-    return LiteralTerm(text, language = language.language, direction = language.direction)
+    return LiteralTerm.withLanguage(text, language.languageTag, language.direction)
 }
 
 private fun tripleLayers(terms: Map<Int, Term>): Map<Int, List<Pair<Int, Triple>>> {
@@ -146,8 +146,6 @@ private fun tripleLayers(terms: Map<Int, Term>): Map<Int, List<Pair<Int, Triple>
 
 private class Scalar(val key: OrderKey, val ref: Int, val wire: WireTerm)
 
-private fun utf8Order(left: String, right: String): Int = compareByteArrays(left.toByteArray(Charsets.UTF_8), right.toByteArray(Charsets.UTF_8))
-
 /** Builds dictionary and row frames using positions or the stored blank names. */
 fun canonicalGraph(
     pool: TermPool,
@@ -161,29 +159,29 @@ fun canonicalGraph(
     for ((ref, value) in values) typedValues[ref] = value
     val terms = dictionaryTerms(pool, originalRows, records, typedValues.keys)
 
-    val iriNames = HashSet<String>()
-    for (term in terms.values) if (term is Iri) iriNames.add(term.text)
-    for ((ref, term) in terms) if (term is TypedLiteral && ref !in typedValues) iriNames.add(term.datatype)
-    val iris = LinkedHashMap<String, Int>()
-    for ((ident, text) in iriNames.sortedWith(::utf8Order).withIndex()) iris[text] = ident
-    val iriText = HashMap<Int, ByteArray>()
-    for ((text, ident) in iris) iriText[ident] = text.toByteArray(Charsets.UTF_8)
+    val iriNames = HashSet<ByteKey>()
+    for (term in terms.values) if (term is Iri) iriNames.add(term.octets)
+    for ((ref, term) in terms) if (term is TypedLiteral && ref !in typedValues) iriNames.add(term.datatypeIri.octets)
+    val iris = LinkedHashMap<ByteKey, Int>()
+    for ((ident, text) in iriNames.sorted().withIndex()) iris[text] = ident
+    val iriText = HashMap<Int, ByteKey>()
+    for ((text, ident) in iris) iriText[ident] = text
     val ordered = ArrayList<WireTerm>()
     for (ident in 0 until iris.size) ordered.add(IriTerm(iriText.getValue(ident)))
     val ids = HashMap<Int, Int>()
-    for ((ref, term) in terms) if (term is Iri) ids[ref] = iris.getValue(term.text)
+    for ((ref, term) in terms) if (term is Iri) ids[ref] = iris.getValue(term.octets)
     val stored = LinkedHashMap<ByteString, ValueReference>()
     val scalars = ArrayList<Scalar>()
     for ((ref, term) in terms) {
         val wire: WireTerm =
             if (term is Blank) {
-                BlankTerm(if (blankPositions == null) term.label else CborOut.encode(blankPositions.getValue(ref)))
+                BlankTerm(if (blankPositions == null) term.octets else ByteKey(CborOut.encode(blankPositions.getValue(ref))))
             } else if (term is TypedLiteral || term is LanguageLiteral) {
                 literal(term, typedValues[ref], iris, stored)
             } else {
                 continue
             }
-        scalars.add(Scalar(requireNotNull(termOrderKey(wire, { iriText[it] }, 0)), ref, wire))
+        scalars.add(Scalar(requireNotNull(wideOrderKey(wire, { iriText[it] }, 0)), ref, wire))
     }
     for (scalar in scalars.sortedWith { left, right -> compareOrderKeys(left.key, right.key) }) {
         ids[scalar.ref] = ordered.size

@@ -111,7 +111,7 @@ private class LeafResolver(private val pool: TermPool, private val scope: Record
     private fun blank(pair: BlankPair, ordinal: Int): ResolvedLeaf {
         for (holder in scope.holders[pair.frame] ?: emptyList()) {
             if (holder != ordinal) {
-                val node = scope.dictionaries.getValue(holder).blankId(pair.label.bytes)
+                val node = scope.dictionaries.getValue(holder).blankId(ByteKey(pair.label.view))
                 return if (node == null) ground(GroundBlank(pair)) else TermRef(node)
             }
         }

@@ -4,7 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.WireBytes
-import ca.blackcatinformatics.gts.foldSummaryJson
+import ca.blackcatinformatics.gts.foldSummaryBytes
 import ca.blackcatinformatics.gts.read as readFirstGeneration
 
 /**
@@ -12,7 +12,7 @@ import ca.blackcatinformatics.gts.read as readFirstGeneration
  * of the first-generation fold of the whole input, as UTF-8 text. A `first_and_second` reader hands the whole
  * input to this reader and returns its result unchanged; this generation does not read it.
  */
-fun firstGenerationResult(data: ByteArray): ByteArray = firstGenerationResult(WireBytes.of(data))
+fun firstGenerationResult(data: ByteArray): ByteArray = firstGenerationResult(WireBytes.of(data)).toByteArray()
 
-internal fun firstGenerationResult(data: WireBytes): ByteArray =
-    foldSummaryJson(readFirstGeneration(data)).toByteArray(Charsets.UTF_8)
+internal fun firstGenerationResult(data: WireBytes): WireBytes =
+    foldSummaryBytes(readFirstGeneration(data))

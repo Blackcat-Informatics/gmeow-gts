@@ -100,8 +100,8 @@ class WireBytes private constructor(
 
     fun copyOfRange(start: Long, end: Long): ByteArray = slice(start, end).toByteArray()
 
-    /** Orders bytes lexicographically, comparing the contiguous pieces at each position. */
-    fun compareTo(other: WireBytes): Int {
+    /** Counts shared leading octets, skipping complete spans borrowed from the same array. */
+    fun commonPrefix(other: WireBytes): Long {
         val shared = minOf(size, other.size)
         var position = 0L
         while (position < shared) {
@@ -117,12 +117,41 @@ class WireBytes private constructor(
             val fromA = leftPart.offset + a
             val fromB = rightPart.offset + b
             if (leftPart.data !== rightPart.data || fromA != fromB) {
-                val cmp = java.util.Arrays.compareUnsigned(leftPart.data, fromA, fromA + length, rightPart.data, fromB, fromB + length)
-                if (cmp != 0) return cmp
+                val mismatch = java.util.Arrays.mismatch(leftPart.data, fromA, fromA + length, rightPart.data, fromB, fromB + length)
+                if (mismatch >= 0) return position + mismatch
             }
             position += length
         }
-        return size.compareTo(other.size)
+        return shared
+    }
+
+    /** Orders bytes lexicographically, comparing contiguous pieces at each position. */
+    fun compareTo(other: WireBytes): Int {
+        val prefix = commonPrefix(other)
+        if (prefix == minOf(size, other.size)) return size.compareTo(other.size)
+        return (get(prefix).toInt() and 255) - (other[prefix].toInt() and 255)
+    }
+
+    /** Array-compatible hash. Reuse the polynomial of consecutive shared spans during this call. */
+    internal fun contentHashCode(): Int {
+        var last: ByteArray? = null
+        var lastOffset = 0
+        var lastCount = 0
+        var multiplier = 1
+        var contribution = 0
+        var hash = 1
+        forEachChunk(0, size) { bytes, offset, count ->
+            if (bytes !== last || offset != lastOffset || count != lastCount) {
+                multiplier = powerOf31(count)
+                contribution = 0
+                for (i in offset until offset + count) contribution = 31 * contribution + bytes[i]
+                last = bytes
+                lastOffset = offset
+                lastCount = count
+            }
+            hash = hash * multiplier + contribution
+        }
+        return hash
     }
 
     /** Copies an already bounded field into its JVM array representation. */
@@ -135,4 +164,16 @@ class WireBytes private constructor(
         }
         return bytes
     }
+}
+
+internal fun powerOf31(exponent: Int): Int {
+    var remaining = exponent
+    var factor = 31
+    var result = 1
+    while (remaining > 0) {
+        if (remaining and 1 == 1) result *= factor
+        factor *= factor
+        remaining = remaining ushr 1
+    }
+    return result
 }

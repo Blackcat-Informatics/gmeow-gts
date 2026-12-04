@@ -3,8 +3,6 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
-import ca.blackcatinformatics.gts.ByteString
-
 /** Judge the labelling level of a GTS v2 canonical claim (P7 section 4.6). */
 
 /** A readable blank dictionary entry and its terms frame's item position. */
@@ -115,15 +113,15 @@ private fun preservesFold(images: ImageMap, fold: CanonicalFold): Boolean {
 
 private fun labelDifference(fold: CanonicalFold, positions: Map<Int, Int>, dictionary: Iterable<BlankOrigin>): LabellingDifference? {
     val pool = fold.pool
-    val stored = HashMap<ByteString, Int?>()
+    val stored = HashMap<ByteKey, Int?>()
     for (ref in positions.keys) {
         val blank = pool.term(ref)
         check(blank is Blank)
-        val label = ByteString(blank.label)
+        val label = blank.octets
         stored[label] = if (label in stored) null else ref
     }
     val images = LinkedHashMap<Int, Int?>()
-    for ((ref, position) in positions) images[ref] = stored[ByteString(CborOut.encode(position))]
+    for ((ref, position) in positions) images[ref] = stored[ByteKey(CborOut.encode(position))]
     val moved = images.filter { (ref, image) -> image != ref }.keys
     if (moved.isEmpty()) return null
     val defined = HashMap<Int, Int>()
