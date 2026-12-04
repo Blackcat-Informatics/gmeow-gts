@@ -9,8 +9,12 @@ state: delivered
 bindings:
   code:
     - gmeow_gts::v2::signature::composite_strict
+    - gmeow_gts::v2::reader::read_wire_with_work
+    - gmeow_gts::v2::reader::SignatureStage
+    - gmeow_gts::v2::reader::WireWorkStop
   tests:
     - gmeow_gts::test_crate::v2_wire_reader::honest_composite_signatures_are_valid
+    - gmeow_gts::test_crate::v2_wire_reader::wire_signature_credit_uses_raw_offers_and_stops_before_verification
     - gmeow_gts::test_crate::v2_wire_reader::retired_signature_code_is_malformed_even_in_a_newer_registry
     - gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half
     - gmeow_gts::test_crate::v2_wire_reader::the_classical_half_of_a_composite_key_alone_does_not_hold_the_composite_key
@@ -29,6 +33,9 @@ depends:
 A composite signature joins a post-quantum half and a classical half over one subject. A verifier accepts it only when both halves verify for the named composite key and that subject.
 
 ## Contract
+
+**Cryptographic credit bounds verification.** The wire reader admits held keys before generation dispatch. It charges each offered entry, orders the list and derives each distinct composite key identifier once. After framing, the reader charges each eligible signature before constructing its subject. Exhaustion returns the failed stage. Observing cancellation returns the cancellation variant. Either stop replaces all wire observations.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::wire_signature_credit_uses_raw_offers_and_stops_before_verification -->
 
 **Ordinary signatures require the composite algorithm.** A correctly signed frame with the matching held composite key verifies.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::honest_composite_signatures_are_valid -->
@@ -81,5 +88,6 @@ The `composite-halves-two-keys` and `composite-halves-two-subjects` vectors subs
 | `gmeow_gts::test_crate::v2_wire_reader::honest_composite_signatures_are_valid` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::retired_signature_code_is_malformed_even_in_a_newer_registry` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::the_classical_half_of_a_composite_key_alone_does_not_hold_the_composite_key` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_wire_reader::wire_signature_credit_uses_raw_offers_and_stops_before_verification` | test | [Contract](#contract) |
 | `gmeow_gts::v2::reader::read_wire_with_keys` | doctest | [Usage](#usage) |
 <!-- raf:generated:end -->

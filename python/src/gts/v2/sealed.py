@@ -13,10 +13,9 @@ A sealed frame that is not opened gives an opaque reason and counts in
 `unopened_sealed`. The findings of P8 3.4 that the opening produces
 (`segment_key_not_held`, `unwrap_failed`, `key_conflict`, `seal_failed`, and
 `exceeds_capacity` with `failed_openings`, and the inner payload findings of 7.2 step
-9) are returned in `OpenedSegment.findings`. Not implemented, and so refused rather
-than folded: an inner payload with a codec other than `zstd`, and the inner types
-`sealed_members` (10) and `snapshot` (11). A sealing input that is not valid raises
-`SealingInputRefused`.
+9) are returned in `SegmentOpening.findings`. The fold checks the layout of opened
+member indexes and compares their claims on whole reads. A sealing input that fails
+validation raises `SealingInputRefused`.
 """
 
 from __future__ import annotations
@@ -24,7 +23,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import io
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -57,7 +55,6 @@ from .budget import (
     primitive_charge,
 )
 from .frame import Frame, _payload_digest, _registry_code
-from .items import DamagedRegion, Item
 from .payload import PayloadBudget, PayloadCheck
 from .reader import WireFrame, WireSegment
 from .sealed_members import MemberIndex
@@ -281,29 +278,6 @@ class SealedFinding:
     subject: tuple[int, int] | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class OpenedSegment:
-    """What the opening of one segment gives to the fold (P8 6.7, 7.2)."""
-
-    # The inner frame of each sealed frame that opened, keyed by the sealed frame's
-    # position.
-    inner: dict[int, WireFrame] = field(default_factory=dict)
-    # The positions of the keys frames that the table applies.
-    applied_keys: frozenset[int] = frozenset()
-    # The opaque reason of each sealed frame that did not open.
-    reasons: dict[int, SealedReason] = field(default_factory=dict)
-    # The findings of the opening, in the order that the steps produced them.
-    findings: tuple[SealedFinding, ...] = ()
-    # The payload check of each sealed frame whose opening changed its payload state
-    # (P8 7.2 steps 6, 7 and 9), keyed by position. A frame not listed keeps its own.
-    payloads: dict[int, PayloadCheck] = field(default_factory=dict)
-    # Each sealed member index that opened (P8 8.3), keyed by position; None when its
-    # content or payload fails P8-43, so its layout is not judged.
-    members: dict[int, MemberIndex | None] = field(default_factory=dict)
-    # Keys frames for which P8-61 needs the following nontransparent item.
-    layout_keys: frozenset[int] = frozenset()
-
-
 def _derive(segment_key: bytes) -> tuple[bytes, bytes]:
     """Return `K_aead` and `K_commit` (P8 5): HKDF-SHA256 with salt `0^32`."""
 
@@ -326,20 +300,6 @@ def _padme(length: int) -> int:
     shift = exponent - exponent.bit_length()
     quantum = 1 << shift
     return -(-length // quantum) * quantum
-
-
-def sealed_key_index(frame: WireFrame) -> int | None:
-    """
-    Return the `key_index` of a sealed frame, read from its envelope alone (P8 6.1).
-    """
-    envelope = frame.envelope
-    if frame.frame_type != SEALED_FRAME or not isinstance(envelope, Frame):
-        return None
-    decoder = _Decoder(envelope.content, 0, WireError)
-    try:
-        return decoder.uint() if decoder.array() else None
-    except WireError:
-        return None
 
 
 def _uint(value: object) -> bool:
@@ -439,8 +399,6 @@ def _judge_keys(
     envelope = frame.envelope
     if not isinstance(envelope, Frame) or frame.link.state == "broken":
         return None
-    if frame.transparent or envelope.critical:  # P8-6
-        return _refused("forbidden_combination")
     if frame.payload.state != "verified" or frame.payload.decoded is None:
         return None
     if envelope.storage is not None:  # P8-12
@@ -468,7 +426,7 @@ def _judge_keys(
     # frame earlier in the segment is under it.
     if len(keys) != 1 or index in sealed_indexes:
         return _refused("unordered_or_repeated")
-    if following is None or sealed_key_index(following) != index:
+    if following is None or following.sealed_key_index != index:
         return _KeysVerdict(reason="unordered_or_repeated", needs_following=True)
     key_id, cipher, context = keys[0]
     admitted, reasons = _judge_recipients(rows, key_id, key_indexes, sealed_indexes)
@@ -488,7 +446,7 @@ def _under_each_entry(frames: tuple[WireFrame, ...]) -> dict[int, tuple[int, int
     """
     under: dict[int, tuple[int, int]] = {}
     for frame in frames:
-        index = sealed_key_index(frame)
+        index = frame.sealed_key_index
         if index is None:
             continue
         first, count = under.get(index, (frame.position, 0))
@@ -497,7 +455,7 @@ def _under_each_entry(frames: tuple[WireFrame, ...]) -> dict[int, tuple[int, int
 
 
 @dataclass(slots=True)
-class _Opening:
+class SegmentOpening:
     """The state of the opening of one segment: its key table, caches and findings."""
 
     header: bytes
@@ -506,7 +464,8 @@ class _Opening:
     failed_openings: dict[bytes, int]
     decoded_limit: int
     payload_budget: PayloadBudget
-    items: tuple[Item | DamagedRegion, ...]
+    segment: WireSegment
+    newer: bool
     # The first sealed frame under each key index and the number of those frames.
     under: dict[int, tuple[int, int]]
     table: list[_KeyEntry] = field(default_factory=list)
@@ -515,10 +474,78 @@ class _Opening:
     findings: list[SealedFinding] = field(default_factory=list)
     payloads: dict[int, PayloadCheck] = field(default_factory=dict)
 
+    sealed_indexes: set[int] = field(default_factory=set)
+    applied_keys: set[int] = field(default_factory=set)
+    layout_keys: set[int] = field(default_factory=set)
+    inner: dict[int, WireFrame] = field(default_factory=dict)
+    members: dict[int, MemberIndex | None] = field(default_factory=dict)
+    reasons: dict[int, SealedReason] = field(default_factory=dict)
+
     def span(self, position: int) -> tuple[int, int]:
         """Return the offset and the length of the item at `position`."""
-        item = self.items[position]
+        item = self.segment.items[position]
         return item.offset, item.end - item.offset
+
+    def judge(self, at: int, frame: WireFrame, ordinal: int) -> None:
+        """Apply P8 to one frame admitted by the content fold (P7 R11)."""
+        position = frame.position
+        if frame.frame_type == KEYS_FRAME:
+            # Only ordinary keys frames look ahead, over disjoint transparent runs.
+            following = (
+                None if frame.transparent else _following_item(self.segment.frames, at)
+            )
+            verdict = _judge_keys(
+                frame,
+                self.key_indexes,
+                self.sealed_indexes,
+                following,
+                self.newer,
+            )
+            if verdict is None:
+                return
+            if verdict.needs_following:
+                self.layout_keys.add(position)
+            if (
+                verdict.reason is not None
+            ):  # P8-13: one finding, the frame is not applied
+                self.findings.append(
+                    SealedFinding(
+                        position, "malformed_value", verdict.reason, None,
+                        *self.span(position),
+                    )
+                )  # fmt: skip
+                return
+            for reason in verdict.recipient_reasons:  # P8 9.3: one per entry
+                self.findings.append(
+                    SealedFinding(
+                        position, "malformed_value", reason, None,
+                        *self.span(position),
+                    )
+                )  # fmt: skip
+            if verdict.entry is not None:
+                self.key_indexes[verdict.entry.key_id] = len(self.table)
+                self.table.append(verdict.entry)
+                self.applied_keys.add(position)
+            return
+        if frame.frame_type != SEALED_FRAME:
+            return
+        index = frame.sealed_key_index
+        if index is not None:
+            self.sealed_indexes.add(index)
+        if frame.transparent or frame.link.state == "broken":
+            return  # P8 7.2 step 1: not judged, not opened, no opening counted
+        if not isinstance(frame.envelope, Frame):
+            self.reasons[position] = "malformed"
+            return
+        opened = _open_sealed(frame, ordinal, self)
+        if isinstance(opened, WireFrame):
+            self.inner[position] = opened
+        elif isinstance(opened, _MemberOpened):
+            self.members[position] = opened.index
+            if opened.index is None:
+                self.reasons[position] = "malformed"
+        else:
+            self.reasons[position] = opened
 
 
 @dataclass(frozen=True, slots=True)
@@ -543,7 +570,7 @@ def _following_item(frames: tuple[WireFrame, ...], at: int) -> WireFrame | None:
     return None
 
 
-def open_segment(
+def begin_opening(
     segment: WireSegment,
     *,
     budget: WorkBudget,
@@ -551,128 +578,30 @@ def open_segment(
     failed_openings: dict[bytes, int],
     payload_budget: PayloadBudget,
     decoded_bytes_per_frame: int,
-    _reader_registry: int = 2,
-    after_frame: Callable[[WireFrame], None] | None = None,
-) -> OpenedSegment:
-    """
-    Apply the keys frames of a segment and open its sealed frames (P8 4.3, 7.2).
-
-    The debits are made in the order of the segment's frames: the unwrap of each
-    admitted recipient entry (tag 1) before the first sealed frame under its key entry,
-    and the opening (tag 2) of each sealed frame before its decryption.
-    `failed_openings` counts, per segment key and within one read, the openings that end
-    at step 6 or 7 (P8-37). `payload_budget` is the read's decoded total, charged by the
-    inner payloads in reader order (P1 5.4, step 1). `decoded_bytes_per_frame` is the
-    decoded size limit that the payload check of an inner payload is judged against.
-    Forward access uses `after_frame` for the signature step at the same item boundary.
-    """
+    reader_registry: int,
+) -> SegmentOpening:
+    """Index the sealed envelopes. Key resolution begins at an admitted use (P8 9.4)."""
     opener = segment.opener.value
-    if isinstance(opener, WireError) or opener.identifier is None:
-        return OpenedSegment()
-    # A segment read at registry 1 opens no sealed frame (P8 7.2).
-    if min(opener.header.registry_version, _reader_registry) < 2:
-        if after_frame is not None:
-            for frame in segment.frames:
-                after_frame(frame)
-        return OpenedSegment()
-    frames = segment.frames
-    state = _Opening(
+    assert not isinstance(opener, WireError) and opener.identifier is not None
+    return SegmentOpening(
         header=opener.identifier,
         sealing=sealing,
         budget=budget,
         failed_openings=failed_openings,
         decoded_limit=decoded_bytes_per_frame,
         payload_budget=payload_budget,
-        items=segment.items,
-        under=_under_each_entry(frames),
-    )
-    sealed_indexes: set[int] = set()
-    applied: set[int] = set()
-    layout_keys: set[int] = set()
-    inner: dict[int, WireFrame] = {}
-    reasons: dict[int, SealedReason] = {}
-    members: dict[int, MemberIndex | None] = {}
-
-    def judge(at: int, frame: WireFrame, this_ordinal: int) -> None:
-        position = frame.position
-        if frame.frame_type == KEYS_FRAME:
-            # Only ordinary keys frames look ahead, over disjoint transparent runs.
-            following = None if frame.transparent else _following_item(frames, at)
-            verdict = _judge_keys(
-                frame,
-                state.key_indexes,
-                sealed_indexes,
-                following,
-                opener.header.registry_version > _reader_registry,
-            )
-            if verdict is None:
-                return
-            if verdict.needs_following:
-                layout_keys.add(position)
-            if (
-                verdict.reason is not None
-            ):  # P8-13: one finding, the frame is not applied
-                state.findings.append(
-                    SealedFinding(
-                        position, "malformed_value", verdict.reason, None,
-                        *state.span(position),
-                    )
-                )  # fmt: skip
-                return
-            for reason in verdict.recipient_reasons:  # P8 9.3: one per entry
-                state.findings.append(
-                    SealedFinding(
-                        position, "malformed_value", reason, None,
-                        *state.span(position),
-                    )
-                )  # fmt: skip
-            if verdict.entry is not None:
-                state.key_indexes[verdict.entry.key_id] = len(state.table)
-                state.table.append(verdict.entry)
-                applied.add(position)
-            return
-        if frame.frame_type != SEALED_FRAME:
-            return
-        index = sealed_key_index(frame)
-        if index is not None:
-            sealed_indexes.add(index)
-        if frame.transparent or frame.link.state == "broken":
-            return  # P8 7.2 step 1: not judged, not opened, no opening counted
-        if not isinstance(frame.envelope, Frame):
-            reasons[position] = "malformed"
-            return
-        opened = _open_sealed(frame, this_ordinal, state)
-        if isinstance(opened, WireFrame):
-            inner[position] = opened
-        elif isinstance(opened, _MemberOpened):
-            members[position] = opened.index
-            if opened.index is None:
-                reasons[position] = "malformed"
-        else:
-            reasons[position] = opened
-
-    ordinal = 0
-    for at, frame in enumerate(frames):
-        judge(at, frame, ordinal)
-        if after_frame is not None:
-            after_frame(frame)
-        if not frame.transparent and frame.link.effective_identifier is not None:
-            ordinal += 1
-    return OpenedSegment(
-        inner,
-        frozenset(applied),
-        reasons,
-        tuple(state.findings),
-        state.payloads,
-        members,
-        frozenset(layout_keys),
+        segment=segment,
+        newer=opener.header.registry_version > reader_registry,
+        under=_under_each_entry(segment.frames)
+        if min(opener.header.registry_version, reader_registry) >= 2
+        else {},
     )
 
 
 def _open_sealed(
     frame: WireFrame,
     ordinal: int,
-    state: _Opening,
+    state: SegmentOpening,
 ) -> WireFrame | _MemberOpened | SealedReason:
     """
     Run steps 2 to 9 of P8 7.2 for one sealed frame; return its inner frame or reason.
@@ -747,7 +676,7 @@ def _open_sealed(
     return _inner(frame, plain, state, ordinal, key_index)
 
 
-def _malformed(frame: WireFrame, state: _Opening, reason: str) -> SealedReason:
+def _malformed(frame: WireFrame, state: SegmentOpening, reason: str) -> SealedReason:
     """Report a `malformed_value` of `reason` for a sealed frame; return `malformed`."""
     state.findings.append(
         SealedFinding(
@@ -761,18 +690,18 @@ def _malformed(frame: WireFrame, state: _Opening, reason: str) -> SealedReason:
     return "malformed"
 
 
-def _damaged_payload(state: _Opening, position: int) -> SealedReason:
+def _damaged_payload(state: SegmentOpening, position: int) -> SealedReason:
     """Give the sealed frame at `position` the payload state `damaged` (P8 7.2)."""
     state.payloads[position] = PayloadCheck("damaged", None)
     return "damaged"
 
 
-def _count_failed_opening(state: _Opening, segment_key: bytes) -> None:
+def _count_failed_opening(state: SegmentOpening, segment_key: bytes) -> None:
     """Count one opening that ended at step 6 or 7 under the segment key (P8-37)."""
     state.failed_openings[segment_key] = state.failed_openings.get(segment_key, 0) + 1
 
 
-def _resolve_entry(state: _Opening, index: int) -> bytes | None:
+def _resolve_entry(state: SegmentOpening, index: int) -> bytes | None:
     """
     Resolve the segment key of a key entry once for the read (P8 9.4) and report it.
 
@@ -850,7 +779,7 @@ def _resolve(
     return _Resolution(segment_key, "key", failures)
 
 
-def _damaged(frame: WireFrame, state: _Opening, reason: str) -> SealedReason:
+def _damaged(frame: WireFrame, state: SegmentOpening, reason: str) -> SealedReason:
     """Report a `damaged_frame` of an inner payload (P8 7.2 step 9)."""
     state.findings.append(
         SealedFinding(
@@ -864,7 +793,7 @@ def _damaged(frame: WireFrame, state: _Opening, reason: str) -> SealedReason:
     return _damaged_payload(state, frame.position)
 
 
-def _codec_refused(frame: WireFrame, state: _Opening) -> SealedReason:
+def _codec_refused(frame: WireFrame, state: SegmentOpening) -> SealedReason:
     """Report a `codec_constraint` of the inner payload and return `malformed`."""
     state.findings.append(
         SealedFinding(
@@ -881,7 +810,7 @@ def _codec_refused(frame: WireFrame, state: _Opening) -> SealedReason:
 
 def _inner_payload(
     frame: WireFrame,
-    state: _Opening,
+    state: SegmentOpening,
     payload: bytes,
     length: int,
     digest: bytes,
@@ -985,7 +914,9 @@ def _sealed_storage(storage: object) -> tuple[int | None, str | None]:
     return None, "unregistered_value"
 
 
-def _member_malformed(frame: WireFrame, state: _Opening, reason: str) -> _MemberOpened:
+def _member_malformed(
+    frame: WireFrame, state: SegmentOpening, reason: str
+) -> _MemberOpened:
     """Report a `malformed_value` of a sealed member index's P8-43 and give no index."""
     _malformed(frame, state, reason)
     return _MemberOpened(None)
@@ -993,7 +924,7 @@ def _member_malformed(frame: WireFrame, state: _Opening, reason: str) -> _Member
 
 def _member_index(
     frame: WireFrame,
-    state: _Opening,
+    state: SegmentOpening,
     ordinal: int,
     key_index: int,
     content: object,
@@ -1065,7 +996,7 @@ class _MemberOpened:
 def _inner(
     frame: WireFrame,
     plain: bytes,
-    state: _Opening,
+    state: SegmentOpening,
     ordinal: int,
     key_index: int,
 ) -> WireFrame | _MemberOpened | SealedReason:
