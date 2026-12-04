@@ -131,6 +131,8 @@ class WireRead:
     # ended the read (P1 6.3a); the first item of the input is refused through
     # `opening.decision`.
     depth_refusal: int | None = None
+    # True even when the last allowed item ends exactly at EOF (P7 3.8).
+    item_limit_reached: bool = False
 
 
 @dataclass(slots=True)
@@ -248,8 +250,12 @@ class _ItemWalk:
         self._held: deque[_Boundary] = deque()
 
     @property
+    def item_limit_reached(self) -> bool:
+        return self._count == self._limit
+
+    @property
     def stopped_at(self) -> int | None:
-        if self._count == self._limit and self._offset < len(self._input):
+        if self.item_limit_reached and self._offset < len(self._input):
             return self._offset
         return None
 
@@ -513,6 +519,7 @@ def read_wire(
             opening,
             payload_budget=budget,
             item_limit_offset=0 if opening.decision == "item_count" else None,
+            item_limit_reached=walk.item_limit_reached,
         )
 
     segments: list[WireSegment] = []
@@ -629,4 +636,5 @@ def read_wire(
         repaired,
         reader_registry=registry_version,
         depth_refusal=depth_refusal,
+        item_limit_reached=walk.item_limit_reached,
     )

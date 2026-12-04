@@ -14,9 +14,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .reader import WireSegment
+    from collections.abc import Iterator
 
-from .frame import Frame
+    from .reader import WireFrame, WireSegment
+
 from .framing import ItemFramingError, item_end
 from .items import DamagedRegion
 from .resync import RESYNC_MAX
@@ -72,6 +73,9 @@ class ArrivalCollector:
 
     items: dict[tuple[int, int], list[PendingItem]] = field(default_factory=dict)
     segments: tuple[WireSegment, ...] = ()
+    # Keys frames whose decision needs the next nontransparent item (P8-61).
+    layout_keys: set[tuple[int, int]] = field(default_factory=set)
+    item_limit_reached: bool = False
     # The bytes that the listing reads: the input up to its item boundary (P7 3.8).
     data: bytes = b""
 
@@ -113,7 +117,7 @@ def plain_item(ordinal: int, position: int, item: PendingItem) -> list[object]:
 def listing(collector: ArrivalCollector) -> list[list[object]]:
     """Return the arrival listing of a read, in order of delivery (P7 3.8).
 
-    The frames of each segment are taken in ascending position. An ordinary frame with
+    The frames of each segment are taken in delivery order. An ordinary frame with
     an effective identifier gives its item of kind `frame` first. A frame whose link
     state is `linked` or `healed` gives the items the fold recorded for it, in ascending
     `index` and, for one `index`, in ascending code of kind.
@@ -125,17 +129,14 @@ def listing(collector: ArrivalCollector) -> list[list[object]]:
             # The items after a lost framing are held until its run is decided (P7 3.8).
             continue
         pending = _pending_position(segment)
-        read_until = _unread_from(segment)
-        for frame in sorted(segment.frames, key=lambda f: f.position):
+        for frame in _delivery_frames(collector, ordinal, segment):
             if frame.position == pending:
                 continue
-            if read_until is not None and frame.position >= read_until:
-                break
             position = frame.position
             items: list[PendingItem] = []
             if (
                 not frame.transparent
-                and isinstance(frame.envelope, Frame)
+                and frame.link.effective_identifier is not None
                 and frame.link.state in ("linked", "healed")
             ):
                 items.append(PendingItem(position, "frame", 0, "folded"))
@@ -169,16 +170,38 @@ def _pending_position(segment: WireSegment) -> int | None:
     return None
 
 
-def _unread_from(segment: WireSegment) -> int | None:
-    """Return the position of the first damaged region of a segment, if any (P7 3.7).
-
-    Under `forward` the items after bytes that cannot be delimited are not read: no
-    parity frame resumes the read there (P7 3.7, FIELDS BY ACCESS).
-    """
+def _delivery_frames(
+    collector: ArrivalCollector, ordinal: int, segment: WireSegment
+) -> Iterator[WireFrame]:
+    """Release each keys frame at the boundary that decides its layout (P7 3.8)."""
+    frames = iter(segment.frames)
+    frame = next(frames, None)
+    waiting = None
     for position, item in enumerate(segment.items):
         if isinstance(item, DamagedRegion):
-            return position
-    return None
+            # A lost delimiter decides a waiting keys frame without delivering it.
+            return
+        current = None
+        if frame is not None and frame.position == position:
+            current, frame = frame, next(frames, None)
+        if waiting is not None and (current is None or not current.transparent):
+            yield waiting
+            waiting = None
+        if current is not None:
+            if (ordinal, position) in collector.layout_keys:
+                waiting = current
+            else:
+                yield current
+    if waiting is None:
+        return
+    # The opener of the next segment and a limit reached at the keys frame's
+    # own end decide it. Declaring the end of input supplies no witness.
+    if segment.framing_failure is None and (
+        ordinal + 1 < len(collector.segments)
+        or collector.item_limit_reached
+        and waiting.position == len(segment.items) - 1
+    ):
+        yield waiting
 
 
 def _run_decided(

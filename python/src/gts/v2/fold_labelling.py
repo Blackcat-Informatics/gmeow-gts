@@ -12,7 +12,6 @@ from ._labelling_budget import label_budgeted
 from ._labelling_result import LabellingResult
 from .blobs import BlobSet
 from .budget import (
-    CANONICAL_CHECK,
     OWN_FOLD_LABELLING,
     UINT_MAX,
     WorkBudget,
@@ -114,17 +113,6 @@ class FoldLabellingBudget:
         )
         self.used_weight = 0
         self._weight_refused = False
-        self._canonical: list[LabelledFold] = []
-
-    def defer_canonical(self, labelled: LabelledFold) -> None:
-        """Keep an own fold whose canonical check ran, to be debited in its phase."""
-        self._canonical.append(labelled)
-
-    def flush_canonical(self) -> None:
-        """Debit the L1 run of each canonical check, in segment order (P7 3.x)."""
-        pending, self._canonical = self._canonical, []
-        for labelled in pending:
-            self.budget.labelling(CANONICAL_CHECK).replay(labelled.debits)
 
     def check_size(self, folded_size: int) -> None:
         """Use the folded-frame counts before forming the union of resolved lines."""
