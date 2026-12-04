@@ -281,7 +281,10 @@ private class Folder(
 
     private fun hMeta(payload: CborValue?) {
         val entries = (payload as? CborMap)?.value ?: return
-        for ((key, value) in entries) graph.setMeta(key as? CborText ?: CborText(key.toString()), value)
+        for ((key, value) in entries) {
+            val spelling = key as? CborText ?: CborText(buildList { appendCborSpelling(key) })
+            graph.setMeta(spelling, value)
+        }
     }
 
     private fun hSuppress(payload: CborValue?) {
@@ -580,13 +583,16 @@ private class SegmentFold(item: CborValue, private val indexOffset: Int) {
         if (storedHeaderId == null || storedHeaderId != ByteString(headerId(header))) {
             graph.diagnostics += Diagnostic("DamagedFrame", "header self-hash mismatch", indexOffset)
         }
-        if (header.getTextKey("gts").knownText(MAGIC) == null || header.getTextKey("v").asInt() != VERSION) {
-            graph.diagnostics +=
-                Diagnostic(
-                    "DamagedFrame",
-                    "unsupported header magic/version ${header.getTextKey("gts")}/${header.getTextKey("v")}",
-                    indexOffset,
-                )
+        val magic = header.getTextKey("gts")
+        val version = header.getTextKey("v")
+        if (magic.knownText(MAGIC) == null || version.asInt() != VERSION) {
+            val detail = CborText(buildList {
+                add("unsupported header magic/version ")
+                appendCborSpelling(magic)
+                add("/")
+                appendCborSpelling(version)
+            })
+            graph.diagnostics += Diagnostic("DamagedFrame", detail, indexOffset)
         }
     }
 

@@ -14,6 +14,45 @@ import kotlin.test.assertTrue
 
 class FirstGenerationResultTest {
     @Test
+    fun malformedHeaderAndMetadataKeepTheKotlinSpellingAcrossWideBinaryAndTextFields() {
+        val count = 8192
+        val block = 1 shl 18
+        fun repeated(unit: ByteArray, tail: ByteArray) = WireBytes.of(List(count) { unit } + listOf(tail))
+        fun utf8(text: String) = WireBytes.of(text.encodeToByteArray())
+        val octets = CborBytes(ByteString(repeated(ByteArray(block) { 0xfe.toByte() }, byteArrayOf(0xfe.toByte()))))
+        val letters = repeated(ByteArray(block) { 'z'.code.toByte() }, byteArrayOf(122))
+        val wrongMagic = CborTag(42, cborArray(cborMap(text("k") to octets), decodeText(letters)))
+        val header = cborMap(text("v") to uint(1), text("gts") to wrongMagic)
+        // Independent deterministic CBOR and BLAKE3, including the full binary metadata key.
+        val last = "87553854af5cc4291a9d70ba5c053178bf8f0116b3c51c4517178bb399770ac3"
+        val frame = cborMap(
+            text("t") to text("meta"), text("prev") to bytes(byteArrayOf()), text("id") to bytes(parseHex(last)),
+            text("d") to cborMap(uint(23) to CborBool(false), octets to uint(7)),
+        )
+        val wire = EncodedBytes().apply {
+            encodeInto(this, CborTag(SELF_DESCRIBE_TAG, header))
+            encodeInto(this, frame)
+        }.finish()
+        val graph = read(wire)
+        assertEquals(listOf("DamagedFrame", "DamagedFrame"), graph.diagnostics.map { it.code })
+        assertEquals(Diagnostic("DamagedFrame", "header self-hash mismatch", 0), graph.diagnostics.first())
+        val hex = repeated("fe".repeat(block).encodeToByteArray(), "fe".encodeToByteArray())
+        val key = WireBytes.join(listOf(utf8("CborBytes(value=h'"), hex, utf8("')")))
+        val diagnostic = WireBytes.join(listOf(
+            utf8("unsupported header magic/version CborTag(tag=42, value=CborArray(value=[CborMap(value=[(CborText(value=k), "),
+            key, utf8(")]), CborText(value="), letters, utf8(")]))/CborUInt(value=1)"),
+        ))
+        assertEquals(0, graph.diagnostics.last().detailText.utf8.compareTo(diagnostic))
+        val stored = graph.storedMeta.single { it.value == uint(7) }
+        assertEquals(0, stored.key.utf8.compareTo(key))
+        assertEquals(MetaEntry("CborUInt(value=23)", CborBool(false)), graph.segmentMeta.single().first())
+        val result = readFile(wire, ContentCapacity(), ReadInputs()) as ReadOutcome.Read
+        val summary = """{"blobs":{},"diagnostics":["DamagedFrame","DamagedFrame"],"mode":"default","nquads":[],"opaque_reasons":[],""" +
+            """"profiles":["generic"],"quads":0,"segment_heads":["$last"],"segments":1,"streamable":[{"claimed":false,"covered":0,"tail":0}],"suppressions":0,"terms":0}"""
+        kotlin.test.assertContentEquals(byteArrayOf(0x82.toByte(), 1) + encode(bytes(summary.encodeToByteArray())), result.fileEncoding)
+    }
+
+    @Test
     fun damagedOpaqueAndSegmentHeadHaveIndependentMutableArrays() {
         val header = Writer()
         val frame = cborMap(text("t") to text("quads"), text("d") to cborArray(), text("prev") to bytes(header.head()), text("id") to bytes(byteArrayOf(42)))
