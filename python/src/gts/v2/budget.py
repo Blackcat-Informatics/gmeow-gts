@@ -125,7 +125,8 @@ class WorkBudget:
     ``cancelled`` is the caller's signal: it is observed immediately before every
     debit and at every stage boundary. ``relabel`` maps the stage tag of a
     labelling run to the tag that the debit carries (the converter of P9 debits its
-    runs at tags 7 and 8). ``record`` keeps every debit in ``ledger``.
+    runs at tags 7 and 8). ``record`` keeps the positive charges in ``ledger`` for
+    evaluating credit thresholds. The labelling meter retains zero debits for replay.
     """
 
     def __init__(
@@ -179,8 +180,7 @@ class LabellingMeter:
 
     def debit(self, item: str, units: int) -> None:
         self.budget.debit(LABELLING, self.stage, item, units)
-        if units:
-            self.entries.append((item, units))
+        self.entries.append((item, units))
 
     def replay(self, entries: Iterable[tuple[str, int]]) -> None:
         """Debit the entries of an earlier run of the same input, in order."""
@@ -195,8 +195,7 @@ class Recorder:
         self.entries: list[tuple[str, int]] = []
 
     def debit(self, item: str, units: int) -> None:
-        if units:
-            self.entries.append((item, units))
+        self.entries.append((item, units))
 
 
 def first_refusal(

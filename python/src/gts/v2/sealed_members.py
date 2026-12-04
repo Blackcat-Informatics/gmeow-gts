@@ -82,7 +82,9 @@ class _KeyState:
     has_unresolved: bool = False
 
 
-def judge_member_indexes(frames: Sequence[FrameView]) -> MemberJudgement:
+def judge_member_indexes(
+    frames: Sequence[FrameView], *, check_claims: bool
+) -> MemberJudgement:
     """Judge the member indexes of a segment whose frames are given in segment order.
 
     The layout of each member index is judged first (P8-62), then, for each key index
@@ -114,6 +116,8 @@ def judge_member_indexes(frames: Sequence[FrameView]) -> MemberJudgement:
             # A member index that fails P8-43 has no layout to judge and no state.
             _judge_layout(frame, neighbour, unattributed, state, judgement)
         neighbour = frame
+    if not check_claims:  # Forward access judges only the layout at R11 (P7 3.7).
+        return judgement
     for key_index, state in keys.items():
         if state.has_unresolved:
             continue
