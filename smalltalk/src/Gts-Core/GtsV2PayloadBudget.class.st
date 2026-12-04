@@ -113,12 +113,23 @@ GtsV2PayloadBudget >> admitResync [
 
 { #category : #validation }
 GtsV2PayloadBudget >> admit: length stored: storedSize content: contentSize signatures: signaturesSize [
+	exhausted ifTrue: [ ^ self chargeDecoded: length ].
+	storedSize > storedLimit ifTrue: [ ^ self unchecked: 'stored_size' count: storedSize ].
+	contentSize > storedLimit ifTrue: [ ^ self unchecked: 'stored_size' count: contentSize ].
+	signaturesSize > storedLimit ifTrue: [ ^ self unchecked: 'stored_size' count: signaturesSize ].
+	^ self admitDecoded: length
+]
+
+{ #category : #validation }
+GtsV2PayloadBudget >> admitDecoded: length [
+	"P8 7.2 step 9 checks the inner decoded size before the shared total. Stored lengths belong to the container."
+	length > frameLimit ifTrue: [ ^ self unchecked: 'decoded_size' count: length ].
+	^ self chargeDecoded: length
+]
+
+{ #category : #private }
+GtsV2PayloadBudget >> chargeDecoded: length [
 	| sum |
-	exhausted ifFalse: [
-		storedSize > storedLimit ifTrue: [ ^ self unchecked: 'stored_size' count: storedSize ].
-		contentSize > storedLimit ifTrue: [ ^ self unchecked: 'stored_size' count: contentSize ].
-		signaturesSize > storedLimit ifTrue: [ ^ self unchecked: 'stored_size' count: signaturesSize ].
-		length > frameLimit ifTrue: [ ^ self unchecked: 'decoded_size' count: length ] ].
 	sum := total + length.
 	(exhausted or: [ sum > readLimit ]) ifTrue: [
 		exhausted := true.

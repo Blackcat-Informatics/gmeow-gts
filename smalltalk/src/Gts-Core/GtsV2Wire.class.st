@@ -281,9 +281,23 @@ GtsV2Wire >> eventsDo: aBlock decodedWhen: predicate unprotectedTailsDo: report 
 
 { #category : #enumerating }
 GtsV2Wire >> eventsDo: aBlock decodedWhen: predicate unprotectedTailsDo: report repairing: plan [
-	| pending pendingOffsets predecessor closing parity deliver flush budget refusalAfter pendingRefusal heldForParity emit finishSegment releaseHeld detached lastOrdinary |
-	format = #v2 ifFalse: [ ^ self ].
+	self eventsDo: aBlock decodedWhen: predicate unprotectedTailsDo: report repairing: plan budget: initialBudget copy
+]
+
+{ #category : #enumerating }
+GtsV2Wire >> payloadBudgetAfterEventsDo: aBlock decodedWhen: predicate [
+	"The content phase continues from the total after all wire payloads, candidate scans and repairs."
+	| budget |
 	budget := initialBudget copy.
+	self eventsDo: aBlock decodedWhen: predicate unprotectedTailsDo: [ :offset :length | ]
+		repairing: (GtsV2ParityRepair on: bytes keepingCopy: false) budget: budget.
+	^ budget
+]
+
+{ #category : #private }
+GtsV2Wire >> eventsDo: aBlock decodedWhen: predicate unprotectedTailsDo: report repairing: plan budget: budget [
+	| pending pendingOffsets predecessor closing parity deliver flush refusalAfter pendingRefusal heldForParity emit finishSegment releaseHeld detached lastOrdinary |
+	format = #v2 ifFalse: [ ^ self ].
 	closing := GtsV2ClosingChecks on: walker.
 	parity := GtsV2ParityChecks on: bytes repairing: plan.
 	detached := false.
