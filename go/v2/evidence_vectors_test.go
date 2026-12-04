@@ -37,7 +37,11 @@ type evidenceVectorCase struct {
 				KeyID      string `json:"key_id"`
 				SegmentKey string `json:"segment_key"`
 			} `json:"segment_keys"`
-			RecipientKeys []json.RawMessage `json:"recipient_keys"`
+			RecipientKeys []struct {
+				Suite          uint64 `json:"suite"`
+				RecipientKeyID string `json:"recipient_key_id"`
+				Seed           string `json:"seed"`
+			} `json:"recipient_keys"`
 		} `json:"sealing_input"`
 	} `json:"read"`
 }
@@ -61,8 +65,7 @@ func decodeKey(t *testing.T, text string, into []byte) {
 	copy(into, decoded)
 }
 
-// sealingInput decodes the sealing_input that a case reads with. A recipient key
-// is refused: Go opens sealed frames with segment keys only.
+// sealingInput decodes the direct keys and recipient seeds of the corpus case.
 func (c evidenceVectorCase) sealingInput(t *testing.T) SealingInput {
 	t.Helper()
 	var input SealingInput
@@ -70,8 +73,11 @@ func (c evidenceVectorCase) sealingInput(t *testing.T) SealingInput {
 	if given == nil {
 		return input
 	}
-	if len(given.RecipientKeys) != 0 {
-		t.Fatalf("case holds %d recipient keys, which the Go reader does not support", len(given.RecipientKeys))
+	for _, entry := range given.RecipientKeys {
+		key := RecipientKey{Suite: entry.Suite}
+		decodeKey(t, entry.RecipientKeyID, key.RecipientKeyID[:])
+		decodeKey(t, entry.Seed, key.Seed[:])
+		input.RecipientKeys = append(input.RecipientKeys, key)
 	}
 	for _, entry := range given.SegmentKeys {
 		var key SegmentKey

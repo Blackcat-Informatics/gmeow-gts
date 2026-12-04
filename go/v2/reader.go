@@ -190,7 +190,7 @@ func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPay
 	if !work.boundary() {
 		return WireResult{Stopped: work.stopped}
 	}
-	if capacity.RegistryVersion < 2 && len(inputs.Sealing.SegmentKeys) != 0 {
+	if capacity.RegistryVersion < 2 && (len(inputs.Sealing.SegmentKeys) != 0 || len(inputs.Sealing.RecipientKeys) != 0) {
 		return WireResult{Refused: ErrSealingRegistry}
 	}
 	if !work.admitFixed(len(inputs.TrustedKeys), 34) {
@@ -204,19 +204,15 @@ func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPay
 	if work.stopped != nil {
 		return WireResult{Stopped: work.stopped}
 	}
-	var direct map[[32]byte][32]byte
+	var keys sealKeys
 	if capacity.RegistryVersion >= 2 {
-		if !work.admitFixed(len(inputs.Sealing.SegmentKeys), 69) {
+		var refused *SealingInputRefused
+		keys, refused = work.admitSealing(inputs.Sealing)
+		if work.stopped != nil {
 			return WireResult{Stopped: work.stopped}
 		}
-		var refused *SealingInputRefused
-		direct, refused = inputs.Sealing.segmentKeyIndex()
 		if refused != nil {
 			return WireResult{Refused: refused}
-		}
-		// This API has no recipient key input. Its empty list still has an ordering debit.
-		if !work.admitFixed(0, 0) {
-			return WireResult{Stopped: work.stopped}
 		}
 	}
 	if !work.boundary() {
@@ -228,7 +224,7 @@ func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPay
 		return WireResult{Stopped: work.stopped}
 	}
 	result.trusted = trusted
-	if retainPayload && (len(direct) != 0 || slices.ContainsFunc(result.Segments, func(s Segment) bool {
+	if retainPayload && (capacity.RegistryVersion >= 2 || slices.ContainsFunc(result.Segments, func(s Segment) bool {
 		return s.Opener.ID != nil && s.Opener.Profile == EvidenceProfile
 	})) {
 		failed := make(map[[32]byte]int)
@@ -237,7 +233,7 @@ func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPay
 				return WireResult{Stopped: work.stopped}
 			}
 			segment := &result.Segments[index]
-			segment.foldedSuppressItems = segment.foldedSuppress(direct, &payloads, failed, &work)
+			segment.foldedSuppressItems = segment.foldedSuppress(keys, &payloads, failed, &work)
 			if work.stopped != nil {
 				return WireResult{Stopped: work.stopped}
 			}

@@ -8,6 +8,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
+	"math"
 	"math/bits"
 )
 
@@ -37,31 +38,40 @@ type SegmentKey struct {
 	Key   [32]byte
 }
 
-// SealingInput is the reader's key input for sealing (P8 section 4.4), reduced
-// to its segment_keys. Recipient keys, which unwrap a segment key from a
-// recipient entry (P8 section 9), are not supported: a key entry is resolved
-// only by SegmentKeys, and a sealed frame under an entry that SegmentKeys does
-// not list stays unopened, as for a reader that holds no key for it.
+// SealingInput supplies direct segment keys and recipient decapsulation seeds (P8 section 4.4).
 type SealingInput struct {
-	SegmentKeys []SegmentKey
+	SegmentKeys   []SegmentKey
+	RecipientKeys []RecipientKey
 }
 
-// Validate applies the first rule of P8 section 4.4: no two entries of
-// SegmentKeys have one key identifier. It returns an error that names the
-// zero-based index of the first entry that repeats an earlier one.
+// RecipientKey holds a recipient's suite, public-key identifier and decapsulation seed.
+type RecipientKey struct {
+	Suite          uint64
+	RecipientKeyID [32]byte
+	Seed           [32]byte
+}
+
+// Validate checks both lists and returns the first refusal in caller order.
 func (in SealingInput) Validate() error {
-	_, refused := in.segmentKeyIndex()
+	work := wireSignatureBudget{remaining: math.MaxUint64}
+	_, refused := work.admitSealing(in)
+	if work.stopped != nil {
+		return work.stopped
+	}
 	if refused != nil {
 		return refused
 	}
 	return nil
 }
 
-// SealingInputRefused reports the first duplicate direct key at its caller index.
-type SealingInputRefused struct{ Index int }
+// SealingInputRefused gives the P8 interface outcome and the index in the offending list.
+type SealingInputRefused struct {
+	Reason Reason
+	Index  int
+}
 
 func (e *SealingInputRefused) Error() string {
-	return fmt.Sprintf("sealing input refused: duplicate_segment_key at index %d", e.Index)
+	return fmt.Sprintf("sealing input refused: %s at index %d", e.Reason, e.Index)
 }
 
 func (in SealingInput) segmentKeyIndex() (map[[32]byte][32]byte, *SealingInputRefused) {
@@ -71,7 +81,7 @@ func (in SealingInput) segmentKeyIndex() (map[[32]byte][32]byte, *SealingInputRe
 	keys := make(map[[32]byte][32]byte, len(in.SegmentKeys))
 	for i, entry := range in.SegmentKeys {
 		if _, exists := keys[entry.KeyID]; exists {
-			return nil, &SealingInputRefused{Index: i}
+			return nil, &SealingInputRefused{Reason: DuplicateSegmentKey, Index: i}
 		}
 		keys[entry.KeyID] = entry.Key
 	}
@@ -80,9 +90,13 @@ func (in SealingInput) segmentKeyIndex() (map[[32]byte][32]byte, *SealingInputRe
 
 // keyEntry is an entry of the key table of a segment (P8 section 4.3).
 type keyEntry struct {
-	id      [32]byte
-	cipher  uint64
-	context []byte
+	id         [32]byte
+	cipher     uint64
+	context    []byte
+	recipients []recipientEntry
+	resolved   bool
+	held       bool
+	key        [32]byte
 }
 
 // sealedFields reads the envelope fields of a sealed frame that name its place
@@ -106,118 +120,13 @@ func sealedKeyIndex(item Item) (uint64, bool) {
 	if frame == nil || frame.Type != sealedType {
 		return 0, false
 	}
-	keyIndex, _, _, ok := sealedFields(frame.Content)
-	return keyIndex, ok
-}
-
-// keysEntry judges the keys frame at item index i against P8 sections 4.2 and
-// 4.3 and returns the key entry it adds to table, or false when the frame is
-// not applied. The recipient entries of the frame are grammar-checked and not
-// tried (SealingInput holds no recipient keys).
-func (s Segment) keysEntry(i int, table []keyEntry) (keyEntry, bool) {
-	frame := s.Items[i].Frame
-	if frame.Critical || frame.Transparent || frame.Malformed != "" || !frame.storedPlain ||
-		(frame.Link != Linked && frame.Link != Healed) || frame.Payload.State != Verified {
-		return keyEntry{}, false
+	head, reason := typedHead(frame.Content, 4)
+	if reason != "" || head.value == 0 {
+		return 0, false
 	}
-	counts, reason := array(frame.Content, 2)
-	if reason != "" {
-		return keyEntry{}, false
-	}
-	entryCount, first := uintValue(counts.next())
-	recipientCount, second := uintValue(counts.next())
-	if first != "" || second != "" || entryCount+recipientCount < 1 || entryCount+recipientCount < entryCount {
-		return keyEntry{}, false
-	}
-	decoded := frame.Payload.Decoded
-	if end, reason := itemEnd(decoded, 0); reason != "" || end != len(decoded) {
-		return keyEntry{}, false
-	}
-	payload, reason := array(decoded, 2)
-	if reason != "" {
-		return keyEntry{}, false
-	}
-	entries, recipients := payload.next(), payload.next()
-	entryHead, first := typedHead(entries, 4)
-	recipientHead, second := typedHead(recipients, 4)
-	if first != "" || second != "" || entryHead.value != entryCount || recipientHead.value != recipientCount {
-		return keyEntry{}, false
-	}
-	// The layout of P8-58 and P8-61: exactly one key entry.
-	if entryCount != 1 {
-		return keyEntry{}, false
-	}
-	entryList := itemValues{remaining: entries[entryHead.end:]}
-	entry, ok := s.keyEntryOf(entryList.next())
-	if !ok {
-		return keyEntry{}, false
-	}
-	list := itemValues{remaining: recipients[recipientHead.end:]}
-	for range recipientCount {
-		if !recipientEntryWellFormed(list.next()) {
-			return keyEntry{}, false
-		}
-	}
-	for _, existing := range table {
-		if existing.id == entry.id {
-			return keyEntry{}, false
-		}
-	}
-	return entry, s.layoutHolds(i, uint64(len(table)))
-}
-
-func (s Segment) keyEntryOf(item []byte) (keyEntry, bool) {
-	fields, reason := array(item, 3)
-	if reason != "" {
-		return keyEntry{}, false
-	}
-	id, first := byteValue(fields.next(), 32)
-	cipher, second := uintValue(fields.next())
-	context, third := byteValue(fields.next(), -1)
-	if first != "" || second != "" || third != "" || len(context) > maxKeyContext ||
-		(s.Opener.Registry <= 2 && cipher != sealingCipher) {
-		return keyEntry{}, false
-	}
-	entry := keyEntry{cipher: cipher, context: context}
-	copy(entry.id[:], id)
-	return entry, true
-}
-
-// recipientEntryWellFormed checks the typed grammar of a recipient_entry (P8
-// section 4.2).
-func recipientEntryWellFormed(item []byte) bool {
-	fields, reason := array(item, 5)
-	if reason != "" {
-		return false
-	}
-	_, first := uintValue(fields.next())
-	_, second := byteValue(fields.next(), 32)
-	_, third := byteValue(fields.next(), 32)
-	_, fourth := byteValue(fields.next(), -1)
-	_, fifth := byteValue(fields.next(), -1)
-	return first == "" && second == "" && third == "" && fourth == "" && fifth == ""
-}
-
-// layoutHolds judges P8-61 for the keys frame at index i whose entry takes key
-// index n: the next item that is not a transparent frame is a sealed frame with
-// key_index n, and no earlier sealed frame has it.
-func (s Segment) layoutHolds(i int, n uint64) bool {
-	next := i + 1
-	for next < len(s.Items) && s.Items[next].Frame != nil && s.Items[next].Frame.Transparent {
-		next++
-	}
-	if next == len(s.Items) {
-		return false
-	}
-	if index, ok := sealedKeyIndex(s.Items[next]); !ok || index != n {
-		return false
-	}
-	for _, earlier := range s.Items[:i] {
-		if index, ok := sealedKeyIndex(earlier); ok && index == n {
-			return false
-		}
-	}
-	return true
+	fields := itemValues{remaining: frame.Content[head.end:]}
+	index, reason := uintValue(fields.next())
+	return index, reason == ""
 }
 
 // keySchedule derives K_aead and K_commit from a segment key (P8 section 5).
@@ -360,7 +269,7 @@ func (inner sealedInner) innerPayload(budget *payloadBudget) ([]byte, bool) {
 // its inner suppress frame, is one the reader does not know gives
 // unsupported_critical (P8-33, P2-59, P2-62). failed counts, per segment key and within the read, the
 // openings that ended at step 6 or 7 (P8-37); it is updated.
-func (s Segment) openSuppress(i int, ordinal uint64, table []keyEntry, keys map[[32]byte][32]byte, payloads *payloadBudget, failed map[[32]byte]int, work *wireSignatureBudget) (opened, stops bool) {
+func (s Segment) openSuppress(i int, ordinal uint64, table *segmentKeyTable, keys sealKeys, payloads *payloadBudget, failed map[[32]byte]int, work *wireSignatureBudget) (opened, stops bool) {
 	frame := s.Items[i].Frame
 	// Step 1: the container checks need no key, and a sealed frame is critical.
 	if !frame.Critical || frame.Transparent || frame.Malformed != "" ||
@@ -369,7 +278,7 @@ func (s Segment) openSuppress(i int, ordinal uint64, table []keyEntry, keys map[
 	}
 	// Step 2: the clear content (P8-19 to P8-22).
 	keyIndex, claimed, sv, ok := sealedFields(frame.Content)
-	if !ok || !frame.storedPlain || keyIndex >= uint64(len(table)) || claimed != ordinal {
+	if !ok || !frame.storedPlain || keyIndex >= uint64(len(table.entries)) || claimed != ordinal {
 		return false, false
 	}
 	ciphertext := frame.Payload.Decoded
@@ -377,14 +286,22 @@ func (s Segment) openSuppress(i int, ordinal uint64, table []keyEntry, keys map[
 		return false, false
 	}
 	// Step 3: the key.
-	entry := table[keyIndex]
-	if entry.cipher != sealingCipher {
+	entry := &table.entries[keyIndex]
+	if !entry.resolved {
+		resolution := entry.resolve(*s.Opener.ID, keys, work)
+		if work.stopped != nil {
+			return false, false
+		}
+		use := table.uses[keyIndex]
+		if resolution.Status == KeyNotHeld {
+			resolution.SealedFrames = use.count
+		}
+		s.Items[use.first].Frame.KeyResolution = &resolution
+	}
+	if !entry.held {
 		return false, false
 	}
-	segmentKey, held := keys[entry.id]
-	if !held {
-		return false, false
-	}
+	segmentKey := entry.key
 	// Step 4: the count of failed openings.
 	if failed[segmentKey] >= maxFailedOpenings {
 		return false, false

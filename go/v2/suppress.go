@@ -305,13 +305,13 @@ func (s Segment) unknownCriticalStop(frame *Frame, reader uint64) bool {
 // the frame and its content pass P3-46, and the fold has not stopped. Sealed
 // frames open only in a segment of registry version 2 or above. failed counts
 // the failed openings of a segment key across the read.
-func (s Segment) foldedSuppress(keys map[[32]byte][32]byte, payloads *payloadBudget, failed map[[32]byte]int, work *wireSignatureBudget) []int {
+func (s Segment) foldedSuppress(keys sealKeys, payloads *payloadBudget, failed map[[32]byte]int, work *wireSignatureBudget) []int {
 	if s.Opener.ID == nil || !s.openerReadable() {
 		return nil
 	}
 	reader := max(uint64(1), payloads.capacity.RegistryVersion)
 	var folded []int
-	var table []keyEntry
+	table := s.keyTable(reader)
 	var ordinal uint64
 	stopped := false
 	for i, item := range s.Items {
@@ -333,9 +333,7 @@ func (s Segment) foldedSuppress(keys map[[32]byte][32]byte, payloads *payloadBud
 				}
 			case s.Opener.Registry < 2 || reader < 2:
 			case frame.Type == keysType:
-				if entry, ok := s.keysEntry(i, table); ok {
-					table = append(table, entry)
-				}
+				table.apply(s, i)
 			case frame.Type == sealedType:
 				opened, stops := s.openSuppress(i, ordinal, table, keys, payloads, failed, work)
 				if work.stopped != nil {
