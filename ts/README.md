@@ -33,6 +33,14 @@ npm install @blackcatinformatics/gmeow-gts
 
 Requires Node.js ≥ 22.16.0.
 
+Use `readWire(bytes, capacity, heldKeys, readerVersion, options)` to check
+ordinary v2 frame signatures in Node.js. Supply public verification keys in
+`heldKeys` and the identifiers you trust in `options.trustedKeys`. Each frame
+reports its signatures in wire order, with their verification status, half-open
+range of covered ordinary positions and authentication decision. A valid
+signature on a commit authenticates only when the commit also passes its prefix
+checks and the signer is trusted.
+
 ---
 
 ## Format and conformance

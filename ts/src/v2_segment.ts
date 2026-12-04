@@ -31,6 +31,7 @@ import {
     checkTypeLength,
     decodeEnvelope,
     FrameError,
+    COMMIT,
     PARITY,
     type Frame,
 } from "./v2_frame.js";
@@ -40,11 +41,8 @@ import {
     type CommitReport,
     type IndexCheck,
 } from "./v2_prefix.js";
-import {
-    verifyAdmittedSignature,
-    type HeldKey,
-    type SignatureResult,
-} from "./v2_signature.js";
+import { verifyAdmittedSignature, type HeldKey } from "./v2_signature.js";
+import type { SignatureResult } from "./v2_read_result.js";
 import {
     WireVerifier,
     WireWorkStopped,
@@ -513,17 +511,46 @@ function verifySignatures(
     verifier: WireVerifier,
     newer: boolean,
 ): void {
+    const commits = segment.commits;
+    const checks = commits && "checks" in commits ? commits.checks : [];
+    let commitIndex = 0;
+    let ordinary = 0n;
+    let first = 0n;
     for (const frame of segment.frames) {
+        const commit = checks[commitIndex];
+        const checkedCommit = commit?.position === frame.position;
+        if (checkedCommit) commitIndex++;
+        if (frame.transparent) continue;
+        const identifier = frame.link.effectiveIdentifier;
+        if (identifier === undefined) {
+            first = ordinary;
+            continue;
+        }
+        if (frame.detached) first = ordinary;
         const item = segment.items[frame.position];
-        const identifier = frame.transparent
-            ? undefined
-            : frame.link.effectiveIdentifier;
-        if (identifier === undefined) continue;
         const records = signatureRecords(data, item, frame, newer, storedLimit);
-        if (records === undefined) continue;
-        frame.signatures = records.map((record) =>
-            verifyAdmittedSignature(record, h0, identifier, verifier),
-        );
+        const linked = frame.link.state !== "broken";
+        const validCarrier =
+            frame.frameType !== COMMIT || (checkedCommit && commit.valid);
+        frame.signatures = (records ?? []).map((record) => {
+            const result = verifyAdmittedSignature(
+                record,
+                h0,
+                identifier,
+                verifier,
+            );
+            const covered = linked && result.status === "valid";
+            return {
+                ...result,
+                reason: result.reason,
+                coverageFirst: covered ? first : ordinary,
+                coverageEnd: covered ? ordinary + 1n : ordinary,
+                authenticated:
+                    covered && validCarrier && verifier.trusts(record.keyId),
+            };
+        });
+        ordinary++;
+        if (!linked) first = ordinary;
     }
 }
 

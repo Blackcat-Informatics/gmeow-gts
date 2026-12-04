@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { readWire, type WireRead } from "../src/v2_segment.js";
+import { readWire, type WireRead } from "../src/index.js";
+import { decodeReadResult } from "../src/v2_read_result.js";
 import { COMPOSITE_ALGORITHM, type HeldKey } from "../src/v2_signature.js";
 
 const P6 = new URL("../../../vectors/v2/P6/", import.meta.url);
@@ -65,6 +66,91 @@ test("two records of one key in one frame give two results in order", () => {
         ["valid", undefined],
         ["valid", undefined],
     ]);
+});
+
+test("wire signature coverage and authentication match the P6 frame results", () => {
+    for (const name of [
+        "auth-commit-valid",
+        "auth-commit-bad-count",
+        "auth-commit-bad-root",
+        "auth-commit-malformed",
+        "auth-untrusted",
+        "auth-broken-middle",
+        "auth-later-registry",
+        "auth-payload-damaged",
+        "auth-transparent-never",
+        "auth-two-commits-two-signers",
+        "sig-two-after-detached-frame",
+        "sig-commit-after-detached-frame",
+        "sig-resumed-frame-anchor-true",
+    ]) {
+        const { cases } = JSON.parse(
+            readFileSync(new URL(name + ".json", P6), "utf8"),
+        );
+        for (const entry of cases) {
+            const expected = decodeReadResult(
+                Uint8Array.from(Buffer.from(entry.read_result, "hex")),
+            );
+            assert.ok(expected.file.tag === "second_generation", name);
+            const actual = readWire(
+                bytes(entry.input_file),
+                expected.capacity,
+                expected.inputs.heldKeys,
+                expected.registryVersion,
+                {
+                    trustedKeys: expected.inputs.trustedKeys,
+                    cryptographicUnits: expected.capacity.cryptographicUnits,
+                },
+            );
+            assert.ok("segments" in actual, name);
+            assert.deepEqual(
+                actual.segments.map((s) =>
+                    s.frames.map((f) => [BigInt(f.position), f.signatures]),
+                ),
+                expected.file.segments.map((s) =>
+                    s.frames.map((f) => [f.position, f.signatures]),
+                ),
+                name,
+            );
+        }
+    }
+});
+
+test("trusted identifiers are charged before held keys, including each offered duplicate", () => {
+    const data = bytes("composite-honest.bin");
+    for (const [trustedKeys, cost] of [
+        [[heldKey.keyId], 640n],
+        [[heldKey.keyId, heldKey.keyId], 658n],
+    ] as const) {
+        const read = (cryptographicUnits: bigint) =>
+            readWire(data, undefined, [heldKey], 1n, {
+                trustedKeys,
+                cryptographicUnits,
+            });
+        assert.deepEqual(read(cost - 1n), {
+            kind: "budget",
+            resource: "cryptographic",
+            stage: 5,
+        });
+        const result = read(cost);
+        assert.ok("segments" in result);
+        assert.equal(signatures(result)[0].authenticated, true);
+    }
+    const trustedKeys = [heldKey.keyId, heldKey.keyId];
+    assert.deepEqual(
+        readWire(data, undefined, [], 1n, {
+            trustedKeys,
+            cryptographicUnits: 23n,
+        }),
+        { kind: "budget", resource: "cryptographic", stage: 9 },
+    );
+    const trustedOnly = readWire(data, undefined, [], 1n, {
+        trustedKeys,
+        cryptographicUnits: 24n,
+    });
+    assert.ok("segments" in trustedOnly);
+    assert.equal(signatures(trustedOnly)[0].reason, "key_not_held");
+    assert.equal(signatures(trustedOnly)[0].authenticated, false);
 });
 
 test("a frame that is not signed, or whose key is not held, has no verified signature", () => {
