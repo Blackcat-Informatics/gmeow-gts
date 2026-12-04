@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Capacity accounting and payload checks for GTS v2 (P1 §§3.5, 5.3–5.4)."""
 
+from bisect import bisect_right
+from copy import copy
 from dataclasses import dataclass
 from typing import Literal
 
@@ -89,6 +91,20 @@ class PayloadBudget:
     def total_refused(self) -> bool:
         return self._total_refused
 
+    @property
+    def decoded_total(self) -> int:
+        return self._total_decoded
+
+    def with_prior_inner(self, cumulative: list[int], refused: bool) -> "PayloadBudget":
+        """Apply preceding inner payloads after the current prefix's wire phase."""
+        budget = copy(self)
+        if not budget.total_refused:
+            admitted = bisect_right(cumulative, self._total_limit - self.decoded_total)
+            if admitted:
+                budget._total_decoded += cumulative[admitted - 1]
+            budget._total_refused = refused or admitted < len(cumulative)
+        return budget
+
     def charge_decoded(self, length: int) -> int | None:
         """Charge work against the read total or return the refused count."""
         if type(length) is not int or not 0 <= length <= _UINT_MAX:
@@ -156,13 +172,12 @@ class PayloadBudget:
 
             if length > self._decoded_limit:
                 return PayloadCheck("unchecked", stored, "decoded_size", length)
-        if isinstance(frame, Frame) and frame.frame_type == _SEALED_FRAME_TYPE:
-            # P8 7.2 step 1: the container payload of a sealed frame is its stored
-            # bytes, with no codec run and no charge to the decoded total (step 9).
-            return self._check_sealed(frame, stored)
         refused = self.charge_decoded(length)
         if refused is not None:
             return PayloadCheck("unchecked", stored, "total_decoded", refused)
+        if isinstance(frame, Frame) and frame.frame_type == _SEALED_FRAME_TYPE:
+            # P7-44 counts ciphertext here and its inner payload at P8 step 9.
+            return self._check_sealed(frame, stored)
 
         payload = frame.stored_payload
         storage = frame.storage

@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import codecs
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from copy import copy
 from dataclasses import dataclass, replace
 
@@ -293,6 +293,25 @@ class ResyncScanner:
         if isinstance(candidate, DecodedResync):
             return candidate, probe
         return None
+
+    @property
+    def decoded_total(self) -> int:
+        return self._budget.decoded_total
+
+    def projected_candidates(
+        self, start: int, end: int, boundaries: Sequence[int]
+    ) -> Iterator[tuple[int, DecodedResync, ResyncScanner]]:
+        """Share candidate tests decided by the time the lost item completes."""
+        split = max(start, end - RESYNC_MAX)
+        stable, _ = self.fork(end)
+        accepted = stable.scan(start, split)
+        if isinstance(accepted, ResyncRefusal):
+            return
+        for index, through in enumerate(boundaries):
+            probe, _ = stable.fork(through)
+            candidate = accepted or probe.scan(split, end)
+            if isinstance(candidate, DecodedResync):
+                yield index, candidate, probe
 
     def fork(self, through: int) -> tuple[ResyncScanner, PayloadBudget]:
         probe = copy(self)

@@ -636,7 +636,11 @@ def _open_sealed(
     envelope = frame.envelope
     assert isinstance(envelope, Frame)
     if frame.payload.state != "verified":
-        if frame.payload.state == "unchecked" and frame.payload.reason == "stored_size":
+        if frame.payload.state == "unchecked" and frame.payload.reason in (
+            "stored_size",
+            "decoded_size",
+            "total_decoded",
+        ):
             # P8 7.2 step 1: above the reader's capacity the frame is opaque with
             # `exceeds_capacity`; its finding is the payload check's (P1, step 1).
             return "exceeds_capacity"

@@ -5,7 +5,7 @@
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, cast
 
 from ._content import ContentError, UnknownContentCode, judged
@@ -80,7 +80,15 @@ from .lines import LineFold, LineResult
 from .pack import MemberKind, PackMember
 from .payload import PayloadCheck
 from .range import RangeAccumulator
-from .reader import WireFrame, WireRead, WireSegment, _read_signatures, read_wire
+from .reader import (
+    RecoveryPath,
+    RecoveryStep,
+    WireFrame,
+    WireRead,
+    WireSegment,
+    _read_signatures,
+    read_wire,
+)
 from .rebuild import RefusedRebuild
 from .record_fold import (
     RecordFold,
@@ -1883,6 +1891,14 @@ def _admit_read(
     )
 
 
+@dataclass(slots=True)
+class _PathOpeningState:
+    opened: dict[int, SegmentOpening] = field(default_factory=dict)
+    stopped: set[int] = field(default_factory=set)
+    inner_totals: list[int] = field(default_factory=list)
+    inner_refused: bool = False
+
+
 class _RecoveryWork:
     """Perform and reuse the R11 and R20 work visible in complete recovery prefixes."""
 
@@ -1899,8 +1915,28 @@ class _RecoveryWork:
         self.prefixes = sorted(wire.recovery_prefixes, key=lambda p: p.boundary)
         self.next = 0
         self.exposures: dict[int, list[int]] = {}
+        self.path_openings: dict[RecoveryPath, _PathOpeningState] = {}
+        self.walked_exposures: set[int] = set()
+        primary = sorted({s.opener.item.offset for s in wire.segments})
         for prefix in self.prefixes:
-            self.exposures.setdefault(prefix.opener.offset, []).append(prefix.boundary)
+            offsets = {prefix.opener.offset}
+            if prefix.step is not None:
+                step = prefix.step
+                offsets.update(
+                    step.run.segments[i].opener.item.offset for i, _, _ in step.frames
+                )
+            elif bisect_right(primary, prefix.opener.offset) < bisect_left(
+                primary, prefix.boundary
+            ):
+                # A second primary segment can begin within this exact scope.
+                # Discover its actual outer observation points without retaining
+                # a separate copy of every unresolved source projection.
+                offsets.update(
+                    s.opener.item.offset for s in prefix.read(data).segments if s.frames
+                )
+            self.walked_exposures.update(offsets - {prefix.opener.offset})
+            for offset in offsets:
+                self.exposures.setdefault(offset, []).append(prefix.boundary)
         self.current_exposures: list[int] = []
         # Cache only operations from byte ranges seen in another projection.
         self.starts: list[int] = []
@@ -1935,9 +1971,10 @@ class _RecoveryWork:
 
     def begin_segment(self, ordinal: int, segment: WireSegment) -> None:
         self.following = self.future_openers[ordinal + 1]
+        source = segment.opener.item.offset
         self.current_exposures = (
-            self.exposures.get(segment.opener.item.offset, [])
-            if segment.opener.scanned
+            self.exposures.get(source, [])
+            if segment.opener.scanned or source in self.walked_exposures
             else []
         )
         if self.current_exposures:
@@ -1977,13 +2014,96 @@ class _RecoveryWork:
             and self.prefixes[self.next].boundary <= through
         ):
             self.admitted.budget.boundary()
-            scope = self.prefixes[self.next].read(self.data)
-            self.observe(scope)
+            prefix = self.prefixes[self.next]
+            if prefix.step is None:
+                self.observe(prefix.read(self.data))
+            else:
+                self.observe_step(prefix.step)
             self.next += 1
         floor = min(keep_from, self.future_prefixes[self.next], self.following)
         self.outcomes.release_before(floor)
         self.sealing.openings.release_before(floor)
         self.sealing.resolutions.release_before(floor)
+
+    def observe_step(self, step: RecoveryStep) -> None:
+        state = self.path_openings.setdefault(step.run, _PathOpeningState())
+        admitted = self.admitted
+        payload_budget = step.payload_budget.with_prior_inner(
+            state.inner_totals, state.inner_refused
+        )
+        for ordinal, at, unwitnessed in step.frames:
+            segment = step.run.segments[ordinal]
+            opener = segment.opener.value
+            assert not isinstance(opener, WireError)
+            registry = min(opener.header.registry_version, admitted.registry_version)
+            frame = segment.frames[at]
+            if unwitnessed:
+                assert frame.unwitnessed_link is not None
+                frame = replace(frame, link=frame.unwitnessed_link)
+            if registry < 2 or ordinal in state.stopped:
+                continue
+            opened = state.opened.get(ordinal)
+            if opened is None:
+                opened = begin_opening(
+                    segment,
+                    budget=admitted.budget,
+                    sealing=admitted.sealing,
+                    failed_openings=self.failed_openings,
+                    payload_budget=payload_budget,
+                    decoded_bytes_per_frame=admitted.capacity.decoded_bytes_per_frame,
+                    reader_registry=admitted.registry_version,
+                )
+                opened.replay = self.sealing
+                state.opened[ordinal] = opened
+            opened.payload_budget = payload_budget
+            ordinary = step.run.ordinals[ordinal][at]
+            before = payload_budget.decoded_total
+            opened.judge(at, frame, ordinary)
+            charged = payload_budget.decoded_total - before
+            if charged:
+                previous = state.inner_totals[-1] if state.inner_totals else 0
+                state.inner_totals.append(previous + charged)
+            state.inner_refused |= payload_budget.total_refused
+            inner = opened.inner.pop(frame.position, frame)
+            if _unknown_critical(self.data, segment, inner, registry, opened.newer):
+                state.stopped.add(ordinal)
+            opened.members.pop(frame.position, None)
+
+        for ordinal, at, unwitnessed in step.frames:
+            segment = step.run.segments[ordinal]
+            opener = segment.opener.value
+            assert not isinstance(opener, WireError) and opener.identifier is not None
+            frame = segment.frames[at]
+            if unwitnessed:
+                assert frame.unwitnessed_link is not None
+                frame = replace(frame, link=frame.unwitnessed_link)
+            self.observe_signature(
+                segment,
+                opener.identifier,
+                opener.header.registry_version > admitted.registry_version,
+                frame,
+            )
+        if step.last:
+            del self.path_openings[step.run]
+
+    def observe_signature(
+        self, segment: WireSegment, identifier: bytes, newer: bool, frame: WireFrame
+    ) -> None:
+        subject = frame.link.effective_identifier
+        if subject is None or frame.transparent:
+            return
+        offset = segment.items[frame.position].offset
+        signatures = _read_signatures(
+            self.data,
+            offset,
+            frame,
+            self.admitted.capacity.stored_bytes_per_frame,
+            newer,
+        )
+        if signatures:
+            self.check(
+                segment.opener.item.offset, offset, identifier, subject, signatures
+            )
 
     def observe(self, scope: WireRead) -> None:
         admitted = self.admitted
@@ -2026,25 +2146,7 @@ class _RecoveryWork:
         # which follow segment, frame and record order even after a content stop.
         for segment, identifier, newer in readable:
             for frame in segment.frames:
-                subject = frame.link.effective_identifier
-                if subject is None or frame.transparent:
-                    continue
-                offset = segment.items[frame.position].offset
-                signatures = _read_signatures(
-                    self.data,
-                    offset,
-                    frame,
-                    admitted.capacity.stored_bytes_per_frame,
-                    newer,
-                )
-                if signatures:
-                    self.check(
-                        segment.opener.item.offset,
-                        offset,
-                        identifier,
-                        subject,
-                        signatures,
-                    )
+                self.observe_signature(segment, identifier, newer, frame)
 
 
 def _fold_content(
