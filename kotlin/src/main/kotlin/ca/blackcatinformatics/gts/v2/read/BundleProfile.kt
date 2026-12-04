@@ -36,10 +36,10 @@ internal class BundleTerms(val reportingSegment: Int, val checks: ULong) {
             val name = BlobName(binding.algorithm, binding.digest)
             val entry = entries[name]
             when {
-                entry != null && entry.length > (1uL shl 32) -> failures[2]++
-                entry == null || entry.state == BlobState.EXTERNAL || entry.state == BlobState.INCOMPLETE -> failures[3]++
+                entry != null && entry.length > (1uL shl 32) -> if (checks >= 2uL) failures[2]++
+                entry == null || entry.state == BlobState.EXTERNAL || entry.state == BlobState.INCOMPLETE -> if (checks >= 3uL) failures[3]++
                 entry.state == BlobState.COMPLETE -> {
-                    children[name] = children.getOrDefault(name, 0) + 1
+                    if (checks >= 4uL) children[name] = children.getOrDefault(name, 0) + 1
                     sources[name] = bytes.getValue(name)
                 }
             }
@@ -51,7 +51,7 @@ internal class BundleTerms(val reportingSegment: Int, val checks: ULong) {
             if (name in limited) continue
             val child = nodes[name]
             if (child != null && child.invalid) failures[4] += count
-            else if (child == null || name in overDepth) failures[5] += count
+            else if (checks >= 5uL && (child == null || name in overDepth)) failures[5] += count
         }
         val findings = ProfileFindings(4uL, checks)
         for (check in 1..5) if (failures[check] != 0) findings.report(check, count = failures[check].toULong())
@@ -78,9 +78,11 @@ internal fun bundleNode(read: ContentRead, file: FileResult, capacity: ContentCa
     if (read.fold != null) terms?.add(read.fold)
     val invalid = file.segments.isEmpty() || read.wire.segments.any { it.opener.identifier == null } ||
         file.findings.any { it.code in 8..10 }
-    val limited = file.findings.any { it.code == 20 } || file.segments.any { s ->
-        s.findings.any { it.code == 20 } || s.frames.any { frame -> frame.findings.any { it.code == 20 } }
-    }
+    val limited = checkCount != null && checkCount >= 4uL && (
+        file.findings.any { it.code == 20 } || file.segments.any { s ->
+            s.findings.any { it.code == 20 } || s.frames.any { frame -> frame.findings.any { it.code == 20 } }
+        }
+    )
     return BundleNode(TypedRead.Completed(file, read.admittedKeys), read.usage, terms, invalid, limited)
 }
 
@@ -110,8 +112,8 @@ internal fun readBundle(outer: BundleNode, capacity: ContentCapacity, inputs: Re
         next = HashMap()
         for (name in level.keys.sortedWith(ordering)) {
             if (name in nodes) continue
-            val bytes = checkNotNull(level.getValue(name).bytes())
-            val child = readOneFile(bytes, remaining, nestedInputs)
+            val child = readOneFile(remaining, nestedInputs) { checkNotNull(level.getValue(name).bytes()) }
+            inputs.observeCancellation()
             if (child.read is TypedRead.Stopped) return child.read
             nodes[name] = child
             capacities[name] = remaining
@@ -121,13 +123,15 @@ internal fun readBundle(outer: BundleNode, capacity: ContentCapacity, inputs: Re
         }
         if (next.isEmpty()) break
     }
-    val parents = nodes.entries.filter { !it.value.invalid }.flatMap { (name, node) ->
+    inputs.observeCancellation()
+    val parents = if (terms.checks >= 4uL) nodes.entries.filter { !it.value.invalid }.flatMap { (name, node) ->
         node.terms?.children?.keys.orEmpty().map { child -> child to name }
-    }.groupBy({ it.first }, { it.second })
-    val overDepth = ancestors(parents.keys - nodes.keys, parents)
-    val limited = ancestors(nodes.filterValues { it.capacityLimited }.keys, parents)
+    }.groupBy({ it.first }, { it.second }) else emptyMap()
+    val overDepth = if (terms.checks >= 5uL) ancestors(parents.keys - nodes.keys, parents) else emptySet()
+    val limited = if (terms.checks >= 4uL) ancestors(nodes.filterValues { it.capacityLimited }.keys, parents) else emptySet()
     val declaration = nestedInputs.declaration()
     val nested = nodes.map { (name, node) ->
+        inputs.observeCancellation()
         val (file, keys) = when (val read = node.read) {
             is TypedRead.Completed -> encodeFile(node.terms?.complete(read.file, nodes, overDepth, limited) ?: read.file) to read.keys
             is TypedRead.FirstGeneration -> firstGenerationFile(read.result) to read.keys

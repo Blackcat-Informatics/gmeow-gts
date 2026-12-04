@@ -7,6 +7,11 @@ import ca.blackcatinformatics.gts.ByteString
 import com.github.luben.zstd.Zstd
 import com.github.luben.zstd.ZstdException
 
+/** The first oversized stored element, in the order of P7 and PF-dist. */
+internal fun PayloadFields.oversizedElement(ceiling: ULong): ULong? =
+    listOf(storedPayload.bytes.size, content.bytes.size, encodedSignaturesSize)
+        .firstOrNull { it.toULong() > ceiling }?.toULong()
+
 /** Capacity accounting and payload checks for GTS v2 (P1 sections 3.5, 5.3 and 5.4). */
 
 enum class PayloadState { VERIFIED, UNCHECKED, DAMAGED }
@@ -98,10 +103,8 @@ class PayloadBudget(
     private fun admit(frame: PayloadFields, stored: Boolean?): PayloadCheck? {
         val length = frame.decodedLength
         if (!totalRefused) {
-            for (size in listOf(frame.storedPayload.bytes.size, frame.content.bytes.size, frame.encodedSignaturesSize)) {
-                if (size.toULong() > storedBytesPerFrame) {
-                    return PayloadCheck(PayloadState.UNCHECKED, stored, PayloadReason.STORED_SIZE, size.toULong())
-                }
+            frame.oversizedElement(storedBytesPerFrame)?.let { size ->
+                return PayloadCheck(PayloadState.UNCHECKED, stored, PayloadReason.STORED_SIZE, size)
             }
             if (length > decodedBytesPerFrame) return PayloadCheck(PayloadState.UNCHECKED, stored, PayloadReason.DECODED_SIZE, length)
         }

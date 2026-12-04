@@ -47,51 +47,74 @@ internal fun filesChecks(fold: ContentFold, output: ProfileFindings) {
     val tree = FilePathNode()
     for (entry in entries) {
         val path = objects(entry, "path").singleOrNull()?.let { filePath(data, it) }
-        val validComponents = path?.all { ref ->
-            val bytes = data.octets(ref)
-            bytes != null && bytes.isNotEmpty() &&
-                !(bytes.size <= 2 && bytes.all { it == 0x2e.toByte() })
-        }
         if (path == null) failed[1].add(entry)
-        else if (validComponents == false) failed[2].add(entry)
-        else paths[entry] = path
+        if (!output.includes(2)) continue
+        val validPath = path?.all { ref ->
+            val bytes = data.octets(ref)
+            bytes != null && bytes.isNotEmpty() && !(bytes.size <= 2 && bytes.all { it == 0x2e.toByte() })
+        } == true
+        if (path != null && !validPath) failed[2].add(entry)
+        if (!output.includes(3)) continue
+        val node = if (path != null && validPath) {
+            paths[entry] = path
+            var leaf = tree
+            for (member in path) leaf = leaf.children.getOrPut(member) { FilePathNode() }
+            leaf.entries++
+            leaf
+        } else null
+        if (!output.includes(4)) continue
         val kind = objects(entry, "kind").singleOrNull()?.let(data::iri)?.takeIf { it.startsWith(FILES_NS) }?.removePrefix(FILES_NS)
+        if (node != null && kind == "Directory") node.directories++
+        if (!output.includes(5)) continue
         if (kind !in fileKinds || (path?.isEmpty() == true && kind != "Directory")) {
             failed[5].add(entry)
         } else {
             kinds[entry] = checkNotNull(kind)
+            if (!output.includes(6)) continue
             val bindings = data.bindings(entry)
             if (if (kind == "RegularFile") bindings.singleOrNull()?.referent !is BlobReference else bindings.isNotEmpty()) failed[6].add(entry)
-            if (requiredByKind[kind].orEmpty().any { objects(entry, it).isEmpty() }) failed[7].add(entry)
-        }
-        if (path != null && validComponents == true) {
-            var node = tree
-            for (member in path) node = node.children.getOrPut(member) { FilePathNode() }
-            node.entries++
-            if (kinds[entry] == "Directory") node.directories++
+            if (output.includes(7) && requiredByKind[kind].orEmpty().any { objects(entry, it).isEmpty() }) failed[7].add(entry)
         }
     }
     for ((entry, path) in paths) {
         var node = tree
         for ((index, member) in path.withIndex()) {
-            if (index > 0 && node.directories == 0) failed[4].add(entry)
+            if (output.includes(4) && index > 0 && node.directories == 0) failed[4].add(entry)
             node = node.children.getValue(member)
         }
         if (node.entries > 1) failed[3].add(entry)
     }
+    if (output.includes(7)) checkFileProperties(data, entries, kinds, output, failed)
+    for (check in 1..11) if (failed[check].isNotEmpty()) output.report(check, count = failed[check].size.toULong())
+}
+
+private fun checkFileProperties(
+    data: ProfileDataset, entries: Set<Int>, kinds: Map<Int, String>, output: ProfileFindings, failed: Array<HashSet<Int>>,
+) {
+    fun objects(subject: Int, property: String) = data.objects(subject, FILES_NS + property)
     val owners = recordFields.keys.associateWith { relation ->
-        val predicate = fold.terms.lookup(Iri(FILES_NS + relation))
+        val predicate = data.fold.terms.lookup(Iri(FILES_NS + relation))
         data.statements.filter { it.predicate == predicate }.groupBy({ it.obj }, { it.subject })
     }
     for ((relation, fields) in recordFields) {
         for ((record, subjects) in owners.getValue(relation)) {
-            if (subjects.size > 1) failed[8].add(record)
+            if (output.includes(8) && subjects.size > 1) failed[8].add(record)
             if (fields.any { objects(record, it).isEmpty() }) failed[7].add(record)
         }
-        for (entry in entries) {
-            val seen = HashSet<Int>()
-            for (record in objects(entry, relation)) {
-                if (objects(record, fields.first()).any { !seen.add(it) }) failed[11].add(entry)
+        if (output.includes(11)) {
+            val names = owners.getValue(relation).keys.associateWith { objects(it, fields.first()).toHashSet() }
+            val sharedPairs = HashMap<Pair<Int, Int>, Boolean>()
+            for (entry in entries) {
+                val records = objects(entry, relation)
+                if (records.size < 2) continue
+                val duplicate = if (records.size == 2 && records.all { owners.getValue(relation).getValue(it).size > 1 }) {
+                    val first = minOf(records[0], records[1])
+                    val second = maxOf(records[0], records[1])
+                    sharedPairs.getOrPut(first to second) { duplicateNames(records, names) }
+                } else {
+                    duplicateNames(records, names)
+                }
+                if (duplicate) failed[11].add(entry)
             }
         }
     }
@@ -100,6 +123,7 @@ internal fun filesChecks(fold: ContentFold, output: ProfileFindings) {
         if (pred !in fileProperties) continue
         val subject = row.subject
         if (pred in functionalProperties && objects(subject, pred).size != 1) failed[7].add(subject)
+        if (!output.includes(8)) continue
         val recordOwner = recordOwners[pred]
         val correctDomain = when {
             recordOwner != null -> subject in owners.getValue(recordOwner)
@@ -107,10 +131,19 @@ internal fun filesChecks(fold: ContentFold, output: ProfileFindings) {
             else -> subject in entries
         }
         if (!correctDomain) failed[8].add(subject)
-        if (!fileRange(data, pred, row.obj)) failed[9].add(subject)
-        if (pred == "hardLinkOf" && kinds[subject] == "HardLink" && kinds[row.obj] != "RegularFile") failed[10].add(subject)
+        if (output.includes(9) && !fileRange(data, pred, row.obj)) failed[9].add(subject)
+        if (output.includes(10) && pred == "hardLinkOf" && kinds[subject] == "HardLink" && kinds[row.obj] != "RegularFile") failed[10].add(subject)
     }
-    for (check in 1..11) if (failed[check].isNotEmpty()) output.report(check, count = failed[check].size.toULong())
+}
+
+/** Probe the largest record's existing set. A large record shared by many entries needs no rescan. */
+private fun duplicateNames(records: List<Int>, names: Map<Int, Set<Int>>): Boolean {
+    val largest = records.maxBy { names.getValue(it).size }
+    val reserved = names.getValue(largest)
+    val seen = HashSet<Int>()
+    return records.any { record ->
+        record != largest && names.getValue(record).any { it in reserved || !seen.add(it) }
+    }
 }
 
 private fun filePath(data: ProfileDataset, head: Int): List<Int>? {

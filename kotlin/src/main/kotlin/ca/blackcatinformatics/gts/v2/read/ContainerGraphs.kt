@@ -63,34 +63,36 @@ private class StateTerms(private val file: TermPool, private val state: TermPool
     }
 }
 
-internal fun checkContainerStates(
-    file: ProfileDataset,
+internal fun ProfileDataset.checkContainerStates(
     exports: Set<Int>,
     observations: Set<Int>,
     states: List<GraphState>,
     failed: Array<HashSet<Int>>,
+    output: ProfileFindings,
 ) {
     val byIdentifier = states.associateBy { it.identifier }
-    val observedIn = observations.flatMap { o -> file.objects(o, CONTAINER_NS + "export").map { x -> x to o } }
+    val observedIn = observations.flatMap { o -> this.objects(o, CONTAINER_NS + "export").map { x -> x to o } }
         .groupBy({ it.first }, { it.second })
-    val rows = file.visible.lines.groupBy(::graphOf)
+    val rows = this.visible.lines.groupBy(::graphOf)
     val defaults = rows[null].orEmpty()
     val descriptions = defaults.filterIsInstance<QuadRow>().groupBy { it.subject }
-    val reifiers = defaults.filterIsInstance<ReifierBindingRow>().groupBy { (file.fold.terms.term(it.triple) as Triple).subject }
+    val reifiers = defaults.filterIsInstance<ReifierBindingRow>().groupBy { (this.fold.terms.term(it.triple) as Triple).subject }
     val annotations = defaults.filterIsInstance<AnnotationRow>().groupBy { it.reifier }
-    val entries = file.fold.blobs.entries.associateBy { it.name }
+    val entries by lazy { this.fold.blobs.entries.associateBy { it.name } }
     for (x in exports) {
-        val stateRef = file.bindings(x).singleOrNull()?.referent as? StateReference ?: continue
+        val stateRef = this.bindings(x).singleOrNull()?.referent as? StateReference ?: continue
         val state = byIdentifier[stateRef.identifier]?.fold ?: continue
-        val terms = StateTerms(file.fold.terms, state.terms)
+        val terms = StateTerms(this.fold.terms, state.terms)
         fun missing(row: Row) = remapRow(row, terms::ref) !in state.lines.lines
-        val stateEntries = state.blobs.entries.associateBy { it.name }
+        val stateEntries by lazy { state.blobs.entries.associateBy { it.name } }
         for (o in observedIn[x].orEmpty()) {
             val bindings = reifiers[o].orEmpty()
             if (descriptions[o].orEmpty().any(::missing) || bindings.any(::missing) ||
                 bindings.any { b -> annotations[b.reifier].orEmpty().any(::missing) }) failed[15].add(o)
-            if (file.objects(o, CONTAINER_NS + "graph").any { g -> rows[g].orEmpty().any(::missing) }) failed[16].add(o)
-            for (binding in file.bindings(o)) {
+            if (!output.includes(16)) continue
+            if (this.objects(o, CONTAINER_NS + "graph").any { g -> rows[g].orEmpty().any(::missing) }) failed[16].add(o)
+            if (!output.includes(17)) continue
+            for (binding in this.bindings(o)) {
                 val blob = binding.referent as? BlobReference ?: continue
                 val name = BlobName(blob.algorithm, blob.digest)
                 val entry = entries[name]

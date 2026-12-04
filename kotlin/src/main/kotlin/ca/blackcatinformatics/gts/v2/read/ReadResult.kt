@@ -59,6 +59,7 @@ data class ReadRun(
     val sealingInput: SealingInput? = null,
     val signalled: Boolean = false,
     val readFailure: ReadFailure? = null,
+    val cancelled: (() -> Boolean)? = null,
 )
 
 /** What a [readResult] ended with: the encoded `read_stopped`, or the encoded seven-element `read_result` record. */
@@ -116,13 +117,16 @@ fun readResult(raw: ByteArray, capacity: ContentCapacity, declaration: ReadDecla
             holdsReferenceEncoder = run.holdsReferenceEncoder,
             sealingInput = run.sealingInput,
             signalled = run.signalled,
+            cancelled = run.cancelled,
             readFailure = run.readFailure,
             marks = declaration.marks,
             profiles = declaration.profiles,
         )
-    return when (val read = readTyped(raw, capacity, inputs)) {
-        is TypedRead.Stopped -> ResultOutcome.Stopped(read.encoding)
-        is TypedRead.Completed -> ResultOutcome.Record(CborOut.encode(readRecord(declaration, capacity, encodeFile(read.file), read.keys)), read.nestedResults)
-        is TypedRead.FirstGeneration -> ResultOutcome.Record(CborOut.encode(readRecord(declaration, capacity, firstGenerationFile(read.result), read.keys)))
+    return runRead(raw, capacity, inputs) { read ->
+        when (read) {
+            is TypedRead.Stopped -> ResultOutcome.Stopped(read.encoding)
+            is TypedRead.Completed -> ResultOutcome.Record(CborOut.encode(readRecord(declaration, capacity, encodeFile(read.file), read.keys)), read.nestedResults)
+            is TypedRead.FirstGeneration -> ResultOutcome.Record(CborOut.encode(readRecord(declaration, capacity, firstGenerationFile(read.result), read.keys)))
+        }
     }
 }

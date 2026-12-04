@@ -6,10 +6,14 @@ package ca.blackcatinformatics.gts.v2.read
 import ca.blackcatinformatics.gts.ByteString
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertEquals
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -113,7 +117,13 @@ class ReadConformanceTest {
     private fun accessOf(code: ULong): Access = Access.entries.single { it.code.toULong() == code }
 
     private fun sealing(declared: JsonObject): SealingInput? {
-        val input = declared["sealing_input"] as? JsonObject ?: return null
+        val value = declared["sealing_input"] ?: return null
+        if (value is JsonNull) return null
+        if (value is JsonArray) {
+            require(value.isEmpty()) { "unrecognized list-form sealing input" }
+            return null
+        }
+        val input = value.jsonObject
         return SealingInput(
             segmentKeys =
                 input.getValue("segment_keys").jsonArray.map {
@@ -329,13 +339,11 @@ class ReadConformanceTest {
         var readers = 2
         var trusted = declared["trusted_keys"]?.jsonArray.orEmpty().map { hex(it.jsonPrimitive.content) }
         var held =
-            declared["held_keys"]?.jsonArray.orEmpty().filterNot { it is JsonPrimitive }.map {
+            declared["held_keys"]?.jsonArray.orEmpty().map {
                 val key = if (it is JsonObject) listOf(it.getValue("key_id"), it.getValue("algorithm"), it.getValue("public_key")) else it.jsonArray
                 HeldKey(ByteString(hex(key[0].jsonPrimitive.content)), ulong(key[1]), ByteString(hex(key[2].jsonPrimitive.content)))
             }
-        var expected: ByteArray? = null
         var registry = 2
-        var wholeRecord = false
         var holdsEncoder = truthy(declared["holds_reference_encoder"])
         var recordedCapacity: List<Any?>? = null
         // A case that records `failed_read_result` records its `read_result` without the failed read.
@@ -353,8 +361,8 @@ class ReadConformanceTest {
             val (record, spans) = cbor.array()
             readers = (record[0] as ULong).toInt()
             val inputs = record[5] as List<*>
-            trusted = (inputs[0] as List<*>).map { it as ByteArray }
-            held =
+            if ("trusted_keys" !in declared) trusted = (inputs[0] as List<*>).map { it as ByteArray }
+            if ("held_keys" !in declared) held =
                 (inputs[1] as List<*>).map {
                     val key = it as List<*>
                     HeldKey(ByteString(key[0] as ByteArray), key[1] as ULong, ByteString(key[2] as ByteArray))
@@ -365,8 +373,6 @@ class ReadConformanceTest {
             val recordedMarks = record[4] as List<*>
             if (recordedMarks[0] == 2uL) marks = MarkLimits.of((recordedMarks[1] as List<*>).map { it as ULong })
             profiles = (record[2] as List<*>).map { (it as List<*>).let { row -> row[0] as ULong to row[1] as ULong } }
-            wholeRecord = declared["sealing_input"].let { it == null || it is JsonObject }
-            expected = CborOut.encode(record[6])
             failure = failure ?: recordedFailure(record[6])
             if ("holds_reference_encoder" !in declared) holdsEncoder = recordsStorageVerdict(record[6])
         }
@@ -385,26 +391,15 @@ class ReadConformanceTest {
                 marks = marks,
             )
         val stopped = case["read_stopped"]?.jsonPrimitive?.content
-        if (stopped == null && wholeRecord) {
+        if (stopped == null) {
             val failedRecord = case["failed_read_result"]?.jsonPrimitive?.content
             return judgeRecord(raw, capacity, inputs, checkNotNull(recorded), case["nested_results"]?.jsonPrimitive?.content)
                 ?: failedRecord?.let { judgeRecord(raw, capacity, inputs.copy(readFailure = declaredFailure), hex(it)) }
         }
         val outcome = readFile(raw, capacity, inputs)
-        return when {
-            stopped != null ->
-                when (outcome) {
-                    is ReadOutcome.Stopped -> if (hex(outcome.encoding) == stopped) null else diff("read_stopped", hex(stopped), outcome.encoding)
-                    is ReadOutcome.Read -> "expected read_stopped $stopped but the read completed"
-                }
-            else ->
-                when (outcome) {
-                    is ReadOutcome.Stopped -> "expected a file_result but the read stopped: ${hex(outcome.encoding)}"
-                    is ReadOutcome.Read -> {
-                        val want = checkNotNull(expected)
-                        if (want.contentEquals(outcome.fileEncoding)) null else diff("file_result", want, outcome.fileEncoding)
-                    }
-                }
+        return when (outcome) {
+            is ReadOutcome.Stopped -> if (hex(outcome.encoding) == stopped) null else diff("read_stopped", hex(stopped), outcome.encoding)
+            is ReadOutcome.Read -> "expected read_stopped $stopped but the read completed"
         }
     }
 
@@ -432,6 +427,28 @@ class ReadConformanceTest {
             }
         }
         return selected
+    }
+
+    @Test
+    fun keyAdmissionAndCancellationPrecedeFileAcquisition() {
+        val capacity = ContentCapacity(cryptographicUnits = 0uL)
+        val keyInputs = ReadInputs(trustedKeys = listOf(ByteArray(32)))
+        val refusal = assertFailsWith<BudgetExhausted> {
+            readOneFile(capacity, keyInputs) { error("file opened before key admission") }
+        }
+        assertEquals(BudgetRefusal(CRYPTOGRAPHIC, KEY_INPUT_VALIDATION), refusal.refusal)
+
+        var cancelled = false
+        val keys = object : AbstractList<ByteArray>() {
+            override val size = 1
+            override fun get(index: Int): ByteArray {
+                cancelled = true
+                return ByteArray(32)
+            }
+        }
+        val run = ReadRun(cancelled = { cancelled })
+        val result = readResult(byteArrayOf(), capacity, ReadDeclaration(trustedKeys = keys), run)
+        assertContentEquals(byteArrayOf(0x81.toByte(), 2), assertIs<ResultOutcome.Stopped>(result).encoding)
     }
 
     @Test

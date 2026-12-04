@@ -13,9 +13,9 @@ internal class ProfileDataset(val fold: ContentFold) {
     private val properties = statements.groupBy { it.subject }.mapValues { (_, rows) ->
         rows.groupBy({ (fold.terms.term(it.predicate) as Iri).text }, { it.obj })
     }
-    private val incoming = statements.groupingBy { it.obj }.eachCount()
-    private val bindings = visible.bindings.groupBy { it.term }
-    private val values = fold.values.groupBy({ it.first }, { it.second })
+    private val incoming by lazy { statements.groupingBy { it.obj }.eachCount() }
+    private val bindings by lazy { visible.bindings.groupBy { it.term } }
+    private val values by lazy { fold.values.groupBy({ it.first }, { it.second }) }
 
     fun objects(subject: Int, iri: String): List<Int> = properties[subject]?.get(iri).orEmpty()
 

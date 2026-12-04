@@ -64,7 +64,7 @@ private fun visibleOf(visibility: Visibility?): Visible =
  * Returns the P7 `file_result` of a read of `data` made with `capacity`. Throws
  * [IllegalStateException] for a first-generation file, which keeps its legacy result.
  */
-fun fileResult(read: ContentRead, data: ByteArray, capacity: ContentCapacity, profiles: List<Pair<ULong, ULong>> = emptyList()): FileResult {
+fun fileResult(read: ContentRead, data: ByteArray, capacity: ContentCapacity, profiles: List<Pair<ULong, ULong>> = emptyList(), boundary: () -> Unit = {}): FileResult {
     check(read.wire.opening.decision != Dispatch.FIRST_GENERATION) {
         "a first-generation file keeps its legacy result, which is not built here"
     }
@@ -88,6 +88,7 @@ fun fileResult(read: ContentRead, data: ByteArray, capacity: ContentCapacity, pr
             val results = frameResults(read, ordinal)
             val wires = read.wire.segments[ordinal].frames
             check(results.size == wires.size) { "every frame has one result" }
+            boundary()
             val profile = profileFindings(read, ordinal, capacity, profiles).groupBy { it.position }
             val positions = wires.mapTo(HashSet()) { it.position }
             val closing = profile.filterKeys { it !in positions }.values.flatten()

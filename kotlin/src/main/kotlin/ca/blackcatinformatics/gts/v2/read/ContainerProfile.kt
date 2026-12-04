@@ -14,13 +14,14 @@ private val requiredProperties = setOf("export", "resource", "kind", "retrievedA
 
 internal fun containerChecks(read: ContentRead, output: ProfileFindings) {
     if (read.suppressFrames != 0) output.report(1, count = read.suppressFrames.toULong())
+    if (!output.includes(2)) return
     val fold = read.fold ?: return
     ContainerChecks(ProfileDataset(fold), output).run(read)
 }
 
 private class ContainerChecks(val data: ProfileDataset, val output: ProfileFindings) {
     private val exports = data.members(CONTAINER_NS + "Export")
-    private val observations = data.members(CONTAINER_NS + "Observation")
+    private val observations by lazy { data.members(CONTAINER_NS + "Observation") }
     private val failed = Array(18) { HashSet<Int>() }
 
     fun objects(subject: Int, property: String): List<Int> = data.objects(subject, CONTAINER_NS + property)
@@ -31,12 +32,19 @@ private class ContainerChecks(val data: ProfileDataset, val output: ProfileFindi
     }
 
     fun run(read: ContentRead) {
-        val chain = chain()
-        if (chain == null) output.report(3, count = maxOf(1, exports.size).toULong())
+        val chain = if (output.includes(3)) chain() else null
+        if (output.includes(3) && chain == null) output.report(3, count = maxOf(1, exports.size).toULong())
         for (x in exports) {
             if (data.bindings(x).singleOrNull()?.referent !is StateReference) failed[2].add(x)
-            if (data.iri(x) == null || exportProperties.any { !validProperty(x, it) }) failed[4].add(x)
+            if (output.includes(4) && (data.iri(x) == null || exportProperties.any { !validProperty(x, it) })) failed[4].add(x)
         }
+        if (output.includes(5)) checkObservations()
+        if (output.includes(11) && chain != null && (4..6).all { failed[it].isEmpty() }) currentState(chain)
+        if (output.includes(15)) data.checkContainerStates(exports, observations, read.states, failed, output)
+        for (check in 2..17) if (failed[check].isNotEmpty()) output.report(check, count = failed[check].size.toULong())
+    }
+
+    private fun checkObservations() {
         for (row in data.statements) {
             val pred = data.iri(row.predicate)?.takeIf { it.startsWith(CONTAINER_NS) }?.removePrefix(CONTAINER_NS)
             if ((pred in exportProperties && row.subject !in exports) || (pred in observationProperties && row.subject !in observations)) {
@@ -47,22 +55,21 @@ private class ContainerChecks(val data: ProfileDataset, val output: ProfileFindi
         val graphs = HashMap<Int, MutableSet<Int>>()
         for (o in observations) {
             if (observationProperties.any { !validProperty(o, it) }) failed[5].add(o)
+            if (!output.includes(6)) continue
             val e = objects(o, "export").singleOrNull()
             val r = objects(o, "resource").singleOrNull()
             if (e != null && r != null) {
                 val previous = pairs.put(e to r, o)
                 if (previous != null) { failed[6].add(previous); failed[6].add(o) }
             }
+            if (!output.includes(7)) continue
             val k = kind(o)
             if (k != null && !kindContent(o, k)) failed[7].add(o)
-            for (g in objects(o, "graph")) graphs.getOrPut(g) { HashSet() }.add(o)
+            if (output.includes(8)) for (g in objects(o, "graph")) graphs.getOrPut(g) { HashSet() }.add(o)
         }
         for (owners in graphs.values) if (owners.size > 1) failed[8].addAll(owners)
-        failed[9].addAll(data.visible.namedGraphs - graphs.keys)
+        if (output.includes(9)) failed[9].addAll(data.visible.namedGraphs - graphs.keys)
         if (output.includes(10)) failed[10].addAll(sharedGraphBlanks(data, graphs))
-        if (chain != null && (4..6).all { failed[it].isEmpty() } && output.includes(11)) currentState(chain)
-        if (output.includes(15)) checkContainerStates(data, exports, observations, read.states, failed)
-        for (check in 2..17) if (failed[check].isNotEmpty()) output.report(check, count = failed[check].size.toULong())
     }
 
     private fun validProperty(subject: Int, property: String): Boolean {
@@ -133,11 +140,14 @@ private class ContainerChecks(val data: ProfileDataset, val output: ProfileFindi
         for ((r, o) in live) {
             val auxiliary = objects(o, "auxiliaryFor")
             if (auxiliary.any { it !in live }) failed[11].add(o)
+            if (!output.includes(12)) continue
             val contains = objects(o, "contains")
             if (contains.any { it !in current }) failed[12].add(o)
+            if (!output.includes(13)) continue
             for (target in contains) if (target in live) edge(r, target)
             for (source in objects(o, "parent") + auxiliary) edge(source, r)
         }
+        if (!output.includes(13)) return
         val pending = ArrayDeque(objects(chain.last(), "root"))
         val reachable = HashSet<Int>()
         while (pending.isNotEmpty()) {

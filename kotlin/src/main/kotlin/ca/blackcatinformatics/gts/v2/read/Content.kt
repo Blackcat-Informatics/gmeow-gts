@@ -7,70 +7,26 @@ import ca.blackcatinformatics.gts.ByteString
 
 /** Whole-input graph and blob content reading for GTS v2. */
 
-/**
- * The caller's inputs of a read beside the bytes and the capacity. `trustedKeys` and `heldKeys` are the typed
- * verifier inputs of P6 3.3, as the caller offers them; the read canonicalizes them under the schedule of tag 9
- * before it reads a byte of the input (P7 2.2). `firstAndSecond` is passed to the wire read: a first-generation
- * input is then a `first_generation` decision for the legacy reader, and with false it is refused as
- * `unsupported_generation`. `holdsReferenceEncoder` selects the storage level of a claimed segment: with false it
- * is `unchecked` with `encoder_not_held`, with true the stored bytes are compared with the canonical bytes.
- * `budget` holds the two credits of the read and defaults to the credits of the capacity. `sealingInput` is the
- * reader's own key input for sealed frames (P8 4.4). `readerRegistry` is the registry version the reader implements
- * (P1 2.7): the content is interpreted at that version whatever a segment header declares; a header above it is case
- * (b), its values above the reader's version are judged as unknown values (P1 3.3) and no sealed frame is opened.
- * `readFailure` is the failed read that follows the bytes of `data` (P1 6.4): its `offset` is the length of `data`.
- * `marks` is the input `marks` of the read (P7 2.1): null honours no mark.
- */
-data class ReadContentOptions(
-    val trustedKeys: Iterable<ByteArray> = emptyList(),
-    val heldKeys: Iterable<HeldKey> = emptyList(),
-    val firstAndSecond: Boolean = true,
-    val holdsReferenceEncoder: Boolean = false,
-    val budget: WorkBudget? = null,
-    val sealingInput: SealingInput? = null,
-    val readerRegistry: ULong = DEFAULT_READER_REGISTRY,
-    val readFailure: ReadFailure? = null,
-    val marks: MarkLimits? = null,
-)
-
-/**
- * Reads wire bytes and folds the supported graph and blob content. Throws [BudgetExhausted] or [ReadCancelled]
- * at a stop. The caller returns the corresponding typed outcome.
- *
- * The signal is observed before every debit and at every stage boundary: before tag 9, between tag 9 and the first
- * file byte, before the authentication and the own-fold labelling of each segment, before the labelling of the file
- * fold, before the canonical checks and before the result is returned. A sealing input is validated under the
- * tag-9 schedule before the file is read. Throws [IllegalArgumentException] when `holdsReferenceEncoder` is true and
- * this runtime does not run the reference encoder of P7 4.4.
- */
+/** Reads the admitted file with the keys and work budget of this read. */
 internal fun readContent(
     data: ByteArray,
-    capacity: ContentCapacity = ContentCapacity(),
-    options: ReadContentOptions = ReadContentOptions(),
+    capacity: ContentCapacity,
+    options: ReadInputs,
+    setup: ReadSetup,
 ): ContentRead {
-    require(!options.holdsReferenceEncoder || referenceEncoderAvailable()) {
-        "holdsReferenceEncoder requires the reference encoder of P7 4.4: libzstd 1.5.7 on x86-64"
-    }
-    val budget = options.budget ?: WorkBudget(capacity.labellingUnits, capacity.cryptographicUnits)
-    budget.boundary()
-    val verifier = SignatureVerifier(options.heldKeys, options.trustedKeys, budget)
-    require(options.readerRegistry in 1uL..2uL) { "registry_version ${options.readerRegistry} is not implemented" }
-    require(options.readerRegistry >= 2uL || options.sealingInput == null) { "registry version 1 has no sealing input" }
-    val sealing = options.sealingInput?.let { validateSealingInput(it, budget) } ?: ValidatedSealing()
-    budget.boundary()
     val wire =
         readWire(
             data,
             WireLimits(capacity.itemsPerRead, capacity.storedBytesPerFrame, capacity.decodedBytesPerFrame, capacity.decodedBytesPerRead, capacity.forward, options.marks),
-            options.firstAndSecond,
-            options.readerRegistry,
+            options.readers == FIRST_AND_SECOND,
+            options.registryVersion.toULong(),
             options.readFailure,
         )
-    return ContentReader(data, capacity, options, ReadSetup(budget, verifier, sealing, wire)).run()
+    return ContentReader(data, capacity, options, setup, wire).run()
 }
 
-/** The state of a read once the key inputs are validated and the wire is read. */
-class ReadSetup(val budget: WorkBudget, val verifier: SignatureVerifier, val sealing: ValidatedSealing, val wire: WireRead)
+/** The state of a read after key admission and before reading the first file byte. */
+internal class ReadSetup(val budget: WorkBudget, val verifier: SignatureVerifier, val sealing: ValidatedSealing)
 
 private fun differenceCheck(difference: Difference): String =
     when (difference) {
@@ -81,13 +37,13 @@ private fun differenceCheck(difference: Difference): String =
 private class ContentReader(
     private val data: ByteArray,
     private val capacity: ContentCapacity,
-    private val options: ReadContentOptions,
+    private val options: ReadInputs,
     setup: ReadSetup,
+    private val wire: WireRead,
 ) {
     private val budget = setup.budget
     private val verifier = setup.verifier
-    private val wire = setup.wire
-    private val sealedRead = SealedRead(budget, setup.sealing, HashMap(), wire.payloadBudget, capacity.decodedBytesPerFrame, options.readerRegistry)
+    private val sealedRead = SealedRead(budget, setup.sealing, HashMap(), wire.payloadBudget, capacity.decodedBytesPerFrame, options.registryVersion.toULong())
     private val marks = honouredMarks(wire, options.marks)
     private val lineages = checkLineages(wire.segments)
     private val formed = FormedBudget(capacity.formedBytesPerRead)
@@ -179,11 +135,11 @@ private class ContentReader(
         // An honoured `hostile` mark of the scope this segment opens judges its terms frames and declarations by the totals of its limits (P7 2.1).
         val scoped = options.marks?.takeIf { scopeMarked(segment.opener) }
         formed.scope = scoped?.let { FormedBudget(it.formedBytesPerRead) }
-        val content = readSegmentContent(SegmentScan(data, segment, ordinal, capacity, findings, options.readerRegistry), formed, scan.lastCommit, opened)
+        val content = readSegmentContent(SegmentScan(data, segment, ordinal, capacity, findings, options.registryVersion.toULong()), formed, scan.lastCommit, opened)
         formed.scope = null
         findings.addAll(judgeSegmentMemberIndexes(ordinal, segment, opened, content).filterNot { capacity.forward && it.code == "index_claim_failed" })
         for ((position, reason) in content.opaqueReasons) opaqueReasons[ordinal to position] = reason
-        val registry = minOf(header.registryVersion, options.readerRegistry)
+        val registry = minOf(header.registryVersion, options.registryVersion.toULong())
         budget.boundary()
         val authenticity = authenticateSegment(identifier.bytes, authenticationFrames(segment, scan.valid), verifier, budget)
         authentication.add(authenticity)
@@ -213,7 +169,7 @@ private class ContentReader(
                 frame.position,
                 frame.frameType,
                 frame.link,
-                readSignatures(data, segment, frame, capacity.storedBytesPerFrame, options.readerRegistry),
+                readSignatures(data, segment, frame, capacity.storedBytesPerFrame, options.registryVersion.toULong()),
                 frame.transparent,
                 frame.detached,
                 frame.position in valid,

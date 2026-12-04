@@ -17,8 +17,8 @@ sealed interface ReadOutcome {
 /**
  * The inputs of a read other than the bytes and the capacity. `readers` is 1 for a first reader and 2
  * for a first-and-second reader; `registryVersion` is the registry version the reader implements, 1 or
- * 2 (P1 2.7), at which the content is read, whatever a segment header declares; `signalled` is the caller's cancellation signal, observed at
- * the first observation point; `marks` is the input `marks` (P7 2): null honours no mark, otherwise the `limits` that an applicable
+ * 2 (P1 2.7), at which the content is read, whatever a segment header declares. An initial `signalled` or a live
+ * `cancelled` signal stops the read at the next observation point; `marks` is the input `marks` (P7 2): null honours no mark, otherwise the `limits` that an applicable
  * `hostile` mark applies (P7 2.1). `readFailure` is the failed read of the input (P1 6.4), or null when no read failed:
  * the bytes at its `offset` for its `length` could not be read, and the bytes of the input from `offset` on are not
  * read, whatever bytes the caller passes.
@@ -34,6 +34,7 @@ data class ReadInputs(
     val readFailure: ReadFailure? = null,
     val marks: MarkLimits? = null,
     val profiles: List<Pair<ULong, ULong>> = emptyList(),
+    val cancelled: (() -> Boolean)? = null,
 ) {
     init {
         require(registryVersion in 1..2) { "registry_version $registryVersion is not implemented" }
@@ -60,40 +61,52 @@ sealed interface TypedRead {
  * [TypedRead.FirstGeneration] result of the first-generation reader (P9-3).
  */
 fun readTyped(raw: ByteArray, capacity: ContentCapacity, inputs: ReadInputs): TypedRead =
-    readBundle(readOneFile(raw, capacity, inputs), capacity, inputs)
+    runRead(raw, capacity, inputs) { it }
 
 internal fun ReadInputs.declaration(): ReadDeclaration =
     ReadDeclaration(readers, registryVersion, profiles, marks, trustedKeys, heldKeys)
 
-internal fun readOneFile(raw: ByteArray, capacity: ContentCapacity, inputs: ReadInputs): BundleNode {
-    // The bytes from the failed read on are unread (P1 6.4): the read is of the bytes before them.
-    val failure = inputs.readFailure
-    val data = if (failure != null && failure.offset < raw.size) raw.copyOf(failure.offset) else raw
-    val budget = WorkBudget(capacity.labellingUnits, capacity.cryptographicUnits, if (inputs.signalled) ({ true }) else null)
-    val options =
-        ReadContentOptions(
-            trustedKeys = inputs.trustedKeys,
-            heldKeys = inputs.heldKeys,
-            firstAndSecond = inputs.readers == 2,
-            holdsReferenceEncoder = inputs.holdsReferenceEncoder,
-            budget = budget,
-            sealingInput = inputs.sealingInput,
-            readerRegistry = inputs.registryVersion.toULong(),
-            readFailure = failure,
-            marks = inputs.marks,
-        )
-    val read =
-        try {
-            readContent(data, capacity, options)
-        } catch (stopped: BudgetExhausted) {
-            return BundleNode(TypedRead.Stopped(stopped.refusal.encode()))
-        } catch (cancelled: ReadCancelled) {
-            return BundleNode(TypedRead.Stopped(cancelled.encode()))
+internal fun ReadInputs.cancelRequested(): Boolean = signalled || cancelled?.invoke() == true
+
+internal fun ReadInputs.observeCancellation() {
+    if (cancelRequested()) throw ReadCancelled()
+}
+
+internal fun <T> runRead(raw: ByteArray, capacity: ContentCapacity, inputs: ReadInputs, result: (TypedRead) -> T): T =
+    try {
+        val root = readOneFile(capacity, inputs) {
+            val end = inputs.readFailure?.offset
+            if (end != null && end < raw.size) raw.copyOf(end) else raw
         }
+        inputs.observeCancellation()
+        val read = readBundle(root, capacity, inputs)
+        inputs.observeCancellation()
+        result(read).also { inputs.observeCancellation() }
+    } catch (stop: BudgetExhausted) {
+        result(TypedRead.Stopped(stop.refusal.encode()))
+    } catch (stop: ReadCancelled) {
+        result(TypedRead.Stopped(stop.encode()))
+    }
+
+internal fun readOneFile(capacity: ContentCapacity, inputs: ReadInputs, open: () -> ByteArray): BundleNode {
+    val budget = WorkBudget(capacity.labellingUnits, capacity.cryptographicUnits, inputs::cancelRequested)
+    budget.boundary()
+    require(!inputs.holdsReferenceEncoder || referenceEncoderAvailable()) {
+        "holdsReferenceEncoder requires the reference encoder of P7 4.4: libzstd 1.5.7 on x86-64"
+    }
+    val verifier = SignatureVerifier(inputs.heldKeys, inputs.trustedKeys, budget)
+    require(inputs.registryVersion >= 2 || inputs.sealingInput == null) { "registry version 1 has no sealing input" }
+    val sealing = inputs.sealingInput?.let { validateSealingInput(it, budget) } ?: ValidatedSealing()
+    budget.boundary()
+    val data = open()
+    val read = readContent(data, capacity, inputs, ReadSetup(budget, verifier, sealing))
+    budget.boundary()
     return if (read.wire.opening.decision == Dispatch.FIRST_GENERATION) {
         BundleNode(TypedRead.FirstGeneration(firstGenerationResult(data), read.admittedKeys), read.usage)
     } else {
-        bundleNode(read, fileResult(read, data, capacity, inputs.profiles), capacity, inputs)
+        val file = fileResult(read, data, capacity, inputs.profiles, inputs::observeCancellation)
+        budget.boundary()
+        bundleNode(read, file, capacity, inputs)
     }
 }
 
@@ -102,8 +115,10 @@ internal fun readOneFile(raw: ByteArray, capacity: ContentCapacity, inputs: Read
  * of a budget refusal or cancellation. A first-generation file is `[1, result]` (P9-3).
  */
 fun readFile(raw: ByteArray, capacity: ContentCapacity, inputs: ReadInputs): ReadOutcome =
-    when (val read = readTyped(raw, capacity, inputs)) {
-        is TypedRead.Stopped -> ReadOutcome.Stopped(read.encoding)
-        is TypedRead.Completed -> ReadOutcome.Read(CborOut.encode(encodeFile(read.file)), read.nestedResults)
-        is TypedRead.FirstGeneration -> ReadOutcome.Read(CborOut.encode(firstGenerationFile(read.result)))
+    runRead(raw, capacity, inputs) { read ->
+        when (read) {
+            is TypedRead.Stopped -> ReadOutcome.Stopped(read.encoding)
+            is TypedRead.Completed -> ReadOutcome.Read(CborOut.encode(encodeFile(read.file)), read.nestedResults)
+            is TypedRead.FirstGeneration -> ReadOutcome.Read(CborOut.encode(firstGenerationFile(read.result)))
+        }
     }
