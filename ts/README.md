@@ -41,6 +41,13 @@ range of covered ordinary positions and authentication decision. A valid
 signature on a commit authenticates only when the commit also passes its prefix
 checks and the signer is trusted.
 
+Use `LabellingTerms` to intern RDF terms and `LabellingInput` to describe their
+lines. Pass that input and a `LabellingMeter` to `labelBudgeted` to obtain the
+canonical node map, sorted line encodings, digest, diagnostics and structural
+statistics. The meter charges the labelling stage against a `WorkBudget`.
+A failed debit throws `BudgetExhausted`. A caller cancellation throws
+`ReadCancelled`. An optional third argument sets the hostile-mark walk limit.
+
 ---
 
 ## Format and conformance
