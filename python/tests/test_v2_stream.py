@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import cbor2
+import pytest
 
 from gts.v2.access import Access
 from gts.v2.content import ContentCapacity
@@ -94,20 +95,35 @@ def test_keys_arrivals_wait_only_for_an_eligible_layout_check() -> None:
             assert hashlib.sha256(encoded).hexdigest() == point["result_sha256"]
 
 
-def test_unchecked_rebuild_preserves_the_datatype_finding_and_integrity() -> None:
-    document = json.loads((_VECTORS / "stream-value-before.json").read_text())
-    case = next(
-        c for c in document["cases"] if c["label"] == "forward-reference-datatype"
-    )
+@pytest.mark.parametrize(
+    ("fixture", "label"),
+    [
+        ("stream-value-before", "forward-reference-datatype"),
+        ("stream-no-resume", ""),
+        ("stream-not-run", ""),
+        ("resync-stream-end-declared", ""),
+    ],
+)
+def test_forward_results_follow_prefix_recovery_and_rebuild_rules(
+    fixture: str, label: str
+) -> None:
+    document = json.loads((_VECTORS / f"{fixture}.json").read_text())
+    case = next(c for c in document["cases"] if c["label"] == label)
     readers, registry, *_ = cbor2.loads(bytes.fromhex(case["read_result"]))
     data = (_VECTORS / case["input_file"]).read_bytes()
+    capacity = ContentCapacity(access=Access.FORWARD)
+    boundaries = item_boundaries(data, capacity, registry_version=registry)
+    if fixture == "stream-no-resume":
+        # Only the opener and the first frame precede the torn item.
+        assert boundaries == (11, 114)
     for point in case["stream_points"]:
         result = stream_point(
             data,
             point["at"],
             end=point["end"],
-            capacity=ContentCapacity(access=Access.FORWARD),
+            capacity=capacity,
             declaration=ReadDeclaration(readers=readers, registry_version=registry),
+            boundaries=boundaries,
         )
         assert isinstance(result, StreamPoint)
         assert result.listing == point["listing"]
