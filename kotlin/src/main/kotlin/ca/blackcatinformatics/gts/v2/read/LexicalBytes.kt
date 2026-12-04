@@ -3,9 +3,9 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.EncodedBytes
 import ca.blackcatinformatics.gts.WireBytes
 import ca.blackcatinformatics.gts.WireInputStream
-import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.nio.charset.CharacterCodingException
 import java.util.IdentityHashMap
@@ -60,50 +60,9 @@ internal fun hexLexical(data: WireBytes): ByteKey {
     return ByteKey(WireBytes.of(parts))
 }
 
-/** Short structural fields share a buffer. Existing large byte strings keep their backing chunks. */
-internal class EncodedBytes : java.io.OutputStream() {
-    private val parts = ArrayList<WireBytes>()
-    private val fields = ByteArrayOutputStream()
-
-    override fun write(value: Int) {
-        fields.write(value)
-        flushFullBuffer()
-    }
-
-    override fun write(bytes: ByteArray, offset: Int, length: Int) {
-        if (length < 4096) {
-            fields.write(bytes, offset, length)
-            flushFullBuffer()
-        } else {
-            flush()
-            parts.add(WireBytes.of(bytes).slice(offset.toLong(), offset.toLong() + length))
-        }
-    }
-
-    private fun flushFullBuffer() {
-        if (fields.size() >= 65536) flush()
-    }
-
-    override fun flush() {
-        if (fields.size() == 0) return
-        parts.add(WireBytes.of(fields.toByteArray()))
-        fields.reset()
-    }
-
-    fun append(data: WireBytes) {
-        flush()
-        parts.add(data)
-    }
-
-    fun octets(value: ByteKey) {
-        write(uint(value.size))
-        append(value.view)
-    }
-
-    fun finish(): WireBytes {
-        flush()
-        return WireBytes.join(parts)
-    }
+internal fun EncodedBytes.octets(value: ByteKey) {
+    write(uint(value.size))
+    append(value.view)
 }
 
 /** Deterministic CBOR heads use exactly the same argument widths in each major type. */
