@@ -26,6 +26,7 @@ const signatureOrderPrefix = 3373
 // 34-byte key identifier, a nine-byte value head and the bounded value prefix.
 type signatureList struct {
 	newer                    bool
+	sawUnassigned            bool
 	field                    signatureField
 	head                     partialHead
 	reason                   Reason
@@ -84,7 +85,7 @@ func (s *signatureList) startField(h head) {
 		return
 	case s.field == recordHead && h.value != 3, s.field == keyIDHead && h.value != 32:
 		s.reason = WrongLength
-	case s.field == algorithmHead && (h.value < 2 || !s.newer && h.value > 2):
+	case s.field == algorithmHead && (h.value < CompositeAlgorithm || !s.newer && h.value > CompositeAlgorithm):
 		s.reason = UnregisteredValue
 	}
 	if s.reason != "" {
@@ -94,6 +95,9 @@ func (s *signatureList) startField(h head) {
 	switch s.field {
 	case algorithmHead:
 		s.algorithm = h.value
+		if h.value > CompositeAlgorithm {
+			s.sawUnassigned = true
+		}
 	case keyIDHead:
 		s.bodyLeft = h.value
 	case valueHead:
@@ -155,17 +159,16 @@ func (s *signatureList) verdict() Reason {
 	return s.reason
 }
 
-func decodeSignatures(item []byte, newer, retain bool) ([]SignatureRecord, Reason) {
+func (s *signatureList) decode(item []byte, retain bool) []SignatureRecord {
 	var records []SignatureRecord
-	s := signatureList{newer: newer}
 	if retain {
 		s.emit = func(algorithm uint64, id Digest, start, end uint64) {
 			records = append(records, SignatureRecord{Algorithm: algorithm, KeyID: id, Value: item[start:end]})
 		}
 	}
 	s.feed(item)
-	if reason := s.verdict(); reason != "" {
-		return nil, reason
+	if s.verdict() != "" {
+		return nil
 	}
-	return records, ""
+	return records
 }

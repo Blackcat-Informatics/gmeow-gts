@@ -153,30 +153,6 @@ func checkDigest(item []byte) Reason {
 	return reason
 }
 
-func checkTextOption(item []byte) Reason {
-	h, reason := typedHead(item, 4)
-	if reason != "" {
-		return reason
-	}
-	if h.value == 0 {
-		return WrongLength
-	}
-	values := itemValues{remaining: item[h.end:]}
-	tag, reason := uintValue(values.next())
-	if reason != "" {
-		return reason
-	}
-	switch {
-	case (tag == 1 || tag == 2) && tag != h.value:
-		return WrongLength
-	case tag == 2:
-		if _, reason = typedHead(values.remaining, 3); reason != "" {
-			return reason
-		}
-	}
-	return grammar(item)
-}
-
 func checkRecord(item []byte, fields ...valueCheck) Reason {
 	values, reason := array(item, uint64(len(fields)))
 	if reason != "" {

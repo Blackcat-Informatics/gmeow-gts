@@ -539,7 +539,7 @@ func (b *resultBuild) canonicalStructure(index int, own *contentFold, labellingS
 	for position, item := range s.Items {
 		built := structureItem{kind: item.Kind, size: item.End - item.Offset, frameType: noFrameKind}
 		if frame := item.Frame; frame != nil {
-			if kind := b.frameType(item); kind != nil {
+			if kind := item.frameType(); kind != nil {
 				built.frameType = int(min(*kind, math.MaxInt32))
 			}
 			if envelopeHolds(frame) {

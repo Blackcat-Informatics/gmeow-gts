@@ -35,18 +35,21 @@ const (
 // Frame holds envelope observations and the independent link and payload checks.
 // A nil StoredMatches means the stored check was unavailable or did not apply.
 type Frame struct {
-	Findings      []Finding
-	Type          uint64 // The typed uint value, or zero if the field is ill typed.
-	Critical      bool
-	Transparent   bool
-	Content       []byte
-	DecodedLength uint64
-	StoredID      *Digest
-	ComputedID    *Digest
-	EffectiveID   *Digest
-	Link          Link
-	StoredMatches *bool
-	Payload       Payload
+	typeKnown, flagsKnown bool
+	codecSubject          uint64
+	wireKeyIndex          *uint64
+	Findings              []Finding
+	Type                  uint64 // The typed uint value, or zero if the field is ill typed.
+	Critical              bool
+	Transparent           bool
+	Content               []byte
+	DecodedLength         uint64
+	StoredID              *Digest
+	ComputedID            *Digest
+	EffectiveID           *Digest
+	Link                  Link
+	StoredMatches         *bool
+	Payload               Payload
 	// Signatures holds the result of each signature of the frame, in envelope
 	// order. It is empty when the frame is transparent, has no effective
 	// identifier, or its signatures element is outside the grammar or the capacity.
@@ -83,12 +86,13 @@ type PayloadFailure struct {
 
 type frameFields struct {
 	Frame
-	identity       []byte
-	storage        storage
-	payloadDigest  []byte
-	storedPayload  []byte
-	encodedPayload []byte
-	signaturesSize int
+	streamingIDs                            []computedID
+	identity                                []byte
+	storage                                 storage
+	payloadDigest                           []byte
+	storedPayload                           []byte
+	encodedPayload                          []byte
+	contentSize, storedSize, signaturesSize uint64
 	// signaturesTyped is true when the signatures element is inside the grammar.
 	signaturesTyped bool
 	payloadTyped    bool
@@ -110,7 +114,9 @@ func (f *frameFields) readIdentity(v *itemValues) identityReasons {
 	}
 	f.Critical, r.critical = boolValue(v.next())
 	f.Transparent, r.transparent = boolValue(v.next())
+	f.typeKnown, f.flagsKnown = r.kind == "", r.critical == "" && r.transparent == ""
 	f.Content = v.next()
+	f.contentSize = uint64(len(f.Content))
 	r.content = checkContent(f.Type, f.Content)
 	f.DecodedLength, r.length = uintValue(v.next())
 	f.payloadDigest, r.digest = byteValue(v.next(), 32)
@@ -120,10 +126,39 @@ func (f *frameFields) readIdentity(v *itemValues) identityReasons {
 	return r
 }
 
-func decodeFrame(item []byte, newer bool, reader, signatureLimit uint64) frameFields {
+func decodeFrame(item []byte, segment, reader, signatureLimit uint64) frameFields {
 	var f frameFields
 	v := itemValues{remaining: item[2:]}
 	r := f.readIdentity(&v)
+	var storageReason, payloadReason Reason
+	f.storage, storageReason = decodeStorage(v.next(), segment > 1)
+	f.storedPlain = storageReason == "" && f.storage.tag == 1
+	f.encodedPayload = v.next()
+	f.storedPayload, payloadReason = byteValue(f.encodedPayload, -1)
+	f.storedSize = uint64(len(f.storedPayload))
+	identifier := v.next()
+	f.StoredID = storedID(identifier)
+	signatures := v.remaining
+	f.signaturesSize = uint64(len(signatures))
+	list := signatureList{newer: segment > 1}
+	f.records = list.decode(signatures, !f.Transparent && f.signaturesSize <= signatureLimit)
+	f.completeEnvelope(segment, reader, signatures[0] != 0x80, list.sawUnassigned, frameReasons{
+		r.kind, r.critical, r.transparent, r.content, r.length,
+		r.digest, storageReason, payloadReason, checkDigest(identifier), list.verdict(),
+	})
+	return f
+}
+
+type frameReasons struct {
+	kind, critical, transparent, content, length, digest, storage, payload, id, signatures Reason
+}
+
+func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sawUnassigned bool, r frameReasons) {
+	newer := segment > 1
+	f.codecSubject = f.storage.codec
+	if f.storage.tag > 2 {
+		f.codecSubject = f.storage.tag
+	}
 	if r.kind == "" && (f.Type == 0 || (!newer && f.Type > parityType)) {
 		r.kind = UnregisteredValue
 	}
@@ -135,32 +170,22 @@ func decodeFrame(item []byte, newer bool, reader, signatureLimit uint64) frameFi
 			r.transparent = ForbiddenCombination
 		}
 	}
-	var storageReason, payloadReason Reason
-	f.storage, storageReason = decodeStorage(v.next(), newer)
-	f.storedPlain = storageReason == "" && f.storage.tag == 1
-	f.encodedPayload = v.next()
-	f.storedPayload, payloadReason = byteValue(f.encodedPayload, -1)
-	f.payloadTyped = firstReason(r.length, r.digest, storageReason, payloadReason) == ""
-	if storageReason == "" && ((f.storage.tag == 2 && f.DecodedLength == 0 && r.length == "") ||
+	f.payloadTyped = firstReason(r.length, r.digest, r.storage, r.payload) == ""
+	if r.storage == "" && ((f.storage.tag == 2 && f.DecodedLength == 0 && r.length == "") ||
 		(f.Type == parityType && f.storage.tag != 1)) {
-		storageReason = ForbiddenCombination
+		r.storage = ForbiddenCombination
 	}
-
-	identifier := v.next()
-	f.StoredID = storedID(identifier)
-	identifierReason := checkDigest(identifier)
-	signatures := v.remaining
-	f.signaturesSize = len(signatures)
-	records, signatureReason := decodeSignatures(signatures, newer, !f.Transparent && uint64(f.signaturesSize) <= signatureLimit)
-	f.records = records
-	f.signaturesTyped = signatureReason == ""
-	if signatureReason == "" && f.Type == parityType && signatures[0] != 0x80 {
-		signatureReason = ForbiddenCombination
+	f.signaturesTyped = r.signatures == ""
+	if r.signatures == "" && f.Type == parityType && hasSignatures {
+		r.signatures = ForbiddenCombination
 	}
-	tailReason := firstReason(r.content, r.length, r.digest, storageReason, payloadReason, identifierReason, signatureReason)
-	// P1-100 judges loss of framing with registry 1. The declared reader
-	// still reports P8-6 at the flag's place in the envelope.
-	f.framingFailed = firstReason(r.kind, r.critical, r.transparent, tailReason) != ""
+	tailReason := firstReason(r.content, r.length, r.digest, r.storage, r.payload, r.id)
+	f.framingFailed = firstReason(r.kind, r.critical, r.transparent, tailReason, r.signatures) != ""
+	if segment <= reader && sawUnassigned {
+		r.signatures = UnregisteredValue
+		f.signaturesTyped = false
+		f.records = nil
+	}
 	if newer && reader >= 2 && (f.Type == keysType || f.Type == sealedType) {
 		if r.critical == "" && f.Critical != (f.Type == sealedType) {
 			r.critical = ForbiddenCombination
@@ -169,11 +194,10 @@ func decodeFrame(item []byte, newer bool, reader, signatureLimit uint64) frameFi
 			r.transparent = ForbiddenCombination
 		}
 	}
-	f.Malformed = firstReason(r.kind, r.critical, r.transparent, tailReason)
+	f.Malformed = firstReason(r.kind, r.critical, r.transparent, tailReason, r.signatures)
 	if f.Malformed == "" {
 		f.Malformed = checkPayloadLength(f.Type, f.DecodedLength)
 	}
-	return f
 }
 
 func checkPayloadLength(frameType, length uint64) Reason {
@@ -229,6 +253,11 @@ func byteChunks(item []byte) func(func([]byte) bool) {
 }
 
 func (f *frameFields) computeID(pred Digest) *Digest {
+	for i := range f.streamingIDs {
+		if f.streamingIDs[i].predecessor == pred {
+			return &f.streamingIDs[i].id
+		}
+	}
 	if f.identity == nil {
 		return nil
 	}
@@ -240,14 +269,22 @@ func frameID(predecessor Digest, identity []byte) Digest {
 	return hash("gts2 frame", []byte{0x87, 0x58, 0x20}, predecessor[:], identity)
 }
 
-func (f *frameFields) checkLink(pred Digest) {
+func (f *frameFields) checkLink(pred Digest, witness *frameFields) {
 	f.ComputedID = f.computeID(pred)
 	f.Link = Broken
 	f.EffectiveID = f.StoredID
 	if f.StoredID == nil {
 		f.EffectiveID = f.ComputedID
-	} else if f.ComputedID != nil && *f.ComputedID == *f.StoredID {
-		f.Link = Linked
+	} else if f.ComputedID != nil {
+		if *f.ComputedID == *f.StoredID {
+			f.Link = Linked
+		} else if !f.Transparent && witness != nil && witness.StoredID != nil {
+			witnessID := witness.computeID(*f.ComputedID)
+			if witnessID != nil && *witnessID == *witness.StoredID {
+				f.Link = Healed
+				f.EffectiveID = f.ComputedID
+			}
+		}
 	}
 	if f.Transparent {
 		f.EffectiveID = nil
@@ -275,59 +312,7 @@ func (f *frameFields) tryHealing(item []byte) {
 }
 
 func checkContent(frameType uint64, item []byte) Reason {
-	switch frameType {
-	case 1:
-		return checkRecord(item, checkUint, checkRuns, checkUint, checkUint)
-	case 2, 3, 4, 13:
-		return checkRecord(item, checkUint, checkUint)
-	case 5, 6, 7:
-		return checkRecord(item, checkUint)
-	case 8:
-		return checkRecord(item, checkDigest)
-	case 9:
-		return checkRecord(item, checkDigest, checkTextOption)
-	case 10:
-		return checkRecord(item, checkDigest, checkUint, checkTextOption, checkUint)
-	case 11:
-		return checkRecord(item, checkDigest, checkUint, checkUint)
-	case 12:
-		return checkRecord(item, checkQualifiedName, checkUint, checkTextOption)
-	case commitType, 15:
-		return checkRecord(item, checkUint, checkDigest)
-	case parityType:
-		return checkRecord(item, checkUint, checkUint, checkUint, checkDigest, checkDigest)
-	default:
-		return grammar(item)
-	}
-}
-
-func checkRuns(item []byte) Reason {
-	h, reason := typedHead(item, 4)
-	if reason != "" {
-		return reason
-	}
-	values := itemValues{remaining: item[h.end:]}
-	for len(values.remaining) != 0 {
-		if reason := checkRecord(values.next(), checkUint, checkUint); reason != "" {
-			return reason
-		}
-	}
-	return ""
-}
-
-func checkQualifiedName(item []byte) Reason {
-	fields, reason := array(item, 2)
-	if reason != "" {
-		return reason
-	}
-	code, reason := uintValue(fields.next())
-	if reason != "" {
-		return reason
-	}
-	length := -1
-	if code == 1 {
-		length = 32
-	}
-	_, reason = byteValue(fields.next(), length)
-	return reason
+	shape := shapeOf(frameType)
+	shape.feed(item)
+	return shape.verdict()
 }

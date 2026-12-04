@@ -14,45 +14,24 @@ func (b *resultBuild) commitFindings(index int) map[int][]stepFinding {
 		return nil
 	}
 	found := make(map[int][]stepFinding)
-	var prefix prefixRange
-	prefix.push(*s.Opener.ID)
-	tailStart, tailCount := 0, uint64(0)
-	lastCommit := -1
+	progress := newCommitProgress(*s.Opener.ID)
 	for position, item := range s.Items {
-		frame := item.Frame
-		if frame == nil {
-			continue
+		check, _ := progress.observe(position, item)
+		if check.CountMismatch {
+			found[position] = append(found[position], stepFinding{Finding{
+				Code: FindingCommitCountMismatch, Position: uintPointer(uint64(position)),
+				Count: uintPointer(check.ExpectedCount),
+			}, 13})
 		}
-		if frame.Type == commitType && frame.Malformed == "" && frame.contentWithinCapacity {
-			check := prefix.checkCommit(item.Offset, frame.Content)
-			if check.CountMismatch {
-				found[position] = append(found[position], stepFinding{Finding{
-					Code: FindingCommitCountMismatch, Position: uintPointer(uint64(position)),
-					Count: uintPointer(check.ExpectedCount),
-				}, 13})
-			}
-			if check.RootMismatch {
-				found[position] = append(found[position], stepFinding{Finding{
-					Code: FindingCommitRootMismatch, Position: uintPointer(uint64(position)),
-				}, 13})
-			}
-			if !check.CountMismatch && !check.RootMismatch && frame.Link != Broken {
-				lastCommit, tailCount = position, 0
-			}
-		}
-		if frame.EffectiveID != nil {
-			prefix.push(*frame.EffectiveID)
-			if position != lastCommit && frame.Type != indexType {
-				if tailCount == 0 {
-					tailStart = position
-				}
-				tailCount++
-			}
+		if check.RootMismatch {
+			found[position] = append(found[position], stepFinding{Finding{
+				Code: FindingCommitRootMismatch, Position: uintPointer(uint64(position)),
+			}, 13})
 		}
 	}
-	if tailCount != 0 {
-		found[tailStart] = append(found[tailStart], stepFinding{Finding{
-			Code: FindingUncommittedTail, Position: uintPointer(uint64(tailStart)), Count: uintPointer(tailCount),
+	if progress.tailCount != 0 {
+		found[progress.tailStart] = append(found[progress.tailStart], stepFinding{Finding{
+			Code: FindingUncommittedTail, Position: uintPointer(uint64(progress.tailStart)), Count: uintPointer(progress.tailCount),
 		}, 13})
 	}
 	return found
