@@ -494,14 +494,10 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 	switch item.Kind {
 	case FrameItem:
 		fields := decodeFrame(body, newer, budget.capacity.StoredBytesPerFrame)
-		fields.checkLink(*s.Head, nil)
+		fields.checkLink(*s.Head)
 		if !fields.Transparent && fields.Link == Broken && fields.ComputedID != nil && fields.StoredID != nil {
 			if next, ok := walk.peek(); ok && next.reason == "" {
-				witness := walk.data[next.offset:next.end]
-				if len(witness) >= 2 && witness[0] == 0x8b && witness[1] == 2 {
-					f := decodeFrame(witness, newer, 0)
-					fields.checkLink(*s.Head, &f)
-				}
+				fields.tryHealing(walk.data[next.offset:next.end])
 			}
 		}
 		fields.Payload = budget.check(&fields, s)
