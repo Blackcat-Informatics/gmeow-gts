@@ -19,7 +19,9 @@ from pathlib import Path
 import cbor2
 import pytest
 
-from gts.v2.content import ContentCapacity, read_content
+from gts.v2.content import ContentCapacity, ContentRead, read_content
+from gts.v2.frame import _identifier, _payload_digest
+from gts.v2.header import decode_header
 from gts.v2.read_encoding import encode_file
 from gts.v2.sealed import RecipientKey, SealingInput, SegmentKey
 from gts.v2.signatures import HeldKey
@@ -167,3 +169,67 @@ def test_a_sealed_vector_reads_to_its_recorded_file_result(
     assert cbor2.dumps(produced, canonical=True) == cbor2.dumps(
         recorded, canonical=True
     )
+
+
+def _keys_malformed(
+    payload: bytes, *, recipients: int = 0, registry: int = 2, intervening: bytes = b""
+) -> list[str | None]:
+    header = cbor2.dumps([1, 2, registry, 1, [1], [1], [1]])
+    previous = decode_header(header).identifier
+    assert previous is not None
+    items = [header]
+    for code, content, stored in (
+        (17, [1, recipients], payload),
+        (18, [0, 1, bytes(32)], bytes(17)),
+    ):
+        fields = [
+            code,
+            code == 18,
+            False,
+            content,
+            len(stored),
+            _payload_digest(stored),
+        ]
+        previous = _identifier(previous, b"".join(map(cbor2.dumps, fields)))
+        if code == 18:
+            items.append(intervening)
+        items.append(cbor2.dumps([2, *fields, [1], stored, previous, []]))
+    result = read_content(b"".join(items), ContentCapacity())
+    assert isinstance(result, ContentRead)
+    return [
+        n.reason
+        for n in result.findings
+        if n.position == 1 and n.code == "malformed_value"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("cipher", "suffix", "reason"),
+    [
+        (b"\x18\x01", b"", "not_deterministic"),
+        (b"\xc2\x41\x01", b"", "wrong_type"),
+        (b"\x01", b"\x00", "wrong_length"),
+    ],
+)
+def test_keys_payload_requires_exact_typed_encoding(
+    cipher: bytes, suffix: bytes, reason: str
+) -> None:
+    # One key triple with the given cipher and an empty recipient list.
+    payload = b"\x82\x81\x83" + cbor2.dumps(bytes(32)) + cipher + b"\x40\x80" + suffix
+    assert _keys_malformed(payload) == [reason]
+
+
+@pytest.mark.parametrize("registry", [2, 3])
+def test_recipient_suite_membership_precedes_recipient_rules(registry: int) -> None:
+    key_id = bytes(32)
+    payload = cbor2.dumps([[[key_id, 1, b""]], [[2, key_id, key_id, b"", b""]]])
+    assert _keys_malformed(payload, recipients=1, registry=registry) == (
+        ["unregistered_value"] if registry == 2 else []
+    )
+
+
+def test_keys_layout_stops_at_an_intervening_nonframe_item() -> None:
+    payload = cbor2.dumps([[[bytes(32), 1, b""]], []])
+    assert _keys_malformed(payload, intervening=cbor2.dumps([42])) == [
+        "unordered_or_repeated"
+    ]

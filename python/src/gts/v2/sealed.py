@@ -43,7 +43,7 @@ from cryptography.hazmat.primitives.hpke import (
 )
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from ._decode import WireError
+from ._decode import WireError, _Decoder
 from ._zstd import ZSTD_CODEC, zstd_header
 from .budget import (
     CRYPTOGRAPHIC,
@@ -55,7 +55,7 @@ from .budget import (
     WorkBudget,
     primitive_charge,
 )
-from .frame import Frame, _payload_digest
+from .frame import Frame, _payload_digest, _registry_code
 from .items import DamagedRegion, Item
 from .payload import PayloadBudget, PayloadCheck
 from .reader import WireFrame, WireSegment
@@ -249,8 +249,8 @@ class _Recipient:
 
     suite: int
     recipient_key_id: bytes
-    encapsulation: bytes
-    wrapped: bytes
+    encapsulation: memoryview
+    wrapped: memoryview
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,20 +332,18 @@ def sealed_key_index(frame: WireFrame) -> int | None:
     envelope = frame.envelope
     if frame.frame_type != SEALED_FRAME or not isinstance(envelope, Frame):
         return None
+    decoder = _Decoder(envelope.content, 0, WireError)
     try:
-        content = cbor2.loads(bytes(envelope.content))
-    except cbor2.CBORError:
+        return decoder.uint() if decoder.array() else None
+    except WireError:
         return None
-    if isinstance(content, list) and content and type(content[0]) is int:
-        return content[0] if content[0] >= 0 else None
-    return None
 
 
 def _uint(value: object) -> bool:
     return type(value) is int and value >= 0
 
 
-_Row = tuple[int, bytes, bytes, bytes, bytes]
+_Row = tuple[int, bytes, bytes, memoryview, memoryview]
 
 
 @dataclass(frozen=True, slots=True)
@@ -367,36 +365,37 @@ def _refused(reason: str) -> _KeysVerdict:
     return _KeysVerdict(reason=reason)
 
 
-def _keys_counts(envelope: Frame) -> tuple[int, int] | str:
-    """Decode the two counts of a `keys` frame (P8 4.2), or give the P1 reason."""
-    try:
-        counts = cbor2.loads(bytes(envelope.content))
-    except cbor2.CBORError:
-        return "decode_failed"
-    if not (isinstance(counts, list) and len(counts) == 2):
-        return "wrong_type"
-    if not all(_uint(value) for value in counts):
-        return "wrong_type"
-    return counts[0], counts[1]
-
-
-def _recipient_shape(row: object) -> _Row | str:
-    """Return one recipient entry as its five fields, or the P1 reason of its shape."""
-    if not (isinstance(row, list) and len(row) == 5 and _uint(row[0])):
-        return "wrong_type"
-    if not all(isinstance(field, bytes) for field in row[1:]):
-        return "wrong_type"
-    if len(row[1]) != _DIGEST or len(row[2]) != _DIGEST:
-        return "wrong_length"
-    return (row[0], row[1], row[2], row[3], row[4])
+def _keys_payload(
+    decoded: bytes | memoryview, newer: bool
+) -> tuple[list[tuple[bytes, int, memoryview]], list[_Row]]:
+    """Read the key and recipient fields in wire order (P8-59)."""
+    decoder = _Decoder(decoded, 0, WireError)
+    decoder.record(2)
+    keys = []
+    for _ in range(decoder.array()):
+        decoder.record(3)
+        key_id = bytes(decoder.bytes(_DIGEST))
+        cipher = _registry_code(decoder, _AES256_GCM_SIV, newer)
+        keys.append((key_id, cipher, decoder.bytes()))
+    rows = []
+    for _ in range(decoder.array()):
+        decoder.record(5)
+        suite = _registry_code(decoder, _HPKE_BASE_XWING, newer)
+        recipient = bytes(decoder.bytes(_DIGEST))
+        target = bytes(decoder.bytes(_DIGEST))
+        rows.append((suite, recipient, target, decoder.bytes(), decoder.bytes()))
+    if decoder.offset != len(decoded):
+        raise WireError("wrong_length", decoder.offset)
+    return keys, rows
 
 
 def _judge_recipients(
-    rows: list[_Row], key_id: bytes, table: list[_KeyEntry], sealed_indexes: set[int]
+    rows: list[_Row],
+    key_id: bytes,
+    key_indexes: dict[bytes, int],
+    sealed_indexes: set[int],
 ) -> tuple[tuple[_Recipient, ...], tuple[str, ...]]:
     """Judge the recipient entries of an applied frame (P8 9.3), in list order."""
-    known = {entry.key_id: index for index, entry in enumerate(table)}
-    known[key_id] = len(table)
     admitted: list[_Recipient] = []
     reasons: list[str] = []
     previous: tuple[bytes, bytes] | None = None
@@ -404,16 +403,17 @@ def _judge_recipients(
         pair = (recipient_key_id, target)
         in_order = previous is None or pair > previous  # P8-57
         previous = pair
+        if suite != _HPKE_BASE_XWING:  # a suite from a later registry (P8-59)
+            continue
+        target_index = len(key_indexes) if target == key_id else key_indexes.get(target)
         if len(encapsulation) != _WRAP_ENCAPSULATION or len(wrapped) != _WRAP_WRAPPED:
             reasons.append("wrong_length")  # P8-48
-        elif target not in known:  # P8-49, first clause
+        elif target_index is None:  # P8-49, first clause
             reasons.append("out_of_range")
-        elif known[target] in sealed_indexes:  # P8-49, second clause
+        elif target_index in sealed_indexes:  # P8-49, second clause
             reasons.append("unordered_or_repeated")
         elif not in_order:
             reasons.append("unordered_or_repeated")  # P8-57
-        elif suite != _HPKE_BASE_XWING:
-            reasons.append("out_of_range")  # not a value of key_wrap_suite (P8 9.1)
         else:
             admitted.append(_Recipient(suite, recipient_key_id, encapsulation, wrapped))
     return tuple(admitted), tuple(reasons)
@@ -421,9 +421,10 @@ def _judge_recipients(
 
 def _judge_keys(
     frame: WireFrame,
-    table: list[_KeyEntry],
+    key_indexes: dict[bytes, int],
     sealed_indexes: set[int],
     following: WireFrame | None,
+    newer: bool,
 ) -> _KeysVerdict | None:
     """Judge one `keys` frame in the order of P8-59, then its recipient entries (9.3).
 
@@ -440,50 +441,25 @@ def _judge_keys(
         return None
     if envelope.storage is not None:  # P8-12
         return _refused("forbidden_combination")
-    counts = _keys_counts(envelope)
-    if isinstance(counts, str):
-        return _refused(counts)
-    if counts[0] + counts[1] < 1:  # P8-10
-        return _refused("out_of_range")
+    decoder = _Decoder(envelope.content, 0, WireError)
     try:
-        decoded = cbor2.loads(bytes(frame.payload.decoded))
-    except cbor2.CBORError:
-        return _refused("decode_failed")
-    if not (
-        isinstance(decoded, list)
-        and len(decoded) == 2
-        and isinstance(decoded[0], list)
-        and isinstance(decoded[1], list)
-    ):
-        return _refused("wrong_type")
-    entries, recipients = decoded
-    keys: list[tuple[bytes, int, bytes]] = []
-    for key in entries:  # keys_payload, in the order of the bytes
-        if not (isinstance(key, list) and len(key) == 3):
-            return _refused("wrong_type")
-        if not (
-            isinstance(key[0], bytes) and _uint(key[1]) and isinstance(key[2], bytes)
-        ):
-            return _refused("wrong_type")
-        if len(key[0]) != _DIGEST:
-            return _refused("wrong_length")
-        keys.append((key[0], key[1], key[2]))
-    rows: list[_Row] = []
-    for row in recipients:
-        shaped = _recipient_shape(row)
-        if isinstance(shaped, str):
-            return _refused(shaped)
-        rows.append(shaped)
-    if counts[0] != len(entries) or counts[1] != len(recipients):  # P8-9
+        decoder.record(2)
+        entry_count, recipient_count = decoder.uint(), decoder.uint()
+        if entry_count + recipient_count < 1:  # P8-10
+            return _refused("out_of_range")
+        keys, rows = _keys_payload(frame.payload.decoded, newer)
+    except WireError as error:
+        return _refused(error.reason)
+    if entry_count != len(keys) or recipient_count != len(rows):  # P8-9
         return _refused("inconsistent_counts")
     if any(len(context) > _MAX_KEY_CONTEXT for _, _, context in keys):  # P8-11
         return _refused("wrong_length")
-    seen = {entry.key_id for entry in table}
+    seen: set[bytes] = set()
     for key_id, _, _ in keys:  # P8-14
-        if key_id in seen:
+        if key_id in key_indexes or key_id in seen:
             return _refused("unordered_or_repeated")
         seen.add(key_id)
-    index = len(table)
+    index = len(key_indexes)
     # P8-61: exactly one entry, the next item is a sealed frame under it, and no sealed
     # frame earlier in the segment is under it.
     if (
@@ -494,9 +470,9 @@ def _judge_keys(
     ):
         return _refused("unordered_or_repeated")
     key_id, cipher, context = keys[0]
-    admitted, reasons = _judge_recipients(rows, key_id, table, sealed_indexes)
+    admitted, reasons = _judge_recipients(rows, key_id, key_indexes, sealed_indexes)
     return _KeysVerdict(
-        entry=_KeyEntry(key_id, cipher, context, admitted),
+        entry=_KeyEntry(key_id, cipher, bytes(context), admitted),
         recipient_reasons=reasons,
     )
 
@@ -532,6 +508,7 @@ class _Opening:
     # The first sealed frame under each key index and the number of those frames.
     under: dict[int, tuple[int, int]]
     table: list[_KeyEntry] = field(default_factory=list)
+    key_indexes: dict[bytes, int] = field(default_factory=dict)
     resolved: dict[int, bytes | None] = field(default_factory=dict)
     findings: list[SealedFinding] = field(default_factory=list)
     payloads: dict[int, PayloadCheck] = field(default_factory=dict)
@@ -549,6 +526,19 @@ class _Resolution:
     segment_key: bytes | None
     outcome: Literal["key", "not_held", "conflict"]
     unwrap_failures: int
+
+
+def _following_item(frames: tuple[WireFrame, ...], at: int) -> WireFrame | None:
+    """Skip consecutive transparent frames. A gap in positions is a non-frame item."""
+    position = frames[at].position
+    for index in range(at + 1, len(frames)):
+        position += 1
+        frame = frames[index]
+        if frame.position != position:
+            break
+        if not frame.transparent:
+            return frame
+    return None
 
 
 def open_segment(
@@ -601,8 +591,15 @@ def open_segment(
         if not frame.transparent and frame.link.effective_identifier is not None:
             ordinal += 1
         if frame.frame_type == KEYS_FRAME:
-            following = next((f for f in frames[at + 1 :] if not f.transparent), None)
-            verdict = _judge_keys(frame, state.table, sealed_indexes, following)
+            # Only ordinary keys frames look ahead, over disjoint transparent runs.
+            following = None if frame.transparent else _following_item(frames, at)
+            verdict = _judge_keys(
+                frame,
+                state.key_indexes,
+                sealed_indexes,
+                following,
+                opener.header.registry_version > _reader_registry,
+            )
             if verdict is None:
                 continue
             if (
@@ -623,6 +620,7 @@ def open_segment(
                     )
                 )  # fmt: skip
             if verdict.entry is not None:
+                state.key_indexes[verdict.entry.key_id] = len(state.table)
                 state.table.append(verdict.entry)
                 applied.add(position)
             continue
@@ -633,7 +631,7 @@ def open_segment(
             sealed_indexes.add(index)
         if frame.transparent or frame.link.state == "broken":
             continue  # P8 7.2 step 1: not judged, not opened, no opening counted
-        if index is None:  # P8-19: the content names no key index
+        if not isinstance(frame.envelope, Frame):
             reasons[position] = "malformed"
             continue
         opened = _open_sealed(frame, this_ordinal, state)
@@ -673,26 +671,15 @@ def _open_sealed(
             return "exceeds_capacity"
         return "damaged"
     # P8 7.2 step 2: P8-19 to P8-22 in order; the first violation is the finding.
+    decoder = _Decoder(envelope.content, 0, WireError)
     try:
-        content = cbor2.loads(bytes(envelope.content))
-    except cbor2.CBORDecodeEOF:
-        return _malformed(frame, state, "wrong_length")
-    except cbor2.CBORError:
-        return _malformed(frame, state, "wrong_type")
-    if cbor2.dumps(content, canonical=True) != bytes(envelope.content):
-        return _malformed(frame, state, "not_deterministic")
-    if not isinstance(content, list):
-        return _malformed(frame, state, "wrong_type")
-    if len(content) != 3:
-        return _malformed(frame, state, "wrong_length")
-    key_index, claimed, sv = content
-    if not (_uint(key_index) and _uint(claimed) and isinstance(sv, bytes)):
-        return _malformed(frame, state, "wrong_type")  # P8-19
-    if len(sv) != _DIGEST:
-        return _malformed(frame, state, "wrong_length")  # P8-19, the bytes32 sv
+        decoder.record(3)
+        key_index, claimed, sv = decoder.uint(), decoder.uint(), decoder.bytes(_DIGEST)
+    except WireError as error:
+        return _malformed(frame, state, error.reason)
     if envelope.storage is not None:  # P8-19: a sealed frame is stored plain
         return _malformed(frame, state, "forbidden_combination")
-    ciphertext = bytes(envelope.stored_payload)
+    ciphertext = envelope.stored_payload
     if key_index >= len(state.table):  # P8-20
         return _malformed(frame, state, "out_of_range")
     if claimed != ordinal:  # P8-21
@@ -713,16 +700,16 @@ def _open_sealed(
             )
         )
         return "exceeds_capacity"
-    entry = state.table[key_index]
-    aead_key, commit_key = _derive(segment_key)
-    associated = cbor2.dumps(
-        [state.header, entry.key_id, entry.context, key_index, claimed]
-    )
     state.budget.debit(
         CRYPTOGRAPHIC,
         SEALED_OPENING,
         "sealed_opening",
         primitive_charge(OPENING_CHARGE, len(ciphertext)),
+    )
+    entry = state.table[key_index]
+    aead_key, commit_key = _derive(segment_key)
+    associated = cbor2.dumps(
+        [state.header, entry.key_id, entry.context, key_index, claimed]
     )
     span = state.span(frame.position)
     try:
@@ -833,7 +820,7 @@ def _resolve(
         suite = Suite(KEM.MLKEM768_X25519, KDF.HKDF_SHA256, AEAD.AES_256_GCM)
         try:
             unwrapped = suite.decrypt(
-                recipient.encapsulation + recipient.wrapped, private, info
+                b"".join((recipient.encapsulation, recipient.wrapped)), private, info
             )
         except InvalidTag:
             failures += 1  # P8 9.4: an unwrap that fails gives no candidate

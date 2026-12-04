@@ -86,7 +86,8 @@ def test_the_sealed_worked_example_debits_match_the_worked_table() -> None:
 
 
 @pytest.mark.parametrize(
-    ("credit", "stage", "provider"), [(681, 1, "Suite"), (703, 2, "AESGCMSIV")]
+    ("credit", "stage", "provider"),
+    [(681, 1, "Suite"), (703, 2, "_derive"), (703, 2, "AESGCMSIV")],
 )
 def test_a_short_credit_stops_before_the_sealing_provider(
     credit: int, stage: int, provider: str, monkeypatch: pytest.MonkeyPatch
