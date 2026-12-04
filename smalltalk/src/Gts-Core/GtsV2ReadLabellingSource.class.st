@@ -13,13 +13,8 @@ GtsV2ReadLabellingSource >> outcomeOfSegment: ordinal [
 ]
 
 { #category : #canonical }
-GtsV2ReadLabellingSource >> deferCanonicalOfSegment: ordinal [
-	"The canonical check of the segment ran the labelling of its own fold: its debit is made in the closing phase of the read. A source that debits nothing ignores it."
-]
-
-{ #category : #canonical }
-GtsV2ReadLabellingSource >> flushCanonical [
-	"Make the debits that the canonical checks deferred, in segment order."
+GtsV2ReadLabellingSource >> debitCanonicalOfSegment: ordinal [
+	"Replay the labelling debit at R22. A source of recorded outcomes has no work to debit."
 ]
 
 { #category : #labelling }
