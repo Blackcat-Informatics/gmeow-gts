@@ -20,6 +20,8 @@ from pathlib import Path
 import cbor2
 import zstandard
 
+from gen_p6_read_results import _CAPACITY_ORDER
+
 CORPUS = Path(__file__).resolve().parents[2] / "vectors" / "v2"
 PREIMAGES = Path("P7/forward-result-preimages.bin")
 UINT_MAX = (1 << 64) - 1
@@ -84,8 +86,17 @@ class Migration:
         self.used: set[str] = set()
         self.detached: dict[Path, bytes] = {}
 
-    def record(self, value: list, *, supplemental: bool = False) -> bytes:
+    def record(
+        self, value: list, *, supplemental: bool = False, declared=None
+    ) -> bytes:
         moved = read_result(value)
+        if declared is not None:
+            fields = [declared[name] for name in _CAPACITY_ORDER if name in declared]
+            access = ("whole", "forward", "sparse").index(declared["access"]) + 1
+            if moved[3] != capacity([*fields, access]):
+                raise ValueError(
+                    "read_result capacity differs from the declared inputs"
+                )
         raw = encode(moved)
         new = digest(raw)
         self.digests[new] = new
@@ -106,7 +117,7 @@ class Migration:
             self.recorded.add(new)
         return raw
 
-    def visit(self, node, parent: Path, key: str = ""):
+    def visit(self, node, parent: Path, key: str = "", declared=None):
         if isinstance(node, dict):
             result = {}
             for name, field in node.items():
@@ -118,7 +129,12 @@ class Migration:
                     result[name] = field or UINT_MAX
                     result["cryptographic_units"] = UINT_MAX
                 else:
-                    result[name] = self.visit(field, parent, name)
+                    expected = (
+                        node.get("capacity")
+                        if name in ("read_result", "read_result_file")
+                        else None
+                    )
+                    result[name] = self.visit(field, parent, name, expected)
             return result
         if isinstance(node, list):
             return [self.visit(entry, parent, key) for entry in node]
@@ -127,7 +143,7 @@ class Migration:
         if key == "read_result_file":
             path = parent / node
             data = expanded(path)
-            changed = self.record(decode(data))
+            changed = self.record(decode(data), declared=declared)
             if changed != data:
                 self.detached[path] = changed
         if key in READ_RESULTS or key in ("nested_results", "answer"):
@@ -152,7 +168,7 @@ class Migration:
                 return (
                     node  # Other parts also give this field to their own typed result.
                 )
-            return self.record(value).hex()
+            return self.record(value, declared=declared).hex()
         return node
 
     def follow(self, node, path: Path) -> None:
@@ -215,12 +231,6 @@ def migrate(check: bool, preimages: Path | None) -> int:
             continue
         path = CORPUS / name
         raw = expanded(path)
-        if (
-            b'"result' not in raw
-            and b'capacity"' not in raw
-            and b"read_result" not in raw
-        ):
-            continue
         moved = migration.visit(json.loads(raw), path.parent)
         if any(key.encode() in raw for key in DIGEST_KEYS):
             references[path] = (raw, moved)

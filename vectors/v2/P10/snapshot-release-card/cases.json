@@ -1,0 +1,174 @@
+{
+  "name": "snapshot-release-card",
+  "status": "built and matches",
+  "input_file": "release-card.gts",
+  "publication": "dfbea2f4794b0b2baba95f52fe9de2a0a582a569354800884ae75afdb1d71659",
+  "audience": "public",
+  "variant": "visible",
+  "authority": "local reconstruction",
+  "bounds": {
+    "requests": 32,
+    "physical_bytes": 65536,
+    "bytes_per_request": 4096,
+    "decoded_bytes": 65536,
+    "decoded_per_frame": 4096,
+    "blocks_per_query": 32,
+    "encoded_per_frame": 4096
+  },
+  "graph": "https://example.org/release-card",
+  "operation": "https://example.org/operations/status",
+  "families": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "cases": [
+    {
+      "state": "ebf043d2fa5af50b77c6292779a81d35d17da8700dba32d79b36c35ec8b44b54",
+      "metadata_range": [
+        0,
+        1346
+      ],
+      "asset_range": [
+        2691,
+        2960
+      ],
+      "manifest": "509fd8902e020cfebe5f6cd4c3183898ae31b9b22b67d8ca2310cfd59a323fea",
+      "dataset": "7a2476c60b8332f1a8547406830f704122291b432a796d35eb99a0f4c8e73dc2",
+      "properties": {
+        "https://example.org/metadata/graphScope": "https://example.org/graphs/archive",
+        "https://example.org/metadata/inputSchema": "https://example.org/schemas/status-input",
+        "https://example.org/metadata/interface": "https://example.org/interfaces/status",
+        "https://example.org/metadata/module": "https://example.org/modules/one",
+        "https://example.org/metadata/outputSchema": "https://example.org/schemas/status-output",
+        "https://example.org/metadata/requestedCapability": "https://example.org/capabilities/read-metadata",
+        "https://example.org/metadata/skill": "https://example.org/skills/status",
+        "https://example.org/metadata/version": "https://example.org/versions/one"
+      },
+      "module": {
+        "iri": "https://example.org/modules/one",
+        "digest": "81abcbda3d74ce53cf2aa8f3069f047eb4230d3e8e0e207b0769e1f8061c36a9",
+        "length": 12,
+        "media_type": "application/wasm"
+      },
+      "reference_ranges": [
+        [
+          0,
+          1346
+        ],
+        [
+          7870,
+          7881
+        ],
+        [
+          7532,
+          7870
+        ],
+        [
+          6722,
+          7532
+        ],
+        [
+          4615,
+          4982
+        ],
+        [
+          4615,
+          4982
+        ],
+        [
+          4251,
+          4615
+        ],
+        [
+          3240,
+          3671
+        ],
+        [
+          3671,
+          4091
+        ],
+        [
+          4091,
+          4251
+        ]
+      ],
+      "reference_bytes": 4614
+    },
+    {
+      "state": "1c61af28d5bb3501b037b02bed690cd3699c1165eea096535cd7ce932b046f33",
+      "metadata_range": [
+        1346,
+        2691
+      ],
+      "asset_range": [
+        2960,
+        3229
+      ],
+      "manifest": "9459c6ea06096f3709d2598e085fee375517116bfcb06a1f8fa6e58a39e1486a",
+      "dataset": "ed0913800cc3faa301d63e02a6bc88fd06361a7b6ff54bb78d1c5816b6e058a6",
+      "properties": {
+        "https://example.org/metadata/graphScope": "https://example.org/graphs/current",
+        "https://example.org/metadata/inputSchema": "https://example.org/schemas/status-input",
+        "https://example.org/metadata/interface": "https://example.org/interfaces/status",
+        "https://example.org/metadata/module": "https://example.org/modules/two",
+        "https://example.org/metadata/outputSchema": "https://example.org/schemas/status-output",
+        "https://example.org/metadata/requestedCapability": "https://example.org/capabilities/read-content",
+        "https://example.org/metadata/skill": "https://example.org/skills/status",
+        "https://example.org/metadata/version": "https://example.org/versions/two"
+      },
+      "module": {
+        "iri": "https://example.org/modules/two",
+        "digest": "1876bfcf1092a89657acc65f39cf17d6e0dd88913a47edf801a143b07dacd3e1",
+        "length": 12,
+        "media_type": "application/wasm"
+      },
+      "reference_ranges": [
+        [
+          1346,
+          2691
+        ],
+        [
+          7870,
+          7881
+        ],
+        [
+          7532,
+          7870
+        ],
+        [
+          6722,
+          7532
+        ],
+        [
+          6355,
+          6722
+        ],
+        [
+          6355,
+          6722
+        ],
+        [
+          5992,
+          6355
+        ],
+        [
+          4982,
+          5412
+        ],
+        [
+          5412,
+          5832
+        ],
+        [
+          5832,
+          5992
+        ]
+      ],
+      "reference_bytes": 4611
+    }
+  ]
+}

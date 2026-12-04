@@ -705,8 +705,9 @@ def _corpus_read(
     name: str, label: str
 ) -> tuple[bytes, ContentCapacity, dict[str, object], list[object]]:
     """Return the input, capacity, keys and `read_result` of case `label` of `name`."""
-    folder = _VECTORS / "P1"
-    for case in json.loads((folder / f"{name}.json").read_text())["cases"]:
+    part, _, stem = name.rpartition("/")
+    folder = _VECTORS / (part or "P1")
+    for case in json.loads((folder / f"{stem}.json").read_text())["cases"]:
         if case.get("label", "") != label:
             continue
         c = case["capacity"]
@@ -1178,6 +1179,9 @@ def test_findings_of_a_frame_are_sorted_by_procedure_step() -> None:
         ("torn-header", ""),
         ("undelimitable-simple", ""),
         ("zstd-ok", ""),
+        # A frame with no effective identifier is skipped in prefix counts.
+        ("P5/range-ill-typed-identifier", "ill-typed-identity"),
+        ("P3/broken-link-no-effective-identifier", ""),
     ],
 )
 def test_file_result_encodes_to_the_corpus_bytes(name: str, label: str) -> None:

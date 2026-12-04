@@ -765,17 +765,18 @@ def v2_term_kind_entry() -> tuple[dict, dict[str, bytes]]:
 
 
 def v2_frame_type_entry() -> tuple[dict, dict[str, bytes]]:
-    """An index frame of a version 2 segment with frame type 20, in no version."""
+    """An index in a version 2 segment with certification type 20 from version 3."""
     return _typed_precedence_entry(
         "nesting-precedence-shallow-v2-frame-type-typed-failure",
         15,
         [0, bytes(32)],
         b"\x86\x81\x82\x14\x00" + _CHAIN + b"\x80" * 4,
         "an index frame in a segment of registry version 2",
-        "holds a frame type that no registry version registers",
+        "holds certification type 20, registered in version 3",
         reason="unregistered_value",
         at=3,
         segment_version=2,
+        reasons={2: "unregistered_value", 3: "forbidden_combination"},
     )
 
 

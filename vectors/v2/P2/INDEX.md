@@ -56,7 +56,7 @@
 | `finding/ill_formed_term` | built and matches | a front-coded IRI whose suffix bytes ff are not valid UTF-8 |
 | `finding/opaque_term` | built and matches | a quads row naming a term of a terms frame whose payload is damaged: the frame is opaque, its terms are unreadable (P3 2.8) |
 | `finding/labelling_refused/refusal_width` | built and matches | annotation counts that sum above 2^64 - 1 (input of the P3 vector labelling-refusal-width); P3-39 allows one labelling_refused for each fold, and the segment's fold and the file's fold are two folds: one stands in the segment's list, one in the file's |
-| `finding/labelling_refused/refusal_limit` | built and matches | the encoding of the finding `labelling_refused` with the reason `refusal_limit`, which an honoured mark's limit produces: one in the segment's list and one in the file's, as for refusal_width |
+| `finding/labelling_refused/refusal_limit` | built and matches | The original unmarked Paley graph stops at its first positive labelling debit with zero credit and completes with sufficient credit. A hostile mark targeting the original frames and a separate zero-unit mark limit give refusal_limit for the segment and file folds. |
 | `finding/labelling_refused/refusal_size` | built and matches | three rows read with labelled_lines 2 (input of the P3 vector labelling-size-guaranteed); one in the segment's list and one in the file's |
 | `finding/canonical_violated/header` | built and matches | a claimed canonical file whose header declares registry_version 2 though it uses nothing of version 2, read by a reader of version 2 (P2-15); the header differs from the canonical header |
 | `finding/canonical_violated/frame_sequence` | built and matches | a claimed canonical file with its last item removed |
@@ -70,7 +70,7 @@
 | `finding/canonical_violated/index` | built and matches | an index whose content_digest is absent: the payload differs from the canonical index; the segment's own digest is present, so the claim `absent` is false (P5 4.3) |
 | `finding/canonical_violated/labelling` | built and matches | blank labels that name no labelling |
 | `finding/canonical_violated/content_digest` | built and matches | an index whose content_digest is 32 zero bytes: it differs from the canonical digest, and as a claim it is false (P5 4.3) |
-| `finding/canonical_violated/tie` | built and matches | two differences at one item position: the index frame differs from the canonical index (check index) and its content_digest, absent, differs from the digest of the canonical line sequence (check content_digest); the reason of the smaller check code, index |
+| `finding/canonical_violated/tie` | built and matches | At position 8 the index overstates its frame count and carries a present, incorrect content digest. The structure and labelling checks both fail. The smaller check code, index, determines the finding. |
 | `finding/suppression_unmatched/term` | built and matches | an entry of kind term that matches nothing (input of the P3 vector suppress-unmatched-term) |
 | `finding/suppression_unmatched/quad` | built and matches | an entry of kind quad that matches nothing (input of the P3 vector suppress-unmatched-quad) |
 | `finding/suppression_unmatched/reifier` | built and matches | an entry of kind reifier that matches nothing (input of the P3 vector suppress-unmatched-reifier) |

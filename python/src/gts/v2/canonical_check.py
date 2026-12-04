@@ -9,7 +9,12 @@ from .canonical_labelling import LabellingDifference
 from .canonical_structure import StructureDifference
 
 type UncheckedReason = Literal[
-    "not_claimed", "exceeds_capacity", "labelling_refused", "encoder_not_held", "access"
+    "not_claimed",
+    "exceeds_capacity",
+    "labelling_refused",
+    "encoder_not_held",
+    "access",
+    "read_failed",
 ]
 type Difference = StructureDifference | LabellingDifference
 

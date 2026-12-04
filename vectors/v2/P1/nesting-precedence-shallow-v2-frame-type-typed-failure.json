@@ -2,7 +2,7 @@
  "name": "nesting-precedence-shallow-v2-frame-type-typed-failure",
  "section": "6.3a",
  "status": "built and matches",
- "note": "an index frame in a segment of registry version 2 whose decoded payload holds a frame type that no registry version registers (`unregistered_value` at payload byte 3) before a chain of arrays that puts an item at depth 1025: a reader of registry version 2 and a reader of registry version 3 give the same `malformed_value` `unregistered_value` at position 1, the frame opaque with `malformed`, and no `nesting_depth` refusal, since a typed failure decided before the refusal point stands (P1 6.3a, shallow findings)",
+ "note": "an index frame in a segment of registry version 2 whose decoded payload holds certification type 20, registered in version 3 (`unregistered_value` at payload byte 3) before a chain of arrays that puts an item at depth 1025: a reader of registry version 2 and a reader of registry version 3 give `malformed_value` at position 1 with `unregistered_value` for version 2 and `forbidden_combination` for version 3, the frame opaque with `malformed`, and no `nesting_depth` refusal, since a typed failure decided before the refusal point stands (P1 6.3a, shallow findings)",
  "cases": [
   {
    "label": "reader-2",
@@ -62,7 +62,7 @@
     "labelled_bytes_per_read": 137438953472,
     "access": "whole"
    },
-   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001904fc8101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810103030202008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e828b010b19047f82020f01810181018082030280818707820207810182020182020b820219047f81018b0219048a187282020e01810181018081028080808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000201",
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001904fc8101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810103030202008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e828b010b19047f82020f0181018101808203028081870782020a810182020182020b820219047f81018b0219048a187282020e01810181018081028080808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000201",
    "result": {
     "frame": {
      "position": 1,
@@ -70,7 +70,7 @@
      "payload_state": "verified",
      "finding": [
       "malformed_value",
-      "unregistered_value",
+      "forbidden_combination",
       {
        "position": 1
       }
