@@ -3,8 +3,8 @@
 """L1 incidence components and ordered colour refinement."""
 
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from heapq import heapify, heappop, heappush
 from typing import Protocol
 
@@ -25,7 +25,7 @@ class Meter(Protocol):
 
 
 def _split_debits[Vertex](
-    keys: Mapping[Vertex, _Key], cell_size: int, meter: Meter
+    keys: Mapping[Vertex, Sequence[_Label]], cell_size: int, meter: Meter
 ) -> None:
     """Debit the label sort, key allocation and key sort of one SPLIT (L1 8.6).
 
@@ -97,12 +97,7 @@ def _refine_from[Source, Target](
     queue: list[tuple[int, int]],
     queued: set[tuple[int, int]],
     meter: Meter | None = None,
-) -> int:
-    units = sum(
-        len(label) for vertex in vertices for label in incidences[vertex].values()
-    )
-    if meter is not None:
-        meter.debit("refine", units)
+) -> None:
     labels: dict[int, dict[Target, list[_Label]]] = {}
     for vertex in vertices:
         for neighbour, label in incidences[vertex].items():
@@ -110,9 +105,10 @@ def _refine_from[Source, Target](
             if len(target.cells[colour]) > 1:
                 labels.setdefault(colour, {}).setdefault(neighbour, []).append(label)
     for colour in sorted(labels):
-        keys = {vertex: tuple(sorted(key)) for vertex, key in labels[colour].items()}
+        touched = labels[colour]
         if meter is not None:
-            _split_debits(keys, len(target.cells[colour]), meter)
+            _split_debits(touched, len(target.cells[colour]), meter)
+        keys = {vertex: tuple(sorted(key)) for vertex, key in touched.items()}
         fragments = target.split(colour, keys)
         if not fragments:
             continue
@@ -125,7 +121,14 @@ def _refine_from[Source, Target](
             if new_colour != omit and pair not in queued:
                 queued.add(pair)
                 heappush(queue, pair)
-    return units
+
+
+@dataclass(slots=True)
+class _Incidences:
+    by_node: _ByNode
+    by_line: _ByLine
+    node_units: dict[bytes, int]
+    line_units: dict[int, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,14 +137,14 @@ class RefinedComponent:
     line_cells: tuple[frozenset[int], ...]
     start_units: int
     refinement_units: int
+    incidences: _Incidences = field(compare=False, repr=False)
 
 
 def _refine_component(
     source: LabellingInput,
     component_nodes: set[bytes],
     component_lines: set[int],
-    by_node: Mapping[bytes, Mapping[int, _Label]],
-    by_line: Mapping[int, Mapping[bytes, _Label]],
+    incidences: _Incidences,
     meter: Meter | None = None,
 ) -> RefinedComponent:
     initial: dict[bytes, set[int]] = {}
@@ -153,14 +156,13 @@ def _refine_component(
     nodes = _Partition((component_nodes,))
     lines = _Partition(initial[encoded] for encoded in sorted(initial))
     queue = [(0, 0), *((1, colour) for colour in lines.cells)]
-    return _refine(nodes, lines, by_node, by_line, queue, start_units, meter)
+    return _refine(nodes, lines, incidences, queue, start_units, meter)
 
 
 def _refine(
     nodes: _Partition[bytes],
     lines: _Partition[int],
-    by_node: Mapping[bytes, Mapping[int, _Label]],
-    by_line: Mapping[int, Mapping[bytes, _Label]],
+    incidences: _Incidences,
     queue: list[tuple[int, int]],
     start_units: int,
     meter: Meter | None = None,
@@ -169,37 +171,50 @@ def _refine(
     queued = set(queue)
     refinement_units = 0
     while queue:
-        side, colour = heappop(queue)
+        side, colour = queue[0]
+        if side == 0:
+            units = sum(incidences.node_units[node] for node in nodes.cells[colour])
+        else:
+            units = sum(incidences.line_units[line] for line in lines.cells[colour])
+        if meter is not None:
+            meter.debit("refine", units)
+        refinement_units += units
+        heappop(queue)
         queued.remove((side, colour))
         if side == 0:
-            refinement_units += _refine_from(
-                nodes.cells[colour], lines, by_node, 1, queue, queued, meter
+            _refine_from(
+                nodes.cells[colour], lines, incidences.by_node, 1, queue, queued, meter
             )
         else:
-            refinement_units += _refine_from(
-                lines.cells[colour], nodes, by_line, 0, queue, queued, meter
+            _refine_from(
+                lines.cells[colour], nodes, incidences.by_line, 0, queue, queued, meter
             )
     return RefinedComponent(
-        nodes.ordered(), lines.ordered(), start_units, refinement_units
+        nodes.ordered(), lines.ordered(), start_units, refinement_units, incidences
     )
 
 
 def _incidences(
     source: LabellingInput, lines: Iterable[int], fixed: Mapping[bytes, int]
-) -> tuple[_ByNode, _ByLine]:
+) -> _Incidences:
     by_node: _ByNode = defaultdict(dict)
+    node_units: dict[bytes, int] = defaultdict(int)
+    line_units: dict[int, int] = {}
     by_line = {index: source.incidences(index, fixed) for index in lines}
     for line, labels in by_line.items():
+        line_units[line] = sum(map(len, labels.values()))
         for node, label in labels.items():
             by_node[node][line] = label
-    return by_node, by_line
+            node_units[node] += len(label)
+    return _Incidences(by_node, by_line, node_units, line_units)
 
 
 def _components(
-    by_node: _ByNode, by_line: _ByLine
+    inc: _Incidences, ranks: Mapping[bytes, int]
 ) -> Iterator[tuple[set[bytes], set[int]]]:
+    by_node, by_line = inc.by_node, inc.by_line
     unseen = set(by_node)
-    for first in sorted(by_node):
+    for first in sorted(by_node, key=ranks.__getitem__):
         if first not in unseen:
             continue
         pending = [first]
@@ -221,10 +236,9 @@ def _components(
 
 def refine_top_components(source: LabellingInput) -> tuple[RefinedComponent, ...]:
     """Discover incidence components and apply the L1 fresh start to each."""
-    by_node, by_line = _incidences(source, range(len(source)), {})
     return tuple(
-        _refine_component(source, nodes, lines, by_node, by_line)
-        for nodes, lines in _components(by_node, by_line)
+        _refine_component(source, nodes, lines, _incidences(source, lines, {}))
+        for nodes, lines in source.top_components()
     )
 
 
@@ -234,9 +248,7 @@ def _line_vertices(component: RefinedComponent) -> Iterator[int]:
 
 
 def individualize(
-    source: LabellingInput,
     component: RefinedComponent,
-    fixed: Mapping[bytes, int],
     vertex: bytes,
     meter: Meter | None = None,
 ) -> RefinedComponent:
@@ -252,15 +264,16 @@ def individualize(
     nodes.cells[colour + 1] = cell
     nodes.colours.update((other, colour + 1) for other in cell)
     lines = _Partition(set(cell) for cell in component.line_cells)
-    by_node, by_line = _incidences(source, _line_vertices(component), fixed)
-    return _refine(nodes, lines, by_node, by_line, [(0, queued_colour)], 0, meter)
+    return _refine(nodes, lines, component.incidences, [(0, queued_colour)], 0, meter)
 
 
 def inherit_components(
     source: LabellingInput, parent: RefinedComponent, fixed: Mapping[bytes, int]
 ) -> tuple[RefinedComponent, ...]:
     """Restrict the parent's stable cells to its remaining free components."""
-    by_node, by_line = _incidences(source, _line_vertices(parent), fixed)
+    if all(node in fixed for cell in parent.node_cells for node in cell):
+        return ()
+    incidences = _incidences(source, _line_vertices(parent), fixed)
     node_order = {
         node: index for index, cell in enumerate(parent.node_cells) for node in cell
     }
@@ -273,8 +286,9 @@ def inherit_components(
             _restrict(lines, line_order),
             0,
             0,
+            incidences,
         )
-        for nodes, lines in _components(by_node, by_line)
+        for nodes, lines in _components(incidences, source._ranks)
     )
 
 

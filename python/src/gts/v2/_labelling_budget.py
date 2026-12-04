@@ -19,12 +19,13 @@ from ._labelling_result import (
     LabellingResult,
     _component_statistics,
     _input_statistics,
+    label,
 )
 from ._labelling_structure import PreparedInput, measure_component
 from ._labelling_walk import _Budget, _ComponentWalk
 from .budget import UINT_MAX, LabellingMeter, blocks, rounds
 from .labelling import LabellingInput
-from .refinement import _components, _incidences, _refine_component
+from .refinement import _incidences, _refine_component
 
 
 class _Tee:
@@ -36,8 +37,7 @@ class _Tee:
 
     def debit(self, item: str, units: int) -> None:
         self.meter.debit(item, units)
-        if units:
-            self.entries.append((item, units))
+        self.entries.append((item, units))
 
 
 def label_budgeted(source: LabellingInput, meter: LabellingMeter) -> LabellingResult:
@@ -48,28 +48,35 @@ def label_budgeted(source: LabellingInput, meter: LabellingMeter) -> LabellingRe
     either case. The walk runs with the limit `2^64 - 1`, so L1's refusal `limit` is
     never produced.
     """
-    line_nodes = tuple(
-        frozenset(source.incidences(index, {})) for index in range(len(source))
-    )
-    nodes = frozenset().union(*line_nodes)
+    if not len(source):
+        # The empty line set has no L1 debit or observation point.
+        return label(source)
+    sources = source._blank_refs
     meter.debit(
         "source_id_rank",
-        rounds(len(nodes)) * sum(1 + blocks(len(name)) for name in nodes),
+        rounds(len(sources)) * sum(1 + blocks(len(name)) for name in sources),
     )
-    meter.debit("split_input", len(nodes) + sum(1 for held in line_nodes if held))
-    by_node, by_line = _incidences(source, range(len(source)), {})
+    ranks = source._ranks
+    meter.debit(
+        "split_input",
+        len(ranks) + sum(source.free_shape(i)[1] > 0 for i in range(len(source))),
+    )
+    line_nodes: list[frozenset[bytes]] = [frozenset()] * len(source)
 
     # Pass 1: the search-free pass. START is debited here, once for each component.
     passes = []
     measured = []
-    for component_nodes, component_lines in _components(by_node, by_line):
+    for component_nodes, component_lines in source.top_components():
         meter.debit(
             "start",
             sum(1 + blocks(source.free_shape(line)[0]) for line in component_lines),
         )
+        incidences = _incidences(source, component_lines, {})
+        for line, neighbours in incidences.by_line.items():
+            line_nodes[line] = frozenset(neighbours)
         fresh = _Tee(meter)
         partition = _refine_component(
-            source, component_nodes, component_lines, by_node, by_line, fresh
+            source, component_nodes, component_lines, incidences, fresh
         )
         dimensions = measure_component(source, partition, line_nodes)
         search = _Search(source, line_nodes, partition)
@@ -79,7 +86,9 @@ def label_budgeted(source: LabellingInput, meter: LabellingMeter) -> LabellingRe
     sizes = [dimensions.vertices for _, dimensions in measured]
     split = sum(sizes) - max(sizes, default=0)
     allowance = min(UINT_MAX, split + sum(shape.allowance for _, shape in measured))
-    prepared = PreparedInput(source, line_nodes, tuple(measured), split, allowance)
+    prepared = PreparedInput(
+        source, tuple(line_nodes), tuple(measured), split, allowance
+    )
 
     # Pass 2: the walk. The fresh refinement of a component is debited again.
     limitless = _Budget(UINT_MAX, ())
@@ -99,7 +108,14 @@ def label_budgeted(source: LabellingInput, meter: LabellingMeter) -> LabellingRe
 
     statistics = tuple(_component_statistics(item) for item in certificates)
     diagnostics = tuple(
-        sorted(item for result in certificates for item in result.diagnostic)
+        sorted(
+            (item for result in certificates for item in result.diagnostic),
+            key=lambda item: (
+                item.failure,
+                source._ranks[item.component_source],
+                source._ranks[item.cell_source],
+            ),
+        )
     )
     totals = _input_statistics(prepared, certificates, statistics, diagnostics)
     labels = canonical_map(certificates)

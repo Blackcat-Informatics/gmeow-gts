@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """The labelling debits that the walk and the search-free pass share (L1 8.6)."""
 
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from functools import cmp_to_key
 from itertools import pairwise
 
@@ -11,7 +11,6 @@ from ._certificates import (
     _compare_nested,
     _Search,
     _singletons,
-    _smallest_source,
     compare_certificates,
     drive_calls,
 )
@@ -39,7 +38,7 @@ def debit_fixing(
 
     Returns the size of the free remainder for the debit of item 6, which the caller
     makes only when it goes on to discover the nested components. The call must stand
-    inside ``search._positioned(fixed)``.
+    before ``search._positioned(fixed)``.
     """
     plan = search.plan(component, fixed)
     meter.debit("fix_sum", plan.fix_units + plan.entry_units)
@@ -50,30 +49,56 @@ def debit_fixing(
     return plan.remainder
 
 
-def debit_completion(
-    search: _Search,
-    meter: Meter,
-    component: RefinedComponent,
-    entries: Sequence[tuple[int, bytes]],
-    nested: Sequence[Call],
-) -> int:
-    """Debit the completion of a call or of a child; return its certificate size.
+def align(first: Call, second: Call) -> dict[bytes, bytes]:
+    """Map the nodes of one certificate to the other's nodes at equal positions."""
+    return {
+        left: right
+        for left, right in zip(
+            first.ordered_nodes(), second.ordered_nodes(), strict=True
+        )
+        if left != right
+    }
 
-    The sort of the nested certificates (item 9), the check of each exchange map of
-    consecutive equal nested certificates (item 11) and the certificate itself
-    (item 8). The certificate size is the logical size of L1 8.6.
-    """
-    if len(nested) >= 2:
+
+def complete_children[Child](
+    search: _Search,
+    meter: Meter | None,
+    component: RefinedComponent,
+    children: list[Child],
+    certificate: Callable[[Child], Call],
+) -> list[dict[bytes, bytes]]:
+    """Order nested calls and check each new EXCHANGE at its own debit (8.6)."""
+    exchanges: list[dict[bytes, bytes]] = []
+    if len(children) < 2:
+        return exchanges
+    if meter is not None:
         meter.debit(
             "sort_children",
-            sort_charge(ENTRY_FIXED_SIZE + call.weight for call in nested),
+            sort_charge(
+                ENTRY_FIXED_SIZE + certificate(child).weight for child in children
+            ),
         )
-        ordered = sorted(nested, key=cmp_to_key(_compare_nested))
-        equal = sum(
-            compare_certificates(left, right) == 0 for left, right in pairwise(ordered)
-        )
-        if equal:
-            meter.debit("map_check", equal * line_units(search, component))
+
+    def compare(left: Child, right: Child) -> int:
+        return _compare_nested(certificate(left), certificate(right))
+
+    children.sort(key=cmp_to_key(compare))
+    for left, right in pairwise(map(certificate, children)):
+        if compare_certificates(left, right) != 0:
+            continue
+        if meter is not None:
+            meter.debit("map_check", line_units(search, component))
+        exchange = align(left, right)
+        moved = exchange | {image: node for node, image in exchange.items()}
+        if search.permutation_index().preserves(moved):
+            exchanges.append(moved)
+    return exchanges
+
+
+def debit_certificate(
+    meter: Meter, entries: Sequence[tuple[int, bytes]], nested: Sequence[Call]
+) -> int:
+    """Debit the completed certificate's logical size (8.6 item 8)."""
     weight = (
         CERTIFICATE_FIXED_SIZE
         + sum(ENTRY_FIXED_SIZE + len(encoded) for _, encoded in entries)
@@ -108,11 +133,13 @@ class SearchFreePass:
 
     def _call(self, component: RefinedComponent) -> _PassStep:
         search = self.search
-        smallest = _smallest_source(component)
+        smallest = search.smallest_source(component)
         refinement_units = 0
         fixed = _singletons(component)
         if not fixed:
-            target = sorted(component.node_cells[0])
+            target = sorted(
+                component.node_cells[0], key=search.source._ranks.__getitem__
+            )
             if not self._tests(target):
                 failure = Failure(
                     len(search.positions),
@@ -121,16 +148,14 @@ class SearchFreePass:
                     self.dimensions.lines,
                 )
                 self.failures.append(
-                    Diagnostic(failure, _smallest_source(search.top), target[0])
+                    Diagnostic(failure, search.smallest_source(search.top), target[0])
                 )
                 return None
-            component = individualize(
-                search.source, component, search.positions, target[0], self.meter
-            )
+            component = individualize(component, target[0], self.meter)
             refinement_units = component.refinement_units
             fixed = _singletons(component)
+        remainder = debit_fixing(search, self.meter, component, fixed)
         with search._positioned(fixed):
-            remainder = debit_fixing(search, self.meter, component, fixed)
             entries, fix_units = search._entries(component, fixed)
             if remainder:
                 self.meter.debit("split_remainder", remainder)
@@ -145,13 +170,15 @@ class SearchFreePass:
                     nested.append(result)
             if not complete:
                 return None
-            weight = debit_completion(search, self.meter, component, entries, nested)
-            nested.sort(key=cmp_to_key(_compare_nested))
+            complete_children(
+                search, self.meter, component, nested, lambda child: child
+            )
+            weight = debit_certificate(self.meter, entries, nested)
             return Call(
                 fixed,
                 entries,
                 tuple(nested),
-                smallest,
+                search.source._ranks[smallest],
                 refinement_units,
                 fix_units,
                 weight=weight,

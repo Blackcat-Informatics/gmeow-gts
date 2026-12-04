@@ -15,6 +15,7 @@ import json
 import sys
 from collections.abc import Iterator
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 
 import cbor2
@@ -40,6 +41,7 @@ from gts.v2.budget import (
 )
 from gts.v2.content import ContentCapacity, ContentRead, read_content
 from gts.v2.conversion import convert
+from gts.v2.header import decode_header
 from gts.v2.read_result import ReadDeclaration, encode_read_result, read_result
 from gts.v2.sealed import (
     RecipientKey,
@@ -352,6 +354,45 @@ def _held_key() -> HeldKey:
     )
     (held,) = document["cases"][0]["read"]["held_keys"]
     return HeldKey(bytes.fromhex(held[0]), held[1], bytes.fromhex(held[2]))
+
+
+def test_whole_read_labels_both_segments_and_the_file_before_signatures() -> None:
+    root = _CORPUS / "P7"
+    raw = (root / "read__budget__one-quad.bin").read_bytes() + (
+        root / "read__budget__signature.bin"
+    ).read_bytes()
+    for credit, refusal in (
+        (55, BudgetRefusal(LABELLING, 3)),
+        (64, BudgetRefusal(LABELLING, 4)),
+        (143, BudgetRefusal(CRYPTOGRAPHIC, 5)),
+    ):
+        capacity = ContentCapacity(labelling_units=credit, cryptographic_units=566)
+        assert read_content(raw, capacity, held_keys=[_held_key()]) == refusal
+
+
+def test_forward_checks_a_signed_keys_frame_before_the_next_sealed_opening() -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    stream = BytesIO(raw)
+    cbor2.load(stream)
+    start = stream.tell()
+    keys_frame = cbor2.load(stream)
+    trusted, held = _keys(case)
+    signing = gen.FixtureCompositeKey(b"A" * 32 + b"B" * 32)
+    header_id = decode_header(raw).identifier
+    assert header_id is not None
+    subject = gen.signature_message(2, held[0].key_id, header_id, keys_frame[9])
+    keys_frame[-1] = [[2, held[0].key_id, signing.sign(subject)]]
+    raw = raw[:start] + cbor2.dumps(keys_frame) + stream.read()
+    for access, stage in ((Access.WHOLE, 1), (Access.FORWARD, 5)):
+        capacity = ContentCapacity(access=access, cryptographic_units=644)
+        assert read_content(
+            raw,
+            capacity,
+            trusted_keys=trusted,
+            held_keys=held,
+            sealing_input=_sealing(case),
+        ) == BudgetRefusal(CRYPTOGRAPHIC, stage)
 
 
 def test_the_key_inputs_are_charged_before_the_first_file_byte(
