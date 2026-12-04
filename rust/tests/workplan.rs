@@ -4,9 +4,6 @@
 //! The workplan gate: the capability documents under `docs/capabilities` and the
 //! changes in progress under `work/changes`, judged against the Rust sources.
 
-// The gate crates do not build on macOS (see the manifest).
-#![cfg(not(target_os = "macos"))]
-
 use std::path::Path;
 
 use raf_workplan::Gate;
