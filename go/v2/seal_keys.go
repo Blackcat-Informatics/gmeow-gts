@@ -36,55 +36,20 @@ func (s Segment) keyTable(reader uint64) *segmentKeyTable {
 // valid applied frame contributes a key or per-wrapper observations.
 func (table *segmentKeyTable) apply(s Segment, i int) {
 	frame := s.Items[i].Frame
-	if frame.Critical || frame.Transparent || frame.Malformed != "" || !frame.storedPlain ||
+	if frame.Critical || frame.Transparent || frame.Malformed != "" ||
 		(frame.Link != Linked && frame.Link != Healed) || frame.Payload.State != Verified {
 		return
 	}
-	counts, reason := array(frame.Content, 2)
-	if reason != "" {
-		return
-	}
-	entryCount, first := uintValue(counts.next())
-	recipientCount, second := uintValue(counts.next())
-	if first != "" || second != "" || entryCount+recipientCount < 1 || entryCount+recipientCount < entryCount {
-		return
-	}
-	decoded := frame.Payload.Decoded
-	if end, reason := itemEnd(decoded, 0); reason != "" || end != len(decoded) {
-		return
-	}
-	payload, reason := array(decoded, 2)
-	if reason != "" {
-		return
-	}
-	entries, recipients := payload.next(), payload.next()
-	entryHead, first := typedHead(entries, 4)
-	recipientHead, second := typedHead(recipients, 4)
-	if first != "" || second != "" || entryHead.value != entryCount || recipientHead.value != recipientCount {
-		return
-	}
-	// The layout of P8-58 and P8-61: exactly one key entry.
-	if entryCount != 1 {
-		return
-	}
-	entryList := itemValues{remaining: entries[entryHead.end:]}
-	entry, ok := table.keyEntryOf(entryList.next())
-	if !ok {
-		return
-	}
-	list := itemValues{remaining: recipients[recipientHead.end:]}
-	var wrappers []recipientEntry
-	for range recipientCount {
-		row, ok := table.recipientEntry(list.next())
-		if !ok {
-			return
-		}
-		wrappers = append(wrappers, row)
-	}
+	declaration, reason := table.declaration(frame)
 	n := uint64(len(table.entries))
-	if _, exists := table.byID[entry.id]; exists || !table.layoutHolds(s, i, n) {
+	if reason == "" && !table.layoutHolds(s, i, n) {
+		reason = UnorderedOrRepeated
+	}
+	if reason != "" {
+		s.reportSealed(i, Finding{Code: FindingMalformedValue, Reason: reasonCode(reason)}, true)
 		return
 	}
+	entry, wrappers := declaration.key, declaration.wrappers
 	table.byID[entry.id] = n
 	for index, wrapper := range wrappers {
 		if wrapper.suite != XWingSuite {
@@ -112,21 +77,66 @@ func (table *segmentKeyTable) apply(s Segment, i int) {
 	table.entries = append(table.entries, entry)
 }
 
-func (table *segmentKeyTable) keyEntryOf(item []byte) (keyEntry, bool) {
-	fields, reason := array(item, 3)
-	if reason != "" {
-		return keyEntry{}, false
+type keyDeclaration struct {
+	key      keyEntry
+	wrappers []recipientEntry
+}
+
+// declaration judges P8-59 through the number of entries. The first
+// violation rejects every key and wrapper in the frame before installation.
+func (table *segmentKeyTable) declaration(frame *Frame) (keyDeclaration, Reason) {
+	var d keyDeclaration
+	if !frame.storedPlain {
+		return d, ForbiddenCombination
 	}
-	id, first := byteValue(fields.next(), 32)
-	cipher, second := uintValue(fields.next())
-	context, third := byteValue(fields.next(), -1)
-	if first != "" || second != "" || third != "" || len(context) > maxKeyContext ||
-		(cipher == 0 || !table.newer && cipher != sealingCipher) {
-		return keyEntry{}, false
+	counts := rdfCursor{data: frame.Content}
+	counts.record(2)
+	entryCount, recipientCount := counts.uint(), counts.uint()
+	counts.check(entryCount != 0 || recipientCount != 0, OutOfRange)
+	if why := counts.end(); why != "" {
+		return d, why
 	}
-	entry := keyEntry{cipher: cipher, context: context}
-	copy(entry.id[:], id)
-	return entry, true
+	c := newFoldCursor(frame.Payload.Decoded)
+	c.record(2)
+	registryCode := func(last uint64) uint64 {
+		n := c.uint()
+		c.check(n != 0 && (table.newer || n <= last), UnregisteredValue)
+		return n
+	}
+	entries := c.list()
+	var longContext bool
+	for i := uint64(0); i < entries && c.reason == ""; i++ {
+		c.record(3)
+		copy(d.key.id[:], c.bytesOf(32))
+		d.key.cipher = registryCode(sealingCipher)
+		d.key.context = c.body(2)
+		longContext = longContext || len(d.key.context) > maxKeyContext
+	}
+	recipients := c.list()
+	for i := uint64(0); i < recipients && c.reason == ""; i++ {
+		var row recipientEntry
+		c.record(5)
+		row.suite = registryCode(XWingSuite)
+		copy(row.id[:], c.bytesOf(32))
+		copy(row.target[:], c.bytesOf(32))
+		row.encapsulation, row.wrapped = c.body(2), c.body(2)
+		if entries == 1 && entryCount == 1 && recipientCount == recipients {
+			d.wrappers = append(d.wrappers, row)
+		}
+	}
+	if reason := c.end(); reason != "" {
+		return d, reason
+	}
+	if entries != entryCount || recipients != recipientCount {
+		return d, inconsistentCounts
+	}
+	if longContext {
+		return d, WrongLength
+	}
+	if _, repeated := table.byID[d.key.id]; repeated || entries != 1 {
+		return d, UnorderedOrRepeated
+	}
+	return d, ""
 }
 
 type recipientEntry struct {
@@ -140,23 +150,6 @@ func (r recipientEntry) compare(other recipientEntry) int {
 		return order
 	}
 	return bytes.Compare(r.target[:], other.target[:])
-}
-
-func (table *segmentKeyTable) recipientEntry(item []byte) (recipientEntry, bool) {
-	var row recipientEntry
-	fields, reason := array(item, 5)
-	if reason != "" {
-		return row, false
-	}
-	suite, first := uintValue(fields.next())
-	id, second := byteValue(fields.next(), 32)
-	target, third := byteValue(fields.next(), 32)
-	enc, fourth := byteValue(fields.next(), -1)
-	wrapped, fifth := byteValue(fields.next(), -1)
-	if firstReason(first, second, third, fourth, fifth) != "" || suite == 0 || !table.newer && suite != XWingSuite {
-		return row, false
-	}
-	return recipientEntry{suite, [32]byte(id), [32]byte(target), enc, wrapped}, true
 }
 
 // layoutHolds judges P8-61 for the keys frame at index i whose entry takes key

@@ -22,7 +22,8 @@ La capacité de lecture de P7 contient onze champs et distingue le crédit d’�
 cryptographique. Une opération gratuite peut être exécutée avec un crédit nul. Si le coût dépasse
 le crédit disponible, la lecture s’arrête avant l’opération. En lecture séquentielle, une signature en attente est vérifiée
 avec l’identifiant enregistré. Si le rétablissement du lien change l’identifiant signé, une seconde vérification consomme
-du crédit. Les observations répétées réutilisent le résultat. P11 fixe ses propres limites pour la
+du crédit. Les observations répétées réutilisent le résultat. Lorsqu’un préfixe complet permet de récupérer un segment, le lecteur débite les opérations de résolution de clé et d’ouverture
+admissibles avant de vérifier les signatures. Les débits restent acquis si une décision ultérieure écarte le segment. P11 fixe ses propres limites pour la
 certification et le renouvellement.
 
 Si la décision de resynchronisation exige de lire, après la fin d’un élément complet, plus d’octets que la longueur
