@@ -66,7 +66,7 @@ Two signers sign the same frame with distinct composite keys. Each P6 subject in
 
 ## Explanation
 
-Forging a signature on a new subject requires passing both component checks under the named key and the binding assumptions of P6 §8. Two valid signatures from the same key over the same subject can exchange halves and still verify for that subject. [P6 §8](../v2/P6.md#8-what-a-signature-binds-and-authenticates)
+Forging a signature on a new subject requires passing both component checks under the named key and the binding assumptions of P6 §8. Two valid signatures from the same key over the same subject can exchange halves and still verify for that subject. [P6 §8](../v2/P6.md)
 
 ## Verification
 
