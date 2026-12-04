@@ -3,13 +3,16 @@
 
 //! Cryptographic credit for the held-key and ordinary-signature stages of P7.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{
     budget::{rounds, ReadStopped, Stage, WorkBudget},
     parity::head_size,
     signature::{HeldKey, SignatureReason, COMPOSITE},
 };
+
+// E(key_id) is a two-byte byte-string head followed by 32 octets.
+const TRUST_SCAN: u128 = 1 + 34_u128.div_ceil(8);
 
 /// The P7 stage that spent the wire reader's cryptographic credit.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -46,24 +49,33 @@ impl std::fmt::Display for WireWorkStop {
 impl std::error::Error for WireWorkStop {}
 
 pub(super) struct WireVerifier<'k, 's> {
+    trusted: HashSet<[u8; 32]>,
     keys: HashMap<[u8; 32], Option<&'k [u8]>>,
     budget: WorkBudget<'s>,
 }
 
 impl<'k, 's> WireVerifier<'k, 's> {
     pub(super) fn admit(
+        trusted: &[[u8; 32]],
         offered: &'k [HeldKey],
         remaining: u64,
         cancelled: Option<&'s dyn Fn() -> bool>,
         registry_version: u64,
     ) -> Result<Self, WireWorkStop> {
         let mut verifier = Self {
+            trusted: HashSet::new(),
             keys: HashMap::new(),
             budget: WorkBudget::new(0, remaining, cancelled),
         };
         verifier.boundary()?;
-        // This wire API supplies an empty trusted-key list before the held keys.
-        verifier.debit(SignatureStage::KeyInput, 0)?;
+        for _ in trusted {
+            verifier.debit(SignatureStage::KeyInput, TRUST_SCAN)?;
+        }
+        verifier.debit(
+            SignatureStage::KeyInput,
+            rounds(trusted.len()) * trusted.len() as u128 * TRUST_SCAN,
+        )?;
+        verifier.trusted.extend(trusted.iter().copied());
         let mut keys = Vec::new();
         let mut total = 0_u128;
         for key in offered {
@@ -103,6 +115,10 @@ impl<'k, 's> WireVerifier<'k, 's> {
             verifier.debit(SignatureStage::KeyInput, 0)?;
         }
         Ok(verifier)
+    }
+
+    pub(super) fn trusts(&self, id: &[u8; 32]) -> bool {
+        self.trusted.contains(id)
     }
 
     pub(super) fn lookup(&self, id: &[u8; 32]) -> Result<&'k [u8], SignatureReason> {

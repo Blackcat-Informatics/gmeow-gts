@@ -28,6 +28,7 @@ pub mod read_result;
 pub mod reader;
 mod resync;
 pub mod signature;
+mod signature_coverage;
 mod signature_work;
 mod typed_judge;
 pub mod writer;

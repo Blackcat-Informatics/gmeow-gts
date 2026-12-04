@@ -171,8 +171,6 @@ pub enum SignatureReason {
 }
 
 /// The outcome of one signature of one frame (P6 section 6.1).
-///
-/// Coverage and authentication (P6 section 7) are not part of this record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SignatureResult {
     /// The status of the signature.
@@ -183,6 +181,12 @@ pub struct SignatureResult {
     pub algorithm: u64,
     /// The `key_id` of the record as read.
     pub key_id: [u8; 32],
+    /// First ordinary position covered by the signature (P6 section 7.1).
+    pub coverage_first: u64,
+    /// Exclusive end of the coverage. Equal endpoints mean empty coverage.
+    pub coverage_end: u64,
+    /// Whether the signature authenticates its carrier under P6 section 7.2.
+    pub authenticated: bool,
 }
 
 impl SignatureResult {
@@ -196,6 +200,9 @@ impl SignatureResult {
             reason,
             algorithm: signature.algorithm,
             key_id: *signature.key_id,
+            coverage_first: 0,
+            coverage_end: 0,
+            authenticated: false,
         }
     }
 }
