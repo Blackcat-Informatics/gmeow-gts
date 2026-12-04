@@ -348,6 +348,17 @@ func TestLinkHealingRequiresTheImmediatelyFollowingEnvelope(t *testing.T) {
 		t.Fatalf("transparent witness changed predecessor: %#v, head %x", transparent, segment.Head)
 	}
 
+	// P1 uses the 32 stored octets even when their encoding fails the
+	// witness's own envelope test.
+	id := transparent.StoredID
+	encoded := append([]byte{0x58, 0x20}, id[:]...)
+	chunked := slices.Concat([]byte{0x5f, 0x50}, id[:16], []byte{0x50}, id[16:], []byte{0xff})
+	withChunks := bytes.Replace(input, encoded, chunked, 1)
+	observed := v2.ReadWire(withChunks, capacity).Segments[0].Items
+	if observed[1].Frame.Link != v2.Healed || observed[2].Frame.Malformed != v2.NotDeterministic {
+		t.Fatalf("chunked witness ID: predecessor %s, witness %s", observed[1].Frame.Link, observed[2].Frame.Malformed)
+	}
+
 	opaque := v2.ReadWire(vector(t, "link-heal-opaque-between"), capacity).Segments[0]
 	if got := links(opaque); !slices.Equal(got, []v2.Link{v2.Linked, v2.Broken, v2.Broken, v2.Linked}) {
 		t.Fatalf("links across opaque item = %v", got)

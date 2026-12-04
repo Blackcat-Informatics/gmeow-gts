@@ -95,63 +95,70 @@ type frameFields struct {
 	framingFailed   bool
 }
 
-func decodeFrame(item []byte, newer bool, signatureLimit uint64) frameFields {
-	var f frameFields
-	values := itemValues{remaining: item[2:]}
-	var fields [10][]byte
-	for i := range fields {
-		fields[i] = values.next()
-	}
+type identityReasons struct {
+	kind, critical, transparent, content, length, digest Reason
+}
 
-	var typeReason, criticalReason, transparentReason, lengthReason Reason
-	f.Type, typeReason = uintValue(fields[0])
-	if typeReason != "" {
+// readIdentity consumes the six fields in the P1 frame identifier preimage.
+// Later registry and envelope rules do not change whether that preimage exists.
+func (f *frameFields) readIdentity(v *itemValues) identityReasons {
+	start := v.remaining
+	var r identityReasons
+	f.Type, r.kind = uintValue(v.next())
+	if r.kind != "" {
 		f.Type = 0
 	}
-	f.Critical, criticalReason = boolValue(fields[1])
-	f.Transparent, transparentReason = boolValue(fields[2])
-	f.Content = fields[3]
-	contentReason := checkContent(f.Type, f.Content)
-	f.DecodedLength, lengthReason = uintValue(fields[4])
-	f.payloadDigest, _ = byteValue(fields[5], 32)
-	digestReason := checkDigest(fields[5])
-
-	if firstReason(typeReason, criticalReason, transparentReason, contentReason, lengthReason, digestReason) == "" {
-		f.identity = item[2 : len(item)-len(fields[6])-len(fields[7])-len(fields[8])-len(fields[9])]
+	f.Critical, r.critical = boolValue(v.next())
+	f.Transparent, r.transparent = boolValue(v.next())
+	f.Content = v.next()
+	r.content = checkContent(f.Type, f.Content)
+	f.DecodedLength, r.length = uintValue(v.next())
+	f.payloadDigest, r.digest = byteValue(v.next(), 32)
+	if firstReason(r.kind, r.critical, r.transparent, r.content, r.length, r.digest) == "" {
+		f.identity = start[:len(start)-len(v.remaining)]
 	}
-	if typeReason == "" && (f.Type == 0 || (!newer && f.Type > parityType)) {
-		typeReason = UnregisteredValue
+	return r
+}
+
+func decodeFrame(item []byte, newer bool, signatureLimit uint64) frameFields {
+	var f frameFields
+	v := itemValues{remaining: item[2:]}
+	r := f.readIdentity(&v)
+	if r.kind == "" && (f.Type == 0 || (!newer && f.Type > parityType)) {
+		r.kind = UnregisteredValue
 	}
 	if f.Type > 0 && f.Type <= parityType {
-		if criticalReason == "" && f.Critical != (f.Type < commitType) {
-			criticalReason = ForbiddenCombination
+		if r.critical == "" && f.Critical != (f.Type < commitType) {
+			r.critical = ForbiddenCombination
 		}
-		if transparentReason == "" && f.Transparent != (f.Type == parityType) {
-			transparentReason = ForbiddenCombination
+		if r.transparent == "" && f.Transparent != (f.Type == parityType) {
+			r.transparent = ForbiddenCombination
 		}
 	}
 	var storageReason, payloadReason Reason
-	f.storage, storageReason = decodeStorage(fields[6], newer)
+	f.storage, storageReason = decodeStorage(v.next(), newer)
 	f.storedPlain = storageReason == "" && f.storage.tag == 1
-	f.encodedPayload = fields[7]
-	f.storedPayload, payloadReason = byteValue(fields[7], -1)
-	f.payloadTyped = firstReason(lengthReason, digestReason, storageReason, payloadReason) == ""
-	if storageReason == "" && ((f.storage.tag == 2 && f.DecodedLength == 0 && lengthReason == "") ||
+	f.encodedPayload = v.next()
+	f.storedPayload, payloadReason = byteValue(f.encodedPayload, -1)
+	f.payloadTyped = firstReason(r.length, r.digest, storageReason, payloadReason) == ""
+	if storageReason == "" && ((f.storage.tag == 2 && f.DecodedLength == 0 && r.length == "") ||
 		(f.Type == parityType && f.storage.tag != 1)) {
 		storageReason = ForbiddenCombination
 	}
 
-	f.StoredID = storedID(fields[8])
-	identifierReason := checkDigest(fields[8])
-	f.signaturesSize = len(fields[9])
-	records, signatureReason := decodeSignatures(fields[9], newer, !f.Transparent && uint64(f.signaturesSize) <= signatureLimit)
+	identifier := v.next()
+	f.StoredID = storedID(identifier)
+	identifierReason := checkDigest(identifier)
+	signatures := v.remaining
+	f.signaturesSize = len(signatures)
+	records, signatureReason := decodeSignatures(signatures, newer, !f.Transparent && uint64(f.signaturesSize) <= signatureLimit)
 	f.records = records
 	f.signaturesTyped = signatureReason == ""
-	if signatureReason == "" && f.Type == parityType && fields[9][0] != 0x80 {
+	if signatureReason == "" && f.Type == parityType && signatures[0] != 0x80 {
 		signatureReason = ForbiddenCombination
 	}
-	f.Malformed = firstReason(typeReason, criticalReason, transparentReason, contentReason, lengthReason,
-		digestReason, storageReason, payloadReason, identifierReason, signatureReason)
+	f.Malformed = firstReason(r.kind, r.critical, r.transparent, r.content, r.length,
+		r.digest, storageReason, payloadReason, identifierReason, signatureReason)
 	f.framingFailed = f.Malformed != ""
 	if f.Malformed == "" {
 		f.Malformed = checkPayloadLength(f.Type, f.DecodedLength)
@@ -223,25 +230,37 @@ func frameID(predecessor Digest, identity []byte) Digest {
 	return hash("gts2 frame", []byte{0x87, 0x58, 0x20}, predecessor[:], identity)
 }
 
-func (f *frameFields) checkLink(pred Digest, witness *frameFields) {
+func (f *frameFields) checkLink(pred Digest) {
 	f.ComputedID = f.computeID(pred)
 	f.Link = Broken
 	f.EffectiveID = f.StoredID
 	if f.StoredID == nil {
 		f.EffectiveID = f.ComputedID
-	} else if f.ComputedID != nil {
-		if *f.ComputedID == *f.StoredID {
-			f.Link = Linked
-		} else if !f.Transparent && witness != nil && witness.StoredID != nil {
-			witnessID := witness.computeID(*f.ComputedID)
-			if witnessID != nil && *witnessID == *witness.StoredID {
-				f.Link = Healed
-				f.EffectiveID = f.ComputedID
-			}
-		}
+	} else if f.ComputedID != nil && *f.ComputedID == *f.StoredID {
+		f.Link = Linked
 	}
 	if f.Transparent {
 		f.EffectiveID = nil
+	}
+}
+
+// tryHealing tests a complete immediate successor against the pending frame's
+// computed identifier. P1 §5.2 permits a witness with later envelope violations.
+func (f *frameFields) tryHealing(item []byte) {
+	if len(item) < 2 || item[0] != 0x8b || item[1] != 2 {
+		return
+	}
+	v := itemValues{remaining: item[2:]}
+	var witness frameFields
+	witness.readIdentity(&v)
+	if witness.identity == nil {
+		return
+	}
+	v.next() // storage
+	v.next() // stored payload
+	id := storedID(v.next())
+	if id != nil && frameID(*f.ComputedID, witness.identity) == *id {
+		f.Link, f.EffectiveID = Healed, f.ComputedID
 	}
 }
 
