@@ -56,9 +56,7 @@ _NO_BLOBS = BlobSet((), ())
 
 
 def _budget(weight: int, size: int = 10) -> FoldLabellingBudget:
-    return FoldLabellingBudget(
-        labelled_lines=size, labelled_bytes_per_read=weight, labelling_units=0
-    )
+    return FoldLabellingBudget(labelled_lines=size, labelled_bytes_per_read=weight)
 
 
 def test_size_counts_folded_reservations_before_resolving_ids_or_merging_rows() -> None:

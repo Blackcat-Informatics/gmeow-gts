@@ -100,7 +100,10 @@ GtsV2PayloadGrammar >> code: last introduced: introduced [
 
 { #category : #private }
 GtsV2PayloadGrammar >> frameType [
-	^ self code: 16 introduced: [ :code | GtsV2UnknownContentCode frameTypeIntroduced: code ]
+	| version last |
+	version := registry min: reader.
+	last := version >= 3 ifTrue: [ 20 ] ifFalse: [ version = 2 ifTrue: [ 18 ] ifFalse: [ 16 ] ].
+	^ self code: last introduced: [ :code | GtsV2UnknownContentCode frameTypeIntroduced: code ]
 ]
 
 { #category : #private }

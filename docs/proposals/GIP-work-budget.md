@@ -3,7 +3,7 @@
 
 # GIP — Complete work budget for generation 2 reads
 
-**Decision status** — `proposed`. Change class: core (reader requirements of L1 and P7, the converter of P9, the cryptographic
+**Decision status** — `accepted`. Change class: core (reader requirements of L1 and P7, the converter of P9, the cryptographic
 processing of P8, the verification of P6 and their conformance corpus).
 
 ## Summary

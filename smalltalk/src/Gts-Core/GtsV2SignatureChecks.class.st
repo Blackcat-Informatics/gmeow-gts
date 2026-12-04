@@ -3,17 +3,24 @@
 Class {
 	#name : #GtsV2SignatureChecks,
 	#superclass : #Object,
-	#instVars : [ 'heldKeys', 'ed25519' ],
+	#instVars : [ 'heldKeys', 'ed25519', 'work', 'storedLimit' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #'instance creation' }
 GtsV2SignatureChecks class >> held: entries [
-	^ self new initializeHeld: entries
+	^ self held: entries work: GtsV2WorkBudget unlimited
+]
+
+{ #category : #'instance creation' }
+GtsV2SignatureChecks class >> held: entries work: work [
+	^ self new initializeHeld: entries work: work
 ]
 
 { #category : #initialization }
-GtsV2SignatureChecks >> initializeHeld: entries [
+GtsV2SignatureChecks >> initializeHeld: entries work: aWorkBudget [
+	work := aWorkBudget.
+	storedLimit := GtsV2ReadCapacity defaultCount: 'stored_bytes_per_frame'.
 	heldKeys := Dictionary new.
 	entries do: [ :entry |
 		| kid algorithm key candidates existing |
@@ -22,10 +29,15 @@ GtsV2SignatureChecks >> initializeHeld: entries [
 		algorithm := entry second.
 		key := entry third.
 		candidates := heldKeys at: kid ifAbsentPut: [ Dictionary new ].
-		(self keyId: key algorithm: algorithm) = kid ifTrue: [
-			existing := candidates at: algorithm ifAbsent: [ nil ].
-			(existing isNil or: [ self key: key precedes: existing ]) ifTrue: [
-				candidates at: algorithm put: key ] ] ].
+		algorithm = 2 ifTrue: [
+			"The reader hashes the key of a performed algorithm only; its derivation is debited first."
+			work debit: GtsV2WorkBudget cryptographicResource
+				stage: GtsV2WorkBudget keyInputValidationStage item: 'held_key_identifier'
+				units: (GtsV2WorkBudget keyIdentifierCharge: algorithm) + (GtsV2WorkBudget blocks: key size).
+			(self keyId: key algorithm: algorithm) = kid ifTrue: [
+				existing := candidates at: algorithm ifAbsent: [ nil ].
+				(existing isNil or: [ self key: key precedes: existing ]) ifTrue: [
+					candidates at: algorithm put: key ] ] ] ].
 	ed25519 := GtsV2Ed25519 new.
 	^ self
 ]
@@ -36,7 +48,7 @@ GtsV2SignatureChecks >> event: event header: header resultsDo: report [
 	(event kind = #frame and: [ event effectiveIdentifier isNotNil ]) ifFalse: [ ^ self ].
 	event frame isTransparent ifTrue: [ ^ self ].
 	records := event frame signatureRecords.
-	records ifNil: [ ^ self ].
+	(records isNil or: [ records size > storedLimit ]) ifTrue: [ ^ self ].
 	cursor := records list.
 	[ cursor hasNext ] whileTrue: [
 		| fields algorithm kid value status reason |
@@ -60,6 +72,9 @@ GtsV2SignatureChecks >> reasonFor: value algorithm: algorithm keyId: kid header:
 	key := keys at: algorithm ifAbsent: [ ^ 'key_mismatch' ].
 	start := value byteBodyOfSize: nil.
 	(key size = 1984 and: [ value end - start = 3373 ]) ifFalse: [ ^ 'value_length' ].
+	work debit: GtsV2WorkBudget cryptographicResource
+		stage: GtsV2WorkBudget signatureVerificationStage item: 'signature'
+		units: (GtsV2WorkBudget signatureCharge: algorithm) + (GtsV2WorkBudget blocks: 32).
 	message := GtsBlake3 deriveWith: 'gts2 signature subject' bytes:
 		(GtsCborWriter encode: { algorithm. kid. header. frame }).
 	signature := value bytesStartingAt: start.
@@ -90,4 +105,9 @@ GtsV2SignatureChecks >> compositeFailureFor: signature message: message publicKe
 	^ (GtsSodium verifyMlDsa65: (signature copyFrom: 1 to: 3309)
 		message: representative publicKey: (key copyFrom: 1 to: 1952) context: label)
 		ifFalse: [ 'composite_post_quantum_failed' ]
+]
+
+{ #category : #configuring }
+GtsV2SignatureChecks >> storedLimit: bytes [
+	storedLimit := bytes
 ]

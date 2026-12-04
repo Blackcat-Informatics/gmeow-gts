@@ -1,0 +1,188 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+"""A stream point of the access forward (P7 3.8) against its recorded digest."""
+
+import hashlib
+import json
+from pathlib import Path
+
+import cbor2
+
+from gts.v2.access import Access
+from gts.v2.content import ContentCapacity
+from gts.v2.read_result import ReadDeclaration
+from gts.v2.sealed import SealingInput, SegmentKey
+from gts.v2.stream import StreamPoint, item_boundaries, stream_point
+
+_VECTORS = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P7"
+
+
+def test_a_stream_point_after_an_opaque_item_equals_its_recorded_result() -> None:
+    # P7 3.8, THE STREAM POINT: an end-false point at an item boundary is the access
+    # forward read of the bytes before that boundary, and its `result_sha256` is the
+    # SHA-256 of that encoded `read_result`.
+    document = json.loads((_VECTORS / "stream-field-offsets.json").read_text())
+    case = next(c for c in document["cases"] if c["label"] == "opaque-after")
+    point = next(sp for sp in case["stream_points"] if sp["at"] == 121)
+    assert point["end"] is False
+    raw = (_VECTORS / case["input_file"]).read_bytes()
+    recorded = cbor2.loads(bytes.fromhex(case["read_result"]))
+    declaration = ReadDeclaration(readers=recorded[0], registry_version=recorded[1])
+    capacity = ContentCapacity(
+        **{k: v for k, v in case["capacity"].items() if k != "access"},
+        access=Access.FORWARD,
+    )
+    got = stream_point(
+        raw,
+        121,
+        end=False,
+        capacity=capacity,
+        declaration=declaration,
+        boundaries=item_boundaries(raw, capacity),
+    )
+    digest = hashlib.sha256(cbor2.dumps(got.read_result, canonical=True))
+    assert digest.hexdigest() == point["result_sha256"]
+
+
+def test_the_item_limit_keeps_the_arrivals_at_the_last_complete_boundary() -> None:
+    (case,) = json.loads((_VECTORS / "stream-items-limit.json").read_text())["cases"]
+    raw = (_VECTORS / case["input_file"]).read_bytes()
+    capacity = ContentCapacity(
+        **{k: v for k, v in case["capacity"].items() if k != "access"},
+        access=Access.FORWARD,
+    )
+    readers, registry, *_ = cbor2.loads(bytes.fromhex(case["read_result"]))
+    declaration = ReadDeclaration(readers=readers, registry_version=registry)
+    for point in (p for p in case["stream_points"] if p["at"] == len(raw)):
+        got = stream_point(
+            raw,
+            point["at"],
+            end=point["end"],
+            capacity=capacity,
+            declaration=declaration,
+        )
+        assert isinstance(got, StreamPoint)
+        assert got.listing == point["listing"]
+
+
+def test_keys_arrivals_wait_only_for_an_eligible_layout_check() -> None:
+    document = json.loads((_VECTORS / "stream-keys-pending.json").read_text())
+    capacity = ContentCapacity(access=Access.FORWARD)
+    for case in document["cases"]:
+        readers, registry, *_ = cbor2.loads(bytes.fromhex(case["read_result"]))
+        declaration = ReadDeclaration(readers=readers, registry_version=registry)
+        raw = (_VECTORS / case["input_file"]).read_bytes()
+        keys = case["read"]["sealing_input"]["segment_keys"]
+        sealing = SealingInput(
+            segment_keys=tuple(
+                SegmentKey(bytes.fromhex(k["key_id"]), bytes.fromhex(k["segment_key"]))
+                for k in keys
+            )
+        )
+        for point in case["stream_points"]:
+            result = stream_point(
+                raw,
+                point["at"],
+                end=point["end"],
+                capacity=capacity,
+                declaration=declaration,
+                sealing_input=sealing,
+            )
+            assert isinstance(result, StreamPoint)
+            assert result.listing == point["listing"], (case["label"], point["at"])
+            encoded = cbor2.dumps(result.read_result, canonical=True)
+            assert hashlib.sha256(encoded).hexdigest() == point["result_sha256"]
+
+
+def test_unchecked_rebuild_preserves_the_datatype_finding_and_integrity() -> None:
+    document = json.loads((_VECTORS / "stream-value-before.json").read_text())
+    case = next(
+        c for c in document["cases"] if c["label"] == "forward-reference-datatype"
+    )
+    readers, registry, *_ = cbor2.loads(bytes.fromhex(case["read_result"]))
+    data = (_VECTORS / case["input_file"]).read_bytes()
+    for point in case["stream_points"]:
+        result = stream_point(
+            data,
+            point["at"],
+            end=point["end"],
+            capacity=ContentCapacity(access=Access.FORWARD),
+            declaration=ReadDeclaration(readers=readers, registry_version=registry),
+        )
+        assert isinstance(result, StreamPoint)
+        assert result.listing == point["listing"]
+        encoded = cbor2.dumps(result.read_result, canonical=True)
+        assert hashlib.sha256(encoded).hexdigest() == point["result_sha256"]
+
+
+def test_item_limit_and_later_opener_decide_keys_at_their_boundaries() -> None:
+    raw = (_VECTORS / "stream-keys-pending.pending-then-decided.bin").read_bytes()
+    capacity = ContentCapacity(access=Access.FORWARD)
+    header, end_of_keys, *_ = item_boundaries(raw, capacity)
+    keys_prefix = raw[:end_of_keys]
+    following_opener = keys_prefix + raw[:header]
+    declaration = ReadDeclaration(registry_version=2)
+    for data, limit, delivered in (
+        (keys_prefix, 3, False),
+        (keys_prefix, 2, True),
+        (following_opener, 4, True),
+    ):
+        for end in (False, True):
+            result = stream_point(
+                data,
+                len(data),
+                end=end,
+                capacity=ContentCapacity(access=Access.FORWARD, items_per_read=limit),
+                declaration=declaration,
+            )
+            assert isinstance(result, StreamPoint)
+            assert result.listing == ([[8, 0, 1, 0, 1, [1]]] if delivered else [])
+
+
+def test_broken_frame_arrives_when_its_recovery_run_is_decided() -> None:
+    declaration = ReadDeclaration(registry_version=1)
+    capacity = ContentCapacity(access=Access.FORWARD)
+    handover = [8, 0, 3, 0, 1, [1]]
+    for name in ("stream-heal-opaque-between", "stream-pending-header"):
+        (case,) = json.loads((_VECTORS / f"{name}.json").read_text())["cases"]
+        raw = (_VECTORS / case["input_file"]).read_bytes()
+        for point in case["stream_points"]:
+            got = stream_point(
+                raw,
+                point["at"],
+                end=point["end"],
+                capacity=capacity,
+                declaration=declaration,
+            )
+            assert isinstance(got, StreamPoint)
+            assert got.listing == point["listing"]
+
+    raw = (_VECTORS / "stream-pending-header.bin").read_bytes()
+    # End one complete item just before the scan horizon and another exactly on it.
+    extended = raw[:304] + raw[:114] + cbor2.dumps(bytes(3978)) + b"\x00"
+    for at, limit, delivered in (
+        (304, 4, True),
+        (304, 5, False),
+        (315, 5, True),
+        (418, 10, False),
+        (4399, 10, False),
+        (4400, 10, True),
+    ):
+        for end in (False, True):
+            got = stream_point(
+                extended,
+                at,
+                end=end,
+                capacity=ContentCapacity(access=Access.FORWARD, items_per_read=limit),
+                declaration=declaration,
+            )
+            assert isinstance(got, StreamPoint)
+            assert [item for item in got.listing if item[1:3] == [0, 3]] == (
+                [handover] if delivered else []
+            )
+            if at >= 418:
+                assert [item[0] for item in got.listing if item[1] == 1] == (
+                    [8, 1, 1, 1] if delivered else []
+                )
+                if delivered:
+                    assert got.listing.index(handover) < len(got.listing) - 4

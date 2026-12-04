@@ -618,31 +618,69 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
 - Corpus: `P7/conformance/claim` is the first claim record; the second and the third are not in the corpus.
   `P7/read/capacity/minimum` is the read of a frame whose `decoded_length` is `67108864`.
 
-### FX-046 A `guaranteed` input and the labelling limits of a small reader
+### FX-046 A `guaranteed` input and the labelling size limit of a small reader
 
 - Input: a fold of `1000` lines, for which the predicate `guaranteed` of `L1` holds.
-- Read: `labelling_units` `0` and `labelled_lines` `1000`; then the same with `labelled_lines` `999`.
+- Read: `labelling_units` `2^64 - 1` and `labelled_lines` `1000`; then the same with `labelled_lines` `999`.
 - Result: first read: the fold is labelled, and the content digest is `present`. Second read: `labelling_refused` with
   `refusal_size`, in the list of the segment and in the list of the file, made before `L1` is called; the content digest is
   `absent`; every frame is folded and `left_out` does not
   move.
-- Rule: `P7`, "Capacity" (`labelling_units` is never applied to a `guaranteed` input; `labelled_lines` is applied to every
-  input); `P7`, "Honouring `hostile`", WHAT THE CONTENT DIGEST AND THE COUNT SHOW.
+- Rule: `P7`, "Capacity" (`labelled_lines` is applied to every input; the credits of the work budget are applied to a
+  `guaranteed` input too, `P7`, "The work budget"); `P7`, "Honouring `hostile`", WHAT THE CONTENT DIGEST AND THE COUNT SHOW.
 - Corpus: `P7/read/labelling/guaranteed-size-boundary` is the case: `lines-1000`, then `lines-999`.
 
-### FX-047 A stopped read, and a refusal by the labelling limit
+### FX-047 A stopped read, and a stop by the labelling credit
 
-- Input: a file whose fold is outside the guaranteed class and whose walk is long.
+- Input: a file whose fold is outside the guaranteed class and whose labelling is long.
 - Read: run one: `labelling_units` `2^64 - 1`, and the test harness sends the reader the cancellation signal of its interface
-  during the labelling. Run two: the same, stopped by a time limit of the host. Run three: `labelling_units` below the units
-  of the walk, and no stop.
-- Result: runs one and two: no `read_result`, no partial content, and no finding `labelling_refused` or `exceeds_capacity`
-  anywhere; the interface reports that the read did not complete. Run three: a `read_result` with `labelling_refused` and the
-  reason `refusal_limit`, equal for every reader with that capacity.
-- Rule: `P7`, "Conformance"; `L1`, "The walk and the outcome of a limit", THE FREEDOM OF AN ENGINE.
-- Corpus: none is the case for runs one and two, which give no result. `P7/read/labelling/limit` is the case for run three at
-  `labelling_units` `0`, in its cases `paley13-limit-zero` and `cube-limit-zero`; its case `paley13-limit-large` reads the input
-  of the first at `labelling_units` `2^40` and refuses nothing.
+  during the labelling. Run two: the same, stopped by a time limit of the host. Run three: `labelling_units` `0`, and then
+  one below the units that the labelling debits, and no signal.
+- Result: run one: no `read_result`, no partial content and no finding anywhere; the read ends with `cancelled`. Run two: no
+  result and no content; the interface reports that the read did not complete. Run three: no `read_result`, no partial content
+  and no finding `labelling_refused`; the read ends with `read_stopped` of the variant `budget`, the resource `labelling` and
+  the tag of the stage whose debit the credit cannot cover, equal for every reader with that capacity.
+- Rule: `P7`, "The work budget"; `L1`, "The work budget".
+- Corpus: `P7/read/budget/cancelled` is the case for run one. Run two gives no result and has no case.
+  `P7/read/labelling/limit` is the case for run three, in its cases `paley13-credit-zero`, `paley13-credit-total-minus-1` and
+  `cube-credit-zero`; its cases `paley13-credit-total` and `paley13-credit-large` read the input of the first and stop
+  nothing. `P3/labelling-limit-not-guaranteed` and `P3/labelling-limit-guaranteed` state the same reads of one input each, and
+  `P7/read/budget/one-quad` the credits `54` and `55` of the worked example.
+
+### FX-109 The labelling debits of a read, at their boundaries
+
+- Input: a fold of one quad whose subject is a blank node.
+- Read: `labelling_units` `0`, `54`, `55`, `109` and `110`.
+- Result: the labelling of the segment debits `55` units at the stage tag `3` and the labelling of the file `55` at the stage
+  tag `4`. The credit `0` and the credit `54` end the read at the tag `3`, the last with `5` units left when the final debit
+  fails; `55` ends it at the first debit of the tag `4`; `109` ends it at the last debit of the tag `4`; `110` reads. Every end
+  is `read_stopped` of the variant `budget`, the resource `labelling` and the tag, with no `read_result`.
+- Rule: `P7`, "The work budget", DEBIT ORDER AND REFUSAL; `L1`, "The work budget", EXAMPLE, ONE QUAD.
+- Corpus: `P7/read/budget/one-quad` is the case.
+
+### FX-110 The cryptographic debits of a read, and a held key offered twice
+
+- Input: a signed commit, and the key that signed it.
+- Read: `cryptographic_units` at, below and above the debits of the key inputs and of the one signature verification. The key is
+  offered as a trusted key and a held key, as a held key alone, and as a held key twice.
+- Result: the trusted and held composite keys cost `572` at stage `9`, the held key alone costs `566`, and the duplicate
+  offer costs `1328`. Each composite verification costs `68` at stage `5`. A credit below the input cost ends the read
+  at stage `9`. A credit of `1328` for the duplicate offer runs out at the first verification. Two signers verified over
+  two commits incur four verification charges. The read stops at the first debit the remaining credit cannot cover.
+- Rule: `P7`, "The work budget", THE CALLER KEY-INPUT SCHEDULE and the worked example of a duplicate held key.
+- Corpus: `P7/read/budget/signature` and `P7/read/budget/signatures-repeated` cover the key and signature debits.
+  `P7/read/budget/sealed-example` exercises the recipient unwrap at stage `1` and the sealed opening at stage `2`
+  before the two composite verifications. Its exact credit is `840`.
+
+### FX-111 A conversion that the labelling credit cannot cover
+
+- Input: a first-generation source whose fold is outside the guaranteed class.
+- Read: `convert` with `labelling_units` `0`, and with the units that step 2 debits and no more.
+- Result: the first ends the conversion with `read_stopped` of the variant `budget`, the resource `labelling` and the stage tag
+  `7`; the second spends its credit on step 2 and ends at the first debit of the compaction of step 3, with the tag `8`. Neither
+  gives a `conversion_stopped` or a proof.
+- Rule: `P9`, "The work budget of the conversion".
+- Corpus: `P9/convert/capacity` and `P9/convert/compaction-stop-labelling` are the cases.
 
 ### FX-048 A frame that is malformed and also above capacity
 

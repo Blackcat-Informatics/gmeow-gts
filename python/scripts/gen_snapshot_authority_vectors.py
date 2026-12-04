@@ -12,7 +12,7 @@ import cbor2
 import gen_native_snapshot_vectors as native
 from _fixture_composite import FixtureCompositeKey
 from _snapshot_frames import AUTHORITY, HEADER, REGISTRY, opener, snapshot_frame
-from gts.v2.content import read_content
+from gts.v2.content import _read_content_raising
 from gts.v2.frame import Frame, decode_frame, encode_plain_frame
 from gts.v2.header import Header, Lineage
 from gts.v2.range import RangeAccumulator
@@ -152,13 +152,13 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
         "file": "manifest-only.bin",
         "available_from": base["manifest_offset"],
     }
-    read = read_content(source)
+    read = _read_content_raising(source)
     head = read.wire.segments[-1].head
     assert head is not None
     appended = SegmentWriter(Header(lineage=Lineage(head, 1)))
     later = appended.commit()
     after = appended.to_bytes()
-    joined = read_content(source + after)
+    joined = _read_content_raising(source + after)
     assert not joined.findings
     assert [
         frame.link.effective_identifier

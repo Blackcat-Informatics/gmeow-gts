@@ -10,7 +10,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -19,14 +20,14 @@
     "labelled_bytes_per_read": 137438953472,
     "access": "forward"
    },
-   "read_result": "870101808a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000281018280808702819200001908748101820258206c19be0fed72079771f9c8e0006a1f2ef9050d710ba4ff5b5f8ac044ddf5acc082020182020181010103080700810985f582020682020682020681018101898b010c18c282020d018101810180810180808b0218ce18b8820201018101810180810180808b03190186186d820202018101810180810180808b041901f3185f820204018101810180810180808b0519025218a7820206018101810180810180808b061902f9185b820207018101810180810180808b07190354187282020e018101810180810280808b081903c619014082020f018101810180810280808b0919050619034b82021001810181018081028080808081018201010200",
+   "read_result": "870101808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000281018280808702819200001908748101820258206c19be0fed72079771f9c8e0006a1f2ef9050d710ba4ff5b5f8ac044ddf5acc082020182020181010103080700810985f582020682020682020681018101898b010c18c282020d018101810180810180808b0218ce18b8820201018101810180810180808b03190186186d820202018101810180810180808b041901f3185f820204018101810180810180808b0519025218a7820206018101810180810180808b061902f9185b820207018101810180810180808b07190354187282020e018101810180810280808b081903c619014082020f018101810180810280808b0919050619034b82021001810181018081028080808081018201010200",
    "note": "the points delivered through the one-pass source equal those of the buffer",
    "stream_points": [
     {
      "at": 12,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "51a85f427b0218037aef272cd55f754b2522fcc91305a896e4524c3e9c2c2e0d",
+     "result_sha256": "71821b60d60476f2b2b5710fc103f213416bafd7a0c9c884d4ac598f29bf841e",
      "file_findings": [],
      "segments": [
       {
@@ -41,7 +42,7 @@
      "at": 206,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "4b50e290abf19bd03360202db07e2e2a7d9b70ff6bc5fd669322c39257f30ecb",
+     "result_sha256": "416cad40c40776f78d7dff0ccdceacb882daf3282fffbafdde89ce645fd64eb0",
      "file_findings": [],
      "segments": [
       {
@@ -133,7 +134,7 @@
      "at": 390,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "574ebd11798a800e04b85b702766daa7580791fe401d0ff0b65db269da43bb7e",
+     "result_sha256": "6f134718ddd550b99ecf66189913460382cae52b677e15956eda98500caab63d",
      "file_findings": [],
      "segments": [
       {
@@ -333,7 +334,7 @@
      "at": 499,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "1df6778db1a99206cf673d817b07b0cfc90f68357a2fcd0139d093fb2b663f3f",
+     "result_sha256": "8092e55854afead54691b16d9aa24d8f2cb3437ea78a2986eea87cd1a41042c7",
      "file_findings": [],
      "segments": [
       {
@@ -590,7 +591,7 @@
      "at": 594,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "58fb004fa9ea8c6c9d73e287951f61c3c246a51230361e428cd5a2561b393e0d",
+     "result_sha256": "a0c2b0c4be0112188cc26a6ba1f4ec6091b07c55c700394d9942d6de8ac93766",
      "file_findings": [],
      "segments": [
       {
@@ -879,7 +880,7 @@
      "at": 761,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "a8c08e5578304ea9224bcf53f76731f6d2abf50e1731fdb1975204275239803a",
+     "result_sha256": "c74a64f8e3b76817e39822d128aa83d65667dd21984c7ff37db1d44cc024327f",
      "file_findings": [],
      "segments": [
       {
@@ -1214,7 +1215,7 @@
      "at": 852,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "632e1c3dc8ec1f73aa007ad17554c7fa99bab036f7bbf0120c732fccf6b39374",
+     "result_sha256": "688284eafff69bbdb2f401c62725bc7a0785727e56aac5280e5a7cebf94ba3e2",
      "file_findings": [],
      "segments": [
       {
@@ -1587,7 +1588,7 @@
      "at": 966,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "8b43026f1b00d0d2c8fb94a4e5d98bc20b047fa3b9e76c3b5eaf45fcbca2d73b",
+     "result_sha256": "5c5bb73c6f7b62584721c077d7e980fe5f7dbb8e513909e6e9184e846a4162f5",
      "file_findings": [],
      "segments": [
       {
@@ -1969,7 +1970,7 @@
      "at": 1286,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "56249b83258c177f1a1c33fc3f83d63a1f7dd54af2d6eb431c14bdb6fb8afee5",
+     "result_sha256": "ba582b1ff9519a07ddb2404e8883c42ec198e95a99794b80891dfe697f9b0ff4",
      "file_findings": [],
      "segments": [
       {
@@ -2419,7 +2420,7 @@
      "at": 2129,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "489c41e90ebb7cd8a87deb00f7fa17de3e10d2b12a1ddc7479110d5113da6196",
+     "result_sha256": "46cd1a47203cc55adecc3ba54e364f6d62ff73f6311a13c6376d1c2dadb3fe90",
      "file_findings": [],
      "segments": [
       {
@@ -2877,7 +2878,7 @@
      "at": 2153,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "de6fbffd4938b0f4103686e59fd9125bdf0d9cf9430b89d63e95ee4309a45492",
+     "result_sha256": "d107226ff77611a4ff2cce1739c99c28c017eab28ac7ef1f8fc35272b246e7da",
      "file_findings": [],
      "segments": [
       {
@@ -3335,7 +3336,7 @@
      "at": 2164,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "9136dbb145c3e0eeebb057dcc42cf9810d5317bcea7c68a8099d1e2023810295",
+     "result_sha256": "258eac0da23d2131699a233ea97c35eb0f9f3f8e7d226e86937c89402a07f41f",
      "file_findings": [],
      "segments": [
       {
@@ -3793,7 +3794,7 @@
      "at": 2164,
      "end": true,
      "tag": "second_generation",
-     "result_sha256": "9136dbb145c3e0eeebb057dcc42cf9810d5317bcea7c68a8099d1e2023810295",
+     "result_sha256": "258eac0da23d2131699a233ea97c35eb0f9f3f8e7d226e86937c89402a07f41f",
      "file_findings": [],
      "segments": [
       {

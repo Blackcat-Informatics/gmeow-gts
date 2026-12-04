@@ -87,7 +87,7 @@ def test_canonical_dictionary_keeps_hidden_terms_and_datatypes() -> None:
         hidden_lines=frozenset((hidden,)),
     )
     labelled = FoldLabellingBudget(
-        labelled_lines=4, labelled_bytes_per_read=4096, labelling_units=0
+        labelled_lines=4, labelled_bytes_per_read=4096
     ).label_fold(pool, lines, records, _NO_BLOBS, (), folded_size=4)
     graph = canonical_graph(pool, lines.lines, records, (), labelled.blank_positions)
     assert unused not in graph.term_ids

@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2TermsContent,
 	#superclass : #Object,
-	#instVars : [ 'runs', 'reservedCount', 'runProblem', 'problem', 'restart' ],
+	#instVars : [ 'runs', 'reservedCount', 'runProblem', 'problem', 'restart', 'order' ],
 	#category : #'Gts-Core'
 }
 
@@ -60,7 +60,6 @@ GtsV2TermsContent >> readRuns: field expecting: base newer: newer [
 
 { #category : #private }
 GtsV2TermsContent >> checkOrderAndRestart: fields newer: newer [
-	| order |
 	order := fields next uint.
 	(order = 0 or: [ order > 2 and: [ newer not ] ]) ifTrue: [
 		GtsV2EnvelopeError signal: 'unregistered_value' ].
@@ -88,4 +87,10 @@ GtsV2TermsContent >> problem [
 { #category : #accessing }
 GtsV2TermsContent >> restart [
 	^ restart
+]
+
+{ #category : #accessing }
+GtsV2TermsContent >> isCanonical [
+	"Whether the frame declares its terms in canonical order."
+	^ order = 1
 ]

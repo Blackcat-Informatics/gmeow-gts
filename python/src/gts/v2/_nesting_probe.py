@@ -99,7 +99,7 @@ def fails_before_refusal(
     segment's registry version does not hold is judged by P1 2.7 against the
     reader's version.
     """
-    grammar = _grammar(frame, segment_version)
+    grammar = _grammar(frame, min(segment_version, reader_version))
     first = _failure(grammar, bytes(decoded[:refusal]), segment_version, reader_version)
     if first is None:
         return False

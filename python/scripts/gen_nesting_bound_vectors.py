@@ -34,7 +34,8 @@ from unittest import mock
 import cbor2
 
 from gts.v2 import header as _header_module
-from gts.v2.content import ContentCapacity, read_content
+from gts.v2.budget import UINT_MAX
+from gts.v2.content import ContentCapacity, _read_content_raising
 from gts.v2.framing import depth_refusal
 from gts.v2.header import Header, encode_header
 from gts.v2.read_encoding import encode_file
@@ -50,7 +51,8 @@ _READ = {"readers": "second_only", "registry_version": 3}
 _COUNTS = {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": UINT_MAX,
+    "cryptographic_units": UINT_MAX,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -69,6 +71,7 @@ _CAPACITY = ContentCapacity(
     _COUNTS["labelled_lines"],
     _COUNTS["labelled_bytes_per_read"],
     _COUNTS["labelling_units"],
+    _COUNTS["cryptographic_units"],
 )
 _CAPACITY_RECORD = [*_COUNTS.values(), 1]
 _HEADER = encode_header(Header())
@@ -116,7 +119,9 @@ _COMMIT = _commit_after_header()
 
 
 def _wrapper_hex(raw: bytes, registry_version: int) -> str:
-    read = read_content(raw, _CAPACITY, registry_version=registry_version)
+    read = _read_content_raising(
+        raw, _CAPACITY, first_and_second=False, registry_version=registry_version
+    )
     file = encode_file(file_result(read, raw, _CAPACITY))
     record = [1, registry_version, [], _CAPACITY_RECORD, [1], [[], []], file]
     return cbor2.dumps(record, canonical=True).hex()
@@ -146,9 +151,12 @@ def p3_case() -> dict:
         counts["labelled_lines"],
         counts["labelled_bytes_per_read"],
         counts["labelling_units"],
+        counts["cryptographic_units"],
     )
     raw = (P3 / recorded["input_file"]).read_bytes()
-    read = read_content(raw, capacity, registry_version=3)
+    read = _read_content_raising(
+        raw, capacity, first_and_second=False, registry_version=3
+    )
     file = encode_file(file_result(read, raw, capacity))
     wrapper = cbor2.loads(bytes.fromhex(recorded["read_result"]))
     wrapper[1], wrapper[-1] = 3, file
@@ -761,17 +769,18 @@ def v2_term_kind_entry() -> tuple[dict, dict[str, bytes]]:
 
 
 def v2_frame_type_entry() -> tuple[dict, dict[str, bytes]]:
-    """An index frame of a version 2 segment with frame type 20, in no version."""
+    """An index in a version 2 segment with certification type 20 from version 3."""
     return _typed_precedence_entry(
         "nesting-precedence-shallow-v2-frame-type-typed-failure",
         15,
         [0, bytes(32)],
         b"\x86\x81\x82\x14\x00" + _CHAIN + b"\x80" * 4,
         "an index frame in a segment of registry version 2",
-        "holds a frame type that no registry version registers",
+        "holds certification type 20, registered in version 3",
         reason="unregistered_value",
         at=3,
         segment_version=2,
+        reasons={2: "unregistered_value", 3: "forbidden_combination"},
     )
 
 
@@ -807,7 +816,13 @@ def unsupported_version_entry() -> tuple[dict, dict[str, bytes]]:
     writer._append(2, [1, 1], payload)
     writer.commit()
     raw = writer.to_bytes()
-    item = read_content(raw, _CAPACITY, registry_version=3).wire.segments[0].items[1]
+    item = (
+        _read_content_raising(
+            raw, _CAPACITY, first_and_second=False, registry_version=3
+        )
+        .wire.segments[0]
+        .items[1]
+    )
     result = {
         "frame": {
             "position": 1,
@@ -870,7 +885,9 @@ def deep_cases() -> dict[str, list[dict]]:
                 "read": dict(_READ),
                 "capacity": dict(case.get("capacity", _BLOCK)),
             }
-            read = read_content(raw, _CAPACITY, registry_version=3)
+            read = _read_content_raising(
+                raw, _CAPACITY, first_and_second=False, registry_version=3
+            )
             refused = read.wire.depth_refusal
             assert refused is not None, case["input_file"]
             if "read_result" in case:

@@ -1,0 +1,1069 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+"""Sealed frames of registry version 2: the sealing input, the keys and the opening.
+
+A reader holds a ``SealingInput`` (P8 4.4). It validates the input under the tag-9
+schedule of P7 2.2 before it reads the file, applies the ``keys`` frames of each segment
+(P8 4.2, 4.3, 9.3), resolves the segment key of each key entry (P8 9.4, tags 1) and
+opens each sealed frame by the steps of P8 7.2 (tag 2 before the decryption). An opened
+frame is returned as its inner frame (P8 6.7), which the content fold judges as a clear
+frame of its type.
+
+A sealed frame that is not opened gives an opaque reason and counts in
+`unopened_sealed`. The findings of P8 3.4 that the opening produces
+(`segment_key_not_held`, `unwrap_failed`, `key_conflict`, `seal_failed`, and
+`exceeds_capacity` with `failed_openings`, and the inner payload findings of 7.2 step
+9) are returned in `SegmentOpening.findings`. The fold checks the layout of opened
+member indexes and compares their claims on whole reads. A sealing input that fails
+validation raises `SealingInputRefused`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import io
+from dataclasses import dataclass, field
+from typing import Literal
+
+import cbor2
+import zstandard
+from blake3 import blake3
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import mlkem, x25519
+from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
+from cryptography.hazmat.primitives.hpke import (
+    AEAD,
+    KDF,
+    KEM,
+    MLKEM768X25519PrivateKey,
+    Suite,
+)
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from ._decode import WireError, _Decoder
+from ._zstd import ZSTD_CODEC, zstd_header
+from .budget import (
+    CRYPTOGRAPHIC,
+    OPENING_CHARGE,
+    RECIPIENT_KEY_CHARGE,
+    SEALED_KEY_RESOLUTION,
+    SEALED_OPENING,
+    UNWRAP_CHARGE,
+    WorkBudget,
+    primitive_charge,
+)
+from .frame import Frame, _payload_digest, _registry_code
+from .payload import PayloadBudget, PayloadCheck
+from .reader import WireFrame, WireSegment
+from .sealed_members import MemberIndex
+from .signatures import _head_length, _scan, _Schedule
+
+type SealedReason = Literal[
+    "malformed", "damaged", "missing_key", "exceeds_capacity", "unknown_codec"
+]
+
+# The subject kind of a codec (P2, `subject_kind` tag 1), of `unknown_codec`.
+SUBJECT_KIND_CODEC = 1
+KEYS_FRAME = 17
+SEALED_FRAME = 18
+# The frame type of each `sealed_inner_type` that this reader folds as a frame (P8 3.2,
+# P1 3.1). Inner types 1 to 7 are frame types of the same number; `external` (8) is
+# frame type 12 and `pack` (9) is frame type 13. `sealed_members` (10) is judged by 8.3.
+_INNER_FRAME_TYPES = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 12, 9: 13}
+_EXTERNAL = 8
+_SEALED_MEMBERS = 10
+# The `sealed_inner_type` codes that registry version 2 holds (P8 3.2).
+_SEALED_INNER_TYPES = frozenset((*_INNER_FRAME_TYPES, _SEALED_MEMBERS))
+_AES256_GCM_SIV = 1
+_HPKE_BASE_XWING = 1
+_SEAL_PURPOSE_AEAD = 1
+_SEAL_PURPOSE_COMMIT = 2
+_MAX_KEY_CONTEXT = 64
+_MAX_FAILED_OPENINGS = 1 << 10
+_MAX_SEALED_PAYLOAD = (1 << 27) + 16
+_MIN_SEALED_PAYLOAD = 17
+_WRAP_ENCAPSULATION = 1120
+_WRAP_WRAPPED = 48
+_SEED = 32
+_DIGEST = 32
+
+
+class SealingInputRefused(Exception):
+    """
+    The sealing input is not valid (P8 4.4); the read ends before the file is read.
+    """
+
+    def __init__(self, reason: str, index: int) -> None:
+        self.reason = reason
+        self.index = index
+        super().__init__(f"sealing input refused: {reason} at entry {index}")
+
+
+@dataclass(frozen=True, slots=True)
+class SegmentKey:
+    """A segment key that the reader holds for one key identifier (P8 4.4)."""
+
+    key_id: bytes
+    segment_key: bytes
+
+    def __post_init__(self) -> None:
+        _check_bytes32(self.key_id)
+        _check_bytes32(self.segment_key)
+
+
+@dataclass(frozen=True, slots=True)
+class RecipientKey:
+    """
+    A recipient decapsulation key that the reader holds in its seed form (P8 4.4, 9.1).
+    """
+
+    suite: int
+    recipient_key_id: bytes
+    seed: bytes
+
+    def __post_init__(self) -> None:
+        _check_bytes32(self.recipient_key_id)
+        if len(self.seed) != _SEED:
+            raise ValueError("a recipient seed is 32 bytes")
+
+
+@dataclass(frozen=True, slots=True)
+class SealingInput:
+    """The reader's own key input for sealing (P8 4.4)."""
+
+    segment_keys: tuple[SegmentKey, ...] = ()
+    recipient_keys: tuple[RecipientKey, ...] = ()
+
+
+def _check_bytes32(value: bytes) -> None:
+    if not isinstance(value, bytes) or len(value) != _DIGEST:
+        raise ValueError("a key identifier is 32 bytes")
+
+
+def _segment_length(entry: SegmentKey) -> int:
+    """The length of the deterministic encoding `[key_id, segment_key]` (P7 2.2)."""
+    return (
+        1
+        + _head_length(len(entry.key_id))
+        + len(entry.key_id)
+        + _head_length(len(entry.segment_key))
+        + len(entry.segment_key)
+    )
+
+
+def _recipient_length(entry: RecipientKey) -> int:
+    """The length of the deterministic encoding `[suite, recipient_key_id, seed]`."""
+    return (
+        1
+        + _head_length(entry.suite)
+        + _head_length(len(entry.recipient_key_id))
+        + len(entry.recipient_key_id)
+        + _head_length(len(entry.seed))
+        + len(entry.seed)
+    )
+
+
+def _xwing_keys(
+    seed: bytes,
+) -> tuple[mlkem.MLKEM768PrivateKey, x25519.X25519PrivateKey]:
+    """
+    Expand a 32-byte X-Wing seed: ML-KEM-768 from 64 bytes, X25519 from the last 32.
+    """
+    expanded = hashlib.shake_256(seed).digest(96)
+    return (
+        mlkem.MLKEM768PrivateKey.from_seed_bytes(expanded[:64]),
+        x25519.X25519PrivateKey.from_private_bytes(expanded[64:]),
+    )
+
+
+def _recipient_identifier(suite: int, seed: bytes) -> bytes:
+    """
+    Return `H_ctx(recipient_key_id, E([suite, public_key]))` of the seed's public key.
+    """
+    mlkem_key, x_key = _xwing_keys(seed)
+    public_key = (
+        mlkem_key.public_key().public_bytes_raw()
+        + x_key.public_key().public_bytes_raw()
+    )
+    return blake3(
+        cbor2.dumps([suite, public_key]), derive_key_context="gts2 recipient key id"
+    ).digest()
+
+
+@dataclass(frozen=True, slots=True)
+class ValidatedSealing:
+    """The segment keys and recipient keys of a valid sealing input, by identifier."""
+
+    segment_keys: dict[bytes, bytes] = field(default_factory=dict)
+    recipient_seeds: dict[tuple[int, bytes], bytes] = field(default_factory=dict)
+
+
+def validate_sealing_input(
+    sealing: SealingInput, budget: WorkBudget | None
+) -> ValidatedSealing:
+    """
+    Judge the sealing input (P8 4.4) under the tag-9 schedule (P7 2.2).
+
+    Each list is scanned and ordered under its debits; each recipient key is derived
+    only after its debit. Raises `SealingInputRefused` at the first invalid entry, in
+    the order of P8 4.4, and `BudgetExhausted` at the first debit the credit cannot
+    cover.
+    """
+    schedule = _Schedule(budget)
+    segments = _scan(sealing.segment_keys, schedule, _segment_length)
+    seen_keys: set[bytes] = set()
+    for index, segment in enumerate(segments):
+        if segment.key_id in seen_keys:
+            raise SealingInputRefused("duplicate_segment_key", index)
+        seen_keys.add(segment.key_id)
+    recipients = _scan(sealing.recipient_keys, schedule, _recipient_length)
+    validated = ValidatedSealing(
+        segment_keys={segment.key_id: segment.segment_key for segment in segments}
+    )
+    seen_pairs: set[tuple[int, bytes]] = set()
+    for index, recipient in enumerate(recipients):
+        pair = (recipient.suite, recipient.recipient_key_id)
+        if pair in seen_pairs:
+            raise SealingInputRefused("duplicate_recipient_key", index)
+        seen_pairs.add(pair)
+        if recipient.suite != _HPKE_BASE_XWING:
+            raise SealingInputRefused("recipient_key_mismatch", index)
+        schedule.debit(
+            "recipient_key",
+            primitive_charge(RECIPIENT_KEY_CHARGE, len(recipient.seed)),
+        )
+        derived = _recipient_identifier(recipient.suite, recipient.seed)
+        if derived != recipient.recipient_key_id:
+            raise SealingInputRefused("recipient_key_mismatch", index)
+        validated.recipient_seeds[pair] = recipient.seed
+    return validated
+
+
+@dataclass(frozen=True, slots=True)
+class _Recipient:
+    """A recipient entry that the keys frame admits (P8 9.3)."""
+
+    suite: int
+    recipient_key_id: bytes
+    encapsulation: memoryview
+    wrapped: memoryview
+
+
+@dataclass(frozen=True, slots=True)
+class _KeyEntry:
+    key_id: bytes
+    cipher: int
+    context: bytes
+    recipients: tuple[_Recipient, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SealedFinding:
+    """A finding of P8 3.4 (or of 7.2 step 9) that the opening of a segment produces.
+
+    The fields are those of the finding of P7 1.1 that the code and reason allow; a
+    field that the code does not allow is None. `position` is the frame that the
+    finding is reported at, and `offset` and `length` are those of that frame's item.
+    """
+
+    position: int
+    code: str
+    reason: str | None = None
+    count: int | None = None
+    offset: int | None = None
+    length: int | None = None
+    # The typed subject (`subject_kind`, subject value) of a finding that states one.
+    subject: tuple[int, int] | None = None
+
+
+def _derive(segment_key: bytes) -> tuple[bytes, bytes]:
+    """Return `K_aead` and `K_commit` (P8 5): HKDF-SHA256 with salt `0^32`."""
+
+    def expand(purpose: int) -> bytes:
+        return HKDF(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=bytes(32),
+            info=cbor2.dumps([_AES256_GCM_SIV, purpose]),
+        ).derive(segment_key)
+
+    return expand(_SEAL_PURPOSE_AEAD), expand(_SEAL_PURPOSE_COMMIT)
+
+
+def _padme(length: int) -> int:
+    """Return `padme(n)` of P8 6.5."""
+    if length < 2:
+        return length
+    exponent = length.bit_length() - 1
+    shift = exponent - exponent.bit_length()
+    quantum = 1 << shift
+    return -(-length // quantum) * quantum
+
+
+def _uint(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+_Row = tuple[int, bytes, bytes, memoryview, memoryview]
+
+
+@dataclass(frozen=True, slots=True)
+class _KeysVerdict:
+    """The judgement of one `keys` frame (P8 4.2, 4.3, 9.3).
+
+    `reason` is the one `malformed_value` of the frame, when the frame breaks a rule of
+    P8-6, 4.2 or 4.3, and then `entry` is None. Otherwise `entry` is the key entry that
+    the frame applies, and `recipient_reasons` gives one reason for each recipient entry
+    that breaks a rule of 9.3, in list order.
+    """
+
+    reason: str | None = None
+    entry: _KeyEntry | None = None
+    recipient_reasons: tuple[str, ...] = ()
+    needs_following: bool = False
+
+
+def _refused(reason: str) -> _KeysVerdict:
+    return _KeysVerdict(reason=reason)
+
+
+def _keys_payload(
+    decoded: bytes | memoryview, newer: bool
+) -> tuple[list[tuple[bytes, int, memoryview]], list[_Row]]:
+    """Read the key and recipient fields in wire order (P8-59)."""
+    decoder = _Decoder(decoded, 0, WireError)
+    decoder.record(2)
+    keys = []
+    for _ in range(decoder.array()):
+        decoder.record(3)
+        key_id = bytes(decoder.bytes(_DIGEST))
+        cipher = _registry_code(decoder, _AES256_GCM_SIV, newer)
+        keys.append((key_id, cipher, decoder.bytes()))
+    rows = []
+    for _ in range(decoder.array()):
+        decoder.record(5)
+        suite = _registry_code(decoder, _HPKE_BASE_XWING, newer)
+        recipient = bytes(decoder.bytes(_DIGEST))
+        target = bytes(decoder.bytes(_DIGEST))
+        rows.append((suite, recipient, target, decoder.bytes(), decoder.bytes()))
+    if decoder.offset != len(decoded):
+        raise WireError("wrong_length", decoder.offset)
+    return keys, rows
+
+
+def _judge_recipients(
+    rows: list[_Row],
+    key_id: bytes,
+    key_indexes: dict[bytes, int],
+    sealed_indexes: set[int],
+) -> tuple[tuple[_Recipient, ...], tuple[str, ...]]:
+    """Judge the recipient entries of an applied frame (P8 9.3), in list order."""
+    admitted: list[_Recipient] = []
+    reasons: list[str] = []
+    previous: tuple[bytes, bytes] | None = None
+    for suite, recipient_key_id, target, encapsulation, wrapped in rows:
+        pair = (recipient_key_id, target)
+        in_order = previous is None or pair > previous  # P8-57
+        previous = pair
+        if suite != _HPKE_BASE_XWING:  # a suite from a later registry (P8-59)
+            continue
+        target_index = len(key_indexes) if target == key_id else key_indexes.get(target)
+        if len(encapsulation) != _WRAP_ENCAPSULATION or len(wrapped) != _WRAP_WRAPPED:
+            reasons.append("wrong_length")  # P8-48
+        elif target_index is None:  # P8-49, first clause
+            reasons.append("out_of_range")
+        elif target_index in sealed_indexes:  # P8-49, second clause
+            reasons.append("unordered_or_repeated")
+        elif not in_order:
+            reasons.append("unordered_or_repeated")  # P8-57
+        else:
+            admitted.append(_Recipient(suite, recipient_key_id, encapsulation, wrapped))
+    return tuple(admitted), tuple(reasons)
+
+
+def _judge_keys(
+    frame: WireFrame,
+    key_indexes: dict[bytes, int],
+    sealed_indexes: set[int],
+    following: WireFrame | None,
+    newer: bool,
+) -> _KeysVerdict | None:
+    """Judge one `keys` frame in the order of P8-59, then its recipient entries (9.3).
+
+    Returns None when the frame is not judged: its link is broken, or its payload is not
+    verified (P8-59 judges the frames whose link is `linked` or `healed` and whose
+    payload is `verified`).
+    """
+    envelope = frame.envelope
+    if not isinstance(envelope, Frame) or frame.link.state == "broken":
+        return None
+    if frame.payload.state != "verified" or frame.payload.decoded is None:
+        return None
+    if envelope.storage is not None:  # P8-12
+        return _refused("forbidden_combination")
+    decoder = _Decoder(envelope.content, 0, WireError)
+    try:
+        decoder.record(2)
+        entry_count, recipient_count = decoder.uint(), decoder.uint()
+        if entry_count + recipient_count < 1:  # P8-10
+            return _refused("out_of_range")
+        keys, rows = _keys_payload(frame.payload.decoded, newer)
+    except WireError as error:
+        return _refused(error.reason)
+    if entry_count != len(keys) or recipient_count != len(rows):  # P8-9
+        return _refused("inconsistent_counts")
+    if any(len(context) > _MAX_KEY_CONTEXT for _, _, context in keys):  # P8-11
+        return _refused("wrong_length")
+    seen: set[bytes] = set()
+    for key_id, _, _ in keys:  # P8-14
+        if key_id in key_indexes or key_id in seen:
+            return _refused("unordered_or_repeated")
+        seen.add(key_id)
+    index = len(key_indexes)
+    # P8-61: exactly one entry, the next item is a sealed frame under it, and no sealed
+    # frame earlier in the segment is under it.
+    if len(keys) != 1 or index in sealed_indexes:
+        return _refused("unordered_or_repeated")
+    if following is None or following.sealed_key_index != index:
+        return _KeysVerdict(reason="unordered_or_repeated", needs_following=True)
+    key_id, cipher, context = keys[0]
+    admitted, reasons = _judge_recipients(rows, key_id, key_indexes, sealed_indexes)
+    return _KeysVerdict(
+        entry=_KeyEntry(key_id, cipher, bytes(context), admitted),
+        recipient_reasons=reasons,
+        needs_following=True,
+    )
+
+
+def _under_each_entry(frames: tuple[WireFrame, ...]) -> dict[int, tuple[int, int]]:
+    """
+    Return, for each key index, the first sealed frame under it and how many there are.
+
+    A sealed frame is under the entry that its `key_index` names, judged on the envelope
+    alone whatever its link, payload or outcome (P8 4.3).
+    """
+    under: dict[int, tuple[int, int]] = {}
+    for frame in frames:
+        index = frame.sealed_key_index
+        if index is None:
+            continue
+        first, count = under.get(index, (frame.position, 0))
+        under[index] = (min(first, frame.position), count + 1)
+    return under
+
+
+@dataclass(slots=True)
+class SegmentOpening:
+    """The state of the opening of one segment: its key table, caches and findings."""
+
+    header: bytes
+    sealing: ValidatedSealing
+    budget: WorkBudget
+    failed_openings: dict[bytes, int]
+    decoded_limit: int
+    payload_budget: PayloadBudget
+    segment: WireSegment
+    newer: bool
+    # The first sealed frame under each key index and the number of those frames.
+    under: dict[int, tuple[int, int]]
+    table: list[_KeyEntry] = field(default_factory=list)
+    key_indexes: dict[bytes, int] = field(default_factory=dict)
+    resolved: dict[int, bytes | None] = field(default_factory=dict)
+    findings: list[SealedFinding] = field(default_factory=list)
+    payloads: dict[int, PayloadCheck] = field(default_factory=dict)
+
+    sealed_indexes: set[int] = field(default_factory=set)
+    applied_keys: set[int] = field(default_factory=set)
+    layout_keys: set[int] = field(default_factory=set)
+    inner: dict[int, WireFrame] = field(default_factory=dict)
+    members: dict[int, MemberIndex | None] = field(default_factory=dict)
+    reasons: dict[int, SealedReason] = field(default_factory=dict)
+
+    def span(self, position: int) -> tuple[int, int]:
+        """Return the offset and the length of the item at `position`."""
+        item = self.segment.items[position]
+        return item.offset, item.end - item.offset
+
+    def judge(self, at: int, frame: WireFrame, ordinal: int) -> None:
+        """Apply P8 to one frame admitted by the content fold (P7 R11)."""
+        position = frame.position
+        if frame.frame_type == KEYS_FRAME:
+            # Only ordinary keys frames look ahead, over disjoint transparent runs.
+            following = (
+                None if frame.transparent else _following_item(self.segment.frames, at)
+            )
+            verdict = _judge_keys(
+                frame,
+                self.key_indexes,
+                self.sealed_indexes,
+                following,
+                self.newer,
+            )
+            if verdict is None:
+                return
+            if verdict.needs_following:
+                self.layout_keys.add(position)
+            if (
+                verdict.reason is not None
+            ):  # P8-13: one finding, the frame is not applied
+                self.findings.append(
+                    SealedFinding(
+                        position, "malformed_value", verdict.reason, None,
+                        *self.span(position),
+                    )
+                )  # fmt: skip
+                return
+            for reason in verdict.recipient_reasons:  # P8 9.3: one per entry
+                self.findings.append(
+                    SealedFinding(
+                        position, "malformed_value", reason, None,
+                        *self.span(position),
+                    )
+                )  # fmt: skip
+            if verdict.entry is not None:
+                self.key_indexes[verdict.entry.key_id] = len(self.table)
+                self.table.append(verdict.entry)
+                self.applied_keys.add(position)
+            return
+        if frame.frame_type != SEALED_FRAME:
+            return
+        index = frame.sealed_key_index
+        if index is not None:
+            self.sealed_indexes.add(index)
+        if frame.transparent or frame.link.state == "broken":
+            return  # P8 7.2 step 1: not judged, not opened, no opening counted
+        if not isinstance(frame.envelope, Frame):
+            self.reasons[position] = "malformed"
+            return
+        opened = _open_sealed(frame, ordinal, self)
+        if isinstance(opened, WireFrame):
+            self.inner[position] = opened
+        elif isinstance(opened, _MemberOpened):
+            self.members[position] = opened.index
+            if opened.index is None:
+                self.reasons[position] = "malformed"
+        else:
+            self.reasons[position] = opened
+
+
+@dataclass(frozen=True, slots=True)
+class _Resolution:
+    """The outcome of resolving one key entry (P8 9.4)."""
+
+    segment_key: bytes | None
+    outcome: Literal["key", "not_held", "conflict"]
+    unwrap_failures: int
+
+
+def _following_item(frames: tuple[WireFrame, ...], at: int) -> WireFrame | None:
+    """Skip consecutive transparent frames. A gap in positions is a non-frame item."""
+    position = frames[at].position
+    for index in range(at + 1, len(frames)):
+        position += 1
+        frame = frames[index]
+        if frame.position != position:
+            break
+        if not frame.transparent:
+            return frame
+    return None
+
+
+def begin_opening(
+    segment: WireSegment,
+    *,
+    budget: WorkBudget,
+    sealing: ValidatedSealing,
+    failed_openings: dict[bytes, int],
+    payload_budget: PayloadBudget,
+    decoded_bytes_per_frame: int,
+    reader_registry: int,
+) -> SegmentOpening:
+    """Index the sealed envelopes. Key resolution begins at an admitted use (P8 9.4)."""
+    opener = segment.opener.value
+    assert not isinstance(opener, WireError) and opener.identifier is not None
+    return SegmentOpening(
+        header=opener.identifier,
+        sealing=sealing,
+        budget=budget,
+        failed_openings=failed_openings,
+        decoded_limit=decoded_bytes_per_frame,
+        payload_budget=payload_budget,
+        segment=segment,
+        newer=opener.header.registry_version > reader_registry,
+        under=_under_each_entry(segment.frames)
+        if min(opener.header.registry_version, reader_registry) >= 2
+        else {},
+    )
+
+
+def _open_sealed(
+    frame: WireFrame,
+    ordinal: int,
+    state: SegmentOpening,
+) -> WireFrame | _MemberOpened | SealedReason:
+    """
+    Run steps 2 to 9 of P8 7.2 for one sealed frame; return its inner frame or reason.
+    A sealed member index returns its `_MemberOpened` (P8 8.3).
+    """
+    envelope = frame.envelope
+    assert isinstance(envelope, Frame)
+    if frame.payload.state != "verified":
+        if frame.payload.state == "unchecked" and frame.payload.reason == "stored_size":
+            # P8 7.2 step 1: above the reader's capacity the frame is opaque with
+            # `exceeds_capacity`; its finding is the payload check's (P1, step 1).
+            return "exceeds_capacity"
+        return "damaged"
+    # P8 7.2 step 2: P8-19 to P8-22 in order; the first violation is the finding.
+    decoder = _Decoder(envelope.content, 0, WireError)
+    try:
+        decoder.record(3)
+        key_index, claimed, sv = decoder.uint(), decoder.uint(), decoder.bytes(_DIGEST)
+    except WireError as error:
+        return _malformed(frame, state, error.reason)
+    if envelope.storage is not None:  # P8-19: a sealed frame is stored plain
+        return _malformed(frame, state, "forbidden_combination")
+    ciphertext = envelope.stored_payload
+    if key_index >= len(state.table):  # P8-20
+        return _malformed(frame, state, "out_of_range")
+    if claimed != ordinal:  # P8-21
+        return _malformed(frame, state, "sealed_ordinal")
+    if not _MIN_SEALED_PAYLOAD <= len(ciphertext) <= _MAX_SEALED_PAYLOAD:  # P8-22
+        return _malformed(frame, state, "out_of_range")
+    segment_key = _resolve_entry(state, key_index)
+    if segment_key is None:  # P8 9.4: no candidate, or a conflict
+        return "missing_key"
+    if state.failed_openings.get(segment_key, 0) >= _MAX_FAILED_OPENINGS:  # P8-37
+        state.findings.append(
+            SealedFinding(
+                frame.position,
+                "exceeds_capacity",
+                "failed_openings",
+                _MAX_FAILED_OPENINGS,
+                *state.span(frame.position),
+            )
+        )
+        return "exceeds_capacity"
+    state.budget.debit(
+        CRYPTOGRAPHIC,
+        SEALED_OPENING,
+        "sealed_opening",
+        primitive_charge(OPENING_CHARGE, len(ciphertext)),
+    )
+    entry = state.table[key_index]
+    aead_key, commit_key = _derive(segment_key)
+    associated = cbor2.dumps(
+        [state.header, entry.key_id, entry.context, key_index, claimed]
+    )
+    span = state.span(frame.position)
+    try:
+        plain = AESGCMSIV(aead_key).decrypt(sv[:12], ciphertext, associated)
+    except InvalidTag:
+        _count_failed_opening(state, segment_key)
+        state.findings.append(
+            SealedFinding(frame.position, "seal_failed", "aead", None, *span)
+        )
+        return _damaged_payload(state, frame.position)
+    if not hmac.compare_digest(
+        hmac.digest(commit_key, associated + plain, "sha256"), sv
+    ):  # P8 7.2 step 7
+        _count_failed_opening(state, segment_key)
+        state.findings.append(
+            SealedFinding(frame.position, "seal_failed", "commitment", None, *span)
+        )
+        return _damaged_payload(state, frame.position)
+    return _inner(frame, plain, state, ordinal, key_index)
+
+
+def _malformed(frame: WireFrame, state: SegmentOpening, reason: str) -> SealedReason:
+    """Report a `malformed_value` of `reason` for a sealed frame; return `malformed`."""
+    state.findings.append(
+        SealedFinding(
+            frame.position,
+            "malformed_value",
+            reason,
+            None,
+            *state.span(frame.position),
+        )
+    )
+    return "malformed"
+
+
+def _damaged_payload(state: SegmentOpening, position: int) -> SealedReason:
+    """Give the sealed frame at `position` the payload state `damaged` (P8 7.2)."""
+    state.payloads[position] = PayloadCheck("damaged", None)
+    return "damaged"
+
+
+def _count_failed_opening(state: SegmentOpening, segment_key: bytes) -> None:
+    """Count one opening that ended at step 6 or 7 under the segment key (P8-37)."""
+    state.failed_openings[segment_key] = state.failed_openings.get(segment_key, 0) + 1
+
+
+def _resolve_entry(state: SegmentOpening, index: int) -> bytes | None:
+    """
+    Resolve the segment key of a key entry once for the read (P8 9.4) and report it.
+
+    The findings are reported at the first sealed frame under the entry: one
+    `unwrap_failed` for each unwrap that fails, a `key_conflict` when two candidates
+    differ, and one `segment_key_not_held` with the count of the frames under the entry
+    when there is no candidate.
+    """
+    if index not in state.resolved:
+        resolution = _resolve(
+            state.table[index], state.header, state.sealing, state.budget
+        )
+        first, count = state.under[index]
+        state.findings.extend(
+            SealedFinding(first, "unwrap_failed")
+            for _ in range(resolution.unwrap_failures)
+        )
+        if resolution.outcome == "conflict":
+            state.findings.append(SealedFinding(first, "key_conflict"))
+        elif resolution.outcome == "not_held":
+            state.findings.append(
+                SealedFinding(first, "segment_key_not_held", count=count)
+            )
+        state.resolved[index] = resolution.segment_key
+    return state.resolved[index]
+
+
+def _resolve(
+    entry: _KeyEntry,
+    header: bytes,
+    sealing: ValidatedSealing,
+    budget: WorkBudget,
+) -> _Resolution:
+    """
+    Resolve the segment key of a key entry (P8 9.4), debiting each unwrap at tag 1.
+    """
+    if entry.cipher != _AES256_GCM_SIV:
+        # A cipher the reader does not hold has no candidate (9.4, step 1 and step 3).
+        return _Resolution(None, "not_held", 0)
+    candidates: set[bytes] = set()
+    failures = 0
+    if entry.key_id in sealing.segment_keys:
+        candidates.add(sealing.segment_keys[entry.key_id])
+    for recipient in entry.recipients:
+        seed = sealing.recipient_seeds.get(
+            (recipient.suite, recipient.recipient_key_id)
+        )
+        if seed is None:
+            continue
+        budget.debit(
+            CRYPTOGRAPHIC,
+            SEALED_KEY_RESOLUTION,
+            "unwrap",
+            primitive_charge(UNWRAP_CHARGE, len(recipient.wrapped)),
+        )
+        info = cbor2.dumps(
+            [header, recipient.suite, recipient.recipient_key_id, entry.key_id]
+        )
+        mlkem_key, x_key = _xwing_keys(seed)
+        private = MLKEM768X25519PrivateKey(mlkem_key, x_key)
+        suite = Suite(KEM.MLKEM768_X25519, KDF.HKDF_SHA256, AEAD.AES_256_GCM)
+        try:
+            unwrapped = suite.decrypt(
+                b"".join((recipient.encapsulation, recipient.wrapped)), private, info
+            )
+        except InvalidTag:
+            failures += 1  # P8 9.4: an unwrap that fails gives no candidate
+            continue
+        candidates.add(unwrapped)
+    if not candidates:
+        return _Resolution(None, "not_held", failures)
+    if len(candidates) > 1:
+        return _Resolution(None, "conflict", failures)
+    (segment_key,) = candidates
+    return _Resolution(segment_key, "key", failures)
+
+
+def _damaged(frame: WireFrame, state: SegmentOpening, reason: str) -> SealedReason:
+    """Report a `damaged_frame` of an inner payload (P8 7.2 step 9)."""
+    state.findings.append(
+        SealedFinding(
+            frame.position,
+            "damaged_frame",
+            reason,
+            None,
+            *state.span(frame.position),
+        )
+    )
+    return _damaged_payload(state, frame.position)
+
+
+def _codec_refused(frame: WireFrame, state: SegmentOpening) -> SealedReason:
+    """Report a `codec_constraint` of the inner payload and return `malformed`."""
+    state.findings.append(
+        SealedFinding(
+            frame.position,
+            "malformed_value",
+            "codec_constraint",
+            None,
+            *state.span(frame.position),
+        )
+    )
+    _damaged_payload(state, frame.position)
+    return "malformed"  # the opaque reason of a clear frame's codec_constraint
+
+
+def _inner_payload(
+    frame: WireFrame,
+    state: SegmentOpening,
+    payload: bytes,
+    length: int,
+    digest: bytes,
+    codec: int | None,
+) -> bytes | SealedReason:
+    """
+    Check the inner payload by steps 1 to 7 of the payload check of P1 (P8 7.2 step 9).
+
+    The decoded size is judged against the reader's per-frame limit and the decoded
+    length is charged to the read's total before any decoding. A `zstd` payload is
+    decoded and checked as the container checks a clear compressed payload; any other
+    codec is `unknown_codec` with payload state `unchecked`.
+    """
+    if length > state.decoded_limit:  # P1 5.4, step 1: decoded_size
+        state.findings.append(
+            SealedFinding(
+                frame.position,
+                "exceeds_capacity",
+                "decoded_size",
+                length,
+                *state.span(frame.position),
+            )
+        )
+        state.payloads[frame.position] = PayloadCheck("unchecked", None, "decoded_size")
+        return "exceeds_capacity"
+    refused = state.payload_budget.charge_decoded(length)  # P1 5.4, step 1: total
+    if refused is not None:
+        state.findings.append(
+            SealedFinding(
+                frame.position,
+                "exceeds_capacity",
+                "total_decoded",
+                refused,
+                *state.span(frame.position),
+            )
+        )
+        state.payloads[frame.position] = PayloadCheck(
+            "unchecked", None, "total_decoded", refused
+        )
+        return "exceeds_capacity"
+    if codec is None:
+        if len(payload) != length:  # P1 5.4, step 5
+            return _damaged(frame, state, "decoded_length")
+        decoded = payload
+    else:
+        if codec != ZSTD_CODEC:
+            state.findings.append(
+                SealedFinding(
+                    frame.position,
+                    "unknown_enumeration_value",
+                    "unknown_codec",
+                    subject=(SUBJECT_KIND_CODEC, codec),
+                )
+            )
+            state.payloads[frame.position] = PayloadCheck(
+                "unchecked", None, "unknown_codec", codec=codec
+            )
+            return "unknown_codec"
+        if length == 0:
+            return _codec_refused(frame, state)
+        header = zstd_header(length)
+        if payload[: len(header)] != header:
+            return _codec_refused(frame, state)
+        try:
+            # The matched header fixes the content size; the decoder must consume one
+            # frame and the whole input, as the container requires.
+            decoded = zstandard.ZstdDecompressor().decompress(
+                payload,
+                max_output_size=length,
+                read_across_frames=False,
+                allow_extra_data=False,
+            )
+        except (zstandard.ZstdError, OverflowError, MemoryError):
+            return _damaged(frame, state, "decode_failed")
+        if len(decoded) != length:
+            return _damaged(frame, state, "decode_failed")
+    if _payload_digest(decoded) != digest:  # P1 5.4, step 7
+        return _damaged(frame, state, "payload_digest")
+    return decoded
+
+
+def _sealed_storage(storage: object) -> tuple[int | None, str | None]:
+    """
+    Judge `sealed_storage` (P8 6.6) and return its codec, or the reason it is malformed.
+
+    The result is `(None, None)` for `stored_plain`, `(codec, None)` for
+    `stored_compressed` and `(None, reason)` for a violation of P8-32. A codec is judged
+    later (7.2 step 9).
+    """
+    if not isinstance(storage, list) or not storage or not _uint(storage[0]):
+        return None, "wrong_type"
+    tag = storage[0]
+    if tag == 1:
+        return (None, None) if len(storage) == 1 else (None, "wrong_length")
+    if tag == 2:
+        if len(storage) != 2:
+            return None, "wrong_length"
+        if not _uint(storage[1]):
+            return None, "wrong_type"
+        return storage[1], None
+    return None, "unregistered_value"
+
+
+def _member_malformed(
+    frame: WireFrame, state: SegmentOpening, reason: str
+) -> _MemberOpened:
+    """Report a `malformed_value` of a sealed member index's P8-43 and give no index."""
+    _malformed(frame, state, reason)
+    return _MemberOpened(None)
+
+
+def _member_index(
+    frame: WireFrame,
+    state: SegmentOpening,
+    ordinal: int,
+    key_index: int,
+    content: object,
+    decoded: bytes,
+) -> _MemberOpened:
+    """
+    Judge the content and the decoded payload of a sealed member index (P8 8.3, P8-43).
+
+    The payload is the list of member entries, `E` of it. The layout and the claims of
+    the index are judged after the fold, from the frames of the segment (P8-62, P8-44).
+    """
+    if not isinstance(content, list) or len(content) != 2:
+        return _member_malformed(
+            frame,
+            state,
+            "wrong_type" if not isinstance(content, list) else "wrong_length",
+        )
+    first, count = content
+    if not (_uint(first) and _uint(count)):
+        return _member_malformed(frame, state, "wrong_type")
+    stream = io.BytesIO(decoded)
+    try:
+        items = cbor2.CBORDecoder(stream).decode()
+    except cbor2.CBORDecodeEOF:
+        return _member_malformed(frame, state, "wrong_length")
+    except cbor2.CBORError:
+        return _member_malformed(frame, state, "wrong_type")
+    end = stream.tell()
+    if cbor2.dumps(items, canonical=True) != decoded[:end]:
+        return _member_malformed(frame, state, "not_deterministic")
+    if end != len(decoded):
+        return _member_malformed(frame, state, "wrong_length")
+    if not isinstance(items, list):
+        return _member_malformed(frame, state, "wrong_type")
+    entries: list[tuple[bytes, int, int]] = []
+    for item in items:
+        if not isinstance(item, list):
+            return _member_malformed(frame, state, "wrong_type")
+        if len(item) != 3:
+            return _member_malformed(frame, state, "wrong_length")
+        digest, pack_ordinal, member_index = item
+        if not isinstance(digest, bytes):
+            return _member_malformed(frame, state, "wrong_type")
+        if len(digest) != _DIGEST:
+            return _member_malformed(frame, state, "wrong_length")
+        if not (_uint(pack_ordinal) and _uint(member_index)):
+            return _member_malformed(frame, state, "wrong_type")
+        entries.append((digest, pack_ordinal, member_index))
+    if count != len(entries):  # P8-43: entry_count is the length of the list
+        return _member_malformed(frame, state, "inconsistent_counts")
+    if first >= ordinal:  # P8-43: first names an earlier frame
+        return _member_malformed(frame, state, "out_of_range")
+    if any(
+        before >= after for before, after in zip(entries, entries[1:], strict=False)
+    ):
+        return _member_malformed(frame, state, "unordered_or_repeated")  # P8-43
+    index = MemberIndex(frame.position, ordinal, key_index, first, tuple(entries))
+    return _MemberOpened(index)
+
+
+@dataclass(frozen=True, slots=True)
+class _MemberOpened:
+    """A sealed member index that opened to an inner frame (P8 6.7); `index` is None
+    when its content or payload fails P8-43."""
+
+    index: MemberIndex | None
+
+
+def _inner(
+    frame: WireFrame,
+    plain: bytes,
+    state: SegmentOpening,
+    ordinal: int,
+    key_index: int,
+) -> WireFrame | _MemberOpened | SealedReason:
+    """
+    Judge the padded plaintext (P8 6.5, 6.6, 7.2 steps 8 and 9) and make the inner
+    frame. Each violation is the frame's `malformed_value` with the reason P1 gives.
+    """
+    stream = io.BytesIO(plain)
+    try:
+        item = cbor2.CBORDecoder(stream).decode()
+    except cbor2.CBORDecodeEOF:
+        return _malformed(frame, state, "wrong_length")
+    except cbor2.CBORError:
+        return _malformed(frame, state, "wrong_type")
+    end = stream.tell()
+    if cbor2.dumps(item, canonical=True) != plain[:end]:  # P8-32: deterministic
+        return _malformed(frame, state, "not_deterministic")
+    # P8-32 judges the item before P8-31 judges the bytes after it (7.2 step 8).
+    if not isinstance(item, list):
+        return _malformed(frame, state, "wrong_type")
+    if len(item) != 6:
+        return _malformed(frame, state, "wrong_length")
+    inner_type, _content, decoded_length, digest, storage, payload = item
+    if not _uint(inner_type):
+        return _malformed(frame, state, "wrong_type")
+    if inner_type not in _SEALED_INNER_TYPES:  # 11 is registry version 3 (P8 6.8)
+        return _malformed(frame, state, "unregistered_value")
+    if not _uint(decoded_length) or not isinstance(digest, bytes):
+        return _malformed(frame, state, "wrong_type")
+    if len(digest) != _DIGEST or not isinstance(payload, bytes):
+        return _malformed(frame, state, "wrong_length")
+    codec, reason = _sealed_storage(storage)
+    if reason is not None:
+        return _malformed(frame, state, reason)
+    if len(plain) - end != _padme(end) - end or any(plain[end:]):  # P8-31
+        return _malformed(frame, state, "padding")
+    # P4-18: the field rule of an external frame, judged at 7.2 step 8.
+    if inner_type == _EXTERNAL and decoded_length != 0:
+        return _malformed(frame, state, "out_of_range")
+    decoded = _inner_payload(frame, state, payload, decoded_length, digest, codec)
+    if not isinstance(decoded, bytes):
+        return decoded
+    if inner_type == _SEALED_MEMBERS:
+        return _member_index(frame, state, ordinal, key_index, _content, decoded)
+    envelope = frame.envelope
+    assert isinstance(envelope, Frame)
+    opened = Frame(
+        frame_type=_INNER_FRAME_TYPES[inner_type],
+        critical=True,  # every inner type is critical (P8-33)
+        transparent=False,
+        content=memoryview(cbor2.dumps(_content, canonical=True)),
+        decoded_length=decoded_length,
+        payload_digest=digest,
+        storage=None,
+        stored_payload=memoryview(decoded),
+        identifier=envelope.identifier,
+        signatures=(),
+        encoded_signatures_size=0,
+        identity_fields=envelope.identity_fields,
+        next_offset=envelope.next_offset,
+    )
+    return WireFrame(
+        frame.position,
+        _INNER_FRAME_TYPES[inner_type],
+        False,
+        opened,
+        frame.link,
+        PayloadCheck("verified", True, decoded=decoded),
+        frame.detached,
+    )

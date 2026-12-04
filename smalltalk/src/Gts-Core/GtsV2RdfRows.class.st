@@ -15,7 +15,7 @@ GtsV2RdfRows class >> readType: type content: content bytes: bytes into: fold [
 	subjects := columns second.
 	predicates := columns third.
 	objects := columns fourth.
-	type = 4 ifTrue: [ self checkAnnotations: columns identity: [ :id | id ] ].
+	type = 4 ifTrue: [ self checkAnnotations: (columns first: 4) identity: [ :id | id ] ].
 	1 to: subjects size do: [ :index |
 		| subject object terms |
 		subject := fold node: (subjects at: index).
@@ -41,7 +41,14 @@ GtsV2RdfRows class >> readGraphName: body registry: registry reader: reader do: 
 
 { #category : #decoding }
 GtsV2RdfRows class >> decodeType: type content: content bytes: bytes [
-	^ self decodeType: type content: content bytes: bytes refusedAt: nil
+	"The graph, subject, predicate and object columns of a row frame, with the counts of an annotation frame as a fifth column; the empty graph frame has the graph column only."
+	^ self decodeColumns: type content: content bytes: bytes
+]
+
+{ #category : #decoding }
+GtsV2RdfRows class >> decodeColumns: type content: content bytes: bytes [
+	"The columns of a row frame, with the annotation counts as a fifth column of an annotation frame."
+	^ self decodeColumns: type content: content bytes: bytes refusedAt: nil registry: 1 reader: 1
 ]
 
 { #category : #decoding }
@@ -51,6 +58,11 @@ GtsV2RdfRows class >> decodeType: type content: content bytes: bytes refusedAt: 
 
 { #category : #decoding }
 GtsV2RdfRows class >> decodeType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
+	^ self decodeColumns: type content: content bytes: bytes refusedAt: position registry: registry reader: reader
+]
+
+{ #category : #decoding }
+GtsV2RdfRows class >> decodeColumns: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
 	"A nil position applies no nesting bound. Otherwise a read of the byte at that one-based position
 	or a later byte signals a GtsV2FramingError with the reason nesting_depth, so a failure that the
 	earlier bytes decide is signalled first. The order of the content record and the graph tag of a run
@@ -99,7 +111,9 @@ GtsV2RdfRows class >> decodeType: type content: content bytes: bytes refusedAt: 
 			GtsV2RdfColumns requireCount: count in: objects.
 			type = 4 ifTrue: [ GtsV2RdfColumns requireCount: count in: counts ] ].
 	graphs := self expand: graphRuns count: count.
-	^ { graphs. subjects. predicates. objects }
+	^ type = 4
+		ifTrue: [ { graphs. subjects. predicates. objects. counts } ]
+		ifFalse: [ { graphs. subjects. predicates. objects } ]
 ]
 
 { #category : #validation }

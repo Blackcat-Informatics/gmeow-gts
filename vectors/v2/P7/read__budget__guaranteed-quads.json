@@ -1,0 +1,71 @@
+{
+ "name": "read/budget/guaranteed-quads",
+ "status": "built and matches",
+ "note": "three blank subjects with one predicate and object, so every two are twins and the input is guaranteed: read with the labelling credit 0, total minus 1 and the total; the walk is search-free and every debit is still made, so the total minus 1 stops at the labelling resource and the total reads",
+ "section": "P7 2.2, L1 7.10 and 8.6",
+ "cases": [
+  {
+   "label": "credit-0",
+   "input_file": "read__budget__guaranteed-quads.bin",
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 0,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_stopped": "83010003",
+   "result": {
+    "labelling_total": 498
+   }
+  },
+  {
+   "label": "credit-total-minus-1",
+   "input_file": "read__budget__guaranteed-quads.bin",
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 497,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_stopped": "83010004",
+   "result": {
+    "labelling_total": 498
+   }
+  },
+  {
+   "label": "credit-total",
+   "input_file": "read__budget__guaranteed-quads.bin",
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 498,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870202808b1a040000001a040000001901f21bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001810182808087028192000018e5810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc820201820201810101030200008085f4820205820205820205810182025820dd63edd434b22917c3e722b66aff716fe703aaf4b5d3350ec1ea399d2f4050c6828b010b187782020101810181018081018081871181018101820201810181018202028b021882186382020201810181018081018080808082025820dd63edd434b22917c3e722b66aff716fe703aaf4b5d3350ec1ea399d2f4050c68201000400",
+   "result": {
+    "labelling_total": 498
+   }
+  }
+ ]
+}

@@ -23,8 +23,8 @@ GtsV2UnknownContentCode class >> signalCode: code segment: segment reader: reade
 
 { #category : #judging }
 GtsV2UnknownContentCode class >> frameTypeIntroduced: code [
-	"The registry version that registers a frame type above 16: keys and sealed (version 2), snapshot
+	"The registry version that registers a frame type above 16: keys and sealed (version 2), snapshot and certification
 	(version 3); 0 for a code that no version registers."
 	(code = 17 or: [ code = 18 ]) ifTrue: [ ^ 2 ].
-	^ code = 19 ifTrue: [ 3 ] ifFalse: [ 0 ]
+	^ (code between: 19 and: 20) ifTrue: [ 3 ] ifFalse: [ 0 ]
 ]

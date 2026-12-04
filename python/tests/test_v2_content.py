@@ -34,7 +34,7 @@ from gts.v2.read_encoding import encode_file
 from gts.v2.reader import read_wire
 from gts.v2.rebuild import unit_digest
 from gts.v2.rows import QuadRow, encode_rows
-from gts.v2.signatures import HeldKey, SignatureVerifier
+from gts.v2.signatures import HeldKey
 from gts.v2.terms import IriTerm, TypedValueTerm, ValueReference, encode_terms
 from gts.v2.writer import SegmentWriter
 
@@ -91,6 +91,8 @@ _REASONS = {
 def _read_results(part: str, name: str):
     folder = _VECTORS / part
     for case in json.loads((folder / f"{name}.json").read_text())["cases"]:
+        if "read_result" not in case:
+            continue  # a stopped read has no result: see test_v2_budget_vectors
         # A frame refused for its depth has no fold; the nesting tests judge it
         if "frame" in (case.get("result") or {}):
             continue
@@ -107,6 +109,7 @@ def _read_results(part: str, name: str):
             stored,
             decoded,
             units,
+            crypto,
             lines,
             total_decoded,
             items,
@@ -116,7 +119,16 @@ def _read_results(part: str, name: str):
             _,
         ) = report[3]
         capacity = ContentCapacity(
-            stored, decoded, total_decoded, items, rebuilt, formed, lines, weight, units
+            stored,
+            decoded,
+            total_decoded,
+            items,
+            rebuilt,
+            formed,
+            lines,
+            weight,
+            units,
+            crypto,
         )
         yield raw, report[-1], capacity
 
@@ -910,7 +922,8 @@ def _transparent_stop() -> tuple[bytes, bytes, bytes]:
     first_header = cbor2.dumps([1, 2, 2, 1, [1], [1], [1]])
     first_head = decode_header(first_header).identifier
     assert first_head is not None
-    identity = [17, True, True, [0], 0, _payload_digest(b"")]
+    # Type 19 is a critical frame type that registry version 2 does not define.
+    identity = [19, True, True, [0], 0, _payload_digest(b"")]
     fields = b"".join(map(cbor2.dumps, identity))
     transparent = cbor2.dumps(
         [2, *identity, [1], b"", _identifier(first_head, fields), []]
@@ -1031,15 +1044,15 @@ def test_signature_coverage_authentication_and_visibility(part: str, name: str) 
     for case in json.loads((folder / f"{name}.json").read_text())["cases"]:
         raw = (folder / case["input_file"]).read_bytes()
         report = cbor2.loads(bytes.fromhex(case["read_result"]))
-        stored, decoded, _, _, total_decoded, items, rebuilt, formed, _, _ = report[3]
+        stored, decoded, _, _, _, total_decoded, items, rebuilt, formed, _, _ = report[
+            3
+        ]
         capacity = ContentCapacity(
             stored, decoded, total_decoded, items, rebuilt, formed
         )
         trusted, held = report[5]
-        verifier = SignatureVerifier(
-            trusted_keys=trusted, held_keys=(HeldKey(*key) for key in held)
-        )
-        result = read_content(raw, capacity, verifier=verifier)
+        keys = dict(trusted_keys=trusted, held_keys=(HeldKey(*key) for key in held))
+        result = read_content(raw, capacity, **keys)
         assert result.visibility is not None
         kind, *counts = report[-1][4]
         assert result.visibility.complete == (kind == 1)

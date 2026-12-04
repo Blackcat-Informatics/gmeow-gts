@@ -15,6 +15,7 @@ import cbor2
 
 import gen_snapshot_vectors as base
 from _snapshot_frames import BLOCK, HEADER, REGISTRY, opener, snapshot_frame
+from gts.v2.content import _read_content_raising
 from gts.v2.frame import decode_frame
 
 OUT = base.ROOT / "vectors" / "v2" / "P10" / "snapshot-native-layout"
@@ -211,7 +212,7 @@ def fixture() -> dict[str, bytes]:
     source = base.read_source(source_bytes)
     # This compacted source itself is IMPORT(Q,G0). Verify canonical blank
     # positions before taking its labels and digest as the fixture oracle.
-    fold = base.read_content(source_bytes).fold
+    fold = _read_content_raising(source_bytes).fold
     if fold is None or fold.blank_positions is None or fold.records.suppression:
         raise ValueError(
             "the fixture requires a labelled import containing only Q and G0"

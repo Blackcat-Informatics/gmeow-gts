@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ._decode import WireError
-from .frame import FrameError, _decode_frame_at
+from .frame import FrameError, _decode_frame_at, _known_frame_types
 from .framing import ItemFramingError, item_end
 from .payload import PayloadBudget
 
@@ -60,7 +60,12 @@ def _walk_run(
             if working[cursor : cursor + 2] != b"\x8b\x02":
                 return end, False, None
             try:
-                frame = _decode_frame_at(working, cursor, newer=newer)
+                frame = _decode_frame_at(
+                    working,
+                    cursor,
+                    newer=newer,
+                    known=_known_frame_types(budget.reader_version),
+                )
             except FrameError:
                 return end, False, None
             if frame.computed_identifier(

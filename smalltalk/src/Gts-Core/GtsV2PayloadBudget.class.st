@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2PayloadBudget,
 	#superclass : #Object,
-	#instVars : [ 'storedLimit', 'frameLimit', 'readLimit', 'itemLimit', 'total', 'exhausted', 'formedLimit', 'formed', 'formedExhausted', 'registryVersion' ],
+	#instVars : [ 'storedLimit', 'frameLimit', 'readLimit', 'itemLimit', 'total', 'exhausted', 'formedLimit', 'formed', 'formedExhausted', 'rebuiltLimit', 'registryVersion' ],
 	#category : #'Gts-Core'
 }
 
@@ -24,6 +24,7 @@ GtsV2PayloadBudget >> initialize [
 	formedLimit := 1 bitShift: 37.
 	formed := 0.
 	formedExhausted := false.
+	rebuiltLimit := 1 bitShift: 37.
 	registryVersion := 1
 ]
 
@@ -59,6 +60,17 @@ GtsV2PayloadBudget >> storedLimit: stored frameLimit: decoded [
 { #category : #initialization }
 GtsV2PayloadBudget >> formedLimit: limit [
 	formedLimit := limit.
+	^ self
+]
+
+{ #category : #accessing }
+GtsV2PayloadBudget >> rebuiltLimit [
+	^ rebuiltLimit
+]
+
+{ #category : #initialization }
+GtsV2PayloadBudget >> rebuiltLimit: limit [
+	rebuiltLimit := limit.
 	^ self
 ]
 
@@ -118,4 +130,24 @@ GtsV2PayloadBudget >> admit: length stored: storedSize content: contentSize sign
 { #category : #private }
 GtsV2PayloadBudget >> unchecked: reason count: count [
 	^ GtsV2PayloadResult state: #unchecked reason: reason count: count
+]
+
+{ #category : #accessing }
+GtsV2PayloadBudget >> sealedStoredLimit [
+	^ storedLimit
+]
+
+{ #category : #accessing }
+GtsV2PayloadBudget >> sealedFrameLimit [
+	^ frameLimit
+]
+
+{ #category : #copying }
+GtsV2PayloadBudget >> sealedFreshCopy [
+	"A budget with the same limits and no total decoded length counted yet."
+	^ ((GtsV2PayloadBudget withReadLimit: readLimit) storedLimit: storedLimit frameLimit: frameLimit)
+		itemLimit: itemLimit;
+		rebuiltLimit: rebuiltLimit;
+		formedLimit: formedLimit;
+		yourself
 ]

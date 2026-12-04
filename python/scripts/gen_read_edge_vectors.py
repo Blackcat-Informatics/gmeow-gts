@@ -3,24 +3,28 @@
 """Reproduce the canonical index, stopped index, failed read and frame count cases.
 
 Run from python/ with `uv run python scripts/gen_read_edge_vectors.py --check`.
-Omit `--check` to write the results. The unmarked labelling limit is a control.
+Omit `--check` to write the results. The Paley controls distinguish work credit
+from the limit of a hostile mark.
 """
 
 import argparse
 import hashlib
 import io
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import cbor2
 
 from gen_p6_read_results import _CAPACITY_ORDER, _capacity
+from gts.v2.budget import UINT_MAX, BudgetRefusal
 from gts.v2.canonical_check import CanonicalResult, CheckState
-from gts.v2.content import read_content
+from gts.v2.content import ContentRead, read_content
 from gts.v2.findings import FINDING_CODES, REASON_CODES, FindingRecord
 from gts.v2.frame import _encode_frame
 from gts.v2.header import decode_header
 from gts.v2.read_encoding import _finding, encode_file
+from gts.v2.resync import encode_resync
 from gts.v2.segment_result import HeaderOpener, SegmentResult
 from gts.v2.typed_file import CompleteVisibility, FileResult, SegmentRecord, file_result
 
@@ -32,7 +36,6 @@ FAILED = "P7/read__read-failed"
 CASES = {
     INDEX: "",
     TIE: "",
-    "P2/finding__labelling_refused__refusal_limit": "",
     "P3/broken-link-no-effective-identifier": "",
     "P5/range-ill-typed-identifier": "ill-typed-identity",
     STOPPED: "graph-directory-false",
@@ -128,8 +131,112 @@ def finding_reading(raw: bytes, result: FileResult) -> dict:
     }
 
 
+def paley() -> dict[Path, bytes]:
+    """Distinguish total work credit from a hostile mark's per-fold walk limit."""
+    name = "finding__labelling_refused__refusal_limit"
+    directory = CORPUS / "P2"
+    path = directory / f"{name}.json"
+    document = json.loads(path.read_bytes())
+    declaration = document["cases"][0]["capacity"]
+    source = directory / f"{name}.bin"
+    raw = source.read_bytes()
+    # A byte-targeted hostile mark names every original frame. P7 2.1 judges
+    # the first segment fold and file fold, and leaves every frame untouched.
+    mark = [1, [2, 0, len(raw)], 3, []]
+    marked = raw + encode_resync(
+        decode_header(raw).header, offset=len(raw), marks=[mark]
+    )
+    marked_path = directory / f"{name}.marked.bin"
+    limits = [UINT_MAX, UINT_MAX, 0, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX]
+    cases = []
+    for label, body, credit, marks in (
+        ("markless-zero", raw, 0, [1]),
+        ("markless-sufficient", raw, UINT_MAX, [1]),
+        ("marked-walk-limit", marked, UINT_MAX, [2, limits]),
+    ):
+        case: dict = {
+            "label": label,
+            "input_file": source.name if body == raw else marked_path.name,
+            "capacity": {**declaration, "labelling_units": credit},
+        }
+        capacity = _capacity(case)
+        read = read_content(body, capacity, first_and_second=False, registry_version=1)
+        if label == "markless-zero":
+            assert isinstance(read, BudgetRefusal) and read.stage == 3
+            case["read_stopped"] = read.encode().hex()
+        else:
+            assert isinstance(read, ContentRead)
+            result = file_result(read, body, capacity)
+            assert read.fold and read.fold.labelling
+            assert not read.fold.labelling.statistics.guaranteed
+            if label == "marked-walk-limit":
+                first, empty = result.segments
+                assert not first.findings and not result.findings
+                assert first.result.content_digest == result.content_digest
+                assert (
+                    read.own_labelling[0]
+                    and not read.own_labelling[0].statistics.guaranteed
+                )
+                # P3-38: the non-guaranteed walk exceeds L=0. The mark has
+                # no frame-level effect, and the empty segment lies outside it.
+                finding = FindingRecord(
+                    FINDING_CODES["labelling_refused"],
+                    REASON_CODES["refusal_limit"],
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                first = replace(
+                    first,
+                    result=replace(first.result, content_digest=None),
+                    findings=(finding,),
+                )
+                result = replace(
+                    result,
+                    segments=(first, empty),
+                    findings=(finding,),
+                    content_digest=None,
+                )
+                case["result"] = {
+                    "code": finding.code,
+                    "reason": finding.reason,
+                    "severity": "warning",
+                    "readings": [
+                        {
+                            "input_hex": body.hex(),
+                            "input_length": len(body),
+                            "reader_registry_version": 1,
+                            "findings": [
+                                {"code": "labelling_refused", "reason": "refusal_limit"}
+                            ]
+                            * 2,
+                            "expected_finding_bytes": [
+                                cbor2.dumps(_finding(finding)).hex()
+                            ]
+                            * 2,
+                        }
+                    ],
+                }
+            counts = [case["capacity"][field] for field in _CAPACITY_ORDER]
+            case["read_result"] = cbor2.dumps(
+                [1, 1, [], [*counts, 1], marks, [[], []], encode_file(result)],
+                canonical=True,
+            ).hex()
+        cases.append(case)
+    document["note"] = (
+        "The original unmarked Paley graph stops at its first positive labelling debit "
+        "with zero credit and completes with sufficient credit. A hostile mark "
+        "targeting the original frames and a separate zero-unit mark limit give "
+        "refusal_limit "
+        "for the segment and file folds."
+    )
+    document["cases"] = cases
+    return {marked_path: marked, path: (json.dumps(document, indent=1) + "\n").encode()}
+
+
 def rebuild() -> dict[Path, bytes]:
-    files = {}
+    files = paley()
     for name, label in CASES.items():
         path = (CORPUS / name).with_suffix(".json")
         document = json.loads(path.read_bytes())
@@ -159,10 +266,12 @@ def rebuild() -> dict[Path, bytes]:
                 raw,
                 capacity,
                 first_and_second=readers == 2,
+                registry_version=1,
                 holds_reference_encoder=case.get("read", {}).get(
                     "holds_reference_encoder", False
                 ),
             )
+            assert isinstance(read, ContentRead)
             result = file_result(read, raw, capacity)
         record = [
             readers,
@@ -199,12 +308,10 @@ def main() -> int:
     for line in sums_path.read_text().splitlines():
         old, name = line.split("  ", 1)
         sums.append(f"{hashes.pop(name, old)}  {name}\n")
-    if hashes:
-        raise ValueError(
-            f"corpus files missing from the checksum manifest: {sorted(hashes)}"
-        )
+    sums.extend(f"{sha}  {name}\n" for name, sha in hashes.items())
+    sums.sort(key=lambda line: line.split("  ", 1)[1])
     files[sums_path] = "".join(sums).encode()
-    stale = [p for p, data in files.items() if p.read_bytes() != data]
+    stale = [p for p, data in files.items() if not p.exists() or p.read_bytes() != data]
     for path in stale:
         print(path.relative_to(CORPUS))
         if not args.check:

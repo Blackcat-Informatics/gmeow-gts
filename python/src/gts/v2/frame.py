@@ -20,10 +20,20 @@ from .framing import (
 )
 
 _LAST_FRAME_TYPE = 16
+# The last frame type of registry version 2 (P8 3.1), which this reader implements.
+_SEALED = 18
+_REGISTRY_2_LAST_FRAME_TYPE = _SEALED
+_REGISTRY_3_LAST_FRAME_TYPE = 20
 _CHUNK = 8
 _EXTERNAL = 12
 _COMMIT = 14
 _PARITY = 16
+
+
+def _known_frame_types(registry: int) -> int:
+    if registry >= 3:
+        return _REGISTRY_3_LAST_FRAME_TYPE
+    return _REGISTRY_2_LAST_FRAME_TYPE if registry == 2 else _LAST_FRAME_TYPE
 
 
 class FrameError(WireError):
@@ -123,10 +133,21 @@ def _storage_matches(
     return None
 
 
-def _registry_code(decoder: _Decoder, last: int, newer: bool) -> int:
+def _registry_code(
+    decoder: _Decoder, last: int, newer: bool, known: int | None = None
+) -> int:
+    """Return a registry code of the header's version (P1 2.7).
+
+    `known` is the last code of the registry version that the reader implements. A
+    code above `last` that the reader knows from that later version is
+    `forbidden_combination` (P1 2.7, case (a)); any other code above `last` is
+    `unregistered_value`.
+    """
     offset = decoder.offset
     code = decoder.uint(minimum=1, reason="unregistered_value")
     if code > last and not newer:
+        if known is not None and code <= known:
+            raise FrameError("forbidden_combination", offset)
         raise FrameError("unregistered_value", offset)
     return code
 
@@ -246,20 +267,23 @@ def _signatures(decoder: _Decoder, *, newer: bool) -> tuple[Signature, ...]:
 
 
 def _identity(
-    decoder: _Decoder, *, newer: bool | None
+    decoder: _Decoder, *, newer: bool | None, known: int | None = None
 ) -> tuple[int, bool, bool, memoryview, int, int, bytes]:
     # P1 §5.1 needs the typed shape even if a value rule fails. The envelope
     # decoder additionally checks registry membership and both flag values.
     frame_type = (
         decoder.uint()
         if newer is None
-        else _registry_code(decoder, _LAST_FRAME_TYPE, newer)
+        else _registry_code(decoder, _LAST_FRAME_TYPE, newer, known)
     )
-    check_flags = newer is not None and frame_type <= _LAST_FRAME_TYPE
+    # P8-6 adds keys (ordinary, noncritical) and sealed (ordinary, critical).
+    check_flags = newer is not None and frame_type <= min(
+        known or _LAST_FRAME_TYPE, _REGISTRY_2_LAST_FRAME_TYPE
+    )
 
     offset = decoder.offset
     critical = decoder.boolean()
-    if check_flags and critical != (frame_type < _COMMIT):
+    if check_flags and critical != (frame_type < _COMMIT or frame_type == _SEALED):
         raise FrameError("forbidden_combination", offset)
     offset = decoder.offset
     transparent = decoder.boolean()
@@ -285,7 +309,7 @@ def _identity(
 
 
 def decode_frame(data: bytes, offset: int = 0, *, registry_version: int = 1) -> Frame:
-    """Decode one BLAKE3 frame envelope for a reader of registry version 1.
+    """Decode one BLAKE3 frame envelope using the supplied registry version.
 
     Field errors identify where envelope parsing failed. The file reader owns
     recovery, payload decoding and capacity, signature verification, and the
@@ -294,10 +318,17 @@ def decode_frame(data: bytes, offset: int = 0, *, registry_version: int = 1) -> 
     if registry_version < 1:
         raise ValueError("registry version must be positive")
     item_end(data, offset)
-    return _decode_frame_at(data, offset, newer=registry_version > 1)
+    return _decode_frame_at(
+        data,
+        offset,
+        newer=registry_version > 1,
+        known=_known_frame_types(registry_version),
+    )
 
 
-def _decode_frame_at(data: bytes | memoryview, offset: int, *, newer: bool) -> Frame:
+def _decode_frame_at(
+    data: bytes | memoryview, offset: int, *, newer: bool, known: int | None = None
+) -> Frame:
     decoder = _Decoder(data, offset, FrameError)
     decoder.record(11)
     decoder.uint(minimum=2, maximum=2, reason="unregistered_value")
@@ -310,7 +341,7 @@ def _decode_frame_at(data: bytes | memoryview, offset: int, *, newer: bool) -> F
         decoded_length_offset,
         decoded_length,
         digest,
-    ) = _identity(decoder, newer=newer)
+    ) = _identity(decoder, newer=newer, known=known)
     identity = memoryview(data)[identity_start : decoder.offset]
 
     offset = decoder.offset

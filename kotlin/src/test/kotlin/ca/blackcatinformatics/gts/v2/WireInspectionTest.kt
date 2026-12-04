@@ -340,7 +340,6 @@ class WireInspectionTest {
                 "nesting-precedence-shallow-v2-graph-tag-typed-failure" to TypedFailure("unregistered_value", 4),
                 "nesting-precedence-shallow-v3-graph-tag-typed-failure" to TypedFailure("unregistered_value", 4),
                 "nesting-precedence-shallow-v2-term-kind-typed-failure" to TypedFailure("unregistered_value", 3),
-                "nesting-precedence-shallow-v2-frame-type-typed-failure" to TypedFailure("unregistered_value", 3),
                 // A failure of the content record is decided before any payload byte and is reported at offset 0.
                 "nesting-precedence-shallow-v2-content-order-typed-failure" to TypedFailure("unregistered_value", 0),
             )
@@ -363,15 +362,19 @@ class WireInspectionTest {
 
     @Test
     fun aFrameTypeOfALaterVersionIsJudgedAgainstTheReadersVersion() {
-        // A version 2 segment holds no frame type 19: a reader of version 2 knows it from no version, and a reader of
-        // version 3 knows it from a later one (P1 section 2.7).
-        val name = "nesting-precedence-shallow-v2-later-frame-type-typed-failure"
+        val names =
+            listOf(
+                "nesting-precedence-shallow-v2-later-frame-type-typed-failure",
+                "nesting-precedence-shallow-v2-frame-type-typed-failure",
+            )
         val expected = mapOf(2uL to "unregistered_value", 3uL to "forbidden_combination")
-        for ((registry, reason) in expected) {
-            val frame = events(vector(name), registry).filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
-            assertEquals(PayloadState.VERIFIED, frame.payload?.state, "registry $registry")
-            assertEquals(TypedFailure(reason, 3), frame.payload?.finding, "registry $registry")
-            assertNull(frame.payload?.reason, "registry $registry")
+        for (name in names) {
+            for ((registry, reason) in expected) {
+                val frame = events(vector(name), registry).filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
+                assertEquals(PayloadState.VERIFIED, frame.payload?.state, "$name registry $registry")
+                assertEquals(TypedFailure(reason, 3), frame.payload?.finding, "$name registry $registry")
+                assertNull(frame.payload?.reason, "$name registry $registry")
+            }
         }
     }
 

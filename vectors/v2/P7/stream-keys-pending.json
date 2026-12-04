@@ -2,7 +2,7 @@
  "name": "stream-keys-pending",
  "section": "P7",
  "status": "built and matches",
- "note": "registry version 2: a keys frame is decided when the item after it arrives (P8-61): pending with malformed_value unordered_or_repeated and no item until the sealed frame comes; stored_compressed: forbidden_combination; two signatures in descending order: decided at its arrival",
+ "note": "A valid keys frame waits for the following sealed frame. Compressed storage violates P8-12. Descending signatures fail the framing test and hold delivery until the recovery run is decided.",
  "cases": [
   {
    "label": "pending-then-decided",
@@ -24,13 +24,13 @@
     "registry_version": 2
    },
    "note": "at the keys frame: malformed_value unordered_or_repeated, opaque, no item; at the sealed frame: no finding, folded, the keys frame's item delivered before the sealed frame's",
-   "read_result": "870102808a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000281018280808702819200001901718101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810101030200008085f482020582020582020581018101828b010b188182021101810181018081018081871181018101820201810181018202028b02188c18e582021201810181018081018080808081018201000400",
+   "read_result": "870102808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000281018280808702819200001901718101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810101030200008085f482020582020582020581018101828b010b188182021101810181018081018081871181018101820201810181018202028b02188c18e582021201810181018081018080808081018201000400",
    "stream_points": [
     {
      "at": 140,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "fb8589d1ec7a8821123be96e84988139c26bd0350180203f4639470a266bba41",
+     "result_sha256": "443121970dd40de832ed56579ce389de4b5873a6435b132c8bc4cc3ec3d3cd88",
      "file_findings": [],
      "segments": [
       {
@@ -72,7 +72,7 @@
      "at": 369,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "426efe728904f852fe13aefe3ef32253f2de500b219651d07fd5b1b79dced863",
+     "result_sha256": "67930ec7943a37dad011225772807f2709a2d38d4ce0661e69b686f9ef4bffa4",
      "file_findings": [],
      "segments": [
       {
@@ -144,7 +144,7 @@
      "at": 369,
      "end": true,
      "tag": "second_generation",
-     "result_sha256": "426efe728904f852fe13aefe3ef32253f2de500b219651d07fd5b1b79dced863",
+     "result_sha256": "67930ec7943a37dad011225772807f2709a2d38d4ce0661e69b686f9ef4bffa4",
      "file_findings": [],
      "segments": [
       {
@@ -234,13 +234,13 @@
     "registry_version": 2
    },
    "note": "forbidden_combination (P8-12) at the boundary after the keys frame",
-   "read_result": "870102808a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000281018280808702819200001901738101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810103030200008085f482020582020582020581018101828b010b1883820211018101820201808203028082870782020a810182020182020b820218838101871181018101820201810181018202028b02188e18e58202120181018101808203028081870782020681018202028202188e820218e581018080810184020001000402",
+   "read_result": "870102808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000281018280808702819200001901738101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810103030200008085f482020582020582020581018101828b010b1883820211018101820201808203028082870782020a810182020182020b820218838101871181018101820201810181018202028b02188e18e58202120181018101808203028081870782020681018202028202188e820218e581018080810184020001000402",
    "stream_points": [
     {
      "at": 142,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "6576ca60296b48b7a0ec2799d7a8d23063aaeabf75c95db928dc781307c3ca49",
+     "result_sha256": "aceeec7c63a4d8e6dabcece063d0da25e2679f221642c12633509a857779e495",
      "file_findings": [],
      "segments": [
       {
@@ -293,7 +293,7 @@
      "at": 371,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "0c2b3468b45c0530c97ab4346ae59e12ac68cfbfb176d1ac8764c511b6833bbe",
+     "result_sha256": "d2d608287c74f500fc0081dfa0a479d419bfa840d23e77f4be0ad355db51b6bf",
      "file_findings": [],
      "segments": [
       {
@@ -374,7 +374,7 @@
      "at": 371,
      "end": true,
      "tag": "second_generation",
-     "result_sha256": "0c2b3468b45c0530c97ab4346ae59e12ac68cfbfb176d1ac8764c511b6833bbe",
+     "result_sha256": "d2d608287c74f500fc0081dfa0a479d419bfa840d23e77f4be0ad355db51b6bf",
      "file_findings": [],
      "segments": [
       {
@@ -472,14 +472,14 @@
     },
     "registry_version": 2
    },
-   "note": "the keys frame decided at its arrival with the malformed_value of R4; its item of kind frame delivered at the boundary after it",
-   "read_result": "870102808a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000002810182808087028192000019023d8101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810101030200008085f482020582020582020581018101828b010b19014d82021101810181018287038202183602582001010101010101010101010101010101010101010101010101010101010101010000f487038202183602582002020202020202020202020202020202020202020202020202020202020202020000f481018083871181018101820201810181018202028718298202183682028203028202018101810181018718298202183682028203028202018101810181018b0219015818e582021201810181018081018080808081018201000400",
+   "note": "R4 reports the signature order at the keys frame. The frame fails the framing test. Its recovery run is undecided at every recorded point, so the reader holds both frames.",
+   "read_result": "870102808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000002810182808087028192000019023d8101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810103030200008085f482020582020582020581018101828b010b19014d82021101810181018082030280828707820208810182020182020b820219014d8101871181018101820201810181018202028b0219015818e58202120181018101808203028081870782020681018202028202190158820218e581018080810184020001000402",
    "stream_points": [
     {
      "at": 344,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "74acf880a32176e47d7cceb462bd38011c207bc99c369d8ea77674fc2bb8a1a4",
+     "result_sha256": "396a6d3053d3c887fa30208506db9dcd23f307214e5fef1742735869ef808487",
      "file_findings": [],
      "segments": [
       {
@@ -509,46 +509,19 @@
            1,
            null,
            null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
-           null,
-           null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
-           null,
-           null
           ]
          ]
         }
        ]
       }
      ],
-     "listing": [
-      [
-       8,
-       0,
-       1,
-       0,
-       1,
-       [
-        1
-       ]
-      ]
-     ]
+     "listing": []
     },
     {
      "at": 573,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "6aff7128c4c69db37ed6c658a8360909c13bd272d61d28965e11dbf95a76ebe2",
+     "result_sha256": "bf042e1642a6c68a45840105db3172444e9d1192d391ce5524e304490d19062c",
      "file_findings": [],
      "segments": [
       {
@@ -559,30 +532,23 @@
          "position": 1,
          "link": "linked",
          "fold": [
-          "folded"
+          "opaque",
+          "malformed"
          ],
          "findings": [
+          [
+           "malformed_value",
+           "unordered_or_repeated",
+           1,
+           null,
+           11,
+           333
+          ],
           [
            "uncommitted_tail",
            null,
            1,
            2,
-           null,
-           null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
-           null,
-           null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
            null,
            null
           ]
@@ -592,51 +558,30 @@
          "position": 2,
          "link": "linked",
          "fold": [
-          "folded"
+          "opaque",
+          "malformed"
          ],
-         "findings": []
+         "findings": [
+          [
+           "malformed_value",
+           "out_of_range",
+           2,
+           null,
+           344,
+           229
+          ]
+         ]
         }
        ]
       }
      ],
-     "listing": [
-      [
-       8,
-       0,
-       1,
-       0,
-       1,
-       [
-        1
-       ]
-      ],
-      [
-       8,
-       0,
-       2,
-       0,
-       1,
-       [
-        1
-       ]
-      ],
-      [
-       6,
-       0,
-       2,
-       0,
-       1,
-       [
-        1
-       ]
-      ]
-     ]
+     "listing": []
     },
     {
      "at": 573,
      "end": true,
      "tag": "second_generation",
-     "result_sha256": "6aff7128c4c69db37ed6c658a8360909c13bd272d61d28965e11dbf95a76ebe2",
+     "result_sha256": "bf042e1642a6c68a45840105db3172444e9d1192d391ce5524e304490d19062c",
      "file_findings": [],
      "segments": [
       {
@@ -647,30 +592,23 @@
          "position": 1,
          "link": "linked",
          "fold": [
-          "folded"
+          "opaque",
+          "malformed"
          ],
          "findings": [
+          [
+           "malformed_value",
+           "unordered_or_repeated",
+           1,
+           null,
+           11,
+           333
+          ],
           [
            "uncommitted_tail",
            null,
            1,
            2,
-           null,
-           null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
-           null,
-           null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
            null,
            null
           ]
@@ -680,45 +618,24 @@
          "position": 2,
          "link": "linked",
          "fold": [
-          "folded"
+          "opaque",
+          "malformed"
          ],
-         "findings": []
+         "findings": [
+          [
+           "malformed_value",
+           "out_of_range",
+           2,
+           null,
+           344,
+           229
+          ]
+         ]
         }
        ]
       }
      ],
-     "listing": [
-      [
-       8,
-       0,
-       1,
-       0,
-       1,
-       [
-        1
-       ]
-      ],
-      [
-       8,
-       0,
-       2,
-       0,
-       1,
-       [
-        1
-       ]
-      ],
-      [
-       6,
-       0,
-       2,
-       0,
-       1,
-       [
-        1
-       ]
-      ]
-     ]
+     "listing": []
     }
    ]
   }

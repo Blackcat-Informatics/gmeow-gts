@@ -10,7 +10,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -33,7 +34,7 @@
     "marks": null,
     "holds_reference_encoder": true
    },
-   "read_result": "870101818203028a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200000c8101820258202305a9acdda182b3ff3896388db55c040c959bc9af7d797ddc222772952457f482020182020182020301030000008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e80808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000400"
+   "read_result": "870101818203028b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200000c8101820258202305a9acdda182b3ff3896388db55c040c959bc9af7d797ddc222772952457f482020182020182020301030000008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e80808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000400"
   },
   {
    "label": "item-1",
@@ -41,7 +42,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -64,7 +66,7 @@
     "marks": null,
     "holds_reference_encoder": true
    },
-   "read_result": "870101818203028a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001903f48101820258202305a9acdda182b3ff3896388db55c040c959bc9af7d797ddc222772952457f482020182020182020301030100008085f4820205820205820205810182025820367658c647938a56408c8eaa88a04b71a2f700ba696a59423f2614b034b372ec818b010c1903e88202090181018101808101808187118101810182020181018101820201808082025820367658c647938a56408c8eaa88a04b71a2f700ba696a59423f2614b034b372ec8201000400"
+   "read_result": "870101818203028b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001903f48101820258202305a9acdda182b3ff3896388db55c040c959bc9af7d797ddc222772952457f482020182020182020301030100008085f4820205820205820205810182025820367658c647938a56408c8eaa88a04b71a2f700ba696a59423f2614b034b372ec818b010c1903e88202090181018101808101808187118101810182020181018101820201808082025820367658c647938a56408c8eaa88a04b71a2f700ba696a59423f2614b034b372ec8201000400"
   },
   {
    "label": "item-397",
@@ -72,7 +74,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -103,7 +106,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -138,7 +142,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -173,7 +178,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -208,7 +214,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -243,7 +250,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -278,7 +286,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -313,7 +322,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -348,7 +358,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -383,7 +394,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -418,7 +430,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -453,7 +466,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -488,7 +502,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -523,7 +538,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -558,7 +574,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -593,7 +610,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -628,7 +646,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -663,7 +682,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -698,7 +718,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -733,7 +754,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -768,7 +790,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -803,7 +826,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -838,7 +862,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -873,7 +898,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -908,7 +934,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -943,7 +970,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -978,7 +1006,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1013,7 +1042,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1048,7 +1078,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1083,7 +1114,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1118,7 +1150,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1153,7 +1186,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1188,7 +1222,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1223,7 +1258,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1258,7 +1294,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1293,7 +1330,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1328,7 +1366,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1363,7 +1402,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1398,7 +1438,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1433,7 +1474,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -1464,7 +1506,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,

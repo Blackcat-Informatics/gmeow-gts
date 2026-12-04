@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import cmp_to_key
 from itertools import groupby, zip_longest
+from typing import cast
 
 from blake3 import blake3
 
@@ -39,11 +40,12 @@ class Call:
     fixed: tuple[bytes, ...]
     entries: _Entries
     nested: tuple[Call, ...]
-    smallest_source: bytes
+    smallest_rank: int
     refinement_units: int
     fix_units: int
     target_size: int = 0
     attaining: int = 0
+    weight: int = 0
 
     def prefix(self) -> tuple[int, _Entries]:
         return len(self.fixed), self.entries
@@ -102,8 +104,8 @@ def _compare_nested(left: Call, right: Call) -> int:
     order = compare_certificates(left, right)
     if order:
         return order
-    return (left.smallest_source > right.smallest_source) - (
-        left.smallest_source < right.smallest_source
+    return (left.smallest_rank > right.smallest_rank) - (
+        left.smallest_rank < right.smallest_rank
     )
 
 
@@ -131,28 +133,27 @@ def drive_calls[Result](
         # A refusal can leave ancestor frames suspended inside a fixing.
         for frame in reversed(stack):
             frame.close()
-    assert nested is not None
-    return nested
+    return cast(Result, nested)
 
 
 class _Search:
     def __init__(
         self,
         source: LabellingInput,
-        line_nodes: tuple[frozenset[bytes], ...],
+        line_nodes: Sequence[frozenset[bytes]],
         top: RefinedComponent,
     ) -> None:
         self.source = source
         self.positions: dict[bytes, int] = {}
         self.line_nodes = line_nodes
         self.top = top
-        self.twin_classes = TwinClasses()
+        self.twin_classes = TwinClasses(source._ranks)
         self.twin_index: TwinIndex | None = None
 
     def first_failures(self, dimensions: ComponentDimensions) -> tuple[Diagnostic, ...]:
         """Visit the search-free run, stopping the descent at each failed twin test."""
         failures: list[Diagnostic] = []
-        smallest = _smallest_source(self.top)
+        smallest = self.smallest_source(self.top)
         stack = [self._search_free_nested(self.top, dimensions, smallest, failures)]
         while stack:
             child = next(stack[-1], None)
@@ -173,7 +174,7 @@ class _Search:
     ) -> Iterator[RefinedComponent]:
         fixed = _singletons(component)
         if not fixed:
-            target = sorted(component.node_cells[0])
+            target = sorted(component.node_cells[0], key=self.source._ranks.__getitem__)
             if not self._test_twins(target, stop_on_failure=True):
                 failure = Failure(
                     len(self.positions),
@@ -183,25 +184,31 @@ class _Search:
                 )
                 failures.append(Diagnostic(failure, smallest, target[0]))
                 return
-            component = individualize(self.source, component, self.positions, target[0])
+            component = individualize(component, target[0])
             fixed = _singletons(component)
         with self._positioned(fixed):
             yield from inherit_components(self.source, component, self.positions)
+
+    def smallest_source(self, component: RefinedComponent) -> bytes:
+        return min(
+            (node for cell in component.node_cells for node in cell),
+            key=self.source._ranks.__getitem__,
+        )
 
     def solve(self) -> Call:
         return drive_calls(self.top, self._call)
 
     def _call(self, component: RefinedComponent) -> _SearchStep:
-        smallest = _smallest_source(component)
+        smallest = self.smallest_source(component)
         if any(len(cell) == 1 for cell in component.node_cells):
             result = yield from self._fix(component, smallest, 0, None)
             assert result is not None
             return result
-        target = sorted(component.node_cells[0])
+        target = sorted(component.node_cells[0], key=self.source._ranks.__getitem__)
         best = None
         attaining = 0
         for vertex, count in self._twin_representatives(target):
-            child = individualize(self.source, component, self.positions, vertex)
+            child = individualize(component, vertex)
             result = yield from self._fix(child, smallest, child.refinement_units, best)
             if result is None:
                 continue
@@ -270,7 +277,7 @@ class _Search:
                 fixed,
                 entries,
                 tuple(nested),
-                smallest,
+                self.source._ranks[smallest],
                 refinement_units,
                 fix_units + split_units,
             )
@@ -295,6 +302,27 @@ class _Search:
             for node in fixed:
                 del self.positions[node]
 
+    def plan(self, component: RefinedComponent, fixed: tuple[bytes, ...]) -> _Plan:
+        """Size a fixing from the partition alone, before its entries are formed.
+
+        Include the proposed positions without fixing any node.
+        """
+        removed = frozenset(fixed)
+        known = self.positions
+        units = len(fixed)
+        lengths: list[int] = []
+        for cell in component.line_cells:
+            for index in cell:
+                nodes = self.line_nodes[index]
+                units += len(nodes & removed)
+                if all(node in known or node in removed for node in nodes):
+                    length, occurrences = self.source.free_shape(index)
+                    lengths.append(length + 8 * occurrences)
+                    units += 1
+        free = sum(map(len, component.node_cells)) - len(fixed)
+        lines = sum(map(len, component.line_cells)) - len(lengths)
+        return _Plan(units, tuple(lengths), free + lines if free else 0)
+
     def _entries(
         self, component: RefinedComponent, fixed: tuple[bytes, ...]
     ) -> tuple[_Entries, int]:
@@ -313,8 +341,17 @@ class _Search:
         return tuple(sorted(entries)), units
 
 
-def _smallest_source(component: RefinedComponent) -> bytes:
-    return min(min(cell) for cell in component.node_cells)
+@dataclass(frozen=True, slots=True)
+class _Plan:
+    """The sizes of one fixing (L1 8.1 (c), (d) and 8.6 items 5 and 6)."""
+
+    fix_units: int
+    entry_lengths: tuple[int, ...]
+    remainder: int
+
+    @property
+    def entry_units(self) -> int:
+        return sum(1 + (length + 7) // 8 for length in self.entry_lengths)
 
 
 def _singletons(component: RefinedComponent) -> tuple[bytes, ...]:
@@ -380,7 +417,7 @@ def order_components(
     return tuple(
         sorted(
             components,
-            key=lambda result: (result.identity, result.call.smallest_source),
+            key=lambda result: (result.identity, result.call.smallest_rank),
         )
     )
 

@@ -8,7 +8,7 @@
    "label": "",
    "input_file": "stream-parity-long-item.bin",
    "note": "forward: no parity_mismatch; whole: parity_mismatch for the span with the damaged parity shard, and repaired for that span (P5-37)",
-   "forward_end_result_sha256": "4556830cff7982a112668517a993dbb295cbce9023bdd9eb472cc3462295261c",
+   "forward_end_result_sha256": "7562af8ea82a4283abbc1fb17d58cb797cf31219fb92d5349acdfd41d58cb09a",
    "whole_parity_findings": [
     {
      "code": "parity_mismatch",

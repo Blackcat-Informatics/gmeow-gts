@@ -4,25 +4,29 @@
 
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass, replace
-from functools import cmp_to_key
-from itertools import pairwise
 
 from ._certificates import (
     Call,
     ComponentCertificate,
-    _compare_nested,
     _Search,
     _singletons,
-    _smallest_source,
     certified_component,
     compare_certificates,
     drive_calls,
     order_components,
 )
+from ._labelling_charges import (
+    align,
+    complete_children,
+    debit_certificate,
+    debit_fixing,
+    line_units,
+)
 from ._labelling_structure import Failure, PreparedInput
 from ._twins import TwinClasses
+from .budget import blocks
 from .labelling import _MAX_UINT, LabellingRefused
-from .refinement import RefinedComponent, individualize
+from .refinement import Meter, RefinedComponent, individualize
 
 type _Permutation = dict[bytes, bytes]
 
@@ -63,39 +67,31 @@ class _Budget:
 class _Walked:
     call: Call
     maps: tuple[_Permutation, ...]
-    exact_attaining: bool
 
 
 type _WalkStep = Generator[RefinedComponent, _Walked, _Walked]
 
 
-def _align(first: Call, second: Call) -> _Permutation:
-    """Map the nodes of one certificate to the other's nodes at equal positions."""
-    return {
-        left: right
-        for left, right in zip(
-            first.ordered_nodes(), second.ordered_nodes(), strict=True
-        )
-        if left != right
-    }
-
-
-def _carried(nested: list[_Walked]) -> tuple[_Permutation, ...]:
-    maps = [permutation for item in nested for permutation in item.maps]
-    for left, right in pairwise(nested):
-        if compare_certificates(left.call, right.call) == 0:
-            exchange = _align(left.call, right.call)
-            reverse = {image: node for node, image in exchange.items()}
-            maps.append(exchange | reverse)
-    return tuple(maps)
+def _join_map(
+    moved: _Permutation, target: frozenset[bytes], orbits: TwinClasses, known: list
+) -> None:
+    for node, image in moved.items():
+        if node in target:
+            assert image in target
+            orbits.join(node, image)
+    known.append(moved)
 
 
 class _ComponentWalk:
-    def __init__(self, search: _Search, budget: _Budget) -> None:
+    def __init__(
+        self, search: _Search, budget: _Budget, meter: Meter | None = None
+    ) -> None:
         self.search = search
         self.budget = budget
+        # The work budget of the read, when the walk is one of its passes.
+        self.meter = meter
         # The search-free run has its own classes.
-        self.twins = TwinClasses()
+        self.twins = TwinClasses(search.source._ranks)
 
     def run(self) -> _Walked:
         self.budget.charge(self.search.top.start_units)
@@ -104,12 +100,14 @@ class _ComponentWalk:
 
     def _call(self, component: RefinedComponent) -> _WalkStep:
         fixed = _singletons(component)
-        smallest = _smallest_source(component)
+        smallest = self.search.smallest_source(component)
         if fixed:
             result = yield from self._fix(component, fixed, smallest, 0, None, ())
             assert result is not None
             return result
-        target = tuple(sorted(component.node_cells[0]))
+        target = tuple(
+            sorted(component.node_cells[0], key=self.search.source._ranks.__getitem__)
+        )
         return (yield from self._branch(component, target, smallest))
 
     def _branch(
@@ -120,16 +118,15 @@ class _ComponentWalk:
         witness_limit = max((1 << 22) // len(free), 8)
         witnesses: list[Call] = []
         known: list[_Permutation] = []
-        orbits = TwinClasses()
+        orbits = TwinClasses(self.search.source._ranks)
         best: _Walked | None = None
-        best_vertex = target[0]
+        # The explored children whose certificate equals the best so far.
+        tied: list[bytes] = []
         for vertex in target:
             # An orbit representative is always its least source identifier.
             if orbits.representative(vertex) != vertex:
                 continue
-            child = individualize(
-                self.search.source, component, self.search.positions, vertex
-            )
+            child = individualize(component, vertex, self.meter)
             self.budget.charge(child.refinement_units)
             result = yield from self._fix(
                 child,
@@ -141,27 +138,44 @@ class _ComponentWalk:
             )
             if result is None:
                 continue
+            if self.meter is not None:
+                self.meter.debit(
+                    "search_witnesses",
+                    len(witnesses) * (1 + blocks(result.call.weight)),
+                )
             previous = next(
                 (w for w in witnesses if compare_certificates(w, result.call) == 0),
                 None,
             )
             if previous is not None:
+                if self.meter is not None:
+                    self.meter.debit("map_check", line_units(self.search, component))
                 self._add_maps(
-                    (_align(previous, result.call),), free, target_nodes, orbits, known
+                    (align(previous, result.call),), free, target_nodes, orbits, known
                 )
             elif len(witnesses) < witness_limit:
                 witnesses.append(result.call)
-            self._add_maps(result.maps, free, target_nodes, orbits, known)
+            self._inherit_maps(result.maps, free, target_nodes, orbits, known)
             self._merge_twins(target, orbits)
-            if best is None or compare_certificates(result.call, best.call) < 0:
-                best, best_vertex = result, vertex
+            comparison = (
+                -1 if best is None else compare_certificates(result.call, best.call)
+            )
+            if comparison < 0:
+                best, tied = result, [vertex]
+            elif comparison == 0:
+                tied.append(vertex)
         assert best is not None
-        root = orbits.representative(best_vertex)
-        attaining = sum(orbits.representative(vertex) == root for vertex in target)
+        # The attaining set is the union of the orbits of the explored attaining
+        # children (L1 10.1, Lemma M). Every member of the target cell is explored or
+        # in the orbit of an explored child, so the count is exact at every size of
+        # the call, including above 2,048 free nodes, where a witness that the cap
+        # does not keep names no map and two attaining children can stay in separate
+        # orbits. The count uses only the comparisons the walk has already made.
+        roots = {orbits.representative(vertex) for vertex in tied}
+        attaining = sum(orbits.representative(vertex) in roots for vertex in target)
         return _Walked(
             replace(best.call, target_size=len(target), attaining=attaining),
             tuple(known),
-            best.exact_attaining and (len(free) <= 2048 or attaining == len(target)),
         )
 
     def _fix(
@@ -173,12 +187,17 @@ class _ComponentWalk:
         best: Call | None,
         first_target: tuple[bytes, ...],
     ) -> Generator[RefinedComponent, _Walked, _Walked | None]:
+        free = 0
+        if self.meter is not None:
+            free = debit_fixing(self.search, self.meter, component, fixed)
         with self.search._positioned(fixed):
             entries, fix_units = self.search._entries(component, fixed)
             entry_units = sum(1 + (len(encoded) + 7) // 8 for _, encoded in entries)
             if best is not None and (len(fixed), entries) > best.prefix():
                 self.budget.charge(fix_units + entry_units)
                 return None
+            if self.meter is not None and free:
+                self.meter.debit("split_remainder", free)
             remainder, split_units = self.search.nest(component)
             self.budget.charge(fix_units + entry_units + split_units)
             if first_target:
@@ -187,18 +206,25 @@ class _ComponentWalk:
             for child in remainder:
                 result = yield child
                 nested.append(result)
-            nested.sort(key=cmp_to_key(lambda a, b: _compare_nested(a.call, b.call)))
+            exchanges = complete_children(
+                self.search, self.meter, component, nested, lambda child: child.call
+            )
+            weight = (
+                debit_certificate(self.meter, entries, [item.call for item in nested])
+                if self.meter is not None
+                else 0
+            )
             call = Call(
                 fixed,
                 entries,
                 tuple(item.call for item in nested),
-                smallest,
+                self.search.source._ranks[smallest],
                 refinement_units,
                 fix_units + split_units,
+                weight=weight,
             )
-            return _Walked(
-                call, _carried(nested), all(item.exact_attaining for item in nested)
-            )
+            inherited = (m for child in nested for m in child.maps)
+            return _Walked(call, (*inherited, *exchanges))
 
     def _test_twins(self, target: tuple[bytes, ...]) -> None:
         first = target[0]
@@ -207,6 +233,8 @@ class _ComponentWalk:
         for vertex in target[1:]:
             if self.twins.representative(first) == self.twins.representative(vertex):
                 continue
+            if self.meter is not None:
+                self.meter.debit("twin_test", index.charge(first, vertex))
             passes, charge = index.test(first, vertex)
             units += charge
             if passes:
@@ -227,17 +255,30 @@ class _ComponentWalk:
         orbits: TwinClasses,
         known: list[_Permutation],
     ) -> None:
+        """Check each map formed at this call and join the ones that pass.
+
+        The caller debits the check (L1 8.6 item 11) before it calls this method.
+        """
         index = self.search.permutation_index()
         for moved in maps:
-            if not moved.keys() <= free or not index.preserves(moved):
-                continue
-            # With fixed ancestors and free nodes in this component, the affected
-            # full lines are exactly the affected lines of this call.
-            for node, image in moved.items():
-                if node in target:
-                    assert image in target
-                    orbits.join(node, image)
-            known.append(moved)
+            if moved.keys() <= free and index.preserves(moved):
+                _join_map(moved, target, orbits, known)
+
+    def _inherit_maps(
+        self,
+        maps: Iterable[_Permutation],
+        free: frozenset[bytes],
+        target: frozenset[bytes],
+        orbits: TwinClasses,
+        known: list[_Permutation],
+    ) -> None:
+        """Join the maps a completed child carries, without a second check.
+
+        Each of these maps was checked and debited when it was formed (L1 8.6 item 11).
+        """
+        for moved in maps:
+            if moved.keys() <= free:
+                _join_map(moved, target, orbits, known)
 
 
 def walk(
@@ -256,21 +297,12 @@ def walk(
     budget.charge(prepared.split_units)
     completed = []
     for search, dimensions, diagnostic in searches:
-        budget.source = _smallest_source(search.top)
+        budget.source = search.smallest_source(search.top)
         budget.nodes = dimensions.blank_nodes
         result = _ComponentWalk(search, budget).run()
-        completed.append(
-            (search, dimensions, diagnostic, result.call, result.exact_attaining)
-        )
-    # A witness cap can hide some attaining children in a large call. Finish
-    # their classification after every charge has cleared the limit.
+        completed.append((search, dimensions, diagnostic, result.call))
     components = [
-        certified_component(
-            call if exact_attaining else search.solve(),
-            search.top,
-            dimensions,
-            diagnostic,
-        )
-        for search, dimensions, diagnostic, call, exact_attaining in completed
+        certified_component(call, search.top, dimensions, diagnostic)
+        for search, dimensions, diagnostic, call in completed
     ]
     return order_components(components), budget.units

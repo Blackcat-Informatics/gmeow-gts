@@ -36,7 +36,8 @@ The minimum values of `P7`, "Capacity", are limits on what a reader agrees to pr
 | `labelled_bytes_per_read` | `2^37` | the weight of the folds that one read labels |
 
 The minimum values of `labelled_lines`, `rebuilt_bytes_per_read` and `labelled_bytes_per_read` are those of a read with the
-access `whole`; the others hold for every access. The fields `access` and `labelling_units` have no minimum value.
+access `whole`; the others hold for every access. The fields `access`, `labelling_units` and `cryptographic_units` have no minimum
+value.
 
 These are limits of processing. They are not amounts of memory. A reader can decode a frame to a stream, keep a fold on disk
 and label with an external sort: the specification fixes the result and the order of the refusals, not the storage.
@@ -49,21 +50,28 @@ stays mandatory, and so do the three accesses (`P7`, "Conformance").
 
 ### 1.2 What bounds the work of a reader
 
-Three facts of `P7`, "Capacity", decide how a small budget is expressed.
+Four facts of `P7`, "Capacity" and "The work budget", decide how a small budget is expressed.
 
-- `labelling_units` bounds the walk of the labelling of one fold. A read keeps no total of it: a file of many segments runs
-  one walk for each own fold and one for the fold of the file.
-- `labelling_units` is never applied to an input for which the predicate `guaranteed` of `L1` holds. The work on such an
-  input is bounded by a function of the input, so the limits on the size and the weight of the fold bound it.
+- `labelling_units` is the labelling credit of the whole read. A read keeps one remaining value of it: a file of many segments
+  debits it for the own fold of each segment, for the fold of the file and for each canonical check, and the charges are the
+  abstract units of `L1`, "The work budget", not a time.
+- `cryptographic_units` is the cryptographic credit of the whole read. It pays for the validation of the caller's key inputs,
+  for each unwrap of a recipient entry, for each opening of a sealed frame and for each signature verification, at charges that
+  `P7`, "The work budget", fixes.
+- Both credits are applied to every input, `guaranteed` or not. The guarantee removes the need for search and does not exempt an
+  input from the budget. The metered work of a read is at most the sum of its two credits.
 - `labelled_lines` (the size of one fold) and `labelled_bytes_per_read` (the weight of all folds of the read) are applied to
   every input, `guaranteed` or not, before the labelling is called.
 
-So a reader bounds its labelling work for all inputs with `labelled_lines` and `labelled_bytes_per_read`, and uses
-`labelling_units` for the inputs outside the guaranteed class. Since `labelling_units` has no minimum value, a fold outside
-the guaranteed class can be refused by the limit of the walk in a reader that claims the minimum capacity.
+So a reader bounds its work for all inputs with the two credits, `labelled_lines` and `labelled_bytes_per_read`. Neither credit
+has a minimum value: the labelling of an input that is not `guaranteed` has no polynomial bound, so a read can end with the refusal
+`budget` in a reader that claims the minimum capacity. A service that must bound its own work states credits and still claims the
+minimum capacity of the other fields.
 
-A budget in bytes or in items is stated as the `capacity`. A budget in time has no field. A stop by the clock, by the
-exhaustion of memory or by a signal of the caller is not a refusal: a read so stopped has no result (`P7`, "Conformance").
+A budget in bytes or in items is stated as the `capacity`. A budget in work is stated as the two credits. A budget in time has no
+field. A read that exhausts a credit ends with the typed refusal `budget`, and a read that observes the signal of its caller ends
+with `cancelled`; both are results of `P7`, "The work budget". A stop by the clock or by the exhaustion of memory is no result: a
+read so stopped has none (`P7`, "Conformance").
 
 ## 2. Measurements
 
@@ -123,12 +131,12 @@ the decision that it informs.
   input.
 - Input: folds of `10^3` to `2^26` lines for which `guaranteed` holds: with no blank node, with many twin blank nodes, and
   with an incidence graph that is a forest.
-- Informs: the cost of the inputs that no `labelling_units` refuses; whether the minimum values of `labelled_lines` and
+- Informs: the cost of the inputs that the labelling credit admits; whether the minimum values of `labelled_lines` and
   `labelled_bytes_per_read` are kept.
 
 `M7`. The labelling at the edge of the guaranteed class and outside it.
 
-- Measured: the units of the walk against `labelling_units`; the size at which the walk passes one second, one minute and
+- Measured: the labelling charges of `L1`, "The work budget", against `labelling_units`; the size at which the walk passes one second, one minute and
   one hour; the inputs at which the labelling refuses.
 - Input: the last input of the guaranteed class and folds just outside it: one first failure, then growing symmetric
   components.
@@ -618,4 +626,5 @@ made to the other choice differs in the value named.
 - `convert` takes the capacity of the converter. Whether it stops depends on the source, the capacity and, in one case, the stored
   bytes that the encoder gives; the proof and the
   head claim of a result depend on the source alone; the stored bytes depend on the encoder (`P9`, "The conversion
-  function").
+  function"). Its `labelling_units` is a credit: a conversion that exhausts it ends with the refusal `budget` of `P7`, "The work
+  budget", and is no conversion stop.

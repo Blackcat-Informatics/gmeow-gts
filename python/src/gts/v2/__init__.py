@@ -6,6 +6,7 @@ from ._certification_cms import Authority, CertificationTrust, OpenSSLVerificati
 from ._certification_wire import ArchiveHead, CertificationError, CertificationRefusal
 from ._conversion_output import ConversionCapacity
 from ._conversion_result import ConversionProof, Converted
+from .budget import BudgetExhausted, BudgetRefusal, Cancelled, ReadCancelled, WorkBudget
 from .certification import (
     CertificationLimits,
     CertificationResult,
@@ -54,6 +55,11 @@ from .secure_acceptance import (
 )
 
 __all__ = [
+    "BudgetExhausted",
+    "BudgetRefusal",
+    "Cancelled",
+    "ReadCancelled",
+    "WorkBudget",
     "ArchiveHead",
     "Authority",
     "CertificationError",

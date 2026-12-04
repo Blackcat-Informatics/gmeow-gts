@@ -4,6 +4,7 @@
 
 from collections import ChainMap, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from functools import cached_property
 
 from .labelling import LabellingInput
 
@@ -21,7 +22,6 @@ class TwinIndex:
         self._incident: dict[bytes, set[int]] = defaultdict(set)
         self._charges: dict[int, int] = {}
         self._names: dict[bytes, int] = {}
-        self._encoded: set[bytes] = set()
         for line in lines:
             for node in line_nodes[line]:
                 self._incident[node].add(line)
@@ -29,7 +29,16 @@ class TwinIndex:
                     self._names[node] = len(self._names)
             length, _ = source.free_shape(line)
             self._charges[line] = 1 + (length + 7) // 8
-        self._encoded.update(source.mask(line, self._names) for line in self._charges)
+
+    @cached_property
+    def _encoded(self) -> set[bytes]:
+        return {self._source.mask(line, self._names) for line in self._charges}
+
+    def charge(self, left: bytes, right: bytes) -> int:
+        """Return the twin units of a test of the pair, before it is made."""
+        return sum(
+            self._charges[line] for line in self._incident[left] | self._incident[right]
+        )
 
     def test(self, left: bytes, right: bytes) -> tuple[bool, int]:
         """Check the transposition and return the charge for all affected lines."""
@@ -61,7 +70,8 @@ class TwinIndex:
 class TwinClasses:
     """The union of the transpositions that have passed."""
 
-    def __init__(self) -> None:
+    def __init__(self, ranks: Mapping[bytes, int]) -> None:
+        self._ranks = ranks
         self._parent: dict[bytes, bytes] = {}
 
     def representative(self, node: bytes) -> bytes:
@@ -75,4 +85,6 @@ class TwinClasses:
         left_root = self.representative(left)
         right_root = self.representative(right)
         if left_root != right_root:
-            self._parent[max(left_root, right_root)] = min(left_root, right_root)
+            if self._ranks[left_root] > self._ranks[right_root]:
+                left_root, right_root = right_root, left_root
+            self._parent[right_root] = left_root

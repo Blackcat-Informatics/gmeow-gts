@@ -40,7 +40,7 @@ def test_graph_content_and_fold_match_the_published_cases(name: str) -> None:
     for case in json.loads((_P3 / f"{name}.json").read_text())["cases"]:
         data = (_P3 / case["input_file"]).read_bytes()
         expected = cbor2.loads(bytes.fromhex(case["read_result"]))
-        stored, decoded, _, _, read_decoded, _, _, formed, _, _ = expected[3]
+        stored, decoded, _, _, _, read_decoded, _, _, formed, _, _ = expected[3]
         payloads = PayloadBudget(
             stored_bytes_per_frame=stored,
             decoded_bytes_per_frame=decoded,

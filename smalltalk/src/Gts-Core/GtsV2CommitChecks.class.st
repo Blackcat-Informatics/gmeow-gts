@@ -19,7 +19,7 @@ GtsV2CommitChecks class >> openedBy: identifier checkingIndexes: indexes [
 
 { #category : #testing }
 GtsV2CommitChecks class >> needsDecoded: event [
-	^ #(1 2 3 4 5 13 15) includes: event frameType
+	^ #(1 2 3 4 5 6 7 8 9 10 11 12 13 15) includes: event frameType
 ]
 
 { #category : #testing }
@@ -106,7 +106,7 @@ GtsV2CommitChecks >> observe: event rowsDo: rows classifiedFindingsDo: aBlock [
 	validCommit := false.
 	position := position + 1.
 	identifier := event effectiveIdentifier.
-	(checkIndexes and: [ event frameType isNotNil and: [ event frameType between: 1 and: 5 ] ]) ifTrue: [
+	(event frameType isNotNil and: [ event frameType between: 1 and: 5 ]) ifTrue: [
 		graphs observe: event position: range leafCount - 1 rowsDo: rows report: [ :code :reason |
 			aBlock value: code value: reason value: position value: nil ] ].
 	(checkIndexes and: [ identifier isNotNil and: [ event frameType = 13 ] ]) ifTrue: [
@@ -124,13 +124,19 @@ GtsV2CommitChecks >> observe: event rowsDo: rows classifiedFindingsDo: aBlock [
 					tailPosition := position.
 					tailOffset := event offset ].
 				tailFrames := tailFrames + 1 ] ].
-	(event frameType = 14 and: [ event problem isNil and: [ event frame content size <= (1 bitShift: 26) ] ]) ifTrue: [
+	(event frameType = 14 and: [ event problem isNil and: [ event frame content size <= (1 bitShift: 26) and: [ event payload state ~= #unchecked or: [ event payload reason ~= 'stored_size' ] ] ] ]) ifTrue: [
 		validCommit := self check: event frame content link: event link findingsDo: aBlock ].
 	identifier ifNotNil: [
 		range add: identifier.
 		head := identifier.
 		checkIndexes ifTrue: [ self recordType: event frameType ] ].
 	^ validCommit
+]
+
+{ #category : #testing }
+GtsV2CommitChecks >> checksIndexes [
+	"Whether the index and pack claims of the segment are checked, and a malformed pack is reported by them."
+	^ checkIndexes == true
 ]
 
 { #category : #private }

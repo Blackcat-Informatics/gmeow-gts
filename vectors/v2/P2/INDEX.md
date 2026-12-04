@@ -56,7 +56,7 @@
 | `finding/ill_formed_term` | built and matches | a front-coded IRI whose suffix bytes ff are not valid UTF-8 |
 | `finding/opaque_term` | built and matches | a quads row naming a term of a terms frame whose payload is damaged: the frame is opaque, its terms are unreadable (P3 2.8) |
 | `finding/labelling_refused/refusal_width` | built and matches | annotation counts that sum above 2^64 - 1 (input of the P3 vector labelling-refusal-width); P3-39 allows one labelling_refused for each fold, and the segment's fold and the file's fold are two folds: one stands in the segment's list, one in the file's |
-| `finding/labelling_refused/refusal_limit` | built and matches | the Paley graph on 13 blank nodes (not guaranteed) read with labelling_units 0, the default limit; one in the segment's list and one in the file's, as for refusal_width |
+| `finding/labelling_refused/refusal_limit` | built and matches | The original unmarked Paley graph stops at its first positive labelling debit with zero credit and completes with sufficient credit. A hostile mark targeting the original frames and a separate zero-unit mark limit give refusal_limit for the segment and file folds. |
 | `finding/labelling_refused/refusal_size` | built and matches | three rows read with labelled_lines 2 (input of the P3 vector labelling-size-guaranteed); one in the segment's list and one in the file's |
 | `finding/canonical_violated/header` | built and matches | a claimed canonical file whose header declares registry_version 2 though it uses nothing of version 2, read by a reader of version 2 (P2-15); the header differs from the canonical header |
 | `finding/canonical_violated/frame_sequence` | built and matches | a claimed canonical file with its last item removed |

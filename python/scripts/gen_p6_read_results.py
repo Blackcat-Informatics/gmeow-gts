@@ -31,19 +31,20 @@ from pathlib import Path
 
 import cbor2
 
-from gts.v2.content import ContentCapacity, read_content
+from gts.v2.content import ContentCapacity, ContentRead, read_content
 from gts.v2.read_encoding import encode_file
-from gts.v2.signatures import HeldKey, SignatureVerifier
+from gts.v2.signatures import HeldKey
 from gts.v2.typed_file import file_result
 
 P6_DIR = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P6"
 
-# The `capacity` element of the record lists the nine capacity counts in this order,
+# The `capacity` element of the record lists the ten capacity counts in this order,
 # then the access enumeration. The case's `capacity` object names the same counts.
 _CAPACITY_ORDER = (
     "stored_bytes_per_frame",
     "decoded_bytes_per_frame",
     "labelling_units",
+    "cryptographic_units",
     "labelled_lines",
     "decoded_bytes_per_read",
     "items_per_read",
@@ -65,6 +66,7 @@ def _capacity(case: dict) -> ContentCapacity:
         counts["labelled_lines"],
         counts["labelled_bytes_per_read"],
         counts["labelling_units"],
+        counts["cryptographic_units"],
     )
 
 
@@ -132,17 +134,22 @@ def rebuild(folder: Path, case: dict) -> str:
     _refuse_undeclared_inputs(case, record)
     readers, registry_version, profiles, recorded_capacity, marks, inputs, _ = record
     counts = case["capacity"]
-    if list(recorded_capacity[:9]) != [counts[name] for name in _CAPACITY_ORDER]:
+    if list(recorded_capacity[:10]) != [counts[name] for name in _CAPACITY_ORDER]:
         raise ValueError(
             f"{case.get('input_file')}: the record's capacity differs from the case's"
         )
     capacity = _capacity(case)
     trusted, held = inputs
-    verifier = SignatureVerifier(
-        trusted_keys=trusted, held_keys=[HeldKey(*key) for key in held]
-    )
     raw = (folder / case["input_file"]).read_bytes()
-    read = read_content(raw, capacity, verifier=verifier, first_and_second=readers == 2)
+    read = read_content(
+        raw,
+        capacity,
+        trusted_keys=trusted,
+        held_keys=[HeldKey(*key) for key in held],
+        first_and_second=readers == 2,
+        registry_version=registry_version,
+    )
+    assert isinstance(read, ContentRead)
     file = encode_file(file_result(read, raw, capacity))
     rebuilt = [
         readers,

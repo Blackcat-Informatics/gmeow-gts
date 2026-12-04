@@ -60,10 +60,10 @@ def _counted_positions(
         raise ValueError("source read_result has no capacity record")
     wire = read_wire(
         data,
-        items_per_read=capacity[5],
+        items_per_read=capacity[6],
         stored_bytes_per_frame=capacity[0],
         decoded_bytes_per_frame=capacity[1],
-        decoded_bytes_per_read=capacity[4],
+        decoded_bytes_per_read=capacity[5],
         first_and_second=read_result[0] == 2,
     )
     result: list[tuple[int, ...]] = []
@@ -106,7 +106,9 @@ def _case(
     checkpoint = secure_acceptance_checkpoint(checkpoint_data, checkpoint_policy)
     observed_digest = blake3(observed_data).digest()
     capacity_record = read_result[3]
-    if not isinstance(capacity_record, list) or not isinstance(capacity_record[9], int):
+    if not isinstance(capacity_record, list) or not isinstance(
+        capacity_record[10], int
+    ):
         raise ValueError("source read_result has no access enumeration")
 
     result = _evaluate_secure_observation(
@@ -114,7 +116,7 @@ def _case(
         _SecureObservation(
             input_length=len(observed_data),
             input_digest=observed_digest,
-            access=capacity_record[9],
+            access=capacity_record[10],
             end=True if stream_end is None else stream_end,
             file_result=read_result[6],
             counted_positions=_counted_positions(observed_data, read_result),

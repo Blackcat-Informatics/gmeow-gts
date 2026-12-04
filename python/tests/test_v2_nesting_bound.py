@@ -12,6 +12,7 @@ import cbor2
 import pytest
 
 from gts.v2 import ItemFramingError, item_end
+from gts.v2.budget import UINT_MAX
 from gts.v2.content import ContentCapacity, read_content
 from gts.v2.framing import NESTING_LIMIT, depth_refusal
 from gts.v2.read_encoding import encode_file
@@ -154,7 +155,16 @@ def test_a_refusal_is_the_same_for_every_tail_after_it() -> None:
 def test_a_reader_of_registry_version_2_reads_the_refused_input() -> None:
     raw = gen._HEADER + gen._ARRAY * NESTING_LIMIT + b"\x00" + gen._COMMIT
     capacity = ContentCapacity(
-        1 << 20, 1 << 20, 1 << 30, 100, 1 << 30, 1 << 30, 1 << 20, 1 << 30, 0
+        1 << 20,
+        1 << 20,
+        1 << 30,
+        100,
+        1 << 30,
+        1 << 30,
+        1 << 20,
+        1 << 30,
+        UINT_MAX,
+        UINT_MAX,
     )
     read = read_content(raw, capacity, registry_version=2)
     assert read.wire.depth_refusal is None
@@ -166,7 +176,16 @@ def test_every_depth_refusal_of_a_million_deep_input_is_typed_and_raises_nothing
 ):
     raw = gen._HEADER + gen._ARRAY * 1_000_000 + b"\x00"
     capacity = ContentCapacity(
-        1 << 20, 1 << 20, 1 << 30, 100, 1 << 30, 1 << 30, 1 << 20, 1 << 30, 0
+        1 << 20,
+        1 << 20,
+        1 << 30,
+        100,
+        1 << 30,
+        1 << 30,
+        1 << 20,
+        1 << 30,
+        UINT_MAX,
+        UINT_MAX,
     )
     read = read_content(raw, capacity, registry_version=3)
     assert read.wire.depth_refusal == len(gen._HEADER) + NESTING_LIMIT

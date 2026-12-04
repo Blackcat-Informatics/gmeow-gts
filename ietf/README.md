@@ -45,3 +45,10 @@ It combines, without conflating, intact committed history, named-signer coverage
 sealed content and exact-byte checkpoint equality. The file does not claim that its checkpoint is current; that authority and
 custody remain external. A whole or forward observation binds its result to a digest produced by the same reader session, not
 to length alone. Empty input and incomplete visibility retain independent values for every acceptance dimension.
+
+[P7](../docs/v2/P7.md) defines a complete work budget of two credits for every read, `labelling_units` and
+`cryptographic_units`, both fields of the capacity record. Each charge is an abstract count that the text fixes from the
+input alone, so no measurement of an engine enters a result and every engine computes the same first failing debit. A debit that
+a credit cannot cover ends the read with the typed refusal `budget`, which names the credit and the stage and carries no
+content; the caller's signal ends it with `cancelled`. [L1](../docs/v2/L1.md) fixes the labelling charges and
+[P9](../docs/v2/P9.md) applies them to the converter, which makes no cryptographic debit. P11 applies its own limits to certification and renewal.

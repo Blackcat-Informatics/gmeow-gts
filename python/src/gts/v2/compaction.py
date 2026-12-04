@@ -50,7 +50,6 @@ _REASONS: dict[_Reason, int] = {
     "blob_digest": 15,
     "chunk": 24,
     "refusal_width": 32,
-    "refusal_limit": 33,
     "refusal_size": 85,
     "total_rebuilt": 89,
     "total_formed": 90,

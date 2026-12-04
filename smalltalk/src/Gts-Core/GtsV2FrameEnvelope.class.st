@@ -112,7 +112,7 @@ GtsV2FrameEnvelope >> check: fields newer: newer [
 	signatures := fields next.
 	signatureRecords := self observe: [
 		self checkSignatures: signatures newer: newer parity: parity.
-		signatures size <= (1 bitShift: 26) ifTrue: [ signatures ] ].
+		signatures ].
 	(length isNotNil and: [ (frameType = 8 and: [ length = 0 ])
 		or: [ (#(12 14) includes: frameType) and: [ length ~= 0 ] ] ])
 		ifTrue: [ self recordProblem: 'out_of_range' ].
@@ -201,4 +201,37 @@ GtsV2FrameEnvelope >> checkSignatures: field newer: newer parity: parity [
 			ifTrue: [ GtsV2EnvelopeError signal: 'unordered_or_repeated' ].
 		previous := orderKey ].
 	(parity and: [ previous isNotNil ]) ifTrue: [ GtsV2EnvelopeError signal: 'forbidden_combination' ]
+]
+
+{ #category : #accessing }
+GtsV2FrameEnvelope >> sealedCritical [
+	"The envelope field critical as read: true, false or nil when it is not a flag."
+	^ critical
+]
+
+{ #category : #accessing }
+GtsV2FrameEnvelope >> sealedTransparentFlag [
+	"The envelope field transparent as read: true, false or nil when it is not a flag."
+	^ transparent
+]
+
+{ #category : #copying }
+GtsV2FrameEnvelope >> sealedInnerType: type content: contentBytes critical: flag [
+	"A copy of the envelope that stands as the inner frame of a sealed frame (P8 6.7): the frame type, the content record and the critical and transparent columns of the inner type, with the identifier and the signatures of the sealed frame."
+	| copy |
+	copy := self copy.
+	copy sealedAdoptType: type critical: flag content: (GtsV2Field
+		walker: (GtsV2CborWalker on: contentBytes)
+		from: 1
+		to: contentBytes size + 1).
+	^ copy
+]
+
+{ #category : #private }
+GtsV2FrameEnvelope >> sealedAdoptType: type critical: flag content: field [
+	frameType := type.
+	content := field.
+	critical := flag.
+	transparent := false.
+	problem := nil
 ]

@@ -67,6 +67,13 @@ FINDING_CODES = {
     "profile_violation": 46,
     "conversion_stopped": 47,
     "profile_not_checked": 48,
+    # The finding codes of registry version 2 that the opening of a sealed frame gives
+    # (P8 3.4).
+    "segment_key_not_held": 49,
+    "unwrap_failed": 50,
+    "key_conflict": 51,
+    "seal_failed": 52,
+    "seal_scope_violated": 53,
 }
 
 # The reasons of registry version 1 (P2, 6.1).
@@ -163,6 +170,13 @@ REASON_CODES = {
     "total_formed": 90,
     "refusal_weight": 91,
     "refusal_term_node": 92,
+    # The reasons of registry version 2 that a sealed frame's opening gives (P8 3.5)
+    "padding": 93,
+    "sealed_ordinal": 94,
+    "sealed_members": 95,
+    "failed_openings": 96,
+    "aead": 97,
+    "commitment": 98,
     "nesting_depth": 100,
 }
 
@@ -224,6 +238,8 @@ _STEPS = {
     "binding_unanchored": 17,
     "labelling_refused": 18,
     "index_claim_failed": 19,
+    # P8 3.4: a clear frame that names a unit only sealed packs hold (P8-42, CONTENT).
+    "seal_scope_violated": 11,
     "signature_invalid": 20,
     "signature_unverified": 20,
     "profile_violation": 21,
@@ -357,10 +373,16 @@ def finding_record(
         offset,
         length,
         finding.count,
-        subject=_subject(read, finding.segment, finding),
+        subject=(
+            finding.subject
+            if finding.subject is not None
+            else _subject(read, finding.segment, finding)
+        ),
         # A refusal in the wire framing is found by framing (R2).
         step=(
-            2
+            finding.step
+            if finding.step is not None
+            else 2
             if finding.reason == "nesting_depth" and finding.segment is None
             else _step(finding.code, finding.reason)
         ),
@@ -540,7 +562,7 @@ def segment_findings(read: ContentRead, segment: int) -> tuple[FindingRecord, ..
     found: list[FindingRecord] = []
     opener = wire.opener.value
     if not isinstance(opener, WireError):
-        if opener.header.registry_version > _REGISTRY_VERSION:
+        if opener.header.registry_version > read.wire.reader_registry:
             found.append(
                 FindingRecord(
                     FINDING_CODES["unsupported_registry_version"],

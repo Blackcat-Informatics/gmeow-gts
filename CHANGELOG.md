@@ -18,6 +18,13 @@ Package release numbers below identify the software being released.
 
 ### Added
 
+- L1, P7 and P9 define the complete work budget for generation 2 reads: a labelling credit and a cryptographic credit, abstract
+  charges fixed by the text, a typed refusal `budget` or `cancelled` in place of a result, and a converter that debits the
+  labelling credit. The capacity record gains `cryptographic_units`, and the corpus capacity records carry it. The Python and
+  Smalltalk readers debit held, trusted and sealing key inputs before reading file bytes. They
+  charge recipient unwraps, sealed openings and P6 composite verification before invoking the
+  corresponding primitives. Python also charges whole-read labelling and conversion. P11
+  bounds certification and renewal independently.
 - P1 bounds CBOR nesting at `1024` for a reader of registry version `3` or later. The first item at depth `1025` is refused with
   `exceeds_capacity` and the new reason `nesting_depth` (P2 §9b, reason `100`). A refusal in the wire framing ends the read at the
   first byte of the item with `length` `1` and `count` `1025`; a refusal in a decoded payload refuses its frame and the read

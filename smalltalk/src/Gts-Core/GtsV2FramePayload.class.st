@@ -89,19 +89,8 @@ GtsV2FramePayload >> checkZstdRetaining: retain nestingTyped: typed [
 
 { #category : #private }
 GtsV2FramePayload >> zstdHeader [
-	| prefix length width suffix |
-	prefix := #[40 181 47 253].
-	length := decodedLength.
-	length < 256
-		ifTrue: [ prefix := prefix, #[32]. width := 1 ]
-		ifFalse: [
-			length <= 65791
-				ifTrue: [ prefix := prefix, #[96]. width := 2. length := length - 256 ]
-				ifFalse: [ prefix := prefix, #[160]. width := 4 ] ].
-	suffix := ByteArray new: width.
-	1 to: width do: [ :index |
-		suffix at: index put: ((length bitShift: (1 - index) * 8) bitAnd: 255) ].
-	^ prefix, suffix
+	"The sole compressed frame header assigned to the decoded length (P1)."
+	^ GtsV2CanonicalStorage headerFor: decodedLength
 ]
 
 { #category : #private }
@@ -121,4 +110,37 @@ GtsV2FramePayload >> resultForDigest: computed nestingTyped: typed retaining: re
 			ifNil: [ GtsV2PayloadResult state: #unchecked reason: 'nesting_depth' count: GtsV2CborWalker nestingLimit + 1 ]
 			ifNotNil: [ (GtsV2PayloadResult state: #verified reason: nil count: nil) typedFailure: failure ] ].
 	^ (GtsV2PayloadResult state: #verified reason: nil count: nil) keepDecoded: (retain ifTrue: [ bytes ])
+]
+
+{ #category : #accessing }
+GtsV2FramePayload >> sealedDecodedLength [
+	^ decodedLength
+]
+
+{ #category : #accessing }
+GtsV2FramePayload >> sealedDigest [
+	^ digest
+]
+
+{ #category : #accessing }
+GtsV2FramePayload >> sealedStorageTag [
+	^ storage ifNotNil: [ storage tag ]
+]
+
+{ #category : #accessing }
+GtsV2FramePayload >> sealedStoredBytes [
+	"The stored payload bytes whatever the storage field says, or nil when the payload is outside its grammar."
+	^ bodyStart ifNotNil: [ stored bytesStartingAt: bodyStart ]
+]
+
+{ #category : #accessing }
+GtsV2FramePayload >> sealedStoredLength [
+	^ bodyStart ifNotNil: [ stored end - bodyStart ]
+]
+
+{ #category : #validation }
+GtsV2FramePayload >> sealedAdmitTo: budget [
+	"Count this frame in the total decoded length that a payload budget keeps, as the payload check does (P1 5.4 step 1); answers the refusal or nil."
+	(decodedLength isNil or: [ digest isNil or: [ storage isNil or: [ bodyStart isNil ] ] ]) ifTrue: [ ^ nil ].
+	^ budget admit: decodedLength stored: stored end - bodyStart content: contentSize signatures: signaturesSize
 ]

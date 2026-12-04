@@ -20,9 +20,13 @@ assert _spec is not None and _spec.loader is not None
 gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gen)
 
+# A case that carries a digest of a forward read keeps the capacity of ten fields: that
+# digest covers a result that no engine here produces, so it cannot be recomputed with
+# the credit of the cryptographic work added.
 _CASES = [
     (f"{path.name}:{index}", case)
     for path, _document, index, case in gen._cases(gen.P6_DIR)
+    if "forward_end_result_sha256" not in case
 ]
 
 

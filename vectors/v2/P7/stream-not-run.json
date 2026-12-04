@@ -10,7 +10,8 @@
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
-    "labelling_units": 0,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
     "labelled_lines": 67108864,
     "decoded_bytes_per_read": 68719476736,
     "items_per_read": 67108864,
@@ -19,14 +20,14 @@
     "labelled_bytes_per_read": 137438953472,
     "access": "forward"
    },
-   "read_result": "870101808a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000028101828080870281920000190776810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc82020182020181010303090000810985f4820205820205820205810181018a8b010b186782020101810181018081018081871181018101820201810181018202088b021872185f820202018101810180810180808b0318d1185f820207018101810180810180808b041901301874820208018101810180810180808b051901a41874820208018101810180810180808b0619021818c082020a0181018101808101818281018104808b071902d81876820208018101810180810180808b0819034e185f8202020181028101808203018081870d82020c8101820208820219034e8202185f81018b091903ad1902e58202100181018101808102808187181f820218288101820209810181018202018b0a19069218e482020f01810181018081028080818718248101810181018202190692820218e481018081018201010401",
+   "read_result": "870101808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000028101828080870281920000190776810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc82020182020181010303090000810985f4820205820205820205810181018a8b010b186782020101810181018081018081871181018101820201810181018202088b021872185f820202018101810180810180808b0318d1185f820207018101810180810180808b041901301874820208018101810180810180808b051901a41874820208018101810180810180808b0619021818c082020a0181018101808101818281018104808b071902d81876820208018101810180810180808b0819034e185f8202020181028101808203018081870d82020c8101820208820219034e8202185f81018b091903ad1902e58202100181018101808102808187181f820218288101820209810181018202018b0a19069218e482020f01810181018081028080818718248101810181018202190692820218e481018081018201010401",
    "note": "forward: none of the five finding kinds; damaged_frame and parity_mismatch present; recipe not_run; integrity damaged; five index_claim items unverified",
    "stream_points": [
     {
      "at": 11,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "d0c259e784083d9f7e8c2549654646155bb60b6dcc6ea23f2179352e85f14f65",
+     "result_sha256": "6354ce5a9e13f9b0d5c469b1b55425e8e4b8bab0271272acc50d8e58b41d8c31",
      "file_findings": [],
      "segments": [
       {
@@ -41,7 +42,7 @@
      "at": 114,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "4ec142dbe7c86611399e970b114b177661c318c996278769475c6ce55cc3a1de",
+     "result_sha256": "4c434afcf29e0481fcdad15176942ff6c542d6f9c647ac9293afc746bcfc59dd",
      "file_findings": [],
      "segments": [
       {
@@ -115,7 +116,7 @@
      "at": 209,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "3eb1cf75e936386275e1d5406e7414035f2f228062577177b95d369e7db430d6",
+     "result_sha256": "6409a02e0962260eff6c750a1e81ae8652c72f398d2dea4bd680e428a5aba872",
      "file_findings": [],
      "segments": [
       {
@@ -220,7 +221,7 @@
      "at": 304,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "1b178069fcbbea1336ba6f39c0dce43becfe4118062edad1fb7017876ffb7947",
+     "result_sha256": "256a3135966e418dbfc6a0e0b88cc241b7f0b6da8d04b6f6d258953c697c2aac",
      "file_findings": [],
      "segments": [
       {
@@ -353,7 +354,7 @@
      "at": 420,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "28fb41dcd48d035b84b955eef85c608181165fefdf94c0cfdc1ba1d5e428fbb8",
+     "result_sha256": "b62b5281f030e61e82bbbb233f0b7df02a7cf7fa216efb848850a4d37d861b9d",
      "file_findings": [],
      "segments": [
       {
@@ -514,7 +515,7 @@
      "at": 536,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "c1996bc20c720a14a6e8fa12fa9823a417917a821777762c52e3f0ab18c728d5",
+     "result_sha256": "f367478f1e1990ee076bf221c07b211ec349f63bb084a9e7ee2569da2e6b2dc2",
      "file_findings": [],
      "segments": [
       {
@@ -703,7 +704,7 @@
      "at": 728,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "cc7d74b8c76c30e5707e5b95fe5550228b213e05871698bfd9cb6239e13243bd",
+     "result_sha256": "26fe966a384ff688d52c1f7179c107c516ca51ac0e83478659f80ac2affbb19f",
      "file_findings": [],
      "segments": [
       {
@@ -924,7 +925,7 @@
      "at": 846,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "1b932a59a94f4c3046ece10844fa7c70affb53bc032bcf8a4b33fd302273efec",
+     "result_sha256": "a6249a8f5d8c0ecc680965bc7b8459517a74cb4b51afaf33d71323d347569b6a",
      "file_findings": [],
      "segments": [
       {
@@ -1173,7 +1174,7 @@
      "at": 941,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "3dd7b803a65de546528f34200e32498b09711f76224b75689a16b72ba978b7b8",
+     "result_sha256": "d5c40a46137149187bede72b626953bf1b94596f5c534b78c33202feda94d41f",
      "file_findings": [],
      "segments": [
       {
@@ -1450,7 +1451,7 @@
      "at": 1682,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "da39eca22cb72614d0463330cedf53546cbbcc5cb6a9a6925b7da0badbf33abc",
+     "result_sha256": "6722a8ed20c56dda42fd47da73de6d002860a282c57d5c6c007c202edb98ef01",
      "file_findings": [],
      "segments": [
       {
@@ -1744,7 +1745,7 @@
      "at": 1910,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "6ad6a7aef5a0c8ecabf8b78cd0e0d080fc5738f44660bd3170b9efeaad1cb107",
+     "result_sha256": "ca0ef398df74b68b7862b5cad93268b5a0254462b9e3e619e1f84d543b426ef9",
      "file_findings": [],
      "segments": [
       {
@@ -2115,7 +2116,7 @@
      "at": 1910,
      "end": true,
      "tag": "second_generation",
-     "result_sha256": "6ad6a7aef5a0c8ecabf8b78cd0e0d080fc5738f44660bd3170b9efeaad1cb107",
+     "result_sha256": "ca0ef398df74b68b7862b5cad93268b5a0254462b9e3e619e1f84d543b426ef9",
      "file_findings": [],
      "segments": [
       {

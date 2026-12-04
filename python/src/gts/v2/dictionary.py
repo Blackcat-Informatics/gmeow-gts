@@ -120,6 +120,8 @@ class TermResolution:
     missing_values: tuple[ValueReference, ...]
     order_holds: bool | None
     values: tuple[tuple[int, TypedValue], ...]
+    # The arrival status of each term of the frame, in frame order (P7 3.8).
+    outcomes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +131,44 @@ class RowResolution:
     rows: tuple[Row, ...]
     findings: frozenset[RowFinding]
     accepted: tuple[Row, ...] = ()
+    # The arrival status of each row of the frame, in frame order (P7 3.8).
+    outcomes: tuple[str, ...] = ()
+
+
+def _reference(wire: WireTerm) -> ValueReference | None:
+    """Return the value reference of a term that names its lexical form by one."""
+    if isinstance(wire, TypedValueTerm) and isinstance(wire.value, ValueReference):
+        return wire.value
+    if isinstance(wire, LiteralTerm) and isinstance(wire.lexical, ValueReference):
+        return wire.lexical
+    return None
+
+
+def _term_outcome(
+    wire: WireTerm,
+    term: Term | None,
+    in_doubt: bool,
+    problem: TermFinding | ValueReference | None,
+    sources: _Values,
+    statuses: dict[int, str],
+) -> str:
+    """Give by-reference status only when the term otherwise resolves (P7 3.8)."""
+    if in_doubt:
+        return "unreadable"
+    if isinstance(wire, TripleTerm) and problem is None:
+        children = tuple(
+            statuses.get(child, "unreadable")
+            for child in (wire.subject, wire.predicate, wire.object)
+        )
+        if "unreadable" in children:
+            return "unreadable"
+        if "by_reference" in children:
+            return "by_reference"
+    if term is not None:
+        return "by_reference" if _reference(wire) is not None else "folded"
+    if isinstance(problem, ValueReference) and problem in sources:
+        return "by_reference"
+    return "unreadable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +243,8 @@ class TermDictionary:
         self._opaque_runs: list[tuple[int, int]] = []
         self._written: dict[tuple[object, ...], int] = {}
         self._previous_key: _OrderKey | None = None
+        # The arrival status of each term decided so far, by ID (P7 3.8).
+        self._term_status: dict[int, str] = {}
 
     @property
     def next_id(self) -> int:
@@ -225,6 +267,10 @@ class TermDictionary:
         if found is None:
             return False, term_id
         return True, found.written_key
+
+    def term_status(self, term_id: int) -> str | None:
+        """Return the arrival status of a term of this segment once decided (P7 3.8)."""
+        return self._term_status.get(term_id)
 
     def resolved_id(self, term_id: int) -> int | None:
         found = self._entries.get(term_id)
@@ -317,7 +363,7 @@ class TermDictionary:
 
         if text is None:
             assert isinstance(lexical, ValueReference)
-            return None, lexical if lexical not in values else None
+            return None, lexical
         if datatype is not None:
             return TypedLiteral(text, datatype), None
         assert term.language is not None
@@ -354,7 +400,7 @@ class TermDictionary:
                 if isinstance(value, ValueReference):
                     rebuilt = values.get(value)
                     if rebuilt is None:
-                        return None, value if value not in values else None
+                        return None, value
                     return self._pool._reference_value(rebuilt), None
                 lexical, datatype = value.literal()
                 return TypedLiteral(lexical, datatype), None
@@ -384,13 +430,20 @@ class TermDictionary:
         holds = True
         kinds: dict[int, int] = {}
         typed_values = []
+        outcomes: list[str] = []
 
         for wire in batch.terms:
             term_id = self._next
             key, depth = self._order_key(wire)
             term, problem = self._resolve(wire, term_id, sources)
+            status = _term_outcome(
+                wire, term, in_doubt, problem, sources, self._term_status
+            )
+            outcomes.append(status)
+            self._term_status[term_id] = status
             if isinstance(problem, ValueReference):
-                missing[problem] = None
+                if problem not in sources:
+                    missing[problem] = None
             elif problem is not None:
                 findings.add(problem)
             resolved = (
@@ -416,7 +469,7 @@ class TermDictionary:
                 if kinds.setdefault(resolved, kind) != kind:
                     holds = False
             first_source = term_id
-            if isinstance(wire, TripleTerm) and resolved is not None:
+            if isinstance(wire, TripleTerm) and status != "unreadable":
                 first_source = min(
                     self._entries[part].first_source
                     for part in (wire.subject, wire.predicate, wire.object)
@@ -432,11 +485,12 @@ class TermDictionary:
             tuple(missing),
             holds if batch.canonical else None,
             tuple(typed_values),
+            tuple(outcomes),
         )
 
     def _row(
-        self, row: Row, hidden_before: int, in_doubt: bool
-    ) -> tuple[Row | None, RowFinding | None]:
+        self, row: Row, hidden_before: int, in_doubt: bool, forward: bool
+    ) -> tuple[Row | None, RowFinding | None, bool]:
         named = ((row.graph, (1, 3)),) if row.graph is not None else ()
         slots: tuple[tuple[int, tuple[int, ...]], ...]
         match row:
@@ -450,19 +504,30 @@ class TermDictionary:
                 slots = named
 
         if any(source >= self._next for source, _ in slots):
-            return None, "forward_reference"
+            return None, "forward_reference", False
         ids = []
+        referenced = False
         for source, _ in slots:
-            value = self.value_at(
-                source, hidden_before=hidden_before, in_doubt=in_doubt
-            )
-            if value is None:
-                return None, "opaque_term"
-            ids.append(value)
+            entry = self._entries.get(source)
+            if in_doubt or entry is None or entry.first_source < hidden_before:
+                return None, "opaque_term", False
+            by_reference = self._term_status.get(source) == "by_reference"
+            if entry.resolved is not None:
+                ids.append(entry.resolved)
+            elif not by_reference:
+                return None, "opaque_term", False
+            referenced = referenced or by_reference
+        unresolved = len(ids) < len(slots)
         if any(
             valid and self._invalid_position(source, valid) for source, valid in slots
         ):
-            return None, "position_constraint"
+            return (
+                None,
+                "opaque_term" if unresolved and not forward else "position_constraint",
+                False,
+            )
+        if unresolved:
+            return None, None if forward else "opaque_term", True
 
         graph = ids[-1] if named else None
         resolved_row: Row
@@ -475,10 +540,15 @@ class TermDictionary:
                 resolved_row = AnnotationRow(row.count, ids[0], ids[1], ids[2], graph)
             case _:
                 resolved_row = EmptyGraphRow(ids[0])
-        return resolved_row, None
+        return resolved_row, None, referenced
 
     def resolve_rows(
-        self, batch: DecodedRows, *, hidden_before: int = 0, in_doubt: bool = False
+        self,
+        batch: DecodedRows,
+        *,
+        hidden_before: int = 0,
+        in_doubt: bool = False,
+        forward: bool = False,
     ) -> RowResolution:
         """Resolve rows after payload validation using the dictionary at their frame.
 
@@ -488,11 +558,24 @@ class TermDictionary:
         rows = []
         accepted = []
         findings = set()
+        outcomes = []
         for source in batch.rows:
-            row, problem = self._row(source, hidden_before, in_doubt)
+            row, problem, referenced = self._row(
+                source, hidden_before, in_doubt, forward
+            )
             if row is not None:
                 rows.append(row)
                 accepted.append(source)
+                outcomes.append("by_reference" if referenced else "folded")
+            else:
+                # A row that names an unreadable term is held; a row over a term of
+                # status `by_reference` is by_reference (P7 3.8); any other is dropped.
+                if referenced:
+                    outcomes.append("by_reference")
+                else:
+                    outcomes.append("held" if problem == "opaque_term" else "dropped")
             if problem is not None:
                 findings.add(problem)
-        return RowResolution(tuple(rows), frozenset(findings), tuple(accepted))
+        return RowResolution(
+            tuple(rows), frozenset(findings), tuple(accepted), tuple(outcomes)
+        )

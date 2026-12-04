@@ -1,0 +1,549 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+"""The work budget: its worked examples, its corpus vectors and its two evaluations.
+
+The reference evaluation is the reader that debits as it goes and stops at the first
+debit its credit cannot cover. The other is `first_refusal`, which finds that debit from
+the prefix sums of the complete ledger of an unlimited read. They must agree on the
+refusal, the resource and the stage, for every credit at a boundary of the ledger.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from collections.abc import Iterator
+from dataclasses import replace
+from io import BytesIO
+from pathlib import Path
+
+import cbor2
+import pytest
+
+import gts.v2.content as content_module
+import gts.v2.sealed as sealed_module
+import gts.v2.signatures as signatures_module
+from gts.v2._conversion_output import ConversionCapacity
+from gts.v2.access import Access
+from gts.v2.budget import (
+    CANCELLED_ENCODING,
+    CRYPTOGRAPHIC,
+    LABELLING,
+    UINT_MAX,
+    BudgetExhausted,
+    BudgetRefusal,
+    Cancelled,
+    Debit,
+    WorkBudget,
+    first_refusal,
+    sort_charge,
+)
+from gts.v2.content import ContentCapacity, ContentRead, read_content
+from gts.v2.conversion import convert
+from gts.v2.header import decode_header
+from gts.v2.read_result import ReadDeclaration, encode_read_result, read_result
+from gts.v2.sealed import (
+    RecipientKey,
+    SealingInput,
+    SealingInputRefused,
+    SegmentKey,
+)
+from gts.v2.signatures import HeldKey
+from gts.v2.stream import StreamPoint, stream_point
+from gts.v2.typed_file import CompleteVisibility, FileResult
+
+_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "gen_work_budget_vectors.py"
+sys.path.insert(0, str(_SCRIPT.parent))  # the script imports its sibling helper
+_spec = importlib.util.spec_from_file_location("gen_work_budget_vectors", _SCRIPT)
+assert _spec is not None and _spec.loader is not None
+gen = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gen)
+
+_CORPUS = gen.CORPUS
+_NO_KEYS = ((), ())
+
+
+def test_one_sort_of_five_keys_is_charged_ninety() -> None:
+    assert sort_charge([8, 24, 40, 40, 88]) == 90
+
+
+def test_the_sealed_worked_example_debits_match_the_worked_table() -> None:
+    """The worked example's debits, from the production read of its corpus file."""
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    ledger = gen._ledger(raw, _keys(case), _readers(case), _sealing(case))
+    assert [(d.stage, d.units) for d in ledger] == [
+        (9, 254),
+        (9, 312),
+        (9, 10),
+        (9, 68),
+        (1, 38),
+        (2, 22),
+        (5, 68),
+        (5, 68),
+    ]
+    assert first_refusal(ledger, (UINT_MAX, 840)) is None
+    assert first_refusal(ledger, (UINT_MAX, 839)) == BudgetRefusal(CRYPTOGRAPHIC, 5)
+
+
+@pytest.mark.parametrize(
+    ("credit", "stage", "provider"),
+    [(681, 1, "Suite"), (703, 2, "_derive"), (703, 2, "AESGCMSIV")],
+)
+def test_a_short_credit_stops_before_the_sealing_provider(
+    credit: int, stage: int, provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail(f"stage {stage} called {provider} before admission")
+
+    monkeypatch.setattr(sealed_module, provider, unexpected)
+    stopped = read_content(
+        raw,
+        ContentCapacity(cryptographic_units=credit),
+        trusted_keys=_keys(case)[0],
+        held_keys=_keys(case)[1],
+        sealing_input=_sealing(case),
+    )
+    assert stopped == BudgetRefusal(CRYPTOGRAPHIC, stage)
+
+
+def test_a_wrong_recipient_identifier_is_refused_before_the_file() -> None:
+    """P8 4.4: an invalid sealing input ends the read before any byte of the file."""
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    (recipient,) = _sealing(case).recipient_keys
+    wrong = SealingInput(
+        recipient_keys=(replace(recipient, recipient_key_id=bytes(32)),)
+    )
+    with pytest.raises(SealingInputRefused) as refused:
+        read_content(raw, ContentCapacity(), sealing_input=wrong)
+    assert (refused.value.reason, refused.value.index) == ("recipient_key_mismatch", 0)
+
+
+def test_a_sealed_frame_read_without_its_key_is_opaque_and_counted() -> None:
+    """P8 7.2 and 3.6: a keyless reader leaves the sealed frame opaque and unopened."""
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    result = read_content(raw, ContentCapacity())
+    assert result.opaque_reasons[(0, 2)] == "missing_key"
+    assert result.visibility.unopened_sealed == 1
+
+
+def test_a_credit_is_debited_before_the_operation_and_never_below_zero() -> None:
+    budget = WorkBudget(5, 0)
+    budget.debit(LABELLING, 3, "a", 5)
+    assert budget.remaining == [0, 0]
+    with pytest.raises(Exception, match="labelling credit at stage 4"):
+        budget.debit(LABELLING, 4, "b", 1)
+    assert budget.remaining == [0, 0]
+
+
+_READ_NAMES = (
+    "read__budget__one-quad",
+    "read__budget__signature",
+    "read__budget__signatures-repeated",
+    "read__budget__cancelled",
+    "read__budget__sealed-example",
+    "read__budget__guaranteed-quads",
+    "read__labelling__limit",
+)
+
+
+def _keys(case: dict):
+    declared = case.get("read", {})
+    return (
+        tuple(bytes.fromhex(key) for key in declared.get("trusted_keys", [])),
+        tuple(
+            gen.HeldKey(bytes.fromhex(k), a, bytes.fromhex(p))
+            for k, a, p in declared.get("held_keys", [])
+        ),
+    )
+
+
+def _sealing(case: dict) -> SealingInput | None:
+    declared = case.get("read", {}).get("sealing_input")
+    if declared is None:
+        return None
+    return SealingInput(
+        segment_keys=tuple(
+            SegmentKey(bytes.fromhex(k), bytes.fromhex(s))
+            for k, s in declared["segment_keys"]
+        ),
+        recipient_keys=tuple(
+            RecipientKey(
+                entry["suite"],
+                bytes.fromhex(entry["recipient_key_id"]),
+                bytes.fromhex(entry["seed"]),
+            )
+            for entry in declared["recipient_keys"]
+        ),
+    )
+
+
+def _case_of(name: str, label: str) -> dict:
+    document = json.loads((_CORPUS / "P7" / f"{name}.json").read_text(encoding="utf-8"))
+    return next(case for case in document["cases"] if case["label"] == label)
+
+
+def _read_pairs(part: str, names: tuple[str, ...]):
+    for name in names:
+        document = json.loads(
+            (_CORPUS / part / f"{name}.json").read_text(encoding="utf-8")
+        )
+        for case in document["cases"]:
+            yield pytest.param(part, case, id=f"{name}:{case['label']}")
+
+
+@pytest.mark.parametrize(
+    "part, case",
+    [
+        *_read_pairs("P7", _READ_NAMES),
+        *_read_pairs(
+            "P3", ("labelling-limit-guaranteed", "labelling-limit-not-guaranteed")
+        ),
+    ],
+)
+def test_a_vector_read_stops_or_returns_as_recorded(part: str, case: dict) -> None:
+    raw = (_CORPUS / part / case["input_file"]).read_bytes()
+    capacity = case["capacity"]
+    credits = (capacity["labelling_units"], capacity["cryptographic_units"])
+    signalled = "signal" in case.get("read", {})
+    stop, result = gen._read(
+        raw,
+        credits,
+        _keys(case),
+        readers=_readers(case),
+        signalled=signalled,
+        sealing=_sealing(case),
+    )
+    if "read_stopped" in case:
+        assert stop.hex() == case["read_stopped"]
+        assert not signalled or stop == CANCELLED_ENCODING
+    else:
+        assert stop == b""
+        assert result is not None
+        if part == "P7" and case["input_file"].startswith("read__budget__"):
+            assert result.hex() == case["read_result"]
+
+
+@pytest.mark.parametrize(
+    "stem", ["convert__capacity", "convert__compaction-stop-labelling"]
+)
+def test_a_conversion_stops_at_the_stage_of_its_debit(stem: str) -> None:
+    document = json.loads((_CORPUS / "P9" / f"{stem}.json").read_text(encoding="utf-8"))
+    stages = set()
+    for case in document["cases"]:
+        raw = (_CORPUS / "P9" / case["input_file"]).read_bytes()
+        outcome = convert(
+            lambda raw=raw: raw,
+            ConversionCapacity(labelling_units=case["capacity"]["labelling_units"]),
+        )
+        (entry,) = case["result"]["conversions"]
+        assert isinstance(outcome, BudgetRefusal)
+        assert outcome.encode().hex() == entry["read_stopped"]
+        stages.add(outcome.stage)
+    assert stages == {7, 8}
+
+
+def _boundaries(ledger: list[Debit], resource: int, limit: int | None = None):
+    total = 0
+    points = {0}
+    for debit in ledger:
+        if debit.resource != resource:
+            continue
+        points.update((total, total + debit.units - 1, total + debit.units))
+        total += debit.units
+    ordered = sorted(p for p in points if p >= 0)
+    if limit is None or len(ordered) <= limit:
+        return ordered
+    step = len(ordered) // limit + 1
+    return ordered[::step] + ordered[-3:]
+
+
+@pytest.mark.parametrize(
+    "part, name",
+    [
+        ("P7", "read__budget__one-quad"),
+        ("P7", "read__budget__signature"),
+        ("P7", "read__budget__signatures-repeated"),
+        ("P3", "labelling-limit-guaranteed"),
+    ],
+)
+def test_the_reference_and_the_ledger_evaluation_agree_at_every_boundary(
+    part: str, name: str
+) -> None:
+    document = json.loads((_CORPUS / part / f"{name}.json").read_text(encoding="utf-8"))
+    case = document["cases"][-1]
+    raw = (_CORPUS / part / case["input_file"]).read_bytes()
+    keys = _keys(case)
+    ledger = gen._ledger(raw, keys, _readers(case))
+    for resource in (LABELLING, CRYPTOGRAPHIC):
+        for credit in _boundaries(ledger, resource):
+            credits = (
+                (credit, UINT_MAX) if resource == LABELLING else (UINT_MAX, credit)
+            )
+            stop, _ = gen._read(raw, credits, keys, readers=_readers(case))
+            expected = first_refusal(ledger, credits)
+            assert (expected.encode() if expected else b"") == stop, (resource, credit)
+
+
+def _readers(case: dict) -> int:
+    record = case.get("read_result")
+    return cbor2.loads(bytes.fromhex(record))[0] if record else 2
+
+
+def test_the_not_guaranteed_graph_stops_at_sampled_boundaries_as_its_ledger_says() -> (
+    None
+):
+    document = json.loads(
+        (_CORPUS / "P3" / "labelling-limit-not-guaranteed.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    case = document["cases"][-1]
+    raw = (_CORPUS / "P3" / case["input_file"]).read_bytes()
+    ledger = gen._ledger(raw, _NO_KEYS, 1)
+    for credit in _boundaries(ledger, LABELLING, limit=24):
+        stop, _ = gen._read(raw, (credit, UINT_MAX), _NO_KEYS, readers=1)
+        expected = first_refusal(ledger, (credit, UINT_MAX))
+        assert (expected.encode() if expected else b"") == stop, credit
+
+
+def test_the_twin_lowering_case_reads_at_each_of_its_credits_as_it_states() -> None:
+    document = json.loads(
+        (_CORPUS / "P3" / "lowering-twins-one-component.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    (case,) = document["cases"]
+    raw = (_CORPUS / "P3" / case["input_file"]).read_bytes()
+    readers = _readers(case)
+    outcomes = case["result"]["reads_by_labelling_units"]
+    assert {c["labelling_units"] for c in case["capacities_read"]} == {
+        int(credit) for credit in outcomes
+    }
+    for credit, outcome in outcomes.items():
+        stop, _ = gen._read(raw, (int(credit), UINT_MAX), _NO_KEYS, readers=readers)
+        assert gen._outcome(stop) == outcome, credit
+    stop, result = gen._read(raw, (UINT_MAX, UINT_MAX), _NO_KEYS, readers=readers)
+    assert stop == b"" and result is not None
+    assert result.hex() == case["read_result"]
+
+
+@pytest.fixture
+def file_reads(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    """Record each start of the file stage of `read_content`, then let it run."""
+    started: list[bytes] = []
+    original = content_module.read_wire
+
+    def recording(data: bytes, **options: object):
+        started.append(data)
+        return original(data, **options)
+
+    monkeypatch.setattr(content_module, "read_wire", recording)
+    return started
+
+
+def _held_key() -> HeldKey:
+    document = json.loads(
+        (_CORPUS / "P7" / "read__budget__signature.json").read_text(encoding="utf-8")
+    )
+    (held,) = document["cases"][0]["read"]["held_keys"]
+    return HeldKey(bytes.fromhex(held[0]), held[1], bytes.fromhex(held[2]))
+
+
+def test_whole_read_labels_both_segments_and_the_file_before_signatures() -> None:
+    root = _CORPUS / "P7"
+    raw = (root / "read__budget__one-quad.bin").read_bytes() + (
+        root / "read__budget__signature.bin"
+    ).read_bytes()
+    for credit, refusal in (
+        (55, BudgetRefusal(LABELLING, 3)),
+        (64, BudgetRefusal(LABELLING, 4)),
+        (143, BudgetRefusal(CRYPTOGRAPHIC, 5)),
+    ):
+        capacity = ContentCapacity(labelling_units=credit, cryptographic_units=566)
+        assert read_content(raw, capacity, held_keys=[_held_key()]) == refusal
+
+
+def test_forward_checks_a_signed_keys_frame_before_the_next_sealed_opening() -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    stream = BytesIO(raw)
+    cbor2.load(stream)
+    start = stream.tell()
+    keys_frame = cbor2.load(stream)
+    trusted, held = _keys(case)
+    signing = gen.FixtureCompositeKey(b"A" * 32 + b"B" * 32)
+    header_id = decode_header(raw).identifier
+    assert header_id is not None
+    subject = gen.signature_message(2, held[0].key_id, header_id, keys_frame[9])
+    keys_frame[-1] = [[2, held[0].key_id, signing.sign(subject)]]
+    raw = raw[:start] + cbor2.dumps(keys_frame) + stream.read()
+    for access, stage in ((Access.WHOLE, 1), (Access.FORWARD, 5)):
+        capacity = ContentCapacity(access=access, cryptographic_units=644)
+        assert read_content(
+            raw,
+            capacity,
+            trusted_keys=trusted,
+            held_keys=held,
+            sealing_input=_sealing(case),
+        ) == BudgetRefusal(CRYPTOGRAPHIC, stage)
+
+
+def test_the_key_inputs_are_charged_before_the_first_file_byte(
+    file_reads: list[bytes],
+) -> None:
+    raw = (_CORPUS / "P7" / "read__budget__signature.bin").read_bytes()
+    stopped = read_content(
+        raw,
+        ContentCapacity(cryptographic_units=565),
+        held_keys=[_held_key()],
+    )
+    assert stopped == BudgetRefusal(CRYPTOGRAPHIC, 9)
+    assert file_reads == []
+
+
+@pytest.mark.parametrize(
+    "entry_point", ["whole", "encode", "forward_empty", "forward_open", "forward_end"]
+)
+def test_tag_9_refuses_the_first_offered_key_before_asking_for_another_or_reading(
+    entry_point: str,
+    file_reads: list[bytes],
+) -> None:
+    def offered() -> Iterator[bytes]:
+        yield bytes(32)
+        pytest.fail("the read requested another key after its first refused debit")
+
+    declaration = ReadDeclaration(trusted_keys=offered())
+    capacity = ContentCapacity(cryptographic_units=5)
+    raw = b"\x83\x00"
+    if entry_point == "encode":
+        empty = FileResult((), (), None, CompleteVisibility(0), "no_commit", 0)
+        with pytest.raises(BudgetExhausted) as stopped:
+            encode_read_result(declaration, capacity, empty)
+        refusal = stopped.value.refusal
+    elif entry_point == "whole":
+        refusal = read_result(raw, capacity, declaration)
+    else:
+        refusal = stream_point(
+            raw,
+            0 if entry_point == "forward_empty" else 1,
+            end=entry_point == "forward_end",
+            capacity=replace(capacity, access=Access.FORWARD),
+            declaration=declaration,
+        )
+    assert refusal == BudgetRefusal(CRYPTOGRAPHIC, 9)
+    assert file_reads == []
+
+
+@pytest.mark.parametrize("end", [False, True])
+def test_forward_points_reuse_admitted_keys_and_only_read_the_offered_prefix(
+    end: bool,
+    file_reads: list[bytes],
+) -> None:
+    raw = (_CORPUS / "P7" / "stream-field-offsets.wrong-length.bin").read_bytes()
+    # The item starting at 120 is incomplete at the point. Both roles require a
+    # six-unit scan; the unknown algorithm has no identifier or verification charge.
+    key_id = bytes(32)
+    key = HeldKey(key_id, 42, b"")
+    budget = WorkBudget(UINT_MAX, 12, record=True)
+    point = stream_point(
+        raw,
+        121,
+        end=end,
+        capacity=ContentCapacity(access=Access.FORWARD, cryptographic_units=12),
+        declaration=ReadDeclaration(trusted_keys=iter([key_id]), held_keys=iter([key])),
+        budget=budget,
+    )
+    assert isinstance(point, StreamPoint)
+    assert point.read_result[5] == [[key_id], [[key_id, 42, b""]]]
+    assert budget.spent(CRYPTOGRAPHIC) == 12
+    assert file_reads and all(
+        raw.startswith(part) and len(part) <= 121 for part in file_reads
+    )
+
+
+class _Hostile(bytes):
+    """A key whose logical length is 2^40 and that refuses every inspection."""
+
+    def __len__(self) -> int:
+        return 1 << 40
+
+    def _refuse(self, *_: object) -> object:
+        raise AssertionError("the entry was inspected before its debit")
+
+    __iter__ = __getitem__ = __bytes__ = __hash__ = __eq__ = __buffer__ = _refuse
+
+
+@pytest.mark.parametrize("list_name", ["trusted_keys", "held_keys"])
+def test_a_hostile_large_entry_is_refused_without_encoding_or_copying_it(
+    list_name: str, file_reads: list[bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_encoding(*_: object, **__: object) -> bytes:
+        raise AssertionError("an entry was encoded to measure it")
+
+    monkeypatch.setattr(signatures_module.cbor2, "dumps", no_encoding)
+    entry = (
+        _Hostile(b"")
+        if list_name == "trusted_keys"
+        else HeldKey(bytes(32), 2, _Hostile(b""))
+    )
+    stopped = read_content(
+        b"",
+        ContentCapacity(cryptographic_units=1 << 30),
+        **{list_name: [entry]},
+    )
+    assert stopped == BudgetRefusal(CRYPTOGRAPHIC, 9)
+    assert file_reads == []
+
+
+class _Signal:
+    """A caller's signal that turns on at a chosen observation or file event."""
+
+    def __init__(self, at: int | None = None, after_file: list[bytes] | None = None):
+        self.at = at
+        self.after_file = after_file
+        self.observations = 0
+
+    def __call__(self) -> bool:
+        self.observations += 1
+        if self.after_file is not None:
+            return bool(self.after_file)
+        return self.at is not None and self.observations >= self.at
+
+
+def _read_signalled(raw: bytes, signal: _Signal) -> ContentRead | Cancelled:
+    budget = WorkBudget(UINT_MAX, UINT_MAX, cancelled=signal, record=True)
+    return read_content(raw, ContentCapacity(), budget=budget)
+
+
+def test_a_signal_before_tag_9_ends_the_read_before_the_file(
+    file_reads: list[bytes],
+) -> None:
+    assert _read_signalled(b"", _Signal(at=1)) == Cancelled()
+    assert file_reads == []
+
+
+def test_a_signal_at_the_boundary_after_an_empty_tag_9_ends_the_read(
+    file_reads: list[bytes],
+) -> None:
+    # Empty lists: the boundary before tag 9, the two ordering debits of zero units,
+    # then the boundary between tag 9 and the first file byte, which debits nothing.
+    assert _read_signalled(b"", _Signal(at=4)) == Cancelled()
+    assert file_reads == []
+    assert isinstance(_read_signalled(b"", _Signal()), ContentRead)
+    assert file_reads == [b""]
+
+
+def test_a_signal_at_a_stage_boundary_with_no_debit_ends_the_read(
+    file_reads: list[bytes],
+) -> None:
+    # An empty input makes no debit after tag 9; only its stage boundaries observe.
+    signal = _Signal(after_file=file_reads)
+    assert _read_signalled(b"", signal) == Cancelled()
+    assert file_reads == [b""]

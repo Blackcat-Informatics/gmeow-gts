@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
+from .budget import WorkBudget
 from .frame import Signature
 from .link import FrameLink
 from .signatures import SignatureOutcome, SignatureVerifier
@@ -46,6 +47,7 @@ def authenticate_segment(
     opener: bytes,
     frames: Iterable[AuthenticationFrame],
     verifier: SignatureVerifier,
+    budget: WorkBudget | None = None,
 ) -> SegmentAuthentication:
     """Judge frame signatures and compute authentication in one segment.
 
@@ -53,70 +55,89 @@ def authenticate_segment(
     validity is the P5 count, root, grammar, and link verdict. Registry versions
     held here retire no hash or signature algorithm.
     """
-    signature_results = []
-    ordinary: list[tuple[AuthenticationFrame, int]] = []
-    run_ends: dict[int, int] = {}
-    run_first = 0
-    last_commit = -1
+    state = SegmentAuthenticator(opener, verifier, budget)
     for frame in frames:
+        state.observe(frame)
+    return state.finish()
+
+
+class SegmentAuthenticator:
+    """Verify frames at their P7 event and retain coverage until the segment closes."""
+
+    def __init__(
+        self, opener: bytes, verifier: SignatureVerifier, budget: WorkBudget | None
+    ) -> None:
+        self.opener = opener
+        self.verifier = verifier
+        self.budget = budget
+        self.signature_results: list[tuple[int, tuple[SignatureResult, ...]]] = []
+        self.ordinary: list[tuple[AuthenticationFrame, int]] = []
+        self.run_ends: dict[int, int] = {}
+        self.run_first = 0
+        self.last_commit = -1
+
+    def observe(self, frame: AuthenticationFrame) -> None:
         if frame.transparent:
-            continue
-        position = len(ordinary)
+            return
+        position = len(self.ordinary)
         identifier = frame.link.effective_identifier
         if identifier is None:
-            run_first = position
-            continue
+            self.run_first = position
+            return
         holds = frame.link.state != "broken"
         if frame.detached:
-            run_first = position
-        ordinary.append((frame, run_first))
+            self.run_first = position
+        self.ordinary.append((frame, self.run_first))
         results: list[SignatureResult] = []
         for signature in frame.signatures:
-            outcome = verifier.verify(signature, opener, identifier)
+            outcome = self.verifier.verify(
+                signature, self.opener, identifier, self.budget
+            )
             covered = holds and outcome.status == "valid"
-            trusted = covered and verifier.trusts(signature.key_id)
+            trusted = covered and self.verifier.trusts(signature.key_id)
             authenticated = trusted and (frame.frame_type != 14 or frame.valid_commit)
             results.append(
                 SignatureResult(
                     outcome,
                     signature.algorithm,
                     signature.key_id,
-                    run_first if covered else position,
+                    self.run_first if covered else position,
                     position + 1 if covered else position,
                     authenticated,
                 )
             )
             if authenticated:
                 if frame.frame_type == 14:
-                    last_commit = position
+                    self.last_commit = position
                 else:
-                    run_ends[run_first] = position + 1
+                    self.run_ends[self.run_first] = position + 1
         if results:
-            signature_results.append((frame.position, tuple(results)))
+            self.signature_results.append((frame.position, tuple(results)))
         if not holds:
-            run_first = position + 1
+            self.run_first = position + 1
 
-    authenticated_positions: set[int] = set()
-    counted = authenticated_frames = 0
-    for position, (frame, start) in enumerate(ordinary):
-        authenticated = frame.link.state != "broken" and (
-            position <= last_commit or position < run_ends.get(start, 0)
+    def finish(self) -> SegmentAuthentication:
+        authenticated_positions: set[int] = set()
+        counted = authenticated_frames = 0
+        for position, (frame, start) in enumerate(self.ordinary):
+            authenticated = frame.link.state != "broken" and (
+                position <= self.last_commit or position < self.run_ends.get(start, 0)
+            )
+            if authenticated:
+                authenticated_positions.add(frame.position)
+            if frame.frame_type != 15:
+                counted += 1
+                authenticated_frames += authenticated
+        authenticity: Authenticity = "unauthenticated"
+        if authenticated_frames:
+            authenticity = (
+                "authenticated"
+                if counted == authenticated_frames
+                else "partly_authenticated"
+            )
+        return SegmentAuthentication(
+            tuple(self.signature_results),
+            frozenset(authenticated_positions),
+            authenticated_frames,
+            authenticity,
         )
-        if authenticated:
-            authenticated_positions.add(frame.position)
-        if frame.frame_type != 15:
-            counted += 1
-            authenticated_frames += authenticated
-    authenticity: Authenticity = "unauthenticated"
-    if authenticated_frames:
-        authenticity = (
-            "authenticated"
-            if counted == authenticated_frames
-            else "partly_authenticated"
-        )
-    return SegmentAuthentication(
-        tuple(signature_results),
-        frozenset(authenticated_positions),
-        authenticated_frames,
-        authenticity,
-    )

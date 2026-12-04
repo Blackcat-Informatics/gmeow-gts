@@ -9,7 +9,15 @@ from typing import Literal
 from ._decode import WireError, _Decoder
 from ._parity_repair import _Patch
 from ._parity_verify import SegmentParity, check_parity
-from .frame import _PARITY, Frame, FrameError, _decode_frame_at, _frame_field_offsets
+from .frame import (
+    _PARITY,
+    _SEALED,
+    Frame,
+    FrameError,
+    _decode_frame_at,
+    _frame_field_offsets,
+    _known_frame_types,
+)
 from .framing import (
     NESTING_LIMIT,
     FramingReason,
@@ -88,6 +96,8 @@ class WireFrame:
     link: FrameLink
     payload: PayloadCheck
     detached: bool = False
+    # P8 4.3 attributes even a refused envelope to a readable key index.
+    sealed_key_index: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,13 +121,22 @@ class WireRead:
     """Generation dispatch and item observations for a whole byte input."""
 
     opening: _Opening
+    # The decoded total of the read: the inner payloads of sealed frames charge it too.
+    payload_budget: PayloadBudget
     segments: tuple[WireSegment, ...] = ()
     item_limit_offset: int | None = None
     repaired_copy: bytes | None = None
+    # The registry version the reader implements (P1 2.7). A header above it is
+    # case (b).
+    reader_registry: int = 2
     # The offset of the first byte of the item at depth `NESTING_LIMIT + 1` that
     # ended the read (P1 6.3a); the first item of the input is refused through
     # `opening.decision`.
     depth_refusal: int | None = None
+    # True even when the last allowed item ends exactly at EOF (P7 3.8).
+    item_limit_reached: bool = False
+    # First item a stream must withhold until the scan of a complete lost item settles.
+    undecided_run_from: tuple[int, int] | None = None
 
 
 @dataclass(slots=True)
@@ -233,10 +252,15 @@ class _ItemWalk:
         self._count = 0
         self._offset = 0
         self._held: deque[_Boundary] = deque()
+        self.undecided_run_from: tuple[int, int] | None = None
+
+    @property
+    def item_limit_reached(self) -> bool:
+        return self._count == self._limit
 
     @property
     def stopped_at(self) -> int | None:
-        if self._count == self._limit and self._offset < len(self._input):
+        if self.item_limit_reached and self._offset < len(self._input):
             return self._offset
         return None
 
@@ -284,6 +308,7 @@ class _ItemWalk:
         failed: _Boundary,
         *,
         parity: _ParityScanner | None = None,
+        first_held: tuple[int, int] = (0, 0),
     ) -> RecoveryResult:
         """Test the failed item's run after reaching its decision point."""
         if failed.failure is None:
@@ -293,6 +318,18 @@ class _ItemWalk:
                 limit = min(len(self._input), failed.end + RESYNC_MAX)
                 while (boundary := self._delimit(limit)) is not None:
                     self._held.append(boundary)
+            if (
+                self.undecided_run_from is None
+                and not self.item_limit_reached
+                and (
+                    after is None
+                    or after.failure == "torn_tail"
+                    or len(self._input) < failed.end + RESYNC_MAX
+                )
+            ):
+                # A prefix file can already decide this scan. Its forward listing
+                # must wait for the full run, including an item that G witnessed.
+                self.undecided_run_from = first_held
         if self._count == self._limit:
             return None
 
@@ -405,6 +442,7 @@ def _read_frame(
     segment: _Segment,
     offset: int,
     predecessor: bytes,
+    known: int,
 ) -> tuple[WireFrame, FrameLink]:
     starts = _frame_field_offsets(data, offset)
     fields = _inspect_frame_link(data, offset, starts)
@@ -429,7 +467,7 @@ def _read_frame(
     newer = segment.registry_version > 1
     envelope: Frame | FrameError
     try:
-        envelope = decoded = _decode_frame_at(data, offset, newer=newer)
+        envelope = decoded = _decode_frame_at(data, offset, newer=newer, known=known)
     except FrameError as error:
         envelope = error
         budget.segment_version = segment.registry_version
@@ -442,6 +480,14 @@ def _read_frame(
         budget.segment_version = segment.registry_version
         payload = budget.check(decoded)
         frame_type = decoded.frame_type
+    key_index = None
+    if frame_type == _SEALED and newer and known >= _SEALED:
+        content = _Decoder(data, starts[3], FrameError)
+        try:
+            if content.array():
+                key_index = content.uint()
+        except FrameError:
+            pass  # P8 8.3: an unreadable key index leaves the frame unattributed.
     frame = WireFrame(
         len(segment.items),
         frame_type,
@@ -450,8 +496,31 @@ def _read_frame(
         link,
         payload,
         detached=not fields.transparent and predecessor != segment.head,
+        sealed_key_index=key_index,
     )
     return frame, without_witness
+
+
+def _frame_fails_framing(
+    frame: WireFrame,
+    data: bytes,
+    offset: int,
+    segment_version: int,
+    reader_version: int,
+) -> bool:
+    if frame.link.state == "broken":
+        return True
+    if not isinstance(frame.envelope, FrameError):
+        return False
+    if min(segment_version, reader_version) == 1:
+        return True
+    # P1 6.7 uses only registry-1 envelope rules to recognize lost framing.
+    # A later flag rule may have hidden a failure in a subsequent common field.
+    try:
+        _decode_frame_at(data, offset, newer=True)
+    except FrameError:
+        return True
+    return False
 
 
 def read_wire(
@@ -462,7 +531,7 @@ def read_wire(
     decoded_bytes_per_frame: int,
     decoded_bytes_per_read: int,
     first_and_second: bool = True,
-    registry_version: int = 1,
+    registry_version: int = 2,
 ) -> WireRead:
     """Walk GTS v2 bytes and check openers, links, payloads and closing claims.
 
@@ -496,10 +565,15 @@ def read_wire(
     opening = _open_input(data, walk, scanner, first_and_second=first_and_second)
     if not isinstance(opening.decision, _Opener):
         return WireRead(
-            opening, item_limit_offset=0 if opening.decision == "item_count" else None
+            opening,
+            payload_budget=budget,
+            item_limit_offset=0 if opening.decision == "item_count" else None,
+            item_limit_reached=walk.item_limit_reached,
         )
 
     segments: list[WireSegment] = []
+    # A reader of registry version 2 knows the frame types above version 1 (P1 2.7).
+    known = _known_frame_types(registry_version)
     repairs: list[_Patch] = []
 
     def record_segment(complete: WireSegment) -> None:
@@ -535,11 +609,20 @@ def read_wire(
             elif segment.predecessor is not None:
                 if item.kind == "frame":
                     frame, without_witness = _read_frame(
-                        data, walk, budget, segment, item.offset, segment.predecessor
+                        data,
+                        walk,
+                        budget,
+                        segment,
+                        item.offset,
+                        segment.predecessor,
+                        known,
                     )
-                    failed = (
-                        isinstance(frame.envelope, FrameError)
-                        or frame.link.state == "broken"
+                    failed = _frame_fails_framing(
+                        frame,
+                        data,
+                        boundary.offset,
+                        segment.registry_version,
+                        registry_version,
                     )
                 else:
                     try:
@@ -551,7 +634,18 @@ def read_wire(
             start = (
                 boundary.offset if segment.pending is not None else previous.offset + 1
             )
-            recovered = walk.recover(scanner, start, boundary, parity=segment.parity)
+            recovered = walk.recover(
+                scanner,
+                start,
+                boundary,
+                parity=segment.parity,
+                first_held=(
+                    len(segments),
+                    segment.pending[0].position
+                    if segment.pending
+                    else len(segment.items),
+                ),
+            )
             if isinstance(recovered, DecodedResync):
                 segment.settle_witness(kept=False)
                 failure = _damage_before(data, boundary.offset, recovered.offset)
@@ -595,4 +689,14 @@ def read_wire(
         for patch in repairs:
             patch.apply(output)
         repaired = bytes(output)
-    return WireRead(opening, tuple(segments), walk.stopped_at, repaired, depth_refusal)
+    return WireRead(
+        opening,
+        budget,
+        tuple(segments),
+        walk.stopped_at,
+        repaired,
+        reader_registry=registry_version,
+        depth_refusal=depth_refusal,
+        item_limit_reached=walk.item_limit_reached,
+        undecided_run_from=walk.undecided_run_from,
+    )

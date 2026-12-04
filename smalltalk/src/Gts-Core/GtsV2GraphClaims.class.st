@@ -31,7 +31,7 @@ GtsV2GraphClaims >> observe: event position: position rowsDo: rows report: repor
 	(event problem isNotNil or: [ (#(linked healed) includes: event link) not or: [ bytes isNil ] ])
 		ifTrue: [ ^ self markUncompared ].
 	[ [ columns := GtsV2RdfRows decodeType: type content: event frame content bytes: bytes.
-		type = 4 ifTrue: [ GtsV2RdfRows checkAnnotations: columns identity: [ :id |
+		type = 4 ifTrue: [ GtsV2RdfRows checkAnnotations: (columns first: 4) identity: [ :id |
 			identity isComplete ifTrue: [ identity identityOf: id ] ifFalse: [ id ] ] ] ]
 		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ] ]
 		on: GtsV2EnvelopeError do: [ :error |

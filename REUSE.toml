@@ -170,3 +170,17 @@ path = [
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>"
 SPDX-License-Identifier = "MIT OR Apache-2.0 OR MulanPSL-2.0"
+
+# Labelling and read-conformance data: JSON and line-oriented case lists that the
+# engines parse exactly, so they cannot carry an inline header without changing their
+# bytes or their parsed contents.
+[[annotations]]
+path = [
+  "go/v2/labelling/testdata/reference.json",
+  "go/v2/labelling/testdata/worked_examples.json",
+  "kotlin/src/test/resources/read-conformance-cases.txt",
+  "kotlin/src/test/resources/read-conformance-exclusions.txt",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>"
+SPDX-License-Identifier = "MIT OR Apache-2.0 OR MulanPSL-2.0"
