@@ -786,8 +786,8 @@ private fun underEachEntry(frames: List<WireFrame>): Map<Int, Pair<Int, Int>> {
 private class SealedOpening(
     val header: ByteString,
     val read: SealedRead,
-    val items: List<Span>,
-    val under: Map<Int, Pair<Int, Int>>,
+    var items: List<Span>,
+    var under: Map<Int, Pair<Int, Int>>,
 ) {
     val table = ArrayList<KeyEntry>()
     val resolved = HashMap<Int, ByteArray?>()
@@ -830,7 +830,7 @@ internal class SegmentOpening private constructor(opener: ByteString, segment: W
             openerOf(segment, read.readerRegistry)?.let { SegmentOpening(it, segment, read) }
     }
 
-    private val frames = segment.frames
+    private var frames = segment.frames
     private val state = SealedOpening(opener, read, segment.items, underEachEntry(frames))
     private val sealedIndexes = HashSet<Int>()
     private val applied = LinkedHashSet<Int>()
@@ -839,6 +839,19 @@ internal class SegmentOpening private constructor(opener: ByteString, segment: W
     private val members = LinkedHashMap<Int, MemberIndex?>()
     private var ordinal = 0
     val result = OpenedSegment(inner, applied, reasons, state.findings, state.payloads, members)
+
+    /** Keep decided openings and their table when the decoded total changes the remaining wire. */
+    fun continueWith(segment: WireSegment) {
+        frames = segment.frames
+        state.items = segment.items
+        state.under = underEachEntry(frames)
+        for ((at, finding) in state.findings.withIndex()) {
+            if (finding.code != "segment_key_not_held") continue
+            val frame = frames.first { it.position == finding.position }
+            val count = state.under.getValue(checkNotNull(sealedKeyIndex(frame))).second.toULong()
+            state.findings[at] = finding.copy(count = count)
+        }
+    }
 
     fun frame(at: Int, frame: WireFrame, stopped: Boolean) {
         val position = frame.position

@@ -421,7 +421,7 @@ class ResyncScanner(private val data: WireBytes, private val budget: PayloadBudg
     fun scan(start: Long, end: Long): ResyncScan? {
         require(start >= lastStart && start <= end && end <= data.size) { "resync scan runs must start in order within the input" }
         lastStart = start
-        if (budget.totalRefused) return null
+        if (budget.refusedAtAdmission()) return null
 
         var position = maxOf(start, testedUntil)
         val searchEnd = minOf(data.size, end + RESYNC_PATTERN.size - 1)

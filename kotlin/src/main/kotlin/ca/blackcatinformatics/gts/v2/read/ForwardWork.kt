@@ -7,15 +7,58 @@ import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
 import java.util.PriorityQueue
 import java.util.TreeMap
+import java.util.TreeSet
+
+/** R7 charges in wire order. A decided forward inner is charged before the next logical boundary. */
+internal class ForwardDecoded(private val correction: DecodedCorrection? = null) {
+    private data class Charge(val through: Long, val length: ULong?, val refusal: ULong?)
+    private val charges = ArrayDeque<Charge>()
+    private var recorded = 0L
+    private var end = 0L
+    private var next = correction?.index ?: 0L
+
+    fun advanceTo(boundary: Long) {
+        end = maxOf(end, boundary)
+    }
+
+    fun correctionAtNextCharge(): DecodedCorrection? = correction?.takeIf { it.index == recorded }
+
+    fun record(length: ULong?, refusal: ULong?) {
+        if (recorded >= next) charges.addLast(Charge(end, length, refusal))
+        recorded++
+    }
+
+    fun through(boundary: Long, budget: PayloadBudget) {
+        while (charges.isNotEmpty() && charges.first().through <= boundary) {
+            val charge = charges.removeFirst()
+            val before = budget.totalDecoded
+            val sticky = budget.totalRefused
+            val refused = if (charge.length != null) budget.chargeDecoded(charge.length) else before.takeIf { sticky }
+            if (refused != charge.refusal) {
+                check(correction == null) { "forward decoded limit changed twice" }
+                throw DecodedCorrection(next, before, sticky)
+            }
+            next++
+        }
+    }
+}
+
+/** The first R7 refusal changed by preceding R11 charges. The total stays refused after this point. */
+internal class DecodedCorrection(val index: Long, val total: ULong, val sticky: Boolean) : RuntimeException(null, null, false, false)
 
 /** Immutable source offsets identify the nonce, ciphertext and encoded signature records throughout a read. */
 internal class ForwardReceipts(storedLimit: ULong, projected: List<RecoveryRun>, displaced: List<ForwardSignature>) {
     private val results = TreeMap<Long, MutableMap<Any, Any?>>()
-    // Recovery can revisit the preceding item and the lost item, then consume one resync look-ahead.
-    private val window = minOf(storedLimit, (Long.MAX_VALUE / 2 - 2 * RESYNC_MAX).toULong()).toLong() * 2 + 3L * RESYNC_MAX
+    // P7 §3.8 retains the preceding item, the lost item and a complete first successor.
+    private val window = if (storedLimit > (Long.MAX_VALUE / 3 - RESYNC_MAX).toULong()) Long.MAX_VALUE else 3 * (storedLimit.toLong() + RESYNC_MAX)
 
-    private val windows = TreeMap<Long, Long>().apply {
-        val spans = projected.map { it.start..it.lastEnd } + displaced.map { it.offset..it.through }
+    private val windows = TreeMap<Long, Long>()
+
+    init { include(projected, displaced) }
+
+    fun include(projected: List<RecoveryRun>, displaced: List<ForwardSignature>) = with(windows) {
+        val spans = entries.map { it.key..it.value } + projected.map { it.start..it.lastEnd } + displaced.map { it.offset..it.through }
+        clear()
         for (span in spans.sortedBy { it.first }) {
             val previous = lastEntry()
             if (previous != null && previous.value >= span.first) put(previous.key, maxOf(previous.value, span.last))
@@ -29,7 +72,7 @@ internal class ForwardReceipts(storedLimit: ULong, projected: List<RecoveryRun>,
 
     @Suppress("UNCHECKED_CAST")
     fun <T> at(offset: Long, input: Any, operation: () -> T): T {
-        if ((windows.floorEntry(offset)?.value ?: -1L) < offset) return operation()
+        if (offset !in results && (windows.floorEntry(offset)?.value ?: -1L) < offset) return operation()
         val entry = results.getOrPut(offset) { HashMap() }
         if (entry.containsKey(input)) return entry[input] as T
         return operation().also { entry[input] = it }
@@ -46,6 +89,48 @@ internal class ForwardSignature(
 private data class SignedSubject(val opener: ByteString, val subject: ByteString)
 
 /**
+ * With one recovered opener the inner delimitations stay in place. A paid frame can become visible at its
+ * end, gain its witness at the next end, or lose that witness when more outer items consume its slot.
+ * If a second opener can change the path, let the ordinary recovery walk decide each prefix.
+ */
+private class RecoveryChanges(data: WireBytes, val opener: Long, start: Long, last: Long) {
+    private val nested = indexOfPattern(data, RESYNC_PATTERN, opener + 1, last) >= 0
+    private val ends = TreeSet<Long>()
+    private val slots = HashSet<ULong>()
+    private var seen = start
+
+    init {
+        var offset = start
+        var slot = 0uL
+        var witness = false
+        while (!nested && offset < last) {
+            val end = try { itemEnd(data, offset, last) } catch (_: ItemFramingError) { break }
+            slot++
+            var paid = false
+            if (data.octet(offset) == 0x8b && data.octet(offset + 1) == 2) {
+                val fields = frameFieldOffsets(data, offset)
+                paid = data.octet(fields.first()) == SEALED_FRAME.toInt() || data.octet(fields[fields.lastIndex - 1]) != 0x80
+            }
+            if (paid) slots.add(slot)
+            if (paid || witness) ends.add(end)
+            witness = paid
+            offset = end
+        }
+    }
+
+    fun due(through: Long, remaining: ULong): Boolean {
+        val next = ends.higher(seen)
+        seen = through
+        return nested || (next != null && next <= through) || remaining in slots
+    }
+}
+
+internal class SegmentProgress(val opening: SegmentOpening?) {
+    var frames = 0
+    val outcomes = HashMap<Int, List<SignatureOutcome>>()
+}
+
+/**
  * R11 runs as each frame reaches the forward fold. R20 waits until every R11 operation at that logical
  * boundary has run. Only a still-replayable region shares primitive results between interpretations.
  */
@@ -58,23 +143,44 @@ internal class ForwardWork(
     wire: WireRead,
 ) {
     private val verifier = setup.verifier
-    val sealing = SealedRead(setup.budget, setup.sealing, HashMap(), wire.payloadBudget, capacity.decodedBytesPerFrame, wire.readerRegistry)
+    private var decoded = wire.payloadBudget.forwardTrace
+    val sealing = SealedRead(setup.budget, setup.sealing, HashMap(), if (decoded == null) wire.payloadBudget else PayloadBudget(capacity.storedBytesPerFrame, capacity.decodedBytesPerFrame, capacity.decodedBytesPerRead), capacity.decodedBytesPerFrame, wire.readerRegistry)
     private val runs = ArrayDeque(wire.forwardRecoveries.sortedBy { it.firstEnd })
     private class Baseline(val failed: Map<ByteString, Int>, val formed: FormedBudget, val innerDecoded: ULong)
-    private class Cursor(val remaining: Iterator<PrefixRecovery>, var next: PrefixRecovery, var baseline: Baseline? = null)
+    private class Cursor(val remaining: Iterator<PrefixRecovery>, var next: PrefixRecovery, val run: RecoveryRun) {
+        var baseline: Baseline? = null
+        var changes: RecoveryChanges? = null
+    }
     private val recoveries = PriorityQueue(compareBy<Cursor> { it.next.through }.thenBy { it.next.opener.offset })
+    private val baselines = HashMap<Pair<Long, Long>, Baseline>()
     private val displaced = ArrayDeque(wire.displacedChecks.sortedBy { it.through })
     private val pending = ArrayList<() -> Unit>()
     private var boundary = 0L
     private val budget = sealing.budget
     private val registry = wire.readerRegistry
     private val limits = WireLimits(capacity.itemsPerRead, capacity.storedBytesPerFrame, capacity.decodedBytesPerFrame, capacity.decodedBytesPerRead, true, marks)
-    private val receipts = if (runs.isEmpty() && displaced.isEmpty()) null else ForwardReceipts(capacity.storedBytesPerFrame, wire.forwardRecoveries, wire.displacedChecks)
+    private val receipts = if (decoded == null && runs.isEmpty() && displaced.isEmpty()) null else ForwardReceipts(capacity.storedBytesPerFrame, wire.forwardRecoveries, wire.displacedChecks)
 
     init {
         wire.forwardRecoveries = emptyList()
         wire.displacedChecks = emptyList()
         sealing.replay = receipts
+    }
+
+    fun continueWith(wire: WireRead, correction: DecodedCorrection) {
+        decoded = wire.payloadBudget.forwardTrace
+        sealing.payloadBudget.restore(correction.total, correction.sticky)
+        for (active in recoveries) active.baseline?.let { baselines[active.run.start to active.run.firstEnd] = it }
+        recoveries.clear()
+        runs.clear()
+        displaced.clear()
+        receipts?.include(wire.forwardRecoveries, wire.displacedChecks)
+        for (run in wire.forwardRecoveries.sortedBy { it.firstEnd }) {
+            if (run.lastEnd > boundary) runs.add(RecoveryRun(run.start, run.firstEnd, run.lastEnd, run.observations.filter { it.through > boundary }))
+        }
+        displaced.addAll(wire.displacedChecks.filter { it.through > boundary }.sortedBy { it.through })
+        wire.forwardRecoveries = emptyList()
+        wire.displacedChecks = emptyList()
     }
 
     fun afterChecks(action: () -> Unit) {
@@ -89,6 +195,7 @@ internal class ForwardWork(
     private fun enter(end: Long) {
         if (end > boundary) {
             flush()
+            decoded?.through(end, sealing.payloadBudget)
             receipts?.advance(end)
             boundary = end
         }
@@ -97,8 +204,9 @@ internal class ForwardWork(
 
     fun through(end: Long) {
         while (runs.isNotEmpty() && runs.first().firstEnd <= end) {
-            val source = runs.removeFirst().observations.iterator()
-            if (source.hasNext()) recoveries.add(Cursor(source, source.next()))
+            val run = runs.removeFirst()
+            val source = run.observations.iterator()
+            if (source.hasNext()) recoveries.add(Cursor(source, source.next(), run).also { it.baseline = baselines.remove(run.start to run.firstEnd) })
         }
         while (true) {
             val point = minOf(recoveries.peek()?.next?.through ?: Long.MAX_VALUE, displaced.firstOrNull()?.through ?: Long.MAX_VALUE)
@@ -107,7 +215,13 @@ internal class ForwardWork(
             while (recoveries.peek()?.next?.through == point) {
                 val cursor = recoveries.remove()
                 val before = cursor.baseline ?: Baseline(HashMap(sealing.failedOpenings), formed.snapshot(), sealing.innerDecoded).also { cursor.baseline = it }
-                project(cursor.next, before)
+                val observation = cursor.next
+                val opener = observation.opener.offset.toLong()
+                if (cursor.run.lastEnd > observation.through && cursor.changes?.opener != opener) {
+                    cursor.changes = RecoveryChanges(data, opener, observation.opener.nextOffset, cursor.run.lastEnd)
+                }
+                val changes = cursor.changes?.takeIf { it.opener == opener }
+                if (changes == null || changes.due(observation.through, limits.itemsPerRead - observation.count)) project(observation, before)
                 if (cursor.remaining.hasNext()) {
                     cursor.next = cursor.remaining.next()
                     recoveries.add(cursor)
@@ -136,11 +250,12 @@ internal class ForwardWork(
 
     /** Returns the already paid signature outcomes for the final coverage calculation. */
     fun readSegment(
-        scan: SegmentScan, opening: SegmentOpening?, lastCommit: Int,
-        outcomes: MutableMap<Int, List<SignatureOutcome>>,
+        scan: SegmentScan, lastCommit: Int, progress: SegmentProgress,
     ): SegmentContent {
         val segment = scan.segment
+        val opening = progress.opening
         val content = readForwardSegment(scan, formed, lastCommit, opening?.result ?: OpenedSegment()) { at, frame, stopped ->
+            if (at < progress.frames) return@readForwardSegment
             val span = segment.items[frame.position]
             val subject = frame.link.effectiveIdentifier
             val first = frame.pendingSubject
@@ -151,16 +266,18 @@ internal class ForwardWork(
                 verify(segment, frame, first)
             }
             through(decided)
+            frame.finishPayload()
             opening?.frame(at, frame, stopped)
-            if (subject != null) verify(segment, frame, subject) { outcomes[frame.position] = it }
+            if (subject != null) verify(segment, frame, subject) { progress.outcomes[frame.position] = it }
+            progress.frames++
         }
-        through(segment.endOffset)
+        through(segment.resolvedAt)
         return content
     }
 
     /** A temporary fold owns its payload, formed and failed-opening state. Only the paid cryptographic work survives. */
     private fun project(recovery: PrefixRecovery, before: Baseline) {
-        // A candidate whose charge no longer fits after previous inner payloads is absent from the prefix.
+        // Earlier decided forward frames have already charged their inner payloads at R11.
         if (recovery.allowance.chargeDecoded(before.innerDecoded) != null) return
         val wire = recoveredPrefix(data, limits, registry, recovery)
         val local = SealedRead(budget, sealing.sealing, HashMap(before.failed), wire.payloadBudget, sealing.decodedBytesPerFrame, registry)

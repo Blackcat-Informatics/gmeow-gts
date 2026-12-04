@@ -718,6 +718,15 @@ class ReadConformanceTest {
     }
 
     @Test
+    fun forwardCountsAnOpenedInnerBeforeTheNextOuterFrame() {
+        val file = "P7/read__budget__sealed-example.json"
+        val keys = cases(file).first().jsonObject.getValue("read").jsonObject
+        val input = inputBytes(file, "read__budget__sealed-example.bin").copyOf(1614)
+        val supplied = ReadInputs(heldKeys = heldKeys(keys), sealingInput = sealing(keys))
+        checkForwardDecoded(input, inputBytes("P7/read__budget__signature.json", "read__budget__signature.bin"), supplied)
+    }
+
+    @Test
     fun forwardRecoveryMatchesTheRecordedKeptPrefixBounds() {
         val file = "P7/resync-stream-prefix-bound.json"
         for (index in cases(file).indices) {
@@ -775,4 +784,50 @@ private fun movedParity(input: ByteArray, rewrite: Boolean): ByteArray {
         encodePlainFrame(anchor, PARITY, listOf(c.geometry, c.first, c.end, anchor, c.tableDigest), parity.storedPayload.bytes)
     } else input.copyOfRange(start, end)
     return input.copyOfRange(0, start) + input.copyOfRange(end, after) + moved + input.copyOfRange(after, input.size)
+}
+
+private fun checkForwardDecoded(input: ByteArray, signed: ByteArray, supplied: ReadInputs) {
+    checkDecidedInner(input, supplied)
+    checkLatchedInner(input + signed, supplied)
+    checkRecoveredInner(input, supplied)
+}
+
+private fun checkDecidedInner(input: ByteArray, supplied: ReadInputs) {
+    fun at(decoded: ULong, credit: ULong) = readTyped(input + input, ContentCapacity(access = Access.FORWARD, decodedBytesPerRead = decoded, cryptographicUnits = credit), supplied)
+    fun folds(decoded: ULong, credit: ULong) = assertIs<TypedRead.Completed>(at(decoded, credit)).file.segments.map { it.frames.last().result.fold == FoldedFrame }
+    assertEquals(listOf(true, false), folds(2802uL, 704uL))
+    assertEquals(listOf(true, false), folds(2845uL, 704uL))
+    assertEquals("83010101", java.util.HexFormat.of().formatHex(assertIs<TypedRead.Stopped>(at(2846uL, 704uL)).encoding))
+    assertEquals(listOf(true, false), folds(2846uL, 764uL))
+    assertEquals(listOf(true, true), folds(2890uL, 764uL))
+}
+
+private fun checkLatchedInner(raw: ByteArray, supplied: ReadInputs) {
+    // The inner latches the total, then the final signature list exceeds the per-frame stored limit.
+    val cap = ContentCapacity(access = Access.FORWARD, storedBytesPerFrame = 1400uL, decodedBytesPerRead = 1401uL, cryptographicUnits = 704uL)
+    val record = assertIs<TypedRead.Completed>(readTyped(raw, cap, supplied)).file
+    val refusal = record.segments.last().frames.last().findings.single { it.code == FINDING_CODES.getValue("exceeds_capacity") }
+    assertEquals(REASON_CODES.getValue("total_decoded"), refusal.reason)
+}
+
+private fun checkRecoveredInner(segment: ByteArray, supplied: ReadInputs) {
+    val absent = listOf(1)
+    val opener = listOf(5, 2, RESYNC_PATTERN.drop(4).toByteArray(), 2, 1, absent, absent, segment.size + 3, absent, emptyList<Int>())
+    val fields = CborOut.encode(opener)
+    val hash = blake3Derive("gts2 header") { it.update(fields, 0, fields.size) }
+    val recovery = CborOut.encode(opener + listOf(hash))
+    val raw = segment + CborOut.encode(recovery + segment)
+    fun at(data: ByteArray, decoded: ULong, credit: ULong) = readTyped(data, ContentCapacity(access = Access.FORWARD, storedBytesPerFrame = 4096uL, decodedBytesPerRead = decoded, cryptographicUnits = credit), supplied)
+    // The first segment spends 1401 ciphertext and keys bytes, then 44 inner bytes. Scanning costs 4096.
+    assertEquals(1, assertIs<TypedRead.Completed>(at(raw, 5540uL, 704uL)).file.segments.size)
+    assertEquals(3, assertIs<TypedRead.Completed>(at(raw, 5541uL, 704uL)).file.segments.size)
+    val wrongId = recovery.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+    val torn = segment + byteArrayOf(0x59, 0x20, 0x00) + wrongId
+    val last = assertIs<TypedRead.Completed>(at(torn, 5540uL, 704uL)).file.segments.single()
+    assertEquals(5541uL, last.findings.single { it.code == 20 && it.reason == 86 }.count)
+    // The oversized successor removes the recovered segment after its prefix was visible.
+    val displaced = raw + CborOut.encode(ByteArray(8200))
+    assertIs<TypedRead.Completed>(at(displaced, 6941uL, 704uL))
+    assertEquals("83010101", java.util.HexFormat.of().formatHex(assertIs<TypedRead.Stopped>(at(displaced, 6942uL, 704uL)).encoding))
+    assertIs<TypedRead.Completed>(at(displaced, 6942uL, 764uL))
 }

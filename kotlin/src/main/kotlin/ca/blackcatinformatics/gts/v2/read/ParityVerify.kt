@@ -134,6 +134,18 @@ private class CoveredStream {
 /** A judged span with its shard failures and the position and input offset of its parity frame. */
 private class SpanWork(val span: ParitySpan, val failures: ShardFailures, val covered: ByteArray, val position: Int, val parityOffset: Long)
 
+/** A forward fold needs future geometry before the segment's payloads are all admitted. */
+internal fun futureParity(segment: WireSegment): SegmentParity {
+    if ((segment.opener.header?.registryVersion ?: 0uL) <= 1uL) return SegmentParity()
+    val future = segment.frames.filter { frame ->
+        val envelope = frame.envelope
+        frame.frameType == PARITY && frame.link.state != LinkState.BROKEN && envelope is Frame && try {
+            readParityContent(Decoder(envelope.content.bytes, 0)).geometry > 1uL
+        } catch (_: WireError) { false }
+    }
+    return SegmentParity(futureGeometry = future.mapTo(HashSet()) { it.position })
+}
+
 /** Judges parity on the input and verifies the candidate repairs separately; a `forward` read repairs nothing (P7 3.7, R9). */
 fun checkParity(data: WireBytes, segment: WireSegment, budget: PayloadBudget, forward: Boolean = false, readerRegistry: ULong = DEFAULT_READER_REGISTRY): Pair<SegmentParity, List<ParityPatch>> {
     val findings = ArrayList<ParityFinding>()

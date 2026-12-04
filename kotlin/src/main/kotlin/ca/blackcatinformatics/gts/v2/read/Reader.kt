@@ -88,9 +88,15 @@ data class WireFrame(
     val transparent: Boolean,
     val envelope: Any,
     val link: FrameLink,
-    val payload: PayloadCheck,
+    var payload: PayloadCheck,
     val detached: Boolean = false,
 ) {
+    internal var verifyPayload: (() -> PayloadCheck)? = null
+
+    internal fun finishPayload() {
+        verifyPayload?.let { payload = it(); verifyPayload = null }
+    }
+
     /** The first subject visible without the deciding item, and when the final interpretation was established. */
     internal var pendingSubject: ByteString? = null
     internal var decidedAt: Long = 0
@@ -107,9 +113,10 @@ data class WireSegment(
     val framingFailure: Boundary?,
     val resyncRefusals: List<ResyncRefusal>,
     val parityRefusals: List<ParityRefusal>,
-    val parity: SegmentParity = SegmentParity(),
+    var parity: SegmentParity = SegmentParity(),
 ) {
     internal var firstVisibleAt: Long = 0
+    internal var resolvedAt: Long = 0
 }
 
 /**
@@ -237,6 +244,7 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
             val withoutWitness = held.second
             val original = frame
             frame = original.copy(link = withoutWitness)
+            frame.verifyPayload = original.verifyPayload
             frame.pendingSubject = original.pendingSubject
             // The broken subject was already visible at the frame end unless prefix recovery excluded it.
             frame.decidedAt = if (original.pendingSubject == withoutWitness.effectiveIdentifier) 0 else original.decidedAt
@@ -524,17 +532,26 @@ private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: P
             try {
                 decodeFrameAt(data, offset, segment.registryVersion, readerRegistry)
             } catch (error: FrameError) {
-                val payload = budget.checkInvalidEnvelope(data, starts, newer, segment.scope)
+                val check = budget.prepareInvalidEnvelope(data, starts, newer, segment.scope)
                 val frameType =
                     try {
                         Decoder(data, starts[0], ::FrameError).uint()
                     } catch (_: FrameError) {
                         null
                     }
-                return Pair(WireFrame(segment.items.size, frameType, fields.transparent, error, link, payload, detached), withoutWitness)
+                val frame = WireFrame(segment.items.size, frameType, fields.transparent, error, link, unchecked, detached)
+                return Pair(checked(frame, check), withoutWitness)
             }
-        val payload = budget.check(decoded, segment.scope)
-        return Pair(WireFrame(segment.items.size, decoded.frameType, fields.transparent, decoded, link, payload, detached), withoutWitness)
+        val frame = WireFrame(segment.items.size, decoded.frameType, fields.transparent, decoded, link, unchecked, detached)
+        return Pair(checked(frame, budget.prepare(decoded, segment.scope)), withoutWitness)
+    }
+
+    private val unchecked = PayloadCheck(PayloadState.UNCHECKED, null)
+
+    private fun checked(frame: WireFrame, verify: () -> PayloadCheck): WireFrame {
+        frame.verifyPayload = verify
+        if (budget.forwardTrace == null) frame.finishPayload()
+        return frame
     }
 }
 
@@ -564,8 +581,8 @@ fun readWire(
 }
 
 /** The wire walk retains additional logical observations only for a caller that can perform cryptographic work. */
-internal fun forwardWire(data: WireBytes, limits: WireLimits, options: ReadInputs): WireRead =
-    WireWalk(data, limits, options.registryVersion.toULong(), options.readFailure, observe = true).read(options.readers == FIRST_AND_SECOND)
+internal fun forwardWire(data: WireBytes, limits: WireLimits, options: ReadInputs, decoded: ForwardDecoded? = null): WireRead =
+    WireWalk(data, limits, options.registryVersion.toULong(), options.readFailure, observe = true).also { it.budget.forwardTrace = decoded }.read(options.readers == FIRST_AND_SECOND)
 
 /** Re-enter at the accepted resync in the original coordinate space and spend only its residual allowances. */
 internal fun recoveredPrefix(data: WireBytes, limits: WireLimits, reader: ULong, p: PrefixRecovery): WireRead =
@@ -623,9 +640,10 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
     val repairs = ArrayList<ParityPatch>()
 
     var visible = firstVisibleAt
-    fun recordSegment(complete: WireSegment) {
-        val (parity, patches) = checkParity(data, complete, budget, forward, readerRegistry)
-        segments.add(complete.copy(parity = parity).also { it.firstVisibleAt = visible })
+    fun recordSegment(complete: WireSegment, resolvedAt: Long = complete.endOffset) {
+        val (parity, patches) = if (budget.forwardTrace == null) checkParity(data, complete, budget, forward, readerRegistry)
+            else futureParity(complete) to emptyList()
+        segments.add(complete.copy(parity = parity).also { it.firstVisibleAt = visible; it.resolvedAt = resolvedAt })
         repairs.addAll(patches)
     }
 
@@ -637,6 +655,7 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
     var completed = true
     while (true) {
         val boundary = walk.take() ?: break
+        budget.forwardTrace?.advanceTo(maxOf(visible, boundary.end))
         var item: Item? = null
         var opener: Opener? = null
         var frame: WireFrame? = null
@@ -707,7 +726,7 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
                         end = failure.offset
                     }
                 }
-                recordSegment(segment.finish(data, end, failure))
+                recordSegment(segment.finish(data, end, failure), maxOf(visible, boundary.end))
                 visible = maxOf(firstVisibleAt, observations.firstOrNull { it.opener.offset == recovered.offset }?.through ?: boundary.end)
                 segment = OpenSegment(scannedOpener(recovered), data, budget, marks)
                 previous = segment.opener.item
@@ -726,7 +745,7 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
 
         segment.settleWitness(kept = true)
         if (boundary.failure != null) {
-            recordSegment(segment.finish(data, boundary.offset, boundary))
+            recordSegment(segment.finish(data, boundary.offset, boundary), maxOf(visible, boundary.end))
             completed = false
             break
         }

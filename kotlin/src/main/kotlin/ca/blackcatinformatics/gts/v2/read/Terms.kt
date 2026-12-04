@@ -198,6 +198,11 @@ class FormedBudget(private val limit: ULong) {
 
     internal fun snapshot() = FormedBudget(limit).also { it.used = used; it.refused = refused }
 
+    internal fun restore(saved: FormedBudget) {
+        used = saved.used
+        refused = saved.refused
+    }
+
     /** Charges `length` bytes to the total of the read and then to that of `scope`; a total above its limit refuses this and every later charge. */
     fun charge(length: BigInteger) {
         chargeTotal(length)
