@@ -14,6 +14,83 @@ import kotlin.test.assertTrue
 
 class FirstGenerationResultTest {
     @Test
+    fun damagedOpaqueAndSegmentHeadHaveIndependentMutableArrays() {
+        val header = Writer()
+        val frame = cborMap(text("t") to text("quads"), text("d") to cborArray(), text("prev") to bytes(header.head()), text("id") to bytes(byteArrayOf(42)))
+        val wire = header.toBytes() + encode(frame)
+        val headFirst = read(wire)
+        headFirst.segmentHeads.single()[0] = 9
+        assertEquals(42, headFirst.opaque.single().id.single().toInt())
+        val opaqueFirst = read(wire)
+        opaqueFirst.opaque.single().id[0] = 8
+        assertEquals(42, opaqueFirst.segmentHeads.single().single().toInt())
+    }
+
+    @Test
+    fun damagedIdentitiesRetainTheirBytesInLinksLayoutAndTheWholeResult() {
+        val unit = ByteArray(1 shl 18) { it.toByte() }
+        val repeats = 8192
+        val identity = CborBytes(ByteString(WireBytes.of(List(repeats) { unit } + listOf(byteArrayOf(0)))))
+        val ordinary = Writer()
+        val streamable = Writer(layout = "streamable")
+        val indexId = "61ac6098f4ffc8471f5b7f71b01d8bb35199e606d13cd5447fc959b644cc9983"
+        fun damaged(previous: ByteArray, id: CborBytes = identity) =
+            cborMap(text("t") to text("quads"), text("d") to cborArray(), text("prev") to bytes(previous), text("id") to id)
+        val index = cborMap(
+            text("t") to text("index"), text("prev") to identity, text("id") to bytes(parseHex(indexId)),
+            text("d") to cborMap(text("count") to uint(1), text("head") to identity),
+        )
+        val damagedHeader = cborMap(text("gts") to text(MAGIC), text("v") to uint(1), text("id") to identity)
+        val wire = EncodedBytes().apply {
+            write(ordinary.toBytes())
+            encodeInto(this, damaged(ordinary.head()))
+            write(streamable.toBytes())
+            encodeInto(this, damaged(streamable.head()))
+            encodeInto(this, index)
+            encodeInto(this, CborTag(SELF_DESCRIBE_TAG, damagedHeader))
+        }.finish()
+
+        val graph = read(wire)
+        assertEquals(listOf(
+            Diagnostic("DamagedFrame", "frame self-hash mismatch", 1),
+            Diagnostic("DamagedFrame", "frame self-hash mismatch", 3),
+            Diagnostic("DamagedFrame", "header self-hash mismatch", 5),
+        ), graph.diagnostics)
+        assertEquals(listOf(identity.value, identity.value), graph.storedOpaque.map { it.id })
+        assertEquals(listOf(identity.value, ByteString(parseHex(indexId)), identity.value), graph.storedHeads)
+        val layout = graph.segmentStreamable[1]
+        assertEquals(identity.value, layout.copy(tail = 2).headBytes)
+        assertEquals(1, layout.covered)
+        assertEquals(0, layout.tail)
+
+        // The independent Python GTS1 index hashes this byte string twice. Its report spelling is lowercase.
+        val hexUnit = java.util.HexFormat.of().formatHex(unit).encodeToByteArray()
+        val hexHead = WireBytes.of(List(repeats) { hexUnit } + listOf("00".encodeToByteArray()))
+        fun utf8(text: String) = WireBytes.of(text.encodeToByteArray())
+        val plainLayout = """{"claimed":false,"covered":0,"tail":0}"""
+        val summary = WireBytes.join(listOf(
+            utf8("""{"blobs":{},"diagnostics":["DamagedFrame","DamagedFrame","DamagedFrame"],"mode":"default","nquads":[],"opaque_reasons":["damaged","damaged"],""" +
+                """"profiles":["dist","dist","generic"],"quads":0,"segment_heads":[""""),
+            hexHead, utf8("""","$indexId",""""), hexHead,
+            utf8(""""],"segments":3,"streamable":[$plainLayout,{"claimed":true,"covered":1,"tail":0,"head":""""), hexHead,
+            utf8(""""},$plainLayout],"suppressions":0,"terms":0}"""),
+        ))
+        val result = readFile(wire, ContentCapacity(), ReadInputs()) as ReadOutcome.Read
+        assertReport(summary, result.fileView)
+
+        // The final octet alone invalidates both the next prev and the index head.
+        val revised = identity.value.view.patched(listOf((identity.value.view.size - 1) to byteArrayOf(1)))
+        val mismatched = EncodedBytes().apply {
+            write(streamable.toBytes())
+            encodeInto(this, damaged(streamable.head(), CborBytes(ByteString(revised))))
+            encodeInto(this, index)
+        }
+        val changed = read(mismatched.finish())
+        assertEquals(listOf("DamagedFrame", "BrokenChain", "StreamableLayoutError"), changed.diagnostics.map { it.code })
+        assertEquals(identity.value, changed.segmentStreamable.single().headBytes)
+    }
+
+    @Test
     fun unrecognizedFrameAndCodecNamesRetainWideDiagnostics() {
         val unit = ByteArray(1 shl 18) { 'x'.code.toByte() }
         val spelling = decodeText(WireBytes.of(List(8192) { unit }))

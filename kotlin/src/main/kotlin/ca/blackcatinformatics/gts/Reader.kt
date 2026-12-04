@@ -23,7 +23,7 @@ private data class PayloadError(
 private data class IndexRecord(
     val pos: Int,
     val count: Int,
-    val head: ByteArray,
+    val head: ByteString,
 )
 
 private data class BlobEvent(
@@ -339,7 +339,7 @@ private class Folder(
     private fun hIndex(payload: CborValue?, index: Int) {
         val entries = payload as? CborMap ?: return
         val count = entries.getTextKey("count").asInt()
-        val head = entries.getTextKey("head").asBytes()
+        val head = entries.byteField("head")
         if (count != null && head != null) indexRecords += IndexRecord(index, count, head)
     }
 
@@ -427,7 +427,7 @@ private class Folder(
         val recipients = (frame.getTextKey("to") as? CborArray)?.value?.filterIsInstance<CborMap>().orEmpty()
         graph.storedOpaque +=
             StoredOpaque(
-                id = (frame.getTextKey("id") as? CborBytes)?.value ?: ByteString(byteArrayOf()),
+                id = frame.byteField("id") ?: ByteString(byteArrayOf()),
                 frameType = frameType,
                 reason = CborText(reason),
                 sigStat = CborText(if (frame.getTextKey("sig") != null) "unverified" else "none"),
@@ -502,8 +502,8 @@ private fun readGraph(data: WireBytes, allowSegments: Boolean, expectedHead: Byt
     // precede, or live in another segment from, the `reifies` rows that over-bind its reifier.
     checkConflictingReifiers(out)
     if (expectedHead != null) {
-        val lastHead = out.segmentHeads.lastOrNull() ?: ByteArray(0)
-        if (!lastHead.contentEquals(expectedHead)) {
+        val lastHead = out.storedHeads.lastOrNull() ?: ByteString(byteArrayOf())
+        if (lastHead != ByteString(expectedHead)) {
             out.diagnostics += Diagnostic("TruncatedLog", "observed head does not match expected head")
         }
     }
@@ -556,6 +556,9 @@ private fun scanSegments(data: WireBytes, allowSegments: Boolean, copyBytes: Boo
     return SegmentScan(folded, torn, fatal, nextSegment)
 }
 
+/** Each bounded API field can expose a mutable array. Keep their projections independent while borrowing the wire bytes. */
+private fun CborMap.byteField(name: String): ByteString? = (getTextKey(name) as? CborBytes)?.value?.let { ByteString(it.view) }
+
 private class SegmentFold(item: CborValue, private val indexOffset: Int) {
     private val graph = Graph()
     private val header = try {
@@ -565,16 +568,16 @@ private class SegmentFold(item: CborValue, private val indexOffset: Int) {
         null
     }
     private val folder = header?.let { Folder(graph, catalogFrom(it)) }
-    private var expectedPrev = header?.getTextKey("id").asBytes() ?: ByteArray(0)
-    private val frameIds = mutableListOf<ByteArray>()
+    private var expectedPrev = header?.byteField("id") ?: ByteString(byteArrayOf())
+    private val frameIds = mutableListOf<ByteString>()
 
     init {
         if (header != null) checkHeader(header)
     }
 
     private fun checkHeader(header: CborMap) {
-        val storedHeaderId = header.getTextKey("id").asBytes()
-        if (storedHeaderId == null || !storedHeaderId.contentEquals(headerId(header))) {
+        val storedHeaderId = header.byteField("id")
+        if (storedHeaderId == null || storedHeaderId != ByteString(headerId(header))) {
             graph.diagnostics += Diagnostic("DamagedFrame", "header self-hash mismatch", indexOffset)
         }
         if (header.getTextKey("gts").knownText(MAGIC) == null || header.getTextKey("v").asInt() != VERSION) {
@@ -592,26 +595,26 @@ private class SegmentFold(item: CborValue, private val indexOffset: Int) {
         val frame = item as? CborMap
         if (frame == null) {
             folder.diag("DamagedFrame", "frame is not a map", absIndex)
-            frameIds += ByteArray(0)
+            frameIds += ByteString(byteArrayOf())
             return
         }
-        val storedId = frame.getTextKey("id").asBytes()
-        val computed = contentId(frame)
-        if (storedId == null || !storedId.contentEquals(computed)) {
+        val storedId = frame.byteField("id")
+        val computed = ByteString(contentId(frame))
+        if (storedId != computed) {
             folder.diag("DamagedFrame", "frame self-hash mismatch", absIndex)
             folder.opaque(frame, frame.getTextKey("t") as? CborText ?: CborText(""), "damaged")
             expectedPrev = storedId ?: computed
             frameIds += expectedPrev
             return
         }
-        val prev = frame.getTextKey("prev").asBytes()
-        if (prev == null || !prev.contentEquals(expectedPrev)) folder.diag("BrokenChain", "prev does not match", absIndex)
+        val prev = frame.byteField("prev")
+        if (prev != expectedPrev) folder.diag("BrokenChain", "prev does not match", absIndex)
         expectedPrev = computed
         frameIds += expectedPrev
         frame.getTextKey("sig")?.let { sig ->
             graph.signatures +=
                 Signature(
-                    frameId = computed,
+                    frameId = computed.bytes,
                     kid = "",
                     status = if (sig is CborBytes) "unverified" else "invalid",
                     envelope = (sig as? CborBytes)?.value,
@@ -622,7 +625,7 @@ private class SegmentFold(item: CborValue, private val indexOffset: Int) {
 
     fun finish(): Graph {
         if (header == null || folder == null) return graph
-        graph.segmentHeads += expectedPrev
+        graph.storedHeads += expectedPrev
         graph.snapshotMeta()
         graph.profileTexts += header.getTextKey("prof") as? CborText ?: CborText("generic")
         graph.segmentStreamable += layoutCheck(graph, header, folder, frameIds, indexOffset)
@@ -634,7 +637,7 @@ private fun layoutCheck(
     graph: Graph,
     header: CborMap,
     folder: Folder,
-    frameIds: List<ByteArray>,
+    frameIds: List<ByteString>,
     indexOffset: Int,
 ): StreamableInfo {
     val claimed = header.getTextKey("layout").knownText("streamable") != null
@@ -651,7 +654,7 @@ private fun layoutCheck(
     val last = folder.indexRecords.last()
     val relPos = last.pos - indexOffset
     val tail = total - relPos
-    if (last.count != relPos - 1 || last.count < 1 || !frameIds[last.count - 1].contentEquals(last.head)) {
+    if (last.count != relPos - 1 || last.count < 1 || frameIds[last.count - 1] != last.head) {
         graph.diagnostics +=
             Diagnostic(
                 "StreamableLayoutError",
@@ -670,7 +673,7 @@ private fun layoutCheck(
                 )
         }
     }
-    return StreamableInfo(true, last.count, tail, last.head)
+    return StreamableInfo.indexed(last.count, tail, last.head)
 }
 
 private fun isHeaderItem(item: CborValue): Boolean {
@@ -866,7 +869,7 @@ private fun unionSegments(segments: List<Graph>): Graph {
         unioner.out.storedOpaque += segment.storedOpaque
         unioner.out.signatures += segment.signatures
         unioner.out.diagnostics += segment.diagnostics
-        unioner.out.segmentHeads += segment.segmentHeads
+        unioner.out.storedHeads += segment.storedHeads
         unioner.out.profileTexts += segment.profileTexts
         unioner.out.segmentStreamable += segment.segmentStreamable
     }
