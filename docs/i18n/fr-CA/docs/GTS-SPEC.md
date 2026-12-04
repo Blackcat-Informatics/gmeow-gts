@@ -36,7 +36,7 @@ certification et le renouvellement.
 - [P7 — Lecture et conformité](../../../v2/P7.md)
 - [P8 — Scellement](../../../v2/P8.md)
 - [P9 — Conversion](../../../v2/P9.md)
-- [P10 — Instantanés interrogeables](../../../v2/P10.md)
+- [P10 — Instantanés interrogeables](../../../v2/P10.md) Les statistiques de planification et les bornes de comptage progressives portent sur les graphes de l’instantané sélectionné.
 - [P11 — Certification des octets et renouvellement des preuves](../../../v2/P11.md)
 - [L1 — Étiquetage canonique des nœuds anonymes](../../../v2/L1.md)
 

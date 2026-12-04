@@ -93,8 +93,8 @@ func TestCompositeCraftedFilesAreDerivedFromTheWriter(t *testing.T) {
 	})
 	t.Run("composite-halves-two-keys.bin", func(t *testing.T) {
 		// The ML-DSA half is the honest one. The Ed25519 half is that of the composite signature
-		// of the same subject by a second composite key, of seed 80 repeated 32 times then a0
-		// repeated 32 times (input), which the writer signs over the honest blob.
+		// on the same frame by a second composite key. Its key ID changes the P6 subject.
+		// Its seed is 80 repeated 32 times followed by a0 repeated 32 times (input).
 		otherSeed := append(bytes.Repeat([]byte{0x80}, 32), bytes.Repeat([]byte{0xa0}, 32)...)
 		other, err := NewDeterministicCompositeKey(otherSeed)
 		if err != nil {

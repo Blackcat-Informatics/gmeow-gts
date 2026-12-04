@@ -17,11 +17,14 @@ import hashlib
 import json
 import re
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
 import cbor2
 
+import gen_snapshot_vectors as dataset
+from gen_native_snapshot_vectors import ORDERS, prefix_page
 from gts.v2.frame import decode_frame
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -520,6 +523,112 @@ def build_fence(skew: str) -> tuple[bytes, dict[str, object]]:
         "manifest_decoded": manifest.decoded,
         "manifest_digest": manifest.digest.hex(),
     }
+
+
+def scoped_counts() -> tuple[bytes, bytes, dict]:
+    """Publish independently fetchable count levels beside an inline native layout."""
+    source_bytes = dataset.build_source(
+        [
+            ("a", "p", "z", None),
+            ("b", "q", ("typed", "blue"), None),
+            ("a", "q", "z", "g"),
+            ("b", "p", "z", "g"),
+        ],
+        ["empty"],
+    )
+    selected = dataset.read_source(source_bytes)
+    terms = set(selected.empty_graphs)
+    for subject, predicate, obj, graph in selected.quads:
+        terms.update((subject, predicate, obj))
+        if len(graph) == 2:
+            terms.add(graph[1])
+    dictionary = sorted(terms, key=dataset.term_key)
+    ranks = {term: i for i, term in enumerate(dictionary, 1)}
+    rows = [
+        (ranks[s], ranks[p], ranks[o], ranks[g[1]] if len(g) == 2 else 0)
+        for s, p, o, g in selected.quads
+    ]
+    q = ranks[dataset.iri("q")]
+    graph_counts = Counter(row[3] for row in rows if row[3] != 0)
+    graph_counts.update({ranks[g]: 0 for g in selected.empty_graphs})
+    families = [[0, [3, dictionary]], [1, [3, sorted(graph_counts.items())]]]
+    orders = list(range(1, 5))
+    for code in orders:
+        keys = sorted(tuple(row[i] for i in ORDERS[code]) for row in rows)
+        families.append([1 + code, [3, prefix_page(keys)]])
+
+    features = [[1, q], [2, 1], [2, 2]]
+    scopes = [[0], [1, 0], *([1, g] for g in sorted(graph_counts))]
+    arena = Arena()
+    roots = []
+    for kind in (3, 4):
+        found = []
+        for scope in scopes:
+            scoped = sorted(
+                (g, s, p, o) for s, p, o, g in rows if scope == [0] or g == scope[1]
+            )
+            total = len(scoped)
+            # Each summary level has its own located block.
+            sizes = [min(1, total)] if kind == 3 else sorted({min(1, total), total})
+            levels = []
+            for seen in sizes:
+                predicates = Counter(row[2] for row in scoped[:seen])
+                tags = Counter(dictionary[row[3] - 1][0] for row in scoped[:seen])
+                levels.append(
+                    (seen, arena.put(["hits", [predicates[q], tags[1], tags[2]]]))
+                )
+            found.append((scope, total, levels))
+        root_start = arena.end
+        entries = [
+            [
+                scope,
+                total,
+                features,
+                [[seen, loc.record(root_start)] for seen, loc in levels],
+            ]
+            for scope, total, levels in found
+        ]
+        roots.append(arena.put(["counts", kind, 1, orders, entries]))
+    leaf = arena.end
+    page = arena.put(
+        [
+            TAG_DESCRIPTORS,
+            0,
+            [
+                [primary_key(3, 1), [2, 3, [1, 4, 5], roots[0].record(leaf)]],
+                [primary_key(4, 1), [2, 4, [4, 5], roots[1].record(leaf)]],
+            ],
+        ]
+    )
+    manifest = arena.put(
+        [
+            0,
+            1,
+            selected.dataset_digest,
+            len(dictionary),
+            len(rows),
+            len(graph_counts),
+            families,
+            [0, page.record(arena.end)],
+        ]
+    )
+    case = {
+        "segment": "scoped-counts.bin",
+        "source": "counts-source.bin",
+        "source_state": selected.state.hex(),
+        "dataset": selected.dataset_digest.hex(),
+        "variant": 1,
+        "audience": 1,
+        "manifest_offset": manifest.start,
+        "manifest_length": manifest.encoded,
+        "manifest_decoded": manifest.decoded,
+        "manifest_digest": manifest.digest.hex(),
+        "predicate": q,
+        "estimated_candidate_graphs": [ranks[dataset.iri("g")]],
+        "matching_graphs": [0, ranks[dataset.iri("g")]],
+        "whole_predicate_intervals": [[0, 3], [2, 2]],
+    }
+    return source_bytes, bytes(arena.data), case
 
 
 POSTINGS_KEY = [SECONDARY, 3, 2, 1]
@@ -1339,6 +1448,12 @@ def main() -> None:
         variants = doc["variants"]
         assert isinstance(variants, list)
         variants.append({"segment": name, **info, "segment_bytes": len(segment)})
+    source, segment, counts = scoped_counts()
+    (OUT / counts["source"]).write_bytes(source)
+    (OUT / counts["segment"]).write_bytes(segment)
+    variants = doc["variants"]
+    assert isinstance(variants, list)
+    variants.append(counts)
     (OUT / "cases.json").write_text(
         json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8"
     )

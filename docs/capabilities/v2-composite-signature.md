@@ -26,7 +26,7 @@ depends:
 
 ## Purpose
 
-A composite signature joins a post-quantum half and a classical half over one subject. A verifier accepts the composite only when both halves hold for the key that the signature names, so a half taken from another signature cannot make a composite valid.
+A composite signature joins a post-quantum half and a classical half over one subject. A verifier accepts it only when both halves verify for the named composite key and that subject.
 
 ## Contract
 
@@ -36,7 +36,7 @@ A composite signature joins a post-quantum half and a classical half over one su
 Signature code 1 is malformed even in a segment that declares a newer registry.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::retired_signature_code_is_malformed_even_in_a_newer_registry -->
 
-**Halves are bound to one key and one subject.** The halves of two valid composite signatures over one subject, once swapped, do not verify. The classical half refuses the composite first, so the signature is invalid with the reason `composite_classical_failed`. An unswapped composite of the same key and subject is valid.
+**Halves are bound to one key and one subject.** Substituting the Ed25519 half from a signature made with a different key or over a different subject gives `composite_classical_failed`.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half -->
 
 **Classical half first.** The classical half over the representative of the subject is judged before the post-quantum half. A composite whose two halves both fail is `composite_classical_failed`, and so is a composite whose classical half fails for any reason the strict classical check names.
@@ -51,7 +51,7 @@ Pass the input and the held keys to `gmeow_gts::v2::reader::read_wire_with_keys`
 
 ## Examples
 
-Two signers sign one subject. The post-quantum half of the first signer joined to the classical half of the second signer is invalid under the key of the first signer, with the classical reason, while the first signer's own two halves are valid.
+Two signers sign the same frame with distinct composite keys. Each P6 subject includes its signer's key identifier. Joining the first signer's post-quantum half to the second signer's classical half fails the classical check under the first key.
 
 **Signature records are ordered by their first 3373 value octets.** A difference at octet 3373 decides the order of two records of one signer. Records whose values agree over the first 3373 octets have equal order keys, so a frame that holds them is malformed as `unordered_or_repeated`, whatever follows octet 3373.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_frame::signature_order_includes_only_the_first_3373_value_octets -->
@@ -66,11 +66,11 @@ Two signers sign one subject. The post-quantum half of the first signer joined t
 
 ## Explanation
 
-Checking the classical half first and requiring both halves keeps the composite as strong as the stronger of its two algorithms, and keeps a splice of two valid signatures from verifying.
+Forging a signature on a new subject requires passing both component checks under the named key and the binding assumptions of P6 §8. Two valid signatures from the same key over the same subject can exchange halves and still verify for that subject. [P6 §8](../v2/P6.md)
 
 ## Verification
 
-A vector test reads the `composite-halves` vectors, in which the halves of two valid composites over one subject are swapped, and checks the invalid status and the classical reason. A vector test reads a composite signature with only the Ed25519 half of its key held and checks the unverified status and the `key_not_held` reason. A frame test reads the `sig-order-prefix` vectors at octets 3373 and 3374, and a vector test reads the algorithm and key cases with their lengths.
+The `composite-halves-two-keys` and `composite-halves-two-subjects` vectors substitute an Ed25519 half from another key or subject. The verifier reports `invalid` with the classical reason in each case. A vector test reads a composite signature with only the Ed25519 half of its key held and checks the unverified status and the `key_not_held` reason. A frame test reads the `sig-order-prefix` vectors at octets 3373 and 3374, and a vector test reads the algorithm and key cases with their lengths.
 
 <!-- raf:generated:verification-matrix -->
 | Item | Kind | Section |

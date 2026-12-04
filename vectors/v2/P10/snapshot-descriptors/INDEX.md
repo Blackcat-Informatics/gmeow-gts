@@ -15,8 +15,8 @@ result, the query and the expected outcome. The byte vectors are in `physical/`.
 | `core-empty-is-absent` | `absent` | a complete core scan with no row is `absent` (QS-9) |
 | `required-withheld-incomplete` | `incomplete` | a withheld extent of a required descriptor is incomplete, not the core result (QS-14) |
 | `accelerator-withheld-falls-back` | `exact` | a withheld extent of an optional accelerator falls back to the core scan (QS-14) |
-| `reserved-kind-3-unsupported-advisory` | `exact` | kind 3 is reserved and unsupported (QS-14) |
-| `reserved-kind-4-required-unsupported` | `unsupported` | kind 4 is reserved; a required descriptor of it blocks its class (QS-14) |
+| `unknown-revision-kind-3-unsupported-advisory` | `exact` | the reader does not implement the statistics revision (QS-14) |
+| `unknown-revision-kind-4-required-unsupported` | `unsupported` | a required summary revision that the reader does not implement blocks its class (QS-14) |
 | `required-discovery-without-certification-incomplete` | `incomplete` | a required invocation without certificate or local verification is incomplete (QS-11, QS-14) |
 | `required-discovery-empty-class-core-result` | `exact` | a required invocation whose certified discovery finds nothing returns the core result |
 | `required-unverified-candidate-only` | `exact` | an unverified well-formed required descriptor is candidate-only and does not block the class (QS-15) |
@@ -31,6 +31,8 @@ result, the query and the expected outcome. The byte vectors are in `physical/`.
 | `verified-exclusion-used` | `exact` | a verified exclusion agrees with the core scan and prunes its candidates |
 | `attested-exclusion-used` | `exact` | a scoped attestation that covers the law is accepted (QS-15) |
 | `approximate-candidates-cannot-exclude` | `exact` | candidates that miss r2 do not remove it (QS-15) |
+| `count-bound-of-another-state` | `incomplete` | the foreign bound cannot refine the current count |
+| `estimate-cannot-claim-exclusion` | `unsupported` | the catalog coverage contradicts the statistics revision |
 | `planner-estimate-no-exclusion` | `exact` | an estimate of zero rows does not exclude the row the core returns (QS-15) |
 | `partial-core-no-exact` | `incomplete` | a partial core scan is incomplete when nothing verified decides it |
 | `partial-core-disabled` | `incomplete` | the same partial case without the accelerator has the same status (QS-14, QS-15) |
@@ -45,12 +47,11 @@ result, the query and the expected outcome. The byte vectors are in `physical/`.
 | `release-card-matching-verified` | `exact` | a card for this binding lists a descriptor that is then verified (QS-13) |
 
 `python/tests/test_snapshot_descriptors.py` evaluates each logical case and checks each accelerator pair. Every case names its
-invocation: core-only, accelerator or required. The cases for the coverage rules of the reserved kinds 3 and 4 model a reader
-that implements an extension revision, and are not payload vectors.
+invocation: core-only, accelerator or required. Statistics and summary cases exercise revision 1 and the required and advisory rules for unknown revisions.
 
 ## Byte vectors
 
-Each segment in `physical/` is written by the publication arena: the header, one label descriptor (kind 1), one postings
+The catalog packing and routing variants in `physical/` share this construction: the header, one label descriptor (kind 1), one postings
 descriptor (kind 2), a paged catalog of role-2 pages (body tag 4) and an eight-field manifest whose families are the six
 core families of the native tiny dataset. Each frame names the identifier before it. `physical/cases.json` gives the
 manifest locator of each segment and the expected results.
@@ -119,8 +120,7 @@ rule. The catalog and payload checks of the test reader are validators in `pytho
 `witnesses.json`. `python/tests/test_snapshot_descriptor_corpus.py` reads them through the paged catalog and checks the cases, and
 `python/tests/test_snapshot_descriptor_vectors.py` checks the pins, costs and the height rule.
 
-This corpus does not define kinds 3 and 4, a paged payload for a projection that exceeds one block, or the
-graph-summary requirements.
+The scoped-count publication carries statistics and progressive summaries over four source quads in the default and a named graph, plus an explicitly empty named graph. The reader checks the pinned source and native GSPO rows, reads independently located levels, and derives their predicate and object-tag counts. The first predicate estimate misses one matching graph. The complete core scan finds both. The whole-scope interval narrows from [0, 3] to [2, 2]. A stale binding and a statistics descriptor claiming exclusion fail the logical acceptance checks.
 
 ## Unexercised requirements
 
@@ -131,12 +131,11 @@ conformance rests on them.
   byte vector holds an unparsable payload. A payload pin that fails is covered by the altered-block test.
 - That a detached assertion covers the coverage law of the descriptor. The logical cases take the result of that check as
   an input.
-- The nesting rule is checked on a depth number. No payload holds nested located references.
+- The depth-three refusal uses a supplied depth. The scoped-count corpus follows a root-to-detail reference to read a bounded level.
 - The derivation of the kind 1 entries and the kind 2 postings from a selected projection, with its label predicate and graph
   scope, and their comparison with a payload. The witnesses derive the lists from lexical inputs, and the one label payload
   and the one postings payload of the segments hold subject numbers that no projection supplies. A certificate for the
   catalog is a test input, not a certificate over a projection.
 - The test reader does not implement the postings descriptor.
-- Kinds 3 and 4: P10 reserves them and defines no payload grammar or coverage law.
 - Paged payloads. Revision 1 of kinds 1 and 2 is one block, so no vector holds a projection that exceeds a block, and the
   corpus makes no claim about one.

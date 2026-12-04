@@ -415,13 +415,15 @@ archive from a file system.
 
 Custody events. A custody chain is more than commits. Each transfer is an event, stated in RDF, that names: the evidence (a
 term bound to its bytes); the custodian who gives and the one who receives; the event or checkpoint accepted before it; the act
-and the time claimed; the signatures or receipts expected for it. The format has no timestamp; a time is a claim of the signer.
+and the time claimed; the signatures or receipts expected for it. The event time in the RDF is the signer's claim.
+An archival timestamp establishes that the certified evidence existed by the timestamp's generation time. [P11 §3](P11.md#3-trusted-time-and-continuity)
 
 What a signature shows. The profile `evidence` shows that every commit of a segment carries a signature of the pinned algorithm
 by some key that the reader trusts (`PF-evidence`, "Checks", WHAT THE CHECKS ESTABLISH). A signature that passes shows that the
 holder of a trusted key signed a commit over those frames. It does not show which key signed a commit when it was written: a
-signature list is outside every identifier, so the holder of one trusted key can add its signature to every earlier commit and
-remove the others, and no check fails. It does not show that the intended recipient accepted custody, that an object changed
+P1 omits the signature list from the frame identifier. The holder of one trusted key can sign earlier commits and
+remove the other signatures while still satisfying the profile. A P11 certification detects such a rewrite in its covered prefix.
+The profile does not show that the intended recipient accepted custody, that an object changed
 hands, or that the commit shown is the latest: a rollback to an earlier valid commit is not detected from the file
 (`P5`, "What a commit does not show"). The application requires the role of each party of an event among the authenticating
 signatures, and compares the head with a checkpoint held outside the file where "latest" matters. In both contracts below the
