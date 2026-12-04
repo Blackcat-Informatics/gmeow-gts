@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2LabellingSource,
 	#superclass : #GtsV2ReadLabellingSource,
-	#instVars : [ 'report', 'content', 'work', 'capacity', 'usedWeight', 'weightRefused', 'outcomes', 'meters', 'canonical' ],
+	#instVars : [ 'report', 'content', 'work', 'capacity', 'usedWeight', 'weightRefused', 'outcomes', 'meters' ],
 	#category : #'Gts-Core'
 }
 
@@ -32,7 +32,6 @@ GtsV2LabellingSource >> setReport: aWireFindings work: aWorkBudget capacity: aRe
 	weightRefused := false.
 	outcomes := Dictionary new.
 	meters := Dictionary new.
-	canonical := OrderedCollection new.
 	^ self
 ]
 
@@ -117,17 +116,8 @@ GtsV2LabellingSource >> outcomeOf: foldBlock key: key stage: stage [
 ]
 
 { #category : #canonical }
-GtsV2LabellingSource >> deferCanonicalOfSegment: ordinal [
-	"The canonical check of a segment ran the labelling of its own fold, so its run is debited again at stage 6 in the closing phase of the read (P7 2.2). A segment whose fold was refused has no run to debit."
-	(meters includesKey: ordinal) ifTrue: [ canonical add: ordinal ]
-]
-
-{ #category : #canonical }
-GtsV2LabellingSource >> flushCanonical [
-	"Debit the deferred canonical-check runs in segment order, each as the cached debits of its own fold's run."
-	| pending |
-	pending := canonical.
-	canonical := OrderedCollection new.
-	pending do: [ :ordinal |
-		(GtsV2LabellingMeter budget: work stage: 6) replay: (meters at: ordinal) entries ]
+GtsV2LabellingSource >> debitCanonicalOfSegment: ordinal [
+	"R22 replays this segment's own-fold labelling before the closing phase of the next segment."
+	meters at: ordinal ifPresent: [ :meter |
+		(GtsV2LabellingMeter budget: work stage: 6) replay: meter entries ]
 ]
