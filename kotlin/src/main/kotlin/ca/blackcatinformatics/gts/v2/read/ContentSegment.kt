@@ -99,17 +99,19 @@ fun rawCritical(data: WireBytes, segment: WireSegment, wireFrame: WireFrame): Bo
 
 /** The signatures of an ordinary frame that the stored-size capacity admits; P6 judges them even if another field is invalid. */
 fun readSignatures(data: WireBytes, segment: WireSegment, frame: WireFrame, storedLimit: ULong, readerRegistry: ULong): List<Signature>? {
+    return signaturesAt(data, segment.items[frame.position].offset, frame, storedLimit, checkNotNull(segment.opener.header).registryVersion > readerRegistry)
+}
+
+internal fun signaturesAt(data: WireBytes, offset: Long, frame: WireFrame, storedLimit: ULong, newer: Boolean): List<Signature>? {
     if (frame.transparent || frame.link.effectiveIdentifier == null) return null
     val envelope = frame.envelope
-    if (envelope is Frame) {
-        return if (envelope.encodedSignaturesSize.toULong() <= storedLimit) envelope.signatures else null
-    }
-    val starts = frameFieldOffsets(data, segment.items[frame.position].offset)
+    if (envelope is Frame) return if (envelope.encodedSignaturesSize.toULong() <= storedLimit) envelope.signatures else null
+    val starts = frameFieldOffsets(data, offset)
     val start = starts[starts.size - 2]
     val end = starts[starts.size - 1]
     if ((end - start).toULong() > storedLimit) return null
     return try {
-        decodeSignatures(Decoder(data, start, ::FrameError), checkNotNull(segment.opener.header).registryVersion > readerRegistry)
+        decodeSignatures(Decoder(data, start, ::FrameError), newer)
     } catch (_: FrameError) {
         null
     }
@@ -220,6 +222,11 @@ class SegmentScan(
 fun readSegmentContent(scan: SegmentScan, formed: FormedBudget, lastCommit: Int, opened: OpenedSegment): SegmentContent =
     SegmentReader(scan, formed, lastCommit, opened).read()
 
+internal fun readForwardSegment(
+    scan: SegmentScan, formed: FormedBudget, lastCommit: Int, opened: OpenedSegment,
+    beforeFrame: (Int, WireFrame, Boolean) -> Unit,
+): SegmentContent = SegmentReader(scan, formed, lastCommit, opened).read(beforeFrame)
+
 private class SegmentReader(
     private val scan: SegmentScan,
     formed: FormedBudget,
@@ -256,11 +263,12 @@ private class SegmentReader(
         applies.getOrPut(position) { LinkedHashSet() }.add(reason)
     }
 
-    fun read(): SegmentContent {
+    fun read(beforeFrame: ((Int, WireFrame, Boolean) -> Unit)? = null): SegmentContent {
         if (sealedSegment && segment.opener.header?.canonical != null) {
             findings.add(ContentFinding(ordinal, 0, "malformed_value", "forbidden_combination"))
         }
-        for (listed in segment.frames) {
+        for ((at, listed) in segment.frames.withIndex()) {
+            beforeFrame?.invoke(at, listed, stopped)
             // An opened sealed frame is folded as its inner frame at its position (P8 6.7).
             frame(opened.inner[listed.position] ?: listed)
         }

@@ -55,21 +55,49 @@ class PayloadBudget(
     private val decodedBytesPerFrame: ULong,
     private val decodedBytesPerRead: ULong,
 ) {
+    internal var forwardTrace: ForwardDecoded? = null
     var totalDecoded = 0uL
         private set
 
     var totalRefused = false
         private set
 
+    internal fun snapshot() = PayloadBudget(storedBytesPerFrame, decodedBytesPerFrame, decodedBytesPerRead).also {
+        it.totalDecoded = totalDecoded
+        it.totalRefused = totalRefused
+    }
+
+    internal fun restore(total: ULong, sticky: Boolean) {
+        totalDecoded = total
+        totalRefused = sticky
+    }
+
+    private fun restoreWireCursor() {
+        forwardTrace?.correctionAtNextCharge()?.let {
+            totalDecoded = it.total
+            totalRefused = it.sticky
+        }
+    }
+
+    /** A latched total also decides frames or candidates that would otherwise bypass their byte charge. */
+    internal fun refusedAtAdmission(): Boolean {
+        restoreWireCursor()
+        forwardTrace?.record(null, totalDecoded.takeIf { totalRefused })
+        return totalRefused
+    }
+
     /** Charges work against the read total or returns the refused count. */
     fun chargeDecoded(length: ULong): ULong? {
+        restoreWireCursor()
         val overflow = UINT_MAX - totalDecoded < length
         val total = if (overflow) UINT_MAX else totalDecoded + length
         if (totalRefused || overflow || total > decodedBytesPerRead) {
             totalRefused = true
+            forwardTrace?.record(length, total)
             return total
         }
         totalDecoded = total
+        forwardTrace?.record(length, null)
         return null
     }
 
@@ -80,7 +108,9 @@ class PayloadBudget(
      * Checks a frame whose payload fields have passed envelope validation. `scope` is the budget of the limits of an
      * honoured `hostile` mark over the frames of the scope of the frame (P7 2.1), or null.
      */
-    fun check(frame: Frame, scope: PayloadBudget? = null): PayloadCheck = checkFields(frame.payloadFields(), frame.checkStorage(), frame, scope)
+    fun check(frame: Frame, scope: PayloadBudget? = null): PayloadCheck = prepare(frame, scope)()
+
+    internal fun prepare(frame: Frame, scope: PayloadBudget?): () -> PayloadCheck = prepareFields(frame.payloadFields(), frame.checkStorage(), frame, scope)
 
     /** Requires a matching stored check before charging a repair's payload. */
     fun recheck(frame: Frame): Boolean {
@@ -90,13 +120,18 @@ class PayloadBudget(
         return checked.state == PayloadState.VERIFIED || (frame.storage is CompressedStorage && checked.state == PayloadState.UNCHECKED)
     }
 
-    fun checkInvalidEnvelope(data: WireBytes, starts: List<Long>, newer: Boolean, scope: PayloadBudget? = null): PayloadCheck {
+    internal fun prepareInvalidEnvelope(data: WireBytes, starts: List<Long>, newer: Boolean, scope: PayloadBudget?): () -> PayloadCheck {
         val (fields, stored) = readPayloadFields(data, starts, newer)
-        if (fields == null) return PayloadCheck(PayloadState.DAMAGED, stored)
-        val result = checkFields(fields, storageMatches(fields.storage, fields.storedPayload.view), scope = scope)
-        if (result.reason == PayloadReason.CODEC_CONSTRAINT) return PayloadCheck(result.state, result.storedMatches)
-        return result
+        if (fields == null) return { PayloadCheck(PayloadState.DAMAGED, stored) }
+        val check = prepareFields(fields, storageMatches(fields.storage, fields.storedPayload.view), null, scope)
+        return {
+            val result = check()
+            if (result.reason == PayloadReason.CODEC_CONSTRAINT) PayloadCheck(result.state, result.storedMatches) else result
+        }
     }
+
+    fun checkInvalidEnvelope(data: WireBytes, starts: List<Long>, newer: Boolean, scope: PayloadBudget? = null): PayloadCheck =
+        prepareInvalidEnvelope(data, starts, newer, scope)()
 
     /**
      * The stored size, the decoded size and the total, in that order: the refusal of a frame that exceeds this budget, or
@@ -104,7 +139,7 @@ class PayloadBudget(
      */
     private fun admit(frame: PayloadFields, stored: Boolean?): PayloadCheck? {
         val length = frame.decodedLength
-        if (!totalRefused) {
+        if (!refusedAtAdmission()) {
             frame.oversizedElement(storedBytesPerFrame)?.let { size ->
                 return PayloadCheck(PayloadState.UNCHECKED, stored, PayloadReason.STORED_SIZE, size)
             }
@@ -119,10 +154,17 @@ class PayloadBudget(
      * kept over the frames of the scope alone: a frame that `scope` refuses is `unchecked` as a capacity refusal is, and
      * stays in the total of the read (P7 2.1).
      */
-    fun checkFields(frame: PayloadFields, stored: Boolean?, whole: Frame? = null, scope: PayloadBudget? = null): PayloadCheck {
+    fun checkFields(frame: PayloadFields, stored: Boolean?, whole: Frame? = null, scope: PayloadBudget? = null): PayloadCheck =
+        prepareFields(frame, stored, whole, scope)()
+
+    private fun prepareFields(frame: PayloadFields, stored: Boolean?, whole: Frame?, scope: PayloadBudget?): () -> PayloadCheck {
+        val refused = admit(frame, stored) ?: scope?.admit(frame, stored)
+        if (refused != null) return { refused }
+        return { verifyFields(frame, stored, whole) }
+    }
+
+    private fun verifyFields(frame: PayloadFields, stored: Boolean?, whole: Frame?): PayloadCheck {
         val length = frame.decodedLength
-        admit(frame, stored)?.let { return it }
-        scope?.admit(frame, stored)?.let { return it }
         val payload = frame.storedPayload.view
         val storage = frame.storage
         val decoded = if (storage == null || whole?.frameType == 18uL) {
