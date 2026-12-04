@@ -219,7 +219,7 @@ GtsV2CanonicalCheck >> recordRefsOf: records [
 			ifTrue: [ refs add: leaf ]
 			ifFalse: [
 				| term |
-				term := records groundTerms at: leaf second + 1.
+				term := records termAt: leaf.
 				term first = #gtriple ifTrue: [ pending add: term second; add: term third; add: term fourth ] ] ].
 	^ refs
 ]

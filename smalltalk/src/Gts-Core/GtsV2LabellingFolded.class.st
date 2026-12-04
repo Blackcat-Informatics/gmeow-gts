@@ -144,16 +144,23 @@ GtsV2LabellingFolded >> suppressionBody: entry [
 { #category : #parts }
 GtsV2LabellingFolded >> partsOf: field do: aBlock [
 	"The parts of a record body in wire order: { #head. n } for an array, { #slot. pooled term } for a term, and the integers, texts and byte strings. A ground term expands to its pair or its triple (P3 6.4)."
-	| ground |
-	field isArray ifFalse: [ ^ aBlock value: field ].
-	(field notEmpty and: [ field first == #slot ]) ifTrue: [
-		field second isInteger ifTrue: [ ^ aBlock value: field ].
-		ground := records groundTerms at: field second second + 1.
-		^ ground first = #pair
-			ifTrue: [ self partsOf: { 2. ground second. ground third } do: aBlock ]
-			ifFalse: [ self partsOf: { 3. { #slot. ground second }. { #slot. ground third }. { #slot. ground fourth } } do: aBlock ] ].
-	aBlock value: { #head. field size }.
-	field do: [ :child | self partsOf: child do: aBlock ]
+	| pending |
+	pending := OrderedCollection with: field.
+	[ pending isNotEmpty ] whileTrue: [
+		| part |
+		part := pending removeLast.
+		((part isArray and: [ part notEmpty and: [ part first == #slot ] ]) and: [ part second isInteger not ])
+			ifTrue: [
+				| ground |
+				ground := records termAt: part second.
+				part := ground first = #pair
+					ifTrue: [ { 2. ground second. ground third } ]
+					ifFalse: [ { 3. { #slot. ground second }. { #slot. ground third }. { #slot. ground fourth } } ] ].
+		(part isArray and: [ part isEmpty or: [ part first ~~ #slot ] ])
+			ifTrue: [
+				aBlock value: { #head. part size }.
+				part reverseDo: [ :child | pending add: child ] ]
+			ifFalse: [ aBlock value: part ] ]
 ]
 
 { #category : #weighing }
