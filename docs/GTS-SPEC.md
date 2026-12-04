@@ -23,7 +23,8 @@ where possible, the smallest input and the two outcomes. [GTS issue tracker](htt
 
 P7 records separate labelling and cryptographic credits in the eleven-field read capacity.
 Zero credit admits zero-cost work. A positive debit exceeding the remaining credit stops the
-read before the operation. P11 bounds certification and archival renewal separately.
+read before the operation. A forward reader verifies a pending signature against the stored identifier and charges a second
+verification if healing changes the signed subject. Repeated observations reuse each result. P11 bounds certification and archival renewal separately.
 
 Ordinary v2 signatures require the ML-DSA-65 and Ed25519 composite. P11 adds optional
 certification of an exact byte prefix. An archival renewal checks fresh revocation evidence
