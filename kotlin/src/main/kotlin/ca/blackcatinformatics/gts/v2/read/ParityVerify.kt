@@ -10,6 +10,12 @@ import java.io.ByteArrayOutputStream
 
 private const val SHARD_DIGEST_SIZE = 16
 
+/** P5 section 6.3 includes opaque items and damaged regions in the covered stream. */
+internal fun Span.inParityStream(frame: WireFrame?): Boolean {
+    val kind = (this as? Item)?.kind
+    return frame?.transparent != true && kind != ItemKind.OFFSETS && kind != ItemKind.LOCATOR
+}
+
 /** The result of judging a parity frame: a usable span or a finding. */
 sealed interface ParityJudgement
 
@@ -203,7 +209,7 @@ fun checkParity(data: WireBytes, segment: WireSegment, budget: PayloadBudget, fo
             }
         }
 
-        if ((frame != null && frame.transparent) || (span is Item && (span.kind == ItemKind.OFFSETS || span.kind == ItemKind.LOCATOR))) continue
+        if (!span.inParityStream(frame)) continue
         stream.starts.add(stream.end)
         stream.offsets.add(span.offset)
         stream.lengths.add(span.end - span.offset)
