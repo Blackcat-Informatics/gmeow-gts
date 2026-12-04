@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import cbor2
 
 from ._decode import WireError
+from ._stream_profile import STREAM_PROFILE
 from .content import ContentFinding, ContentRead
 from .frame import FrameError
 from .items import DamagedRegion, Item
@@ -195,6 +196,15 @@ class FindingRecord:
     # The step of the P7 procedure that produced the finding (P7 1.4, ORDER).
     step: int = 0
 
+    def encoded_subject(self) -> list[object] | None:
+        """Return the P2 subject, including the optional check of a profile."""
+        if self.subject is None:
+            return None
+        if self.subject[0] == _SUBJECT_PROFILE:
+            check = [2, self.subject[2]] if len(self.subject) == 3 else [1]
+            return [_SUBJECT_PROFILE, self.subject[1], check]
+        return list(self.subject)
+
 
 # The step of the procedure of P7 section 3 that produces each finding code. A code
 # that several steps produce takes the step of its commonest producer here, and the
@@ -279,7 +289,7 @@ def sort_findings(records: Iterable[FindingRecord]) -> tuple[FindingRecord, ...]
             [
                 record.code,
                 [1] if record.reason is None else [2, record.reason],
-                [1] if record.subject is None else [2, list(record.subject)],
+                [1] if record.subject is None else [2, record.encoded_subject()],
                 [1] if record.position is None else [2, record.position],
                 [1] if record.offset is None else [2, record.offset],
                 [1] if record.length is None else [2, record.length],
@@ -307,9 +317,8 @@ def _subject(
 ) -> tuple[int, ...] | None:
     """Return the typed subject of a finding whose subject this reader states.
 
-    Frame-type subjects come from the frame at the finding's position, and the
-    profile subject from the header of its segment. Other subjects (codec, item
-    kind, the profile's check) are not yet stated, so their findings carry none.
+    Derive a frame-type subject from its position or a profile from its header
+    when the content check has supplied no explicit subject.
     """
     if read is None or segment is None:
         return None
@@ -598,8 +607,8 @@ def segment_findings(read: ContentRead, segment: int) -> tuple[FindingRecord, ..
         judged
         and not isinstance(opener, WireError)
         and opener.header.profile is not None
+        and not (opener.header.profile == STREAM_PROFILE and read.stream_checks)
     ):
-        # The reader implements no profile, so every declared profile is not checked.
         found.append(
             FindingRecord(
                 FINDING_CODES["profile_not_checked"],

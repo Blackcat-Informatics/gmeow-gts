@@ -159,19 +159,11 @@ def _frame(frame: FrameResult, findings: tuple[FindingRecord, ...]) -> list[obje
     ]
 
 
-def _subject(subject: tuple[int, ...]) -> list[object]:
-    """Return a P2 `subject_kind`; a profile subject carries `check` `absent`."""
-    tag = subject[0]
-    if tag == 4:
-        return [4, subject[1], [1]]
-    return [tag, subject[1]]
-
-
 def _finding(finding: FindingRecord) -> list[object]:
     return [
         finding.code,
         _option(finding.reason),
-        _option(None if finding.subject is None else _subject(finding.subject)),
+        _option(finding.encoded_subject()),
         _option(finding.position),
         _option(finding.offset),
         _option(finding.length),
