@@ -3,11 +3,6 @@
 
 package v2
 
-import (
-	"cmp"
-	"slices"
-)
-
 // FindingCode is a value of finding_code (P2, with P8 section 3.4 for the sealing
 // codes).
 type FindingCode uint64
@@ -47,9 +42,3 @@ type Finding struct {
 }
 
 func uintPointer(value uint64) *uint64 { return &value }
-
-// sortFindings orders the findings of one frame by code, keeping the order of equal
-// codes (P7 section 1.4).
-func sortFindings(findings []Finding) {
-	slices.SortStableFunc(findings, func(a, b Finding) int { return cmp.Compare(a.Code, b.Code) })
-}

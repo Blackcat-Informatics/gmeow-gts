@@ -53,9 +53,6 @@ type labelState struct {
 	// canonical is the canonical_result of each segment whose own fold was read;
 	// each eligible check replays the own fold ledger in segment order.
 	canonical map[int]*canonicalOutcome
-	// visibility is the visibility of the fold of the file, set when the read made an
-	// own fold of its segments (P7 section 1.3).
-	visible *Visibility
 }
 
 // stopOf is the *ReadStopped that an error of a labelling run carries, when it is one.

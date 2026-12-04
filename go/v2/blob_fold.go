@@ -151,11 +151,10 @@ type valueSelection struct {
 
 // blobRead collects P4 data with one rebuild budget over all segments of a read.
 type blobRead struct {
-	budget      rebuildBudget
-	values      map[valueKey]*valueCandidates
-	refused     map[blobLocation]refusedUnits
-	stateEnd    map[blobLocation]stateEnd
-	stateScopes int
+	budget   rebuildBudget
+	values   map[valueKey]*valueCandidates
+	refused  map[blobLocation]refusedUnits
+	stateEnd map[blobLocation]stateEnd
 }
 
 type refusedUnits struct {
