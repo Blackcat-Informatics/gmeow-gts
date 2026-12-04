@@ -1381,7 +1381,7 @@ fn a_known_registry_rejects_a_mixed_list_before_verification() {
                 frame.envelope.as_ref().unwrap_err().reason,
                 MalformedReason::UnregisteredValue
             );
-            assert!(frame.signatures.is_empty());
+            assert_eq!(frame.signatures, []);
         }
     }
 }
