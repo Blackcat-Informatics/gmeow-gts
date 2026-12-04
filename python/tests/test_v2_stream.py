@@ -137,6 +137,52 @@ def test_forward_results_follow_prefix_recovery_and_rebuild_rules(
         assert hashlib.sha256(encoded).hexdigest() == point["result_sha256"]
 
 
+def test_oversized_successor_preserves_the_original_walk_and_charge_order() -> None:
+    document = json.loads((_VECTORS / "resync-stream-prefix-bound.json").read_bytes())
+    for case in document["cases"]:
+        if not case["label"].startswith("successor-"):
+            continue
+        expected = bytes.fromhex(case["read_result"])
+        readers, registry, *_ = cbor2.loads(expected)
+        declaration = ReadDeclaration(readers=readers, registry_version=registry)
+        limits = dict(case["capacity"])
+        capacity = ContentCapacity(
+            access=Access[limits.pop("access").upper()], **limits
+        )
+        data = (_VECTORS / case["input_file"]).read_bytes()
+        got = read_result(data, capacity, declaration)
+        assert cbor2.dumps(got, canonical=True) == expected, case["label"]
+        for point in case.get("stream_points", ()):
+            observed = stream_point(
+                data,
+                point["at"],
+                end=point["end"],
+                capacity=capacity,
+                declaration=declaration,
+            )
+            assert isinstance(observed, StreamPoint)
+            assert observed.listing == point["listing"]
+            encoded = cbor2.dumps(observed.read_result, canonical=True)
+            assert hashlib.sha256(encoded).hexdigest() == point["result_sha256"]
+
+
+@pytest.mark.parametrize("distance", [4160, 4161])
+def test_impossible_successor_head_decides_the_open_stream(distance: int) -> None:
+    first = (_VECTORS.parent / "P1/resync-first-item-fails.forward.bin").read_bytes()
+    # The invalid simple value is not known until its argument has arrived.
+    following = b"\x9f" + cbor2.dumps(bytes(distance - 6)) + b"\xf8\x00"
+    assert len(following) == distance
+    data = first + following + bytes(4096)
+    capacity = ContentCapacity(access=Access.FORWARD, stored_bytes_per_frame=64)
+    declaration = ReadDeclaration(readers=1, registry_version=1)
+    expected = read_result(data, capacity, declaration)
+    observed = stream_point(
+        data, len(data), end=False, capacity=capacity, declaration=declaration
+    )
+    assert isinstance(observed, StreamPoint)
+    assert observed.read_result == expected
+
+
 def test_item_limit_and_later_opener_decide_keys_at_their_boundaries() -> None:
     raw = (_VECTORS / "stream-keys-pending.pending-then-decided.bin").read_bytes()
     capacity = ContentCapacity(access=Access.FORWARD)
