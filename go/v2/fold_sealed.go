@@ -7,8 +7,7 @@ import "slices"
 
 // futureGeometry reports whether the parity frame at position of the segment has a
 // geometry that this reader does not know.
-func (b *resultBuild) futureGeometry(ordinal, position int) bool {
-	frame := b.wire.Segments[ordinal].Items[position].Frame
+func futureGeometry(frame *Frame, registry, reader uint64) bool {
 	if frame == nil || frame.Type != parityType {
 		return false
 	}
@@ -17,7 +16,7 @@ func (b *resultBuild) futureGeometry(ordinal, position int) bool {
 		return false
 	}
 	geometry, reason := uintValue(fields.next())
-	return reason == "" && geometry > 1 && b.wire.Segments[ordinal].Opener.Registry > b.registry
+	return reason == "" && geometry > 1 && registry > reader
 }
 
 // openedSealed is what the opening of segment index gave to the content phase (seal_open.go):

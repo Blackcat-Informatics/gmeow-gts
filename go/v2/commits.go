@@ -36,33 +36,62 @@ func (s Segment) CheckCommits() CommitSummary {
 	if s.Opener.ID == nil {
 		return summary
 	}
-	var prefix prefixRange
-	prefix.push(*s.Opener.ID)
+	progress := newCommitProgress(*s.Opener.ID)
 	for i, item := range s.Items {
-		frame := item.Frame
-		if frame == nil {
-			continue
+		check, valid := progress.observe(i, item)
+		if check.CountMismatch || check.RootMismatch {
+			summary.Mismatches = append(summary.Mismatches, check)
 		}
-		if frame.Type == indexType {
-			summary.HasIndex = true
-		} else if frame.EffectiveID != nil {
-			summary.TailFrames++
-		}
-		if frame.Type == commitType && frame.Malformed == "" && frame.contentWithinCapacity {
-			check := prefix.checkCommit(item.Offset, frame.Content)
-			if check.CountMismatch || check.RootMismatch {
-				summary.Mismatches = append(summary.Mismatches, check)
-			} else if frame.Link == Linked || frame.Link == Healed {
-				summary.CommittedFrames = prefix.count
-				summary.ValidCommits = append(summary.ValidCommits, i)
-				summary.TailFrames = 0
-			}
-		}
-		if frame.EffectiveID != nil {
-			prefix.push(*frame.EffectiveID)
+		if valid {
+			summary.ValidCommits = append(summary.ValidCommits, i)
 		}
 	}
+	summary.HasIndex, summary.CommittedFrames, summary.TailFrames = progress.hasIndex, progress.committed, progress.tailCount
 	return summary
+}
+
+// commitProgress checks a commit against the range before inserting that
+// frame's own identifier. Its tail can be restated at each stream point.
+type commitProgress struct {
+	prefix               prefixRange
+	committed, tailCount uint64
+	tailStart            int
+	hasIndex             bool
+}
+
+func newCommitProgress(opener Digest) commitProgress {
+	var p commitProgress
+	p.prefix.push(opener)
+	return p
+}
+
+func (p *commitProgress) observe(position int, item Item) (CommitMismatch, bool) {
+	var mismatch CommitMismatch
+	valid := false
+	f := item.Frame
+	if f == nil {
+		return mismatch, false
+	}
+	if f.Type == indexType {
+		p.hasIndex = true
+	}
+	if f.Type == commitType && f.Malformed == "" && f.contentWithinCapacity {
+		mismatch = p.prefix.checkCommit(item.Offset, f.Content)
+		valid = !mismatch.CountMismatch && !mismatch.RootMismatch && (f.Link == Linked || f.Link == Healed)
+	}
+	if valid {
+		p.committed, p.tailCount = p.prefix.count, 0
+	}
+	if f.EffectiveID != nil {
+		if !valid && f.Type != indexType {
+			if p.tailCount == 0 {
+				p.tailStart = position
+			}
+			p.tailCount++
+		}
+		p.prefix.push(*f.EffectiveID)
+	}
+	return mismatch, valid
 }
 
 func (r *prefixRange) checkCommit(offset int, content []byte) CommitMismatch {

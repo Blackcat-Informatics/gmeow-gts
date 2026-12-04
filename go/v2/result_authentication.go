@@ -62,22 +62,12 @@ func (b *resultBuild) authenticate(index int) *segmentAuth {
 		}
 		holds := frame.Link != Broken
 		frames = append(frames, ordinary{position, frame, runFirst})
-		results := make([]signatureCoverage, 0, len(frame.Signatures))
-		for _, signature := range frame.Signatures {
-			covered := holds && signature.Status == SignatureValid
-			trusted := covered && b.wire.trusted[signature.KeyID]
-			authenticates := trusted && (frame.Type != commitType || valid[position])
-			result := signatureCoverage{first: uint64(place), end: uint64(place), authenticated: authenticates}
-			if covered {
-				result.first, result.end = uint64(runFirst), uint64(place+1)
-			}
-			results = append(results, result)
-			if authenticates {
-				if frame.Type == commitType {
-					lastCommit = place
-				} else {
-					runEnds[runFirst] = place + 1
-				}
+		results, authenticates := frameCoverage(frame, uint64(runFirst), uint64(place), valid[position], b.wire.trusted)
+		if authenticates {
+			if frame.Type == commitType {
+				lastCommit = place
+			} else {
+				runEnds[runFirst] = place + 1
 			}
 		}
 		if len(results) != 0 {
@@ -107,4 +97,21 @@ func (b *resultBuild) authenticate(index int) *segmentAuth {
 		auth.authenticity = AuthenticityPartlyAuthenticated
 	}
 	return auth
+}
+
+// frameCoverage is fixed when the wire link, commit and R20 checks of the
+// frame are settled. The returned interval counts ordinary frames.
+func frameCoverage(frame *Frame, first, place uint64, validCommit bool, trusted map[Digest]bool) ([]signatureCoverage, bool) {
+	var results []signatureCoverage
+	authenticated := false
+	for _, signature := range frame.Signatures {
+		result := signatureCoverage{first: place, end: place}
+		if frame.Link != Broken && signature.Status == SignatureValid {
+			result.first, result.end = first, place+1
+			result.authenticated = trusted[signature.KeyID] && (frame.Type != commitType || validCommit)
+			authenticated = authenticated || result.authenticated
+		}
+		results = append(results, result)
+	}
+	return results, authenticated
 }

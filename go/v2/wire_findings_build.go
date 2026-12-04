@@ -194,8 +194,10 @@ func (b *resultBuild) itemKind(item Item) uint64 {
 // envelope, the link, the payload, the stored check and the signatures. A parity
 // frame has its own findings and none of these.
 func (b *resultBuild) wireFrameFindings(index, position int) []stepFinding {
-	s := b.wire.Segments[index]
-	item := s.Items[position]
+	return frameWireFindings(b.wire.Segments[index].Items[position], position)
+}
+
+func frameWireFindings(item Item, position int) []stepFinding {
 	frame := item.Frame
 	var out []stepFinding
 	if frame.Type != parityType {
@@ -224,7 +226,7 @@ func (b *resultBuild) wireFrameFindings(index, position int) []stepFinding {
 		case payload.State == Unchecked && payload.Reason == UnknownCodec:
 			out = append(out, stepFinding{Finding{
 				Code: FindingUnknownEnumerationValue, Reason: ReasonUnknownCodec,
-				Subject:  &Subject{Kind: SubjectCodec, Value: b.frameCodec(s, item)},
+				Subject:  &Subject{Kind: SubjectCodec, Value: frame.codecSubject},
 				Position: uintPointer(uint64(position)),
 			}, 7})
 		}
@@ -247,16 +249,6 @@ func (b *resultBuild) wireFrameFindings(index, position int) []stepFinding {
 		}, 20})
 	}
 	return out
-}
-
-// frameCodec is the codec of the storage of a frame whose payload is unchecked for
-// an unknown codec.
-func (b *resultBuild) frameCodec(s Segment, item Item) uint64 {
-	storage := decodeFrame(b.wire.data[item.Offset:item.End], s.Opener.Registry, b.registry, 0).storage
-	if storage.tag > 2 {
-		return storage.tag
-	}
-	return storage.codec
 }
 
 // lineageFindings are the findings of the lineage of segment index (P1, "Lineage"):
