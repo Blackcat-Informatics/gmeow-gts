@@ -15,7 +15,7 @@ fun foldSummaryJson(graph: Graph): String = buildString {
 internal fun foldSummaryBytes(graph: Graph): WireBytes {
     val out = EncodedBytes()
     val reusable = IdentityHashMap<String, WireBytes>()
-    writeFoldSummary(graph, { out.utf8(it, 0, it.length) }) { value ->
+    writeFoldSummary(graph, { out.utf8(it, 0, it.length) }, { out.quadStrings(graph) }) { value ->
         if (value.length < 4096) {
             escapedJson(value, out::utf8)
         } else {
@@ -29,7 +29,7 @@ internal fun foldSummaryBytes(graph: Graph): WireBytes {
     return out.finish()
 }
 
-private fun writeFoldSummary(graph: Graph, raw: (String) -> Unit, escaped: (String) -> Unit) {
+private fun writeFoldSummary(graph: Graph, raw: (String) -> Unit, quads: (() -> Unit)? = null, escaped: (String) -> Unit) {
     fun quoted(value: String) {
         raw("\"")
         escaped(value)
@@ -57,7 +57,7 @@ private fun writeFoldSummary(graph: Graph, raw: (String) -> Unit, escaped: (Stri
     raw("},\"diagnostics\":[")
     fields(graph.diagnostics) { quoted(it.code) }
     raw("],\"mode\":\"default\",\"nquads\":[")
-    writeQuadStrings(graph, raw, escaped)
+    if (quads == null) writeQuadStrings(graph, raw, escaped) else quads()
     raw("],\"opaque_reasons\":[")
     fields(graph.storedOpaque.map { it.reason }.sortedWith { a, b -> compareTextParts(a.pieces, b.pieces) }, ::quotedText)
     raw("],\"profiles\":[")
@@ -82,7 +82,7 @@ private fun writeQuadStrings(graph: Graph, raw: (String) -> Unit, escaped: (Stri
     var first = true
     for (line in nQuadLines(graph)) {
         var open = false
-        for (part in line) {
+        line.textPieces { part ->
             for ((i, text) in fragments.getOrPut(part) { part.lines() }.withIndex()) {
                 if (i > 0 && open) {
                     raw("\"")
@@ -98,6 +98,80 @@ private fun writeQuadStrings(graph: Graph, raw: (String) -> Unit, escaped: (Stri
             }
         }
         if (open) raw("\"")
+    }
+}
+
+/** JSON for the nonempty physical lines in a subtree, without the outer quotation marks. */
+private class QuadJson(val body: WireBytes, val leadingBreak: Boolean, val trailingBreak: Boolean)
+
+private val LINE_SEPARATOR = WireBytes.of("\",\"".encodeToByteArray())
+
+private fun encodeQuadText(text: String): QuadJson {
+    val encoded = EncodedBytes()
+    var haveLine = false
+    for (line in text.lineSequence()) {
+        if (line.isEmpty()) continue
+        if (haveLine) encoded.append(LINE_SEPARATOR)
+        escapedJson(line, encoded::utf8)
+        haveLine = true
+    }
+    return QuadJson(encoded.finish(), text.startsWith('\n') || text.startsWith('\r'), text.endsWith('\n') || text.endsWith('\r'))
+}
+
+private fun joinQuadText(pieces: List<QuadJson>): QuadJson {
+    val bodies = ArrayList<WireBytes>()
+    var leading = false
+    var trailing = false
+    for (piece in pieces) {
+        if (bodies.isEmpty()) leading = leading || piece.leadingBreak
+        if (piece.body.size == 0L) {
+            trailing = trailing || piece.trailingBreak
+        } else {
+            if (bodies.isNotEmpty() && (trailing || piece.leadingBreak)) bodies.add(LINE_SEPARATOR)
+            bodies.add(piece.body)
+            trailing = piece.trailingBreak
+        }
+    }
+    return QuadJson(WireBytes.join(bodies), leading, trailing)
+}
+
+private class QuadEncoder {
+    private val nodes = IdentityHashMap<RenderedLine, QuadJson>()
+    private val leaves = IdentityHashMap<String, QuadJson>()
+
+    fun encode(root: RenderedLine): QuadJson {
+        val pending = ArrayDeque<Pair<RenderedLine, Boolean>>()
+        pending.addLast(root to false)
+        while (pending.isNotEmpty()) {
+            val (node, visited) = pending.removeLast()
+            if (node in nodes) continue
+            when (node) {
+                is RenderedLine.Text -> nodes[node] = leaves.getOrPut(node.value) { encodeQuadText(node.value) }
+                is RenderedLine.Group -> {
+                    if (visited) {
+                        nodes[node] = joinQuadText(node.children.map(nodes::getValue))
+                    } else {
+                        pending.addLast(node to true)
+                        for (index in node.children.indices.reversed()) pending.addLast(node.children[index] to false)
+                    }
+                }
+            }
+        }
+        return nodes.getValue(root)
+    }
+}
+
+private fun EncodedBytes.quadStrings(graph: Graph) {
+    val encoder = QuadEncoder()
+    var first = true
+    for (line in nQuadLines(graph)) {
+        val encoded = encoder.encode(line)
+        if (encoded.body.size == 0L) continue
+        if (!first) write(','.code)
+        write('"'.code)
+        append(encoded.body)
+        write('"'.code)
+        first = false
     }
 }
 

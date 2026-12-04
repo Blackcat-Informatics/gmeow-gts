@@ -51,6 +51,15 @@ class CborText internal constructor(internal val pieces: List<String>) : CborVal
     override fun toString(): String = if (length <= Int.MAX_VALUE) "CborText(value=$value)" else "CborText($length UTF-16 units)"
 }
 
+/** Match a closed wire vocabulary without projecting an unrecognized value into a JVM string. */
+internal fun CborValue?.knownText(vararg choices: String): String? {
+    val text = this as? CborText ?: return null
+    return choices.firstOrNull(text::matches)
+}
+
+internal fun CborText.surroundedBy(prefix: String, suffix: String = ""): CborText =
+    CborText(buildList { add(prefix); addAll(pieces); add(suffix) })
+
 /** Compare the concatenated UTF-16 code units without constructing a single string. */
 internal fun compareTextParts(left: List<String>, right: List<String>): Int {
     var a = 0

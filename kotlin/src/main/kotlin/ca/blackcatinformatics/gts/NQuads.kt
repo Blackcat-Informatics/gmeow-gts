@@ -9,92 +9,117 @@ private const val RDF_REIFIES = "http://www.w3.org/1999/02/22-rdf-syntax-ns#reif
 
 fun toNQuads(graph: Graph): String = buildString {
     for (line in nQuadLines(graph)) {
-        line.forEach { append(it) }
+        line.textPieces { append(it) }
         append('\n')
     }
 }
 
-/** Sorts whole rendered lines in JVM string order while sharing the spelling of each term. */
-internal fun nQuadLines(graph: Graph): List<List<String>> {
-    val terms = HashMap<Int, List<String>>()
-    val scalars = HashMap<Int, List<String>>()
-    fun term(id: Int): List<String> = terms.getOrPut(id) { renderTerm(graph, id, scalars) }
-    fun row(s: Int, p: Int, o: Int, g: Int?): List<String> = buildList {
-        addAll(term(s))
-        add(" ")
-        addAll(term(p))
-        add(" ")
-        addAll(term(o))
+private val SPACE = RenderedLine.Text(" ")
+private val OPEN = RenderedLine.Text("<<( ")
+private val CLOSE = RenderedLine.Text(" )>>")
+private val END = RenderedLine.Text(" .")
+
+/** Sorts whole rendered rows in JVM string order. */
+internal fun nQuadLines(graph: Graph): List<RenderedLine> {
+    val terms = TermRenderer(graph)
+    fun row(s: Int, p: Int, o: Int, g: Int?): RenderedLine = RenderedLine.Group(buildList {
+        add(terms.render(s))
+        add(SPACE)
+        add(terms.render(p))
+        add(SPACE)
+        add(terms.render(o))
         g?.let {
-            add(" ")
-            addAll(term(it))
+            add(SPACE)
+            add(terms.render(it))
         }
-        add(" .")
-    }
+        add(END)
+    })
     return buildList {
         for (q in graph.quads) add(row(q.s, q.p, q.o, q.g))
-        for (r in graph.reifiers) add(buildList {
-            addAll(term(r.rid))
-            add(" <$RDF_REIFIES> <<( ")
-            addAll(term(r.spo.s))
-            add(" ")
-            addAll(term(r.spo.p))
-            add(" ")
-            addAll(term(r.spo.o))
-            add(" )>>")
+        for (r in graph.reifiers) add(RenderedLine.Group(buildList {
+            add(terms.render(r.rid))
+            add(RenderedLine.Text(" <$RDF_REIFIES> <<( "))
+            add(terms.render(r.spo.s))
+            add(SPACE)
+            add(terms.render(r.spo.p))
+            add(SPACE)
+            add(terms.render(r.spo.o))
+            add(CLOSE)
             r.g?.let {
-                add(" ")
-                addAll(term(it))
+                add(SPACE)
+                add(terms.render(it))
             }
-            add(" .")
-        })
+            add(END)
+        }))
         for (a in graph.annotations) add(row(a.s, a.p, a.o, a.g))
-    }.sortedWith(::compareTextParts)
+    }.sortedWith(::compareLines)
 }
 
 private sealed interface TermRender {
-    data class Visit(val id: Int) : TermRender
-    data class Close(val id: Int) : TermRender
-    data object Space : TermRender
+    class Visit(val id: Int) : TermRender
+    class Finish(val id: Int, val cycles: Long) : TermRender
 }
 
-private fun renderTerm(graph: Graph, termId: Int, scalars: MutableMap<Int, List<String>>): List<String> =
-    buildList {
+private class TermRenderer(val graph: Graph) {
+    private val complete = HashMap<Int, RenderedLine>()
+    private val scalars = HashMap<CborText, RenderedLine>()
+    private val groups = HashMap<List<RenderedLine>, RenderedLine>()
+
+    private fun scalar(parts: List<String>): RenderedLine = scalars.getOrPut(CborText(parts)) {
+        RenderedLine.Group(parts.map { RenderedLine.Text(it) })
+    }
+
+    fun render(termId: Int): RenderedLine {
+        complete[termId]?.let { return it }
+        val values = ArrayDeque<RenderedLine>()
         val pending = ArrayDeque<TermRender>()
-        val open = mutableSetOf<Int>()
+        val open = HashSet<Int>()
+        var cycles = 0L
         pending.addLast(TermRender.Visit(termId))
         while (pending.isNotEmpty()) {
-            when (val visit = pending.removeLast()) {
-                TermRender.Space -> add(" ")
-                is TermRender.Close -> {
-                    open.remove(visit.id)
-                    add(" )>>")
+            when (val step = pending.removeLast()) {
+                is TermRender.Finish -> {
+                    val obj = values.removeLast()
+                    val predicate = values.removeLast()
+                    val subject = values.removeLast()
+                    val children = listOf(OPEN, subject, SPACE, predicate, SPACE, obj, CLOSE)
+                    val node = groups.getOrPut(children) { RenderedLine.Group(children) }
+                    values.addLast(node)
+                    open.remove(step.id)
+                    // A cycle fallback depends on the active traversal path.
+                    if (cycles == step.cycles) complete[step.id] = node
                 }
                 is TermRender.Visit -> {
-                    val id = visit.id
-                    val term = graph.storedTerms[id]
-                    val scalar = scalars[id] ?: scalarParts(graph, id, term)?.also { scalars[id] = it }
-                    if (scalar != null) {
-                        addAll(scalar)
+                    val id = step.id
+                    val cached = complete[id]
+                    if (cached != null) {
+                        values.addLast(cached)
                         continue
                     }
-                    val triple = if (id in open) null else graph.tripleOf(id)
-                    if (triple == null) {
-                        add("_:unbound_triple_$id")
+                    val parts = scalarParts(graph, id, graph.storedTerms[id])
+                    if (parts != null) {
+                        val result = scalar(parts)
+                        complete[id] = result
+                        values.addLast(result)
+                        continue
+                    }
+                    val triple = graph.tripleOf(id)
+                    if (triple == null || !open.add(id)) {
+                        val unbound = scalar(listOf("_:unbound_triple_$id"))
+                        if (triple == null) complete[id] = unbound else cycles++
+                        values.addLast(unbound)
                     } else {
-                        open.add(id)
-                        add("<<( ")
-                        pending.addLast(TermRender.Close(id))
+                        pending.addLast(TermRender.Finish(id, cycles))
                         pending.addLast(TermRender.Visit(triple.o))
-                        pending.addLast(TermRender.Space)
                         pending.addLast(TermRender.Visit(triple.p))
-                        pending.addLast(TermRender.Space)
                         pending.addLast(TermRender.Visit(triple.s))
                     }
                 }
             }
         }
+        return values.single()
     }
+}
 
 /** Escaped text may exceed the size of one string. */
 private fun MutableList<String>.escapedParts(text: CborText, escape: (String) -> String) {

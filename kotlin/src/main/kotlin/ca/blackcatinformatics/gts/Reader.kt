@@ -14,9 +14,11 @@ data class FileSegments(
 private data class PayloadError(
     val unavailable: Boolean,
     val reason: String,
-    val detail: String,
+    val detail: CborText,
     val damaged: Boolean,
-)
+) {
+    constructor(unavailable: Boolean, reason: String, detail: String, damaged: Boolean) : this(unavailable, reason, CborText(detail), damaged)
+}
 
 private data class IndexRecord(
     val pos: Int,
@@ -32,7 +34,7 @@ private data class BlobEvent(
 
 private class Folder(
     private val graph: Graph,
-    private val catalog: Map<Long, Codec>,
+    private val catalog: Map<Long, CborText>,
 ) {
     val indexRecords: MutableList<IndexRecord> = mutableListOf()
     val described: MutableSet<CborText> = mutableSetOf()
@@ -43,21 +45,22 @@ private class Folder(
     }
 
     fun foldFrame(frame: CborMap, index: Int) {
-        val frameType = frame.getTextKey("t").asText().orEmpty()
-        val payload = payload(frame, frameType == "blob")
+        val frameType = frame.getTextKey("t") as? CborText ?: CborText("")
+        val kind = frameType.knownText("terms", "quads", "reifies", "annot", "blob", "meta", "suppress", "snapshot", "index", "opaque")
+        val payload = payload(frame, kind == "blob")
         if (payload.error != null) {
             val perr = payload.error
             if (perr.unavailable) {
                 opaque(frame, frameType, perr.reason)
-                diag(diagCodeFor(perr.reason), perr.detail, index)
+                graph.diagnostics += Diagnostic(diagCodeFor(perr.reason), perr.detail, index)
             } else {
                 opaque(frame, frameType, "damaged")
-                diag("DamagedFrame", "payload decode failed: ${perr.detail}", index)
+                graph.diagnostics += Diagnostic("DamagedFrame", perr.detail.surroundedBy("payload decode failed: "), index)
             }
             return
         }
         try {
-            when (frameType) {
+            when (kind) {
                 "terms" -> hTerms(payload.value, index)
                 "quads" -> hQuads(payload.value, index)
                 "reifies" -> hReifies(payload.value, index)
@@ -70,7 +73,7 @@ private class Folder(
                 "opaque" -> hOpaque(payload.value)
                 else -> {
                     opaque(frame, frameType, "unknown-frame-type")
-                    diag("UnknownFrameType", "unsupported frame type '$frameType'", index)
+                    graph.diagnostics += Diagnostic("UnknownFrameType", frameType.surroundedBy("unsupported frame type '", "'"), index)
                 }
             }
         } catch (err: RuntimeException) {
@@ -94,9 +97,9 @@ private class Folder(
             if (chain.error != null) return PayloadResult(null, chain.error)
             val decoded =
                 try {
-                    decodeChain(chain.codecs, bytes)
+                    decodeNamedChain(chain.codecs, bytes)
                 } catch (err: CodecException) {
-                    return PayloadResult(null, PayloadError(!err.failed, err.reason, err.message.orEmpty(), err.failed))
+                    return PayloadResult(null, PayloadError(!err.failed, err.reason, err.detailText, err.failed))
                 } catch (err: Exception) {
                     return PayloadResult(null, PayloadError(false, "", err.message.orEmpty(), true))
                 }
@@ -110,10 +113,10 @@ private class Folder(
         return PayloadResult(d)
     }
 
-    private data class CodecResolution(val codecs: List<Codec>, val error: PayloadError? = null)
+    private data class CodecResolution(val codecs: List<CborText>, val error: PayloadError? = null)
 
     private fun resolveCodecs(ids: List<CborValue>): CodecResolution {
-        val out = mutableListOf<Codec>()
+        val out = mutableListOf<CborText>()
         for (id in ids) {
             val n = id.asInt()?.toLong()
                 ?: return CodecResolution(
@@ -137,7 +140,7 @@ private class Folder(
             val kind = termKindFromWire(entries.getTextKey("k").asInt() ?: 0)
             val value = entries.getTextKey("v") as? CborText ?: CborText("")
             val lang = entries.getTextKey("l") as? CborText
-            val direction = entries.getTextKey("dir").asText()?.takeIf { it == "ltr" || it == "rtl" }
+            val direction = entries.getTextKey("dir").knownText("ltr", "rtl")
             val termId = graph.storedTerms.size
             fun sanitize(v: CborValue?): Int? {
                 val n = v.asInt() ?: return null
@@ -306,7 +309,7 @@ private class Folder(
                                 // A snapshot's local ids are shifted into the enclosing segment's
                                 // id space; each "tt" component shifts too (§7.3).
                                 k to
-                                    when (k.asText()) {
+                                    when (k.knownText("dt", "rf", "tt")) {
                                         "dt", "rf" -> shift(v)
                                         "tt" -> shiftRow(v)
                                         else -> v
@@ -420,14 +423,14 @@ private class Folder(
         return ok
     }
 
-    fun opaque(frame: CborMap, frameType: String, reason: String) {
+    fun opaque(frame: CborMap, frameType: CborText, reason: String) {
         val recipients = (frame.getTextKey("to") as? CborArray)?.value?.filterIsInstance<CborMap>().orEmpty()
-        graph.opaque +=
-            OpaqueNode(
-                id = frame.getTextKey("id").asBytes() ?: ByteArray(0),
+        graph.storedOpaque +=
+            StoredOpaque(
+                id = (frame.getTextKey("id") as? CborBytes)?.value ?: ByteString(byteArrayOf()),
                 frameType = frameType,
-                reason = reason,
-                sigStat = if (frame.getTextKey("sig") != null) "unverified" else "none",
+                reason = CborText(reason),
+                sigStat = CborText(if (frame.getTextKey("sig") != null) "unverified" else "none"),
                 pubMeta = frame.getTextKey("pub"),
                 recipients = recipients,
             )
@@ -574,7 +577,7 @@ private class SegmentFold(item: CborValue, private val indexOffset: Int) {
         if (storedHeaderId == null || !storedHeaderId.contentEquals(headerId(header))) {
             graph.diagnostics += Diagnostic("DamagedFrame", "header self-hash mismatch", indexOffset)
         }
-        if (header.getTextKey("gts").asText() != MAGIC || header.getTextKey("v").asInt() != VERSION) {
+        if (header.getTextKey("gts").knownText(MAGIC) == null || header.getTextKey("v").asInt() != VERSION) {
             graph.diagnostics +=
                 Diagnostic(
                     "DamagedFrame",
@@ -596,7 +599,7 @@ private class SegmentFold(item: CborValue, private val indexOffset: Int) {
         val computed = contentId(frame)
         if (storedId == null || !storedId.contentEquals(computed)) {
             folder.diag("DamagedFrame", "frame self-hash mismatch", absIndex)
-            folder.opaque(frame, frame.getTextKey("t").asText().orEmpty(), "damaged")
+            folder.opaque(frame, frame.getTextKey("t") as? CborText ?: CborText(""), "damaged")
             expectedPrev = storedId ?: computed
             frameIds += expectedPrev
             return
@@ -634,7 +637,7 @@ private fun layoutCheck(
     frameIds: List<ByteArray>,
     indexOffset: Int,
 ): StreamableInfo {
-    val claimed = header.getTextKey("layout").asText() == "streamable"
+    val claimed = header.getTextKey("layout").knownText("streamable") != null
     val total = frameIds.size
     if (!claimed) return StreamableInfo(false, 0, 0)
     if (folder.indexRecords.isEmpty()) {
@@ -676,12 +679,12 @@ private fun isHeaderItem(item: CborValue): Boolean {
     return map.getTextKey("gts") != null && map.getTextKey("t") == null
 }
 
-private fun catalogFrom(header: CborMap): Map<Long, Codec> {
+private fun catalogFrom(header: CborMap): Map<Long, CborText> {
     val cat = header.getTextKey("cat") as? CborMap ?: return emptyMap()
     return cat.value.mapNotNull { (cid, entry) ->
         val n = cid.asInt()?.toLong() ?: return@mapNotNull null
         val map = entry as? CborMap ?: return@mapNotNull null
-        n to Codec(map.getTextKey("name").asText().orEmpty(), map.getTextKey("cls").asText() ?: "encode")
+        n to (map.getTextKey("name") as? CborText ?: CborText(""))
     }.toMap()
 }
 
@@ -792,11 +795,11 @@ private class Unioner {
         val targets =
             suppression.targets.map { target ->
                 val map = target as? CborMap ?: return@map target
-                val kind = map.getTextKey("kind").asText().orEmpty()
+                val kind = map.getTextKey("kind").knownText("frame", "blob", "term", "reifier", "quad")
                 if (kind == "frame" || kind == "blob") return@map target
                 CborMap(
                     map.value.map { (k, v) ->
-                        val key = k.asText().orEmpty()
+                        val key = k.knownText("id", "q")
                         val remapped =
                             when {
                                 (kind == "term" || kind == "reifier") && key == "id" -> {
