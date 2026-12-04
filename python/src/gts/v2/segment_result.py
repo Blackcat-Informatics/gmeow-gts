@@ -3,7 +3,7 @@
 """Typed opener, segment and frame records of the GTS v2 read result (P7 1.1)."""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, assert_never
 
 from ._decode import WireError
 from .authentication import Authenticity, SignatureResult
@@ -188,6 +188,11 @@ def _integrity(
         )
     ):
         return "damaged"
+    blobs = read.blob_segments[ordinal]
+    if blobs is not None and any(
+        isinstance(rebuild, UncheckedRebuild) for _, rebuild in blobs.rebuilds
+    ):
+        return "intact_unchecked"
     if any(frame.payload.state == "unchecked" for frame in ordinary) or any(
         finding.segment == ordinal
         and finding.code == "exceeds_capacity"
@@ -292,18 +297,16 @@ def _rebuild_record(
     member: int | None,
     outcome: VerifiedRebuild | IncompleteRebuild | RefusedRebuild | UncheckedRebuild,
 ) -> RebuildRecord:
-    """Return the `rebuild_result` of one declaration that a whole-access read charged.
-
-    An `UncheckedRebuild` is the outcome of an access that does not run the
-    rebuild; a whole-access read never produces one, so it is an error here.
-    """
+    """Encode the rebuild outcome of one declaration under the selected access."""
     if isinstance(outcome, VerifiedRebuild):
         return RebuildRecord(member, "verified")
     if isinstance(outcome, IncompleteRebuild):
         return RebuildRecord(member, "incomplete", outcome.reason)
     if isinstance(outcome, RefusedRebuild):
         return RebuildRecord(member, "refused")
-    raise ValueError("a whole-access read charges every rebuild it runs")
+    if isinstance(outcome, UncheckedRebuild):
+        return RebuildRecord(member, "not_run")
+    assert_never(outcome)
 
 
 def frame_results(read: ContentRead, segment: int) -> tuple[FrameResult, ...]:

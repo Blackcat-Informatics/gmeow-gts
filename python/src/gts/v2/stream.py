@@ -146,6 +146,7 @@ def stream_point(
             boundary_wire = admitted.wire(boundary_bytes)
             collector.segments = boundary_wire.segments
             collector.item_limit_reached = boundary_wire.item_limit_reached
+            collector.undecided_run_from = boundary_wire.undecided_run_from
         record = _encode_admitted_result(declaration, capacity, admitted.verifier, file)
         point = StreamPoint(end, record, listing(collector) if boundary else [])
         admitted.budget.boundary()
