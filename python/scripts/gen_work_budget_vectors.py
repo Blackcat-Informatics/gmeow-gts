@@ -16,6 +16,7 @@ must agree.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from collections.abc import Callable
@@ -28,6 +29,7 @@ from _fixture_composite import FixtureCompositeKey
 from _v2_sums import CORPUS, refresh
 from gts.v2._conversion_output import ConversionCapacity
 from gts.v2._decode import WireError
+from gts.v2.access import Access
 from gts.v2.budget import (
     CRYPTOGRAPHIC,
     LABELLING,
@@ -42,10 +44,12 @@ from gts.v2.conversion import convert
 from gts.v2.frame import _identifier, _payload_digest, decode_frame, encode_plain_frame
 from gts.v2.range import RangeAccumulator
 from gts.v2.read_encoding import encode_file
+from gts.v2.read_result import ReadDeclaration
 from gts.v2.reader import read_wire
 from gts.v2.rows import QuadRow, encode_rows
 from gts.v2.sealed import RecipientKey, SealingInput
 from gts.v2.signatures import HeldKey, key_identifier, signature_message
+from gts.v2.stream import StreamPoint, item_boundaries, stream_point
 from gts.v2.terms import BlankTerm, IriTerm, encode_terms
 from gts.v2.typed_file import file_result
 from gts.v2.writer import SegmentWriter
@@ -101,7 +105,7 @@ def _capacity_json(capacity: ContentCapacity) -> dict[str, object]:
         "rebuilt_bytes_per_read": capacity.rebuilt_bytes_per_read,
         "formed_bytes_per_read": capacity.formed_bytes_per_read,
         "labelled_bytes_per_read": capacity.labelled_bytes_per_read,
-        "access": "whole",
+        "access": capacity.access.name.lower(),
     }
 
 
@@ -468,6 +472,89 @@ def signature(out: Output) -> None:
                 "signature and stops at stage 5"
             ),
             "section": "P7 2.2",
+            "cases": cases,
+        },
+    )
+
+
+def forward_signature(out: Output) -> None:
+    """Record the item boundaries and the first unpaid signature of a forward read."""
+    raw, (_, held), readers = _p6_inputs("auth-commit-valid")
+    declaration = ReadDeclaration(readers=readers, registry_version=2, held_keys=held)
+    cases = []
+    for credit in (633, 634):
+        capacity = ContentCapacity(
+            access=Access.FORWARD, labelling_units=0, cryptographic_units=credit
+        )
+        case: dict[str, object] = {
+            "label": f"credit-{credit}",
+            "input_file": "read__budget__signature.bin",
+            "capacity": _capacity_json(capacity),
+            "read": {
+                **_keys_json(((), held)),
+                "readers": "second_only",
+                "registry_version": 2,
+            },
+        }
+        points: list[dict] = []
+        work: list[dict] = []
+        listing: list = []
+        for at in item_boundaries(raw, capacity):
+            budget = WorkBudget(0, credit, record=True)
+            point = stream_point(
+                raw,
+                at,
+                end=False,
+                capacity=capacity,
+                declaration=declaration,
+                budget=budget,
+            )
+            assert budget.ledger is not None
+            charges: dict[str, object] = {
+                "at": at,
+                "labelling_spent": budget.spent(LABELLING),
+                "cryptographic_spent": budget.spent(CRYPTOGRAPHIC),
+                "debits": [list(debit) for debit in budget.ledger],
+            }
+            work.append(charges)
+            if isinstance(point, BudgetRefusal):
+                assert at == len(raw) and point == BudgetRefusal(CRYPTOGRAPHIC, 5)
+                case["read_stopped"] = point.encode().hex()
+                break
+            assert isinstance(point, StreamPoint)
+            encoded = cbor2.dumps(point.read_result, canonical=True)
+            listing = point.listing
+            points.append(
+                {
+                    "at": at,
+                    "end": False,
+                    "result_sha256": hashlib.sha256(encoded).hexdigest(),
+                    "listing": listing,
+                }
+            )
+            if at == len(raw):
+                case["read_result"] = encoded.hex()
+            else:
+                charges["read_result"] = encoded.hex()
+        case["stream_points"] = points
+        case["result"] = {
+            "chunk_sizes": [len(raw), 1],
+            "work_at_boundaries": work,
+            "retained_listing": listing,
+        }
+        cases.append(case)
+    out.put_json(
+        "P7/stream-budget-fragmentation.json",
+        {
+            "name": "stream-budget-fragmentation",
+            "section": "P7 2.2 and 3.8",
+            "status": "built and matches",
+            "note": (
+                "A held composite key costs 566 units before the first byte. The blob "
+                "frame delivers three arrivals before the signed commit costs 68 more. "
+                "Credit 634 pays the verification. Credit 633 stops at the commit and "
+                "retains the three earlier arrivals in both delivery patterns."
+            ),
             "cases": cases,
         },
     )
@@ -868,6 +955,7 @@ def build() -> Output:
     lowering_twins(out)
     index_labelling_refused(out)
     signature(out)
+    forward_signature(out)
     signatures_repeated(out)
     cancelled(out)
     conversion(out)

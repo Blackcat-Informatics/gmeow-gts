@@ -75,6 +75,10 @@ A case states every further input of its read or judgement:
   otherwise unrecorded results as a deterministic CBOR array, ordered by the SHA-256 of each encoded result.
   The digest identifies the result across cases. Verify the complete set with
   `python python/scripts/migrate_work_budget_capacity.py --check`.
+- `stream-budget-fragmentation` uses the same item boundaries for both delivery patterns in `result.chunk_sizes`.
+  Each `work_at_boundaries` entry gives the cumulative accepted debits of positive cost and both spent credits at that byte offset.
+  A debit is encoded as `[resource, stage, item, units]`. Successful points include their listing and result digest.
+  A stopped case gives its typed `read_stopped` and the last listing already handed over in `result.retained_listing`.
 - `repaired_copy_read_result`: the read of the repaired copy of a recovery (`repaired_copy_file`). `output_read`: the inputs
   of the read of the file that a compaction writes, where they differ from the case's own `read`.
 - `verify`: the hexadecimal of the finding that verifying the proof of the case gives. `roots`, `replaced`: the commit
@@ -97,7 +101,7 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,385 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,386 files.
 
 ## Large inputs
 
