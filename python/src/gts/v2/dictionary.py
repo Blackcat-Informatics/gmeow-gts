@@ -144,38 +144,21 @@ def _reference(wire: WireTerm) -> ValueReference | None:
     return None
 
 
-def _pair(wire: WireTerm, sources: _Values) -> str:
-    """Return how the declarations before a frame provide the pair of a reference term.
-
-    `absent` when no declaration provides it, `unrebuilt` when candidates exist and none
-    rebuilt, and `rebuilt` when the octets are present. A term with no reference is
-    `rebuilt`.
-    """
-    reference = _reference(wire)
-    if reference is None or reference not in sources:
-        return "absent" if reference is not None else "rebuilt"
-    return "unrebuilt" if sources[reference] is None else "rebuilt"
-
-
-def _term_outcome(wire: WireTerm, term: object, in_doubt: bool, pair: str) -> str:
-    """Return the arrival status of one term (P7 3.8, THE ARRIVAL LISTING).
-
-    A term whose segment's dictionary is in doubt is `unreadable`. A term whose value
-    is named by a reference is `by_reference` when a declaration before its `terms`
-    frame provides the pair and the octets are not rebuilt (`pair` `unrebuilt`), or
-    when it resolves. A pair that no declaration provides (`pair` `absent`), or one
-    whose rebuilt octets do not resolve, is `unreadable`. Any other term that does not
-    resolve is `unreadable`; any other is `folded`.
-    """
+def _term_outcome(
+    wire: WireTerm,
+    term: Term | None,
+    in_doubt: bool,
+    problem: TermFinding | ValueReference | None,
+    sources: _Values,
+) -> str:
+    """Give by-reference status only when the term otherwise resolves (P7 3.8)."""
     if in_doubt:
         return "unreadable"
-    if isinstance(_reference(wire), ValueReference):
-        if pair == "absent":
-            return "unreadable"
-        if pair == "unrebuilt" or term is not None:
-            return "by_reference"
-        return "unreadable"
-    return "unreadable" if term is None else "folded"
+    if term is not None:
+        return "by_reference" if _reference(wire) is not None else "folded"
+    if isinstance(problem, ValueReference) and problem in sources:
+        return "by_reference"
+    return "unreadable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,7 +353,7 @@ class TermDictionary:
 
         if text is None:
             assert isinstance(lexical, ValueReference)
-            return None, lexical if lexical not in values else None
+            return None, lexical
         if datatype is not None:
             return TypedLiteral(text, datatype), None
         assert term.language is not None
@@ -407,7 +390,7 @@ class TermDictionary:
                 if isinstance(value, ValueReference):
                     rebuilt = values.get(value)
                     if rebuilt is None:
-                        return None, value if value not in values else None
+                        return None, value
                     return self._pool._reference_value(rebuilt), None
                 lexical, datatype = value.literal()
                 return TypedLiteral(lexical, datatype), None
@@ -443,11 +426,12 @@ class TermDictionary:
             term_id = self._next
             key, depth = self._order_key(wire)
             term, problem = self._resolve(wire, term_id, sources)
-            status = _term_outcome(wire, term, in_doubt, _pair(wire, sources))
+            status = _term_outcome(wire, term, in_doubt, problem, sources)
             outcomes.append(status)
             self._term_status[term_id] = status
             if isinstance(problem, ValueReference):
-                missing[problem] = None
+                if problem not in sources:
+                    missing[problem] = None
             elif problem is not None:
                 findings.add(problem)
             resolved = (

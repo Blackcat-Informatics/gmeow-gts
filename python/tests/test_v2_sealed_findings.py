@@ -15,10 +15,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Never
 
 import cbor2
 import pytest
 
+import gts.v2.content as content_module
+from gts.v2._content import UnknownContentCode
+from gts.v2.access import Access
+from gts.v2.budget import CRYPTOGRAPHIC, SEALED_OPENING, UINT_MAX, WorkBudget
 from gts.v2.content import ContentCapacity, ContentRead, read_content
 from gts.v2.frame import _identifier, _payload_digest
 from gts.v2.header import decode_header
@@ -43,6 +48,7 @@ _CAPACITY_FIELDS = (
 _VECTORS = (
     "p8-16.5-mutations",
     "p8-aead",
+    "p8-flags",
     "p8-audiences",
     "p8-audiences-suppress",
     "p8-commitment",
@@ -233,3 +239,30 @@ def test_keys_layout_stops_at_an_intervening_nonframe_item() -> None:
     assert _keys_malformed(payload, intervening=cbor2.dumps([42])) == [
         "unordered_or_repeated"
     ]
+
+
+@pytest.mark.parametrize("access", [Access.WHOLE, Access.FORWARD])
+def test_an_inner_content_stop_skips_the_next_key_and_opening(
+    access: Access, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The fixture has two ordinary key/pack pairs. Model the inner pack decoder
+    # encountering an unsupported content value on the first opened pack.
+    def unsupported_pack(*args: object, **kwargs: object) -> Never:
+        raise UnknownContentCode(9, 0, introduced=2)
+
+    monkeypatch.setattr(content_module, "decode_blob_content", unsupported_pack)
+    (case,) = json.loads((_P8 / "p8-layout-pass.json").read_text())["cases"]
+    budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+    result = read_content(
+        (_P8 / case["input_file"]).read_bytes(),
+        ContentCapacity(access=access),
+        sealing_input=_sealing(case["read"]),
+        budget=budget,
+    )
+    assert isinstance(result, ContentRead)
+    assert result.opaque_reasons[0, 2] == "unsupported_critical"
+    assert result.opaque_reasons[0, 3] == result.opaque_reasons[0, 4] == "stopped"
+    assert result.wire.segments[0].frames[-1].link.state == "linked"
+    assert budget.ledger is not None
+    stages = [debit.stage for debit in budget.ledger if debit.resource == CRYPTOGRAPHIC]
+    assert stages.count(SEALED_OPENING) == 1
