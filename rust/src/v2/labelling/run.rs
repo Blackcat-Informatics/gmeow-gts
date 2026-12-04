@@ -380,7 +380,7 @@ mod tests {
         let mut budget = WorkBudget::new(0, 0, Some(&|| true));
         let labelling = label_metered(&input, &mut budget, LabellingStage::FileFold, u64::MAX)?;
         assert!(labelling.nodes.is_empty());
-        assert!(labelling.encodings.is_empty());
+        assert_eq!(labelling.encodings, Vec::<Vec<u8>>::new());
         assert!(labelling.guaranteed);
         Ok(())
     }
@@ -439,7 +439,7 @@ mod tests {
             assert_eq!(component.chosen_children, [1, 0]);
             assert_eq!(component.target_sizes, [3]);
             assert_eq!(component.attaining, [3]);
-            assert!(component.nestings.is_empty());
+            assert_eq!(component.nestings, Vec::<Vec<u64>>::new());
             assert_eq!(component.nesting_depth, 0);
             assert_eq!(component.branching_depth, 1);
             assert_eq!(

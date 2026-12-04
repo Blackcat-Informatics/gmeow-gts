@@ -14,8 +14,10 @@ use crate::v2::labelling::{
 
 fn bytes(value: &Value) -> Vec<u8> {
     let hex = value.as_str().expect("fixture hex string");
-    hex.as_bytes()
-        .chunks_exact(2)
+    let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
+    assert_eq!(remainder, b"", "fixture hex has an incomplete byte");
+    pairs
+        .iter()
         .map(|pair| {
             u8::from_str_radix(std::str::from_utf8(pair).expect("hex digits"), 16)
                 .expect("hex byte")
