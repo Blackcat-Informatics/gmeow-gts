@@ -64,22 +64,10 @@ order of the tags. P7 and P9 refer to these tags at adoption and assign no numbe
 
 A later stage receives the next unused tag, appended at the end of the table. The table is the one place where tags are defined.
 
-**Cryptographic constants.** A primitive cryptographic charge has the form `base(tag, suite) + per_block(tag, suite) · ceil(n / 8)`,
-with `n` the length in bytes named for the operation. The constants are fixed by this table. The reader performs only the
-suites listed here; the rule of "Eligibility" below governs every other suite.
-
-| tag | suite | operation | `n` | `base` | `per_block` |
-|---|---|---|---|---|---|
-| 1 | `hpke_base_xwing` | unwrap of one recipient entry (P8 9.4) | the length of `wrapped`, which is `48` for every admitted entry (P8 9.3) | `32` | `1` |
-| 2 | `aes256_gcm_siv` | opening of one sealed frame (P8 7.2) | the length of the ciphertext `C` of the frame, tag included | `8` | `1` |
-| 5 | `ed25519` | verification of one signature (P6 4.1) | the length of the `message` (P6 2), which is `32` | `16` | `1` |
-| 5 | `mldsa65_ed25519` | verification of one signature (P6 4.2) | the length of the `message` (P6 2), which is `32` | `64` | `1` |
-| 9 | `ed25519` | compute the identifier of one held verification key | the actual length of `public_key` | `8` | `1` |
-| 9 | `mldsa65_ed25519` | compute the identifier of one held verification key | the actual length of `public_key` | `64` | `1` |
-| 9 | `hpke_base_xwing` | derive and identify one caller-supplied recipient public key | the seed length, `32` | `64` | `1` |
-
-A suite that a later revision adds receives its row in this table at its registration. Until then the reader does not perform
-it, and the rule of "Eligibility" applies.
+**Cryptographic constants.** A primitive charge is `base + per_block · ceil(n / 8)`.
+P7 defines the registered operations, constants and input lengths, including the tag 5 verification
+and tag 9 key-identifier derivation for the ordinary composite signature of P6. Eligibility is decided
+before the debit. [P7 §2.2](../v2/P7.md#22-the-work-budget)
 
 **Caller key-input schedule.** Before it reads a file, a reader canonicalizes the caller's typed inputs of P6 section 3.3 and
 validates the sealing input of P8 section 4.4. Let the logical size `k_i` of an input entry be the length of its deterministic
@@ -307,29 +295,10 @@ same invocation.
 
 ## Worked examples
 
-**Cryptographic exact fit and one unit short.** A whole read has empty `trusted_keys` and `segment_keys`; one held Ed25519 key,
-used by both signatures; and one held X-Wing recipient key. The deterministic encoding of each input entry is 70 bytes:
-`[digest32, ed25519, public_key32]` and `[hpke_base_xwing, digest32, seed32]`. Each entry's scan costs
-`1 + ceil(70 / 8) = 10`, and each singleton ordering charge is zero. The file has one admitted recipient entry, one sealed frame
-whose ciphertext `C` is 112 bytes, and two ordinary frames each carrying one `ed25519` signature over the 32-byte `message`. The
-112-byte ciphertext is the length that the padding rule gives the published P8 example: a 96-byte padded plaintext with its
-16-byte tag. The debits, in the event order of the whole access, are:
-
-| debit | tag | `n` | charge | running sum |
-|---|---|---|---|---|
-| scan of the held-key entry | 9 | 70 | 10 | 10 |
-| identifier of the held Ed25519 key | 9 | 32 | 8 + 4 = 12 | 22 |
-| scan of the recipient-key entry | 9 | 70 | 10 | 32 |
-| derivation and identifier of the X-Wing recipient key | 9 | 32 | 64 + 4 = 68 | 100 |
-| unwrap of the entry | 1 | 48 | 32 + 6 = 38 | 138 |
-| opening of the frame | 2 | 112 | 8 + 14 = 22 | 160 |
-| verification of the first signature | 5 | 32 | 16 + 4 = 20 | 180 |
-| verification of the second signature | 5 | 32 | 16 + 4 = 20 | 200 |
-
-The tag-9 total is `100`, the file-stage total is `100`, and the complete cryptographic total is `200`. With the credit `200`
-every debit succeeds and the remaining value is `0`. With the credit `199`, every debit through the first signature succeeds
-(remaining `19`), and the second-signature debit, whose running sum is `200`, fails. The read reports `budget` with resource
-`cryptographic` and tag `5`, and the second signature is not verified.
+**Cryptographic exact fit and one unit short.** A held composite verification key and an X-Wing
+recipient key cost 644 units at admission. The unwrap, the opening and two ordinary signature checks
+cost another 196. A credit of 840 completes the read. With 839, the second signature stops at tag 5
+with 67 units remaining. P7 gives each debit and its running sum. [P7 §2.2](../v2/P7.md#22-the-work-budget)
 
 **Cross-pass exact fit.** An empty L1 input has no source identifier, line, component or output debit, so a labelling credit of
 `0` completes. A nonempty ground input pays CANONICAL-LINE-SEQUENCE even though it has no blank vertex; zero credit therefore does not
@@ -350,7 +319,7 @@ admit its output bytes. With one blank node in one quad, `quad(blank(a), iri('ur
 | COMPONENT-ORDER, one component | 13 | `0` |
 | CANONICAL-LINE-SEQUENCE, one 39-byte line | 14 | `(1 + R(1)) · (1 + ceil(39 / 8)) = 6` |
 
-The labelling total is `2 + 5 + (2 + 9 + 10) + (2 + 9 + 10) + 6 = 55`. With the credit `55` every debit succeeds and the remaining value is `0`.
+The subtotal through the walk and component ordering is 49 units. The canonical line sequence costs 6 more, so a credit of 55 pays the complete invocation.
 With the credit `54` the walk completes with `5` units left, and the CANONICAL-LINE-SEQUENCE debit of `6` fails before the sequence is
 formed, ordered or hashed. The read reports `budget` with resource `labelling` and tag `3`. The walk has no rule 3 call and no twin test
 here, and no nested component, so the remainder and component-order charges are `0`.
@@ -383,7 +352,7 @@ makes the sort. The LABEL-SORT and ALLOCATION-KEYS debits are separate debits of
 - Some reads that could previously complete under an unlimited labelling cost may acquire the refusal `budget`. Those reads are
   the ones whose charges exceed a credit.
 - L1 (L1-3 and the walk's limit), P7 (capacity, refusals and the reader's limit), P9 (the converter) and their conformance
-  vectors change together. The cryptographic constants are those of this text; P8 and P6 refer to them and add no table.
+  vectors change together. P7 §2.2 defines the cryptographic charges for P6 and P8.
 - P6-13's order and repetition invariance applies after the tag-9 raw-input schedule. A tag-9 `budget` or `cancelled` outcome can
   differ between offered lists that normalize to the same P6 set, and their different remaining credits can cause different
   later `budget` outcomes. A complete read with sufficient total credit, and file-stage judgments compared at equal remaining
@@ -425,17 +394,17 @@ what they must establish.
   each, including the candidates that a conflict or an unwrap failure produces. A direct segment key that is held turns zero
   openings into one, and the tag-2 charges show it.
 - Caller inputs: empty key lists debit zero. Exact-fit and one-unit-short inputs cover the entry-by-entry scan and ordering of
-  each P6 and P8 list, an Ed25519 and a composite held-key identifier, and X-Wing recipient-key derivation. A zero-credit
+  each P6 and P8 list, the composite held-key identifier and X-Wing recipient-key derivation. A zero-credit
   nonempty list refuses before inspecting its first entry. An invalid sealing input is refused only after the tag-9 prefix needed
   to reach its first invalid entry; a one-unit-short prefix yields `budget` first and performs no key derivation whose debit
   failed. A duplicate segment key refuses before `recipient_keys` is scanned, and a duplicate recipient entry performs no key
   derivation at that entry.
 - P6 raw forms: permutations of one offered multiset have the same tag-9 total and the same `budget` stage; adding duplicate
-  entries increases the raw-input charge and can produce tag-9 `budget`. One offered Ed25519 held key costs `10 + 12 = 22`;
-  offering it twice costs `20 + 20 + 12 = 52` after set normalization. With one tag-5 verification and initial credit `52`, the
-  singleton completes and the duplicate reaches tag 5 with zero remaining credit and refuses there. With sufficient total credit
-  both forms give equal verifier inputs, file-stage charge schedules and semantic results; with equal remaining credit at file
-  entry their file-stage traces are equal.
+  entries increases the raw-input charge and can produce tag-9 `budget`. A single composite held key costs 566 units.
+  Offering it twice costs 1328 units.
+  At an initial credit of 1328, one tag 5 verification succeeds for the singleton and refuses for the
+  duplicate. With sufficient credit both offers produce the same verifier inputs and file-stage trace.
+  [P7 §2.2](../v2/P7.md#22-the-work-budget)
 - Converter: every L1 run outside compaction debits at tag 7 and the L1 run inside compaction debits at tag 8; exact-fit and
   one-unit-short vectors cover both tags.
 - Trusted keys: a read with the same `held_keys` and different `trusted_keys` of the same count gives the same debits. Different
@@ -468,7 +437,7 @@ A caller's cancellation is not a property of the input, and the result it produc
 
 ## Migration and milestone
 
-A reader that predates this GIP keeps its previous behaviour until it adopts the revision. Files are unchanged.
+Generation 2 readers use the two-credit capacity and the work schedule in P7 §2.2. The revision changes reader results and leaves the GTS file grammar unchanged.
 
 ## Alternatives considered
 
