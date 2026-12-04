@@ -12,6 +12,7 @@ GtsV2SealedReader class >> read: bytes segmentKeys: segmentKeys recipientKeys: r
 	"The sealing layer of one read: judge the sealing input under the tag-9 schedule before the file (P8 4.4, P7 2.2), read the wire items of the file, then for each segment in file order apply its keys frames and open its sealed frames (P8 7.2). Answers a GtsV2SealedReader whose segments hold the keys and sealed frames of each segment. readerRegistry is the registry version of the reader: a reader below 2 opens nothing. Signals GtsV2SealedInputRefused for an invalid input and GtsV2BudgetExhausted or GtsV2ReadCancelled where the work budget ends the read."
 	| validated |
 	validated := GtsV2SealedInput segmentKeys: segmentKeys recipientKeys: recipientKeys work: work.
+	work boundary.
 	^ self new
 		readBytes: bytes
 		input: validated

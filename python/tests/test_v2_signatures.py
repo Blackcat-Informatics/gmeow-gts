@@ -36,26 +36,20 @@ _REASONS = {
 }
 
 
-@pytest.mark.parametrize("algorithm, name", [(1, "ed25519"), (2, "composite")])
-def test_signature_hash_preimages(algorithm: int, name: str) -> None:
-    case = json.loads((_VECTORS / f"key-id-{name}.json").read_text())["cases"][0]
+def test_signature_hash_preimages() -> None:
+    case = json.loads((_VECTORS / "key-id-composite.json").read_text())["cases"][0]
     key = case["result"]
-    public_key = (
-        bytes.fromhex(key["public_key"])
-        if algorithm == 1
-        else (_VECTORS / case["input_file"]).read_bytes()
-    )
-    assert key_identifier(algorithm, public_key).hex() == key["key_id"]
-    subject = json.loads((_VECTORS / f"subject-{name}.json").read_text())["cases"][0][
+    public_key = (_VECTORS / case["input_file"]).read_bytes()
+    assert key_identifier(2, public_key).hex() == key["key_id"]
+    subject = json.loads((_VECTORS / "subject-composite.json").read_text())["cases"][0][
         "result"
     ]
     args = (bytes.fromhex(subject[field]) for field in ("K", "H0", "F"))
-    assert signature_message(algorithm, *args).hex() == subject["message"]
+    assert signature_message(2, *args).hex() == subject["message"]
 
 
 _SIGNATURE_CASES = sorted(
     {
-        *(p.stem for p in _VECTORS.glob("ed25519-*.json")),
         *(
             p.stem
             for p in _VECTORS.glob("composite-*.json")

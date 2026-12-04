@@ -93,6 +93,9 @@ def _read_results(part: str, name: str):
     for case in json.loads((folder / f"{name}.json").read_text())["cases"]:
         if "read_result" not in case:
             continue  # a stopped read has no result: see test_v2_budget_vectors
+        # A frame refused for its depth has no fold; the nesting tests judge it
+        if "frame" in (case.get("result") or {}):
+            continue
         source = folder / case["input_file"]
         raw = (
             source.read_bytes()
@@ -276,7 +279,7 @@ def test_a_signature_on_a_frame_other_than_the_commit_makes_storage_differ() -> 
         decoded_bytes_per_read=capacity.decoded_bytes_per_read,
     ).segments[0]
     frames = {frame.position: frame for frame in segment.frames}
-    signature = cbor2.dumps([1, b"\x01" * 32, b"\x02" * 64])
+    signature = cbor2.dumps([2, b"\x01" * 32, b"\x02" * 3373])
     items = [raw[segment.items[0].offset : segment.items[0].end]]
     closing = None
     signed = False

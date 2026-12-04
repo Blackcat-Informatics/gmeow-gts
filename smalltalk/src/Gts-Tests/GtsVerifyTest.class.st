@@ -273,29 +273,6 @@ GtsVerifyTest >> assertV2SignatureVector: name results: expected [
 ]
 
 { #category : #tests }
-GtsVerifyTest >> testV2Ed25519SignaturePolicy [
-	#(
-		('ed25519-honest' nil)
-		('ed25519-mixed-order-valid' nil)
-		('ed25519-mixed-order-cofactored-only' 'equation_failed')
-		('ed25519-key-non-canonical-sign' 'equation_failed')
-		('ed25519-key-non-canonical-y' 'equation_failed')
-		('ed25519-key-off-curve' 'equation_failed')
-		('ed25519-order-scalar-key' 'non_canonical_scalar')
-		('ed25519-order-key-nonce' 'small_order_key')
-		('ed25519-length-63' 'value_length')
-		('ed25519-length-65' 'value_length')
-	) do: [ :test |
-		self assertV2SignatureVector: test first
-			results: { { (test second ifNil: [ 'valid' ] ifNotNil: [ 'invalid' ]). test second } } ].
-	1 to: 8 do: [ :index |
-		self assertV2SignatureVector: 'ed25519-key-small-order-', index printString
-			results: #(('invalid' 'small_order_key')).
-		self assertV2SignatureVector: 'ed25519-nonce-small-order-', index printString
-			results: #(('invalid' 'small_order_nonce')) ]
-]
-
-{ #category : #tests }
 GtsVerifyTest >> testV2SignatureKeysAndEffectiveSubjects [
 	#(
 		('key-held-order' 'valid' nil)
@@ -413,26 +390,11 @@ GtsVerifyTest >> testTypedSignatureResultsMatchP6Records [
 
 { #category : #tests }
 GtsVerifyTest >> testKnownSignedCommitAuthenticatesUnderALaterRegistry [
-	| header h0 range identity encoded identifier keys key kid message signature frame report |
-	header := GtsCborWriter encode: #(1 2 2 1 (1) (1) (1)).
-	h0 := GtsBlake3 deriveWith: 'gts2 header' bytes: header.
-	range := GtsV2Range new.
-	range add: h0.
-	identity := { 14. false. false. { 0. range root }. 0. GtsBlake3 deriveWith: 'gts2 payload' bytes: #[] }.
-	encoded := (GtsCborWriter encode: identity) allButFirst.
-	identifier := GtsBlake3 deriveWith: 'gts2 frame' prefix: #[135 88 32], h0
-		bytes: encoded from: 1 to: encoded size + 1.
-	keys := GtsSodium seedKeyPairFrom: (ByteArray new: 32).
-	key := keys at: 'publicKey'.
-	kid := GtsBlake3 deriveWith: 'gts2 key id' bytes: (GtsCborWriter encode: { 1. key }).
-	message := GtsBlake3 deriveWith: 'gts2 signature subject'
-		bytes: (GtsCborWriter encode: { 1. kid. h0. identifier }).
-	signature := GtsSodium sign: message secretKey: (keys at: 'secretKey').
-	frame := GtsCborWriter encode: { 2 }, identity, { #(1). #[]. identifier. { { 1. kid. signature } } }.
-	report := (GtsV2Wire inspect: header, frame) typedWireFindingsHeld: { { kid. 1. key } } trusted: { kid }.
-	self assert: (report committedFramesAt: 0) equals: 1.
-	self assert: (report authenticationAt: 0) equals: #(1 1).
-	self assert: (report signaturesAt: header size) equals: { { 1. #(1). 1. kid. 0. 1. true } }
+	| fixture |
+	fixture := self jsonVectorAt: '/workspace/vectors/v2/P6/auth-later-registry.json'.
+	(fixture at: 'cases') do: [ :entry |
+		self assertAuthenticationOf: entry.
+		self assertTypedSignaturesOf: entry ]
 ]
 
 { #category : #private }

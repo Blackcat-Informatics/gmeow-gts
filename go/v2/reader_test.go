@@ -4,11 +4,16 @@
 package v2_test
 
 import (
+	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 
 	"go.blackcatinformatics.ca/gts/v2"
 )
@@ -395,6 +400,197 @@ func TestTotalDecodedRefusalLatchesAcrossLaterFrames(t *testing.T) {
 	for i, want := range []uint64{9, 8} {
 		if payload := items[i+3].Frame.Payload; payload.State != v2.Unchecked || payload.Reason != v2.TotalDecoded || payload.Count != want {
 			t.Fatalf("frame %d: payload = %+v, want total refusal at %d", i+3, payload, want)
+		}
+	}
+}
+
+type nestingCase struct {
+	Label     string `json:"label"`
+	InputFile string `json:"input_file"`
+	Read      struct {
+		RegistryVersion uint64 `json:"registry_version"`
+	} `json:"read"`
+	Result *struct {
+		File  [][]json.RawMessage `json:"file"`
+		Frame *struct {
+			Position     int               `json:"position"`
+			Opaque       string            `json:"opaque"`
+			PayloadState string            `json:"payload_state"`
+			NoDepth      bool              `json:"no_depth_finding"`
+			Finding      []json.RawMessage `json:"finding"`
+		} `json:"frame"`
+		End string `json:"end"`
+	} `json:"result"`
+}
+
+func nestingInput(t *testing.T, name string) []byte {
+	t.Helper()
+	dir := filepath.Join("..", "..", "vectors", "v2", "P1")
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if os.IsNotExist(err) {
+		var compressed []byte
+		if compressed, err = os.ReadFile(filepath.Join(dir, name+".zst")); err == nil {
+			var decoder *zstd.Decoder
+			if decoder, err = zstd.NewReader(nil); err == nil {
+				defer decoder.Close()
+				data, err = decoder.DecodeAll(compressed, nil)
+			}
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// The position of a finding in the corpus is the position of the frame; the
+// payload byte that decides a typed failure is recorded here.
+func failureOffset(entry string) int {
+	switch {
+	case strings.HasSuffix(entry, "rows-typed-failure"), strings.HasSuffix(entry, "terms-typed-failure"),
+		strings.HasSuffix(entry, "index-typed-failure"):
+		return 2
+	case strings.HasSuffix(entry, "unregistered-typed-failure"), strings.HasSuffix(entry, "v2-graph-tag-typed-failure"),
+		strings.HasSuffix(entry, "v3-graph-tag-typed-failure"):
+		return 4
+	case strings.HasSuffix(entry, "v2-later-frame-type-typed-failure"), strings.HasSuffix(entry, "v2-term-kind-typed-failure"),
+		strings.HasSuffix(entry, "v2-frame-type-typed-failure"):
+		return 3
+	case strings.HasSuffix(entry, "v2-content-order-typed-failure"):
+		// A failure of the content record is decided before any payload byte.
+		return 0
+	}
+	return 1
+}
+
+// A reader that declares registry version 3 refuses the first item deeper than
+// 1024 at its first byte, before any other check of it and without reading,
+// scanning or counting what follows. A frame whose decoded CBOR payload nests
+// deeper is unchecked with its own finding and the read continues. A reader
+// that declares an earlier version applies no bound, at any depth.
+func TestNestingBoundRefusesTheFirstItemDeeperThan1024(t *testing.T) {
+	files := []string{
+		"nesting-wire", "nesting-payload", "ser-deep-list", "torn-deep", "delimited-deep", "undelimitable-deep",
+	}
+	precedence, err := filepath.Glob(filepath.Join("..", "..", "vectors", "v2", "P1", "nesting-precedence-*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range precedence {
+		files = append(files, strings.TrimSuffix(filepath.Base(path), ".json"))
+	}
+	for _, file := range files {
+		var entry struct {
+			Cases []nestingCase `json:"cases"`
+		}
+		raw, err := os.ReadFile(filepath.Join("..", "..", "vectors", "v2", "P1", file+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range entry.Cases {
+			if tc.Result == nil {
+				continue
+			}
+			t.Run(file+"/"+tc.Label, func(t *testing.T) {
+				capacity := v2.DefaultReadCapacity()
+				if tc.Read.RegistryVersion != 0 {
+					capacity.RegistryVersion = tc.Read.RegistryVersion
+				}
+				result := v2.ReadWire(nestingInput(t, tc.InputFile), capacity)
+				if frame := tc.Result.Frame; frame != nil {
+					decoded := result.Segments[0].Items[frame.Position].Frame
+					got := decoded.Payload
+					if got.State != v2.PayloadState(frame.PayloadState) {
+						t.Fatalf("payload = %+v, want %s", got, frame.PayloadState)
+					}
+					if frame.Opaque == "exceeds_capacity" && (got.Reason != v2.NestingDepth || got.Count != 1025) {
+						t.Fatalf("payload = %+v, want nesting_depth at 1025", got)
+					}
+					if frame.NoDepth && got.Reason == v2.NestingDepth {
+						t.Fatalf("payload = %+v, want no depth finding", got)
+					}
+					if frame.Opaque == "malformed" {
+						var class, reason string
+						var position struct {
+							Position int `json:"position"`
+						}
+						for i, target := range []any{&class, &reason, &position} {
+							if err := json.Unmarshal(frame.Finding[i], target); err != nil {
+								t.Fatal(err)
+							}
+						}
+						if class != "malformed_value" || decoded.Malformed != v2.Reason(reason) ||
+							decoded.PayloadFailure == nil || decoded.PayloadFailure.Reason != v2.Reason(reason) ||
+							decoded.PayloadFailure.Offset != failureOffset(file) {
+							t.Fatalf("frame = malformed %q failure %+v, want %s %s at payload byte %d",
+								decoded.Malformed, decoded.PayloadFailure, class, reason, failureOffset(file))
+						}
+					}
+					if result.Stop != "" {
+						t.Fatalf("stopped %s at %d", result.Stop, result.StopOffset)
+					}
+					return
+				}
+				if len(tc.Result.File) == 0 {
+					if result.Stop != "" {
+						t.Fatalf("stopped %s at %d, want a read to the end", result.Stop, result.StopOffset)
+					}
+					return
+				}
+				var code string
+				var position struct {
+					Offset int    `json:"offset"`
+					Length int    `json:"length"`
+					Count  uint64 `json:"count"`
+				}
+				finding := tc.Result.File[0]
+				if err := json.Unmarshal(finding[0], &code); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(finding[2], &position); err != nil {
+					t.Fatal(err)
+				}
+				want := map[string]v2.Reason{
+					"torn_tail": v2.TornTail, "undelimitable_input": v2.UndelimitableInput, "exceeds_capacity": v2.NestingDepth,
+				}[code]
+				if result.Stop != want || result.StopOffset != position.Offset {
+					t.Fatalf("stopped %q at %d, want %q at %d", result.Stop, result.StopOffset, want, position.Offset)
+				}
+			})
+		}
+	}
+}
+
+// A writer refuses an item deeper than 1024 before it writes anything: the
+// content record stands at depth 2 of the envelope and a CBOR payload is a root.
+func TestWriterRefusesNestingDeeperThan1024(t *testing.T) {
+	deep := func(depth int) []byte {
+		return append(bytes.Repeat([]byte{0x81}, depth-1), 0x00)
+	}
+	for _, tc := range []struct {
+		name             string
+		content, payload []byte
+		refused          bool
+	}{
+		{"content at 1025", deep(1024), nil, true},
+		{"content at 1024", deep(1023), nil, false},
+		{"payload at 1025", []byte{0x80}, deep(1025), true},
+		{"payload at 1024", []byte{0x80}, deep(1024), false},
+	} {
+		writer, err := v2.NewSegmentWriter(v2.SegmentOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := writer.Bytes()
+		_, err = writer.Append(1, tc.content, tc.payload)
+		if got := err != nil && strings.Contains(err.Error(), "nests deeper"); got != tc.refused {
+			t.Fatalf("%s: err = %v, want refused %t", tc.name, err, tc.refused)
+		}
+		if tc.refused && !bytes.Equal(writer.Bytes(), before) {
+			t.Fatalf("%s: wrote bytes before refusing", tc.name)
 		}
 	}
 }

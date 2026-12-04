@@ -95,16 +95,18 @@ GtsV2ContentRead >> labelling: aLabellingSource [
 { #category : #reading }
 GtsV2ContentRead >> result [
 	"The read_result of P7 1.1 as nested arrays. A debit that a credit cannot cover signals GtsV2BudgetExhausted and the caller's signal signals GtsV2ReadCancelled; no result is then returned."
-	| report |
+	| report budget wire |
 	capacity access = 'whole' ifFalse: [ GtsV2EnvelopeError signal: 'only the access whole is read' ].
-	report := (GtsV2Wire inspect: bytes budget: capacity payloadBudget)
-		readerGenerations: readers;
-		typedWireFindingsHeld: held trusted: trusted work: self workBudget beforeEvents: [ :found |
-			found readerRegistry: registryVersion.
-			found sealedReader: (GtsV2SealedReader read: bytes
-				segmentKeys: (sealingKeys ifNil: [ #() ] ifNotNil: [ :keys | keys first ])
-				recipientKeys: (sealingKeys ifNil: [ #() ] ifNotNil: [ :keys | keys second ])
-				work: self workBudget payloadBudget: capacity payloadBudget registry: registryVersion) ].
+	budget := capacity payloadBudget registryVersion: registryVersion; yourself.
+	report := GtsV2WireFindings on: bytes budget: budget held: held trusted: trusted work: self workBudget.
+	report readerRegistry: registryVersion.
+	report sealedReader: (GtsV2SealedReader read: bytes
+		segmentKeys: (sealingKeys ifNil: [ #() ] ifNotNil: [ :keys | keys first ])
+		recipientKeys: (sealingKeys ifNil: [ #() ] ifNotNil: [ :keys | keys second ])
+		work: self workBudget payloadBudget: budget copy registry: registryVersion).
+	wire := GtsV2Wire inspect: bytes budget: budget.
+	wire readerGenerations: readers.
+	wire collectFindings: report work: self workBudget.
 	report isLegacy ifTrue: [ GtsV2EnvelopeError signal: 'the legacy reader has a separate result' ].
 	labelling ifNil: [ labelling := GtsV2LabellingSource on: report work: self workBudget capacity: capacity ].
 	^ { readers. registryVersion. profiles. capacity record. marks. report verificationInputs.

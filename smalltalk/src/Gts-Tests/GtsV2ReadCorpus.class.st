@@ -42,6 +42,13 @@ GtsV2ReadCorpus class >> inputOf: aCase in: part [
 ]
 
 { #category : #running }
+GtsV2ReadCorpus class >> decodeHeldKey: key [
+	^ key isDictionary
+		ifTrue: [ { GtsHex decode: (key at: 'key_id'). key at: 'algorithm'. GtsHex decode: (key at: 'public_key') } ]
+		ifFalse: [ { GtsHex decode: key first. key second. GtsHex decode: key third } ]
+]
+
+{ #category : #running }
 GtsV2ReadCorpus class >> run: aCase in: part [
 	"One case as { status. detail }: #pass, #fail with the path of the first difference, #skipped with the reason, or #error."
 	| input expected expectedBytes read capacity trusted held contentRead outcome stopped |
@@ -68,10 +75,7 @@ GtsV2ReadCorpus class >> run: aCase in: part [
 		ifNotNil: [ :keys | keys collect: [ :key | GtsHex decode: key ] ].
 	held := ((read at: 'held_keys' ifAbsent: [ nil ]) ifNotNil: [ :keys | (keys isEmpty or: [ keys first isString not ]) ifTrue: [ keys ] ])
 		ifNil: [ expected ifNil: [ #() ] ifNotNil: [ expected sixth second ] ]
-		ifNotNil: [ :keys | keys collect: [ :key |
-			key isDictionary
-				ifTrue: [ { GtsHex decode: (key at: 'key_id'). key at: 'algorithm'. GtsHex decode: (key at: 'public_key') } ]
-				ifFalse: [ { GtsHex decode: key first. key second. GtsHex decode: key third } ] ] ].
+		ifNotNil: [ :keys | keys collect: [ :key | self decodeHeldKey: key ] ].
 	contentRead := GtsV2ContentRead on: input.
 	contentRead capacity: (GtsV2ReadCapacity fromDictionary: capacity).
 	contentRead trusted: trusted held: held.

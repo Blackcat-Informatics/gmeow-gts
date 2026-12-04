@@ -1821,8 +1821,6 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::a_walked_resync_reports_the_byte_cap_where_it_is_reached
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::an_index_with_bad_payload_grammar_is_not_compared
@@ -1837,15 +1835,9 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::covering_a_frame_without_a_type_rejects_the_type_runs
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_wire_reader::ed25519_equation_decodes_the_key_strictly_and_is_cofactorless
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_wire_reader::ed25519_strict_reports_the_first_failing_check_in_policy_order
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::frames_without_a_subject_or_in_grammar_carry_no_signature_result
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::held_keys_are_a_set_whatever_order_or_repetition_the_caller_gives
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_wire_reader::honest_signatures_of_both_algorithms_are_valid
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index
   - kind: coverage-test-unbound
@@ -3269,8 +3261,6 @@ lines:
     orphans: 13
   - item: gmeow_gts::test_crate::v2_frame::unknown_content_judges_the_head_before_the_type
     orphans: 19
-  - item: gmeow_gts::test_crate::v2_frame::vector
-    orphans: 6
   - item: gmeow_gts::test_crate::v2_from_nquads::deep_triple_objects_use_earlier_ids_without_recursive_parsing
     orphans: 30
   - item: gmeow_gts::test_crate::v2_header::array
@@ -3342,7 +3332,7 @@ lines:
   - item: gmeow_gts::test_crate::v2_wire_reader::a_frame_without_an_effective_identifier_creates_no_commit_leaf
     orphans: 29
   - item: gmeow_gts::test_crate::v2_wire_reader::a_key_or_value_of_the_wrong_length_is_value_length_before_any_algorithm_check
-    orphans: 18
+    orphans: 16
   - item: gmeow_gts::test_crate::v2_wire_reader::a_malformed_payload_head_does_not_hide_the_stored_checksum
     orphans: 36
   - item: gmeow_gts::test_crate::v2_wire_reader::a_read_without_keys_reports_key_not_held_within_the_stored_bytes_capacity
@@ -3358,8 +3348,6 @@ lines:
   - item: gmeow_gts::test_crate::v2_wire_reader::a_walked_resync_opens_a_segment_using_the_computed_identifier
     orphans: 17
   - item: gmeow_gts::test_crate::v2_wire_reader::a_walked_resync_reports_the_byte_cap_where_it_is_reached
-    orphans: 18
-  - item: gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths
     orphans: 18
   - item: gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix
     orphans: 24
@@ -3377,16 +3365,10 @@ lines:
     orphans: 15
   - item: gmeow_gts::test_crate::v2_wire_reader::covering_a_frame_without_a_type_rejects_the_type_runs
     orphans: 23
-  - item: gmeow_gts::test_crate::v2_wire_reader::ed25519_equation_decodes_the_key_strictly_and_is_cofactorless
-    orphans: 18
-  - item: gmeow_gts::test_crate::v2_wire_reader::ed25519_strict_reports_the_first_failing_check_in_policy_order
-    orphans: 23
   - item: gmeow_gts::test_crate::v2_wire_reader::frames_without_a_subject_or_in_grammar_carry_no_signature_result
     orphans: 34
   - item: gmeow_gts::test_crate::v2_wire_reader::held_keys_are_a_set_whatever_order_or_repetition_the_caller_gives
     orphans: 21
-  - item: gmeow_gts::test_crate::v2_wire_reader::honest_signatures_of_both_algorithms_are_valid
-    orphans: 13
   - item: gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index
     orphans: 31
   - item: gmeow_gts::test_crate::v2_wire_reader::items_held_before_the_scan_decision_count_toward_the_limit

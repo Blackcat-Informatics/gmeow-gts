@@ -2,7 +2,7 @@
  "name": "ser-deep-list",
  "section": "10.1",
  "status": "built and matches",
- "note": "1000000 heads 81 in the content of a frame of type 99 (critical false), registry_version 2, reader 1; the depth changes neither result",
+ "note": "1000000 heads 81 in the content of a frame of type 99 (critical false), registry_version 2, reader 1; a reader that declares registry version 1 or 2 gives the same result at every depth, and a reader that declares registry version 3 refuses the item at depth 1025 (P1 6.3a)",
  "cases": [
   {
    "label": "array-00",
@@ -44,6 +44,78 @@
     "formed_bytes_per_read": 137438953472,
     "labelled_bytes_per_read": 137438953472,
     "access": "whole"
+   }
+  },
+  {
+   "label": "array-00-bounded",
+   "input_file": "ser-deep-list.array-00.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200000b8101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810101030000008085f482020582020582020581018101808081871482021864810181018202190410820201820219040181018201000700",
+   "result": {
+    "file": [
+     [
+      "exceeds_capacity",
+      "nesting_depth",
+      {
+       "offset": 1040,
+       "length": 1,
+       "count": 1025
+      }
+     ]
+    ],
+    "end": "not_read"
+   }
+  },
+  {
+   "label": "array-a0-bounded",
+   "input_file": "ser-deep-list.array-a0.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200000b8101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810101030000008085f482020582020582020581018101808081871482021864810181018202190410820201820219040181018201000700",
+   "result": {
+    "file": [
+     [
+      "exceeds_capacity",
+      "nesting_depth",
+      {
+       "offset": 1040,
+       "length": 1,
+       "count": 1025
+      }
+     ]
+    ],
+    "end": "not_read"
    }
   }
  ]

@@ -41,6 +41,7 @@ export type ParityReason =
     | "decoded_size"
     | "stored_size"
     | "total_decoded"
+    | "nesting_depth"
     | "data"
     | "parity"
     | "too_many_erasures"

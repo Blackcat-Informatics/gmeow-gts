@@ -32,10 +32,9 @@ CONVERTER_COMPACTION = 8
 KEY_INPUT_VALIDATION = 9
 
 # The cryptographic constants: `base + per_block * ceil(n / 8)`, by tag and suite.
-ED25519 = 1
 MLDSA65_ED25519 = 2
-SIGNATURE_CHARGES = {ED25519: 16, MLDSA65_ED25519: 64}
-KEY_IDENTIFIER_CHARGES = {ED25519: 8, MLDSA65_ED25519: 64}
+SIGNATURE_CHARGES = {MLDSA65_ED25519: 64}
+KEY_IDENTIFIER_CHARGES = {MLDSA65_ED25519: 64}
 # `(base, per_block)` of the sealed suites (P7 table): the unwrap of one recipient
 # entry (tag 1, `hpke_base_xwing`, `n` the length of `wrapped`), the opening of one
 # sealed frame (tag 2, `aes256_gcm_siv`, `n` the length of `C`), and the derivation of

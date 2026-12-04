@@ -40,13 +40,15 @@ GtsV2WorkBudget class >> keyInputValidationStage [
 { #category : #constants }
 GtsV2WorkBudget class >> signatureCharge: algorithm [
 	"The base of the verification of one signature, by algorithm tag (P7 2.2)."
-	^ #(16 64) at: algorithm
+	algorithm = 2 ifFalse: [ Error signal: 'Unregistered P6 signature algorithm' ].
+	^ 64
 ]
 
 { #category : #constants }
 GtsV2WorkBudget class >> keyIdentifierCharge: algorithm [
 	"The base of the derivation of one held key identifier, by algorithm tag (P7 2.2)."
-	^ #(8 64) at: algorithm
+	algorithm = 2 ifFalse: [ Error signal: 'Unregistered P6 signature algorithm' ].
+	^ 64
 ]
 
 { #category : #charges }

@@ -9,7 +9,14 @@
 //! checks come in later slices. A frame whose fields do not decode is still a frame: its link
 //! and payload are read from its raw fields, and it is lost.
 
-import { FramingError, itemEnd, type FramingReason } from "./v2_framing.js";
+import {
+    CBOR_PAYLOAD_TYPES,
+    depthRefusal,
+    FramingError,
+    itemEnd,
+    NESTING_LIMIT,
+    type FramingReason,
+} from "./v2_framing.js";
 import { HeaderError } from "./v2_decoder.js";
 import {
     checkClosing,
@@ -48,6 +55,7 @@ import {
 import { Decoder } from "./v2_decoder.js";
 import { decodeHeader, REGISTRY_VERSION, type Header } from "./v2_header.js";
 import { frameIdentifier } from "./v2_integrity.js";
+import { firstTypedFailure, type TypedFailure } from "./v2_records.js";
 import { linkOf, type FrameLink } from "./v2_link.js";
 import {
     DEFAULT_CAPACITY,
@@ -85,6 +93,12 @@ export interface WireFrame {
     stored: Uint8Array | undefined;
     link: FrameLink;
     payload: PayloadCheck;
+    /**
+     * The first typed failure of the grammar of a bindings frame whose payload is verified. The
+     * frame is then opaque as `malformed` with a `malformed_value` finding of this reason (P1
+     * section 6.3a, shallow findings; P3 section 7.1). Absent for any other frame.
+     */
+    typedFailure: TypedFailure | undefined;
     /** Whether the frame is of a type a later registry introduces and the fold stops at. */
     unknownTypeStopsFold: boolean;
     /** The stage 1 judgement of a parity frame in order, absent for any other frame. */
@@ -155,6 +169,8 @@ export type ReadStop =
     | { kind: "framing"; reason: string; offset: number }
     | { kind: "lost_item"; offset: number }
     | { kind: "item_limit"; offset: number }
+    /** The first byte of the first item deeper than the nesting limit (P1 section 6.3a). */
+    | { kind: "nesting_depth"; offset: number }
     | { kind: "unreadable_opener"; offset: number };
 
 /** The segments of an input, in order, and the reason reading stopped, if it did. */
@@ -294,6 +310,7 @@ function observeFrame(
         payload = budget.check(
             decoded.frame,
             storedMatches(decoded.frame.storage, [decoded.frame.storedPayload]),
+            registryVersion,
         );
     } else {
         const raw = malformedPayload(
@@ -307,7 +324,7 @@ function observeFrame(
                       storedMatches: raw.storedMatches,
                       state: { kind: "damaged", damage: "malformed_fields" },
                   }
-                : budget.check(raw.fields, raw.storedMatches);
+                : budget.check(raw.fields, raw.storedMatches, registryVersion);
     }
     let envelope: WireFrame["envelope"];
     if (decoded === undefined) {
@@ -322,6 +339,27 @@ function observeFrame(
             envelope = { error };
         }
     }
+    // The grammar decides only what stands before the first item deeper than the limit, at every
+    // registry version; a payload that holds no such item has no refusal to precede.
+    const refusedAt =
+        "frame" in envelope &&
+        CBOR_PAYLOAD_TYPES.has(envelope.frame.frameType) &&
+        payload.state.kind === "verified"
+            ? depthRefusal(payload.state.decoded, NESTING_LIMIT)
+            : undefined;
+    const typedFailure =
+        refusedAt !== undefined &&
+        "frame" in envelope &&
+        payload.state.kind === "verified"
+            ? firstTypedFailure(
+                  envelope.frame.frameType,
+                  payload.state.decoded,
+                  refusedAt,
+                  envelope.frame.content,
+                  registryVersion,
+                  budget.readerVersion,
+              )
+            : undefined;
     const newer = registryVersion > REGISTRY_VERSION;
     const unknownTypeStopsFold =
         newer &&
@@ -359,6 +397,7 @@ function observeFrame(
             stored: fields.stored,
             link,
             payload,
+            typedFailure,
         },
         malformed: decoded === undefined,
     };
@@ -702,11 +741,17 @@ function recoverLostItem(
  * its payload is checked against `capacity`, and the closing items are checked when a segment
  * ends. A lost item is recovered at the next accepted resync item, which begins a segment;
  * otherwise the read stops at the first item it cannot yet read, with that item's offset.
+ *
+ * `readerVersion` is the registry version that the reader declares. From version 3 it applies
+ * the nesting bound of P1 section 6.3a: the first item at depth `NESTING_LIMIT + 1` ends the
+ * read at its first byte with the stop `nesting_depth`, and a decoded payload with such an
+ * item is an unchecked payload refused as `nesting_depth`. Earlier versions apply no bound.
  */
 export function readWire(
     data: Uint8Array,
     capacity: ReadCapacity = DEFAULT_CAPACITY,
     keys: readonly HeldKey[] = [],
+    readerVersion: bigint = 1n,
 ): WireRead {
     const result: WireRead = {
         segments: [],
@@ -715,11 +760,20 @@ export function readWire(
         resyncRefusal: undefined,
         repairedCopy: undefined,
     };
-    const walk = new ItemWalk(data, Number(capacity.itemsPerRead));
+    const bounded = readerVersion >= 3n;
+    const walk = new ItemWalk(
+        data,
+        Number(capacity.itemsPerRead),
+        bounded ? NESTING_LIMIT : undefined,
+    );
     const scanner = new ResyncScanner(data);
-    const budget = new PayloadBudget(capacity);
+    const budget = new PayloadBudget(capacity, readerVersion);
     const first = walk.take();
     if (first === undefined) return result;
+    if (first.failure === "nesting_depth") {
+        result.stop = { kind: "nesting_depth", offset: first.end };
+        return result;
+    }
     let segment: WireSegment;
     const firstKind =
         first.failure === undefined
@@ -767,6 +821,11 @@ export function readWire(
         segment = recoveredSegment(candidate.offset, candidate);
     }
     for (let next = walk.take(); next !== undefined; next = walk.take()) {
+        if (next.failure === "nesting_depth") {
+            // P1 section 6.3a: nothing after the refused byte is scanned or read.
+            result.stop = { kind: "nesting_depth", offset: next.end };
+            break;
+        }
         const { registryVersion } = headerOf(segment.opener);
         const blind = segment.head === undefined;
         const kind: ItemKind =

@@ -6,7 +6,6 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
     COMPOSITE_ALGORITHM,
-    ED25519_ALGORITHM,
     heldKeyIdentifier,
     signatureSubject,
     verifySignature,
@@ -99,71 +98,17 @@ test("a composite signature is unverified without its key and invalid for a mism
     assert.equal(mismatched.reason, "key_mismatch");
 });
 
-const ed25519Sign = JSON.parse(
-    readFileSync(new URL("sign-ed25519-reproduce.json", P6), "utf8"),
-).cases[0];
-const ed25519Key = hex(ed25519Sign.signer.public_key);
-const ed25519Value = hex(ed25519Sign.result.value);
-const ed25519Id = hex(ed25519Sign.signer.key_id);
-const ed25519Held: HeldKey = {
-    keyId: ed25519Id,
-    algorithm: ED25519_ALGORITHM,
-    publicKey: ed25519Key,
-};
-const ed25519Record: SignatureRecord = {
-    algorithm: ED25519_ALGORITHM,
-    keyId: ed25519Id,
-    value: ed25519Value,
-};
-const identityPoint = hex("01" + "00".repeat(31));
-const groupOrder = hex(
-    "edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010",
-);
-
-function ed25519Outcome(
-    record: SignatureRecord,
-    frame: Uint8Array = frameIdentifier,
-    held: HeldKey = ed25519Held,
-) {
-    return verifySignature(record, h0, frame, [held]);
-}
-
-test("an Ed25519 signature from the reproduction vector verifies", () => {
-    assert.equal(ed25519Outcome(ed25519Record).status, "valid");
-});
-
-test("a scalar not below the group order is refused", () => {
-    const value = new Uint8Array(ed25519Value);
-    value.set(groupOrder, 32);
-    const result = ed25519Outcome({ ...ed25519Record, value });
-    assert.equal(result.reason, "non_canonical_scalar");
-});
-
-test("a small-order public key is refused before the equation", () => {
-    const held: HeldKey = {
-        keyId: heldKeyIdentifier(ED25519_ALGORITHM, identityPoint),
-        algorithm: ED25519_ALGORITHM,
-        publicKey: identityPoint,
-    };
-    const record = { ...ed25519Record, keyId: held.keyId };
-    assert.equal(
-        ed25519Outcome(record, frameIdentifier, held).reason,
-        "small_order_key",
+test("the composite refuses a noncanonical scalar in its Ed25519 component", () => {
+    const altered = new Uint8Array(value);
+    altered.set(
+        hex("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010"),
+        altered.length - 32,
     );
-});
-
-test("a small-order nonce is refused before the equation", () => {
-    const value = new Uint8Array(ed25519Value);
-    value.set(identityPoint, 0);
-    assert.equal(
-        ed25519Outcome({ ...ed25519Record, value }).reason,
-        "small_order_nonce",
+    const result = verifySignature(
+        { ...record, value: altered },
+        h0,
+        frameIdentifier,
+        [heldKey],
     );
-});
-
-test("an Ed25519 signature over a different subject fails the equation", () => {
-    assert.equal(
-        ed25519Outcome(ed25519Record, new Uint8Array(32)).reason,
-        "equation_failed",
-    );
+    assert.equal(result.reason, "composite_classical_failed");
 });

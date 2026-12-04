@@ -247,11 +247,11 @@ pub(super) fn check_prefixes(
             }
         }
         if let Some(prefix) = &mut prefix {
-            if let Some((content, payload)) = index_bytes(frame) {
+            if let Some(index) = index_bytes(frame) {
                 let check = prefix
-                    .check(position, content, payload, &range)
+                    .check(position, &index, &range)
                     .map_err(|error| CommitReadError::Content { position, error })?;
-                indexes.push(check);
+                indexes.extend(check);
             }
             if last_index.is_some_and(|last| index < last) {
                 prefix.observe(frame);

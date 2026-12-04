@@ -17,7 +17,7 @@ use gmeow_gts::{
         },
         signature::{HeldKey, HeldKeys, SignatureReason, SignatureStatus},
         writer::SegmentWriter,
-        Header, MalformedReason,
+        Header, HeaderError, MalformedReason,
     },
     wire,
 };
@@ -1024,61 +1024,11 @@ fn assert_signature_vectors(names: &[&str]) {
     }
 }
 
-/// P6 6.2 step 6: honest signatures of each algorithm are valid, including an ML-DSA half made
+/// P6 6.2 step 6: honest composite signatures are valid, including an ML-DSA half made
 /// with hedged signing, which the same verification accepts (P6 5).
 #[test]
-fn honest_signatures_of_both_algorithms_are_valid() {
-    assert_signature_vectors(&[
-        "sig-record-valid",
-        "ed25519-honest",
-        "ed25519-honest-reproduce",
-        "composite-honest",
-        "composite-hedged",
-        "cosign-two-algorithms",
-    ]);
-}
-
-/// P6 4.1 and P6-17: the first failing check of SCALAR, KEY, NONCE, EQUATION is the reason, over
-/// the whole input.
-#[test]
-fn ed25519_strict_reports_the_first_failing_check_in_policy_order() {
-    let mut names: Vec<String> = [
-        "ed25519-scalar-above-l",
-        "ed25519-scalar-equals-l",
-        "ed25519-scalar-max",
-        "ed25519-scalar-below-l",
-        "ed25519-order-scalar-key",
-        "ed25519-order-key-nonce",
-        "proc-case-5",
-        "proc-case-6",
-        "proc-case-7",
-    ]
-    .map(String::from)
-    .into();
-    for order in 1..=8 {
-        names.push(format!("ed25519-key-small-order-{order}"));
-        names.push(format!("ed25519-nonce-small-order-{order}"));
-    }
-    assert_signature_vectors(&names.iter().map(String::as_str).collect::<Vec<_>>());
-}
-
-/// P6 4.1 and P6-20: a key decodes only by the stated decoding, the equation is cofactorless, and
-/// a non-canonical or off-curve `R` never satisfies it.
-#[test]
-fn ed25519_equation_decodes_the_key_strictly_and_is_cofactorless() {
-    assert_signature_vectors(&[
-        "ed25519-key-off-curve",
-        "ed25519-key-alias",
-        "ed25519-key-non-canonical-sign",
-        "ed25519-key-non-canonical-y",
-        "ed25519-nonce-non-canonical",
-        "ed25519-nonce-off-curve",
-        "ed25519-equation-message",
-        "ed25519-mixed-order-valid",
-        "ed25519-mixed-order-cofactored-only",
-        "proc-case-8",
-        "proc-case-9",
-    ]);
+fn honest_composite_signatures_are_valid() {
+    assert_signature_vectors(&["sig-record-valid", "composite-honest", "composite-hedged"]);
 }
 
 /// P6 4.2 and P6-26: the classical half over `M'` is judged before the post-quantum half, and a
@@ -1096,6 +1046,12 @@ fn composite_reports_the_classical_half_over_the_representative_before_the_post_
         "composite-label-wrong",
         "composite-prehash-wrong",
         "composite-context-nonempty",
+        "proc-case-5",
+        "proc-case-6",
+        "proc-case-7",
+        "proc-case-8",
+        "proc-case-9",
+        "proc-case-10",
         "proc-case-11",
         "proc-case-13",
     ]);
@@ -1122,8 +1078,6 @@ fn composite_post_quantum_half_is_ml_dsa_verify_with_the_label_context() {
 #[test]
 fn a_key_or_value_of_the_wrong_length_is_value_length_before_any_algorithm_check() {
     assert_signature_vectors(&[
-        "ed25519-length-63",
-        "ed25519-length-65",
         "composite-length-3372",
         "composite-length-3374",
         "composite-key-1983",
@@ -1247,6 +1201,21 @@ fn frames_without_a_subject_or_in_grammar_carry_no_signature_result() {
                 case.input_file
             );
         }
+    }
+}
+
+#[test]
+fn retired_signature_code_is_malformed_even_in_a_newer_registry() {
+    for version in ["current", "newer"] {
+        let name = format!("registry__signature__code-one.{version}.bin");
+        let input = vector_in("P2", &name);
+        let read = read_wire(&input, ReadCapacity::default());
+        let frame = &read.segments[0].frames[0];
+        assert_eq!(
+            frame.envelope.as_ref().unwrap_err().reason,
+            MalformedReason::UnregisteredValue
+        );
+        assert_eq!(frame.signatures, []);
     }
 }
 
@@ -1757,4 +1726,203 @@ fn an_input_with_no_accepted_repair_has_no_repaired_copy() {
         read_wire(&input, ReadCapacity::default()).repaired_copy,
         None
     );
+}
+
+/// The input of a corpus case; a case may store it as a zstd frame beside its name.
+fn corpus_input(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../vectors/v2/P1")
+        .join(name);
+    if path.exists() {
+        return fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    }
+    let stored = vector(&format!("{name}.zst"));
+    let mut decoder = structured_zstd::decoding::StreamingDecoder::new(stored.as_slice());
+    let mut input = Vec::new();
+    std::io::Read::read_to_end(&mut decoder, &mut input)
+        .unwrap_or_else(|error| panic!("decode the zstd frame of {name}: {error}"));
+    input
+}
+
+fn corpus_cases(entry: &str) -> Vec<serde_json::Value> {
+    let text = String::from_utf8(vector(entry)).expect("corpus entry is UTF-8");
+    let entry: serde_json::Value = serde_json::from_str(&text).expect("corpus entry is JSON");
+    entry["cases"].as_array().expect("entry has cases").clone()
+}
+
+/// P1 6.3a: a reader that declares registry version 3 refuses the first item at depth 1025 at its
+/// first byte, whatever the bytes of the item and whatever follows, and a reader of an earlier
+/// version applies no bound, even at depth 1,000,000. The payload of a frame with a CBOR payload
+/// is a root of its own: depth 1025 makes the frame unchecked, depth 1024 verifies it.
+/// The payload byte at which a typed failure of the corpus vector `entry` stands (P1 section 6.3a).
+fn payload_failure_byte(entry: &str) -> usize {
+    // The payload byte of the failure: byte 1 for the bindings and suppression
+    // vectors, byte 2 for the rows, terms and index vectors, byte 4 for the unregistered code.
+    if entry.ends_with("-unregistered-typed-failure.json")
+        || entry.ends_with("-v2-graph-tag-typed-failure.json")
+        || entry.ends_with("-v3-graph-tag-typed-failure.json")
+    {
+        4
+    } else if entry.ends_with("-v2-later-frame-type-typed-failure.json")
+        || entry.ends_with("-v2-term-kind-typed-failure.json")
+        || entry.ends_with("-v2-frame-type-typed-failure.json")
+    {
+        3
+    } else if entry.ends_with("-v2-content-order-typed-failure.json") {
+        // A failure of the content record is decided before any payload byte.
+        0
+    } else if entry.ends_with("-rows-typed-failure.json")
+        || entry.ends_with("-terms-typed-failure.json")
+        || entry.ends_with("-index-typed-failure.json")
+    {
+        2
+    } else {
+        1
+    }
+}
+
+#[test]
+fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads() {
+    let mut judged = 0;
+    for entry in [
+        "nesting-wire.json",
+        "nesting-payload.json",
+        "nesting-precedence-shallow-typed-failure.json",
+        "nesting-precedence-shallow-suppression-typed-failure.json",
+        "nesting-precedence-shallow-rows-typed-failure.json",
+        "nesting-precedence-shallow-terms-typed-failure.json",
+        "nesting-precedence-shallow-index-typed-failure.json",
+        "nesting-precedence-shallow-unregistered-typed-failure.json",
+        "nesting-precedence-shallow-v2-later-frame-type-typed-failure.json",
+        "nesting-precedence-shallow-v2-graph-tag-typed-failure.json",
+        "nesting-precedence-shallow-v3-graph-tag-typed-failure.json",
+        "nesting-precedence-shallow-v2-term-kind-typed-failure.json",
+        "nesting-precedence-shallow-v2-frame-type-typed-failure.json",
+        "nesting-precedence-shallow-v2-content-order-typed-failure.json",
+        "nesting-precedence-shallow-unsupported-version-depth-refusal.json",
+        "ser-deep-list.json",
+        "torn-deep.json",
+        "delimited-deep.json",
+        "undelimitable-deep.json",
+    ] {
+        for case in corpus_cases(entry) {
+            let Some(result) = case.get("result") else {
+                continue;
+            };
+            let label = format!("{entry} {}", case["label"]);
+            let input = corpus_input(case["input_file"].as_str().expect("input file"));
+            let capacity = ReadCapacity {
+                registry_version: case["read"]["registry_version"].as_u64().unwrap_or(1),
+                ..ReadCapacity::default()
+            };
+            let read = read_wire(&input, capacity);
+            if let Some(frame) = result.get("frame") {
+                let failure_at = payload_failure_byte(entry);
+                assert_payload_state(&label, &read, frame, failure_at);
+                continue;
+            }
+            judged += 1;
+            let offset_of = |finding: &serde_json::Value| {
+                usize::try_from(finding[2]["offset"].as_u64().expect("offset")).expect("offset")
+            };
+            let length_of = |finding: &serde_json::Value| {
+                usize::try_from(finding[2]["length"].as_u64().expect("length")).expect("length")
+            };
+            match result["file"].as_array().expect("file findings").as_slice() {
+                [] => assert_eq!(read.stop, None, "{label}"),
+                [finding] => {
+                    let (offset, length) = (offset_of(finding), length_of(finding));
+                    let expected = match finding[0].as_str().expect("finding code") {
+                        "exceeds_capacity" => {
+                            assert_eq!(finding[1], "nesting_depth", "{label}");
+                            assert_eq!(finding[2]["count"], 1025, "{label}");
+                            assert_eq!(length, 1, "{label}");
+                            ReadStop::NestingDepth { offset }
+                        }
+                        reason => ReadStop::Framing(FramingFailure {
+                            reason: if reason == "torn_tail" {
+                                FramingReason::TornTail
+                            } else {
+                                FramingReason::UndelimitableInput
+                            },
+                            offset,
+                            length,
+                        }),
+                    };
+                    assert_eq!(read.stop, Some(expected), "{label}");
+                }
+                other => panic!("{label}: unexpected findings {other:?}"),
+            }
+            if result["end"] == "not_read" {
+                assert!(
+                    read.segments
+                        .iter()
+                        .all(|segment| segment.framing_failure.is_none()),
+                    "{label}: a refusal ends the read without a framing failure",
+                );
+            }
+        }
+    }
+    assert!(
+        judged >= 30,
+        "the corpus cases were not all judged: {judged}"
+    );
+}
+
+fn assert_payload_state(
+    label: &str,
+    read: &gmeow_gts::v2::reader::WireRead<'_>,
+    frame: &serde_json::Value,
+    failure_at: usize,
+) {
+    let position =
+        usize::try_from(frame["position"].as_u64().expect("position")).expect("position");
+    let observed = read
+        .segments
+        .iter()
+        .flat_map(|segment| &segment.frames)
+        .find(|candidate| candidate.position == position)
+        .unwrap_or_else(|| panic!("{label}: no frame at position {position}"));
+    assert_eq!(
+        read.stop, None,
+        "{label}: the wire read continues after the frame"
+    );
+    match frame["payload_state"].as_str().expect("payload state") {
+        "verified" => assert!(
+            matches!(observed.payload.state, PayloadState::Verified(_)),
+            "{label}"
+        ),
+        "unchecked" => assert!(
+            matches!(observed.payload.state, PayloadState::Deep { .. }),
+            "{label}"
+        ),
+        other => panic!("{label}: payload state {other}"),
+    }
+    // A frame with a finding is malformed at that finding and carries no depth finding: a typed
+    // failure decided before the refusal point replaces the refusal (P1 6.3a).
+    match frame
+        .get("finding")
+        .filter(|finding| finding[0] == "malformed_value")
+    {
+        Some(finding) => {
+            assert_eq!(frame["opaque"], "malformed", "{label}");
+            assert_eq!(frame["no_depth_finding"], true, "{label}");
+            let expected = match finding[1].as_str().expect("finding reason") {
+                "wrong_length" => MalformedReason::WrongLength,
+                "unregistered_value" => MalformedReason::UnregisteredValue,
+                "forbidden_combination" => MalformedReason::ForbiddenCombination,
+                other => panic!("{label}: finding reason {other}"),
+            };
+            assert_eq!(finding[2]["position"], frame["position"], "{label}");
+            assert_eq!(
+                observed.payload.typed_failure,
+                Some(HeaderError {
+                    reason: expected,
+                    offset: failure_at
+                }),
+                "{label}"
+            );
+        }
+        None => assert_eq!(observed.payload.typed_failure, None, "{label}"),
+    }
 }

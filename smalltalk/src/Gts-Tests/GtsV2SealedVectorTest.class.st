@@ -113,15 +113,12 @@ GtsV2SealedVectorTest >> readCase: case [
 
 { #category : #private }
 GtsV2SealedVectorTest >> chargeHeldKeysOf: read on: work [
-	"The tag-9 schedule of the held verification keys (P6) that comes before the sealing input: one scan and one identifier each."
-	| held |
-	held := read at: 'held_keys' ifAbsent: [ #() ].
-	held ifEmpty: [ ^ self ].
-	held do: [ :entry |
-		work debit: 1 stage: 9 item: 'key_scan' units: 1 + (GtsV2WorkBudget blocks: 1 + 1 + 34 + 2 + 34) ].
-	work debit: 1 stage: 9 item: 'key_order' units: (GtsV2WorkBudget rounds: held size) * (held size * 10).
-	held do: [ :entry |
-		work debit: 1 stage: 9 item: 'held_key_identifier' units: 8 + (GtsV2WorkBudget blocks: 32) ]
+	"Prepare the P6 inputs using the same ordering, charges and key derivation as a wire read."
+	GtsV2WireFindings on: #[] budget: nil
+		held: ((read at: 'held_keys' ifAbsent: [ #() ]) collect: [ :entry |
+			GtsV2ReadCorpus decodeHeldKey: entry ])
+		trusted: ((read at: 'trusted_keys' ifAbsent: [ #() ]) collect: [ :entry | GtsHex decode: entry ])
+		work: work
 ]
 
 { #category : #private }
@@ -235,7 +232,7 @@ GtsV2SealedVectorTest >> testAllRecordedVectors [
 
 { #category : #tests }
 GtsV2SealedVectorTest >> testSealedWorkedExampleOfTheCryptographicBudget [
-	"The worked example of P7 2.2: the stop of each credit that falls in the sealing layer (stage 9, 1 or 2). At credit 199 the layer completes with the 160 units it spends (22 for the held key, 10 for the scan of the recipient keys, 68 for the derivation, 38 for tag 1, 22 for tag 2) and the stop at stage 5 belongs to the signature layer after it. At credit 200 the recorded keys and sealed frames, including the index_claim_failed of a sealed pack with no member index (P8-45), equal the layer's."
+	"The sealing layer spends 704 units through stage 2. The composite checks account for the remaining 136 of the example's 840 units."
 	| document |
 	document := STONJSON fromString: '/workspace/vectors/v2/P7/read__budget__sealed-example.json' asFileReference contents.
 	(document at: 'cases') do: [ :case | | outcome stopped label expectedSpent |
@@ -244,7 +241,7 @@ GtsV2SealedVectorTest >> testSealedWorkedExampleOfTheCryptographicBudget [
 		stopped := case at: 'read_stopped' ifAbsent: [ nil ].
 		(stopped isNil or: [ (stopped last: 2) = '05' ])
 			ifTrue: [
-				expectedSpent := 160.
+				expectedSpent := 704.
 				self assert: (outcome isKindOf: GtsV2SealedReader) description: label, ' completes the sealing layer'.
 				self assert: (lastWork spentOf: GtsV2WorkBudget cryptographicResource) equals: expectedSpent.
 				stopped isNil ifTrue: [

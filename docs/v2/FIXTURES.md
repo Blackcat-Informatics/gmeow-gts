@@ -80,6 +80,37 @@ profiles of the read.
   no offset); `P7`, "The records" (`segment_result.ordinal`).
 - Corpus: `P3/state-repeated-segment` is the file and its read. No entry records a cursor.
 
+### FX-109 Items at the greatest accepted depth and at the first refused depth
+
+- Input: a header and one top-level item of arrays, tags, maps or indefinite-length arrays nested around one integer, followed
+  by a valid commit frame. In the accepted input the deepest item stands at depth `1024`. In the refused input an item stands
+  at depth `1025`, and the input has a fragment that ends before the first byte of that item and a fragment that holds it.
+- Built: the nesting is written byte by byte, and the offset of the first item at depth `1025` follows from counting depth
+  alone: arrays and tags add one level, a map of one pair adds one level around its key and its value.
+- Read: registry version `3`, with the capacity of the default read.
+- Result: the accepted input has its ordinary result and the read continues to the commit. For the refused input the file holds
+  one finding `exceeds_capacity` with the reason `nesting_depth`, no `position`, `offset` the first byte of the item, `length`
+  `1` and `count` `1025`, `end` is `not_read`, and the commit is not read, whatever bytes follow the item. The fragment before
+  that byte is `torn_tail`. A malformed item at depth `1025` is refused for its depth with no grammar finding, and bytes that
+  cannot be delimited before the refusal point give `undelimitable_input`. A reader of registry version `2` reads the same
+  input as an ordinary item.
+- Rule: `P1`, "Nesting depth"; `P7`, "The reader procedure" (the fate of a depth refusal).
+- Corpus: `P1/nesting-wire`.
+
+### FX-110 A payload at the greatest accepted depth and at the first refused depth
+
+- Input: a segment of one `bindings` frame and a commit. The payload is a root of its own: the list stands at depth `1`, the
+  binding at `2`, and each nested `triple` leaf adds two levels. One payload holds its deepest item at depth `1024`, another at
+  depth `1025`, in a plain and in a compressed frame.
+- Read: registry version `3`, with the capacity of the default read.
+- Result: the payload with its deepest item at depth `1024` is judged by its grammar. The payload with an item at depth `1025`
+  gives a frame that is opaque with `exceeds_capacity`, payload state `unchecked`, and the finding `exceeds_capacity` with the
+  reason `nesting_depth` at the position of the frame with the offset and length of the frame on the wire and `count` `1025`.
+  The commit that follows is valid and `end` is `at_valid_commit`. A compressed payload is measured after decompression. A blob
+  of bytes that nest like CBOR is walked by no reader.
+- Rule: `P1`, "Nesting depth"; `P3`, "Naming a blank node in a binding or an entry".
+- Corpus: `P1/nesting-payload`.
+
 ## 3. `P3`: content, the fold, suppression and the projection
 
 ### FX-004 A replayed segment with an annotation
@@ -507,15 +538,15 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
 
 ### FX-040 Explicit deterministic signing
 
-- Input: one fixed composite key in the explicit deterministic writer mode, one fixed `ed25519` key and one subject: a frame
+- Input: one fixed composite key in the explicit deterministic writer mode and one subject: a frame
   identifier, with the header identifier of its segment, as the worked example "The subject and its bytes" of `P6` forms one.
-  Each of two writers makes the signature twice with each key.
-- Result: four equal signature values for each key. The ML-DSA half is the output of the deterministic variant of FIPS 204,
+  Each of two writers makes the signature twice with the key.
+- Result: four equal signature values. The ML-DSA half is the output of the deterministic variant of FIPS 204,
   with `rnd` of 32 zero bytes. A writer that is given the signature a second time for the same frame leaves its `signatures`
   list unchanged.
 - Rule: `P6`, "Signing"; "Co-signing and pinning" (no signature equal to one already present).
-- Corpus: none is the case. The nearest are `P6/sign-ed25519-reproduce` and `P6/sign-composite-reproduce`, which record the
-  signature value for a subject of their own.
+- Corpus: none is the case. The nearest is `P6/sign-composite-reproduce`, which records the
+  signature value for its stated subject.
 
 ### FX-041 A hedged signature verifies
 
@@ -632,15 +663,14 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
 - Input: a signed commit, and the key that signed it.
 - Read: `cryptographic_units` at, below and above the debits of the key inputs and of the one signature verification. The key is
   offered as a trusted key and a held key, as a held key alone, and as a held key twice.
-- Result: the trusted key and the held key cost `28` at the stage tag `9`, the held key alone `22` and the held key offered twice
-  `52`; the verification costs `20` at the tag `5`. A credit below the cost of the key inputs ends the read at the tag `9`; a
-  credit of `52` for the duplicate offer spends itself on the key inputs and ends the read at the tag `5`; a credit that
-  covers every debit reads. Two signers verified over two commits are debited `20` for each of four verifications, and the
-  read ends at the first verification that the remaining credit cannot cover.
+- Result: the trusted and held composite keys cost `572` at stage `9`, the held key alone costs `566`, and the duplicate
+  offer costs `1328`. Each composite verification costs `68` at stage `5`. A credit below the input cost ends the read
+  at stage `9`. A credit of `1328` for the duplicate offer runs out at the first verification. Two signers verified over
+  two commits incur four verification charges. The read stops at the first debit the remaining credit cannot cover.
 - Rule: `P7`, "The work budget", THE CALLER KEY-INPUT SCHEDULE and the worked example of a duplicate held key.
-- Corpus: `P7/read/budget/signature` and `P7/read/budget/signatures-repeated` are the cases. A sealed frame, whose unwrap and
-  opening are debited at the tags `1` and `2`, has no case: the worked example of `P7`, "The work budget", states its debits,
-  no engine of the repository implements the debits of the tags `1` and `2`, and the Python engine opens no sealed frame.
+- Corpus: `P7/read/budget/signature` and `P7/read/budget/signatures-repeated` cover the key and signature debits.
+  `P7/read/budget/sealed-example` exercises the recipient unwrap at stage `1` and the sealed opening at stage `2`
+  before the two composite verifications. Its exact credit is `840`.
 
 ### FX-111 A conversion that the labelling credit cannot cover
 

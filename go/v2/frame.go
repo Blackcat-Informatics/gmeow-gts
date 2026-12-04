@@ -60,8 +60,21 @@ type Frame struct {
 	// storedPlain is true when the storage field is well formed and stored_plain.
 	storedPlain bool
 	// Malformed is the first envelope field violation or codec constraint.
-	Malformed             Reason
+	Malformed Reason
+	// PayloadFailure is the first typed failure of the grammar of a verified
+	// payload that holds CBOR, with its reason and its offset in the decoded
+	// payload (offset 0 for a failure of the content record). It is nil for a
+	// payload without one and for a frame whose payload is not CBOR; when it is
+	// set and no envelope field is malformed, Malformed holds its reason.
+	PayloadFailure        *PayloadFailure
 	contentWithinCapacity bool
+}
+
+// PayloadFailure is a violation of the typed grammar of a decoded payload.
+type PayloadFailure struct {
+	Reason Reason
+	// Offset is the offset in the decoded payload of the byte that decides it.
+	Offset int
 }
 
 type frameFields struct {
@@ -307,7 +320,7 @@ func decodeSignatures(item []byte, newer bool) ([]SignatureRecord, Reason) {
 		if reason != "" {
 			return nil, reason
 		}
-		if algorithm == 0 || (!newer && algorithm > 2) {
+		if algorithm < 2 || (!newer && algorithm > 2) {
 			return nil, UnregisteredValue
 		}
 		keyID, reason := byteValue(fields.next(), 32)

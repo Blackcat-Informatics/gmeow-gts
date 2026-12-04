@@ -97,7 +97,7 @@ def test_refused_total_also_refuses_a_later_frame_above_its_local_limit() -> Non
 def test_stored_limit_counts_complete_signature_item_after_content() -> None:
     commit = encode_plain_frame(bytes(32), 14, [0, bytes(32)], b"")
     envelope = cbor2.loads(commit)
-    envelope[-1] = [[1, bytes(32), bytes(64)]]
+    envelope[-1] = [[2, bytes(32), bytes(3373)]]
     frame = decode_frame(cbor2.dumps(envelope))
     content_size = len(frame.content)
     signature_size = len(cbor2.dumps(envelope[-1]))

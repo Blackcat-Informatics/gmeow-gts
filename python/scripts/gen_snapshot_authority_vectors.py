@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import cbor2
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import gen_native_snapshot_vectors as native
+from _fixture_composite import FixtureCompositeKey
 from _snapshot_frames import AUTHORITY, HEADER, REGISTRY, opener, snapshot_frame
 from gts.v2.content import read_content
 from gts.v2.frame import Frame, decode_frame, encode_plain_frame
@@ -87,11 +87,13 @@ def edited_prefix(raw: bytes, kind: str, rows: list[Any]) -> tuple[bytes, Frame,
 def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
     history = unit_digest(b"snapshot authority public fixture history")
     keys = {
-        role: Ed25519PrivateKey.from_private_bytes(bytes([ordinal]) * 32)
-        for ordinal, role in enumerate(("certifier", "publisher", "release"), start=1)
+        role: FixtureCompositeKey(
+            hashlib.sha512(b"gts2 snapshot authority " + role.encode()).digest()
+        )
+        for role in ("certifier", "publisher", "release")
     }
-    public = {role: key.public_key().public_bytes_raw() for role, key in keys.items()}
-    ids = {role: key_identifier(1, value) for role, value in public.items()}
+    public = {role: key.public_bytes() for role, key in keys.items()}
+    ids = {role: key_identifier(2, value) for role, value in public.items()}
     built = native.fixture()
     source = built["source.bin"]
     oracle = json.loads(built["cases.json"])
@@ -171,9 +173,9 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
         key = ids[role]
         unsigned = snapshot_frame(header_id, AUTHORITY, fields)
         authority = decode_frame(unsigned, registry_version=REGISTRY)
-        message = signature_message(1, key, header_id, authority.identifier)
+        message = signature_message(2, key, header_id, authority.identifier)
         assert unsigned[-1:] == cbor2.dumps([])
-        signed = unsigned[:-1] + cbor2.dumps([[1, key, keys[role].sign(message)]])
+        signed = unsigned[:-1] + cbor2.dumps([[2, key, keys[role].sign(message)]])
         tree = RangeAccumulator(header_id)
         tree.append(authority.identifier)
         commit = encode_plain_frame(

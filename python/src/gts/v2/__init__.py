@@ -2,9 +2,19 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """GTS v2 records, wire reading, and content folding."""
 
+from ._certification_cms import Authority, CertificationTrust, OpenSSLVerification
+from ._certification_wire import ArchiveHead, CertificationError, CertificationRefusal
 from ._conversion_output import ConversionCapacity
 from ._conversion_result import ConversionProof, Converted
 from .budget import BudgetExhausted, BudgetRefusal, Cancelled, ReadCancelled, WorkBudget
+from .certification import (
+    CertificationLimits,
+    CertificationResult,
+    CertificationSigner,
+    CertificationTime,
+    append_certification,
+    verify_certifications,
+)
 from .content import ContentCapacity, ContentRead, read_content
 from .conversion import convert
 from .conversion_fold import ConversionStop
@@ -50,6 +60,18 @@ __all__ = [
     "Cancelled",
     "ReadCancelled",
     "WorkBudget",
+    "ArchiveHead",
+    "Authority",
+    "CertificationError",
+    "CertificationLimits",
+    "CertificationRefusal",
+    "CertificationResult",
+    "CertificationSigner",
+    "CertificationTime",
+    "CertificationTrust",
+    "OpenSSLVerification",
+    "append_certification",
+    "verify_certifications",
     "ContentCapacity",
     "ContentRead",
     "AcceptanceFinding",

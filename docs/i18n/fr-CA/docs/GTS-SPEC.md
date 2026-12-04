@@ -13,6 +13,11 @@ La version `2` du registre est volontairement prospective. Sa suite X-Wing fixe 
 la comparaison à effectuer lors de la publication d'une spécification X-Wing finale et préserve le sens exact des fichiers
 existants.
 
+Les signatures ordinaires de la version 2 combinent ML-DSA-65 et Ed25519. La partie P11
+permet aussi de certifier les octets d’un préfixe du fichier. À chaque renouvellement, le
+vérificateur contrôle les nouvelles listes de révocation pour les signataires et l’autorité
+d’horodatage du maillon précédent avant d’avancer un point de contrôle conservé séparément.
+
 [Spécification complète](../../../GTS-SPEC.md) · [Corpus de conformité](../../../../vectors/v2/README.md)
 
 ## Parties normatives
@@ -27,6 +32,7 @@ existants.
 - [P8 — Scellement](../../../v2/P8.md)
 - [P9 — Conversion](../../../v2/P9.md)
 - [P10 — Instantanés interrogeables](../../../v2/P10.md)
+- [P11 — Certification des octets et renouvellement des preuves](../../../v2/P11.md)
 - [L1 — Étiquetage canonique des nœuds anonymes](../../../v2/L1.md)
 
 Profils · [dist](../../../v2/PF-dist.md) · [evidence](../../../v2/PF-evidence.md) · [stream](../../../v2/PF-stream.md) · [bundle](../../../v2/PF-bundle.md) · [files](../../../v2/PF-files.md) · [container](../../../v2/PF-container.md)

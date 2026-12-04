@@ -1,0 +1,48 @@
+{
+ "name": "nesting-precedence-shallow-unsupported-version-depth-refusal",
+ "section": "6.3a",
+ "status": "built and matches",
+ "note": "a quads frame in a segment of registry version 4 whose decoded payload holds a graph tag that the reader of registry version 3 does not know (tag 3) before a chain of arrays that puts an item at depth 1025: a segment above the reader's version has no malformed value for being unknown (P1 2.7(b)), so the value is no typed failure and the frame is refused for its depth with `exceeds_capacity` `nesting_depth` at position 1 (P1 6.3a, shallow findings)",
+ "cases": [
+  {
+   "label": "reader-3",
+   "input_file": "nesting-precedence-shallow-unsupported-version-depth-refusal.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001904d9810182025820fa51e203942f365f7b2d3fe2764d7598760a62a6b19fea16726386b09cfc8f21820204820201810102030202008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e828b010b19045c820202018203028101808203078081871482021864810182020182020b820219045c82021904018b02190467187282020e018101810180810280808187048101810181018101810181018082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000201",
+   "result": {
+    "frame": {
+     "position": 1,
+     "opaque": "exceeds_capacity",
+     "payload_state": "unchecked",
+     "finding": [
+      "exceeds_capacity",
+      "nesting_depth",
+      {
+       "position": 1,
+       "offset": 11,
+       "length": 1116,
+       "count": 1025
+      }
+     ]
+    },
+    "end": "at_valid_commit"
+   }
+  }
+ ]
+}

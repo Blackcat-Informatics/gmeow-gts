@@ -116,6 +116,13 @@ func checkFrame(frameType uint64, content, payload []byte) error {
 	if end, reason := itemEnd(content, 0); reason != "" || end != len(content) {
 		return fmt.Errorf("frame type %d requires one complete content record", frameType)
 	}
+	// The content record stands at depth 2 of the envelope; a CBOR payload is a root of its own.
+	if _, reason := itemEndWithin(content, 0, nestingLimit-1); reason == NestingDepth {
+		return fmt.Errorf("frame type %d content nests deeper than %d", frameType, nestingLimit)
+	}
+	if _, deep := firstDeepOffset(payload, nestingLimit); cborPayload(frameType) && deep {
+		return fmt.Errorf("frame type %d payload nests deeper than %d", frameType, nestingLimit)
+	}
 	if reason := grammar(content); reason != "" {
 		return fmt.Errorf("frame type %d content: %s", frameType, reason)
 	}

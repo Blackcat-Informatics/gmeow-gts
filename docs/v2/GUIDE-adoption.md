@@ -6,7 +6,7 @@
 ## 0. Scope
 
 This is an informative document of the specification of format generation `2`. It states no requirement of the format. The
-seventeen normative documents govern, and where this document and they differ, they are right.
+eighteen normative documents govern, and where this document and they differ, they are right.
 
 The document says what adoption of the generation needs beyond the text: the measurements to make, the register of the
 evidence, the evidence that programs written apart from one another give, the review of the cryptography, the order of

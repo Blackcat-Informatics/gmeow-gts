@@ -11,11 +11,8 @@ import (
 	"encoding/hex"
 )
 
-// Signature algorithms of registry version 1 (P6 section 3.1).
-const (
-	Ed25519Algorithm   uint64 = 1
-	CompositeAlgorithm uint64 = 2
-)
+// CompositeAlgorithm identifies the required ordinary signing suite.
+const CompositeAlgorithm uint64 = 2
 
 const (
 	mldsa65KeyLength     = 1952
@@ -224,13 +221,7 @@ func VerifySignature(record SignatureRecord, h0, frame Digest, keys []HeldKey) S
 	result := func(status SignatureStatus, reason SignatureReason) SignatureResult {
 		return SignatureResult{Status: status, Reason: reason, Algorithm: record.Algorithm, KeyID: record.KeyID}
 	}
-	var keyLength, valueLength int
-	switch record.Algorithm {
-	case Ed25519Algorithm:
-		keyLength, valueLength = ed25519KeyLength, ed25519ValueLength
-	case CompositeAlgorithm:
-		keyLength, valueLength = compositeKeyLength, compositeValueLength
-	default:
+	if record.Algorithm != CompositeAlgorithm {
 		return result(SignatureUnverified, ReasonUnknownAlgorithm)
 	}
 	filed := false
@@ -253,16 +244,11 @@ func VerifySignature(record SignatureRecord, h0, frame Digest, keys []HeldKey) S
 	if key == nil {
 		return result(SignatureInvalid, ReasonKeyMismatch)
 	}
-	if len(key.PublicKey) != keyLength || len(record.Value) != valueLength {
+	if len(key.PublicKey) != compositeKeyLength || len(record.Value) != compositeValueLength {
 		return result(SignatureInvalid, ReasonValueLength)
 	}
 	message := SignedMessage(record, h0, frame)
-	var reason SignatureReason
-	if record.Algorithm == Ed25519Algorithm {
-		reason = ed25519Strict(key.PublicKey, message[:], record.Value)
-	} else {
-		reason = compositeStrict(key.PublicKey, message[:], record.Value)
-	}
+	reason := compositeStrict(key.PublicKey, message[:], record.Value)
 	if reason != "" {
 		return result(SignatureInvalid, reason)
 	}

@@ -8,7 +8,6 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { sha512 } from "@noble/hashes/sha2.js";
 import { contextHash } from "./v2_integrity.js";
 
-export const ED25519_ALGORITHM = 1n;
 export const COMPOSITE_ALGORITHM = 2n;
 
 const ED25519_KEY_LENGTH = 32;
@@ -253,15 +252,7 @@ export function verifySignature(
         algorithm: record.algorithm,
         keyId: record.keyId,
     });
-    let keyLength: number;
-    let valueLength: number;
-    if (record.algorithm === ED25519_ALGORITHM) {
-        keyLength = ED25519_KEY_LENGTH;
-        valueLength = ED25519_VALUE_LENGTH;
-    } else if (record.algorithm === COMPOSITE_ALGORITHM) {
-        keyLength = COMPOSITE_KEY_LENGTH;
-        valueLength = COMPOSITE_VALUE_LENGTH;
-    } else {
+    if (record.algorithm !== COMPOSITE_ALGORITHM) {
         return result("unverified", "unknown_signature_algorithm");
     }
     const filed = keys.filter((key) => equalBytes(key.keyId, record.keyId));
@@ -276,15 +267,12 @@ export function verifySignature(
     );
     if (key === undefined) return result("invalid", "key_mismatch");
     if (
-        key.publicKey.length !== keyLength ||
-        record.value.length !== valueLength
+        key.publicKey.length !== COMPOSITE_KEY_LENGTH ||
+        record.value.length !== COMPOSITE_VALUE_LENGTH
     ) {
         return result("invalid", "value_length");
     }
     const message = signatureSubject(record, h0, frameIdentifier);
-    const reason =
-        record.algorithm === ED25519_ALGORITHM
-            ? ed25519Strict(key.publicKey, message, record.value)
-            : compositeStrict(key.publicKey, message, record.value);
+    const reason = compositeStrict(key.publicKey, message, record.value);
     return reason === undefined ? result("valid") : result("invalid", reason);
 }

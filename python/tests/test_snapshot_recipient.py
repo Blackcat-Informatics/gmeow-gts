@@ -11,6 +11,7 @@ import cbor2
 import pytest
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
@@ -227,7 +228,7 @@ def publication():
     p6_role, statement = cbor2.loads(bytes(authority.stored_payload))
     issuer = bytes.fromhex(M["certifier_key_id"])
     public_key = bytes.fromhex(M["certifier_public_key"])
-    assert key_identifier(1, public_key) == issuer and p6_role == 3
+    assert key_identifier(2, public_key) == issuer and p6_role == 3
     assert statement == [
         "gts2 recipient snapshot derivation",
         1,
@@ -242,7 +243,7 @@ def publication():
     (sig,) = authority.signatures
     assert sig.key_id == issuer
     verifier = SignatureVerifier(
-        held_keys=[HeldKey(issuer, 1, public_key)], trusted_keys=[issuer]
+        held_keys=[HeldKey(issuer, 2, public_key)], trusted_keys=[issuer]
     )
     assert (
         verifier.verify(sig, authority_opener, authority.identifier).status == "valid"
@@ -468,7 +469,7 @@ def _verify_authority(authority_bytes, admission, expected):
     public_key = admission["certifier_public_key"]
     (sig,) = authority.signatures
     verifier = SignatureVerifier(
-        held_keys=[HeldKey(issuer, 1, public_key)], trusted_keys=[issuer]
+        held_keys=[HeldKey(issuer, 2, public_key)], trusted_keys=[issuer]
     )
     if verifier.verify(sig, header_identifier, authority.identifier).status != "valid":
         raise Refused("signature")
@@ -688,9 +689,11 @@ CALLER_DATASET = bytes.fromhex(
     "8edb5485857cf90c17a35c3a6f46055688b99face5ec7e7bc76c0c5ded9f81a4"
 )
 CALLER_CERTIFIER = bytes.fromhex(
-    "ec1068bef344b61c3957a96ed6ed9514dfb6b28f1ada423f59d9302515f4223a"
+    "f841356cde504e57379dd4e03cd6436c94313e7d21e4fb8fa4d52254798d978d"
 )
-CALLER_CERTIFIER_KEY = bytes.fromhex(
+CALLER_CERTIFIER_KEY = MLDSA65PrivateKey.from_seed_bytes(
+    bytes([105]) * 32
+).public_key().public_bytes_raw() + bytes.fromhex(
     "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5"
 )
 

@@ -192,7 +192,7 @@ GtsV2FrameEnvelope >> checkSignatures: field newer: newer parity: parity [
 		record := signatures next.
 		fields := record fields: 3.
 		algorithm := fields next uint.
-		(algorithm = 0 or: [ newer not and: [ algorithm > 2 ] ])
+		(algorithm < 2 or: [ newer not and: [ algorithm > 2 ] ])
 			ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 		fields next byteBodyOfSize: 32.
 		valueStart := fields next byteBodyOfSize: nil.

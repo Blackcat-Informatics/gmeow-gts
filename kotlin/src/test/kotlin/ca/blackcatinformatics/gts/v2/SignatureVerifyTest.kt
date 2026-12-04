@@ -98,63 +98,11 @@ class SignatureVerifyTest {
     }
 
     @Test
-    fun honestSignaturesOfBothAlgorithmsAreValid() {
+    fun honestCompositeSignaturesAreValid() {
         assertVectors(
-            "ed25519-honest",
-            "ed25519-honest-reproduce",
             "composite-honest",
             "composite-hedged",
             "sig-record-valid",
-            "cosign-two-algorithms",
-        )
-    }
-
-    @Test
-    fun ed25519StrictReportsTheFirstFailingCheckInPolicyOrder() {
-        assertVectors(
-            "ed25519-scalar-above-l",
-            "ed25519-scalar-equals-l",
-            "ed25519-scalar-max",
-            "ed25519-scalar-below-l",
-            "ed25519-order-scalar-key",
-            "ed25519-order-key-nonce",
-            "ed25519-key-small-order-1",
-            "ed25519-key-small-order-2",
-            "ed25519-key-small-order-3",
-            "ed25519-key-small-order-4",
-            "ed25519-key-small-order-5",
-            "ed25519-key-small-order-6",
-            "ed25519-key-small-order-7",
-            "ed25519-key-small-order-8",
-            "ed25519-nonce-small-order-1",
-            "ed25519-nonce-small-order-2",
-            "ed25519-nonce-small-order-3",
-            "ed25519-nonce-small-order-4",
-            "ed25519-nonce-small-order-5",
-            "ed25519-nonce-small-order-6",
-            "ed25519-nonce-small-order-7",
-            "ed25519-nonce-small-order-8",
-            "proc-case-5",
-            "proc-case-6",
-            "proc-case-7",
-        )
-    }
-
-    @Test
-    fun ed25519EquationDecodesTheKeyStrictlyAndIsCofactorless() {
-        assertVectors(
-            "ed25519-key-off-curve",
-            "ed25519-key-alias",
-            "ed25519-key-non-canonical",
-            "ed25519-key-non-canonical-sign",
-            "ed25519-key-non-canonical-y",
-            "ed25519-nonce-non-canonical",
-            "ed25519-nonce-off-curve",
-            "ed25519-equation-message",
-            "ed25519-mixed-order-valid",
-            "ed25519-mixed-order-cofactored-only",
-            "proc-case-8",
-            "proc-case-9",
         )
     }
 
@@ -171,6 +119,12 @@ class SignatureVerifyTest {
             "composite-label-wrong",
             "composite-prehash-wrong",
             "composite-context-nonempty",
+            "proc-case-5",
+            "proc-case-6",
+            "proc-case-7",
+            "proc-case-8",
+            "proc-case-9",
+            "proc-case-10",
             "proc-case-11",
             "proc-case-13",
         )
@@ -193,8 +147,6 @@ class SignatureVerifyTest {
     @Test
     fun wrongKeyOrValueLengthIsValueLengthBeforeAnyAlgorithmCheck() {
         assertVectors(
-            "ed25519-length-63",
-            "ed25519-length-65",
             "composite-length-3372",
             "composite-length-3374",
             "composite-key-1983",

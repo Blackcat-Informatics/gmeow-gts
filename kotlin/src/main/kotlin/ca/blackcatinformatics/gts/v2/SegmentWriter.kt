@@ -57,13 +57,17 @@ class V2SegmentWriter(
         val encoded = content.copyOf()
         val field = CborField(encoded, 0, encoded.size)
         try {
-            require(itemEnd(encoded, 0) == encoded.size) { "Expected one complete GTS v2 content record" }
+            // The content record stands at depth 2 of the envelope (P1 section 6.3a).
+            require(itemEnd(encoded, 0, encoded.size, NESTING_LIMIT - 1) == encoded.size) { "Expected one complete GTS v2 content record" }
             field.grammar()
             checkContent(frameType.toULong(), field)
         } catch (error: FramingException) {
             throw IllegalArgumentException("Invalid framing for GTS v2 frame type $frameType content: ${error.reason}", error)
         } catch (error: EnvelopeFailure) {
             throw IllegalArgumentException("Invalid content for GTS v2 frame type $frameType: ${error.reason}", error)
+        }
+        require(frameType.toULong() !in cborPayloadTypes || depthRefusal(payload, 0, payload.size) == null) {
+            "GTS v2 payload of frame type $frameType nests deeper than $NESTING_LIMIT items"
         }
         return writeFrame(frameType, encoded, payload.copyOf())
     }

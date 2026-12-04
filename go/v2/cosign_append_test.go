@@ -118,8 +118,8 @@ func storedFramesFrom(t *testing.T, data []byte, start int) ([]frameSpan, int) {
 // with the key of seed 02 x32. They are the two recovered seeds that sign this file.
 func writeAppendSegment(t *testing.T, stored []byte) []byte {
 	t.Helper()
-	first := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
-	second := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x02}, ed25519.SeedSize))
+	first := fixtureKey(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
+	second := fixtureKey(bytes.Repeat([]byte{0x02}, ed25519.SeedSize))
 	writer, err := NewSegmentWriter(SegmentOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -137,10 +137,10 @@ func writeAppendSegment(t *testing.T, stored []byte) []byte {
 			t.Fatal(err)
 		}
 	}
-	if _, err := writer.CommitSigned(first); err != nil {
+	if _, err := writer.CommitSignedWith(first); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.CommitSigned(second); err != nil {
+	if _, err := writer.CommitSignedWith(second); err != nil {
 		t.Fatal(err)
 	}
 	return writer.Bytes()
@@ -173,7 +173,7 @@ func TestCosignCapacityFilesAreWrittenByteForByte(t *testing.T) {
 // with the key of seed 01 x32.
 func writeCapacitySegment(t *testing.T, stored []byte) []byte {
 	t.Helper()
-	publisher := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
+	publisher := fixtureKey(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
 	writer, err := NewSegmentWriter(SegmentOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +187,7 @@ func writeCapacitySegment(t *testing.T, stored []byte) []byte {
 			t.Fatal(err)
 		}
 	}
-	if _, err := writer.CommitSigned(publisher); err != nil {
+	if _, err := writer.CommitSignedWith(publisher); err != nil {
 		t.Fatal(err)
 	}
 	return writer.Bytes()

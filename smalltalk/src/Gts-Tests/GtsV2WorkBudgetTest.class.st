@@ -85,3 +85,15 @@ GtsV2WorkBudgetTest >> testCancellationIsObservedBeforeADebitOfZeroUnits [
 		^ self assert: stop encoding equals: #[16r81 2] ].
 	self fail: 'the signal was not observed'
 ]
+
+{ #category : #tests }
+GtsV2WorkBudgetTest >> testContentReadRefusesKeyInputBeforeInspectingFile [
+	| read |
+	"Reading the non-byte sentinel as a CBOR head would fail before the key refusal."
+	read := GtsV2ContentRead on: { Object new }.
+	read trusted: { ByteArray new: 32 } held: #().
+	read work: (GtsV2WorkBudget labelling: 0 cryptographic: 0).
+	[ read result ] on: GtsV2BudgetExhausted do: [ :stop |
+		^ self assert: stop encoding equals: #[16r83 1 1 9] ].
+	self fail: 'the trusted-key scan did not stop'
+]

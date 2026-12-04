@@ -10,8 +10,7 @@ import (
 
 // TestAuthBrokenMiddleIsDerivedFromAWrittenSegment rebuilds P6/auth-broken-middle.bin. The writer
 // writes the first four frames of auth-two-commits-two-signers.bin with their signatures, the
-// commit of the first frame signed by the key of seed 00..1f and the second commit by the keys of
-// seed 20..3f and seed 00..1f, then the stored index frame. F3 is then altered after the writing:
+// commit of the first frame signed by composite key B and the second commit by composite keys A and B, then the stored index frame. F3 is then altered after the writing:
 // the unit digest of its payload in its content is replaced by the unit digest of the payload
 // "altered". Its identifier, and every byte after it, is left as written, so the link of F3 is
 // broken.
@@ -30,14 +29,14 @@ func TestAuthBrokenMiddleIsDerivedFromAWrittenSegment(t *testing.T) {
 	if _, err := writer.Append(honest[0].frameType, honest[0].content, honest[0].payload); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.CommitSigned(keyB); err != nil {
+	if _, err := writer.CommitSignedWith(keyB); err != nil {
 		t.Fatal(err)
 	}
 	f3 := honest[2]
 	if _, err := writer.Append(f3.frameType, f3.content, f3.payload); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.CommitSigned(keyA, keyB); err != nil {
+	if _, err := writer.CommitSignedWith(keyA, keyB); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := writer.Append(frames[4].frameType, frames[4].content, frames[4].payload); err != nil {

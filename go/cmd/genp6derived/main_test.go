@@ -14,16 +14,11 @@ import (
 )
 
 var derivedEntries = []string{
-	"sign-ed25519-reproduce.json",
 	"sign-composite-reproduce.json",
 	"sign-composite-reproduce.public-key.bin",
 	"sign-composite-reproduce.value.bin",
-	"key-id-ed25519.json",
-	"key-id-ed25519.bin",
 	"key-id-composite.json",
 	"key-id-composite.bin",
-	"subject-ed25519.json",
-	"subject-ed25519.bin",
 	"subject-composite.json",
 	"subject-composite.bin",
 	"composite-message-representative.json",
@@ -89,17 +84,10 @@ func readCase(t *testing.T, entry string, result any) []byte {
 // TestRecordedResultsFollowFromTheirInputFiles: the recorded result of each entry whose
 // input is a file of derivable bytes is recomputed from the bytes of that file alone.
 func TestRecordedResultsFollowFromTheirInputFiles(t *testing.T) {
-	var key edKeyIDResult
-	public := readCase(t, "key-id-ed25519", &key)
-	id := v2.KeyIdentifier(v2.Ed25519Algorithm, public)
-	if h(public) != key.PublicKey || key.PreimageLength != 4+len(public) || h(id[:]) != key.KeyID {
-		t.Errorf("key-id-ed25519: the recorded result does not follow from its input file")
-	}
-
 	for _, s := range []struct {
 		name      string
 		algorithm uint64
-	}{{"subject-ed25519", 1}, {"subject-composite", 2}} {
+	}{{"subject-composite", 2}} {
 		var want subjectResult
 		input := readCase(t, s.name, &want)
 		if len(input) != 96 {

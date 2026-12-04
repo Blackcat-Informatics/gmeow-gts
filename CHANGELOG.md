@@ -20,12 +20,16 @@ Package release numbers below identify the software being released.
 
 - L1, P7 and P9 define the complete work budget for generation 2 reads: a labelling credit and a cryptographic credit, abstract
   charges fixed by the text, a typed refusal `budget` or `cancelled` in place of a result, and a converter that debits the
-  labelling credit. The capacity record gains `cryptographic_units`, and the corpus capacity records carry it. The Python
-  reference engine implements the labelling credit (stage tags 3, 4, 6, 7 and 8), the signature-verification charge (tag 5) and
-  the verifier key-input charges (tag 9) for held and trusted keys. Its `read_content` and `evaluate_secure_acceptance` take the
-  caller's `trusted_keys` and `held_keys` as offered, in place of a prepared verifier, and charge them before the first byte of
-  the file. No other engine implements the charges yet; the sealed-frame charges (tags 1 and 2), forward reading and sparse
-  reading are specified and no engine of this repository implements them.
+  labelling credit. The capacity record gains `cryptographic_units`, and the corpus capacity records carry it. The Python and
+  Smalltalk readers debit held, trusted and sealing key inputs before reading file bytes. They
+  charge recipient unwraps, sealed openings and P6 composite verification before invoking the
+  corresponding primitives. Python also charges whole-read labelling and conversion. P11
+  bounds certification and renewal independently.
+- P1 bounds CBOR nesting at `1024` for a reader of registry version `3` or later. The first item at depth `1025` is refused with
+  `exceeds_capacity` and the new reason `nesting_depth` (P2 §9b, reason `100`). A refusal in the wire framing ends the read at the
+  first byte of the item with `length` `1` and `count` `1025`; a refusal in a decoded payload refuses its frame and the read
+  continues. The corpus adds `P1/nesting-wire` and `P1/nesting-payload` and cases of registry version `3` for the inputs that nest a
+  million deep, whose results for readers of earlier versions are unchanged. Writers refuse an item at depth `1025`.
 - Registry version `2` is labelled as an intentional forward-looking suite pinned to
   `draft-connolly-cfrg-xwing-kem-11`. P2 defines the comparison with a future final X-Wing specification: exact equivalence can
   be documented in place, while any difference requires a new registry version and leaves version `2` semantics unchanged.

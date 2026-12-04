@@ -28,15 +28,15 @@ GtsV2SignatureChecks >> initializeHeld: entries work: aWorkBudget [
 		algorithm := entry second.
 		key := entry third.
 		candidates := heldKeys at: kid ifAbsentPut: [ Dictionary new ].
-		(#(1 2) includes: algorithm) ifTrue: [
+		algorithm = 2 ifTrue: [
 			"The reader hashes the key of a performed algorithm only; its derivation is debited first."
 			work debit: GtsV2WorkBudget cryptographicResource
 				stage: GtsV2WorkBudget keyInputValidationStage item: 'held_key_identifier'
-				units: (GtsV2WorkBudget keyIdentifierCharge: algorithm) + (GtsV2WorkBudget blocks: key size) ].
-		(self keyId: key algorithm: algorithm) = kid ifTrue: [
-			existing := candidates at: algorithm ifAbsent: [ nil ].
-			(existing isNil or: [ self key: key precedes: existing ]) ifTrue: [
-				candidates at: algorithm put: key ] ] ].
+				units: (GtsV2WorkBudget keyIdentifierCharge: algorithm) + (GtsV2WorkBudget blocks: key size).
+			(self keyId: key algorithm: algorithm) = kid ifTrue: [
+				existing := candidates at: algorithm ifAbsent: [ nil ].
+				(existing isNil or: [ self key: key precedes: existing ]) ifTrue: [
+					candidates at: algorithm put: key ] ] ] ].
 	ed25519 := GtsV2Ed25519 new.
 	^ self
 ]
@@ -65,21 +65,18 @@ GtsV2SignatureChecks >> event: event header: header resultsDo: report [
 
 { #category : #private }
 GtsV2SignatureChecks >> reasonFor: value algorithm: algorithm keyId: kid header: header frame: frame [
-	| keys key start message signature keyLength signatureLength |
-	(#(1 2) includes: algorithm) ifFalse: [ ^ 'unknown_signature_algorithm' ].
+	| keys key start message signature |
+	algorithm = 2 ifFalse: [ ^ 'unknown_signature_algorithm' ].
 	keys := heldKeys at: kid ifAbsent: [ ^ 'key_not_held' ].
 	key := keys at: algorithm ifAbsent: [ ^ 'key_mismatch' ].
 	start := value byteBodyOfSize: nil.
-	keyLength := #(32 1984) at: algorithm.
-	signatureLength := #(64 3373) at: algorithm.
-	(key size = keyLength and: [ value end - start = signatureLength ]) ifFalse: [ ^ 'value_length' ].
+	(key size = 1984 and: [ value end - start = 3373 ]) ifFalse: [ ^ 'value_length' ].
 	message := GtsBlake3 deriveWith: 'gts2 signature subject' bytes:
 		(GtsCborWriter encode: { algorithm. kid. header. frame }).
 	work debit: GtsV2WorkBudget cryptographicResource
 		stage: GtsV2WorkBudget signatureVerificationStage item: 'signature'
 		units: (GtsV2WorkBudget signatureCharge: algorithm) + (GtsV2WorkBudget blocks: message size).
 	signature := value bytesStartingAt: start.
-	algorithm = 1 ifTrue: [ ^ ed25519 failureFor: signature message: message publicKey: key ].
 	^ self compositeFailureFor: signature message: message publicKey: key
 ]
 

@@ -44,6 +44,7 @@ _REASONS = {
     ],
 )
 def test_record_payload_grammar(name: str) -> None:
+    found = False
     for case in json.loads((_VECTORS / f"{name}.json").read_text())["cases"]:
         raw = (_VECTORS / case["input_file"]).read_bytes()
         report = cbor2.loads(bytes.fromhex(case["read_result"]))
@@ -53,7 +54,6 @@ def test_record_payload_grammar(name: str) -> None:
             decoded_bytes_per_frame=decoded,
             decoded_bytes_per_read=read_decoded,
         )
-        found = False
         for segment in report[-1][1]:
             for record in segment[-2]:
                 _, offset, _, kind, _, payload_state, *_ = record

@@ -82,7 +82,10 @@ def _no_segment_end(findings: tuple[ContentFinding, ...], input_size: int) -> Fi
     """Return the first `end` of P7 1.2 that holds, for a file with no segment."""
     if any(
         finding.code == "read_failed"
-        or (finding.code == "exceeds_capacity" and finding.reason == "item_count")
+        or (
+            finding.code == "exceeds_capacity"
+            and finding.reason in ("item_count", "nesting_depth")
+        )
         for finding in findings
     ):
         return "not_read"

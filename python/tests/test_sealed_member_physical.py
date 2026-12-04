@@ -63,27 +63,39 @@ CASES = DOC["cases"]
 TRACED = [c for c in CASES if c["trace"] is not None]
 
 
+def expectations(case: dict[str, Any]) -> list[dict[str, Any]]:
+    """One expectation for each segment; a case of one segment states it flat."""
+    expect = case["expect"]
+    return expect["segments"] if "segments" in expect else [expect]
+
+
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["name"])
 def test_whole_read_gives_the_expected_findings(case: dict[str, Any]) -> None:
     got = read(segment_bytes(case), DOC["capacity"], KEYS)
-    expect = case["expect"]
-    assert got.opening == expect["opening"]
-    assert got.index == expect["index"]
-    assert got.admitted == expect["admitted"]
-    assert got.claims == expect["claims"]
+    expect = expectations(case)
+    assert len(got) == len(expect)
+    for segment, want in zip(got, expect, strict=True):
+        assert segment.opening == want["opening"]
+        assert segment.index == want["index"]
+        assert segment.admitted == want["admitted"]
+        assert segment.claims == want["claims"]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["name"])
 def test_forward_read_equals_the_whole_read_but_for_its_claims(
     case: dict[str, Any],
 ) -> None:
+    """The forward read gives the layout findings and admissions only, never claims."""
     data = segment_bytes(case)
-    expect = case["expect"]
+    expect = expectations(case)
     for name, cuts in schedules(case, data).items():
         got = read(data, DOC["capacity"], KEYS, cuts)
-        assert got.opening == expect["opening"], name
-        assert got.index == expect["index"], name
-        assert got.admitted == expect["admitted"], name
+        assert len(got) == len(expect), name
+        for segment, want in zip(got, expect, strict=True):
+            assert segment.opening == want["opening"], name
+            assert segment.index == want["index"], name
+            assert segment.admitted == want["admitted"], name
+            assert segment.claims == [], name
 
 
 def logical(case: dict[str, Any]) -> list[dict[str, Any]]:
@@ -94,13 +106,13 @@ def logical(case: dict[str, Any]) -> list[dict[str, Any]]:
 def test_the_logical_trace_gives_the_layout_outcome(case: dict[str, Any]) -> None:
     """The physical index findings and admissions are the trace's, by ordinal."""
     outcome = judge(logical(case))
-    expect = case["expect"]
+    expect = expectations(case)
     # The trace reuses an ordinal for a transparent frame and has no keys frame at
     # ordinal 0 in its first position, so compare codes, reasons and admissions.
     assert [(f["code"], f["reason"]) for f in outcome["findings"]] == [
-        (f["code"], f["reason"]) for f in expect["index"]
+        (f["code"], f["reason"]) for seg in expect for f in seg["index"]
     ]
-    assert len(outcome["admitted"]) == len(expect["admitted"])
+    assert len(outcome["admitted"]) == sum(len(seg["admitted"]) for seg in expect)
 
 
 P8 = ROOT / "vectors/v2/P8"
@@ -137,7 +149,7 @@ def test_recorded_member_index_findings_hold_under_the_adopted_rule(name: str) -
         bytes.fromhex(k["key_id"]): bytes.fromhex(k["segment_key"])
         for k in case["read"]["sealing_input"]["segment_keys"]
     }
-    got = read((P8 / case["input_file"]).read_bytes(), case["capacity"], keys)
+    (got,) = read((P8 / case["input_file"]).read_bytes(), case["capacity"], keys)
     layout = [
         (f["position"], f["reason"], 7)
         for f in got.index
@@ -221,5 +233,26 @@ def test_new_corpus_entries_read_forward_give_their_recorded_layout_findings(
     ]
     assert expected, name
     for label, cuts in schedule.items():
-        got = read(data, cap, keys, cuts)
+        (got,) = read(data, cap, keys, cuts)
         assert [(f["position"], f["reason"]) for f in got.index] == expected, label
+
+
+PHYSICAL_PINNED = [
+    ("unattributed-frame-loses-size-finding", "no_counter_reset_at_candidate"),
+    (
+        "unattributed-frame-loses-size-finding-unlisted-member",
+        "no_counter_reset_at_candidate",
+    ),
+    ("segment-reset-at-opener", "no_reset_at_opener"),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "mutant"), PHYSICAL_PINNED, ids=[n for n, _ in PHYSICAL_PINNED]
+)
+def test_physical_segment_detects_the_departure(name: str, mutant: str) -> None:
+    """Each physical case fails when its judge departs from the rule it pins."""
+    case = next(c for c in CASES if c["name"] == name)
+    got = read(segment_bytes(case), DOC["capacity"], KEYS, mutant=mutant)
+    departed = [(s.index, s.admitted) for s in got]
+    assert departed != [(e["index"], e["admitted"]) for e in expectations(case)]

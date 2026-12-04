@@ -22,9 +22,9 @@ from collections.abc import Callable
 from dataclasses import replace
 
 import cbor2
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import gts.v2.conversion as conversion_module
+from _fixture_composite import FixtureCompositeKey
 from _v2_sums import CORPUS, refresh
 from gts.v2._conversion_output import ConversionCapacity
 from gts.v2._decode import WireError
@@ -457,13 +457,13 @@ def signature(out: Output) -> None:
             "name": "read/budget/signature",
             "status": "built and matches",
             "note": (
-                "a signed commit read with a cryptographic credit at, below and above "
-                "the debits of its key inputs (stage 9) and of its one verification "
-                "(stage 5): the trusted key and its held key cost 28 and the signature "
-                "20; "
-                "the held key alone costs 22 and, offered twice, 52 for the two scans, "
-                "the ordering and the one identifier, so a credit of 52 spends itself "
-                "before the signature and stops at stage 5"
+                "a signed commit read with a cryptographic credit at, below and "
+                "above the debits of its key inputs (stage 9) and of its one "
+                "verification (stage 5): the trusted key and its held key cost 572 "
+                "and the signature 68; the held key alone costs 566 and, offered "
+                "twice, 1328 for the two scans, the ordering and the one "
+                "identifier, so a credit of 1328 spends itself before the "
+                "signature and stops at stage 5"
             ),
             "section": "P7 2.2",
             "cases": cases,
@@ -480,7 +480,7 @@ def signatures_repeated(out: Output) -> None:
     cases = []
     for label, credit in (
         ("credit-0", 0),
-        ("credit-total-minus-20", total - 20),
+        ("credit-total-minus-68", total - 68),
         ("credit-total-minus-1", total - 1),
         ("credit-total", total),
     ):
@@ -502,7 +502,7 @@ def signatures_repeated(out: Output) -> None:
             "status": "built and matches",
             "note": (
                 "two commits signed by two signers: every verification is debited "
-                "20 units at stage 5 before it runs, so the read stops at the first "
+                "68 units at stage 5 before it runs, so the read stops at the first "
                 "verification that the remaining credit cannot cover"
             ),
             "section": "P7 2.2",
@@ -647,7 +647,7 @@ def sealed_example(out: Output) -> None:
     The keys frame and the sealed frame are those of the P8 wrap vector, unchanged: one
     recipient entry that unwraps the segment key, and one sealed pack whose 96-byte
     padded plaintext gives a 112-byte ciphertext. Two terms frames, each signed by one
-    held Ed25519 key, follow, and a commit covers the segment.
+    held composite key, follow, and a commit covers the segment.
     """
     kat = json.loads((P8 / "p8-wrap-kat.json").read_text(encoding="utf-8"))["cases"][0]
     kat_raw = (P8 / "p8-wrap-kat.bin").read_bytes()
@@ -677,9 +677,9 @@ def sealed_example(out: Output) -> None:
     for identifier in identifiers:
         assert identifier is not None
         rng.append(identifier)
-    signing = Ed25519PrivateKey.from_private_bytes(bytes([0x42]) * 32)
-    public = signing.public_key().public_bytes_raw()
-    signer = key_identifier(1, public)
+    signing = FixtureCompositeKey(bytes([0x41]) * 32 + bytes([0x42]) * 32)
+    public = signing.public_bytes()
+    signer = key_identifier(2, public)
     for id_base, label in enumerate(("a", "b")):
         content, payload = encode_terms(
             [IriTerm(f"urn:gts:p7-example:{label}".encode())], id_base=id_base
@@ -696,7 +696,7 @@ def sealed_example(out: Output) -> None:
             )
         )
         identifier = _identifier(previous, fields)
-        signature = signing.sign(signature_message(1, signer, head, identifier))
+        signature = signing.sign(signature_message(2, signer, head, identifier))
         frame_bytes = cbor2.dumps(
             [
                 2,
@@ -709,7 +709,7 @@ def sealed_example(out: Output) -> None:
                 [1],
                 payload,
                 identifier,
-                [[1, signer, signature]],
+                [[2, signer, signature]],
             ]
         )
         assert (
@@ -732,7 +732,7 @@ def sealed_example(out: Output) -> None:
             ),
         )
     )
-    keys: Keys = ((), (HeldKey(signer, 1, public),))
+    keys: Keys = ((), (HeldKey(signer, 2, public),))
     ledger = _ledger(raw, keys, 2, sealing)
     totals = {
         tag: sum(
@@ -741,22 +741,22 @@ def sealed_example(out: Output) -> None:
         for tag in (1, 2, 5, 9)
     }
     # P7 2.2, the worked example of the cryptographic credit.
-    assert totals == {1: 38, 2: 22, 5: 40, 9: 100}, totals
-    assert first_refusal(ledger, (UINT_MAX, 200)) is None
-    assert first_refusal(ledger, (UINT_MAX, 199)) == BudgetRefusal(CRYPTOGRAPHIC, 5)
+    assert totals == {1: 38, 2: 22, 5: 136, 9: 644}, totals
+    assert first_refusal(ledger, (UINT_MAX, 840)) is None
+    assert first_refusal(ledger, (UINT_MAX, 839)) == BudgetRefusal(CRYPTOGRAPHIC, 5)
     name = "read__budget__sealed-example"
     out.put(f"P7/{name}.bin", raw)
     cases = []
-    # The running sums of the debits are 10, 22, 32, 100, 138, 160, 180 and 200.
+    # The running sums of the debits are 254, 566, 576, 644, 682, 704, 772 and 840.
     for label, credit in (
         ("credit-0", 0),
-        ("credit-99", 99),
-        ("credit-100", 100),
-        ("credit-137", 137),
-        ("credit-138", 138),
-        ("credit-159", 159),
-        ("credit-199", 199),
-        ("credit-200", 200),
+        ("credit-643", 643),
+        ("credit-644", 644),
+        ("credit-681", 681),
+        ("credit-682", 682),
+        ("credit-703", 703),
+        ("credit-839", 839),
+        ("credit-840", 840),
     ):
         case = _case(
             f"{name}.bin",
@@ -768,7 +768,7 @@ def sealed_example(out: Output) -> None:
             readers=2,
             sealing=sealing,
         )
-        case["result"] = {"cryptographic_key_input": 100, "cryptographic_total": 200}
+        case["result"] = {"cryptographic_key_input": 644, "cryptographic_total": 840}
         cases.append(case)
     out.put_json(
         f"P7/{name}.json",
@@ -780,11 +780,11 @@ def sealed_example(out: Output) -> None:
                 "frames of the P8 wrap vector, whose recipient entry unwraps with the "
                 "seed of its recipient key (tag 1, 38 units) and whose sealed pack "
                 "opens "
-                "(tag 2, 22 units), with the tag-9 schedule of the held Ed25519 key "
-                "(22 units) and of the recipient entry (78 units), and two terms "
+                "(tag 2, 22 units), with the tag-9 schedule of the held composite key "
+                "(566 units) and of the recipient entry (78 units), and two terms "
                 "frames "
-                "each signed by the held key (20 units each at stage 5); the credit "
-                "200 spends the total of 200 exactly, and the credit 199 stops at the "
+                "each signed by the held key (68 units each at stage 5); the credit "
+                "840 spends the total of 840 exactly, and the credit 839 stops at the "
                 "second "
                 "signature with budget, cryptographic, stage 5"
             ),

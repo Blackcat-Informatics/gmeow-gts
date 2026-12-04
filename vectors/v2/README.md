@@ -4,10 +4,11 @@ This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPE
 
 ## What it holds
 
-One directory for each part that has vectors (`P1` to `P10`) and one for each of the six profile documents. The vectors of the
+One directory for each part that has vectors (`P1` to `P11`) and one for each of the six profile documents. The vectors of the
 labelling text `L1` stand in `P3`. Each directory has an `INDEX.md` that lists its entries.
 
 To enumerate the entries, read every path ending in `.json` in `SHA256SUMS`, expanding any packed file as described below.
+For P11, use the [certification suite index](P11/INDEX.md) for signed files, trust grants and negative cases.
 For P10, use the [snapshot suite index](P10/INDEX.md) for query-specific inputs and results. For P1 through P9 and the profiles,
 use the `name` field to look up the entry in its part's index. Resolve a case's `input_file` relative to the part directory.
 For example, the description `P7/read/value-after-term.json` names `read/value-after-term.same-segment.bin` within `P7`.
@@ -69,11 +70,11 @@ A case states every further input of its read or judgement:
 - `stream_points`: the stream points of a read with the access `forward`, one for each input point: its offset `at`, `end`,
   the SHA-256 of the encoded `read_result` of the point and its `listing` in plain values; the last is the `read_result` of
   the case. `failed_read_result` and `whole_read_result`: the `read_result` at the point where a forward read fails, and that
-  of the same input read with the access `whole`. A digest of a point that equals the digest of one of the case's own recorded
-  results (`read_result`, `failed_read_result` and the other recorded results) follows that result. Any other digest of a
-  point, and `forward_end_result_sha256` and `empty_result_sha256` where they differ from those, cover a result of ten capacity
-  fields that the eleven-field capacity of the work budget has not yet been applied to: no engine of the repository produces a
-  forward read, and the case holds no record of that result, so these digests are not recomputed.
+  of the same input read with the access `whole`. Every digest covers the deterministic
+  encoding of its point's result, including both work credits. `P7/forward-result-preimages.bin` contains the
+  otherwise unrecorded results as a deterministic CBOR array, ordered by the SHA-256 of each encoded result.
+  The digest identifies the result across cases. Verify the complete set with
+  `python python/scripts/migrate_work_budget_capacity.py --check`.
 - `repaired_copy_read_result`: the read of the repaired copy of a recovery (`repaired_copy_file`). `output_read`: the inputs
   of the read of the file that a compaction writes, where they differ from the case's own `read`.
 - `verify`: the hexadecimal of the finding that verifying the proof of the case gives. `roots`, `replaced`: the commit
@@ -96,18 +97,20 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,366 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,378 files.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is: 6,282 files.
+A file of at most 1 MiB stands here as it is. There are 6,290 such files.
 
-A larger input that compresses to at most 1 MiB stands here as `<name>.bin.zst`, a Zstandard frame of the input: 53 files,
-listed in `PACKED.md` with their expanded size and SHA-256. Expand one with `zstd -d` before use.
+Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
+[PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.
 
-A larger input that does not compress to that size is not in this directory: 31 files, 875,159,317 bytes, listed in `ABSENT.md`
-with their size and SHA-256. Their descriptions are here. The files are in the release archive that `ABSENT.md` names;
-extract it at the root of a checkout and compare each SHA-256 before use.
+The release archive supplies 31 files totaling 875,159,317 bytes. [ABSENT.md](ABSENT.md) lists their sizes,
+SHA-256 digests and download location. Extract the archive at the root of a checkout and compare each SHA-256 before use.
+
+Four PF-stream inputs are stored as `<name>.bin.patch.zst` against the released `PF-stream/stream-pass.bin`.
+After extracting the archive, expand and verify those inputs using [PACKED.md](PACKED.md#pf-stream-patches).
 
 ## How the recorded values were obtained
 

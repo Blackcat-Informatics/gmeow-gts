@@ -1,7 +1,7 @@
 {
  "name": "read/torn-tail",
  "status": "built and matches",
- "note": "7.2: the file of 7.1 followed by 8b 02 0e; the 256 bytes of the result",
+ "note": "7.2: the file of 7.1 followed by 8b 02 0e; the 273 bytes of the result",
  "cases": [
   {
    "label": "",

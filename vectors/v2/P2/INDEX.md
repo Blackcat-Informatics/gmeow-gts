@@ -100,12 +100,8 @@
 | `finding/proof_holds/inclusion` | built and matches | a correct inclusion proof |
 | `finding/proof_holds/consistency` | built and matches | a correct consistency proof from 5 to 8 frames |
 | `finding/proof_holds/range` | built and matches | a correct range proof |
-| `finding/signature_invalid/key_mismatch` | built and matches | a commit with one signature, checked by a verifier that holds the key: a key_id of an ed25519 key written under the algorithm 2: it is not the digest of the key held for it |
-| `finding/signature_invalid/value_length` | built and matches | a commit with one signature, checked by a verifier that holds the key: an ed25519 value of 63 bytes |
-| `finding/signature_invalid/non_canonical_scalar` | built and matches | a commit with one signature, checked by a verifier that holds the key: an ed25519 value whose scalar S equals the group order L |
-| `finding/signature_invalid/small_order_key` | built and matches | a commit with one signature, checked by a verifier that holds the key: a held key of small order |
-| `finding/signature_invalid/small_order_nonce` | built and matches | a commit with one signature, checked by a verifier that holds the key: a nonce point R of small order |
-| `finding/signature_invalid/equation_failed` | built and matches | a commit with one signature, checked by a verifier that holds the key: an ed25519 value with S = L - 1, which fails the equation |
+| `finding/signature_invalid/key_mismatch` | built and matches | a commit with one signature, checked by a verifier that holds the key: the held composite public key differs from the one named by the signature |
+| `finding/signature_invalid/value_length` | built and matches | a commit with one signature, checked by a verifier that holds the key: a composite value of 3372 bytes |
 | `finding/signature_invalid/composite_classical_failed` | built and matches | a commit with one signature, checked by a verifier that holds the key: a composite value whose ed25519 half is altered in R |
 | `finding/signature_invalid/composite_post_quantum_failed` | built and matches | a commit with one signature, checked by a verifier that holds the key: a composite value whose ML-DSA half is altered |
 | `finding/signature_unverified/unknown_signature_algorithm` | built and matches | a signature of algorithm 3 in a segment of registry version 2, read by a reader of version 1 (P2-61) |
@@ -133,6 +129,7 @@
 | `registry/zero/storage_kind` | built and matches | the code 0 in the storage_kind field: malformed_value, unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
 | `registry/zero/codec` | built and matches | the code 0 in the codec field: malformed_value, unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
 | `registry/zero/hash_algorithm` | built and matches | the code 0 in the hash_algorithm field: malformed_value, unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
+| `registry/signature/code-one` | built and matches | Signature code 1 makes the frame malformed in both the current and a newer segment registry. |
 | `registry/zero/signature_algorithm` | built and matches | the code 0 in the signature_algorithm field: malformed_value, unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
 | `registry/zero/frame_type` | built and matches | the code 0 in the frame_type field: malformed_value, unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
 | `registry/zero/canonical_form` | built and matches | the code 0 in the canonical_form field: malformed_value, unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
@@ -203,7 +200,7 @@
 | `registry/parity/damaged` | built and matches | P2 7: a parity frame with one byte of the table_digest altered: parity_damaged and no other finding of P1; the integrity is that of the file without the damage |
 | `registry/position/transparent` | built and matches | P2 5.2: a parity frame between two frames: the later positions count it, and the ordinary_position of the index's pack_members does not |
 | `registry/opaque/precedence` | built and matches | P2 4.7: a frame that is malformed and stands after a stop: the opaque reason is malformed (P2-30) |
-| `registry/algorithms/lengths` | built and matches | signatures of both algorithms one byte short and one byte long (63 and 65 for ed25519, 3372 and 3374 for the composite): signature_invalid, value_length |
+| `registry/algorithms/lengths` | built and matches | Composite signatures of 3,372 and 3,374 bytes each give signature_invalid with reason value_length. |
 | `registry/fields/all` | built and matches | P2 5.2: the result records, for each of the 48 finding codes, the fields that its seven-field record has present (exactly those that the table of 5.2 marks); the input file is a header, two frames and a commit |
 | `registry/item_kind/resync` | built and matches | P2 4.1: an item of kind 5 of the generation 2, read by a reader of registry version 1: a resync item, an opener that opens a segment |
 | `registry/reader_advisory_mark/values` | built and matches | P2 4.5: a resync item with one mark of each tag 1 to 3: all applicable; a mark of tag 4: not applicable, counted in marks_ignored, no finding |
@@ -216,7 +213,7 @@
 | `registry/example/1` | built and matches | P2 section 10, example 1: uncommitted_tail at position 5, count 3; the input is three frames, a commit at position 4 and three frames |
 | `registry/example/2` | built and matches | P2 section 10, example 2: unknown_enumeration_value, reason unknown_codec, subject [1, 2], position 7 |
 | `registry/example/3` | built and matches | P2 section 10, example 3: unsupported_registry_version, the six absent fields |
-| `registry/example/4` | built and matches | P2 section 10, example 4: signature_unverified, key_not_held, subject [3, 1], position 3 |
+| `registry/example/4` | built and matches | P2 section 10, example 4: signature_unverified, key_not_held, subject [3, 2], position 3 |
 | `registry/example/5` | built and matches | P2 section 10, example 5: a blob name declared at position 4 (length 5, a blob frame) and at position 9 (length 9, an external frame): one finding at position 9 |
 | `registry/example/6` | built and matches | P2 section 10, example 6: the reasons that the example names, each with its code and the finding code it qualifies: codes 1 and 2 qualify 5, codes 3 to 11 qualify 7, codes 12 and 16 qualify 13, and code 53 qualifies 41 |
 | `registry/example/7` | built and matches | P2 section 10, example 7: visibility [2, 1, 0, 0] of a read in which one suppress frame is not folded (input of the P3 vector suppress-not-folded) |
@@ -231,8 +228,8 @@
 | `registry/profile/not-in-list` | built and matches | a reader with profiles [] reads a segment declaring bundle: profile_not_checked, subject [4, 4, absent]; profiles [] |
 | `registry/profile/order` | built and matches | a reader implementing files and bundle: profiles [[4, 5], [5, 11]], ascending by profile, whatever the order the reader lists them in |
 | `registry/withdrawn/read` | built and matches | a withdrawn value of a published version in a file (no value is withdrawn in a published version: a test log withdraws zstd): decoded with its meaning, no finding (P2-8) |
-| `registry/retired/signature-trust` | built and matches | read by a reader of registry version 2, whose table (P2 section 8) retires no algorithm: a valid ed25519 signature under a trusted key authenticates: status valid, coverage [0, 2), authenticated true, segment authenticity authenticated; a registry version that retires an algorithm is not defined, so no entry reads one |
-| `registry/retired/signature-invalid` | built and matches | the same table, a signature that fails the equation: status invalid, reason equation_failed, as for an algorithm not retired |
+| `registry/retired/signature-trust` | built and matches | read by a reader of registry version 2, whose table (P2 section 8) retires no algorithm: a valid composite signature under a trusted key authenticates: status valid, coverage [0, 2), authenticated true, segment authenticity authenticated; a registry version that retires an algorithm is not defined, so no entry reads one |
+| `registry/retired/signature-invalid` | built and matches | the same table, a signature that fails the equation: status invalid, reason composite_classical_failed, as for an algorithm not retired |
 | `registry/retired/hash-trust` | built and matches | read by a reader of registry version 2, whose table (P2 section 8) retires no hash algorithm: both valid signatures under trusted keys authenticate, coverage [0, 2), segment authenticity authenticated; a registry version that retires a hash algorithm is not defined, so no entry reads one |
 | `registry/retired/reader-below` | built and matches | the file of registry/retired/signature-trust read by a reader of registry version 1, in whose table the algorithm is not retired: authenticated true; the two results differ in registry_version |
 

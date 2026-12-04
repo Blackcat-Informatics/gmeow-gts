@@ -302,7 +302,7 @@ GtsV2SealedOpening >> sealedFrame: item at: index ordinal: ordinal [
 	entry := table at: keyIndex + 1.
 	derived := self deriveKeysFrom: key.
 	associated := GtsCborWriter encode: { headerIdentifier. entry first. entry third. keyIndex. content second }.
-	"Step 6: the debit, then the decryption."
+	"Step 6: debit before decryption."
 	work
 		debit: GtsV2WorkBudget cryptographicResource
 		stage: 2

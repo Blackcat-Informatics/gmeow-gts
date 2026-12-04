@@ -20,6 +20,7 @@ import cbor2
 import pytest
 
 import gts.v2.content as content_module
+import gts.v2.sealed as sealed_module
 import gts.v2.signatures as signatures_module
 from gts.v2._conversion_output import ConversionCapacity
 from gts.v2.budget import (
@@ -61,26 +62,49 @@ def test_one_sort_of_five_keys_is_charged_ninety() -> None:
 
 def test_the_sealed_worked_example_debits_match_the_worked_table() -> None:
     """The worked example's debits, from the production read of its corpus file."""
-    case = _case_of("read__budget__sealed-example", "credit-200")
+    case = _case_of("read__budget__sealed-example", "credit-840")
     raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
     ledger = gen._ledger(raw, _keys(case), _readers(case), _sealing(case))
     assert [(d.stage, d.units) for d in ledger] == [
-        (9, 10),
-        (9, 12),
+        (9, 254),
+        (9, 312),
         (9, 10),
         (9, 68),
         (1, 38),
         (2, 22),
-        (5, 20),
-        (5, 20),
+        (5, 68),
+        (5, 68),
     ]
-    assert first_refusal(ledger, (UINT_MAX, 200)) is None
-    assert first_refusal(ledger, (UINT_MAX, 199)) == BudgetRefusal(CRYPTOGRAPHIC, 5)
+    assert first_refusal(ledger, (UINT_MAX, 840)) is None
+    assert first_refusal(ledger, (UINT_MAX, 839)) == BudgetRefusal(CRYPTOGRAPHIC, 5)
+
+
+@pytest.mark.parametrize(
+    ("credit", "stage", "provider"), [(681, 1, "Suite"), (703, 2, "AESGCMSIV")]
+)
+def test_a_short_credit_stops_before_the_sealing_provider(
+    credit: int, stage: int, provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail(f"stage {stage} called {provider} before admission")
+
+    monkeypatch.setattr(sealed_module, provider, unexpected)
+    stopped = read_content(
+        raw,
+        ContentCapacity(cryptographic_units=credit),
+        trusted_keys=_keys(case)[0],
+        held_keys=_keys(case)[1],
+        sealing_input=_sealing(case),
+    )
+    assert stopped == BudgetRefusal(CRYPTOGRAPHIC, stage)
 
 
 def test_a_wrong_recipient_identifier_is_refused_before_the_file() -> None:
     """P8 4.4: an invalid sealing input ends the read before any byte of the file."""
-    case = _case_of("read__budget__sealed-example", "credit-200")
+    case = _case_of("read__budget__sealed-example", "credit-840")
     raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
     (recipient,) = _sealing(case).recipient_keys
     wrong = SealingInput(
@@ -93,7 +117,7 @@ def test_a_wrong_recipient_identifier_is_refused_before_the_file() -> None:
 
 def test_a_sealed_frame_read_without_its_key_is_opaque_and_counted() -> None:
     """P8 7.2 and 3.6: a keyless reader leaves the sealed frame opaque and unopened."""
-    case = _case_of("read__budget__sealed-example", "credit-200")
+    case = _case_of("read__budget__sealed-example", "credit-840")
     raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
     result = read_content(raw, ContentCapacity())
     assert result.opaque_reasons[(0, 2)] == "missing_key"
@@ -329,7 +353,7 @@ def test_the_key_inputs_are_charged_before_the_first_file_byte(
     raw = (_CORPUS / "P7" / "read__budget__signature.bin").read_bytes()
     stopped = read_content(
         raw,
-        ContentCapacity(cryptographic_units=21),
+        ContentCapacity(cryptographic_units=565),
         held_keys=[_held_key()],
     )
     assert stopped == BudgetRefusal(CRYPTOGRAPHIC, 9)
@@ -359,7 +383,7 @@ def test_a_hostile_large_entry_is_refused_without_encoding_or_copying_it(
     entry = (
         _Hostile(b"")
         if list_name == "trusted_keys"
-        else HeldKey(bytes(32), 1, _Hostile(b""))
+        else HeldKey(bytes(32), 2, _Hostile(b""))
     )
     stopped = read_content(
         b"",

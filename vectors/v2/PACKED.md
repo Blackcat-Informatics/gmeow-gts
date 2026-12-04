@@ -46,10 +46,36 @@
 | `P7/stream-parity-long-item.bin` | 76077167 | 4330 | `ea297cfa7644378bbb0e114fdbe74cb3a733b40ad3235dc71eabc1e389682545` |
 | `P8/p8-length.payload-2-pow-27-plus-17-capacity-2-pow-28.bin` | 134218008 | 4353 | `75296a778a55247208238c782e765fee4ada4a6ff1476052343c144c62bcf7e3` |
 | `P8/p8-length.payload-2-pow-27-plus-17-default-capacity.bin` | 134218008 | 4353 | `75296a778a55247208238c782e765fee4ada4a6ff1476052343c144c62bcf7e3` |
-| `P8/p8-members-layout-cut.result.bin` | 19200384 | 1968 | `8db2dcfb9101948d4792bf1e69f7ee9ca48a66e40eedd0e89852769c183654a4` |
-| `P8/p8-members-layout-missing.absent.result.bin` | 16777517 | 1677 | `28bc056393f284d2fdd85b195ee0e9487004e3514b8612c908a263bb4bec72c7` |
-| `P8/p8-members-layout-missing.after-next-pack.result.bin` | 16777609 | 1744 | `77d8a0e33cf294f53752fe9d7e7f40b3188ff2b4deabd417b200d76997533e34` |
-| `P8/p8-members-layout-missing.boundary-fits.result.bin` | 16777547 | 1715 | `0d9f0c27770f916e5744c5522014caa11af75d40415e01591336fcc4049ee728` |
-| `P8/p8-members-layout-missing.clear-between.result.bin` | 16777630 | 1761 | `b0f75d1a208a7b55f99a1bfa2b1d5783718447cbca04d5c0e093b2bb7b788628` |
-| `P8/p8-members-layout-pass.result.bin` | 19200392 | 1934 | `84fac17bdbf0f37c7a9a47c5b1ae1995c5f27d0e26530bd9551750fa793b8f27` |
-| `PF-stream/stream-concat-two.json` | 1206402 | 73720 | `685ff3b8f5d5231932a6940ce74a852504ba0feeff4e66cb752d4fa891fd1ed2` |
+| `P8/p8-members-layout-cut.result.bin` | 19200401 | 1981 | `09bf5ed2849cf48878ccd7d22e435e26a264baacdc2b60b8fc85a64fcd066ac2` |
+| `P8/p8-members-layout-missing.absent.result.bin` | 16777534 | 1692 | `8e3436a8d274ce67722cd0bc62f689069692fe9d1b7c57258ff20125bc7da974` |
+| `P8/p8-members-layout-missing.after-next-pack.result.bin` | 16777626 | 1756 | `5fc613ac7a9ab12e359c07c80f956bc1b09dac1f22127839674f438183a8b058` |
+| `P8/p8-members-layout-missing.boundary-fits.result.bin` | 16777564 | 1726 | `314755ddee440d8ce7fa431e9c4b9b957064e3f4ee8cf2eeece05eaa59c44484` |
+| `P8/p8-members-layout-missing.clear-between.result.bin` | 16777647 | 1777 | `8ed5dc2193139138c9d33c27a08c8bb018e336d21448025edf72cd74c8843a9b` |
+| `P8/p8-members-layout-pass.result.bin` | 19200409 | 2001 | `eeaa1bcec1da3fd71be1f5034b919a037c30523eb66de63e9424f14155477c3c` |
+| `PF-stream/stream-concat-two.json` | 1206504 | 104216 | `0823aad3b0e22d8dd00197bd93c6adc2329aa6fbd7fd7ecf7e2610232ebae778` |
+
+## PF-stream patches
+
+The four files below are stored as Zstandard patches against the same `PF-stream/stream-pass.bin` from
+[the release archive](ABSENT.md). The digest and byte length in the table apply to the expanded file.
+After extracting the base, run these commands from `vectors/v2` to check it and reconstruct each input.
+
+```sh
+(
+  set -eu
+  base=PF-stream/stream-pass.bin
+  awk -v path="$base" '$2 == path' SHA256SUMS | sha256sum --check -
+  for case_name in interval-bad-commit no-parity parity-damaged parity-missing; do
+    input=PF-stream/stream-$case_name.bin
+    zstd -d --patch-from="$base" "$input.patch.zst" -o "$input"
+    awk -v path="$input" '$2 == path' SHA256SUMS | sha256sum --check -
+  done
+)
+```
+
+| file | bytes | bytes as stored | SHA-256 |
+|---|---:|---:|---|
+| `PF-stream/stream-interval-bad-commit.bin` | 12568601 | 675239 | `10dd20ac3bdf711174aaa5291ffd83b9b0d5a2a77d5c1e81a007407719f1d8f2` |
+| `PF-stream/stream-no-parity.bin` | 12006971 | 1047 | `5519365759637d382585baa3af1136bec080cef2e31e4d7d1008ef38d577d260` |
+| `PF-stream/stream-parity-damaged.bin` | 12568601 | 1080 | `58151c7caf93cb83d98dc1687f6d761942eba37e2834bf0c8441c0e1d43034d2` |
+| `PF-stream/stream-parity-missing.bin` | 12287788 | 1061 | `e623a44e3e5f5663a822b375c7985eea64e765329aaf9ce6c4a51112b3484951` |

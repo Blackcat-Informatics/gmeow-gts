@@ -37,7 +37,7 @@ func TestSubjectOtherSegmentIsDerivedFromTwoWrittenSegments(t *testing.T) {
 	if len(second) != 3 || secondEnd != len(stored) {
 		t.Fatalf("the second segment has %d frames ending at %d, want 3 ending at %d", len(second), secondEnd, len(stored))
 	}
-	signer := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
+	signer := fixtureKey(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
 	writer, err := NewSegmentWriter(SegmentOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestSubjectOtherSegmentIsDerivedFromTwoWrittenSegments(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := writer.CommitSigned(signer); err != nil {
+	if _, err := writer.CommitSignedWith(signer); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.Resync(); err != nil {

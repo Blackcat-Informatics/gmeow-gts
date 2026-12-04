@@ -11,11 +11,18 @@ from zstandard import ZstdCompressor
 
 from ._decode import WireError, _Decoder
 from ._zstd import ZSTD_CODEC, compressed_payload
-from .framing import _byte_string_chunks, item_end
+from .framing import (
+    CBOR_PAYLOAD_TYPES,
+    NESTING_LIMIT,
+    _byte_string_chunks,
+    depth_refusal,
+    item_end,
+)
 
 _LAST_FRAME_TYPE = 16
 # The last frame type of registry version 2 (P8 3.1), which this reader implements.
 _REGISTRY_2_LAST_FRAME_TYPE = 18
+_REGISTRY_3_LAST_FRAME_TYPE = 20
 _CHUNK = 8
 _EXTERNAL = 12
 _COMMIT = 14
@@ -235,7 +242,11 @@ def _signatures(decoder: _Decoder, *, newer: bool) -> tuple[Signature, ...]:
     for _ in range(decoder.array()):
         start = decoder.offset
         decoder.record(3)
-        algorithm = _registry_code(decoder, 2, newer)
+        algorithm = decoder.uint(
+            minimum=2,
+            maximum=(1 << 64) - 1 if newer else 2,
+            reason="unregistered_value",
+        )
         key_id = bytes(decoder.bytes(32))
         value = decoder.bytes()
         # P6 §1 keeps the original length head, then at most 3373 value octets.
@@ -397,6 +408,30 @@ def _read_payload_fields(
     ), None
 
 
+def _value_depth(value: object) -> int:
+    """Return the depth of the deepest item of a content value, a scalar being 1."""
+    deepest = 1
+    pending: list[tuple[object, int]] = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        deepest = max(deepest, depth)
+        if isinstance(item, list | tuple):
+            pending.extend((child, depth + 1) for child in item)
+    return deepest
+
+
+def _check_depth(frame_type: int, content: list[object], payload: bytes) -> None:
+    """Refuse an item deeper than the bound (P1 6.3a, writers).
+
+    The content record stands at depth 2 of the envelope, and the payload of a
+    frame whose payload is CBOR is a root of its own.
+    """
+    if _value_depth(content) + 1 > NESTING_LIMIT or (
+        frame_type in CBOR_PAYLOAD_TYPES and depth_refusal(payload) is not None
+    ):
+        raise ValueError(f"an item nests deeper than {NESTING_LIMIT}")
+
+
 def encode_plain_frame(
     predecessor: bytes, frame_type: int, content: list[object], payload: bytes
 ) -> bytes:
@@ -405,6 +440,7 @@ def encode_plain_frame(
     Supply the content record and decoded payload defined by the frame type.
     The caller handles the frame's semantic and segment-level constraints.
     """
+    _check_depth(frame_type, content, payload)
     return _encode_frame(predecessor, frame_type, content, payload)[0]
 
 

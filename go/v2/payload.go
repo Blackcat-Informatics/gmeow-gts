@@ -19,13 +19,25 @@ type ReadCapacity struct {
 	DecodedBytesPerFrame uint64
 	DecodedBytesPerRead  uint64
 	ItemsPerRead         uint64
+	// RegistryVersion is the registry version the reader declares. From
+	// version 3 the reader refuses an item deeper than the nesting limit.
+	RegistryVersion uint64
+}
+
+// depthLimit returns the nesting limit the reader applies, or zero when the
+// declared registry version sets none.
+func (c ReadCapacity) depthLimit() int {
+	if c.RegistryVersion >= 3 {
+		return nestingLimit
+	}
+	return 0
 }
 
 // DefaultReadCapacity returns the P7 registry 1 capacity for these wire checks.
 func DefaultReadCapacity() ReadCapacity {
 	return ReadCapacity{
 		StoredBytesPerFrame: 1 << 26, DecodedBytesPerFrame: 1 << 26,
-		DecodedBytesPerRead: 1 << 36, ItemsPerRead: 1 << 26,
+		DecodedBytesPerRead: 1 << 36, ItemsPerRead: 1 << 26, RegistryVersion: 1,
 	}
 }
 
@@ -146,7 +158,14 @@ func (b *payloadBudget) charge(length uint64) (Reason, uint64) {
 	return "", 0
 }
 
-func (b *payloadBudget) check(f *frameFields) Payload {
+// check verifies the decoded bytes of a frame. A decoded CBOR payload that
+// holds an item deeper than the limit is refused for depth by a reader that
+// declares registry version 3, unless the typed grammar of the frame type, run
+// over the bytes in order, fails at a byte before that item: that failure
+// stands, so the payload stays verified and the frame is judged as malformed by
+// its own grammar. The failure is recorded on the frame as PayloadFailure and
+// its reason as Malformed, at every registry version.
+func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	f.checkStored()
 	if !f.payloadTyped {
 		return Payload{State: Damaged}
@@ -182,7 +201,34 @@ func (b *payloadBudget) check(f *frameFields) Payload {
 	if !bytes.Equal(digest[:], f.payloadDigest) {
 		return Payload{State: Damaged, Reason: PayloadDigest}
 	}
+	if cborPayload(f.Type) {
+		// The grammar decides only what stands before the first item deeper than the
+		// limit, at every registry version; a payload that holds no such item has no
+		// refusal to precede, and the wire read judges no content.
+		if refusal, deep := firstDeepOffset(decoded, nestingLimit); deep {
+			if failure := firstTypedFailure(f.Type, f.Content, decoded, refusal, s.Opener.Registry, b.capacity.RegistryVersion); failure != nil {
+				f.PayloadFailure = failure
+				if f.Malformed == "" {
+					f.Malformed = failure.Reason
+				}
+				return Payload{State: Verified, Decoded: decoded}
+			}
+			if b.capacity.depthLimit() != 0 {
+				return Payload{State: Unchecked, Reason: NestingDepth, Count: nestingLimit + 1}
+			}
+		}
+	}
 	return Payload{State: Verified, Decoded: decoded}
+}
+
+// cborPayload reports whether the decoded payload of a frame type is a CBOR
+// root. Chunk, blob and external payloads are not.
+func cborPayload(frameType uint64) bool {
+	switch frameType {
+	case 1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15:
+		return true
+	}
+	return false
 }
 
 func zstdHeader(size uint64) []byte {

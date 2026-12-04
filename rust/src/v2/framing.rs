@@ -94,6 +94,35 @@ enum Open {
     String(u8),
 }
 
+/// The greatest depth of an item in any root, for a reader of registry version 3 or later (P1
+/// 1.1 and 6.3a). The top-level items of a root stand at depth 1.
+pub(super) const NESTING_LIMIT: usize = 1024;
+
+/// The `count` of a nesting refusal: the depth of the first refused item.
+pub(super) const NESTING_REFUSED_DEPTH: u64 = NESTING_LIMIT as u64 + 1;
+
+/// The frame types whose decoded payload is a CBOR root of its own (P1 6.3a): the `terms` to
+/// `suppress` frames, `recipe`, `value`, `pack` and `index`. A chunk, a blob and an external
+/// payload are not CBOR.
+pub(super) const CBOR_PAYLOAD_TYPES: [u64; 11] = [1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15];
+
+/// The first registry version whose readers apply the nesting bound.
+pub(super) const NESTING_REGISTRY_VERSION: u64 = 3;
+
+/// Why the walk of one item stopped before the item's end.
+pub(super) enum Stop {
+    /// The item cannot be delimited.
+    Delimit(Delimit),
+    /// The first item deeper than the limit begins at this offset (P1 6.3a).
+    Depth(usize),
+}
+
+impl From<Delimit> for Stop {
+    fn from(failure: Delimit) -> Self {
+        Self::Delimit(failure)
+    }
+}
+
 /// Establish the exclusive end of a well-formed CBOR item without decoding its values.
 pub(super) fn item_end(data: &[u8], offset: usize) -> Result<usize, FramingReason> {
     item_end_examined(data, offset).map_err(|failure| failure.reason)
@@ -101,20 +130,74 @@ pub(super) fn item_end(data: &[u8], offset: usize) -> Result<usize, FramingReaso
 
 /// Establish the exclusive end of an item, or the failure with the offset its read examined up
 /// to (P1 §6.3, the examined end of a framing failure).
-pub(super) fn item_end_examined(data: &[u8], mut offset: usize) -> Result<usize, Delimit> {
+pub(super) fn item_end_examined(data: &[u8], offset: usize) -> Result<usize, Delimit> {
+    match walk_item(data, offset, None) {
+        Ok(end) => Ok(end),
+        Err(Stop::Delimit(failure)) => Err(failure),
+        Err(Stop::Depth(_)) => unreachable!("INVARIANT: a walk without a limit refuses no depth"),
+    }
+}
+
+/// The offset of the first item deeper than `limit` when `data` is read as one CBOR root. The walk
+/// ends without a refusal at bytes that are torn or malformed before such an item: the grammar of
+/// the part that owns the payload judges them, and a failure of that grammar before the offset
+/// stands in place of the refusal (P1 6.3a, "Shallow findings").
+pub(super) fn nesting_refusal(data: &[u8], limit: usize) -> Option<usize> {
+    let mut offset = 0;
+    while offset < data.len() {
+        match walk_item(data, offset, Some(limit)) {
+            Ok(end) => offset = end,
+            Err(Stop::Depth(refused)) => return Some(refused),
+            Err(Stop::Delimit(_)) => return None,
+        }
+    }
+    None
+}
+
+/// Whether the item that begins at `offset` stands deeper than `limit`. The break that closes an
+/// indefinite enclosure is no item, and a chunk of an indefinite string is no deeper than the
+/// string. An input that ends at `offset` has no item there.
+fn is_too_deep(open: &[Open], data: &[u8], offset: usize, limit: usize) -> bool {
+    let (Some(parent), Some(&first)) = (open.last(), data.get(offset)) else {
+        return false;
+    };
+    let closes = first == 0xff
+        && matches!(
+            parent,
+            Open::Array | Open::Map { needs_value: false } | Open::String(_)
+        );
+    let chunk = usize::from(matches!(parent, Open::String(_)));
+    !closes && open.len() - chunk > limit
+}
+
+/// Walk one item iteratively, whatever its depth, and return its exclusive end. With a `limit`,
+/// the first item deeper than the limit is refused at its first byte, before any other
+/// check of that item (P1 6.3a). A chunk of an indefinite string and a break are no items of
+/// their own and add no depth.
+pub(super) fn walk_item(
+    data: &[u8],
+    mut offset: usize,
+    limit: Option<usize>,
+) -> Result<usize, Stop> {
     let mut open = vec![Open::Definite(1)];
-    while let Some(parent) = open.last_mut() {
+    while !open.is_empty() {
+        if limit.is_some_and(|limit| is_too_deep(&open, data, offset, limit)) {
+            return Err(Stop::Depth(offset));
+        }
+        let Some(parent) = open.last_mut() else {
+            break;
+        };
         if let Open::String(major) = *parent {
             let first = *data.get(offset).ok_or(Delimit::torn(offset))?;
             if first != 0xff && (first >> 5 != major || first & 31 == 31) {
-                return Err(Delimit::undelimitable(offset + 1));
+                return Err(Delimit::undelimitable(offset + 1).into());
             }
         }
         let head = read_head(data, offset)?;
         offset = head.end;
         if head.major == 7 && head.argument.is_none() {
             if matches!(parent, Open::Definite(_) | Open::Map { needs_value: true }) {
-                return Err(Delimit::undelimitable(head.end));
+                return Err(Delimit::undelimitable(head.end).into());
             }
             open.pop();
         } else {
@@ -129,7 +212,7 @@ pub(super) fn item_end_examined(data: &[u8], mut offset: usize) -> Result<usize,
                         usize::try_from(length).map_err(|_overflow| Delimit::torn(head.end))?;
                     offset = offset.checked_add(length).ok_or(Delimit::torn(head.end))?;
                     if offset > data.len() {
-                        return Err(Delimit::torn(head.end));
+                        return Err(Delimit::torn(head.end).into());
                     }
                 }
                 (4, Some(length)) if length != 0 => open.push(Open::Definite(u128::from(length))),

@@ -26,6 +26,19 @@ GtsV2RdfRows class >> readType: type content: content bytes: bytes into: fold [
 		fold addLine: type terms: terms graph: (graphs at: index) ]
 ]
 
+{ #category : #private }
+GtsV2RdfRows class >> readGraphName: body registry: registry reader: reader do: block [
+	"The graph_name variant [tag, ...]: the tag is a graph_name_kind code, 1 default graph or 2 named."
+	| size tag |
+	size := body readHead: 4.
+	size = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	tag := body readHead: 0.
+	(tag between: 1 and: 2) ifFalse: [
+		GtsV2UnknownContentCode signalCode: tag segment: registry reader: reader introduced: 0 ].
+	tag = size ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	tag = 2 ifTrue: [ block value ]
+]
+
 { #category : #decoding }
 GtsV2RdfRows class >> decodeType: type content: content bytes: bytes [
 	"The graph, subject, predicate and object columns of a row frame, with the counts of an annotation frame as a fifth column; the empty graph frame has the graph column only."
@@ -35,14 +48,35 @@ GtsV2RdfRows class >> decodeType: type content: content bytes: bytes [
 { #category : #decoding }
 GtsV2RdfRows class >> decodeColumns: type content: content bytes: bytes [
 	"The columns of a row frame, with the annotation counts as a fifth column of an annotation frame."
+	^ self decodeColumns: type content: content bytes: bytes refusedAt: nil registry: 1 reader: 1
+]
+
+{ #category : #decoding }
+GtsV2RdfRows class >> decodeType: type content: content bytes: bytes refusedAt: position [
+	^ self decodeType: type content: content bytes: bytes refusedAt: position registry: 1 reader: 1
+]
+
+{ #category : #decoding }
+GtsV2RdfRows class >> decodeType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
+	^ self decodeColumns: type content: content bytes: bytes refusedAt: position registry: registry reader: reader
+]
+
+{ #category : #decoding }
+GtsV2RdfRows class >> decodeColumns: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
+	"A nil position applies no nesting bound. Otherwise a read of the byte at that one-based position
+	or a later byte signals a GtsV2FramingError with the reason nesting_depth, so a failure that the
+	earlier bytes decide is signalled first. The order of the content record and the graph tag of a run
+	are content codes of the segment's registry version, judged by P1 section 2.7 for the reader's version
+	(see GtsV2UnknownContentCode class >> signalCode:segment:reader:introduced:)."
 	| head count body graphs graphRuns subjects predicates predicateRuns objects counts order |
 	head := content fields: (type = 5 ifTrue: [ 1 ] ifFalse: [ 2 ]).
 	type ~= 5 ifTrue: [
 		order := head next uint.
-		(order between: 1 and: 2) ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ] ].
+		(order between: 1 and: 2) ifFalse: [
+			GtsV2UnknownContentCode signalCode: order segment: registry reader: reader introduced: 0 ] ].
 	count := head next uint.
 	count = 0 ifTrue: [ GtsV2EnvelopeError signal: 'out_of_range' ].
-	body := GtsV2PayloadCursor on: bytes.
+	body := GtsV2PayloadCursor on: bytes refusedAt: position.
 	body requireArray: (#(4 3 5 1) at: type - 1).
 	type = 5 ifTrue: [
 		graphs := self deltas: body minimum: 0.
@@ -51,7 +85,7 @@ GtsV2RdfRows class >> decodeColumns: type content: content bytes: bytes [
 		^ { graphs } ].
 	graphRuns := self runs: body read: [
 		| name |
-		body readOptionDo: [ name := body readHead: 0 ].
+		self readGraphName: body registry: registry reader: reader do: [ name := body readHead: 0 ].
 		name ].
 	type = 2
 		ifTrue: [

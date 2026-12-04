@@ -22,6 +22,7 @@ dependencies = [
     "blake3>=1.0.8",
     "zstandard>=0.25.0",
     "cryptography>=47",
+    "asn1crypto>=1.5.1,<2",
 ]
 
 [project.optional-dependencies]

@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import cbor2
+import pytest
 from blake3 import blake3
 
 from gts.v2 import (
@@ -31,10 +32,10 @@ from gts.v2.signatures import HeldKey
 
 VECTORS = Path(__file__).resolve().parents[2] / "vectors" / "v2"
 KEY_A = bytes.fromhex(
-    "03ea0025b1cbede566170a260b343bf295214555cd3cbcfbc369f5cb32857d27"
+    "25a804f84e01a6b1bd43de2e983e0ea0a0dd3ef7cca20ee51d63c40617aec1b8"
 )
 KEY_B = bytes.fromhex(
-    "0b79463c662fe28d890dfbe7b32d86575c87ea6caa17891d3b37cbbffc3b905c"
+    "a58986c6319cd3c6b1ad3ee9a675c99860c61134df3cbf7027e98ceeef6272e2"
 )
 
 
@@ -47,7 +48,7 @@ def _case(part: str, name: str, label: str = "") -> tuple[bytes, list[object]]:
 
 
 def _policy(
-    *key_ids: bytes, algorithms: tuple[int, ...] = (1,)
+    *key_ids: bytes, algorithms: tuple[int, ...] = (2,)
 ) -> SecureAcceptancePolicy:
     return SecureAcceptancePolicy(key_ids, algorithms)
 
@@ -370,20 +371,12 @@ def test_cryptographic_validity_does_not_imply_deployment_trust() -> None:
     assert result.deployment_trust == "does_not_meet"
 
 
-def test_unacceptable_algorithm_cannot_satisfy_required_signer_policy() -> None:
+def test_classical_only_policy_is_refused() -> None:
     data, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
-    policy = _policy(KEY_A, KEY_B, algorithms=(2,))
-
-    result = evaluate_secure_acceptance(
-        data,
-        read_result,
-        policy,
-        secure_acceptance_checkpoint(data, policy),
-    )
-
-    assert result.cryptographic_validity == "does_not_meet"
-    assert result.deployment_trust == "does_not_meet"
-    assert result.checkpoint == "matches"
+    policy = _policy(KEY_A, KEY_B, algorithms=(1,))
+    result = evaluate_secure_acceptance(data, read_result, policy, bytes(32))
+    assert result.decision == "refused"
+    assert result.findings[0].code == "acceptable_algorithm_unknown"
 
 
 def test_nonfinal_forward_observation_refuses_before_any_security_decision() -> None:
@@ -424,8 +417,8 @@ def test_forward_observation_length_must_equal_the_checkpointed_bytes() -> None:
 
 
 def test_same_length_observation_from_other_bytes_is_refused() -> None:
-    data, _ = _case("P1", "identifier-ill-typed-identity-well-typed")
     other, read_result = _case("P6", "cosign-remove-signature", "two-signatures")
+    data = other[:-1] + bytes([other[-1] ^ 1])
     policy = _policy(KEY_A, KEY_B)
 
     result = evaluate_secure_acceptance(
@@ -486,9 +479,9 @@ def test_invalid_checkpoint_input_has_its_own_refusal_finding() -> None:
 
 
 def test_checkpoint_preimage_is_stable() -> None:
-    policy = _policy(KEY_A, KEY_B, algorithms=(1, 2))
+    policy = _policy(KEY_A, KEY_B, algorithms=(2,))
     assert secure_acceptance_checkpoint(b"abc", policy).hex() == (
-        "d994ce9e98e52d238732dd9b747308969a09baa8a5cbf111ad609bcd0824854f"
+        "84722bd91eadc89a0615f1b00c9c172856e286b1ceb00b57ee0fee40447310d3"
     )
 
 
@@ -500,15 +493,23 @@ def test_recorded_secure_acceptance_cases_match_the_algorithm() -> None:
             tuple(bytes.fromhex(value) for value in case["policy"]["required_key_ids"]),
             tuple(case["policy"]["acceptable_algorithms"]),
         )
-        assert policy.record() == [
-            case["policy"]["version"],
-            sorted(policy.required_key_ids),
-            sorted(policy.acceptable_algorithms),
-            case["policy"]["frame_scope"],
-            case["policy"]["sealed_content"],
-            case["policy"]["tail"],
-            case["policy"]["checkpoint_kind"],
-        ]
+        checkpoint_policy = policy
+        if "checkpoint_algorithms" in case:
+            with pytest.raises(ValueError, match="acceptable_algorithm_unknown"):
+                policy.record()
+            checkpoint_policy = SecureAcceptancePolicy(
+                policy.required_key_ids, tuple(case["checkpoint_algorithms"])
+            )
+        else:
+            assert policy.record() == [
+                case["policy"]["version"],
+                sorted(policy.required_key_ids),
+                sorted(policy.acceptable_algorithms),
+                case["policy"]["frame_scope"],
+                case["policy"]["sealed_content"],
+                case["policy"]["tail"],
+                case["policy"]["checkpoint_kind"],
+            ]
         expected_checkpoint = bytes.fromhex(case["checkpoint"])
         result = evaluate_secure_acceptance(
             data,
@@ -525,6 +526,6 @@ def test_recorded_secure_acceptance_cases_match_the_algorithm() -> None:
         )
         checkpoint_file = case.get("checkpoint_file", case["input_file"])
         checkpoint_data = (VECTORS / "P7" / checkpoint_file).read_bytes()
-        assert secure_acceptance_checkpoint(checkpoint_data, policy) == (
+        assert secure_acceptance_checkpoint(checkpoint_data, checkpoint_policy) == (
             expected_checkpoint
         )

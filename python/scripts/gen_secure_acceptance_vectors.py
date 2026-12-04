@@ -25,13 +25,13 @@ VECTORS = ROOT / "vectors" / "v2"
 OUTPUT = VECTORS / "P7" / "secure-acceptance.json"
 
 KEY_A = bytes.fromhex(
-    "03ea0025b1cbede566170a260b343bf295214555cd3cbcfbc369f5cb32857d27"
+    "25a804f84e01a6b1bd43de2e983e0ea0a0dd3ef7cca20ee51d63c40617aec1b8"
 )
 KEY_B = bytes.fromhex(
-    "0b79463c662fe28d890dfbe7b32d86575c87ea6caa17891d3b37cbbffc3b905c"
+    "a58986c6319cd3c6b1ad3ee9a675c99860c61134df3cbf7027e98ceeef6272e2"
 )
 KEY_PUBLIC = bytes.fromhex(
-    "1290d295d2fef28b2ff25bc0eff89458de9896310a29775d72c03ca9126625e5"
+    "3733096037cf4d2024800ce0d3de7cd25bad99c55e43bfecbf2ba5dd4038d391"
 )
 
 
@@ -87,6 +87,7 @@ def _case(
     note: str,
     *,
     checkpoint_source: Source | None = None,
+    checkpoint_algorithms: tuple[int, ...] | None = None,
     stream_end: bool | None = None,
     observation_source: Source | None = None,
 ) -> dict[str, object]:
@@ -97,7 +98,12 @@ def _case(
         if len(observed_data) != len(data):
             raise ValueError("substitution case requires equal-length inputs")
     checkpoint_data, _, checkpoint_file = (checkpoint_source or source).load()
-    checkpoint = secure_acceptance_checkpoint(checkpoint_data, policy)
+    checkpoint_policy = (
+        policy
+        if checkpoint_algorithms is None
+        else SecureAcceptancePolicy(policy.required_key_ids, checkpoint_algorithms)
+    )
+    checkpoint = secure_acceptance_checkpoint(checkpoint_data, checkpoint_policy)
     observed_digest = blake3(observed_data).digest()
     capacity_record = read_result[3]
     if not isinstance(capacity_record, list) or not isinstance(
@@ -139,6 +145,8 @@ def _case(
         ).hex(),
         "note": note,
     }
+    if checkpoint_algorithms is not None:
+        case["checkpoint_algorithms"] = list(checkpoint_algorithms)
     if checkpoint_source is not None:
         case["checkpoint_file"] = checkpoint_file
     if observation_source is not None:
@@ -159,7 +167,6 @@ def build() -> dict[str, object]:
     forward = Source("P7", "stream-forward-and-whole", "forward")
     empty = Source("P7", "read__empty")
     unfolded = Source("P3", "suppress-not-folded")
-    same_length_other = Source("P1", "identifier-ill-typed-identity-well-typed")
     return {
         "name": "secure-acceptance",
         "status": "built and matches",
@@ -173,20 +180,20 @@ def build() -> dict[str, object]:
             _case(
                 "accepted-two-signers",
                 two,
-                SecureAcceptancePolicy((KEY_A, KEY_B), (1,)),
+                SecureAcceptancePolicy((KEY_A, KEY_B), (2,)),
                 "both required signers cover every committed counted frame",
             ),
             _case(
                 "required-cosignature-stripped",
                 removed,
-                SecureAcceptancePolicy((KEY_A, KEY_B), (1,)),
+                SecureAcceptancePolicy((KEY_A, KEY_B), (2,)),
                 "the exact stripped object matches its checkpoint but one required "
                 "signer is absent",
             ),
             _case(
                 "valid-earlier-object",
                 two,
-                SecureAcceptancePolicy((KEY_A, KEY_B), (1,)),
+                SecureAcceptancePolicy((KEY_A, KEY_B), (2,)),
                 "the earlier object remains intact and trusted but differs from the "
                 "later object's checkpoint",
                 checkpoint_source=later,
@@ -194,41 +201,43 @@ def build() -> dict[str, object]:
             _case(
                 "suffix-after-authenticated-commit",
                 tail,
-                SecureAcceptancePolicy((KEY_B,), (1,)),
+                SecureAcceptancePolicy((KEY_B,), (2,)),
                 "an ordinary frame after the authenticated commit is an uncommitted "
                 "tail",
             ),
             _case(
                 "unauthenticated-suppression",
                 suppress,
-                SecureAcceptancePolicy((KEY_B,), (1,)),
+                SecureAcceptancePolicy((KEY_B,), (2,)),
                 "complete visibility with a nonzero unauthenticated suppression count "
                 "is rejected",
             ),
             _case(
                 "unopened-sealed-content",
                 sealed,
-                SecureAcceptancePolicy((KEY_PUBLIC,), (1,)),
+                SecureAcceptancePolicy((KEY_PUBLIC,), (2,)),
                 "the strict policy rejects unopened sealed content and reports that "
                 "dimension",
             ),
             _case(
-                "algorithm-not-acceptable",
+                "unregistered-signature-policy",
                 two,
-                SecureAcceptancePolicy((KEY_A, KEY_B), (2,)),
-                "valid Ed25519 signatures do not satisfy a policy that permits only "
-                "the composite algorithm",
+                SecureAcceptancePolicy((KEY_A, KEY_B), (1,)),
+                "a policy naming unregistered algorithm 1 is refused before any "
+                "dimension is evaluated, even with an authentic checkpoint made "
+                "under a valid policy",
+                checkpoint_algorithms=(2,),
             ),
             _case(
                 "valid-but-not-trusted",
                 untrusted,
-                SecureAcceptancePolicy((KEY_B,), (1,)),
+                SecureAcceptancePolicy((KEY_B,), (2,)),
                 "cryptographic validity meets while deployment trust does not",
             ),
             _case(
                 "forward-not-final",
                 forward,
-                SecureAcceptancePolicy((KEY_B,), (1,)),
+                SecureAcceptancePolicy((KEY_B,), (2,)),
                 "a nonfinal forward stream refuses before evaluating any security "
                 "dimension",
                 stream_end=False,
@@ -236,24 +245,24 @@ def build() -> dict[str, object]:
             _case(
                 "empty-input",
                 empty,
-                SecureAcceptancePolicy((KEY_A,), (1,)),
+                SecureAcceptancePolicy((KEY_A,), (2,)),
                 "zero segments fail integrity; cryptographic validity and trust "
                 "meet because their universal segment conditions are vacuous",
             ),
             _case(
                 "suppression-only-incomplete",
                 unfolded,
-                SecureAcceptancePolicy((KEY_A,), (1,)),
+                SecureAcceptancePolicy((KEY_A,), (2,)),
                 "an unfolded suppress fails visibility, but zero unopened sealed "
                 "frames meets the independent sealed-content dimension",
             ),
             _case(
                 "same-length-observation-substitution",
-                same_length_other,
-                SecureAcceptancePolicy((KEY_A, KEY_B), (1,)),
+                suppress,
+                SecureAcceptancePolicy((KEY_A, KEY_B), (2,)),
                 "a read observation over different bytes of the same length is "
                 "refused before any dimension is evaluated",
-                observation_source=two,
+                observation_source=unfolded,
             ),
         ],
     }
