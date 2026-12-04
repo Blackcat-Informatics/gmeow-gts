@@ -97,3 +97,51 @@ GtsV2WorkBudgetTest >> testContentReadRefusesKeyInputBeforeInspectingFile [
 		^ self assert: stop encoding equals: #[16r83 1 1 9] ].
 	self fail: 'the trusted-key scan did not stop'
 ]
+
+{ #category : #tests }
+GtsV2WorkBudgetTest >> testWholeReadLabelsBeforeVerifyingASignature [
+	| directory bytes signed canonical held |
+	directory := GtsV2ReadCorpus root / 'P7'.
+	signed := (directory / 'read__budget__signature.bin') binaryReadStreamDo: [ :stream | stream upToEnd ].
+	bytes := ((directory / 'read__budget__one-quad.bin') binaryReadStreamDo: [ :stream | stream upToEnd ]), signed.
+	held := ((((GtsV2ReadCorpus casesOf: directory / 'read__budget__signature.json') first at: 'read') at: 'held_keys')
+		collect: [ :entry | GtsV2ReadCorpus decodeHeldKey: entry ]).
+	"The key costs 566. The two own folds cost 64 and the file fold costs 79."
+	#( #(0 0 3) #(55 0 3) #(64 0 4) #(143 1 5) ) do: [ :boundary |
+		| read stop |
+		read := GtsV2ContentRead on: bytes.
+		read trusted: #() held: held.
+		read work: (GtsV2WorkBudget labelling: boundary first cryptographic: 566).
+		stop := [ read result. nil ] on: GtsV2BudgetExhausted do: [ :error | error encoding ].
+		self assert: stop equals: (GtsCborWriter encode: { 1. boundary second. boundary third }) ].
+	canonical := (directory / 'canonical__check__unused-component.with-lines.bin')
+		binaryReadStreamDo: [ :stream | stream upToEnd ].
+	{ { canonical, signed. #(6 5) }. { signed, canonical. #(5 6) } } do: [ :pair |
+		| work read closing |
+		work := GtsV2WorkBudget unlimited.
+		work recordLedger.
+		read := GtsV2ContentRead on: pair first.
+		read trusted: #() held: held.
+		read work: work.
+		read result.
+		closing := (work ledger collect: [ :entry | entry second ]) select: [ :stage | #(5 6) includes: stage ].
+		self assert: closing asArray equals: pair second ]
+]
+
+{ #category : #tests }
+GtsV2WorkBudgetTest >> testOrderedInputsKeepTheKeyAdmittedAtItsScan [
+	| key observations work read |
+	key := ByteArray new: 32.
+	work := GtsV2WorkBudget labelling: 0 cryptographic: 6.
+	observations := 0.
+	work cancelledWhen: [
+		observations := observations + 1.
+		"The third observation is just before ordering the scanned trusted key."
+		observations = 3 ifTrue: [ key at: 1 put: 42 ].
+		false ].
+	read := GtsV2ContentRead on: #[].
+	read trusted: { key } held: #().
+	read work: work.
+	self assert: read result sixth first equals: { ByteArray new: 32 }.
+	self assert: key first equals: 42
+]

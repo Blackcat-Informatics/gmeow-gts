@@ -140,6 +140,7 @@ class GraphFold:
         values: Mapping[ValueReference, bytes | None] | None = None,
         in_doubt: bool = False,
         hidden_before: int = 0,
+        forward: bool = False,
     ) -> TermResolution | RowResolution | None:
         """Apply a frame after preparing its preceding value declarations."""
         match frame.contribution:
@@ -152,6 +153,7 @@ class GraphFold:
                     rows,
                     hidden_before=hidden_before,
                     in_doubt=in_doubt,
+                    forward=forward,
                 )
                 self._lines.add(result)
                 return result
