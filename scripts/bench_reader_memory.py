@@ -143,6 +143,7 @@ def rust_streaming_fold(
         [
             cargo,
             "build",
+            "--locked",
             "--quiet",
             "--manifest-path",
             str(ROOT / "rust" / "Cargo.toml"),

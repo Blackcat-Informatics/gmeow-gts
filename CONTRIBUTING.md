@@ -28,6 +28,18 @@ regenerate their fixtures with `just check-vectors` and check engine agreement o
 
 ## Development
 
+Install the repository hook with `pre-commit install`. Run `just precommit` to check the staged files.
+Run `just check` for repository hygiene, Rust lints, benchmark compilation, census, workplan and
+dependency audits. The Rust checks use Clippy, rustfmt, cargo-deny, cargo-audit and, on Linux,
+the cargo-raf-census version pinned in `rust/Cargo.toml`. The hooks require Python 3.13.
+
+Run `just merge-check` to run the checks followed by all six engine test suites. It requires Cargo,
+Go, Node.js and npm, uv, Gradle with JDK 21, and Docker for the Smalltalk suite.
+Install the DuckDB CLI for the Rust database cases and put an OpenSSL executable that supports
+both P11 signature algorithms on `PATH`. CI provisions OpenSSL 4.1.1. To use the same provider,
+run `pixi exec --channel conda-forge --spec "openssl=4.1.1" -- just merge-check`.
+A failing command stops the gate and returns a nonzero exit status.
+
 Each implementation builds and tests independently from its own directory:
 
 ```bash

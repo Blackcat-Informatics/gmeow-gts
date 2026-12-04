@@ -13,10 +13,45 @@ default:
 # --- tests ----------------------------------------------------------------- #
 
 # Run every engine's test suite.
-test: test-rust test-go test-ts test-py test-kotlin
+test: test-rust test-go test-ts test-py test-kotlin test-smalltalk
 
 test-rust: census-receipt
+    duckdb --version
     cd rust && cargo test --workspace --locked
+    cd rust && cargo test --workspace --all-features --locked
+
+# Run the checks and behavioral tests for a merge, in order.
+merge-check: check test
+
+# Run all repository hygiene and Rust static checks.
+check: check-files clippy-all bench-build census workplan audit-rust
+
+# Run the commit checks on the staged files.
+precommit: installed-hook
+    pre-commit run
+
+[private]
+installed-hook:
+    #!/usr/bin/env bash
+    set -eu
+    hook="$(git rev-parse --path-format=absolute --git-path hooks/pre-commit)"
+    if [[ ! -f "$hook" || ! -x "$hook" ]] || ! grep -Fq 'hook-impl --config=.pre-commit-config.yaml --hook-type=pre-commit' "$hook"; then
+        echo 'Install the repository commit hook with pre-commit install.' >&2
+        exit 1
+    fi
+
+[private]
+check-files: installed-hook
+    pre-commit run --all-files
+
+# Compile the streaming sink benchmark used by the reader memory measurement.
+bench-build:
+    cargo build --locked --manifest-path rust/Cargo.toml --example streaming_sink_bench
+
+# Audit the committed dependency graph of each Rust workspace.
+audit-rust:
+    cargo audit --file rust/Cargo.lock
+    cargo audit --file rust/fuzz/Cargo.lock
 
 # Declared Rust gate: format, lint, test and dependency bans for the whole
 # workspace, under the locked graph. CI runs the feature lanes separately.
@@ -63,6 +98,12 @@ test-py:
 
 test-kotlin:
     cd kotlin && gradle test
+
+test-smalltalk:
+    #!/usr/bin/env bash
+    set -eu
+    image="$(docker build --quiet smalltalk)"
+    docker run --rm -v "{{justfile_directory()}}:/workspace" --entrypoint /bin/sh "$image" /workspace/smalltalk/scripts/run-tests.sh
 
 # --- lint / format --------------------------------------------------------- #
 
