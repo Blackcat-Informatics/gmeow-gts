@@ -18,6 +18,7 @@ bindings:
     - gmeow_gts::test_crate::v2_wire_reader::honest_composite_signatures_are_valid
     - gmeow_gts::test_crate::v2_wire_reader::wire_authenticity_matches_signed_and_unsigned_prefixes
     - gmeow_gts::test_crate::v2_wire_reader::wire_signature_credit_uses_raw_offers_and_stops_before_verification
+    - gmeow_gts::test_crate::v2_wire_reader::a_known_registry_rejects_a_mixed_list_before_verification
     - gmeow_gts::test_crate::v2_wire_reader::retired_signature_code_is_malformed_even_in_a_newer_registry
     - gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half
     - gmeow_gts::test_crate::v2_wire_reader::the_classical_half_of_a_composite_key_alone_does_not_hold_the_composite_key
@@ -45,6 +46,9 @@ A valid signature covers its carrier's unbroken run when the carrier link holds.
 
 **Ordinary signatures require the composite algorithm.** A correctly signed frame with the matching held composite key verifies.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::honest_composite_signatures_are_valid -->
+
+When the segment registry is within the reader's declared version, an unassigned algorithm invalidates the entire signature list before verification. A reader of an earlier registry can report an unknown algorithm and verify the eligible records in that list.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_known_registry_rejects_a_mixed_list_before_verification -->
 
 Signature code 1 is malformed even in a segment that declares a newer registry.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::retired_signature_code_is_malformed_even_in_a_newer_registry -->
@@ -89,6 +93,7 @@ The `composite-halves-two-keys` and `composite-halves-two-subjects` vectors subs
 | Item | Kind | Section |
 | --- | --- | --- |
 | `gmeow_gts::test_crate::v2_frame::signature_order_includes_only_the_first_3373_value_octets` | test | [Examples](#examples) |
+| `gmeow_gts::test_crate::v2_wire_reader::a_known_registry_rejects_a_mixed_list_before_verification` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::algorithm_and_held_key_steps_come_before_the_lengths` | test | [Examples](#examples) |
 | `gmeow_gts::test_crate::v2_wire_reader::composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half` | test | [Contract](#contract), [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::honest_composite_signatures_are_valid` | test | [Contract](#contract) |
