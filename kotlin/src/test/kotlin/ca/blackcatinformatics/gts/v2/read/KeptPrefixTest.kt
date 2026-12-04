@@ -15,8 +15,8 @@ class KeptPrefixTest {
     private val corpus = File(System.getenv("GTS_V2_CORPUS") ?: "../vectors/v2")
     private val forward = ContentCapacity(access = Access.FORWARD, storedBytesPerFrame = 4096uL)
 
-    private fun openers(input: WireBytes, capacity: ContentCapacity): List<Long> {
-        val read = assertIs<TypedRead.Completed>(readTyped(input, capacity, ReadInputs()))
+    private fun openers(input: WireBytes, capacity: ContentCapacity, inputs: ReadInputs = ReadInputs()): List<Long> {
+        val read = assertIs<TypedRead.Completed>(readTyped(input, capacity, inputs))
         return read.file.segments.map { it.result.offset }
     }
 
@@ -67,5 +67,30 @@ class KeptPrefixTest {
         // The same scope instead lies in the arriving region, farther than the kept-prefix bound from its start.
         val region = WireBytes.join(listOf(header, invalidHead, seed.slice(header.size + 1, seed.size)))
         assertEquals(listOf(0L, place), openers(region, forward))
+    }
+
+    @Test
+    fun recoveryUsesTheByteThatMakesTheFollowingItemUndelimitable() {
+        val lost = File(corpus, "P1/resync-first-item-fails.forward.bin").readBytes()
+        val capacity = forward.copy(storedBytesPerFrame = 64uL)
+        val limit = RESYNC_MAX + 64
+        fun witness(decision: Int): WireBytes {
+            // Indefinite array, three-byte string head, padding, then a two-byte invalid simple value.
+            val padding = CborOut.encode(ByteArray(decision - 6))
+            return WireBytes.of(listOf(lost, byteArrayOf(0x9f.toByte()), padding, byteArrayOf(0xf8.toByte(), 0), ByteArray(limit)))
+        }
+        assertEquals(listOf(5L), openers(witness(limit), capacity))
+        assertEquals(emptyList(), openers(witness(limit + 1), capacity))
+    }
+
+    @Test
+    fun recoveryAfterAFailedReadUsesOnlyTheBytesReceived() {
+        val lost = File(corpus, "P1/resync-first-item-fails.forward.bin").readBytes()
+        val capacity = forward.copy(storedBytesPerFrame = 64uL)
+        val limit = RESYNC_MAX + 64
+        val input = WireBytes.of(listOf(lost, CborOut.encode(ByteArray(limit * 2))))
+        fun failure(received: Int) = ReadInputs(readFailure = ReadFailure(lost.size.toLong() + received, limit.toLong()))
+        assertEquals(listOf(5L), openers(input, capacity, failure(limit)))
+        assertEquals(emptyList(), openers(input, capacity, failure(limit + 1)))
     }
 }

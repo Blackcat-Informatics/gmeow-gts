@@ -98,6 +98,7 @@ from .records import (
     decode_bindings,
     decode_suppression,
 )
+from .resync import RESYNC_MAX
 from .rows import DecodedRows, QuadRow, Row
 from .sealed import (
     SealingInput,
@@ -2201,6 +2202,19 @@ def _fold_content(
                 wire.opening.decision,
                 offset=first_item.offset,
                 length=first_item.end - first_item.offset,
+            )
+        )
+    refusal = wire.opening.refusal
+    if not wire.segments and refusal is not None:
+        findings.append(
+            ContentFinding(
+                None,
+                0,
+                "exceeds_capacity",
+                "total_decoded",
+                count=refusal.count,
+                offset=refusal.offset,
+                length=RESYNC_MAX,
             )
         )
     if arrival is not None:

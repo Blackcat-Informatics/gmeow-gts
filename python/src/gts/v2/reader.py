@@ -67,6 +67,8 @@ class _Boundary:
     offset: int
     end: int
     failure: FramingReason | None = None
+    # The first input point proving a region cannot be delimited.
+    undelimitable_at: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +177,8 @@ class WireRead:
     item_limit_reached: bool = False
     # First item a stream must withhold until the scan of a complete lost item settles.
     undecided_run_from: tuple[int, int] | None = None
+    # Lookahead delimited while deciding a rejected first item.
+    initial_scan: tuple[_Boundary, ...] = ()
 
 
 @dataclass(slots=True)
@@ -337,6 +341,7 @@ class _ItemWalk:
         if offset >= end or self._count == self._limit:
             return None
         failure = None
+        undelimitable_at = None
         try:
             next_offset = item_end(self._input[:end], offset, self._depth_limit)
         except ItemFramingError as error:
@@ -350,12 +355,17 @@ class _ItemWalk:
                 self._offset = len(self._input)
                 return _Boundary(offset, error.examined_end, "nesting_depth")
             failure = error.reason
+            if failure == "undelimitable_input":
+                undelimitable_at = error.examined_end
             next_offset = len(self._input)
 
         if failure != "torn_tail":
             self._count += 1
         self._offset = next_offset
-        return _Boundary(offset, next_offset, failure)
+        return _Boundary(offset, next_offset, failure, undelimitable_at)
+
+    def held_boundaries(self) -> tuple[_Boundary, ...]:
+        return tuple(self._held)
 
     def peek(self) -> _Boundary | None:
         if not self._held:
@@ -407,6 +417,7 @@ class _ItemWalk:
         first_held: tuple[int, int] = (0, 0),
     ) -> RecoveryResult:
         """Test the failed item's run after reaching its decision point."""
+        after = None
         if failed.failure is None:
             after = self.peek()
             if after is not None:
@@ -430,6 +441,16 @@ class _ItemWalk:
             return None
 
         if self._kept_prefix is not None:
+            if after is not None:
+                # The scan horizon itself always fits. Only a later witness
+                # decision can require replay beyond the kept prefix.
+                decided_at = (
+                    after.undelimitable_at
+                    if after.undelimitable_at is not None
+                    else after.end
+                )
+                if decided_at - failed.end > self._kept_prefix:
+                    return None
             # A region is scanned as bytes arrive. A lost complete or torn item
             # needs to fit in its entirety for the forward reader to replay it.
             if (
@@ -692,6 +713,7 @@ def read_wire(
             payload_budget=budget,
             item_limit_offset=0 if opening.decision == "item_count" else None,
             item_limit_reached=walk.item_limit_reached,
+            initial_scan=walk.held_boundaries(),
         )
 
     segments: list[WireSegment] = []

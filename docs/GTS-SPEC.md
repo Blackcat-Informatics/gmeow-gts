@@ -16,6 +16,9 @@ Publication of this text invites independent implementations. Changes follow the
 For a reader's introduction to content identity, partial reads, recovery, privacy and migration,
 see [what changes in v2](../DIFFERENCES_IN_v2.md).
 
+A forward reader skips the recovery scan when deciding a complete lost item requires more than one kept-prefix length
+of subsequent input. This bounds the bytes needed for replay. A whole reader can reread the file. [P1 §6.7](v2/P1.md) · [P7 §3.8](v2/P7.md)
+
 Start with P1 for the wire grammar, P7 §5 for the claims an implementation can make and P7-10 for how to compare two
 readers. For RDF interoperability, P3 §10a defines the projection, the information it loses, and the conditions for writing
 it in an RDF syntax. Report a discrepancy with the document version or commit, the part and requirement or section, and,
@@ -23,7 +26,8 @@ where possible, the smallest input and the two outcomes. [GTS issue tracker](htt
 
 P7 records separate labelling and cryptographic credits in the eleven-field read capacity.
 Zero credit admits zero-cost work. A positive debit exceeding the remaining credit stops the
-read before the operation. P11 bounds certification and archival renewal separately.
+read before the operation. A forward reader verifies a pending signature against the stored identifier and charges a second
+verification if healing changes the signed subject. Repeated observations reuse each result. P11 bounds certification and archival renewal separately.
 
 Ordinary v2 signatures require the ML-DSA-65 and Ed25519 composite. P11 adds optional
 certification of an exact byte prefix. An archival renewal checks fresh revocation evidence

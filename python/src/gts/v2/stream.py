@@ -68,6 +68,7 @@ def _item_ends(wire: WireRead) -> tuple[int, ...]:
         for item in segment.items
         if isinstance(item, Item)
     }
+    ends.update(item.end for item in wire.initial_scan if item.failure is None)
     first = wire.opening.first_item
     if first is not None and first.failure is None:
         ends.add(first.end)
@@ -124,6 +125,7 @@ def stream_point(
         # even while the stream is open (P7 3.8).
         decisive = wire.item_limit_offset is not None or (
             wire.opening.decision == "undelimitable_input"
+            or any(item.failure == "undelimitable_input" for item in wire.initial_scan)
             or bool(
                 wire.segments
                 and wire.segments[-1].framing_failure

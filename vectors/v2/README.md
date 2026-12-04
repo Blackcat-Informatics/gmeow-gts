@@ -75,10 +75,14 @@ A case states every further input of its read or judgement:
   otherwise unrecorded results as a deterministic CBOR array, ordered by the SHA-256 of each encoded result.
   The digest identifies the result across cases. Verify the complete set with
   `python python/scripts/migrate_work_budget_capacity.py --check`.
-- `stream-budget-fragmentation` uses the same item boundaries for both delivery patterns in `result.chunk_sizes`.
+- `stream-budget-fragmentation` and `stream-pending-signature-budget` use the same item boundaries for both delivery patterns in `result.chunk_sizes`.
   Each `work_at_boundaries` entry gives the cumulative accepted debits of positive cost and both spent credits at that byte offset.
   A debit is encoded as `[resource, stage, item, units]`. Successful points include their listing and result digest.
   A stopped case gives its typed `read_stopped` and the last listing already handed over in `result.retained_listing`.
+  In `stream-pending-signature-budget`, observe each listed point in order. Compare a nonfinal prefix's `end` `true` result
+  by projecting it from the live reader or by an independent read of that prefix. Continue the live read from its `end` `false`
+  state. Repeated observations at one boundary share its cumulative work. The unchanged-subject control uses the opener as the
+  third and final item permitted by its capacity.
 - `repaired_copy_read_result`: the read of the repaired copy of a recovery (`repaired_copy_file`). `output_read`: the inputs
   of the read of the file that a compaction writes, where they differ from the case's own `read`.
 - `verify`: the hexadecimal of the finding that verifying the proof of the case gives. `roots`, `replaced`: the commit
@@ -101,11 +105,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,386 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,389 files.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is. There are 6,297 such files.
+A file of at most 1 MiB stands here as it is. There are 6,301 such files.
 
 Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
 [PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.
