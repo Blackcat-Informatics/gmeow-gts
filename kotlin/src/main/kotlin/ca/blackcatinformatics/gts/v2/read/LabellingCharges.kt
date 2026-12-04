@@ -16,8 +16,7 @@ fun lineUnits(search: Search, component: RefinedComponent): Long =
  * Debits the FIX-SUM and the entry sort of a fixing (L1 8.6 item 5).
  *
  * Returns the size of the free remainder for the debit of item 6, which the caller makes only when
- * it goes on to discover the nested components. The call must stand between `search.position(fixed)`
- * and `search.unposition(fixed)`.
+ * it goes on to discover the nested components. The call precedes assigning the positions of the fixed nodes.
  */
 fun debitFixing(search: Search, meter: Meter, component: RefinedComponent, fixed: List<ByteKey>): Long {
     val plan = search.plan(component, fixed)
@@ -26,20 +25,33 @@ fun debitFixing(search: Search, meter: Meter, component: RefinedComponent, fixed
     return plan.remainder
 }
 
-/**
- * Debits the completion of a call or of a child; returns its certificate size.
- *
- * The sort of the nested certificates (item 9), the check of each exchange map of consecutive equal
- * nested certificates (item 11) and the certificate itself (item 8). The certificate size is the
- * logical size of L1 8.6.
- */
-fun debitCompletion(search: Search, meter: Meter, component: RefinedComponent, entries: List<CertificateEntry>, nested: List<Call>): Long {
-    if (nested.size >= 2) {
-        meter.debit("sort_children", sortCharge(nested.map { ENTRY_FIXED_SIZE + it.weight }))
-        val ordered = nested.sortedWith(::compareNested)
-        val equal = ordered.zipWithNext().count { (left, right) -> compareCertificates(left, right) == 0 }
-        if (equal != 0) meter.debit("map_check", equal * lineUnits(search, component))
+/** Orders nested calls and verifies each exchange immediately after its own debit. */
+fun <T> completeChildren(
+    search: Search,
+    meter: Meter?,
+    component: RefinedComponent,
+    children: MutableList<T>,
+    certificate: (T) -> Call,
+): List<Permutation> {
+    if (children.size < 2) return emptyList()
+    meter?.debit("sort_children", sortCharge(children.map { ENTRY_FIXED_SIZE + certificate(it).weight }))
+    children.sortWith { a, b -> compareNested(certificate(a), certificate(b)) }
+    val exchanges = ArrayList<Permutation>()
+    for (index in 1 until children.size) {
+        val left = certificate(children[index - 1])
+        val right = certificate(children[index])
+        if (compareCertificates(left, right) != 0) continue
+        meter?.debit("map_check", lineUnits(search, component))
+        val exchange = align(left, right)
+        val moved = LinkedHashMap(exchange)
+        for ((node, image) in exchange) moved[image] = node
+        if (search.permutationIndex().preserves(moved)) exchanges.add(moved)
     }
+    return exchanges
+}
+
+/** Debits the completed certificate and returns its logical size. */
+fun debitCertificate(meter: Meter, entries: List<CertificateEntry>, nested: List<Call>): Long {
     val weight =
         CERTIFICATE_FIXED_SIZE +
             entries.sumOf { ENTRY_FIXED_SIZE + it.encoded.size } +
@@ -65,23 +77,23 @@ class SearchFreePass(private val search: Search, private val dimensions: Compone
 
     private suspend fun SequenceScope<RefinedComponent>.call(frame: CallFrame<Call?>, start: RefinedComponent): Call? {
         var component = start
-        val smallest = smallestSource(component)
+        val smallest = search.smallestSource(component)
         var refinementUnits = 0L
         var fixed = singletons(component)
         if (fixed.isEmpty()) {
-            val target = component.nodeCells[0].sorted()
+            val target = search.orderedTarget(component)
             if (!tests(target)) {
                 val failure = Failure(search.positions.size, target.size, dimensions.blankNodes, dimensions.lines)
-                failures.add(Diagnostic(failure, smallestSource(search.top), target[0]))
+                failures.add(Diagnostic(failure, search.smallestSource(search.top), target[0]))
                 return null
             }
-            component = individualize(search.source, component, search.positions, target[0], meter)
+            component = individualize(component, target[0], meter)
             refinementUnits = component.refinementUnits
             fixed = singletons(component)
         }
+        val remainder = debitFixing(search, meter, component, fixed)
         search.position(fixed)
         try {
-            val remainder = debitFixing(search, meter, component, fixed)
             val (entries, fixUnits) = search.entries(component, fixed)
             if (remainder != 0L) meter.debit("split_remainder", remainder)
             val (remaining, _) = search.nest(component)
@@ -92,9 +104,9 @@ class SearchFreePass(private val search: Search, private val dimensions: Compone
                 if (result == null) complete = false else nested.add(result)
             }
             if (!complete) return null
-            val weight = debitCompletion(search, meter, component, entries, nested)
-            nested.sortWith(::compareNested)
-            return Call(fixed, entries, nested, smallest, refinementUnits, fixUnits, weight = weight)
+            completeChildren(search, meter, component, nested) { it }
+            val weight = debitCertificate(meter, entries, nested)
+            return Call(fixed, entries, nested, search.source.ranks.getValue(smallest), refinementUnits, fixUnits, weight = weight)
         } finally {
             search.unposition(fixed)
         }

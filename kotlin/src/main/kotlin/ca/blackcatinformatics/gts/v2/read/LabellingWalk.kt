@@ -64,21 +64,22 @@ private fun joinMap(moved: Permutation, target: Set<ByteKey>, orbits: TwinClasse
 
 class ComponentWalk(val search: Search, val budget: WalkBudget, val meter: Meter? = null) {
     /** The search-free run has its own classes. */
-    private val twins = TwinClasses()
+    private val twins = TwinClasses(search.source.ranks)
 
-    fun run(): Walked {
+    fun run(replayFresh: () -> Unit = {}): Walked {
         budget.charge(search.top.startUnits)
+        replayFresh()
         budget.charge(search.top.refinementUnits)
         return driveCalls(search.top) { component -> CallFrame<Walked> { frame -> call(frame, component) } }
     }
 
     private suspend fun SequenceScope<RefinedComponent>.call(frame: CallFrame<Walked>, component: RefinedComponent): Walked {
         val fixed = singletons(component)
-        val smallest = smallestSource(component)
+        val smallest = search.smallestSource(component)
         if (fixed.isNotEmpty()) {
             return fix(frame, FixRequest(component, fixed, smallest, 0, emptyList()), null)!!
         }
-        return branch(frame, component, component.nodeCells[0].sorted(), smallest)
+        return branch(frame, component, search.orderedTarget(component), smallest)
     }
 
     private suspend fun SequenceScope<RefinedComponent>.branch(
@@ -93,14 +94,14 @@ class ComponentWalk(val search: Search, val budget: WalkBudget, val meter: Meter
         val witnessLimit = maxOf(WITNESS_MEMORY / free.size, MIN_WITNESSES)
         val witnesses = ArrayList<Call>()
         val known = ArrayList<Permutation>()
-        val orbits = TwinClasses()
+        val orbits = TwinClasses(search.source.ranks)
         var best: Walked? = null
         // The explored children whose certificate equals the best so far.
         var tied = ArrayList<ByteKey>()
         for (vertex in target) {
             // An orbit representative is always its least source identifier.
             if (orbits.representative(vertex) != vertex) continue
-            val child = individualize(search.source, component, search.positions, vertex, meter)
+            val child = individualize(component, vertex, meter)
             budget.charge(child.refinementUnits)
             val firstTarget = if (vertex == target[0]) target else emptyList()
             val request = FixRequest(child, singletons(child), smallest, child.refinementUnits, firstTarget)
@@ -137,10 +138,9 @@ class ComponentWalk(val search: Search, val budget: WalkBudget, val meter: Meter
     private suspend fun SequenceScope<RefinedComponent>.fix(frame: CallFrame<Walked>, request: FixRequest, best: Call?): Walked? {
         val component = request.component
         val fixed = request.fixed
+        val free = meter?.let { debitFixing(search, it, component, fixed) } ?: 0L
         search.position(fixed)
         try {
-            var free = 0L
-            if (meter != null) free = debitFixing(search, meter, component, fixed)
             val (entries, fixUnits) = search.entries(component, fixed)
             val entryUnits = entries.sumOf { 1 + (it.encoded.size + 7) / 8 }.toLong()
             if (best != null && comparePrefix(fixed.size, entries, best.fixed.size, best.entries) > 0) {
@@ -153,20 +153,20 @@ class ComponentWalk(val search: Search, val budget: WalkBudget, val meter: Meter
             if (request.firstTarget.isNotEmpty()) testTwins(request.firstTarget)
             val nested = ArrayList<Walked>()
             for (child in remainder) nested.add(nestedResult(frame, child))
-            var weight = 0L
-            if (meter != null) weight = debitCompletion(search, meter, component, entries, nested.map { it.call })
-            nested.sortWith(Comparator { a, b -> compareNested(a.call, b.call) })
+            val exchanges = completeChildren(search, meter, component, nested) { it.call }
+            val children = nested.map { it.call }
+            val weight = meter?.let { debitCertificate(it, entries, children) } ?: 0L
             val call =
                 Call(
                     fixed,
                     entries,
-                    nested.map { it.call },
-                    request.smallest,
+                    children,
+                    search.source.ranks.getValue(request.smallest),
                     request.refinementUnits,
                     fixUnits + splitUnits,
                     weight = weight,
                 )
-            return Walked(call, carried(nested))
+            return Walked(call, nested.flatMap { it.maps } + exchanges)
         } finally {
             search.unposition(fixed)
         }
@@ -192,25 +192,6 @@ class ComponentWalk(val search: Search, val budget: WalkBudget, val meter: Meter
             val root = twins.representative(vertex)
             orbits.join(representatives.getOrPut(root) { vertex }, vertex)
         }
-    }
-
-    /**
-     * The maps the nested calls carry, and the exchange of each pair of equal neighbours that preserves the lines.
-     * The check of an exchange map is debited once, by `debitCompletion` (L1 8.6 item 11, `equal * line_units`); the
-     * check itself charges nothing here. The maps that the nested calls carry are not checked again.
-     */
-    private fun carried(nested: List<Walked>): List<Permutation> {
-        val maps = ArrayList<Permutation>()
-        for (item in nested) maps.addAll(item.maps)
-        for ((left, right) in nested.zipWithNext()) {
-            if (compareCertificates(left.call, right.call) == 0) {
-                val exchange = align(left.call, right.call)
-                val moved = LinkedHashMap(exchange)
-                for ((node, image) in exchange) moved[image] = node
-                if (search.permutationIndex().preserves(moved)) maps.add(moved)
-            }
-        }
-        return maps
     }
 
     /** Checks each map formed at this call and joins the ones that pass; the caller debits the check (L1 8.6 item 11). */
@@ -248,7 +229,7 @@ fun walk(prepared: PreparedInput, limit: ULong): Pair<List<ComponentCertificate>
     budget.charge(prepared.splitUnits)
     val components = ArrayList<ComponentCertificate>()
     for (item in searches) {
-        budget.source = smallestSource(item.search.top)
+        budget.source = item.search.smallestSource(item.search.top)
         budget.nodes = item.dimensions.blankNodes
         val result = ComponentWalk(item.search, budget).run()
         components.add(certifiedComponent(result.call, item.search.top, item.dimensions, item.diagnostic))

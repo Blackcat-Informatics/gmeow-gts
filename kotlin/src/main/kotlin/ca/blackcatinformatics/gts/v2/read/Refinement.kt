@@ -13,7 +13,10 @@ typealias ByNode = Map<ByteKey, Map<Int, Label>>
 typealias ByLine = Map<Int, Map<ByteKey, Label>>
 
 /** The incidences of a set of lines, by node and by line. */
-class Incidences(val byNode: ByNode, val byLine: ByLine)
+class Incidences(val byNode: ByNode, val byLine: ByLine) {
+    val nodeUnits = byNode.mapValues { (_, edges) -> edges.values.sumOf { it.size.toLong() } }
+    val lineUnits = byLine.mapValues { (_, edges) -> edges.values.sumOf { it.size.toLong() } }
+}
 
 /** The two partitions of a refinement with the incidences between them. */
 class Refinement(val nodes: Partition<ByteKey>, val lines: Partition<Int>, val incidences: Incidences)
@@ -121,12 +124,9 @@ class Partition<V>(groups: Iterable<Set<V>>) {
     fun ordered(): List<Set<V>> = cells.keys.sorted().map { HashSet(cells.getValue(it)) }
 }
 
-/** Refines `facing` from the cell `vertices` of the other side and returns the incidence units spent. */
-fun <S, T> refineFrom(vertices: Set<S>, facing: Facing<S, T>, queue: RefinementQueue, meter: Meter? = null): Long {
+/** Refines the facing partition from a splitter whose cost has been admitted. */
+fun <S, T> refineFrom(vertices: Set<S>, facing: Facing<S, T>, queue: RefinementQueue, meter: Meter? = null) {
     val target = facing.target
-    var units = 0L
-    for (vertex in vertices) for (label in facing.incidences.getValue(vertex).values) units += label.size
-    meter?.debit("refine", units)
     val labels = HashMap<Int, HashMap<T, MutableList<Label>>>()
     for (vertex in vertices) {
         for ((neighbour, label) in facing.incidences.getValue(vertex)) {
@@ -137,9 +137,9 @@ fun <S, T> refineFrom(vertices: Set<S>, facing: Facing<S, T>, queue: RefinementQ
         }
     }
     for (colour in labels.keys.sorted()) {
-        val keys = LinkedHashMap<T, Key>()
-        for ((vertex, key) in labels.getValue(colour)) keys[vertex] = key.sortedWith(::compareInts)
-        if (meter != null) splitDebits(keys, target.cells.getValue(colour).size, meter)
+        val touched = labels.getValue(colour)
+        if (meter != null) splitDebits(touched, target.cells.getValue(colour).size, meter)
+        val keys = touched.mapValues { (_, key) -> key.sortedWith(::compareInts) }
         val fragments = target.split(colour, keys)
         if (fragments.isEmpty()) continue
         var omit: Int? = null
@@ -155,7 +155,6 @@ fun <S, T> refineFrom(vertices: Set<S>, facing: Facing<S, T>, queue: RefinementQ
             }
         }
     }
-    return units
 }
 
 /** A stable refinement of one component: ordered node and line cells and the units that made it. */
@@ -164,6 +163,7 @@ class RefinedComponent(
     val lineCells: List<Set<Int>>,
     val startUnits: Long,
     val refinementUnits: Long,
+    val incidences: Incidences,
 )
 
 /** Applies the L1 fresh start to one component: the initial line cells, then the ordered refinement. */
@@ -196,18 +196,25 @@ fun refine(state: Refinement, initial: List<Long>, startUnits: Long, meter: Mete
     val toNodes = Facing(state.nodes, state.incidences.byLine, 0)
     var refinementUnits = 0L
     while (queue.heap.isNotEmpty()) {
-        val pair = queue.heap.poll()
-        queue.queued.remove(pair)
+        val pair = queue.heap.element()
         val side = (pair shr 32).toInt()
         val colour = (pair and 0xFFFFFFFFL).toInt()
-        refinementUnits +=
-            if (side == 0) {
-                refineFrom(state.nodes.cells.getValue(colour), toLines, queue, meter)
-            } else {
-                refineFrom(state.lines.cells.getValue(colour), toNodes, queue, meter)
-            }
+        val units = if (side == 0) {
+            state.nodes.cells.getValue(colour).sumOf(state.incidences.nodeUnits::getValue)
+        } else {
+            state.lines.cells.getValue(colour).sumOf(state.incidences.lineUnits::getValue)
+        }
+        meter?.debit("refine", units)
+        refinementUnits += units
+        queue.heap.remove()
+        queue.queued.remove(pair)
+        if (side == 0) {
+            refineFrom(state.nodes.cells.getValue(colour), toLines, queue, meter)
+        } else {
+            refineFrom(state.lines.cells.getValue(colour), toNodes, queue, meter)
+        }
     }
-    return RefinedComponent(state.nodes.ordered(), state.lines.ordered(), startUnits, refinementUnits)
+    return RefinedComponent(state.nodes.ordered(), state.lines.ordered(), startUnits, refinementUnits, state.incidences)
 }
 
 /** The incidences of the lines `lines` under the fixed nodes `fixed`, by node and by line. */
@@ -222,12 +229,12 @@ fun incidences(source: LabellingInput, lines: Iterable<Int>, fixed: Positions): 
 }
 
 /** Discovers the incidence components, in the order of their smallest node. */
-fun components(found: Incidences): List<Pair<Set<ByteKey>, Set<Int>>> {
+fun components(found: Incidences, ranks: Map<ByteKey, Int>): List<Pair<Set<ByteKey>, Set<Int>>> {
     val byNode = found.byNode
     val byLine = found.byLine
     val unseen = HashSet(byNode.keys)
     val result = ArrayList<Pair<Set<ByteKey>, Set<Int>>>()
-    for (first in byNode.keys.sorted()) {
+    for (first in byNode.keys.sortedBy(ranks::getValue)) {
         if (first !in unseen) continue
         val pending = ArrayList<ByteKey>()
         pending.add(first)
@@ -253,17 +260,16 @@ fun components(found: Incidences): List<Pair<Set<ByteKey>, Set<Int>>> {
 
 /** Discovers the incidence components and applies the L1 fresh start to each. */
 fun refineTopComponents(source: LabellingInput): List<RefinedComponent> {
-    val found = incidences(source, 0 until source.size, Positions { null })
-    return components(found).map { (nodes, lines) -> refineComponent(source, nodes, lines, found) }
+    return source.topComponents().map { (nodes, lines) ->
+        refineComponent(source, nodes, lines, incidences(source, lines, Positions { null }))
+    }.toList()
 }
 
 fun lineVertices(component: RefinedComponent): List<Int> = component.lineCells.flatMap { it }
 
 /** Splits one node from its stable cell and refines the resulting partitions. */
 fun individualize(
-    source: LabellingInput,
     component: RefinedComponent,
-    fixed: Map<ByteKey, Int>,
     vertex: ByteKey,
     meter: Meter? = null,
 ): RefinedComponent {
@@ -277,19 +283,19 @@ fun individualize(
     nodes.cells[colour + 1] = cell
     for (other in cell) nodes.colours[other] = colour + 1
     val lines = Partition(component.lineCells)
-    val found = incidences(source, lineVertices(component), Positions { fixed[it] })
-    return refine(Refinement(nodes, lines, found), listOf(sideColour(0, queuedColour)), 0, meter)
+    return refine(Refinement(nodes, lines, component.incidences), listOf(sideColour(0, queuedColour)), 0, meter)
 }
 
 /** Restricts the parent's stable cells to its remaining free components. */
 fun inheritComponents(source: LabellingInput, parent: RefinedComponent, fixed: Map<ByteKey, Int>): List<RefinedComponent> {
+    if (parent.nodeCells.all { fixed.keys.containsAll(it) }) return emptyList()
     val found = incidences(source, lineVertices(parent), Positions { fixed[it] })
     val nodeOrder = HashMap<ByteKey, Int>()
     for ((index, cell) in parent.nodeCells.withIndex()) for (node in cell) nodeOrder[node] = index
     val lineOrder = HashMap<Int, Int>()
     for ((index, cell) in parent.lineCells.withIndex()) for (line in cell) lineOrder[line] = index
-    return components(found).map { (nodes, lines) ->
-        RefinedComponent(restrict(nodes, nodeOrder), restrict(lines, lineOrder), 0, 0)
+    return components(found, source.ranks).map { (nodes, lines) ->
+        RefinedComponent(restrict(nodes, nodeOrder), restrict(lines, lineOrder), 0, 0, found)
     }
 }
 

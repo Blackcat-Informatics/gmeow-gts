@@ -41,7 +41,7 @@ data class Call(
     val fixed: List<ByteKey>,
     val entries: List<CertificateEntry>,
     val nested: List<Call>,
-    val smallestSource: ByteKey,
+    val smallestRank: Int,
     val refinementUnits: Long,
     val fixUnits: Long,
     val targetSize: Int = 0,
@@ -112,7 +112,7 @@ fun compareCertificates(left: Call, right: Call): Int {
 
 fun compareNested(left: Call, right: Call): Int {
     val order = compareCertificates(left, right)
-    return if (order != 0) order else left.smallestSource.compareTo(right.smallestSource)
+    return if (order != 0) order else left.smallestRank.compareTo(right.smallestRank)
 }
 
 /**
@@ -178,15 +178,18 @@ class Plan(val fixUnits: Long, val entryLengths: List<Long>, val remainder: Long
     val entryUnits: Long get() = entryLengths.sumOf { 1 + (it + 7) / 8 }
 }
 
-fun smallestSource(component: RefinedComponent): ByteKey = component.nodeCells.minOf { cell -> cell.min() }
-
 fun singletons(component: RefinedComponent): List<ByteKey> = component.nodeCells.filter { it.size == 1 }.map { it.first() }
 
 /** The certificate search of one top component. */
 class Search(val source: LabellingInput, val lineNodes: List<Set<ByteKey>>, val top: RefinedComponent) {
     val positions: MutableMap<ByteKey, Int> = HashMap()
-    val twinClasses = TwinClasses()
+    val twinClasses = TwinClasses(source.ranks)
     private var twinIndex: TwinIndex? = null
+
+    fun smallestSource(component: RefinedComponent): ByteKey =
+        component.nodeCells.asSequence().flatten().minBy(source.ranks::getValue)
+
+    fun orderedTarget(component: RefinedComponent): List<ByteKey> = component.nodeCells[0].sortedBy(source.ranks::getValue)
 
     /** Visits the search-free run, stopping the descent at each failed twin test. */
     fun firstFailures(dimensions: ComponentDimensions): List<Diagnostic> {
@@ -215,13 +218,13 @@ class Search(val source: LabellingInput, val lineNodes: List<Set<ByteKey>>, val 
             var component = start
             var fixed = singletons(component)
             if (fixed.isEmpty()) {
-                val target = component.nodeCells[0].sorted()
+                val target = orderedTarget(component)
                 if (!testTwins(target, true)) {
                     val failure = Failure(positions.size, target.size, dimensions.blankNodes, dimensions.lines)
                     failures.add(Diagnostic(failure, smallest, target[0]))
                     return@sequence
                 }
-                component = individualize(source, component, positions, target[0])
+                component = individualize(component, target[0])
                 fixed = singletons(component)
             }
             position(fixed)
@@ -237,11 +240,11 @@ class Search(val source: LabellingInput, val lineNodes: List<Set<ByteKey>>, val 
     private suspend fun SequenceScope<RefinedComponent>.call(frame: CallFrame<Call>, component: RefinedComponent): Call {
         val smallest = smallestSource(component)
         if (component.nodeCells.any { it.size == 1 }) return fix(frame, component, smallest, 0, null)!!
-        val target = component.nodeCells[0].sorted()
+        val target = orderedTarget(component)
         var best: Call? = null
         var attaining = 0
         for ((vertex, count) in twinRepresentatives(target)) {
-            val child = individualize(source, component, positions, vertex)
+            val child = individualize(component, vertex)
             val result = fix(frame, child, smallest, child.refinementUnits, best) ?: continue
             val comparison = if (best == null) -1 else compareCertificates(result, best)
             if (comparison < 0) {
@@ -307,7 +310,7 @@ class Search(val source: LabellingInput, val lineNodes: List<Set<ByteKey>>, val 
             val nested = ArrayList<Call>()
             for (child in remaining) nested.add(nestedResult(frame, child))
             nested.sortWith(::compareNested)
-            return Call(fixed, entries, nested, smallest, refinementUnits, fixUnits + splitUnits)
+            return Call(fixed, entries, nested, source.ranks.getValue(smallest), refinementUnits, fixUnits + splitUnits)
         } finally {
             unposition(fixed)
         }
@@ -331,8 +334,7 @@ class Search(val source: LabellingInput, val lineNodes: List<Set<ByteKey>>, val 
     }
 
     /**
-     * Sizes a fixing from the partition alone, before its entries are formed. The call must stand
-     * between [position] and [unposition] of `fixed`.
+     * Sizes a proposed fixing before assigning its positions or forming any entries.
      */
     fun plan(component: RefinedComponent, fixed: List<ByteKey>): Plan {
         val removed = fixed.toHashSet()
@@ -342,7 +344,7 @@ class Search(val source: LabellingInput, val lineNodes: List<Set<ByteKey>>, val 
             for (index in cell) {
                 val nodes = lineNodes[index]
                 units += nodes.count { it in removed }
-                if (nodes.all { it in positions }) {
+                if (nodes.all { it in positions || it in removed }) {
                     val (length, occurrences) = source.freeShape(index)
                     lengths.add(length + 8 * occurrences)
                     units += 1
@@ -422,7 +424,7 @@ fun certifiedComponent(
 
 /** Orders components by identity, then by the smallest source identifier of the call. */
 fun orderComponents(components: List<ComponentCertificate>): List<ComponentCertificate> =
-    components.sortedWith(compareBy<ComponentCertificate> { it.identity }.thenBy { it.call.smallestSource })
+    components.sortedWith(compareBy<ComponentCertificate> { it.identity }.thenBy { it.call.smallestRank })
 
 /** Assigns positions in preorder and ranks copies within each identity. */
 fun canonicalMap(components: List<ComponentCertificate>): Map<ByteKey, CanonicalNode> {

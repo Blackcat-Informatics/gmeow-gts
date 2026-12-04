@@ -127,7 +127,7 @@ class LabellingMeter(private val budget: WorkBudget, private val stage: Int) : M
 
     override fun debit(item: String, units: Long) {
         budget.debit(LABELLING, stage, item, units)
-        if (units != 0L) entries.add(item to units)
+        entries.add(item to units)
     }
 
     /** Debits the entries of an earlier run of the same input, in order. */
@@ -141,6 +141,6 @@ class Recorder : Meter {
     val entries: MutableList<Pair<String, Long>> = ArrayList()
 
     override fun debit(item: String, units: Long) {
-        if (units != 0L) entries.add(item to units)
+        entries.add(item to units)
     }
 }

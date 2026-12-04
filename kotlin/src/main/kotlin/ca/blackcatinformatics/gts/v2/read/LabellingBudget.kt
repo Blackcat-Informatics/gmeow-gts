@@ -17,7 +17,7 @@ private class Tee(private val meter: LabellingMeter) : Meter {
 
     override fun debit(item: String, units: Long) {
         meter.debit(item, units)
-        if (units != 0L) entries.add(item to units)
+        entries.add(item to units)
     }
 }
 
@@ -33,23 +33,23 @@ private class FreePass(
  * Labels `source` and debits every charge of the schedule to `meter`.
  *
  * Throws [BudgetExhausted] at the first debit that its credit cannot cover, and [ReadCancelled] when
- * the caller's signal is observed; no result is returned in either case. The walk runs with the limit
- * `2^64 - 1`, so L1's refusal `limit` is never produced.
+ * the caller's signal is observed. An honoured mark also supplies its own walk limit.
  */
-fun labelBudgeted(source: LabellingInput, meter: LabellingMeter): LabellingResult {
-    val lineNodes: List<Set<ByteKey>> =
-        (0 until source.size).map { LinkedHashSet(source.incidences(it, emptyMap<ByteKey, Int>()).keys) }
-    val nodes = LinkedHashSet<ByteKey>()
-    for (held in lineNodes) nodes.addAll(held)
+fun labelBudgeted(source: LabellingInput, meter: LabellingMeter, limit: ULong = ULong.MAX_VALUE): LabellingResult {
+    if (source.size == 0) return label(source)
+    val nodes = source.blankRefs.keys
     meter.debit("source_id_rank", rounds(nodes.size.toLong()) * nodes.sumOf { 1 + blocks(it.bytes.size.toLong()) })
-    meter.debit("split_input", nodes.size.toLong() + lineNodes.count { it.isNotEmpty() })
-    val found = incidences(source, 0 until source.size, Positions { null })
+    val ranks = source.ranks
+    meter.debit("split_input", ranks.size.toLong() + source.lines.indices.count { source.freeShape(it).second > 0 })
+    val lineNodes = MutableList<Set<ByteKey>>(source.size) { emptySet() }
 
     // Pass 1: the search-free pass. START is debited here, once for each component.
     val passes = ArrayList<FreePass>()
     val measured = ArrayList<Pair<RefinedComponent, ComponentDimensions>>()
-    for ((componentNodes, componentLines) in components(found)) {
+    for ((componentNodes, componentLines) in source.topComponents()) {
         meter.debit("start", componentLines.sumOf { 1 + blocks(source.freeShape(it).first) })
+        val found = incidences(source, componentLines, Positions { null })
+        for ((line, neighbours) in found.byLine) lineNodes[line] = neighbours.keys
         val fresh = Tee(meter)
         val partition = refineComponent(source, componentNodes, componentLines, found, fresh)
         val dimensions = measureComponent(source, partition, lineNodes)
@@ -63,11 +63,14 @@ fun labelBudgeted(source: LabellingInput, meter: LabellingMeter): LabellingResul
     val prepared = PreparedInput(source, lineNodes, measured, split, inputAllowance(split, dimensionsOf))
 
     // Pass 2: the walk. The fresh refinement of a component is debited again.
-    val limitless = WalkBudget(ULong.MAX_VALUE, emptyList())
+    val brokenBy = passes.flatMap { pass -> pass.diagnostic.map { it.failure } }.sorted()
+    val walk = WalkBudget(maxOf(limit, prepared.allowance), brokenBy)
+    walk.charge(split)
     val completed = ArrayList<ComponentCertificate>()
     for (pass in passes) {
-        meter.replay(pass.freshEntries)
-        val result = ComponentWalk(pass.search, limitless, meter).run()
+        walk.source = pass.search.smallestSource(pass.search.top)
+        walk.nodes = pass.dimensions.blankNodes
+        val result = ComponentWalk(pass.search, walk, meter).run { meter.replay(pass.freshEntries) }
         completed.add(certifiedComponent(result.call, pass.search.top, pass.dimensions, pass.diagnostic))
     }
     // The walk gives the exact attaining count of every call, so no search runs outside the metered
@@ -76,7 +79,9 @@ fun labelBudgeted(source: LabellingInput, meter: LabellingMeter): LabellingResul
     val certificates = orderComponents(completed)
 
     val statistics = certificates.map { componentStatistics(it) }
-    val diagnostics = certificates.flatMap { it.diagnostic }.sorted()
+    val diagnostics = certificates.flatMap { it.diagnostic }.sortedWith(
+        compareBy<Diagnostic> { it.failure }.thenBy { ranks.getValue(it.componentSource) }.thenBy { ranks.getValue(it.cellSource) },
+    )
     val totals = inputStatistics(prepared, certificates, statistics, diagnostics)
     val labels = canonicalMap(certificates)
     val lines = source.size

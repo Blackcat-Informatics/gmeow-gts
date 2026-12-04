@@ -54,6 +54,49 @@ data class ComponentDimensions(
     val forest: Boolean get() = incidences == vertices - 1
 }
 
+/** Split blank-bearing terms and lines without unfolding their shared subterms. */
+fun LabellingInput.topComponents(): Sequence<Pair<Set<ByteKey>, Set<Int>>> = sequence {
+    val adjacent = HashMap<Int, MutableList<Int>>()
+    val visited = HashSet<Int>()
+    val pending = ArrayDeque<Int>()
+    fun connect(parent: Int, ref: Int) {
+        if (!sizes[ref].blank) return
+        adjacent.getOrPut(parent) { ArrayList() }.add(ref)
+        adjacent.getOrPut(ref) { ArrayList() }.add(parent)
+        if (visited.add(ref)) pending.add(ref)
+    }
+    for ((index, line) in lines.withIndex()) {
+        for (ref in line.orderedTerms()) connect(index.inv(), ref)
+    }
+    while (pending.isNotEmpty()) {
+        val ref = pending.removeLast()
+        val term = terms[ref]
+        if (term is Triple) {
+            connect(ref, term.subject)
+            connect(ref, term.predicate)
+            connect(ref, term.obj)
+        }
+    }
+    for (source in ranks.keys) {
+        val first = blankRefs.getValue(source)
+        if (first !in adjacent) continue
+        val nodes = HashSet<ByteKey>()
+        val members = HashSet<Int>()
+        pending.add(first)
+        while (pending.isNotEmpty()) {
+            val vertex = pending.removeLast()
+            pending.addAll(adjacent.remove(vertex) ?: continue)
+            if (vertex < 0) {
+                members.add(vertex.inv())
+            } else {
+                val term = terms[vertex]
+                if (term is LabellingBlank) nodes.add(term.source)
+            }
+        }
+        yield(nodes to members)
+    }
+}
+
 /** Measures a top component and computes its allowance before search. */
 fun measureComponent(source: LabellingInput, partition: RefinedComponent, lineNodes: List<Set<ByteKey>>): ComponentDimensions {
     val nodes = partition.nodeCells.sumOf { it.size.toLong() }

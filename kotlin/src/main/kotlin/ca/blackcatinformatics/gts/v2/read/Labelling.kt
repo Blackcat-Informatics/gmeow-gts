@@ -257,6 +257,29 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
 
     val size: Int get() = lines.size
 
+    /** Discover identifiers on the compact term graph before the source-rank debit. */
+    val blankRefs: Map<ByteKey, Int> by lazy {
+        val found = HashMap<ByteKey, Int>()
+        val seen = HashSet<Int>()
+        val pending = ArrayDeque<Int>()
+        for (line in this.lines) {
+            pending.addAll(line.orderedTerms())
+            while (pending.isNotEmpty()) {
+                val ref = pending.removeLast()
+                if (!sizes[ref].blank || !seen.add(ref)) continue
+                when (val term = terms[ref]) {
+                    is LabellingBlank -> found[term.source] = ref
+                    is Triple -> pending.addAll(listOf(term.subject, term.predicate, term.obj))
+                }
+            }
+        }
+        found
+    }
+
+    val ranks: Map<ByteKey, Int> by lazy {
+        blankRefs.keys.sorted().mapIndexed { rank, name -> name to rank }.toMap()
+    }
+
     /** Returns the all-free encoding length and number of blank occurrences of a line. */
     fun freeShape(index: Int): Pair<Long, Long> = shapes[index]
 
@@ -367,8 +390,7 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
 
     /** Encodes and hashes the sequence using an externally supplied bijection. */
     fun positionedSequence(positions: Map<ByteKey, Int>): PositionedSequence {
-        val sources = HashSet<ByteKey>()
-        for (index in lines.indices) sources.addAll(incidences(index, emptyMap<ByteKey, Int>()).keys)
+        val sources = blankRefs.keys
         val values = positions.values.sorted()
         require(positions.keys == sources && values == (0 until sources.size).toList()) {
             "positions must bijectively cover the input's blank nodes"
