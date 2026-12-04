@@ -15,14 +15,6 @@ private val CAP_BIG: BigInteger = BigInteger.ONE.shiftLeft(64)
 private val BIG_EIGHT: BigInteger = BigInteger.valueOf(8)
 private const val LINE_CONTEXT = "nested-refinement-labelling 1 lines"
 
-/**
- * The largest all-free length or occurrence count that the hot paths hold as a `Long`. A validated
- * line may name a shared term whose tree has up to 2^64 - 1 bytes; no labelling of such a line can run
- * (its encoding cannot be written), so the shapes of the later passes are clamped here and the exact
- * values are used only by the validation of [LabellingInput].
- */
-const val SHAPE_CLAMP: Long = Long.MAX_VALUE / 16
-
 /** A byte string with structural equality and the unsigned lexicographic order of Python `bytes`. */
 class ByteKey(val bytes: ByteArray) : Comparable<ByteKey> {
     override fun equals(other: Any?): Boolean = other is ByteKey && bytes.contentEquals(other.bytes)
@@ -185,12 +177,12 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
     val sizes: List<TermSize>
     val lines: List<Slots>
 
-    /** The clamped all-free shape (length, occurrences) of every line, see [SHAPE_CLAMP]. */
-    private val shapes: List<Pair<Long, Long>>
+    /** Exact compact lengths and occurrence counts, including lines whose encoding has not been admitted. */
+    private val shapes: List<TermSize>
 
     init {
         val accepted = ArrayList<Slots>()
-        val shapeList = ArrayList<Pair<Long, Long>>()
+        val shapeList = ArrayList<TermSize>()
         val seen = HashSet<LineIdentity>()
         val empty = HashSet<Int>()
         val named = HashSet<Int>()
@@ -221,7 +213,7 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
             if (freeLength.add(occurrences.multiply(BIG_EIGHT)) > MAX_UINT_BIG) widths.add("length")
             if (occurrences.signum() != 0) totalLength = totalLength.add(freeLength)
             totalOccurrences = totalOccurrences.add(occurrences)
-            shapeList.add(freeLength.min(big(SHAPE_CLAMP)).toLong() to occurrences.min(big(SHAPE_CLAMP)).toLong())
+            shapeList.add(TermSize(freeLength, occurrences))
         }
         terms = ArrayList(source.terms)
         sizes = ArrayList(source.sizes)
@@ -281,7 +273,10 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
     }
 
     /** Returns the all-free encoding length and number of blank occurrences of a line. */
-    fun freeShape(index: Int): Pair<Long, Long> = shapes[index]
+    fun exactShape(index: Int): TermSize = shapes[index]
+
+    /** Dimensions of a line whose bytes and occurrence labels have already been materialized. */
+    fun freeShape(index: Int): Pair<Long, Long> = shapes[index].let { it.length.longValueExact() to it.occurrences.longValueExact() }
 
     private fun validSlots(source: LabellingTerms, shape: Slots): Boolean {
         if (!shape.orderedTerms().all { source.has(it) }) return false

@@ -106,7 +106,7 @@ fun measureComponent(source: LabellingInput, partition: RefinedComponent, lineNo
     var length = 0L
     var occurrences = 0L
     var incidences = 0L
-    var weightedCharge = 0L
+    var weightedCharge = BigInteger.ZERO
     for (cell in partition.lineCells) {
         for (index in cell) {
             val (size, count) = source.freeShape(index)
@@ -114,18 +114,18 @@ fun measureComponent(source: LabellingInput, partition: RefinedComponent, lineNo
             length += size
             occurrences += count
             incidences += degree
-            weightedCharge += degree * (1 + (size + 7) / 8)
+            weightedCharge += BigInteger.valueOf(degree) * BigInteger.valueOf(1 + blocks(size))
         }
     }
     val vertices = nodes + lines
     val bits = (64 - java.lang.Long.numberOfLeadingZeros(vertices)).toLong()
     val allowance =
-        BigInteger.valueOf(2L * partition.startUnits)
+        BigInteger.valueOf(partition.startUnits).shiftLeft(1)
             .add(BigInteger.valueOf(occurrences))
             .add(BigInteger.valueOf(2L).multiply(BigInteger.valueOf(occurrences)).multiply(BigInteger.valueOf(bits)))
             .add(BigInteger.valueOf(incidences))
             .add(BigInteger.valueOf(vertices).multiply(BigInteger.valueOf(bits)))
-            .add(BigInteger.valueOf(4L).multiply(BigInteger.valueOf(weightedCharge)))
+            .add(weightedCharge.shiftLeft(2))
     return ComponentDimensions(nodes, lines, occurrences, incidences, length, singledOut, largestCell, saturate(allowance))
 }
 

@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import java.math.BigInteger
+
 /**
  * The metered L1 run: the labelling schedule of the work budget (L1 8.6).
  *
@@ -11,22 +13,12 @@ package ca.blackcatinformatics.gts.v2.read
  * second; the labelling of the input and the statistics it returns are those of [label].
  */
 
-/** Forwards a debit to the meter and keeps it, so that a pass can repeat it. */
-private class Tee(private val meter: LabellingMeter) : Meter {
-    val entries: MutableList<Pair<String, Long>> = ArrayList()
-
-    override fun debit(item: String, units: Long) {
-        meter.debit(item, units)
-        entries.add(item to units)
-    }
-}
-
 /** The search-free pass of one component, with the fresh refinement debits that the walk repeats. */
 private class FreePass(
     val search: Search,
     val dimensions: ComponentDimensions,
     val diagnostic: List<Diagnostic>,
-    val freshEntries: List<Pair<String, Long>>,
+    val freshEntries: List<Pair<String, BigInteger>>,
 )
 
 /**
@@ -38,24 +30,25 @@ private class FreePass(
 fun labelBudgeted(source: LabellingInput, meter: LabellingMeter, limit: ULong = ULong.MAX_VALUE): LabellingResult {
     if (source.size == 0) return label(source)
     val nodes = source.blankRefs.keys
-    meter.debit("source_id_rank", rounds(nodes.size.toLong()) * nodes.sumOf { 1 + blocks(it.bytes.size.toLong()) })
+    meter.debit("source_id_rank", sortCharge(nodes.asSequence().map { it.bytes.size.toLong() }.asIterable()))
     val ranks = source.ranks
-    meter.debit("split_input", ranks.size.toLong() + source.lines.indices.count { source.freeShape(it).second > 0 })
+    meter.debit("split_input", ranks.size.toLong() + source.lines.indices.count { source.exactShape(it).blank })
     val lineNodes = MutableList<Set<ByteKey>>(source.size) { emptySet() }
 
     // Pass 1: the search-free pass. START is debited here, once for each component.
     val passes = ArrayList<FreePass>()
     val measured = ArrayList<Pair<RefinedComponent, ComponentDimensions>>()
     for ((componentNodes, componentLines) in source.topComponents()) {
-        meter.debit("start", componentLines.sumOf { 1 + blocks(source.freeShape(it).first) })
+        meter.debit("start", componentLines.sumOf { itemUnits(source.exactShape(it).length) })
         val found = incidences(source, componentLines, Positions { null })
         for ((line, neighbours) in found.byLine) lineNodes[line] = neighbours.keys
-        val fresh = Tee(meter)
-        val partition = refineComponent(source, componentNodes, componentLines, found, fresh)
+        val firstRefine = meter.entries.size
+        val partition = refineComponent(source, componentNodes, componentLines, found, meter)
+        val fresh = meter.entries.subList(firstRefine, meter.entries.size).toList()
         val dimensions = measureComponent(source, partition, lineNodes)
         val search = Search(source, lineNodes, partition)
         val diagnostic = SearchFreePass(search, dimensions, meter).run()
-        passes.add(FreePass(search, dimensions, diagnostic, fresh.entries))
+        passes.add(FreePass(search, dimensions, diagnostic, fresh))
         measured.add(partition to dimensions)
     }
     val dimensionsOf = measured.map { it.second }
@@ -87,11 +80,10 @@ fun labelBudgeted(source: LabellingInput, meter: LabellingMeter, limit: ULong = 
     val lines = source.size
     meter.debit(
         "canonical_line_sequence",
-        (1 + rounds(lines.toLong())) *
-            (0 until lines).sumOf {
-                val (length, occurrences) = source.freeShape(it)
-                1 + blocks(length + 8 * occurrences)
-            },
+        BigInteger.valueOf(1 + rounds(lines.toLong())) * (0 until lines).sumOf {
+            val shape = source.exactShape(it)
+            itemUnits(shape.length + shape.occurrences.shiftLeft(3))
+        },
     )
     val sequence = source.positionedSequence(labels.mapValues { it.value.position })
     return LabellingResult(labels, sequence, statistics, totals, diagnostics)

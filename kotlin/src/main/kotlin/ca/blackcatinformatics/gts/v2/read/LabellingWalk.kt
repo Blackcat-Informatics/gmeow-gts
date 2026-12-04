@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import java.math.BigInteger
+
 /** The sequential L1 walk and its exact refusal boundary. */
 
 typealias Permutation = Map<ByteKey, ByteKey>
@@ -106,7 +108,7 @@ class ComponentWalk(val search: Search, val budget: WalkBudget, val meter: Meter
             val firstTarget = if (vertex == target[0]) target else emptyList()
             val request = FixRequest(child, singletons(child), smallest, child.refinementUnits, firstTarget)
             val result = fix(frame, request, best?.call) ?: continue
-            meter?.debit("search_witnesses", witnesses.size * (1 + blocks(result.call.weight)))
+            meter?.debit("search_witnesses", BigInteger.valueOf(witnesses.size.toLong()) * itemUnits(BigInteger.valueOf(result.call.weight)))
             val previous = witnesses.firstOrNull { compareCertificates(it, result.call) == 0 }
             if (previous != null) {
                 meter?.debit("map_check", lineUnits(search, component))
@@ -142,7 +144,7 @@ class ComponentWalk(val search: Search, val budget: WalkBudget, val meter: Meter
         search.position(fixed)
         try {
             val (entries, fixUnits) = search.entries(component, fixed)
-            val entryUnits = entries.sumOf { 1 + (it.encoded.size + 7) / 8 }.toLong()
+            val entryUnits = entries.sumOf { 1 + blocks(it.encoded.size.toLong()) }
             if (best != null && comparePrefix(fixed.size, entries, best.fixed.size, best.entries) > 0) {
                 budget.charge(fixUnits + entryUnits)
                 return null

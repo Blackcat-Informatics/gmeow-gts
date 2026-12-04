@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import java.math.BigInteger
 import java.util.PriorityQueue
 
 /** L1 incidence components and ordered colour refinement. */
@@ -60,29 +61,26 @@ private fun sideColour(side: Int, colour: Int): Long = (side.toLong() shl 32) or
  * bytes and a key of `t` labels is `8 + 8t + 8 (m_1 + .. + m_t)`.
  */
 private fun <V> splitDebits(keys: Map<V, Key>, cellSize: Int, meter: Meter) {
-    var labelSort = 0L
-    var allocation = 0L
-    var keySizes = 0L
+    var labelSort = BigInteger.ZERO
+    var allocation = BigInteger.ZERO
     for (key in keys.values) {
         var labelBlocks = 0L
         var elements = 0L
         for (label in key) {
-            labelBlocks += 2 + label.size
+            labelBlocks += 2L + label.size
             elements += label.size
         }
-        labelSort += rounds(key.size.toLong()) * labelBlocks
+        labelSort += BigInteger.valueOf(rounds(key.size.toLong())) * BigInteger.valueOf(labelBlocks)
         val size = 2L + key.size + elements
-        allocation += size
-        keySizes += size
+        allocation += BigInteger.valueOf(size)
     }
     val bucket = keys.size < cellSize
     if (bucket) {
-        allocation += 2
-        keySizes += 2
+        allocation += BigInteger.TWO
     }
     meter.debit("label_sort", labelSort)
     meter.debit("allocation_keys", allocation)
-    meter.debit("key_sort", rounds(keys.size.toLong() + if (bucket) 1 else 0) * keySizes)
+    meter.debit("key_sort", BigInteger.valueOf(rounds(keys.size.toLong() + if (bucket) 1 else 0)) * allocation)
 }
 
 /** An ordered partition: cells by colour, where a colour is the position of the cell's first vertex. */
@@ -179,7 +177,7 @@ fun refineComponent(
     for (vertex in componentLines) {
         val encoded = source.mask(vertex, emptyMap<ByteKey, Int>())
         initial.getOrPut(ByteKey(encoded)) { HashSet() }.add(vertex)
-        startUnits += 1 + (encoded.size + 7) / 8
+        startUnits += 1 + blocks(encoded.size.toLong())
     }
     val nodes = Partition(listOf(componentNodes))
     val lines = Partition(initial.keys.sorted().map { initial.getValue(it) })

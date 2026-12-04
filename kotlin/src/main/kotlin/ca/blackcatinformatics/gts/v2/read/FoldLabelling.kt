@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import java.math.BigInteger
+
 /** Build and label the RDF and record set of a P3 fold. */
 
 enum class RefusalReason {
@@ -28,7 +30,7 @@ class LabelledFold(
     val contentDigest: ByteArray?,
     val blankPositions: Map<Int, Int>,
     val termNodePositions: Map<Int, Int>,
-    val debits: List<Pair<String, Long>> = emptyList(),
+    val debits: List<Pair<String, BigInteger>> = emptyList(),
 )
 
 /** Counts the folded-frame contributions before resolving terms and rows. */
