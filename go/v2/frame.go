@@ -39,6 +39,7 @@ const (
 // Frame holds envelope observations and the independent link and payload checks.
 // A nil StoredMatches means the stored check was unavailable or did not apply.
 type Frame struct {
+	Findings      []Finding
 	Type          uint64 // The typed uint value, or zero if the field is ill typed.
 	Critical      bool
 	Transparent   bool

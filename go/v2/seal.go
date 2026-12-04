@@ -167,19 +167,22 @@ type sealedInner struct {
 // parseInner decodes the inner record that starts the padded plaintext of a
 // sealed frame and judges the padding after it (P8-31, P8-32 and step 8 of
 // section 7.2).
-func parseInner(plaintext []byte, depthLimit int, newer bool) (sealedInner, bool) {
+func parseInner(plaintext []byte, depthLimit int, newer bool) (sealedInner, Reason) {
 	var inner sealedInner
 	end, reason := itemEndWithin(plaintext, 0, depthLimit)
+	if reason == TornTail {
+		reason = WrongLength
+	}
 	if reason != "" {
-		return inner, false
+		return inner, reason
 	}
 	item, padding := plaintext[:end], plaintext[end:]
-	if uint64(len(padding)) != padme(uint64(end))-uint64(end) || bytes.Count(padding, []byte{0}) != len(padding) {
-		return inner, false
+	if reason := grammar(item); reason != "" {
+		return inner, reason
 	}
 	fields, reason := array(item, 6)
 	if reason != "" {
-		return inner, false
+		return inner, reason
 	}
 	var first, second, third, fourth, fifth Reason
 	inner.innerType, first = uintValue(fields.next())
@@ -188,26 +191,45 @@ func parseInner(plaintext []byte, depthLimit int, newer bool) (sealedInner, bool
 	inner.payloadDigest, third = byteValue(fields.next(), 32)
 	storage := fields.next()
 	inner.payload, fourth = byteValue(fields.next(), -1)
-	head, fifth := typedHead(storage, 4)
-	if firstReason(first, second, third, fourth, fifth) != "" || inner.innerType == 0 || head.value == 0 {
-		return inner, false
+	h, fifth := typedHead(storage, 4)
+	if reason := firstReason(first, second, third, fifth, fourth); reason != "" {
+		return inner, reason
 	}
-	values := itemValues{remaining: storage[head.end:]}
-	var tagReason Reason
-	inner.storageTag, tagReason = uintValue(values.next())
+	if inner.innerType == 0 {
+		return inner, UnregisteredValue
+	}
+	if h.value == 0 {
+		return inner, WrongLength
+	}
+	values := itemValues{remaining: storage[h.end:]}
+	inner.storageTag, reason = uintValue(values.next())
 	switch {
-	case tagReason != "":
-		return inner, false
-	case inner.storageTag == 1 && head.value == 1:
-		return inner, true
-	case inner.storageTag == 2 && head.value == 2:
-		var codecReason Reason
-		inner.codec, codecReason = uintValue(values.next())
-		return inner, codecReason == "" && inner.codec != 0 && inner.decodedLength != 0
+	case reason != "":
+		return inner, reason
+	case inner.storageTag == 1 && h.value != 1, inner.storageTag == 2 && h.value != 2:
+		return inner, WrongLength
+	case inner.storageTag == 2:
+		inner.codec, reason = uintValue(values.next())
+		if reason != "" {
+			return inner, reason
+		}
+		if inner.codec == 0 {
+			return inner, UnregisteredValue
+		}
+		if inner.decodedLength == 0 {
+			return inner, ForbiddenCombination
+		}
 	case inner.storageTag > 2 && newer:
-		return inner, grammar(storage) == ""
+		if reason := grammar(storage); reason != "" {
+			return inner, reason
+		}
+	case inner.storageTag != 1:
+		return inner, UnregisteredValue
 	}
-	return inner, false
+	if uint64(len(padding)) != padme(uint64(end))-uint64(end) || bytes.Count(padding, []byte{0}) != len(padding) {
+		return inner, "padding"
+	}
+	return inner, ""
 }
 
 // contentShape checks the record selected by the inner type before its payload
@@ -230,67 +252,90 @@ func (inner sealedInner) contentShape(known bool) Reason {
 	}
 }
 
-// innerPayload checks the inner payload by step 9 of P8 section 7.2: the
-// decoded length against the reader's capacity and the payload, the codec, and
-// the payload digest. It returns the decoded payload.
-func (inner sealedInner) innerPayload(budget *payloadBudget) ([]byte, bool) {
+// innerPayload checks P8 step 9 against the same decoded-byte capacity as
+// the enclosing frames. The caller records its outcome at the outer frame.
+func (inner sealedInner) innerPayload(budget *payloadBudget) Payload {
 	if inner.decodedLength > budget.capacity.DecodedBytesPerFrame {
-		return nil, false
+		return Payload{State: Unchecked, Reason: DecodedSize, Count: inner.decodedLength}
 	}
-	if reason, _ := budget.charge(inner.decodedLength); reason != "" {
-		return nil, false
+	if reason, count := budget.charge(inner.decodedLength); reason != "" {
+		return Payload{State: Unchecked, Reason: reason, Count: count}
 	}
 	decoded := inner.payload
 	switch {
 	case inner.storageTag == 1:
 		if uint64(len(decoded)) != inner.decodedLength {
-			return nil, false
+			return Payload{State: Damaged, Reason: DecodedLength}
 		}
 	case inner.storageTag == 2 && inner.codec == 1:
 		blocks, ok := bytes.CutPrefix(decoded, zstdHeader(inner.decodedLength))
 		if !ok {
-			return nil, false
+			return Payload{State: Damaged, Reason: CodecConstraint}
 		}
 		if decoded = decodeZstd(decoded, blocks, inner.decodedLength); decoded == nil {
-			return nil, false
+			return Payload{State: Damaged, Reason: DecodeFailed}
 		}
 	default:
-		return nil, false
+		return Payload{State: Unchecked, Reason: UnknownCodec}
 	}
 	digest := hash("gts2 payload", decoded)
-	return decoded, bytes.Equal(digest[:], inner.payloadDigest)
+	if !bytes.Equal(digest[:], inner.payloadDigest) {
+		return Payload{State: Damaged, Reason: PayloadDigest}
+	}
+	return Payload{State: Verified, Decoded: decoded}
 }
 
-// openSuppress runs the procedure of P8 section 7.2 on the sealed frame at item
-// index i, with ordinal as the frame's ordinal and table the key table when it
-// is met. It reports whether the frame opens and its inner frame is a folded
-// suppress frame, and whether the fold of the segment stops at it: in a segment
-// of a registry version above 2, an opened frame whose inner type, or a value of
-// its inner suppress frame, is one the reader does not know gives
-// unsupported_critical (P8-33, P2-59, P2-62). failed counts, per segment key and within the read, the
-// openings that ended at step 6 or 7 (P8-37); it is updated.
-func (s Segment) openSuppress(i int, ordinal uint64, table *segmentKeyTable, keys sealKeys, payloads *payloadBudget, failed map[[32]byte]int, work *wireSignatureBudget) (opened, stops bool) {
+type sealedFrameOutcome struct {
+	frame    *Frame
+	member   *memberIndex
+	isMember bool
+	reason   OpaqueReason
+	finding  Finding
+	payload  *Payload
+}
+
+func malformedInner(reason FindingReason) sealedFrameOutcome {
+	return sealedFrameOutcome{reason: OpaqueMalformed, finding: Finding{Code: FindingMalformedValue, Reason: reason}}
+}
+
+// openFrame resolves and opens one eligible sealed frame using the key table
+// at its position. The outer frame retains its wire link and signatures.
+func (s Segment) openFrame(i int, ordinal uint64, table *segmentKeyTable, keys sealKeys, payloads *payloadBudget, failed map[[32]byte]int, work *wireSignatureBudget) sealedFrameOutcome {
 	frame := s.Items[i].Frame
-	// Step 1: the container checks need no key, and a sealed frame is critical.
-	if !frame.Critical || frame.Transparent || frame.Malformed != "" ||
-		(frame.Link != Linked && frame.Link != Healed) || frame.Payload.State != Verified {
-		return false, false
+	if frame.Malformed != "" || !frame.Critical || frame.Transparent {
+		return sealedFrameOutcome{reason: OpaqueMalformed}
 	}
-	// Step 2: the clear content (P8-19 to P8-22).
+	if frame.Link != Linked && frame.Link != Healed {
+		return sealedFrameOutcome{reason: OpaqueChainBreak}
+	}
+	if frame.Payload.State != Verified {
+		if frame.Payload.State == Unchecked {
+			return sealedFrameOutcome{reason: OpaqueExceedsCapacity}
+		}
+		return sealedFrameOutcome{reason: OpaqueDamaged}
+	}
 	keyIndex, claimed, sv, ok := sealedFields(frame.Content)
-	if !ok || !frame.storedPlain || keyIndex >= uint64(len(table.entries)) || claimed != ordinal {
-		return false, false
+	if !ok {
+		return malformedInner(ReasonWrongType)
+	}
+	if !frame.storedPlain {
+		return malformedInner(ReasonForbiddenCombination)
+	}
+	if keyIndex >= uint64(len(table.entries)) {
+		return malformedInner(ReasonOutOfRange)
+	}
+	if claimed != ordinal {
+		return malformedInner(ReasonSealedOrdinal)
 	}
 	ciphertext := frame.Payload.Decoded
 	if len(ciphertext) < gcmSIVTagLength+1 || len(ciphertext) > maxSealedPlaintext+gcmSIVTagLength {
-		return false, false
+		return malformedInner(ReasonOutOfRange)
 	}
-	// Step 3: the key.
 	entry := &table.entries[keyIndex]
 	if !entry.resolved {
 		resolution := entry.resolve(*s.Opener.ID, keys, work)
 		if work.stopped != nil {
-			return false, false
+			return sealedFrameOutcome{}
 		}
 		use := table.uses[keyIndex]
 		if resolution.Status == KeyNotHeld {
@@ -299,14 +344,12 @@ func (s Segment) openSuppress(i int, ordinal uint64, table *segmentKeyTable, key
 		s.Items[use.first].Frame.KeyResolution = &resolution
 	}
 	if !entry.held {
-		return false, false
+		return sealedFrameOutcome{reason: OpaqueMissingKey}
 	}
 	segmentKey := entry.key
-	// Step 4: the count of failed openings.
 	if failed[segmentKey] >= maxFailedOpenings {
-		return false, false
+		return sealedFrameOutcome{reason: OpaqueExceedsCapacity, finding: Finding{Code: FindingExceedsCapacity, Reason: ReasonFailedOpenings, Count: uintPointer(maxFailedOpenings)}}
 	}
-	// Steps 5 to 7: derive, decrypt, and compare the commitment whole.
 	aeadKey, commitKey := keySchedule(segmentKey)
 	associated := arrayHead(5)
 	associated = appendBytes(associated, s.Opener.ID[:])
@@ -314,65 +357,99 @@ func (s Segment) openSuppress(i int, ordinal uint64, table *segmentKeyTable, key
 	associated = appendBytes(associated, entry.context)
 	associated = appendUint(associated, keyIndex)
 	associated = appendUint(associated, claimed)
-	// The tag-2 charge covers the admitted ciphertext including the tag.
 	if !work.debit(StageSealedOpening, 8+blocksOfEight(uint64(len(ciphertext))), true) {
-		return false, false
+		return sealedFrameOutcome{}
 	}
 	plaintext, err := gcmSIVOpen(aeadKey, sv[:12], associated, ciphertext)
-	if err != nil {
-		failed[segmentKey]++
-		return false, false
+	reason := ReasonAEAD
+	if err == nil {
+		mac := hmac.New(sha256.New, commitKey)
+		mac.Write(associated)
+		mac.Write(plaintext)
+		if hmac.Equal(mac.Sum(nil), sv) {
+			out := s.openInner(plaintext, payloads)
+			if out.isMember && out.member != nil {
+				out.member.position, out.member.ordinal, out.member.keyIndex = i, ordinal, keyIndex
+				if out.member.first >= ordinal {
+					out = malformedInner(ReasonOutOfRange)
+					out.isMember = true
+				}
+			}
+			if out.frame != nil {
+				out.frame.Link = frame.Link
+				out.frame.EffectiveID = frame.EffectiveID
+			}
+			return out
+		}
+		reason = ReasonCommitment
 	}
-	mac := hmac.New(sha256.New, commitKey)
-	mac.Write(associated)
-	mac.Write(plaintext)
-	if !hmac.Equal(mac.Sum(nil), sv) {
-		failed[segmentKey]++
-		return false, false
-	}
-	return s.innerSuppress(plaintext, payloads)
+	failed[segmentKey]++
+	return sealedFrameOutcome{reason: OpaqueDamaged, finding: Finding{Code: FindingSealFailed, Reason: reason}, payload: &Payload{State: Damaged}}
 }
 
-// innerSuppress judges the authenticated plaintext by P8 steps 8 to 10. A
-// malformed record spends no decoded bytes. A future codec spends the declared
-// bytes at step 9 before leaving the frame unopened.
-func (s Segment) innerSuppress(plaintext []byte, payloads *payloadBudget) (opened, stops bool) {
+// openInner checks the authenticated record, the decoded-byte charge and the
+// typed payload, in the order of P8 steps 8 to 10.
+func (s Segment) openInner(plaintext []byte, payloads *payloadBudget) sealedFrameOutcome {
 	reader := payloads.capacity.RegistryVersion
 	newer := s.Opener.Registry > reader
-	inner, ok := parseInner(plaintext, payloads.capacity.depthLimit(), newer)
-	if !ok {
-		return false, false
+	inner, reason := parseInner(plaintext, payloads.capacity.depthLimit(), newer)
+	if reason != "" {
+		return malformedInner(reasonCode(reason))
 	}
-	// Registry 3 adds the snapshot inner type. It contributes no suppress frame.
 	known := inner.innerType <= sealedMembersInner || inner.innerType == 11 && min(reader, s.Opener.Registry) >= 3
-	// Step 8 rejects an unknown inner type or codec in the current registry
-	// and enforces the clear external frame's zero decoded length.
-	if (!known || inner.codec > 1) && !newer || inner.contentShape(known) != "" ||
-		inner.innerType == 8 && inner.decodedLength != 0 {
-		return false, false
+	if (!known || inner.codec > 1) && !newer {
+		return malformedInner(ReasonUnregisteredValue)
 	}
-	decoded, ok := inner.innerPayload(payloads)
-	if !ok {
-		return false, false
+	if reason := inner.contentShape(known); reason != "" {
+		return malformedInner(reasonCode(reason))
+	}
+	if inner.innerType == 8 && inner.decodedLength != 0 {
+		return malformedInner(ReasonOutOfRange)
+	}
+	payload := inner.innerPayload(payloads)
+	if payload.State != Verified {
+		found := Finding{Code: FindingDamagedFrame, Reason: reasonCode(payload.Reason)}
+		opaque := OpaqueDamaged
+		if payload.State == Unchecked {
+			if payload.Reason == UnknownCodec {
+				found.Code = FindingUnknownEnumerationValue
+				opaque = OpaqueUnknownCodec
+			} else {
+				found.Code = FindingExceedsCapacity
+				opaque = OpaqueExceedsCapacity
+				found.Count = uintPointer(payload.Count)
+			}
+		}
+		return sealedFrameOutcome{reason: opaque, finding: found, payload: &payload}
 	}
 	if !known {
-		// Judged after step 9, as P8-32 and P8-33 say; below the registry
-		// version that holds the value it was refused as malformed at step 8.
-		return false, newer
+		return sealedFrameOutcome{reason: OpaqueUnsupportedCritical, finding: Finding{Code: FindingUnsupportedCritical}}
 	}
-	if inner.innerType != suppressType {
-		return false, false
-	}
-	if limit := payloads.capacity.depthLimit(); limit != 0 {
-		if _, deep := firstDeepOffset(decoded, limit); deep {
-			return false, false
+	types := [...]uint64{0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 0, 19}
+	kind := types[inner.innerType]
+	if cborPayload(kind) || inner.innerType == sealedMembersInner || kind == 19 {
+		if at, deep := firstDeepOffset(payload.Decoded, nestingLimit); deep && payloads.capacity.depthLimit() != 0 {
+			if inner.innerType != sealedMembersInner {
+				if failure := firstTypedFailure(kind, inner.content, payload.Decoded, at, s.Opener.Registry, reader); failure != nil {
+					return malformedInner(reasonCode(failure.Reason))
+				}
+			}
+			return sealedFrameOutcome{reason: OpaqueExceedsCapacity, finding: Finding{Code: FindingExceedsCapacity, Reason: reasonCode(NestingDepth), Count: uintPointer(nestingLimit + 1)}, payload: &Payload{State: Unchecked, Reason: NestingDepth, Count: nestingLimit + 1}}
 		}
 	}
-	switch s.judgeSuppress(inner.content, decoded, reader) {
-	case suppressFolds:
-		return true, false
-	case suppressUnknownValue:
+	if inner.innerType == sealedMembersInner {
+		return openedMember(inner.content, payload.Decoded)
+	}
+	return sealedFrameOutcome{frame: &Frame{Type: kind, Critical: kind < commitType, Content: inner.content, DecodedLength: inner.decodedLength, Payload: payload, storedPlain: inner.storageTag == 1, contentWithinCapacity: uint64(len(inner.content)) <= payloads.capacity.StoredBytesPerFrame}}
+}
+
+func (s Segment) suppressOutcome(out sealedFrameOutcome, reader uint64) (bool, bool) {
+	if out.reason == OpaqueUnsupportedCritical {
 		return false, true
 	}
-	return false, false
+	if out.frame == nil || out.frame.Type != suppressType {
+		return false, false
+	}
+	outcome := s.judgeSuppress(out.frame.Content, out.frame.Payload.Decoded, reader)
+	return outcome == suppressFolds, outcome == suppressUnknownValue
 }
