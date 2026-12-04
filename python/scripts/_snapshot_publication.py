@@ -7,6 +7,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
+from io import BytesIO
 from typing import Literal
 
 from _snapshot_frames import (
@@ -284,25 +285,30 @@ class Selector:
         )
 
 
-class Arena:
-    """Append native frames to a new segment without opening the earlier bytes."""
+class _PageWriter:
+    """Emit native blocks in order and keep their absolute output position."""
 
-    def __init__(self, start: int = 0):
-        self.start = start
-        self.data = bytearray(HEADER)
+    def __init__(self, start: int, emit: Callable[[bytes], None]):
+        self.end = start
+        self.emit = emit
         self.head = opener()
+        self.append(HEADER)
 
-    @property
-    def end(self) -> int:
-        return self.start + len(self.data)
+    def append(self, data: bytes) -> None:
+        if not 0 <= self.end <= UINT_MAX - len(data):
+            raise DiscoveryError("extent")
+        self.emit(data)
+        self.end += len(data)
 
-    def put(self, body: object) -> Location:
+    def put(self, body: object, *, page_limit: int | None = None) -> Location:
         encoded = snapshot_frame(self.head, BLOCK, body)
         frame = _frame(encoded)
         ref = Location(
             frame.payload_digest, self.end, len(encoded), frame.decoded_length
         )
-        self.data.extend(encoded)
+        if page_limit is not None and max(ref.encoded, ref.decoded) > page_limit:
+            raise ValueError("directory page exceeds its byte limit")
+        self.append(encoded)
         self.head = frame.identifier
         return ref
 
@@ -315,14 +321,20 @@ class Arena:
                 group = children[off : off + FANOUT]
                 parent = self.end
                 links = [[key, child.record(parent)] for key, child in group]
-                ref = self.put(["catalog", level, links])
-                if ref.encoded > PAGE_LIMIT or ref.decoded > PAGE_LIMIT:
-                    raise ValueError("directory page exceeds its byte limit")
+                ref = self.put(["catalog", level, links], page_limit=PAGE_LIMIT)
                 parents.append((group[0][0] if group else b"", ref))
             if len(parents) == 1:
                 return ref
             children = parents
             level += 1
+
+
+class Arena(_PageWriter):
+    """Collect a native block segment for a fixture that needs its bytes."""
+
+    def __init__(self, start: int = 0):
+        self.data = bytearray()
+        super().__init__(start, self.data.extend)
 
 
 def closing(
@@ -354,10 +366,36 @@ def preference(
     return m.digest, binding.state, m.start, m.encoded, m.decoded, authority
 
 
-def publish(start: int, offers: Iterable[Offer]) -> tuple[bytes, bytes]:
-    """Return appendable publication bytes and its pin; start is the prior length."""
-    arena = Arena(start)
-    inventory = sorted(offers, key=lambda o: preference(o.binding))
+def publish_to(
+    write: Callable[[memoryview], int],
+    start: int,
+    offers: Iterable[Offer],
+    *,
+    max_offers: int = UINT_MAX,
+) -> bytes:
+    """Append catalog pages and the close. Return the pin after its last byte.
+
+    A failure after output begins may leave a partial appendage in the sink.
+    """
+
+    def emit(data: bytes) -> None:
+        pending = memoryview(data)
+        while pending:
+            count = write(pending)
+            if type(count) is not int or not 1 <= count <= len(pending):
+                raise OSError("publication sink reported an invalid write count")
+            pending = pending[count:]
+
+    if type(start) is not int or not 0 <= start <= UINT_MAX:
+        raise ValueError("publication start must be an unsigned 64-bit integer")
+    if type(max_offers) is not int or not 0 <= max_offers <= UINT_MAX:
+        raise ValueError("offer capacity must be an unsigned 64-bit integer")
+    inventory: list[Offer] = []
+    for offer in offers:
+        if len(inventory) == max_offers:
+            raise DiscoveryError("capacity")
+        inventory.append(offer)
+    inventory.sort(key=lambda o: preference(o.binding))
     entries: dict[bytes, Binding] = {}
     default: Binding | None = None
     if inventory:
@@ -375,9 +413,18 @@ def publish(start: int, offers: Iterable[Offer]) -> tuple[bytes, bytes]:
             Selector("manifest", b.manifest.digest, b.variant),
         ):
             entries.setdefault(selector.key(), b)
+    arena = _PageWriter(start, emit)
     root = arena.tree(entries)
     suffix, commit = closing(arena.end, default, root)
-    return bytes(arena.data) + suffix, commit
+    arena.append(suffix)
+    return commit
+
+
+def publish(start: int, offers: Iterable[Offer]) -> tuple[bytes, bytes]:
+    """Return appendable publication bytes and its pin; start is the prior length."""
+    sink = BytesIO()
+    commit = publish_to(sink.write, start, offers)
+    return sink.getvalue(), commit
 
 
 @dataclass(frozen=True, slots=True)
