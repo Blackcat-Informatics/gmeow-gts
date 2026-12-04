@@ -41,7 +41,7 @@ fun labelBudgeted(source: LabellingInput, meter: LabellingMeter): LabellingResul
         (0 until source.size).map { LinkedHashSet(source.incidences(it, emptyMap<ByteKey, Int>()).keys) }
     val nodes = LinkedHashSet<ByteKey>()
     for (held in lineNodes) nodes.addAll(held)
-    meter.debit("source_id_rank", rounds(nodes.size.toLong()) * nodes.sumOf { 1 + blocks(it.bytes.size.toLong()) })
+    meter.debit("source_id_rank", rounds(nodes.size.toLong()) * nodes.sumOf { 1 + blocks(it.size) })
     meter.debit("split_input", nodes.size.toLong() + lineNodes.count { it.isNotEmpty() })
     val found = incidences(source, 0 until source.size, Positions { null })
 

@@ -142,7 +142,7 @@ class ComponentWalk(val search: Search, val budget: WalkBudget, val meter: Meter
             var free = 0L
             if (meter != null) free = debitFixing(search, meter, component, fixed)
             val (entries, fixUnits) = search.entries(component, fixed)
-            val entryUnits = entries.sumOf { 1 + (it.encoded.size + 7) / 8 }.toLong()
+            val entryUnits = entries.sumOf { 1 + (it.encoded.size + 7) / 8 }
             if (best != null && comparePrefix(fixed.size, entries, best.fixed.size, best.entries) > 0) {
                 budget.charge(fixUnits + entryUnits)
                 return null

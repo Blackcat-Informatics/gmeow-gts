@@ -26,7 +26,10 @@ private val GEAR: LongArray by lazy {
 /** Yields the non-empty canonical chunks of `data` in order, each as a copy, computing each chunk when it is requested. */
 fun chunks(data: ByteArray): Sequence<ByteArray> = chunks(WireBytes.of(data))
 
-fun chunks(data: WireBytes): Sequence<ByteArray> =
+fun chunks(data: WireBytes): Sequence<ByteArray> = chunkViews(data).map { it.toByteArray() }
+
+/** Canonical binary planning retains source slices until it emits their bounded pack. */
+internal fun chunkViews(data: WireBytes): Sequence<WireBytes> =
     sequence {
         var start = 0L
         while (data.size - start > MIN) {
@@ -43,8 +46,8 @@ fun chunks(data: WireBytes): Sequence<ByteArray> =
                 if (end == limit) break
                 if (fingerprint < (if (end - start < SCALE) STRICT else LOOSE)) break
             }
-            yield(data.copyOfRange(start, end))
+            yield(data.slice(start, end))
             start = end
         }
-        if (start < data.size) yield(data.copyOfRange(start, data.size))
+        if (start < data.size) yield(data.slice(start, data.size))
     }

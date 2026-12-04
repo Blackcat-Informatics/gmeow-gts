@@ -18,11 +18,11 @@ private typealias Media = List<Any>
 
 private class PackEntry(val kind: MemberKind, val content: List<Any>, val body: ByteArray)
 
-private class ChunkUnit(val digest: ByteString, val body: ByteArray)
+private class ChunkUnit(val digest: ByteString, val body: WireBytes)
 
 private class PlannedBlob(val entry: BlobEntry, val units: List<ChunkUnit>, val media: List<Media>)
 
-private fun unitsOf(data: WireBytes): List<ChunkUnit> = chunks(data).map { ChunkUnit(ByteString(unitDigest(it)), it) }.toList()
+private fun unitsOf(data: WireBytes): List<ChunkUnit> = chunkViews(data).map { ChunkUnit(ByteString(unitDigest(it)), it) }.toList()
 
 private fun entriesOf(units: List<ChunkUnit>): ByteArray = CborOut.encode(units.map { listOf(it.digest.bytes, it.body.size) })
 
@@ -51,13 +51,13 @@ private fun packsOf(members: Sequence<PackEntry>): Sequence<EncodedFrame> =
         if (batch.isNotEmpty()) yield(packOf(batch))
     }
 
-private fun valueMembers(values: List<Pair<ByteArray, ByteArray>>): Sequence<PackEntry> =
+private fun valueMembers(values: List<Pair<ByteArray, WireBytes>>): Sequence<PackEntry> =
     sequence {
         val emitted = HashSet<ByteString>()
         for ((digest, data) in values) {
-            val units = unitsOf(WireBytes.of(data))
+            val units = unitsOf(data)
             for (unit in units) {
-                if (emitted.add(unit.digest)) yield(PackEntry(MemberKind.CHUNK, listOf(unit.digest.bytes), unit.body))
+                if (emitted.add(unit.digest)) yield(PackEntry(MemberKind.CHUNK, listOf(unit.digest.bytes), unit.body.toByteArray()))
             }
             yield(PackEntry(MemberKind.VALUE, listOf(digest, data.size, units.size), entriesOf(units)))
         }
@@ -74,9 +74,9 @@ private fun blobMembers(blobs: List<PlannedBlob>): Sequence<PackEntry> =
                 if (!emitted.add(unit.digest)) continue
                 val media = single[unit.digest]
                 if (media != null) {
-                    yield(PackEntry(MemberKind.BLOB, listOf(unit.digest.bytes, media), unit.body))
+                    yield(PackEntry(MemberKind.BLOB, listOf(unit.digest.bytes, media), unit.body.toByteArray()))
                 } else {
-                    yield(PackEntry(MemberKind.CHUNK, listOf(unit.digest.bytes), unit.body))
+                    yield(PackEntry(MemberKind.CHUNK, listOf(unit.digest.bytes), unit.body.toByteArray()))
                 }
             }
             if (blob.units.size > 1) {
@@ -105,7 +105,7 @@ private fun planBlobs(blobs: BlobSet, verified: Map<BlobName, WireBytes>): List<
             require(data.size.toULong() == entry.length && BlobName(1uL, ByteString(unitDigest(data))) == entry.name) {
                 "present blob bytes do not match its length and digest"
             }
-            units = unitsOf(data).ifEmpty { listOf(ChunkUnit(entry.name.digest, byteArrayOf())) }
+            units = unitsOf(data).ifEmpty { listOf(ChunkUnit(entry.name.digest, WireBytes.of(byteArrayOf()))) }
         }
         plans.add(PlannedBlob(entry, units, media))
     }
@@ -115,11 +115,11 @@ private fun planBlobs(blobs: BlobSet, verified: Map<BlobName, WireBytes>): List<
 private fun blobKey(name: BlobName): ByteArray = CborOut.encode(listOf(name.algorithm, name.digest.bytes))
 
 /** Yields the packs of the canonical value region. */
-fun canonicalValueFrames(valueOctets: Iterable<ByteArray>): Sequence<EncodedFrame> {
-    val distinct = LinkedHashMap<ByteString, ByteArray>()
+fun canonicalValueFrames(valueOctets: Iterable<WireBytes>): Sequence<EncodedFrame> {
+    val distinct = LinkedHashMap<ByteString, WireBytes>()
     for (data in valueOctets) distinct[ByteString(data)] = data
     val values = distinct.values.map { unitDigest(it) to it }.sortedWith { left, right -> compareByteArrays(left.first, right.first) }
-    require(values.none { it.second.isEmpty() }) { "canonical value octets must be non-empty" }
+    require(values.none { it.second.size == 0L }) { "canonical value octets must be non-empty" }
     return packsOf(valueMembers(values))
 }
 
@@ -138,7 +138,7 @@ private fun blobFramesOf(plans: List<PlannedBlob>): Sequence<EncodedFrame> =
 fun canonicalBlobFrames(blobs: BlobSet, verified: Map<BlobName, WireBytes>): Sequence<EncodedFrame> = blobFramesOf(planBlobs(blobs, verified))
 
 /** Yields the canonical value region, blob region, and external frames. */
-fun canonicalBinaryFrames(valueOctets: Iterable<ByteArray>, blobs: BlobSet, verified: Map<BlobName, WireBytes>): Sequence<EncodedFrame> =
+fun canonicalBinaryFrames(valueOctets: Iterable<WireBytes>, blobs: BlobSet, verified: Map<BlobName, WireBytes>): Sequence<EncodedFrame> =
     sequence {
         val valueFrames = canonicalValueFrames(valueOctets)
         val blobFrames = canonicalBlobFrames(blobs, verified)

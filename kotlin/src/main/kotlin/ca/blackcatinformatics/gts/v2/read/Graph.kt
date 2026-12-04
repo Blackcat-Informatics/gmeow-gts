@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
 import java.math.BigInteger
 
 /** Validate and fold term blocks and graph row frames in item order. */
@@ -96,7 +97,7 @@ class GraphFold(pool: TermPool, segment: Int, private val lines: LineFold, byRef
     val dictionary = TermDictionary(pool, segment, byReference)
 
     /** Applies a frame after preparing its preceding value declarations; returns a [TermResolution], a [RowResolution] or null. */
-    fun add(frame: GraphFrame, values: Map<ValueReference, ByteArray?>? = null, inDoubt: Boolean = false, hiddenBefore: ULong = 0uL): Any? {
+    fun add(frame: GraphFrame, values: Map<ValueReference, WireBytes?>? = null, inDoubt: Boolean = false, hiddenBefore: ULong = 0uL): Any? {
         when (val contribution = frame.contribution) {
             is TermReservation -> dictionary.reserve(contribution.runs)
             is DecodedTerms -> return dictionary.add(contribution, values, inDoubt)

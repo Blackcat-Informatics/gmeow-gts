@@ -27,6 +27,13 @@ class WireBytes private constructor(
         }
     }
 
+    /** Appends a view to a logical byte sequence, borrowing complete backing arrays. */
+    fun appendTo(parts: MutableList<ByteArray>) {
+        forEachChunk(0, size) { data, offset, length ->
+            parts.add(if (offset == 0 && length == data.size) data else data.copyOfRange(offset, offset + length))
+        }
+    }
+
     private fun part(absolute: Long): Int {
         if (starts.size == 1) return 0
         val found = starts.binarySearch(absolute)

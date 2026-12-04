@@ -4,7 +4,6 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.WireBytes
-
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -92,20 +91,38 @@ data class TimeValue(val seconds: Long, val nanoseconds: Int)
 class TypedValue(val kind: Int, val value: Any) : TypedSource {
     override fun equals(other: Any?): Boolean {
         if (other !is TypedValue || kind != other.kind) return false
-        return if (value is ByteArray) other.value is ByteArray && value.contentEquals(other.value) else value == other.value
+        if (kind != 5) return value == other.value
+        val left = octetView() ?: return false
+        val right = other.octetView() ?: return false
+        return left.compareTo(right) == 0
     }
 
     override fun hashCode(): Int = 31 * kind + (if (value is ByteArray) value.contentHashCode() else value.hashCode())
 
     override fun toString(): String = "TypedValue($kind, ${if (value is ByteArray) "${value.size} bytes" else value})"
 
+    fun resolvedLiteral(): TypedLiteral {
+        if (kind == 5) return TypedLiteral(hexLexical(requireNotNull(octetView())), XSD_NS + "hexBinary")
+        val (lexical, datatype) = literal()
+        return TypedLiteral(lexical, datatype)
+    }
+
+    fun octetView(): WireBytes? = when (value) {
+        is ByteArray -> WireBytes.of(value)
+        is ByteKey -> value.view
+        else -> null
+    }
+
     /** Generates the lexical form and datatype of a P3 typed value. */
     fun literal(): Pair<String, String> {
+        if (kind == 5) {
+            val octets = requireNotNull(octetView()) { "typed octets required" }
+            return hexLexical(octets).bytes.decodeToString() to XSD + VALUE_DATATYPES[4]
+        }
         val encoded = valueRecord(this)
         val lexical =
             when (value) {
                 is TimeValue -> isoDateTime(value)
-                is ByteArray -> value.joinToString("") { "%02X".format(it) }
                 is Boolean -> if (value) "true" else "false"
                 else -> encoded[1].toString()
             }

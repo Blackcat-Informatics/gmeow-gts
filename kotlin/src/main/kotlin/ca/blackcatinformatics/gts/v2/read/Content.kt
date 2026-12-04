@@ -51,7 +51,7 @@ private class ContentReader(
     private val blobRead = BlobRead(capacity.rebuiltBytesPerRead, !capacity.forward)
     private val labellingBudget = FoldLabellingBudget(capacity.labelledLines, capacity.labelledBytesPerRead, budget = budget)
     private val findings = ArrayList<ContentFinding>()
-    private val state = ReadState(wire, ValueSource(blobRead), labellingBudget, findings)
+    private val state = ReadState(wire, blobRead, labellingBudget, findings)
     private val segments = LinkedHashMap<Int, SegmentContent>()
     private val coverageObservations = LinkedHashMap<Int, SegmentCoverage>()
     private val blobSegments = ArrayList<BlobSegment?>()
