@@ -85,6 +85,7 @@ fun canonicalLevels(
     origins: Iterable<BlankOrigin>,
     findings: List<ContentFinding>,
     encoded: WireBytes?,
+    budget: WorkBudget,
 ): CanonicalResult {
     val wire = inputs.wire
     val content = inputs.content
@@ -113,6 +114,7 @@ fun canonicalLevels(
     } else if (labelled == null) {
         labellingReason = UncheckedReason.LABELLING_REFUSED
     } else {
+        budget.labelling(CANONICAL_CHECK).replay(labelled.debits)
         val fold = inputs.fold
         labelling =
             checkCanonicalLabelling(
@@ -149,11 +151,10 @@ fun storageState(segment: WireSegment, encoded: WireBytes?, refusedPayloads: Boo
 class OwnSegment(val ordinal: Int, val content: SegmentContent, val rebuilt: BlobSegment, val findingsAt: Int)
 
 /**
- * Folds and labels one segment on its own and, when the segment claims the canonical form, judges its canonical
- * levels. The size admission, the labelling debit (tag 3) and the closing-index claims are made in Python's order.
- * A deferred canonical check debits its labelling run in the closing phase.
+ * Folds and labels one segment at R15. A claimed segment keeps its own fold and findings
+ * for the canonical check at R22, after file labelling and the segment's signatures.
  */
-fun ownLabelling(state: ReadState, own: OwnSegment, encoded: WireBytes?): Pair<LabellingReport?, CanonicalResult> {
+fun ownLabelling(state: ReadState, own: OwnSegment, encoded: WireBytes?): Pair<LabellingReport?, (() -> CanonicalResult)?> {
     val ordinal = own.ordinal
     val segment = own.content
     val findings = state.findings
@@ -166,7 +167,7 @@ fun ownLabelling(state: ReadState, own: OwnSegment, encoded: WireBytes?): Pair<L
         state.labelling.checkSize(size)
     } catch (refused: FoldLabellingRefused) {
         findings.add(ContentFinding(ordinal, null, "labelling_refused", refused.reason.text))
-        if (!claimed) return null to NOT_CLAIMED
+        if (!claimed) return null to null
         admitted = false
     }
     val ownFindings = ArrayList<ContentFinding>()
@@ -190,17 +191,12 @@ fun ownLabelling(state: ReadState, own: OwnSegment, encoded: WireBytes?): Pair<L
             findings.add(ContentFinding(ordinal, closing.position, "index_claim_failed", reason.text))
         }
     }
-    if (!claimed) return report to NOT_CLAIMED
+    if (!claimed) return report to null
     ownFindings.addAll(findings.subList(own.findingsAt, findings.size))
     for (note in records.findings) ownFindings.add(ContentFinding(ordinal, note.location.position, note.code.text, note.reason))
-    val canonical =
-        canonicalLevels(
-            CanonicalInputs(wireSegment, segment, graph.withRecords(blobs, records, declarations), own.rebuilt, labelled),
-            blankOrigins(segment, graph.dictionaries.getValue(ordinal)).asIterable(),
-            ownFindings,
-            encoded,
-        )
-    // The check ran L1 on the own fold; its debit is made in the closing phase.
-    if (labelled != null && canonical.labelling.state != CheckStatus.UNCHECKED) state.labelling.deferCanonical(labelled)
-    return report to canonical
+    val inputs = CanonicalInputs(wireSegment, segment, graph.withRecords(blobs, records, declarations), own.rebuilt, labelled)
+    val dictionary = graph.dictionaries.getValue(ordinal)
+    return report to {
+        canonicalLevels(inputs, blankOrigins(segment, dictionary).asIterable(), ownFindings, encoded, state.labelling.budget)
+    }
 }

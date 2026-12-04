@@ -57,6 +57,8 @@ private class ContentReader(
     private val blobSegments = ArrayList<BlobSegment?>()
     private val candidateStates = HashMap<ByteString, MutableList<StatePrefix>>()
     private val authentication = ArrayList<SegmentAuthentication>()
+    private val foldedSuppress = HashMap<Int, MutableList<Int>>()
+    private val canonicalChecks = HashMap<Int, () -> CanonicalResult>()
     private val ownReports = ArrayList<LabellingReport?>(wire.segments.map { null })
     private val canonicalReports = ArrayList<CanonicalResult>(wire.segments.map { NOT_CLAIMED })
     private var unfolded = 0
@@ -80,12 +82,9 @@ private class ContentReader(
 
     private fun collect(): ContentRead {
         for ((ordinal, segment) in wire.segments.withIndex()) readSegment(ordinal, segment)
-        val coverage = fileCoverage(wire, coverageObservations)
         wholeReadFindings()
         if (wire.segments.isEmpty() || wire.stopped) {
-            budget.boundary()
-            labellingBudget.flushCanonical()
-            budget.boundary()
+            val coverage = closeFile()
             return ContentRead(
                 wire,
                 lineages,
@@ -102,7 +101,7 @@ private class ContentReader(
                 suppressFrames = suppressFrames,
             )
         }
-        return fileFold(coverage)
+        return fileFold()
     }
 
     private fun readSegment(ordinal: Int, segment: WireSegment) {
@@ -111,7 +110,7 @@ private class ContentReader(
         val identifier = segment.opener.identifier
         if (header == null || identifier == null) {
             blobSegments.add(null)
-            authentication.add(SegmentAuthentication(emptyList(), emptySet(), 0, Authenticity.UNAUTHENTICATED))
+            if (capacity.forward) closeSegment(ordinal, segment)
             // A `suppress` frame item of a segment whose opener is not readable is delimited and never folded (P7 1.3 VISIBILITY).
             unfolded += segment.items.count { it is Item && it.kind == ItemKind.FRAME && suppressItem(it) }
             return
@@ -141,18 +140,10 @@ private class ContentReader(
         findings.addAll(judgeSegmentMemberIndexes(ordinal, segment, opened, content).filterNot { capacity.forward && it.code == "index_claim_failed" })
         for ((position, reason) in content.opaqueReasons) opaqueReasons[ordinal to position] = reason
         val registry = minOf(header.registryVersion, options.registryVersion.toULong())
-        budget.boundary()
-        val authenticity = authenticateSegment(identifier.bytes, authenticationFrames(segment, scan.valid), verifier, budget)
-        authentication.add(authenticity)
-        coverageObservations[ordinal] =
-            SegmentCoverage(
-                content.opaquePositions.size,
-                scan.lastCommit,
-                authenticity.signatures.any { (position, results) -> position == scan.lastCommit && results.any { it.authenticated } },
-            )
-        countVisibility(segment, content, authenticity, registry, opened)
-        eligibleStates(ordinal, content, scan)
+        observeVisibility(ordinal, segment, content, registry, opened)
         segments[ordinal] = content
+        if (capacity.forward) closeSegment(ordinal, segment)
+        eligibleStates(ordinal, content, scan)
         blobRead.scope(scoped?.rebuiltBytesPerRead)
         val rebuilt = blobRead.foldSegment(ordinal, content.blobs, header.hashAlgorithm, opened.inner.keys)
         blobRead.scope(null)
@@ -184,14 +175,14 @@ private class ContentReader(
             false
         }
 
-    private fun countVisibility(segment: WireSegment, content: SegmentContent, authenticity: SegmentAuthentication, registry: ULong, opened: OpenedSegment) {
+    private fun observeVisibility(ordinal: Int, segment: WireSegment, content: SegmentContent, registry: ULong, opened: OpenedSegment) {
         val folded = content.records.mapTo(HashSet()) { it.location.position }
         for (frame in segment.frames) {
             if ((opened.inner[frame.position] ?: frame).frameType == 7uL) {
                 if (frame.position !in folded) {
                     unfolded += 1
-                } else if (frame.position !in authenticity.authenticatedPositions) {
-                    unauthenticated += 1
+                } else {
+                    foldedSuppress.getOrPut(ordinal) { ArrayList() }.add(frame.position)
                 }
             } else if (registry >= 2uL && frame.frameType == SEALED_FRAME && frame.position in content.opaquePositions) {
                 // A sealed frame that the fold does not fold is not opened (P8 7.2).
@@ -224,18 +215,53 @@ private class ContentReader(
         } else if (!wire.stopped) {
             budget.boundary()
             labellingBudget.judge = marks?.takeIf { ordinal in it.segments }?.limits
-            val (report, canonical) =
+            val (report, check) =
                 ownLabelling(state, OwnSegment(ordinal, content, rebuilt, findingsAt), if (options.holdsReferenceEncoder) data else null)
             labellingBudget.judge = null
             ownReports[ordinal] = report
-            canonicalReports[ordinal] = canonical
-            val difference = canonical.firstDifference
-            if (difference != null) {
-                findings.add(ContentFinding(ordinal, difference.position, "canonical_violated", differenceCheck(difference)))
-            }
+            if (check != null) canonicalChecks[ordinal] = check
         } else if (claimsCanonical(segment)) {
             canonicalReports[ordinal] = if (wire.readFailure != null) READ_FAILED else ITEM_LIMIT
         }
+    }
+
+    private fun closeSegment(ordinal: Int, segment: WireSegment) {
+        val identifier = segment.opener.identifier
+        val content = segments[ordinal]
+        if (identifier == null || content == null) {
+            authentication.add(SegmentAuthentication(emptyList(), emptySet(), 0, Authenticity.UNAUTHENTICATED))
+            return
+        }
+        budget.boundary()
+        val authenticity = authenticateSegment(identifier.bytes, authenticationFrames(segment, validCommits[ordinal].orEmpty()), verifier, budget)
+        authentication.add(authenticity)
+        val lastCommit = lastCommits[ordinal] ?: 0
+        coverageObservations[ordinal] =
+            SegmentCoverage(
+                content.opaquePositions.size,
+                lastCommit,
+                authenticity.signatures.any { (position, results) -> position == lastCommit && results.any { it.authenticated } },
+            )
+        unauthenticated += foldedSuppress.remove(ordinal).orEmpty().count { it !in authenticity.authenticatedPositions }
+
+        if (capacity.forward) return
+        budget.boundary()
+        val check = canonicalChecks.remove(ordinal) ?: return
+        val canonical = check()
+        canonicalReports[ordinal] = canonical
+        val difference = canonical.firstDifference
+        if (difference != null) {
+            findings.add(ContentFinding(ordinal, difference.position, "canonical_violated", differenceCheck(difference)))
+        }
+    }
+
+    private fun closeFile(): ReadCoverage? {
+        budget.boundary()
+        if (!capacity.forward) {
+            for ((ordinal, segment) in wire.segments.withIndex()) closeSegment(ordinal, segment)
+        }
+        budget.boundary()
+        return fileCoverage(wire, coverageObservations)
     }
 
     private fun wholeReadFindings() {
@@ -261,7 +287,7 @@ private class ContentReader(
         }
     }
 
-    private fun fileFold(coverage: ReadCoverage?): ContentRead {
+    private fun fileFold(): ContentRead {
         val declarations = blobSegments.filterNotNull().flatMap { it.declarations }
         val fileSize =
             foldedSize(
@@ -298,9 +324,7 @@ private class ContentReader(
         budget.boundary()
         val labelled = if (fileSizeAdmitted) labelFold(labellingBudget, fileSize, graph.foldContent(records, blobs), findings, null) else null
         labellingBudget.judge = null
-        budget.boundary()
-        labellingBudget.flushCanonical()
-        budget.boundary()
+        val coverage = closeFile()
         return ContentRead(
             wire,
             lineages,
