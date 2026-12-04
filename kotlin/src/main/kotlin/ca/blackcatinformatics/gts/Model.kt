@@ -213,6 +213,19 @@ data class StreamableInfo(
 
 data class MetaEntry(val key: String, val value: CborValue)
 
+internal class StoredMeta(val key: CborText, val value: CborValue) {
+    private var native: MetaEntry? = null
+
+    constructor(entry: MetaEntry) : this(CborText(entry.key), entry.value) {
+        native = entry
+    }
+
+    fun bounded(): MetaEntry = native ?: MetaEntry(key.value, value).also { native = it }
+}
+
+private fun metaEntries(entries: MutableList<StoredMeta>): MutableList<MetaEntry> =
+    ProjectedList(entries, StoredMeta::bounded, ::StoredMeta)
+
 /** A folded blob. Chunked inputs may exceed the capacity of one JVM byte array. */
 class BlobEntry internal constructor(val digest: String, internal val contents: ByteString) {
     constructor(digest: String, data: ByteArray) : this(digest, ByteString(data))
@@ -242,7 +255,8 @@ class Graph {
     val annotations: MutableList<AnnotationEntry> = mutableListOf()
     val blobs: MutableList<BlobEntry> = mutableListOf()
     val blobMeta: MutableList<BlobMetaEntry> = mutableListOf()
-    val meta: MutableList<MetaEntry> = mutableListOf()
+    internal val storedMeta = mutableListOf<StoredMeta>()
+    val meta: MutableList<MetaEntry> = metaEntries(storedMeta)
     internal val storedSuppressions = mutableListOf<StoredSuppression>()
     val suppressions: MutableList<Suppression> = ProjectedList(storedSuppressions, StoredSuppression::bounded, ::StoredSuppression)
     internal val storedOpaque = mutableListOf<StoredOpaque>()
@@ -313,13 +327,16 @@ class Graph {
         reifiers += ReifierEntry(rid, spo, g)
     }
 
-    fun setMeta(key: String, value: CborValue) {
-        val idx = meta.indexOfFirst { it.key == key }
-        if (idx >= 0) {
-            meta[idx] = MetaEntry(key, value)
-        } else {
-            meta += MetaEntry(key, value)
-        }
+    fun setMeta(key: String, value: CborValue) = setMeta(CborText(key), value)
+
+    internal fun setMeta(key: CborText, value: CborValue) {
+        val idx = storedMeta.indexOfFirst { it.key == key }
+        val entry = StoredMeta(key, value)
+        if (idx >= 0) storedMeta[idx] = entry else storedMeta.add(entry)
+    }
+
+    internal fun snapshotMeta() {
+        segmentMeta.add(metaEntries(storedMeta.toMutableList()))
     }
 
     fun setBlobMeta(digest: String, value: CborValue) {

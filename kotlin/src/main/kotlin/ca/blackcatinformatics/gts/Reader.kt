@@ -278,7 +278,7 @@ private class Folder(
 
     private fun hMeta(payload: CborValue?) {
         val entries = (payload as? CborMap)?.value ?: return
-        for ((key, value) in entries) graph.setMeta(key.asText() ?: key.toString(), value)
+        for ((key, value) in entries) graph.setMeta(key as? CborText ?: CborText(key.toString()), value)
     }
 
     private fun hSuppress(payload: CborValue?) {
@@ -328,11 +328,9 @@ private class Folder(
         }
         (entries.getTextKey("annot") as? CborArray)?.let { hAnnot(CborArray(it.value.map(::shiftRow)), index) }
         (entries.getTextKey("blobs") as? CborMap)?.value?.forEach { (_, v) ->
-            v.asBytes()?.let { graph.setBlob(digestStr(it), it) }
+            (v as? CborBytes)?.value?.let { graph.setBlob(digestStr(it.view), it) }
         }
-        (entries.getTextKey("meta") as? CborMap)?.value?.forEach { (k, v) ->
-            graph.setMeta(k.asText() ?: k.toString(), v)
-        }
+        hMeta(entries.getTextKey("meta"))
     }
 
     private fun hIndex(payload: CborValue?, index: Int) {
@@ -622,7 +620,7 @@ private class SegmentFold(item: CborValue, private val indexOffset: Int) {
     fun finish(): Graph {
         if (header == null || folder == null) return graph
         graph.segmentHeads += expectedPrev
-        graph.segmentMeta += graph.meta.toList()
+        graph.snapshotMeta()
         graph.profileTexts += header.getTextKey("prof") as? CborText ?: CborText("generic")
         graph.segmentStreamable += layoutCheck(graph, header, folder, frameIds, indexOffset)
         return graph
@@ -859,7 +857,7 @@ private fun unionSegments(segments: List<Graph>): Graph {
         }
         segment.blobs.forEach { unioner.out.setBlob(it.digest, it.contents) }
         segment.blobMeta.forEach { unioner.out.setBlobMeta(it.digest, it.meta) }
-        segment.meta.forEach { unioner.out.setMeta(it.key, it.value) }
+        segment.storedMeta.forEach { unioner.out.setMeta(it.key, it.value) }
         unioner.out.segmentMeta += segment.segmentMeta
         segment.storedSuppressions.forEach { unioner.out.storedSuppressions += unioner.remapSuppression(segment, segmentIndex, it) }
         unioner.out.storedOpaque += segment.storedOpaque

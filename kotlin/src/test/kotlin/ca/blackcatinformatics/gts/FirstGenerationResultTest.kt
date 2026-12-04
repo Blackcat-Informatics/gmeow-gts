@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
 
 class FirstGenerationResultTest {
     @Test
-    fun firstGenerationReportRetainsWideTermTextAndOpaqueReasons() {
+    fun firstGenerationReportKeepsWideTermsReasonsAndSnapshotFieldsAcrossSegments() {
         val unit = ByteArray(1 shl 18) { 'a'.code.toByte() }
         val lexical = WireBytes.of(List(8192) { unit } + listOf("😺".encodeToByteArray()))
         val spelling = decodeText(lexical)
@@ -33,13 +33,21 @@ class FirstGenerationResultTest {
         ))
         val quads = frame("quads", cborArray(cborArray(uint(0), uint(0), uint(1))))
         val suppression = frame("suppress", cborMap(text("reason") to spelling, text("targets") to cborArray()))
+        val digest = "blake3:f20032be2f233e4a50e104b74c364d4182046481175e3496ca880f9c3eeb045e"
+        val snapshot = frame("snapshot", cborMap(
+            text("meta") to cborMap(spelling to uint(1)),
+            text("blobs") to cborMap(text(digest) to CborBytes(ByteString(lexical))),
+        ))
         val opaque = frame("opaque", cborMap(text("reason") to spelling))
-        val file = WireBytes.join(listOf(WireBytes.of(writer.toBytes()), terms, quads, suppression, opaque))
+        val header = WireBytes.of(writer.toBytes())
+        val file = WireBytes.join(listOf(header, terms, quads, suppression, snapshot, opaque, header))
         val result = readFile(file, ContentCapacity(), ReadInputs()) as ReadOutcome.Read
-        val prefix = """{"blobs":{},"diagnostics":[],"mode":"default","nquads":["<urn:s> <urn:s> """ + "\\\""
+        val blob = """{"mt":"application/octet-stream","size":${lexical.size}}"""
+        val prefix = """{"blobs":{"$digest":$blob},"diagnostics":[],"mode":"default","nquads":["<urn:s> <urn:s> """ + "\\\""
         val middle = """\" ."],"opaque_reasons":[""""
-        val suffix = """"],"profiles":["dist"],"quads":1,"segment_heads":["${hex(previous)}"],""" +
-            """"segments":1,"streamable":[{"claimed":false,"covered":0,"tail":0}],"suppressions":1,"terms":2}"""
+        val streamable = """{"claimed":false,"covered":0,"tail":0}"""
+        val suffix = """"],"profiles":["dist","dist"],"quads":1,"segment_heads":["${hex(previous)}","${hex(writer.head())}"],""" +
+            """"segments":2,"streamable":[$streamable,$streamable],"suppressions":1,"terms":2}"""
         val expected = WireBytes.join(listOf(
             WireBytes.of(prefix.encodeToByteArray()), lexical, WireBytes.of(middle.encodeToByteArray()), lexical, WireBytes.of(suffix.encodeToByteArray()),
         ))
