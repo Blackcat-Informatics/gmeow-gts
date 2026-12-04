@@ -15,6 +15,7 @@ import importlib.util
 import json
 import sys
 from collections.abc import Iterator
+from copy import copy
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
@@ -573,6 +574,60 @@ def test_complete_recovered_prefix_keeps_its_opening_and_signature_debits(
                     hashlib.sha256(cbor2.dumps(normal, canonical=True)).hexdigest()
                     == expected["result_sha256"]
                 )
+
+
+def test_held_successor_preserves_the_source_count_for_resumption() -> None:
+    case = _case_of("stream-recovered-segment-budget", "credit-664")
+    _, held = _keys(case)
+    capacity = ContentCapacity(access=Access.FORWARD, items_per_read=10)
+    admitted = _admit_declaration(
+        ReadDeclaration(held_keys=held), capacity, budget=WorkBudget(0, 664)
+    )
+    data = (_CORPUS / "P1" / "resync-heal-next-item-only.i-forward.bin").read_bytes()
+    wire = admitted.wire(data)
+    assert [
+        (prefix.opener.offset, prefix.boundary, prefix.walk._count)
+        for prefix in wire.recovery_prefixes
+    ] == [(199, 299, 4), (199, 302, 5)]
+
+
+def test_later_boundary_first_exposes_a_recovered_signature() -> None:
+    case = _case_of("stream-recovered-segment-budget", "credit-664")
+    data = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    _, held = _keys(case)
+    budget = WorkBudget(0, 664, record=True)
+    capacity = ContentCapacity(**(case["capacity"] | {"access": Access.FORWARD}))
+    admitted = _admit_declaration(
+        ReadDeclaration(held_keys=held),
+        capacity,
+        budget=budget,
+        sealing_input=_sealing(case),
+    )
+    wire = admitted.wire(data)
+    (complete,) = wire.recovery_prefixes
+    (segment,) = complete.read(data).segments
+    # Schedule the two established boundaries at the end of the authenticated
+    # opening and the end of the signed keys frame, using their original bytes.
+    opening_end = segment.items[segment.frames[1].position].end
+    partial_walk = copy(complete.walk)
+    partial_walk._input = partial_walk._input[:opening_end]
+    first = replace(complete, walk=partial_walk, boundary=opening_end)
+    later_walk = copy(complete.walk)
+    later_walk._count += 1  # One further held item has been delimited.
+    later = replace(complete, walk=later_walk)
+    scheduled = replace(wire, recovery_prefixes=(first, later))
+    recovery = content_module._RecoveryWork(data, admitted, scheduled, {})
+    recovery.advance(opening_end, 0)
+    assert budget.spent(CRYPTOGRAPHIC) == 596
+    recovery.advance(complete.boundary, 0)
+    assert budget.ledger is not None
+    assert [(debit.stage, debit.units) for debit in budget.ledger] == [
+        (9, 254),
+        (9, 312),
+        (9, 10),
+        (2, 20),
+        (5, 68),
+    ]
 
 
 def test_reexposing_a_sealed_frame_reuses_its_unwrap_and_opening() -> None:

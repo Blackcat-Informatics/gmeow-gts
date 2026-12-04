@@ -477,11 +477,20 @@ class _ItemWalk:
         )
 
     def remember_recovery_prefix(
-        self, scanner: ResyncScanner, failed: _Boundary, previous: _Boundary | None
+        self,
+        scanner: ResyncScanner,
+        failed: _Boundary,
+        previous: _Boundary | None,
+        following: _Boundary | None = None,
     ) -> None:
         if self.project_registry is None or failed.failure is not None:
             return
-        scope = self.project_prefix(scanner, failed, previous, failed.end)
+        through = failed.end if following is None else following.end
+        if following is not None and following.failure is not None:
+            return
+        scope = self.project_prefix(
+            scanner, failed, previous, through, int(following is not None)
+        )
         if scope is not None and scope.opener.next_offset < scope.boundary:
             self.recovery_prefixes.append(scope)
 
@@ -516,6 +525,8 @@ class _ItemWalk:
                 # must wait for the full run, including an item that G witnessed.
                 self.undecided_run_from = first_held
         self.remember_recovery_prefix(scanner, failed, previous)
+        if after is not None:
+            self.remember_recovery_prefix(scanner, failed, previous, after)
         if self._count == self._limit:
             return None
 

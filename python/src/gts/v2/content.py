@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Whole-input graph and blob content reading for GTS v2."""
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -1895,11 +1895,12 @@ class _RecoveryWork:
         self.data = data
         self.admitted = admitted
         self.failed_openings = failed_openings
-        self.prefixes = wire.recovery_prefixes
+        self.prefixes = sorted(wire.recovery_prefixes, key=lambda p: p.boundary)
         self.next = 0
-        self.exposures: dict[int, int] = {}
+        self.exposures: dict[int, list[int]] = {}
         for prefix in self.prefixes:
-            self.exposures.setdefault(prefix.opener.offset, prefix.boundary)
+            self.exposures.setdefault(prefix.opener.offset, []).append(prefix.boundary)
+        self.current_exposures: list[int] = []
         # Cache only operations from byte ranges seen in another projection.
         self.starts: list[int] = []
         self.ends: list[int] = []
@@ -1933,9 +1934,21 @@ class _RecoveryWork:
 
     def begin_segment(self, ordinal: int, segment: WireSegment) -> None:
         self.following = self.future_openers[ordinal + 1]
-        exposed_at = self.exposures.get(segment.opener.item.offset)
-        if segment.opener.scanned and exposed_at is not None:
-            self.advance(exposed_at, segment.opener.item.offset)
+        self.current_exposures = (
+            self.exposures.get(segment.opener.item.offset, [])
+            if segment.opener.scanned
+            else []
+        )
+        if self.current_exposures:
+            self.advance(self.current_exposures[0], segment.opener.item.offset)
+
+    def before_frame(self, end: int, keep_from: int) -> None:
+        # A recovered frame becomes visible with its outer logical boundary,
+        # which can expose several other frames with earlier R11 operations.
+        at = bisect_left(self.current_exposures, end)
+        if at < len(self.current_exposures):
+            end = self.current_exposures[at]
+        self.advance(end, keep_from)
 
     def check(
         self,
@@ -2276,7 +2289,7 @@ def _fold_content(
             arrival=arrival,
             after_frame=on_frame,
             pending_check=pending_check,
-            advance_projections=recovery.advance if recovery is not None else None,
+            advance_projections=recovery.before_frame if recovery is not None else None,
         )
         findings.extend(
             ContentFinding(
