@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Read the scoped-count corpus against the selected projection and the core scan."""
 
+import json
 from pathlib import Path
 
 import cbor2
@@ -11,7 +12,17 @@ from test_snapshot_descriptor_vectors import DOC, PHYSICAL, load, opened
 
 with pytest.MonkeyPatch.context() as path:
     path.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    from _snapshot_publication import BLOCK, Bounds, DiscoveryError, Location, RangeRead
+    from _snapshot_publication import (
+        BLOCK,
+        Binding,
+        Bounds,
+        DiscoveryError,
+        Location,
+        Offer,
+        RangeRead,
+        discover,
+        publish,
+    )
     from gen_snapshot_vectors import read_source
 
 
@@ -23,6 +34,49 @@ def bounded_block(source, parent, ref):
     value = cbor2.loads(wire)
     assert cbor2.dumps(value, canonical=True) == wire
     return value
+
+
+def test_published_count_manifest_opens_with_its_descriptor_catalog_withheld():
+    case = next(v for v in DOC["variants"] if v["segment"] == "scoped-counts.bin")
+    layout = load(case["segment"])
+    _, _, body = opened(case["segment"])
+    mask, (digest, back, encoded, decoded) = body[7]
+    start = case["manifest_offset"]
+    catalog = Location(digest, start - back, encoded, decoded)
+    manifest = Location(
+        bytes.fromhex(case["manifest_digest"]),
+        start,
+        case["manifest_length"],
+        case["manifest_decoded"],
+    )
+    binding = Binding(bytes.fromhex(case["source_state"]), case["variant"], manifest)
+    dataset = bytes.fromhex(case["dataset"])
+    close, pin = publish(len(layout), [Offer(binding, dataset, (0, 1))])
+    data = layout + close
+
+    def read(at, length):
+        if at < catalog.start + encoded and catalog.start < at + length:
+            pytest.fail("core selection attempted to fetch the descriptor catalog")
+        return data[at : at + length]
+
+    reader = RangeRead(read, len(data), Bounds(3, len(data), len(data)))
+    selected = discover(reader, publication=pin)
+    assert selected is not None and selected.binding == binding
+    assert selected.dataset == dataset and selected.quad_count == body[4]
+    assert selected.descriptor_catalog == (mask, catalog)
+
+
+def test_shard_set_publication_selects_its_global_projection():
+    shards = PHYSICAL.parents[1] / "snapshot-shards"
+    cases = json.loads((shards / "cases.json").read_text())
+    data = (shards / "set-complete.bin").read_bytes()
+    source = RangeRead(
+        lambda at, n: data[at : at + n], len(data), Bounds(3, len(data), len(data))
+    )
+    selected = discover(source, publication=bytes.fromhex(cases["pins"]["complete"]))
+    assert selected is not None and selected.dataset.hex() == cases["projection"]
+    assert selected.binding.state.hex() == cases["source_state"]
+    assert selected.descriptor_catalog is None
 
 
 def test_scope_counts_refine_only_the_selected_projection():

@@ -530,6 +530,25 @@ class Selection:
     binding: Binding
     dataset: bytes
     quad_count: int
+    descriptor_catalog: tuple[int, Location] | None = None
+
+
+def _check_family_roots(dec: _Decoder, parent: int) -> None:
+    families = dec.array()
+    previous = -1
+    for _ in range(families):
+        dec.record(2)
+        family = dec.uint()
+        if family <= previous:
+            raise DiscoveryError("structure")
+        previous = family
+        if dec.data[dec.offset : dec.offset + 1] == b"\x82":
+            dec.record(2)
+            dec.uint(minimum=3, maximum=3)
+            for _ in range(dec.array()):
+                dec.closed_item()
+        else:
+            Location.parse(dec, parent)
 
 
 def discover(
@@ -547,28 +566,34 @@ def discover(
         return None
     try:
         dec = binding.manifest.read(source, BLOCK)
-        dec.record(7)
+        width = dec.array()
+        if width < 2:
+            raise DiscoveryError("structure")
         dec.uint(maximum=0)
-        dec.uint(minimum=1, maximum=1)
+        revision = dec.uint()
+        if revision not in (1, 2):
+            raise DiscoveryError("unsupported/layout")
+        if width not in (7, 8):
+            raise DiscoveryError("structure")
         dataset = bytes(dec.bytes(32))
         dec.uint()
         quad_count = dec.uint()
         dec.uint()
-        families = dec.array()
-        previous = -1
-        for _ in range(families):
-            dec.record(2)
-            family = dec.uint()
-            if family <= previous:
-                raise DiscoveryError("structure")
-            previous = family
-            if dec.data[dec.offset : dec.offset + 1] == b"\x82":
-                dec.record(2)
-                dec.uint(minimum=3, maximum=3)
-                for _ in range(dec.array()):
-                    dec.closed_item()
-            else:
+        if revision == 1:
+            _check_family_roots(dec, binding.manifest.start)
+        else:
+            dec.record(4)
+            dec.uint(minimum=1, maximum=9)
+            for _ in range(3):
                 Location.parse(dec, binding.manifest.start)
+        descriptors = None
+        if width == 8:
+            dec.record(2)
+            required_classes = dec.uint()
+            root = Location.parse(dec, binding.manifest.start)
+            if max(root.encoded, root.decoded) > PAGE_LIMIT:
+                raise DiscoveryError("structure")
+            descriptors = (required_classes, root)
         if dec.offset != len(dec.data):
             raise DiscoveryError("structure")
     except WireError as error:
@@ -583,4 +608,4 @@ def discover(
         }[selector.kind]
     ):
         raise DiscoveryError("selector")
-    return Selection(catalog.publication, binding, dataset, quad_count)
+    return Selection(catalog.publication, binding, dataset, quad_count, descriptors)
