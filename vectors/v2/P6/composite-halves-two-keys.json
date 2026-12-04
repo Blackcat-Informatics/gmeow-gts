@@ -1,7 +1,7 @@
 {
  "name": "composite-halves-two-keys",
  "status": "built and matches",
- "note": "the ML-DSA half of the honest signature, the Ed25519 half of the signature of the same subject by a second composite key",
+ "note": "the ML-DSA half from the first key and the Ed25519 half from a second key signing the same frame",
  "cases": [
   {
    "label": "",
