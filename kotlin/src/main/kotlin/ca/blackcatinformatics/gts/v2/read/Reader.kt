@@ -260,6 +260,8 @@ private class ItemWalk(
         private set
     private var offset = 0L
     private val held = ArrayDeque<Boundary>()
+    // An undelimitable region reaches EOF, but its first bad head decides the witness.
+    private var undelimitableAt = 0L
 
     val stoppedAt: Long?
         get() = if (count == itemLimit && offset < input.size) offset else null
@@ -276,6 +278,7 @@ private class ItemWalk(
                 // The bytes of an incomplete last item that the failed read cut off are unread, not a torn tail (P1 P1-73).
                 if (error.reason == FramingReason.TORN_TAIL && failed) return null
                 failure = error.reason
+                if (failure == FramingReason.UNDELIMITABLE_INPUT) undelimitableAt = error.examinedEnd
                 input.size
             }
 
@@ -302,8 +305,13 @@ private class ItemWalk(
      * item must be kept whole for replay. The scanner searches an undelimitable region as its bytes arrive.
      */
     fun recover(scanner: ResyncScanner, failed: Boundary, previous: Boundary? = null, parity: ParityScanner? = null): RecoveryResult? {
+        var witnessEnd = failed.end
         if (failed.failure == null) {
             val after = peek()
+            witnessEnd = when (after?.failure) {
+                FramingReason.UNDELIMITABLE_INPUT -> undelimitableAt
+                else -> after?.end ?: input.size
+            }
             if (after != null) {
                 // The next boundary can extend beyond the resync look-ahead.
                 val lookahead = failed.end + minOf(input.size - failed.end, RESYNC_MAX.toLong())
@@ -313,7 +321,7 @@ private class ItemWalk(
                 }
             }
         }
-        if (count == itemLimit) return null
+        if (count == itemLimit || !fitsKeptPrefix(witnessEnd - failed.end)) return null
         if (failed.failure != FramingReason.UNDELIMITABLE_INPUT && !keptWhole(failed)) return null
         val start = if (previous != null && keptWhole(previous)) previous.offset + 1 else failed.offset
 
@@ -334,9 +342,10 @@ private class ItemWalk(
     }
 
     /** Compare the full item with stored_bytes_per_frame + resync_max without overflowing either wire integer. */
-    private fun keptWhole(item: Boundary): Boolean {
+    private fun keptWhole(item: Boundary): Boolean = fitsKeptPrefix(item.end - item.offset)
+
+    private fun fitsKeptPrefix(length: Long): Boolean {
         val stored = forwardStoredLimit ?: return true
-        val length = item.end - item.offset
         return length <= RESYNC_MAX || (length - RESYNC_MAX).toULong() <= stored
     }
 

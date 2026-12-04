@@ -102,7 +102,7 @@ def test_region_at_decision_point_exhausts_count_before_candidate() -> None:
         _Boundary(236, 237),
         _Boundary(237, 271),
     ]
-    assert walk.take() == _Boundary(271, len(data), "undelimitable_input")
+    assert walk.take() == _Boundary(271, len(data), "undelimitable_input", 275)
     assert walk.take() is None
     assert walk.stopped_at is None
 

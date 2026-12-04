@@ -681,7 +681,11 @@ class ReadConformanceTest {
 
     @Test
     fun forwardRecoveryMatchesTheRecordedKeptPrefixBounds() {
-        for (index in 0..1) assertEquals(null, judge("P7/resync-stream-prefix-bound.json#$index"))
+        val file = "P7/resync-stream-prefix-bound.json"
+        for (index in cases(file).indices) {
+            val id = "$file#$index"
+            assertEquals(null, judge(id), id)
+        }
     }
 
     @Test

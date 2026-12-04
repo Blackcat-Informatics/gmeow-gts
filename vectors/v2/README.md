@@ -105,11 +105,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,387 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,389 files.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is. There are 6,299 such files.
+A file of at most 1 MiB stands here as it is. There are 6,301 such files.
 
 Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
 [PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.

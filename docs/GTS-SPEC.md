@@ -16,6 +16,9 @@ Publication of this text invites independent implementations. Changes follow the
 For a reader's introduction to content identity, partial reads, recovery, privacy and migration,
 see [what changes in v2](../DIFFERENCES_IN_v2.md).
 
+A forward reader skips the recovery scan when deciding a complete lost item requires more than one kept-prefix length
+of subsequent input. This bounds the bytes needed for replay. A whole reader can reread the file. [P1 §6.7](v2/P1.md) · [P7 §3.8](v2/P7.md)
+
 Start with P1 for the wire grammar, P7 §5 for the claims an implementation can make and P7-10 for how to compare two
 readers. For RDF interoperability, P3 §10a defines the projection, the information it loses, and the conditions for writing
 it in an RDF syntax. Report a discrepancy with the document version or commit, the part and requirement or section, and,
