@@ -4,6 +4,16 @@
 
 import pytest
 
+from gts.v2._labelling_budget import label_budgeted
+from gts.v2.budget import (
+    CANONICAL_CHECK,
+    LABELLING,
+    OWN_FOLD_LABELLING,
+    UINT_MAX,
+    BudgetExhausted,
+    ReadCancelled,
+    WorkBudget,
+)
 from gts.v2.dictionary import Triple
 from gts.v2.labelling import (
     Blank,
@@ -21,9 +31,64 @@ from gts.v2.rows import AnnotationRow, EmptyGraphRow, QuadRow, ReifierBindingRow
 def test_empty_sequence_has_the_l1_digest() -> None:
     source = LabellingInput(LabellingTerms(), ())
     assert not refine_top_components(source)
-    assert source.positioned_sequence({}).digest.hex() == (
+    # An empty L1 run has no debit at which to observe a signal.
+    meter = WorkBudget(0, 0, cancelled=lambda: True).labelling(OWN_FOLD_LABELLING)
+    assert label_budgeted(source, meter).sequence.digest.hex() == (
         "bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e"
     )
+    assert meter.entries == []
+
+
+@pytest.mark.parametrize(("credit", "admitted"), [(0, 0), (4, 1), (7, 2)])
+def test_rank_split_and_start_precede_shared_occurrences(credit, admitted, monkeypatch):
+    terms = LabellingTerms()
+    p = terms.add(Iri(b"p"))
+    a, b = (terms.add(Blank(name)) for name in (b"a", b"b"))
+    shared = terms.add(Triple(a, p, b))
+    source = LabellingInput(terms, [QuadRow(shared, p, shared)])
+    meter = WorkBudget(credit, 0).labelling(OWN_FOLD_LABELLING)
+    monkeypatch.setattr(
+        source,
+        "incidences",
+        lambda *_: pytest.fail("expanded occurrences before START"),
+    )
+    with pytest.raises(BudgetExhausted):
+        label_budgeted(source, meter)
+    assert meter.entries == [("source_id_rank", 4), ("split_input", 3)][:admitted]
+
+
+def test_exchange_checks_and_zero_debits_survive_replay() -> None:
+    terms = LabellingTerms()
+    p = terms.add(Iri(b"p"))
+    hub = terms.add(Blank(b"h"))
+    source = LabellingInput(
+        terms, [QuadRow(hub, p, terms.add(Blank(name))) for name in (b"a", b"b", b"c")]
+    )
+    own = WorkBudget(UINT_MAX, 0).labelling(OWN_FOLD_LABELLING)
+    label_budgeted(source, own)
+    # Each pass exchanges the first two leaves and then the last two.
+    assert [units for item, units in own.entries if item == "map_check"] == [9] * 4
+    first_start = next(i for i, (item, _) in enumerate(own.entries) if item == "start")
+    first_fix = next(i for i, (item, _) in enumerate(own.entries) if item == "fix_sum")
+    refinement = own.entries[first_start + 1 : first_fix]
+    assert any(units == 0 for _, units in refinement)
+    assert (
+        sum(
+            own.entries[i : i + len(refinement)] == refinement
+            for i in range(len(own.entries))
+        )
+        == 2
+    )
+
+    # Stop at the first zero debit in the cached run, after earlier charges succeeded.
+    stop = next(i for i, (_, units) in enumerate(own.entries) if units == 0)
+    observations = iter([False] * stop + [True])
+    budget = WorkBudget(UINT_MAX, 0, cancelled=lambda: next(observations))
+    replay = budget.labelling(CANONICAL_CHECK)
+    with pytest.raises(ReadCancelled):
+        replay.replay(own.entries)
+    assert replay.entries == own.entries[:stop]
+    assert budget.spent(LABELLING) == sum(units for _, units in replay.entries)
 
 
 def test_path_uses_the_specified_colour_order_and_work() -> None:
@@ -52,7 +117,7 @@ def test_record_changes_the_cycle_partition_and_line_digest() -> None:
     cycle_input = LabellingInput(terms, cycle)
     (unmarked,) = refine_top_components(cycle_input)
     assert unmarked.node_cells == ({b"a", b"b", b"c", b"d"},)
-    child = individualize(cycle_input, unmarked, {}, b"a")
+    child = individualize(unmarked, b"a")
     assert child.node_cells == ({b"a"}, {b"d"}, {b"c"}, {b"b"})
 
     source = LabellingInput(terms, (*cycle, RecordLine(b"m", (a,))))
