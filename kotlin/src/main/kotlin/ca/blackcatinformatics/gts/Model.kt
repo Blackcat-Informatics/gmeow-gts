@@ -119,11 +119,38 @@ data class OpaqueNode(
     }
 }
 
+internal class StoredOpaque(
+    private val id: ByteString,
+    private val frameType: CborText,
+    val reason: CborText,
+    private val sigStat: CborText,
+    private val pubMeta: CborValue?,
+    private val recipients: List<CborValue> = emptyList(),
+) {
+    private var native: OpaqueNode? = null
+
+    constructor(node: OpaqueNode) : this(ByteString(node.id), CborText(node.frameType), CborText(node.reason), CborText(node.sigStat), node.pubMeta, node.recipients) {
+        native = node
+    }
+
+    fun bounded(): OpaqueNode = native ?: OpaqueNode(id.bytes, frameType.value, reason.value, sigStat.value, pubMeta, recipients).also { native = it }
+}
+
 data class Suppression(
     val targets: List<CborValue>,
     val reason: String,
     val by: Int? = null,
 )
+
+internal data class StoredSuppression(val targets: List<CborValue>, val reason: CborText, val by: Int?) {
+    private var native: Suppression? = null
+
+    constructor(value: Suppression) : this(value.targets, CborText(value.reason), value.by) {
+        native = value
+    }
+
+    fun bounded(): Suppression = native ?: Suppression(targets, reason.value, by).also { native = it }
+}
 
 data class Diagnostic(
     val code: String,
@@ -216,8 +243,10 @@ class Graph {
     val blobs: MutableList<BlobEntry> = mutableListOf()
     val blobMeta: MutableList<BlobMetaEntry> = mutableListOf()
     val meta: MutableList<MetaEntry> = mutableListOf()
-    val suppressions: MutableList<Suppression> = mutableListOf()
-    val opaque: MutableList<OpaqueNode> = mutableListOf()
+    internal val storedSuppressions = mutableListOf<StoredSuppression>()
+    val suppressions: MutableList<Suppression> = ProjectedList(storedSuppressions, StoredSuppression::bounded, ::StoredSuppression)
+    internal val storedOpaque = mutableListOf<StoredOpaque>()
+    val opaque: MutableList<OpaqueNode> = ProjectedList(storedOpaque, StoredOpaque::bounded, ::StoredOpaque)
     val signatures: MutableList<Signature> = mutableListOf()
     val diagnostics: MutableList<Diagnostic> = mutableListOf()
     val segmentHeads: MutableList<ByteArray> = mutableListOf()

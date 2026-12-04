@@ -59,7 +59,7 @@ private fun writeFoldSummary(graph: Graph, raw: (String) -> Unit, escaped: (Stri
     raw("],\"mode\":\"default\",\"nquads\":[")
     writeQuadStrings(graph, raw, escaped)
     raw("],\"opaque_reasons\":[")
-    fields(graph.opaque.map { it.reason }.sorted(), ::quoted)
+    fields(graph.storedOpaque.map { it.reason }.sortedWith { a, b -> compareTextParts(a.pieces, b.pieces) }, ::quotedText)
     raw("],\"profiles\":[")
     fields(graph.profileTexts, ::quotedText)
     raw("],\"quads\":${graph.quads.size},\"segment_heads\":[")

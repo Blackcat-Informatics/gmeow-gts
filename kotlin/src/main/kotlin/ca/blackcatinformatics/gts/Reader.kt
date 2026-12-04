@@ -285,7 +285,7 @@ private class Folder(
         val entries = payload as? CborMap ?: return
         val targets = (entries.getTextKey("targets") as? CborArray)?.value?.filterIsInstance<CborMap>() ?: return
         val by = entries.getTextKey("by").asInt()
-        graph.suppressions += Suppression(targets, entries.getTextKey("reason").asText().orEmpty(), by)
+        graph.storedSuppressions += StoredSuppression(targets, entries.getTextKey("reason") as? CborText ?: CborText(""), by)
     }
 
     private fun hSnapshot(payload: CborValue?, index: Int) {
@@ -344,12 +344,12 @@ private class Folder(
 
     private fun hOpaque(payload: CborValue?) {
         val entries = payload as? CborMap ?: return
-        graph.opaque +=
-            OpaqueNode(
-                id = entries.getTextKey("id").asBytes() ?: ByteArray(0),
-                frameType = entries.getTextKey("type").asText() ?: "opaque",
-                reason = entries.getTextKey("reason").asText() ?: "unknown-codec",
-                sigStat = entries.getTextKey("sigstat").asText() ?: "none",
+        graph.storedOpaque +=
+            StoredOpaque(
+                id = (entries.getTextKey("id") as? CborBytes)?.value ?: ByteString(ByteArray(0)),
+                frameType = entries.getTextKey("type") as? CborText ?: CborText("opaque"),
+                reason = entries.getTextKey("reason") as? CborText ?: CborText("unknown-codec"),
+                sigStat = entries.getTextKey("sigstat") as? CborText ?: CborText("none"),
                 pubMeta = entries.getTextKey("pub"),
             )
     }
@@ -789,7 +789,7 @@ private class Unioner {
         }
     }
 
-    fun remapSuppression(segment: Graph, segmentIndex: Int, suppression: Suppression): Suppression {
+    fun remapSuppression(segment: Graph, segmentIndex: Int, suppression: StoredSuppression): StoredSuppression {
         val n = segment.storedTerms.size
         val targets =
             suppression.targets.map { target ->
@@ -819,7 +819,7 @@ private class Unioner {
                 )
             }
         val by = suppression.by?.takeIf { it < n }?.let { mapTerm(segment, segmentIndex, it) }
-        return Suppression(targets, suppression.reason, by)
+        return suppression.copy(targets = targets, by = by)
     }
 }
 
@@ -861,8 +861,8 @@ private fun unionSegments(segments: List<Graph>): Graph {
         segment.blobMeta.forEach { unioner.out.setBlobMeta(it.digest, it.meta) }
         segment.meta.forEach { unioner.out.setMeta(it.key, it.value) }
         unioner.out.segmentMeta += segment.segmentMeta
-        segment.suppressions.forEach { unioner.out.suppressions += unioner.remapSuppression(segment, segmentIndex, it) }
-        unioner.out.opaque += segment.opaque
+        segment.storedSuppressions.forEach { unioner.out.storedSuppressions += unioner.remapSuppression(segment, segmentIndex, it) }
+        unioner.out.storedOpaque += segment.storedOpaque
         unioner.out.signatures += segment.signatures
         unioner.out.diagnostics += segment.diagnostics
         unioner.out.segmentHeads += segment.segmentHeads

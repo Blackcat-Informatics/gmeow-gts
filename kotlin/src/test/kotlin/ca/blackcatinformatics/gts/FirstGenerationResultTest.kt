@@ -14,9 +14,10 @@ import kotlin.test.assertTrue
 
 class FirstGenerationResultTest {
     @Test
-    fun firstGenerationTermsRetainWideCborTextThroughTheFoldAndReport() {
+    fun firstGenerationReportRetainsWideTermTextAndOpaqueReasons() {
         val unit = ByteArray(1 shl 18) { 'a'.code.toByte() }
         val lexical = WireBytes.of(List(8192) { unit } + listOf("😺".encodeToByteArray()))
+        val spelling = decodeText(lexical)
         val writer = Writer()
         var previous = writer.head()
         fun frame(kind: String, data: CborValue): WireBytes {
@@ -28,15 +29,20 @@ class FirstGenerationResultTest {
         }
         val terms = frame("terms", cborArray(
             cborMap(text("k") to uint(0), text("v") to text("urn:s")),
-            cborMap(text("k") to uint(1), text("v") to decodeText(lexical)),
+            cborMap(text("k") to uint(1), text("v") to spelling),
         ))
         val quads = frame("quads", cborArray(cborArray(uint(0), uint(0), uint(1))))
-        val file = WireBytes.join(listOf(WireBytes.of(writer.toBytes()), terms, quads))
+        val suppression = frame("suppress", cborMap(text("reason") to spelling, text("targets") to cborArray()))
+        val opaque = frame("opaque", cborMap(text("reason") to spelling))
+        val file = WireBytes.join(listOf(WireBytes.of(writer.toBytes()), terms, quads, suppression, opaque))
         val result = readFile(file, ContentCapacity(), ReadInputs()) as ReadOutcome.Read
         val prefix = """{"blobs":{},"diagnostics":[],"mode":"default","nquads":["<urn:s> <urn:s> """ + "\\\""
-        val suffix = """\" ."],"opaque_reasons":[],"profiles":["dist"],"quads":1,"segment_heads":["${hex(previous)}"],""" +
-            """"segments":1,"streamable":[{"claimed":false,"covered":0,"tail":0}],"suppressions":0,"terms":2}"""
-        val expected = WireBytes.join(listOf(WireBytes.of(prefix.encodeToByteArray()), lexical, WireBytes.of(suffix.encodeToByteArray())))
+        val middle = """\" ."],"opaque_reasons":[""""
+        val suffix = """"],"profiles":["dist"],"quads":1,"segment_heads":["${hex(previous)}"],""" +
+            """"segments":1,"streamable":[{"claimed":false,"covered":0,"tail":0}],"suppressions":1,"terms":2}"""
+        val expected = WireBytes.join(listOf(
+            WireBytes.of(prefix.encodeToByteArray()), lexical, WireBytes.of(middle.encodeToByteArray()), lexical, WireBytes.of(suffix.encodeToByteArray()),
+        ))
         assertReport(expected, result.fileView)
     }
 
@@ -79,8 +85,13 @@ class FirstGenerationResultTest {
     }
 
     private fun assertReport(summary: WireBytes, file: WireBytes) {
-        assertTrue(summary.size in (1L shl 31) until (1L shl 32))
-        val header = ByteBuffer.allocate(7).put(0x82.toByte()).put(1).put(0x5a).putInt(summary.size.toInt()).array()
+        assertTrue(summary.size >= (1L shl 31))
+        val payloadHead = if (summary.size < (1L shl 32)) {
+            ByteBuffer.allocate(5).put(0x5a).putInt(summary.size.toInt())
+        } else {
+            ByteBuffer.allocate(9).put(0x5b).putLong(summary.size)
+        }
+        val header = byteArrayOf(0x82.toByte(), 1) + payloadHead.array()
         assertEquals(0, file.compareTo(WireBytes.join(listOf(WireBytes.of(header), summary))))
     }
 }
