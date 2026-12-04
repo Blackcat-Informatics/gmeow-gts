@@ -76,7 +76,11 @@ export class WireVerifier {
     #remaining: bigint;
     readonly #keys = new Map<string, Uint8Array | null>();
 
-    constructor(keys: readonly HeldKey[], options: WireWorkOptions = {}) {
+    constructor(
+        keys: readonly HeldKey[],
+        options: WireWorkOptions = {},
+        readerVersion = 1n,
+    ) {
         this.#cancelled = options.cancelled;
         this.#remaining = options.cryptographicUnits ?? UINT_MAX;
         if (
@@ -88,6 +92,8 @@ export class WireVerifier {
                 "cryptographicUnits must be an unsigned 64-bit integer",
             );
         this.boundary();
+        // The wire API offers an empty trusted-key list before the held keys.
+        this.debit(9, 0n);
         const offered: HeldKey[] = [];
         let scan = 0n;
         for (const { keyId, algorithm, publicKey } of keys) {
@@ -128,6 +134,11 @@ export class WireVerifier {
                 Buffer.compare(actual, key.keyId) === 0
             )
                 this.#keys.set(id, key.publicKey);
+        }
+        if (readerVersion >= 2n) {
+            // The implicit segment-key and recipient-key lists are both empty.
+            this.debit(9, 0n);
+            this.debit(9, 0n);
         }
     }
 

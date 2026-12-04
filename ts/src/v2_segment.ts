@@ -764,7 +764,7 @@ export function readWire(
     options?: WireWorkOptions,
 ): WireRead | WireWorkStop {
     try {
-        const verifier = new WireVerifier(keys, options);
+        const verifier = new WireVerifier(keys, options, readerVersion);
         verifier.boundary();
         const read = readSegments(data, capacity, readerVersion, verifier);
         verifier.boundary();
@@ -783,6 +783,7 @@ export function readWire(
         }
         verifier.boundary();
         read.repairedCopy = repairedCopy(data, read.segments);
+        verifier.boundary();
         return read;
     } catch (error) {
         if (error instanceof WireWorkStopped && options !== undefined)

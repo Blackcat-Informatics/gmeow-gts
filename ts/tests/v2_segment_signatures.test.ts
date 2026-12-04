@@ -140,10 +140,12 @@ test("the wire reader charges raw key entries and each eligible composite verifi
         }),
         { kind: "budget", resource: "cryptographic", stage: 9 },
     );
+    let observations = 0;
     assert.deepEqual(
         readWire(data, undefined, [heldKey], 1n, {
             cryptographicUnits: 0n,
-            cancelled: () => true,
+            // Entry, empty trusted-list ordering, then the unpaid held scan.
+            cancelled: () => ++observations === 3,
         }),
         { kind: "cancelled" },
     );
