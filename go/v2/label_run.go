@@ -70,7 +70,7 @@ func stopOf(err error) *ReadStopped {
 // labelFold runs L1 on the labelled set of fold, debiting the labelling credit at
 // stage. It returns the run, or the reason that the labelling of the fold is refused
 // (refusal_width), or the stop that ended the read.
-func (b *resultBuild) labelFold(fold *contentFold, stage uint64, limits *Limits) (*labelRun, FindingReason, *ReadStopped) {
+func (b *resultBuild) labelFold(fold *contentFold, stage uint64, limits *Limits) (*labelRun, FindingReason, error) {
 	meter := &labelMeter{work: b.work, stage: stage, recorded: &labelling.Recorder{}}
 	limit := uint64(labelling.MaxUnits)
 	if limits != nil {
@@ -86,7 +86,7 @@ func (b *resultBuild) labelFold(fold *contentFold, stage uint64, limits *Limits)
 		var refused *labelling.Refused
 		switch {
 		case stopOf(err) != nil:
-			return nil, 0, stopOf(err)
+			return nil, 0, err
 		case errors.As(err, &limitRefusal):
 			return nil, ReasonRefusalLimit, nil
 		case errors.As(err, &overflow):
@@ -95,7 +95,7 @@ func (b *resultBuild) labelFold(fold *contentFold, stage uint64, limits *Limits)
 		case errors.As(err, &refused) && refused.Kind == "width":
 			return nil, ReasonRefusalWidth, nil
 		}
-		panic(fmt.Sprintf("v2: the labelling of a fold failed unexpectedly: %v", err))
+		return nil, 0, fmt.Errorf("gts v2: label fold: %w", err)
 	}
 	run := &labelRun{result: result, entries: meter.recorded.Entries(), blanks: make(map[int]uint64, len(fold.labelled.BlankSources))}
 	if !fold.labelled.Held {
@@ -105,7 +105,7 @@ func (b *resultBuild) labelFold(fold *contentFold, stage uint64, limits *Limits)
 	for ref, source := range fold.labelled.BlankSources {
 		node, found := result.Node(source)
 		if !found {
-			panic(fmt.Sprintf("v2: the blank node of term %d has no label in the labelling of its fold", ref))
+			return nil, 0, fmt.Errorf("gts v2: term %d has no blank node label in its fold", ref)
 		}
 		run.blanks[ref] = node.Position
 	}
@@ -116,47 +116,49 @@ func (b *resultBuild) labelFold(fold *contentFold, stage uint64, limits *Limits)
 // file), was refused by L1 with reason.
 func (b *resultBuild) refuseLabelling(fold *contentFold, segment int, reason FindingReason) {
 	fold.labelled, fold.refusal = nil, reason
-	b.content().findings = append(b.content().findings, contentFinding{segment, Finding{
+	b.content.findings = append(b.content.findings, contentFinding{segment, Finding{
 		Code: FindingLabellingRefused, Reason: reason,
 	}})
-	b.content().byPlace = nil
+	b.content.byPlace = nil
 }
 
 // labelContent runs one own or file fold against the invocation credit and
 // records both kinds of ordinary L1 refusal in the fold's finding list.
-func (b *resultBuild) labelContent(fold *contentFold, segment int, stage uint64) *labelRun {
+func (b *resultBuild) labelContent(fold *contentFold, segment int, stage uint64) (*labelRun, error) {
 	if fold == nil || fold.labelled == nil {
-		return nil
+		return nil, nil
 	}
 	var limits *Limits
 	if b.marks != nil && (segment < 0 || b.marks.segments[segment]) {
 		limits = b.marks.limits
 	}
-	run, reason, stop := b.labelFold(fold, stage, limits)
-	if stop == nil && reason != 0 {
+	run, reason, err := b.labelFold(fold, stage, limits)
+	if reason != 0 {
 		b.refuseLabelling(fold, segment, reason)
 	}
-	return run
+	return run, err
 }
 
 // finishWhole completes each segment's content phase (R11–R15), the file
 // fold (R16–R18), then each segment's closing phase (R19–R23).
-func (b *resultBuild) finishWhole() *ReadStopped {
+func (b *resultBuild) finishWhole() error {
 	if !b.work.boundary() {
 		return b.work.stopped
 	}
 	b.labels = &labelState{own: make(map[int]*labelRun), canonical: make(map[int]*canonicalOutcome)}
 	b.marks = b.honouredMarks()
-	content := b.content()
-	if b.work.stopped != nil {
-		return b.work.stopped
+	if err := b.readContent(); err != nil {
+		return err
 	}
+	content := b.content
+	b.describe(content.findings)
 	if !b.work.boundary() {
 		return b.work.stopped
 	}
-	b.labels.file = b.labelContent(content.file, -1, StageFoldLabelling)
-	if b.work.stopped != nil {
-		return b.work.stopped
+	var err error
+	b.labels.file, err = b.labelContent(content.file, -1, StageFoldLabelling)
+	if err != nil {
+		return err
 	}
 	for ordinal := range b.wire.Segments {
 		s := &b.wire.Segments[ordinal]
@@ -176,7 +178,10 @@ func (b *resultBuild) finishWhole() *ReadStopped {
 		if own == nil {
 			continue
 		}
-		outcome := b.canonicalOf(ordinal, own, b.labels.own[ordinal])
+		outcome, err := b.canonicalOf(ordinal, own, b.labels.own[ordinal])
+		if err != nil {
+			return err
+		}
 		if b.work.stopped != nil {
 			return b.work.stopped
 		}
@@ -192,6 +197,8 @@ func (b *resultBuild) finishWhole() *ReadStopped {
 			content.byPlace = nil
 		}
 	}
-	b.work.boundary()
-	return b.work.stopped
+	if !b.work.boundary() {
+		return b.work.stopped
+	}
+	return nil
 }

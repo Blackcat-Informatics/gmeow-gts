@@ -17,27 +17,32 @@ static size_t referenceBound(size_t n) { return ZSTD_compressBound(n); }
 
 // referenceCompress compresses src into dst as one frame with the two parameters of the
 // reference encoder (P7 section 4.4): compression level 12 and window log 26. It
-// returns the output length, or zero when the library reports an error.
-static size_t referenceCompress(void *dst, size_t capacity, const void *src, size_t n) {
+// returns a libzstd error description on failure.
+static const char *referenceCompress(void *dst, size_t capacity, const void *src, size_t n, size_t *written) {
 	ZSTD_CCtx *context = ZSTD_createCCtx();
 	if (context == NULL) {
-		return 0;
+		return "cannot allocate a compression context";
 	}
-	size_t written = 0;
-	if (!ZSTD_isError(ZSTD_CCtx_setParameter(context, ZSTD_c_compressionLevel, 12)) &&
-	    !ZSTD_isError(ZSTD_CCtx_setParameter(context, ZSTD_c_windowLog, 26))) {
-		size_t result = ZSTD_compress2(context, dst, capacity, src, n);
-		if (!ZSTD_isError(result)) {
-			written = result;
-		}
+	size_t status = ZSTD_CCtx_setParameter(context, ZSTD_c_compressionLevel, 12);
+	if (!ZSTD_isError(status)) {
+		status = ZSTD_CCtx_setParameter(context, ZSTD_c_windowLog, 26);
+	}
+	if (!ZSTD_isError(status)) {
+		status = ZSTD_compress2(context, dst, capacity, src, n);
 	}
 	ZSTD_freeCCtx(context);
-	return written;
+	if (ZSTD_isError(status)) {
+		return ZSTD_getErrorName(status);
+	}
+	*written = status;
+	return NULL;
 }
 */
 import "C"
 
 import (
+	"fmt"
+	"math"
 	"runtime"
 	"unsafe"
 )
@@ -52,18 +57,21 @@ func referenceEncoderHeld() bool {
 	return runtime.GOARCH == "amd64" && uint(C.referenceVersion()) == referenceLibraryVersion
 }
 
-// referenceCompress is the compressed frame that the reference encoder writes for the
-// payload, or nil when the library fails. It is the encoder's output only where
-// referenceEncoderHeld is true.
-func referenceCompress(payload []byte) []byte {
-	if len(payload) == 0 {
-		return nil
+// referenceCompress returns the compressed frame produced by the reference library.
+func referenceCompress(payload []byte) ([]byte, error) {
+	bound := uint64(C.referenceBound(C.size_t(len(payload))))
+	if bound == 0 || bound > math.MaxInt {
+		return nil, fmt.Errorf("libzstd reference encoder: invalid compression bound for %d bytes", len(payload))
 	}
-	out := make([]byte, uint(C.referenceBound(C.size_t(len(payload)))))
-	written := C.referenceCompress(unsafe.Pointer(&out[0]), C.size_t(len(out)), //nolint:gosec // the pointers address live Go slices for the call
-		unsafe.Pointer(&payload[0]), C.size_t(len(payload)))
-	if written == 0 {
-		return nil
+	return referenceCompressInto(payload, make([]byte, int(bound)))
+}
+
+func referenceCompressInto(payload, dst []byte) ([]byte, error) {
+	var written C.size_t
+	failure := C.referenceCompress(unsafe.Pointer(unsafe.SliceData(dst)), C.size_t(len(dst)),
+		unsafe.Pointer(unsafe.SliceData(payload)), C.size_t(len(payload)), &written)
+	if failure != nil {
+		return nil, fmt.Errorf("libzstd reference encoder: %s", C.GoString(failure))
 	}
-	return out[:uint(written)]
+	return dst[:int(written)], nil
 }

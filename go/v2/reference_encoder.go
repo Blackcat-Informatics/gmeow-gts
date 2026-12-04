@@ -21,10 +21,12 @@ var ErrReferenceEncoderUnavailable = errors.New(
 // storage level (P7 section 4.4), so that ReadInputs.HoldsReferenceEncoder may be true.
 func ReferenceEncoderHeld() bool { return referenceEncoderHeld() }
 
-// checkEncoder is the failure of inputs that state an encoder that this build lacks.
-func (in ReadInputs) checkEncoder() error {
-	if in.HoldsReferenceEncoder && !referenceEncoderHeld() {
-		return ErrReferenceEncoderUnavailable
+// A nil encoder selects plain storage for canonical conversion.
+type storageEncoder func([]byte) ([]byte, error)
+
+func availableEncoder() storageEncoder {
+	if !referenceEncoderHeld() {
+		return nil
 	}
-	return nil
+	return referenceCompress
 }

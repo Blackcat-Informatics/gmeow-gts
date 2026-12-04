@@ -167,7 +167,7 @@ func (b *resultBuild) segmentFrames(ordinal int) []frameAt {
 
 // readSegmentContent folds the frames of segment ordinal in item order. lastCommit is
 // the position of the last valid commit, or 0.
-func (b *resultBuild) readSegmentContent(ordinal int, formed *formedBudget, lastCommit int, findings *[]contentFinding) *segmentContent {
+func (b *resultBuild) readSegmentContent(ordinal int, formed *formedBudget, lastCommit int, findings *[]contentFinding) (*segmentContent, error) {
 	s := &b.wire.Segments[ordinal]
 	registry := s.Opener.Registry
 	storedLimit := b.capacity.StoredBytesPerFrame
@@ -202,7 +202,7 @@ func (b *resultBuild) readSegmentContent(ordinal int, formed *formedBudget, last
 	sealedKnown := registry >= 2 && b.registry >= 2
 	for _, wireFrame := range b.segmentFrames(ordinal) {
 		if !b.work.boundary() {
-			return out
+			return nil, b.work.stopped
 		}
 		frameOrdinal := counted
 		wire := wireFrame.frame
@@ -221,7 +221,7 @@ func (b *resultBuild) readSegmentContent(ordinal int, formed *formedBudget, last
 			case sealedType:
 				outcome := s.openFrame(wireFrame.position, frameOrdinal, table, b.keys.sealing, b.payloads, b.failedOpenings, b.work)
 				if b.work.stopped != nil {
-					return out
+					return nil, b.work.stopped
 				}
 				opened.record(s, wireFrame.position, outcome)
 			}
@@ -448,11 +448,11 @@ func (b *resultBuild) readSegmentContent(ordinal int, formed *formedBudget, last
 			}
 		}
 		if !ok {
-			panic(fmt.Sprintf("v2: opaque frame at position %d of segment %d gives no P2 reason", position, ordinal))
+			return nil, fmt.Errorf("gts v2: opaque frame at position %d of segment %d has no P2 reason", position, ordinal)
 		}
 		out.reasons[position] = reason
 	}
-	return out
+	return out, nil
 }
 
 // unknownFrameType is the finding of a frame type that the registry of the reader

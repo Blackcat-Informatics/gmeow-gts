@@ -11,7 +11,7 @@ package v2
 func (b *resultBuild) unframedFindings(index int) []Finding {
 	items := b.wire.Segments[index].Items
 	var out []Finding
-	for _, found := range b.content().findings {
+	for _, found := range b.content.findings {
 		if found.segment != index || found.Position == nil {
 			continue
 		}

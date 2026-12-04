@@ -17,7 +17,7 @@ func (b *resultBuild) leftOut(segments []SegmentResult) uint64 {
 		}
 	}
 	for ordinal, s := range b.wire.Segments {
-		content := b.content().segments[ordinal]
+		content := b.content.segments[ordinal]
 		if content == nil {
 			left += uint64(len(s.Items) - 1)
 			continue

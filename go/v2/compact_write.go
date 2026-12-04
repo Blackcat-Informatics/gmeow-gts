@@ -106,7 +106,7 @@ func plannedFields(kind uint64, content, payload []byte) [][]byte {
 // A build that does not hold the reference encoder of P7 section 4.4 stores every frame
 // plain: its file makes the head claim only, and the storage level of a reader that
 // holds the encoder reports it differs.
-func (p *compactPlan) file() []byte {
+func (p *compactPlan) file(encode storageEncoder) ([]byte, error) {
 	items := [][]byte{p.header}
 	anchors := []Digest{{}}
 	closing := -1
@@ -115,9 +115,13 @@ func (p *compactPlan) file() []byte {
 			closing = len(items)
 		}
 		fields := append(plannedFields(frame.kind, frame.content, frame.payload), nil, nil, appendByteString(nil, frame.id[:]))
-		items = append(items, canonicalStoredFrame(fields, frame.payload, noSignatures))
+		encoded, err := canonicalStoredFrame(fields, frame.payload, noSignatures, encode)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, encoded)
 		anchors = append(anchors, frame.id)
 	}
 	placed, index := placeParity(items, anchors, p.opener, closing)
-	return assembleFile(placed, index)
+	return assembleFile(placed, index), nil
 }

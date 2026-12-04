@@ -17,6 +17,7 @@ import (
 // result_*.go files) is a method of it that reads these and returns the value of
 // the fields it owns; none of them writes another domain's field.
 type resultBuild struct {
+	encoder  storageEncoder
 	wire     WireResult
 	capacity ReadCapacity
 	inputs   ReadInputs
@@ -25,8 +26,8 @@ type resultBuild struct {
 	registry uint64
 	// past is the past count of the read (P7 section 1.2, THE PAST COUNT).
 	past pastCount
-	// contentDone is the content read of the file, made on first use (fold_read.go).
-	contentDone *contentRead
+	// content holds the observations of the content phase.
+	content *contentRead
 	// work is the work budget of the read, the one the wire read debited (P7 section
 	// 2.2); labels holds what the labelling phase of the read made (label_run.go).
 	marks          *markScope
@@ -46,12 +47,12 @@ type resultBuild struct {
 // Data and public verification key bytes may be borrowed by the result.
 func ReadWhole(ctx context.Context, data []byte, capacity ReadCapacity, inputs ReadInputs) (ReadResult, WorkSpent, error) {
 	work := newWork(ctx, capacity)
-	result, _, err := readWhole(ctx, data, capacity, inputs, &work)
+	result, _, err := readWhole(ctx, data, capacity, inputs, &work, availableEncoder())
 	return result, work.spent, err
 }
 
 // readWhole shares the same two credits when P9 independently reads its candidate.
-func readWhole(ctx context.Context, data []byte, capacity ReadCapacity, inputs ReadInputs, work *wireSignatureBudget) (ReadResult, *resultBuild, error) {
+func readWhole(ctx context.Context, data []byte, capacity ReadCapacity, inputs ReadInputs, work *wireSignatureBudget, encoder storageEncoder) (ReadResult, *resultBuild, error) {
 	if capacity.Access != 0 && capacity.Access != AccessWhole {
 		return ReadResult{}, nil, errors.New("whole read requires whole access")
 	}
@@ -61,8 +62,8 @@ func readWhole(ctx context.Context, data []byte, capacity ReadCapacity, inputs R
 			return ReadResult{}, nil, fmt.Errorf("unsupported profile %d with %d checks", claim.Profile, claim.Checks)
 		}
 	}
-	if err := inputs.checkEncoder(); err != nil {
-		return ReadResult{}, nil, err
+	if inputs.HoldsReferenceEncoder && encoder == nil {
+		return ReadResult{}, nil, ErrReferenceEncoderUnavailable
 	}
 
 	keys, err := work.admitInputs(capacity, inputs)
@@ -81,7 +82,7 @@ func readWhole(ctx context.Context, data []byte, capacity ReadCapacity, inputs R
 	if work.stopped != nil {
 		return ReadResult{}, nil, work.stopped
 	}
-	b := resultBuild{wire: wire, capacity: capacity, inputs: inputs, registry: max(1, capacity.RegistryVersion),
+	b := resultBuild{encoder: encoder, wire: wire, capacity: capacity, inputs: inputs, registry: max(1, capacity.RegistryVersion),
 		work: work, keys: keys, payloads: &payloads, failedOpenings: make(map[[32]byte]int),
 		past: newPastCount(capacity.DecodedBytesPerRead)}
 	readers := ReadersSecondOnly
@@ -95,8 +96,8 @@ func readWhole(ctx context.Context, data []byte, capacity ReadCapacity, inputs R
 			}
 		}
 	}
-	if stop := b.finishWhole(); stop != nil {
-		return ReadResult{}, nil, stop
+	if err := b.finishWhole(); err != nil {
+		return ReadResult{}, nil, err
 	}
 	result := ReadResult{
 		Readers: readers, RegistryVersion: b.registry, Profiles: canonicalProfiles(inputs.Profiles),

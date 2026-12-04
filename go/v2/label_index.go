@@ -36,7 +36,7 @@ func (b *resultBuild) closingIndex(ordinal int) *closingClaim {
 	if checked[last] == nil {
 		return nil
 	}
-	opaque := b.content().segments[ordinal].opaque
+	opaque := b.content.segments[ordinal].opaque
 	for position := range last {
 		if item := s.Items[position]; item.Frame != nil && !item.Frame.Transparent {
 			if _, isOpaque := opaque[position]; isOpaque {
@@ -116,7 +116,7 @@ func (b *resultBuild) checkClosingIndex(ordinal int, fold *contentFold, run *lab
 	if !sameDigest(closing.digest, run.digest) {
 		reasons = append(reasons, ReasonIndexDigest)
 	}
-	content := b.content()
+	content := b.content
 	for _, reason := range reasons {
 		found := contentFinding{ordinal, Finding{
 			Code: FindingIndexClaimFailed, Reason: reason, Position: uintPointer(uint64(closing.position)),

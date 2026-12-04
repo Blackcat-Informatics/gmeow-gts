@@ -13,4 +13,4 @@ func referenceEncoderHeld() bool { return false }
 
 // referenceCompress is never called in a build that does not hold the reference
 // encoder.
-func referenceCompress([]byte) []byte { return nil }
+func referenceCompress([]byte) ([]byte, error) { return nil, ErrReferenceEncoderUnavailable }

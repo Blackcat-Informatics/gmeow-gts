@@ -15,7 +15,7 @@ import "slices"
 // contentFindingsAt lists the findings of the content fold that stand at the given
 // segment (-1 for the file) and position (-1 for none).
 func (b *resultBuild) contentFindingsAt(segment, position int) []Finding {
-	return slices.Concat(b.content().placed()[[2]int{segment, position}], b.profileFindingsAt(segment, position))
+	return slices.Concat(b.content.placed()[[2]int{segment, position}], b.profileFindingsAt(segment, position))
 }
 
 // fileFindings are the findings of the content fold that stand in the file.

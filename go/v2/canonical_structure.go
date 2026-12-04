@@ -480,7 +480,7 @@ func countedFinding(f Finding) bool {
 // length, or the bytes of a present blob are not held.
 func (b *resultBuild) canonicalStructure(index int, own *contentFold, labellingSucceeded bool) (diff *canonicalDifference, exceedsCapacity bool) {
 	s := b.wire.Segments[index]
-	content := b.content()
+	content := b.content
 	rebuilt := content.blobs[index]
 	for _, item := range s.Items {
 		if item.Frame != nil && payloadRefused(item.Frame) {

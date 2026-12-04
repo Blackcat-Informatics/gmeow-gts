@@ -125,15 +125,6 @@ func (c *contentRead) placed() map[[2]int][]Finding {
 	return c.byPlace
 }
 
-// content reads the content of the file once.
-func (b *resultBuild) content() *contentRead {
-	if b.contentDone == nil {
-		b.contentDone = b.readContent()
-		b.describe(b.contentDone.findings)
-	}
-	return b.contentDone
-}
-
 // describe gives the findings of the content fold what their step of P2 section 5.2
 // states beyond the position: the bytes of the item at the position of a malformed
 // value, a damaged blob or a refused total, and the frame type that a finding about an unsupported
@@ -187,13 +178,13 @@ func (b *resultBuild) scanCommits(ordinal int) (last int, candidates []candidate
 }
 
 // readContent folds the content of every readable segment, then of the file.
-func (b *resultBuild) readContent() *contentRead {
+func (b *resultBuild) readContent() error {
 	wire := b.wire
 	out := &contentRead{
 		segments: make(map[int]*segmentContent), blobs: make(map[int]*blobSegment),
 		lastCommits: make(map[int]int), own: make(map[int]*contentFold),
 	}
-	b.contentDone = out
+	b.content = out
 	formed := &formedBudget{limit: b.capacity.FormedBytesPerRead}
 	reader := &contentReader{
 		build: b, content: out, blobRead: newBlobRead(b.capacity.RebuiltBytesPerRead),
@@ -227,9 +218,9 @@ func (b *resultBuild) readContent() *contentRead {
 		if b.capacity.Access == AccessForward {
 			endsBrokenLink = 0
 		}
-		content := b.readSegmentContent(ordinal, formed, endsBrokenLink, &out.findings)
-		if b.work.stopped != nil {
-			return out
+		content, err := b.readSegmentContent(ordinal, formed, endsBrokenLink, &out.findings)
+		if err != nil {
+			return err
 		}
 		b.judgeMemberIndexes(ordinal, content, &out.findings)
 		out.segments[ordinal] = content
@@ -269,22 +260,26 @@ func (b *resultBuild) readContent() *contentRead {
 		}
 		if b.suppressedFold() == 0 {
 			if !b.work.boundary() {
-				return out
+				return b.work.stopped
 			}
-			reader.ownFold(ordinal, findingsAt)
-			b.labels.own[ordinal] = b.labelContent(out.own[ordinal], ordinal, StageOwnFoldLabelling)
-			if b.work.stopped != nil {
-				return out
+			if err := reader.ownFold(ordinal, findingsAt); err != nil {
+				return err
+			}
+			b.labels.own[ordinal], err = b.labelContent(out.own[ordinal], ordinal, StageOwnFoldLabelling)
+			if err != nil {
+				return err
 			}
 		}
 	}
 	out.formed, out.rebuilt, out.weight = formed.used, reader.blobRead.budget.total, reader.labelling.usedWeight
 	if len(wire.Segments) == 0 || b.suppressedFold() != 0 {
-		return out
+		return nil
 	}
-	reader.foldFile(candidateStates)
+	if err := reader.foldFile(candidateStates); err != nil {
+		return err
+	}
 	out.formed, out.rebuilt, out.weight = formed.used, reader.blobRead.budget.total, reader.labelling.usedWeight
-	return out
+	return nil
 }
 
 // runStarts is the first file ordinal of the run of each segment, or -1 when the run is
@@ -521,7 +516,7 @@ func (b *resultBuild) kindOfFrame(item Item) uint64 {
 }
 
 // foldFile folds the graph, the blobs and the records of every readable segment.
-func (r *contentReader) foldFile(candidateStates map[Digest][]statePrefix) {
+func (r *contentReader) foldFile(candidateStates map[Digest][]statePrefix) error {
 	out := r.content
 	ordinals := make([]int, 0, len(out.segments))
 	for ordinal := range out.segments {
@@ -567,12 +562,13 @@ func (r *contentReader) foldFile(candidateStates map[Digest][]statePrefix) {
 		out.findings = append(out.findings, r.build.frameFinding(note.location.segment, note.location.position, note.code, note.reason))
 	}
 	out.file = &contentFold{graph: graph, blobs: blobs, records: folded, declarations: declarations, size: size}
-	if admitted {
-		r.label(out.file, -1)
-	}
 	for _, identifier := range order {
 		out.states = append(out.states, *states[identifier])
 	}
+	if admitted {
+		return r.label(out.file, -1)
+	}
+	return nil
 }
 
 // foldState folds the graph state that the prefix ends, or returns nil when a refused
@@ -618,20 +614,22 @@ func fileFinding(code FindingCode, reason FindingReason) contentFinding {
 
 // label builds the labelled set of a fold whose size is admitted and states the refusal
 // of a fold that it refuses, in the findings of segment (-1 for the file).
-func (r *contentReader) label(fold *contentFold, segment int) {
-	fold.labelled, fold.refusal = r.labelling.labelledSetOf(fold, fold.size)
+func (r *contentReader) label(fold *contentFold, segment int) error {
+	var err error
+	fold.labelled, fold.refusal, err = r.labelling.labelledSetOf(fold, fold.size)
 	if fold.refusal != 0 {
 		r.content.findings = append(r.content.findings, contentFinding{segment, Finding{
 			Code: FindingLabellingRefused, Reason: fold.refusal,
 		}})
 	}
+	return err
 }
 
 // ownFold folds the content of segment ordinal alone, as the segment would stand in a
 // file of its own, and builds its labelled set (python/src/gts/v2/content.py,
 // `_own_labelling`). findingsAt is the number of findings of the content read before
 // the segment.
-func (r *contentReader) ownFold(ordinal, findingsAt int) {
+func (r *contentReader) ownFold(ordinal, findingsAt int) error {
 	out := r.content
 	content, rebuilt := out.segments[ordinal], out.blobs[ordinal]
 	claimed := canonicalClaimed(r.build.wire.Segments[ordinal])
@@ -643,7 +641,7 @@ func (r *contentReader) ownFold(ordinal, findingsAt int) {
 			Code: FindingLabellingRefused, Reason: ReasonRefusalSize,
 		}})
 		if !claimed {
-			return
+			return nil
 		}
 	}
 	var own []contentFinding
@@ -656,7 +654,9 @@ func (r *contentReader) ownFold(ordinal, findingsAt int) {
 	records := foldRecords(content.records, r.recordScope(graph.dictionaries, blobs, nil), graph.pool, graph.lines.lines, nil, false)
 	fold := &contentFold{graph: graph, blobs: blobs, records: records, declarations: rebuilt.declarations, size: size}
 	if admitted {
-		r.label(fold, ordinal)
+		if err := r.label(fold, ordinal); err != nil {
+			return err
+		}
 	}
 	if claimed {
 		own = append(own, out.findings[findingsAt:]...)
@@ -666,4 +666,5 @@ func (r *contentReader) ownFold(ordinal, findingsAt int) {
 		fold.findings = own
 	}
 	out.own[ordinal] = fold
+	return nil
 }

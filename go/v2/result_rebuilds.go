@@ -8,7 +8,7 @@ package v2
 // a recipe or value member of a pack or of an opened sealed pack), in the order of
 // the charges; empty for every other frame and for a frame that is not folded.
 func (b *resultBuild) rebuilds(index, position int) []RebuildResult {
-	blobs := b.content().blobs[index]
+	blobs := b.content.blobs[index]
 	if blobs == nil {
 		return nil
 	}

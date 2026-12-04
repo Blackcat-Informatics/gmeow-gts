@@ -5,6 +5,7 @@ package v2
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"slices"
 	"unicode/utf8"
@@ -203,7 +204,7 @@ func (g *legacyGroup) finish() legacyValue {
 
 // decodeLegacyItem reads one item that spans exactly data[offset:end], a range that
 // itemEnd delimited (python `decode_legacy_item`).
-func decodeLegacyItem(data []byte, offset, end int) legacyItem {
+func decodeLegacyItem(data []byte, offset, end int) (legacyItem, error) {
 	position := offset
 	var groups []*legacyGroup
 	for position < end {
@@ -247,7 +248,7 @@ func decodeLegacyItem(data []byte, offset, end int) legacyItem {
 		}
 		for {
 			if len(groups) == 0 {
-				return legacyItem{offset, end, value}
+				return legacyItem{offset, end, value}, nil
 			}
 			parent := groups[len(groups)-1]
 			parent.children = append(parent.children, value)
@@ -262,7 +263,7 @@ func decodeLegacyItem(data []byte, offset, end int) legacyItem {
 			groups = groups[:len(groups)-1]
 		}
 	}
-	panic("v2: a complete CBOR item did not produce a value")
+	return legacyItem{}, fmt.Errorf("gts v2: delimited CBOR item at offsets %d to %d has no value", offset, end)
 }
 
 // floatForm is the way an encoding writes a float: floatKey always as binary64, floatWide

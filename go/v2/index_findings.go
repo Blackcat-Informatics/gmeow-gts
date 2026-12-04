@@ -15,9 +15,6 @@ func indexFinding(position int, reason FindingReason) stepFinding {
 // grammar of P5 section 4.1, by position (python/src/gts/v2/content.py,
 // `checked_indexes`). The grammar of a frame after the fold stopped is the lenient one
 // of an index written for a later registry version.
-//
-// TODO(B2): an index frame inside a sealed frame stands in the segment as its inner
-// frame (P8 section 6.7); the sealed content port supplies those frames.
 func (b *resultBuild) checkedIndexes(index int) map[int]*indexPayload {
 	s := b.wire.Segments[index]
 	if b.sealedSegment(s) {
@@ -25,7 +22,7 @@ func (b *resultBuild) checkedIndexes(index int) map[int]*indexPayload {
 		return nil
 	}
 	stopAt := -1
-	for _, found := range b.content().findings {
+	for _, found := range b.content.findings {
 		if found.segment == index && found.Code == FindingUnsupportedCritical && found.Position != nil {
 			if at := int(*found.Position); stopAt < 0 || at < stopAt {
 				stopAt = at
@@ -55,18 +52,13 @@ func (b *resultBuild) checkedIndexes(index int) map[int]*indexPayload {
 // states about the frames before it, by position (python/src/gts/v2/index.py,
 // `check_prefix_claims`): the head and count, the range root, the frame-type runs and
 // graph directory, and the pack members.
-//
-// TODO(B2): the claims of the closing index about the statistics and the content
-// digest of the fold of the segment (`index_directory` for the statistics,
-// `index_digest`) need the labelled fold; the sealed member index claim
-// (`sealed_members`, P8 section 8.3) needs the opened sealed frames.
 func (b *resultBuild) prefixClaimFindings(index int) map[int][]stepFinding {
 	indexes := b.checkedIndexes(index)
 	if len(indexes) == 0 {
 		return nil
 	}
 	s := b.wire.Segments[index]
-	content := b.content().segments[index]
+	content := b.content.segments[index]
 	rows := make(map[int][]sourceRow)
 	for _, graph := range content.graph {
 		if graph.frame.rows != nil {

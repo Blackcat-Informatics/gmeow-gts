@@ -25,7 +25,7 @@ type blankOrigin struct {
 func (b *resultBuild) blankOrigins(ordinal int, fold *contentFold) []blankOrigin {
 	var out []blankOrigin
 	dictionary := fold.graph.dictionaries[ordinal]
-	for _, event := range b.content().segments[ordinal].graph {
+	for _, event := range b.content.segments[ordinal].graph {
 		batch := event.frame.terms
 		if batch == nil {
 			continue
@@ -231,7 +231,7 @@ func (m *imageMap) preservesFold(fold *contentFold) bool {
 
 // labellingDifference judges the stored labels of the own fold against the positions
 // that its labelling gave (`_label_difference`).
-func (b *resultBuild) labellingDifference(ordinal int, fold *contentFold, run *labelRun) *canonicalDifference {
+func (b *resultBuild) labellingDifference(ordinal int, fold *contentFold, run *labelRun) (*canonicalDifference, error) {
 	pool := fold.graph.pool
 	refs := make([]int, 0, len(run.blanks))
 	for ref := range run.blanks {
@@ -261,7 +261,7 @@ func (b *resultBuild) labellingDifference(ordinal int, fold *contentFold, run *l
 		}
 	}
 	if len(moved) == 0 {
-		return nil
+		return nil, nil
 	}
 	defined := make(map[int]int, len(images))
 	for ref, image := range images {
@@ -270,12 +270,12 @@ func (b *resultBuild) labellingDifference(ordinal int, fold *contentFold, run *l
 		}
 	}
 	if len(defined) == len(images) && newImageMap(pool, fold.records.ground, defined).preservesFold(fold) {
-		return nil
+		return nil, nil
 	}
 	for _, origin := range b.blankOrigins(ordinal, fold) {
 		if moved[origin.term] {
-			return &canonicalDifference{position: origin.position, check: CheckLabelling}
+			return &canonicalDifference{position: origin.position, check: CheckLabelling}, nil
 		}
 	}
-	panic("v2: the canonical labelling check needs the blank origins of the own fold")
+	return nil, fmt.Errorf("gts v2: missing blank origin for canonical labelling of segment %d", ordinal)
 }

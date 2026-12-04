@@ -43,7 +43,7 @@ func (b *resultBuild) visibility() Visibility {
 			}
 			continue
 		}
-		content := b.content().segments[ordinal]
+		content := b.content.segments[ordinal]
 		folded := make(map[int]struct{}, len(content.records))
 		for _, record := range content.records {
 			folded[record.location.position] = struct{}{}

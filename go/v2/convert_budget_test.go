@@ -14,9 +14,8 @@ import (
 	"testing"
 )
 
-// The P9 example spends 24731 units on the source, replays that ledger at
-// compaction, then spends 74178 verifying the newly encoded candidate.
-func TestConversionCreditIncludesCandidateRead(t *testing.T) {
+func conversionExample(t *testing.T) ([]byte, string) {
+	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "vectors", "v2", "P9", "convert__example-9-1.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -39,6 +38,13 @@ func TestConversionCreditIncludesCandidateRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return source, fixture.Proof
+}
+
+// The P9 example spends 24731 units on the source, replays that ledger at
+// compaction, then spends 74178 verifying the newly encoded candidate.
+func TestConversionCreditIncludesCandidateRead(t *testing.T) {
+	source, proof := conversionExample(t)
 	for _, c := range []struct{ credit, stage uint64 }{{24730, 7}, {24731, 8}, {49461, 8}, {49462, 7}, {123639, 7}, {123640, 0}} {
 		capacity := DefaultReadCapacity()
 		capacity.RegistryVersion, capacity.LabellingUnits = 2, c.credit
@@ -48,7 +54,7 @@ func TestConversionCreditIncludesCandidateRead(t *testing.T) {
 			if !errors.As(err, &stopped) || stopped.Stage != c.stage || !reflect.DeepEqual(got, Conversion{}) {
 				t.Fatalf("credit %d: expected stop at %d, got stop %v, conversion stop %v", c.credit, c.stage, err, got.Stopped)
 			}
-		} else if err != nil || got.Stopped != nil || hex.EncodeToString(got.Proof.Encode()) != fixture.Proof || spent.Labelling != c.credit {
+		} else if err != nil || got.Stopped != nil || hex.EncodeToString(got.Proof.Encode()) != proof || spent.Labelling != c.credit {
 			t.Fatalf("exact credit: %+v %v, proof %x, spent %+v", got.Stopped, err, got.Proof.Encode(), spent)
 		}
 	}

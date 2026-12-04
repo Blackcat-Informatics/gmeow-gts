@@ -5,6 +5,7 @@ package v2
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 
 	"go.blackcatinformatics.ca/gts/v2/labelling"
@@ -529,12 +530,12 @@ func (l *labellingBudget) admitsSize(size uint64) bool { return size <= l.labell
 // labelledSetOf builds the labelled set of a fold of the given size. When the fold is
 // refused it returns the reason: refusal_size, refusal_weight, refusal_term_node or
 // refusal_width. A fold that is admitted adds its weight to the total of the read.
-func (l *labellingBudget) labelledSetOf(fold *contentFold, size uint64) (*labelledSet, FindingReason) {
+func (l *labellingBudget) labelledSetOf(fold *contentFold, size uint64) (*labelledSet, FindingReason, error) {
 	if !l.admitsSize(size) {
-		return nil, ReasonRefusalSize
+		return nil, ReasonRefusalSize, nil
 	}
 	if l.weightRefused {
-		return nil, ReasonRefusalWeight
+		return nil, ReasonRefusalWeight, nil
 	}
 	terms := newFoldTerms(fold.graph.pool)
 	bodies := recordBodies(fold.records, fold.blobs, fold.graph.values)
@@ -552,15 +553,18 @@ func (l *labellingBudget) labelledSetOf(fold *contentFold, size uint64) (*labell
 	weight += terms.nestedWeight()
 	if l.usedWeight+weight > l.labelledBytes {
 		l.weightRefused = true
-		return nil, ReasonRefusalWeight
+		return nil, ReasonRefusalWeight, nil
 	}
 	l.usedWeight += weight
 	lowered, err := terms.lower()
+	if errors.Is(err, errTermNode) {
+		return nil, ReasonRefusalTermNode, nil
+	}
 	if err != nil {
-		return nil, ReasonRefusalTermNode
+		return nil, 0, fmt.Errorf("gts v2: lower terms for L1: %w", err)
 	}
 	if fold.graph.lines.widthRefused {
-		return nil, ReasonRefusalWidth
+		return nil, ReasonRefusalWidth, nil
 	}
 	lines := make([]labelling.Line, 0, len(fold.graph.lines.lines)+len(bodies))
 	for _, row := range fold.graph.lines.lines {
@@ -578,14 +582,14 @@ func (l *labellingBudget) labelledSetOf(fold *contentFold, size uint64) (*labell
 	if err != nil {
 		var refused *labelling.Refused
 		if errors.As(err, &refused) && refused.Kind == "width" {
-			return nil, ReasonRefusalWidth
+			return nil, ReasonRefusalWidth, nil
 		}
-		panic("v2: the labelled set of a fold is not well formed for L1: " + err.Error())
+		return nil, 0, fmt.Errorf("gts v2: invalid L1 input for fold: %w", err)
 	}
 	return &labelledSet{
 		Input: input, BlankSources: terms.blankSources, NodeSources: terms.nodeSources,
 		Held: fold.graph.lines.heldRows || fold.records.held(),
-	}, 0
+	}, 0, nil
 }
 
 func bodyLines(bodies []recordBody, terms *foldTerms) []labelling.Line {

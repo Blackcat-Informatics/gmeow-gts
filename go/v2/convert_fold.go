@@ -445,20 +445,24 @@ func sourceDigest(data []byte) [32]byte {
 
 // foldSource compares two source reads before it judges the ordered item observations
 // (P9 section 8.3).
-func foldSource(read func() []byte, capacity ReadCapacity) (*foldedSource, *ConversionStop) {
+func foldSource(read func() []byte, capacity ReadCapacity) (*foldedSource, *ConversionStop, error) {
 	first := read()
 	digest := sourceDigest(first)
 	ranges := sourceBoundaries(first)
 	second := read()
 	if digest != sourceDigest(second) {
-		return nil, &ConversionStop{SourceNotDeterministic, 0}
+		return nil, &ConversionStop{SourceNotDeterministic, 0}, nil
 	}
 	if !slices.Equal(ranges, sourceBoundaries(second)) {
-		return nil, &ConversionStop{SourceNotDeterministic, 0}
+		return nil, &ConversionStop{SourceNotDeterministic, 0}, nil
 	}
 	fold := newSourceFold()
 	complete := true
-	for _, item := range readSourceItems(second, capacity) {
+	items, err := readSourceItems(second, capacity)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, item := range items {
 		offset := item.boundary.offset
 		if item.exceedsCapacity {
 			fold.note(offset, 0)
@@ -475,5 +479,6 @@ func foldSource(read func() []byte, capacity ReadCapacity) (*foldedSource, *Conv
 		}
 	}
 	fold.finishSegment(complete)
-	return fold.result(digest, complete)
+	result, stop := fold.result(digest, complete)
+	return result, stop, nil
 }

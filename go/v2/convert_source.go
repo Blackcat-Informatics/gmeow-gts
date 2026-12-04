@@ -343,7 +343,10 @@ func sourcePayload(data []byte, start int, envelope legacyValue, frame map[strin
 	if reason != "" {
 		return legacyValue{}, len(decoded), rulePayloadShape, nil
 	}
-	item := decodeLegacyItem(decoded, 0, end)
+	item, err := decodeLegacyItem(decoded, 0, end)
+	if err != nil {
+		return legacyValue{}, 0, 0, err
+	}
 	if end == len(decoded) && plainPayloadShape(kind, item.value, true) {
 		return item.value, len(decoded), ruleNone, nil
 	}
@@ -358,10 +361,10 @@ var legacyKinds = map[string]struct{}{
 
 // readSourceItems lists the bounded P9 item observations of the source, ending at the
 // first item that exceeds the capacity.
-func readSourceItems(data []byte, capacity ReadCapacity) []sourceItem {
+func readSourceItems(data []byte, capacity ReadCapacity) ([]sourceItem, error) {
 	var out []sourceItem
 	if len(data) == 0 {
-		return []sourceItem{{boundary: sourceBoundary{}, rule: ruleHeader}}
+		return []sourceItem{{boundary: sourceBoundary{}, rule: ruleHeader}}, nil
 	}
 	codecs := map[uint64]legacyCodec{}
 	var previous []byte
@@ -370,12 +373,16 @@ func readSourceItems(data []byte, capacity ReadCapacity) []sourceItem {
 	for index, boundary := range sourceBoundaries(data) {
 		start, end := boundary.offset, boundary.end
 		if uint64(index) >= capacity.ItemsPerRead || uint64(end-start) > capacity.StoredBytesPerFrame {
-			return append(out, sourceItem{boundary: boundary, exceedsCapacity: true})
+			return append(out, sourceItem{boundary: boundary, exceedsCapacity: true}), nil
 		}
 		if boundary.rule != 0 {
-			return append(out, sourceItem{boundary: boundary, rule: boundary.rule})
+			return append(out, sourceItem{boundary: boundary, rule: boundary.rule}), nil
 		}
-		item := decodeLegacyItem(data, start, end).value
+		decoded, err := decodeLegacyItem(data, start, end)
+		if err != nil {
+			return nil, err
+		}
+		item := decoded.value
 		raw := item
 		tagged := item.kind == lvTag
 		if tagged {
@@ -420,11 +427,14 @@ func readSourceItems(data []byte, capacity ReadCapacity) []sourceItem {
 		}
 		payload, size, rule, err := sourcePayload(data, start, raw, fields, string(kind.data), codecs, int(min(capacity.DecodedBytesPerFrame, 1<<62)))
 		if errors.Is(err, errPayloadLimit) {
-			return append(out, sourceItem{boundary: boundary, exceedsCapacity: true})
+			return append(out, sourceItem{boundary: boundary, exceedsCapacity: true}), nil
+		}
+		if err != nil {
+			return nil, err
 		}
 		decodedTotal += uint64(size)
 		if decodedTotal > capacity.DecodedBytesPerRead {
-			return append(out, sourceItem{boundary: boundary, exceedsCapacity: true})
+			return append(out, sourceItem{boundary: boundary, exceedsCapacity: true}), nil
 		}
 		idHolds := sourceIDMatches(raw, false)
 		_, known := legacyKinds[string(kind.data)]
@@ -446,7 +456,7 @@ func readSourceItems(data []byte, capacity ReadCapacity) []sourceItem {
 			decodedSize: size, rule: rule, idHolds: idHolds,
 		})
 	}
-	return out
+	return out, nil
 }
 
 // dictionaryOf is the dct field of a header, or the empty map.

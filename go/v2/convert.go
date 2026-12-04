@@ -71,7 +71,7 @@ func ConvertReads(ctx context.Context, read func() []byte, capacity ReadCapacity
 	if !work.boundary() {
 		return Conversion{}, work.spent, work.stopped
 	}
-	converted, stopped, err := convertWith(ctx, read, capacity, &work)
+	converted, stopped, err := convertWith(ctx, read, capacity, &work, availableEncoder())
 	if stopped != nil {
 		return Conversion{}, work.spent, stopped
 	}
@@ -116,10 +116,10 @@ func sourceFoldedSize(source *foldedSource) uint64 {
 }
 
 // prepareConversion reads, labels and compacts the source (P9 section 6, steps 1 to 3).
-func prepareConversion(read func() []byte, capacity ReadCapacity, work *wireSignatureBudget) (*converterCandidate, *ConversionStop, *ReadStopped, error) {
-	source, stop := foldSource(read, capacity)
-	if stop != nil {
-		return nil, stop, nil, nil
+func prepareConversion(read func() []byte, capacity ReadCapacity, work *wireSignatureBudget, encoder storageEncoder) (*converterCandidate, *ConversionStop, *ReadStopped, error) {
+	source, stop, err := foldSource(read, capacity)
+	if err != nil || stop != nil {
+		return nil, stop, nil, err
 	}
 	fold := &contentFold{
 		graph:        &graphResult{pool: source.pool, lines: source.lines, values: source.values},
@@ -129,16 +129,22 @@ func prepareConversion(read func() []byte, capacity ReadCapacity, work *wireSign
 		size:         sourceFoldedSize(source),
 	}
 	budget := &labellingBudget{labelledLines: capacity.LabelledLines, labelledBytes: capacity.LabelledBytesPerRead}
-	labelled, reason := budget.labelledSetOf(fold, fold.size)
+	labelled, reason, err := budget.labelledSetOf(fold, fold.size)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	if reason != 0 {
 		return nil, &ConversionStop{SourceExceedsCapacity, 0}, nil, nil
 	}
 	fold.labelled = labelled
 	build := &resultBuild{work: work}
-	run, reason, stopped := build.labelFold(fold, StageConverterLabelling, nil)
+	run, reason, err := build.labelFold(fold, StageConverterLabelling, nil)
 	switch {
-	case stopped != nil:
-		return nil, nil, stopped, nil
+	case err != nil:
+		if stopped := stopOf(err); stopped != nil {
+			return nil, nil, stopped, nil
+		}
+		return nil, nil, nil, err
 	case reason != 0:
 		return nil, &ConversionStop{SourceExceedsCapacity, 0}, nil, nil
 	}
@@ -167,7 +173,11 @@ func prepareConversion(read func() []byte, capacity ReadCapacity, work *wireSign
 	if run.digest == nil {
 		return nil, nil, nil, errors.New("gts v2: a compacted fold lacks its content digest")
 	}
-	return &converterCandidate{file: plan.file(), expected: *run.digest, source: source}, nil, nil, nil
+	file, err := plan.file(encoder)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return &converterCandidate{file: file, expected: *run.digest, source: source}, nil, nil, nil
 }
 
 // resultSegment is what step 4 of P9 section 6 needs of a segment of the result read.
@@ -297,7 +307,7 @@ func segmentIntact(b *resultBuild, result SegmentResult, ordinal int) bool {
 // readCandidate reads the candidate independently with the converter's capacity and the
 // shared work budget, and projects the observations that result admission needs.
 func readCandidate(ctx context.Context, file []byte, capacity ReadCapacity, work *wireSignatureBudget) (resultRead, *ReadStopped, error) {
-	result, b, err := readWhole(ctx, file, capacity, ReadInputs{}, work)
+	result, b, err := readWhole(ctx, file, capacity, ReadInputs{}, work, nil)
 	if work.stopped != nil {
 		return resultRead{}, work.stopped, nil
 	}
@@ -339,8 +349,8 @@ func readCandidate(ctx context.Context, file []byte, capacity ReadCapacity, work
 }
 
 // convertWith runs P9 conversion with the whole result read at the same capacity.
-func convertWith(ctx context.Context, read func() []byte, capacity ReadCapacity, work *wireSignatureBudget) (Conversion, *ReadStopped, error) {
-	candidate, stop, stopped, err := prepareConversion(read, capacity, work)
+func convertWith(ctx context.Context, read func() []byte, capacity ReadCapacity, work *wireSignatureBudget, encoder storageEncoder) (Conversion, *ReadStopped, error) {
+	candidate, stop, stopped, err := prepareConversion(read, capacity, work, encoder)
 	switch {
 	case stopped != nil || err != nil:
 		return Conversion{}, stopped, err
@@ -362,7 +372,7 @@ func convertWith(ctx context.Context, read func() []byte, capacity ReadCapacity,
 		return Conversion{Stopped: stop}, nil, nil
 	}
 	return Conversion{
-		File: candidate.file, ReferenceStorage: referenceEncoderHeld(),
+		File: candidate.file, ReferenceStorage: encoder != nil,
 		Proof: ConversionProof{
 			SourceBytes: source.digest, Content: candidate.expected,
 			SourceSegments: uint64(source.segments), SourceSignatures: uint64(source.signatures),

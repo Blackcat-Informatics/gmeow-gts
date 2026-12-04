@@ -31,12 +31,16 @@ var noSignatures = []byte{0x80}
 const compressionFloor = 64
 
 // canonicalStoredFrame writes one frame with the storage choice for its decoded payload.
-func canonicalStoredFrame(fields [][]byte, decoded, signatures []byte) []byte {
+func canonicalStoredFrame(fields [][]byte, decoded, signatures []byte, encode storageEncoder) ([]byte, error) {
 	out := []byte{0x8b, 0x02}
 	for _, field := range fields[:6] {
 		out = append(out, field...)
 	}
-	if compressed := compressedPayload(decoded); compressed != nil {
+	compressed, err := compressedPayload(decoded, encode)
+	if err != nil {
+		return nil, err
+	}
+	if compressed != nil {
 		sum := blake3.NewDeriveKey("gts2 stored")
 		_, _ = sum.Write([]byte{0x81, 0x01})
 		_, _ = sum.Write(compressed)
@@ -48,20 +52,23 @@ func canonicalStoredFrame(fields [][]byte, decoded, signatures []byte) []byte {
 		out = appendByteString(out, decoded)
 	}
 	out = append(out, fields[8]...)
-	return append(out, signatures...)
+	return append(out, signatures...), nil
 }
 
 // compressedPayload is the compressed form that the storage choice admits for a decoded
 // payload, or nil when it stores the payload plain.
-func compressedPayload(decoded []byte) []byte {
-	if len(decoded) < compressionFloor {
-		return nil
+func compressedPayload(decoded []byte, encode storageEncoder) ([]byte, error) {
+	if encode == nil || len(decoded) < compressionFloor {
+		return nil, nil
 	}
-	encoded := referenceCompress(decoded)
-	if encoded != nil && len(encoded)+16 < len(decoded) && bytes.HasPrefix(encoded, zstdHeader(uint64(len(decoded)))) {
-		return encoded
+	encoded, err := encode(decoded)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if len(encoded)+16 < len(decoded) && bytes.HasPrefix(encoded, zstdHeader(uint64(len(decoded)))) {
+		return encoded, nil
+	}
+	return nil, nil
 }
 
 // storageShardLength is the length of a shard of a span (P5 section 6.4).
@@ -193,21 +200,21 @@ func placeParity(items [][]byte, anchors []Digest, opener Digest, closing int) (
 // item and the locator. The last commit frame keeps its stored signatures and every other
 // frame has an empty list. A frame whose payload is not verified has no decoded payload
 // to encode, so the level does not hold. The reader holds the reference encoder.
-func (b *resultBuild) storageLevel(ordinal int) bool {
-	canonical := b.storageBytes(ordinal)
-	if canonical == nil {
-		return false
+func (b *resultBuild) storageLevel(ordinal int) (bool, error) {
+	canonical, err := b.storageBytes(ordinal)
+	if err != nil || canonical == nil {
+		return false, err
 	}
 	s := b.wire.Segments[ordinal]
 	last := s.Items[len(s.Items)-1]
-	return bytes.Equal(b.wire.data[s.Items[0].Offset:last.End], canonical)
+	return bytes.Equal(b.wire.data[s.Items[0].Offset:last.End], canonical), nil
 }
 
 // storageBytes is the canonical bytes of the segment, or nil when it has none.
-func (b *resultBuild) storageBytes(ordinal int) []byte {
+func (b *resultBuild) storageBytes(ordinal int) ([]byte, error) {
 	s := b.wire.Segments[ordinal]
 	if len(s.Items) == 0 || s.Items[0].Kind != HeaderItem || s.Opener.ID == nil {
-		return nil
+		return nil, nil
 	}
 	lastCommit := -1
 	for position, item := range s.Items {
@@ -226,17 +233,17 @@ func (b *resultBuild) storageBytes(ordinal int) []byte {
 			continue
 		case FrameItem:
 		default:
-			return nil
+			return nil, nil
 		}
 		frame := item.Frame
 		if frame == nil || !envelopeHolds(frame) {
-			return nil
+			return nil, nil
 		}
 		if b.kindOfFrame(item) == parityType {
 			continue
 		}
 		if frame.Payload.State != Verified || frame.Payload.Decoded == nil {
-			return nil
+			return nil, nil
 		}
 		if b.kindOfFrame(item) == indexType {
 			closing = len(items)
@@ -247,30 +254,34 @@ func (b *resultBuild) storageBytes(ordinal int) []byte {
 			fields = append(fields, values.next())
 		}
 		if len(fields) != 10 {
-			return nil
+			return nil, nil
 		}
 		signatures := noSignatures
 		if position == lastCommit {
 			signatures = fields[9]
 		}
-		items = append(items, canonicalStoredFrame(fields, frame.Payload.Decoded, signatures))
+		encoded, err := canonicalStoredFrame(fields, frame.Payload.Decoded, signatures, b.encoder)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, encoded)
 		anchor := frame.EffectiveID
 		if frame.StoredID != nil {
 			anchor = frame.StoredID
 		}
 		if anchor == nil {
-			return nil
+			return nil, nil
 		}
 		anchors = append(anchors, *anchor)
 	}
 	if closing < 0 {
-		return nil
+		return nil, nil
 	}
 	placed, index := placeParity(items, anchors, *s.Opener.ID, closing)
 	if index < 0 {
-		return nil
+		return nil, nil
 	}
-	return assembleFile(placed, index)
+	return assembleFile(placed, index), nil
 }
 
 // assembleFile appends the offsets item and the locator (step 15) to the placed items, the

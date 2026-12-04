@@ -18,7 +18,7 @@ import (
 func (b *resultBuild) indexDigests(ordinal int) map[int]*Digest {
 	s := b.wire.Segments[ordinal]
 	stopAt := -1
-	for _, found := range b.content().findings {
+	for _, found := range b.content.findings {
 		if found.segment == ordinal && found.Code == FindingUnsupportedCritical && found.Position != nil {
 			if at := int(*found.Position); stopAt < 0 || at < stopAt {
 				stopAt = at
@@ -46,12 +46,12 @@ func (b *resultBuild) indexDigests(ordinal int) map[int]*Digest {
 // canonicalOf judges the canonical claim of segment ordinal, whose own fold has been
 // labelled by run (nil when the labelling was refused or not made). It returns nil for a
 // segment that claims no canonical head.
-func (b *resultBuild) canonicalOf(ordinal int, fold *contentFold, run *labelRun) *canonicalOutcome {
+func (b *resultBuild) canonicalOf(ordinal int, fold *contentFold, run *labelRun) (*canonicalOutcome, error) {
 	s := b.wire.Segments[ordinal]
 	if !canonicalClaimed(s) {
-		return nil
+		return nil, nil
 	}
-	rebuilt := b.content().blobs[ordinal]
+	rebuilt := b.content.blobs[ordinal]
 	refusedPayloads := false
 	contentRefused := false
 	for _, item := range s.Items {
@@ -102,9 +102,13 @@ func (b *resultBuild) canonicalOf(ordinal int, fold *contentFold, run *labelRun)
 		result.Labelling = CheckState{Tag: CheckTagUnchecked, Reason: UncheckedLabellingRefused}
 	default:
 		if err := labelling.Replay(&labelMeter{work: b.work, stage: StageCanonicalCheck}, run.entries); err != nil {
-			return nil
+			return nil, err
 		}
-		labellingDifference = b.labellingDifference(ordinal, fold, run)
+		var err error
+		labellingDifference, err = b.labellingDifference(ordinal, fold, run)
+		if err != nil {
+			return nil, err
+		}
 		if indexDigest != nil && *indexDigest != Digest(run.result.Sequence.Digest) &&
 			(labellingDifference == nil || indexPosition < labellingDifference.position) {
 			labellingDifference = &canonicalDifference{position: indexPosition, check: CheckContentDigest}
@@ -125,9 +129,13 @@ func (b *resultBuild) canonicalOf(ordinal int, fold *contentFold, run *labelRun)
 	case !b.inputs.HoldsReferenceEncoder:
 		result.Storage = CheckState{Tag: CheckTagUnchecked, Reason: UncheckedEncoderNotHeld}
 	default:
-		result.Storage = checkState(!b.storageLevel(ordinal), false)
+		matches, err := b.storageLevel(ordinal)
+		if err != nil {
+			return nil, err
+		}
+		result.Storage = checkState(!matches, false)
 	}
-	return &canonicalOutcome{result}
+	return &canonicalOutcome{result}, nil
 }
 
 // checkState is a check_state: `unchecked` with exceeds_capacity, `failed` (the storage

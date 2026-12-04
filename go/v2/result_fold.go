@@ -8,7 +8,7 @@ package v2
 // that apply, otherwise `not_content` for a commit, index or parity frame and
 // otherwise `folded`.
 func (b *resultBuild) foldState(index, position int) FoldRecord {
-	if segment := b.content().segments[index]; segment != nil {
+	if segment := b.content.segments[index]; segment != nil {
 		if reason, opaque := segment.reasons[position]; opaque {
 			return FoldRecord{Tag: FoldTagOpaque, Reason: reason}
 		}
