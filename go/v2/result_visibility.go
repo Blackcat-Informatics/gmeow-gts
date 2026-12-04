@@ -87,6 +87,8 @@ func (b *resultBuild) passesEnvelopeTest(item Item) bool {
 	if classifyItem(body, true).Kind != FrameItem {
 		return false
 	}
-	fields := decodeFrame(body, true, 1, 0)
+	// With no readable opener, apply the permissive envelope test for a
+	// segment newer than the registry 1 framing grammar (P1 §2.7).
+	fields := decodeFrame(body, 2, 1, 0)
 	return envelopeHolds(&fields.Frame)
 }

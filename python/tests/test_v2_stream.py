@@ -15,6 +15,7 @@ from gts.v2.findings import FINDING_CODES
 from gts.v2.framing import item_end
 from gts.v2.parity import SPAN_LENGTH
 from gts.v2.read_result import ReadDeclaration, read_result
+from gts.v2.resync import RESYNC_PATTERN
 from gts.v2.sealed import SealingInput, SegmentKey
 from gts.v2.signatures import HeldKey
 from gts.v2.stream import StreamPoint, item_boundaries, stream_point
@@ -106,6 +107,7 @@ def test_keys_arrivals_wait_only_for_an_eligible_layout_check() -> None:
         ("stream-no-resume", ""),
         ("stream-not-run", ""),
         ("resync-stream-end-declared", ""),
+        ("resync-stream-undelimitable", "undelimitable"),
         ("resync-stream-prefix-bound", ""),
         ("resync-stream-prefix-bound", "below-bound"),
     ],
@@ -119,7 +121,7 @@ def test_forward_results_follow_prefix_recovery_and_rebuild_rules(
     data = (_VECTORS / case["input_file"]).read_bytes()
     capacity = ContentCapacity(**(case["capacity"] | {"access": Access.FORWARD}))
     boundaries = item_boundaries(data, capacity, registry_version=registry)
-    if fixture == "stream-no-resume":
+    if fixture == "stream-no-resume" or label == "below-bound":
         # Only the opener and the first frame precede the torn item.
         assert boundaries == (11, 114)
     for point in case["stream_points"]:
@@ -135,6 +137,36 @@ def test_forward_results_follow_prefix_recovery_and_rebuild_rules(
         assert result.listing == point["listing"]
         encoded = cbor2.dumps(result.read_result, canonical=True)
         assert hashlib.sha256(encoded).hexdigest() == point["result_sha256"]
+
+
+def test_continuing_an_in_flight_frame_keeps_the_embedded_opener_as_payload() -> None:
+    data = (
+        _VECTORS.parent / "P1/resync-limit-torn-signature-at-opener.bin"
+    ).read_bytes()
+    header_end = item_end(data)
+    frame_end = item_end(data, header_end)
+    marker_end = item_end(data, data.index(RESYNC_PATTERN))
+    capacity = ContentCapacity(access=Access.FORWARD)
+    declaration = ReadDeclaration(registry_version=1)
+
+    def point(prefix: bytes, *, end: bool = False) -> StreamPoint:
+        result = stream_point(
+            prefix, len(prefix), end=end, capacity=capacity, declaration=declaration
+        )
+        assert isinstance(result, StreamPoint)
+        return result
+
+    # A terminal projection recovers the embedded opener. Continuing the live input
+    # finishes the original signature frame, with one segment and one frame arrival.
+    prefix = data[:marker_end]
+    before = point(data[:header_end])
+    terminal = point(prefix, end=True)
+    assert len(terminal.read_result[6][1]) == 2
+    assert terminal.listing == before.listing
+    assert point(prefix) == before
+    complete = point(data[:frame_end])
+    assert len(complete.read_result[6][1]) == 1
+    assert complete.listing == [[8, 0, 1, 0, 1, [1]]]
 
 
 def test_oversized_successor_preserves_the_original_walk_and_charge_order() -> None:

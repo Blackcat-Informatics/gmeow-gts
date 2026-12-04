@@ -57,6 +57,7 @@ def item_boundaries(
         registry_version=registry_version,
         first_and_second=first_and_second,
         parity_recovery=False,
+        end_declared=False,
     )
     return _item_ends(wire)
 
@@ -111,7 +112,7 @@ def stream_point(
             sealing_input=sealing_input,
         )
         prefix = data[:at]
-        wire = admitted.wire(prefix)
+        wire = admitted.wire(prefix, end_declared=False)
         # A table for the complete input can contain resync items that the
         # current prefix cannot yet establish.
         ends = (
@@ -146,6 +147,10 @@ def stream_point(
         boundary_bytes = prefix[:boundary]
         if not end and not decisive and boundary < at:
             prefix = boundary_bytes
+            wire = admitted.wire(prefix)
+        elif end and boundary < at:
+            # Declaring end can recover a segment inside the in-flight item.
+            # Its frames enter the file result. Arrivals end at the open boundary.
             wire = admitted.wire(prefix)
         collector = ArrivalCollector(data=boundary_bytes)
         read = _fold_content(prefix, admitted, wire, collector)
