@@ -106,6 +106,8 @@ def test_keys_arrivals_wait_only_for_an_eligible_layout_check() -> None:
         ("stream-no-resume", ""),
         ("stream-not-run", ""),
         ("resync-stream-end-declared", ""),
+        ("resync-stream-prefix-bound", ""),
+        ("resync-stream-prefix-bound", "below-bound"),
     ],
 )
 def test_forward_results_follow_prefix_recovery_and_rebuild_rules(
@@ -115,7 +117,7 @@ def test_forward_results_follow_prefix_recovery_and_rebuild_rules(
     case = next(c for c in document["cases"] if c["label"] == label)
     readers, registry, *_ = cbor2.loads(bytes.fromhex(case["read_result"]))
     data = (_VECTORS / case["input_file"]).read_bytes()
-    capacity = ContentCapacity(access=Access.FORWARD)
+    capacity = ContentCapacity(**(case["capacity"] | {"access": Access.FORWARD}))
     boundaries = item_boundaries(data, capacity, registry_version=registry)
     if fixture == "stream-no-resume":
         # Only the opener and the first frame precede the torn item.

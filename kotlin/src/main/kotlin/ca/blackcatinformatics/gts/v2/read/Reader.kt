@@ -250,7 +250,12 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
 }
 
 /** Delimits and counts items, holding look-ahead without judging it. */
-private class ItemWalk(private val input: WireBytes, private val itemLimit: ULong, val failed: Boolean) {
+private class ItemWalk(
+    private val input: WireBytes,
+    private val itemLimit: ULong,
+    val failed: Boolean,
+    private val forwardStoredLimit: ULong?,
+) {
     var count = 0uL
         private set
     private var offset = 0L
@@ -293,16 +298,15 @@ private class ItemWalk(private val input: WireBytes, private val itemLimit: ULon
     }
 
     /**
-     * Tests the failed item's run after reaching its decision point. With `kept` a `forward` reader keeps that many
-     * bytes of an item and tests a candidate only where it keeps every item from the candidate to the lost item
-     * whole (P7 3.7, FIELDS BY ACCESS; P7 3.8, KEPT PREFIXES).
+     * Tests the failed item's run after reaching its decision point. Under forward access a complete or torn
+     * item must be kept whole for replay. The scanner searches an undelimitable region as its bytes arrive.
      */
-    fun recover(scanner: ResyncScanner, start: Long, failed: Boundary, parity: ParityScanner? = null, kept: Long? = null): RecoveryResult? {
+    fun recover(scanner: ResyncScanner, failed: Boundary, previous: Boundary? = null, parity: ParityScanner? = null): RecoveryResult? {
         if (failed.failure == null) {
             val after = peek()
             if (after != null) {
                 // The next boundary can extend beyond the resync look-ahead.
-                val lookahead = minOf(input.size, failed.end + RESYNC_MAX)
+                val lookahead = failed.end + minOf(input.size - failed.end, RESYNC_MAX.toLong())
                 while (true) {
                     val boundary = delimit(lookahead) ?: break
                     held.addLast(boundary)
@@ -310,6 +314,8 @@ private class ItemWalk(private val input: WireBytes, private val itemLimit: ULon
             }
         }
         if (count == itemLimit) return null
+        if (failed.failure != FramingReason.UNDELIMITABLE_INPUT && !keptWhole(failed)) return null
+        val start = if (previous != null && keptWhole(previous)) previous.offset + 1 else failed.offset
 
         // Resumption at parity adds a damaged region if the walk saw an incomplete item.
         val slots = if (failed.failure == FramingReason.TORN_TAIL) 2 else 1
@@ -317,8 +323,7 @@ private class ItemWalk(private val input: WireBytes, private val itemLimit: ULon
             if (failed.failure != null && parity != null && itemLimit - count >= slots.toULong()) {
                 parity.scan(scanner, start, failed.offset, failed.end)
             } else {
-                val (from, to) = keptRun(start, failed, kept)
-                scanner.scan(from, to)
+                scanner.scan(start, failed.end)
             }
         if (result is DecodedResync) {
             resume(result.nextOffset, 1)
@@ -328,12 +333,11 @@ private class ItemWalk(private val input: WireBytes, private val itemLimit: ULon
         return result
     }
 
-    private fun keptRun(start: Long, failed: Boundary, kept: Long?): Pair<Long, Long> {
-        if (kept == null || failed.failure == FramingReason.UNDELIMITABLE_INPUT) return start to failed.end
-        // The lost item, and the complete item before it where the run covers it, are kept whole or not tested.
-        if (failed.end - failed.offset > kept) return failed.end to failed.end
-        val before = failed.offset - (start - 1)
-        return (if (start < failed.offset && before > kept) failed.offset else start) to failed.end
+    /** Compare the full item with stored_bytes_per_frame + resync_max without overflowing either wire integer. */
+    private fun keptWhole(item: Boundary): Boolean {
+        val stored = forwardStoredLimit ?: return true
+        val length = item.end - item.offset
+        return length <= RESYNC_MAX || (length - RESYNC_MAX).toULong() <= stored
     }
 
     private fun resume(end: Long, slots: Int) {
@@ -398,7 +402,7 @@ private fun openInput(data: WireBytes, walk: ItemWalk, scanner: ResyncScanner, f
         }
     }
 
-    val recovered = walk.recover(scanner, 0, first)
+    val recovered = walk.recover(scanner, first)
     if (recovered !is DecodedResync) {
         return Opening(
             decision,
@@ -472,7 +476,7 @@ fun readWire(
     val forward = limits.forward
     val marks = limits.marks
     val budget = PayloadBudget(limits.storedBytesPerFrame, limits.decodedBytesPerFrame, limits.decodedBytesPerRead)
-    val walk = ItemWalk(data, limits.itemsPerRead, failure != null)
+    val walk = ItemWalk(data, limits.itemsPerRead, failure != null, if (forward) limits.storedBytesPerFrame else null)
     val scanner = ResyncScanner(data, budget)
     val opening = openInput(data, walk, scanner, firstAndSecond, readerRegistry)
     val first = opening.decision as? Opener
@@ -487,7 +491,6 @@ fun readWire(
 
     val segments = ArrayList<WireSegment>()
     val repairs = ArrayList<ParityPatch>()
-    val keptBytes = minOf(limits.storedBytesPerFrame, Int.MAX_VALUE.toULong()).toLong() + RESYNC_MAX
 
     fun recordSegment(complete: WireSegment) {
         val (parity, patches) = checkParity(data, complete, budget, forward, readerRegistry)
@@ -535,8 +538,8 @@ fun readWire(
         }
 
         if (failed) {
-            val start = if (segment.pending != null) boundary.offset else previous.offset + 1
-            val recovered = walk.recover(scanner, start, boundary, if (forward) null else segment.parity, if (forward) keptBytes else null)
+            val before = if (segment.pending == null) previous else null
+            val recovered = walk.recover(scanner, boundary, before, if (forward) null else segment.parity)
             if (recovered is DecodedResync) {
                 segment.settleWitness(kept = false)
                 val failure = damageBefore(data, boundary.offset, recovered.offset.toLong())

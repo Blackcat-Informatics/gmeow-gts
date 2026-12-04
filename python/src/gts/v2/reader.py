@@ -249,10 +249,15 @@ class _ItemWalk:
     """Delimit and count items, holding look-ahead without judging it."""
 
     def __init__(
-        self, data: bytes, items_per_read: int, depth_limit: int | None = None
+        self,
+        data: bytes,
+        items_per_read: int,
+        depth_limit: int | None = None,
+        kept_prefix: int | None = None,
     ) -> None:
         self._input = memoryview(data)
         self._depth_limit = depth_limit
+        self._kept_prefix = kept_prefix
         self._limit = items_per_read
         self._count = 0
         self._offset = 0
@@ -309,9 +314,9 @@ class _ItemWalk:
     def recover(
         self,
         scanner: ResyncScanner,
-        start: int,
         failed: _Boundary,
         *,
+        previous: _Boundary | None = None,
         parity: _ParityScanner | None = None,
         first_held: tuple[int, int] = (0, 0),
     ) -> RecoveryResult:
@@ -337,6 +342,21 @@ class _ItemWalk:
                 self.undecided_run_from = first_held
         if self._count == self._limit:
             return None
+
+        if self._kept_prefix is not None:
+            # A region is scanned as bytes arrive. A lost complete or torn item
+            # needs to fit in its entirety for the forward reader to replay it.
+            if (
+                failed.failure != "undelimitable_input"
+                and failed.end - failed.offset > self._kept_prefix
+            ):
+                return None
+            if (
+                previous is not None
+                and previous.end - previous.offset > self._kept_prefix
+            ):
+                previous = None
+        start = previous.offset + 1 if previous is not None else failed.offset
 
         # Resumption at parity adds a damaged region if the walk saw an incomplete item.
         slots = 2 if failed.failure == "torn_tail" else 1
@@ -427,7 +447,7 @@ def _open_input(
             if not isinstance(decision.value, WireError):
                 return _Opening(decision)
 
-    recovered = walk.recover(scanner, 0, first)
+    recovered = walk.recover(scanner, first)
     if not isinstance(recovered, DecodedResync):
         return _Opening(
             decision,
@@ -552,7 +572,8 @@ def read_wire(
     construction of the typed read result.
 
     A forward read sets ``parity_recovery=False`` to check parity without
-    resuming at a parity frame or repairing a span (P7 3.7).
+    resuming at a parity frame or repairing a span. Its resync scan uses only
+    the eligible kept prefixes (P7 3.7 and 3.8).
 
     ``registry_version`` is the registry version the reader declares. From
     version 3 it applies the nesting bound of P1 6.3a: the first item at depth
@@ -569,7 +590,12 @@ def read_wire(
     bounded = registry_version >= 3
     budget.bound_nesting = bounded
     budget.reader_version = registry_version
-    walk = _ItemWalk(data, items_per_read, NESTING_LIMIT if bounded else None)
+    walk = _ItemWalk(
+        data,
+        items_per_read,
+        NESTING_LIMIT if bounded else None,
+        kept_prefix=None if parity_recovery else stored_bytes_per_frame + RESYNC_MAX,
+    )
     scanner = ResyncScanner(data, budget)
     opening = _open_input(data, walk, scanner, first_and_second=first_and_second)
     if not isinstance(opening.decision, _Opener):
@@ -642,13 +668,10 @@ def read_wire(
                         failed = True
 
         if failed:
-            start = (
-                boundary.offset if segment.pending is not None else previous.offset + 1
-            )
             recovered = walk.recover(
                 scanner,
-                start,
                 boundary,
+                previous=previous if segment.pending is None else None,
                 parity=segment.parity,
                 first_held=(
                     len(segments),
