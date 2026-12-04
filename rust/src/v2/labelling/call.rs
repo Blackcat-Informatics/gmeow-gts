@@ -88,30 +88,26 @@ impl Call {
 /// prefix `(s, E)` first and then by their nested certificates in order, a missing nested
 /// certificate comparing smaller.
 pub(crate) fn compare(left: &Call, right: &Call) -> Ordering {
-    let mut stack: Vec<std::vec::IntoIter<(Option<&Call>, Option<&Call>)>> =
-        vec![vec![(Some(left), Some(right))].into_iter()];
-    while let Some(frame) = stack.last_mut() {
-        let Some(pair) = frame.next() else {
-            stack.pop();
-            continue;
-        };
-        match pair {
+    let mut stack = vec![(
+        std::slice::from_ref(left).iter(),
+        std::slice::from_ref(right).iter(),
+    )];
+    while let Some((left_calls, right_calls)) = stack.last_mut() {
+        match (left_calls.next(), right_calls.next()) {
             (Some(lhs), Some(rhs)) => {
                 match lhs.prefix().cmp(&rhs.prefix()) {
                     Ordering::Equal => {}
                     other => return other,
                 }
                 if !lhs.nested.is_empty() || !rhs.nested.is_empty() {
-                    let length = lhs.nested.len().max(rhs.nested.len());
-                    let children: Vec<_> = (0..length)
-                        .map(|index| (lhs.nested.get(index), rhs.nested.get(index)))
-                        .collect();
-                    stack.push(children.into_iter());
+                    stack.push((lhs.nested.iter(), rhs.nested.iter()));
                 }
             }
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
-            (None, None) => {}
+            (None, None) => {
+                stack.pop();
+            }
         }
     }
     Ordering::Equal
