@@ -76,6 +76,7 @@ class ArrivalCollector:
     # Keys frames whose decision needs the next nontransparent item (P8-61).
     layout_keys: set[tuple[int, int]] = field(default_factory=set)
     item_limit_reached: bool = False
+    undecided_run_from: int | None = None
     # The bytes that the listing reads: the input up to its item boundary (P7 3.8).
     data: bytes = b""
 
@@ -128,17 +129,10 @@ def listing(collector: ArrivalCollector) -> list[list[object]]:
         if ordinal and not _run_decided(collector, segments[ordinal - 1], segment):
             # The items after a lost framing are held until its run is decided (P7 3.8).
             continue
-        pending = _pending_position(segment)
         for frame in _delivery_frames(collector, ordinal, segment):
-            if frame.position == pending:
-                continue
             position = frame.position
             items: list[PendingItem] = []
-            if (
-                not frame.transparent
-                and frame.link.effective_identifier is not None
-                and frame.link.state in ("linked", "healed")
-            ):
+            if not frame.transparent and frame.link.effective_identifier is not None:
                 items.append(PendingItem(position, "frame", 0, "folded"))
             # The claims of a checked index are not judged by the link state (P7 3.8).
             linked = frame.link.state in ("linked", "healed")
@@ -155,21 +149,6 @@ def listing(collector: ArrivalCollector) -> list[list[object]]:
     return out
 
 
-def _pending_position(segment: WireSegment) -> int | None:
-    """Return the position of a frame that is pending at the end of the read (P7 3.8).
-
-    The last ordinary frame of a segment whose link does not hold is pending until the
-    item after it decides it; at the end of the read nothing decides it.
-    """
-    last = None
-    for frame in segment.frames:
-        if not frame.transparent:
-            last = frame
-    if last is not None and last.link.state == "broken":
-        return last.position
-    return None
-
-
 def _delivery_frames(
     collector: ArrivalCollector, ordinal: int, segment: WireSegment
 ) -> Iterator[WireFrame]:
@@ -178,6 +157,11 @@ def _delivery_frames(
     frame = next(frames, None)
     waiting = None
     for position, item in enumerate(segment.items):
+        if (
+            collector.undecided_run_from is not None
+            and item.offset >= collector.undecided_run_from
+        ):
+            return
         if isinstance(item, DamagedRegion):
             # A lost delimiter decides a waiting keys frame without delivering it.
             return
@@ -192,14 +176,15 @@ def _delivery_frames(
                 waiting = current
             else:
                 yield current
-    if waiting is None:
+    if waiting is None or segment.framing_failure is not None:
         return
     # The opener of the next segment and a limit reached at the keys frame's
     # own end decide it. Declaring the end of input supplies no witness.
-    if segment.framing_failure is None and (
-        ordinal + 1 < len(collector.segments)
-        or collector.item_limit_reached
-        and waiting.position == len(segment.items) - 1
+    if collector.item_limit_reached and waiting.position == len(segment.items) - 1:
+        yield waiting
+    elif ordinal + 1 < len(collector.segments) and (
+        collector.undecided_run_from is None
+        or segment.end_offset < collector.undecided_run_from
     ):
         yield waiting
 
