@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
 import java.math.BigInteger
 
 /** Measure and lower the interned terms handed to L1 by a P3 fold. */
@@ -24,13 +25,15 @@ private fun TermPool.labelTerm(ref: Int): LabelTerm {
     return term
 }
 
-private fun leafWeight(term: LabelTerm): Long =
+private fun leafWeight(term: LabelTerm): BigInteger =
     when (term) {
-        is Blank -> 9L
-        is Iri -> 9L + textLength(term.text)
-        is TypedLiteral -> 19L + textLength(term.lexical) + textLength(term.datatype)
-        is LanguageLiteral ->
-            27L + textLength(term.lexical) + textLength(term.language) + datatypeOf(term).length + (if (term.direction != null) 1 else 0)
+        is Blank -> 9.toBigInteger()
+        is Iri -> (9L + textLength(term.text)).toBigInteger()
+        is TypedLiteral -> term.lexical.size.toBigInteger() + (19L + textLength(term.datatype)).toBigInteger()
+        is LanguageLiteral -> {
+            val suffix = 27L + textLength(term.language) + datatypeOf(term).length + (if (term.direction != null) 1 else 0)
+            term.lexical.size.toBigInteger() + suffix.toBigInteger()
+        }
         is Triple -> throw AssertionError("triple weights depend on their components")
     }
 
@@ -45,7 +48,7 @@ private fun directionOf(direction: Direction?): LiteralDirection? =
 class FoldTerms(private val pool: TermPool) {
     private val weights = LinkedHashMap<Int, BigInteger>()
     private val nested = LinkedHashSet<Int>()
-    private val sources = HashMap<Int, ByteArray>()
+    private val sources = HashMap<Int, WireBytes>()
     private val lowered = HashMap<Int, Int>()
     private val components = LinkedHashMap<Int, List<Int>>()
     private val termNodes = HashMap<Int, Int>()
@@ -63,7 +66,7 @@ class FoldTerms(private val pool: TermPool) {
             }
             val term = pool.labelTerm(current)
             if (term !is Triple) {
-                weights[current] = leafWeight(term).toBigInteger()
+                weights[current] = leafWeight(term)
                 pending.removeAt(pending.lastIndex)
                 continue
             }
@@ -106,10 +109,10 @@ class FoldTerms(private val pool: TermPool) {
                         LabellingBlank(source)
                     }
                     is Iri -> LabellingIri(term.text.toByteArray())
-                    is TypedLiteral -> LabellingLiteral(ByteKey(term.lexical.toByteArray()), ByteKey(term.datatype.toByteArray()))
+                    is TypedLiteral -> LabellingLiteral(term.lexical, ByteKey(term.datatype.toByteArray()))
                     is LanguageLiteral ->
                         LabellingLiteral(
-                            ByteKey(term.lexical.toByteArray()),
+                            term.lexical,
                             ByteKey(datatypeOf(term).toByteArray()),
                             ByteKey(term.language.toByteArray()),
                             directionOf(term.direction),
@@ -119,7 +122,8 @@ class FoldTerms(private val pool: TermPool) {
                         val children = parts.map { component(it) }
                         val tripleTerm = Triple(children[0], children[1], children[2])
                         if (ref in nested) {
-                            val digest = ByteKey(contextDigest(NESTED_CONTEXT, CborOut.encode(parts.map { source(it) })))
+                            val subject = cborSequence(parts.map { source(it) })
+                            val digest = ByteKey(blake3Derive(NESTED_CONTEXT) { subject.forEachChunk(0, subject.size, it::update) })
                             if (!seen.add(digest)) throw TermNodeCollision()
                             val source = CborOut.encode(listOf(digest.bytes))
                             nodeSources[ref] = source
@@ -138,22 +142,22 @@ class FoldTerms(private val pool: TermPool) {
 
     private fun component(ref: Int): Int = if (pool.term(ref) is Triple) termNodes.getValue(ref) else lowered.getValue(ref)
 
-    private fun source(ref: Int): ByteArray {
+    private fun source(ref: Int): WireBytes {
         val cached = sources[ref]
         if (cached != null) return cached
         val source =
             when (val term = pool.labelTerm(ref)) {
-                is Triple -> nodeSources.getValue(ref)
-                is Blank -> CborOut.encode(listOf(0, contextDigest(NESTED_CONTEXT, blankSources.getValue(ref))))
-                is Iri -> CborOut.encode(CborOut.encode(listOf(1, term.text)))
-                is TypedLiteral -> CborOut.encode(CborOut.encode(listOf(2, term.lexical, 1, term.datatype)))
+                is Triple -> WireBytes.of(nodeSources.getValue(ref))
+                is Blank -> WireBytes.of(CborOut.encode(listOf(0, contextDigest(NESTED_CONTEXT, blankSources.getValue(ref)))))
+                is Iri -> WireBytes.of(CborOut.encode(CborOut.encode(listOf(1, term.text))))
+                is TypedLiteral -> literalSource(term.lexical, 1, term.datatype)
                 is LanguageLiteral -> {
                     val form = when (term.direction) {
                         null -> 2
                         Direction.LTR -> 3
                         Direction.RTL -> 4
                     }
-                    CborOut.encode(CborOut.encode(listOf(2, term.lexical, form, term.language)))
+                    literalSource(term.lexical, form, term.language)
                 }
             }
         sources[ref] = source

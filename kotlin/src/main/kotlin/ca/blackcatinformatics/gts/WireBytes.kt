@@ -5,22 +5,35 @@ package ca.blackcatinformatics.gts
 
 /** A random-access view of file bytes. Repeated recipe units share their storage. */
 class WireBytes private constructor(
-    private val parts: List<ByteArray>,
+    private val parts: List<Part>,
     private val starts: LongArray,
     private val begin: Long,
     val size: Long,
 ) {
+    private class Part(val data: ByteArray, val offset: Int, val size: Int)
+
     companion object {
         /** Borrows the input. The caller must keep its bytes stable for the duration of the read. */
-        fun of(data: ByteArray): WireBytes = WireBytes(listOf(data), longArrayOf(0), 0, data.size.toLong())
+        fun of(data: ByteArray): WireBytes = WireBytes(listOf(Part(data, 0, data.size)), longArrayOf(0), 0, data.size.toLong())
 
         /** Borrows chunks in wire order and computes their physical positions with wide arithmetic. */
-        fun of(chunks: List<ByteArray>): WireBytes {
-            val parts = chunks.filter { it.isNotEmpty() }
+        fun of(chunks: List<ByteArray>): WireBytes =
+            fromParts(chunks.filter { it.isNotEmpty() }.map { Part(it, 0, it.size) })
+
+        /** Joins complete and partial backing arrays without copying their contents. */
+        fun join(views: Iterable<WireBytes>): WireBytes {
+            val parts = ArrayList<Part>()
+            for (view in views) {
+                view.forEachChunk(0, view.size) { bytes, offset, count -> parts.add(Part(bytes, offset, count)) }
+            }
+            return fromParts(parts)
+        }
+
+        private fun fromParts(parts: List<Part>): WireBytes {
             var length = 0L
             val starts = LongArray(parts.size) { index ->
                 val start = length
-                length += parts[index].size
+                length = Math.addExact(length, parts[index].size.toLong())
                 start
             }
             return WireBytes(parts, starts, 0, length)
@@ -37,7 +50,7 @@ class WireBytes private constructor(
         require(offset in 0 until size) { "file offset outside input: $offset" }
         val absolute = begin + offset
         val index = part(absolute)
-        return parts[index][(absolute - starts[index]).toInt()]
+        return parts[index].data[parts[index].offset + (absolute - starts[index]).toInt()]
     }
 
     fun slice(start: Long, end: Long): WireBytes {
@@ -56,7 +69,7 @@ class WireBytes private constructor(
             val bytes = parts[index]
             val inPart = (absolute - starts[index]).toInt()
             val length = minOf(limit - absolute, (bytes.size - inPart).toLong()).toInt()
-            consume(bytes, inPart, length)
+            consume(bytes.data, bytes.offset + inPart, length)
             absolute += length
             index++
         }
@@ -72,10 +85,13 @@ class WireBytes private constructor(
             while (written < patch.size) {
                 val absolute = begin + offset + written
                 val index = part(absolute)
-                if (working[index] === parts[index]) working[index] = parts[index].copyOf()
+                if (working[index] === parts[index]) {
+                    val old = parts[index]
+                    working[index] = Part(old.data.copyOfRange(old.offset, old.offset + old.size), 0, old.size)
+                }
                 val at = (absolute - starts[index]).toInt()
                 val count = minOf(patch.size - written, working[index].size - at)
-                patch.copyInto(working[index], at, written, written + count)
+                patch.copyInto(working[index].data, at, written, written + count)
                 written += count
             }
         }
@@ -96,8 +112,14 @@ class WireBytes private constructor(
             val a = (left - starts[li]).toInt()
             val b = (right - other.starts[ri]).toInt()
             val length = minOf(shared - position, (parts[li].size - a).toLong(), (other.parts[ri].size - b).toLong()).toInt()
-            val cmp = java.util.Arrays.compareUnsigned(parts[li], a, a + length, other.parts[ri], b, b + length)
-            if (cmp != 0) return cmp
+            val leftPart = parts[li]
+            val rightPart = other.parts[ri]
+            val fromA = leftPart.offset + a
+            val fromB = rightPart.offset + b
+            if (leftPart.data !== rightPart.data || fromA != fromB) {
+                val cmp = java.util.Arrays.compareUnsigned(leftPart.data, fromA, fromA + length, rightPart.data, fromB, fromB + length)
+                if (cmp != 0) return cmp
+            }
             position += length
         }
         return size.compareTo(other.size)

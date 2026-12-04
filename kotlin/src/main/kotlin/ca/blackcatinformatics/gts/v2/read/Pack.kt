@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 /** Decode a GTS v2 pack directory and its member bodies (P4 section 4). */
 
 /** The first content violation, relative to the start of the payload. */
@@ -21,7 +23,7 @@ class PackMember(
     val digest: ByteArray,
     val mediaType: String?,
     val totalLength: ULong,
-    val body: ByteArray,
+    val body: WireBytes,
     val entries: List<Entry>,
 )
 
@@ -55,7 +57,7 @@ private fun decodeMember(cursor: Decoder, registryVersion: ULong): DirectoryEntr
  * checked separately so a bad unit does not hide the other members. Throws [PackError] for the
  * first violation.
  */
-fun decodePack(payload: ByteArray, memberCount: ULong, unitLength: ULong, registryVersion: ULong = 1uL): List<PackMember> {
+fun decodePack(payload: WireBytes, memberCount: ULong, unitLength: ULong, registryVersion: ULong = 1uL): List<PackMember> {
     if (memberCount == 0uL) throw PackError(WireReason.OUT_OF_RANGE, 0)
     val cursor = Decoder(payload, 0) { reason, offset -> PackError(reason, offset) }
     cursor.record(2)
@@ -66,8 +68,8 @@ fun decodePack(payload: ByteArray, memberCount: ULong, unitLength: ULong, regist
         directory.add(decodeMember(cursor, registryVersion))
         done += 1uL
     }
-    val bodies = cursor.bytes()
-    if (cursor.offset != payload.size.toLong()) throw PackError(WireReason.WRONG_LENGTH, cursor.offset)
+    val bodies = cursor.byteView()
+    if (cursor.offset != payload.size) throw PackError(WireReason.WRONG_LENGTH, cursor.offset)
     if (directory.size.toULong() != memberCount) throw PackError(WireReason.INCONSISTENT_COUNTS, 0)
     if (sumOrNull(directory.map { it.bodyLength }) != bodies.size.toULong()) throw PackError(WireReason.INCONSISTENT_COUNTS, 0)
     if (sumOrNull(directory.filter { it.kind.code <= MemberKind.BLOB.code }.map { it.bodyLength }) != unitLength) {
@@ -76,12 +78,12 @@ fun decodePack(payload: ByteArray, memberCount: ULong, unitLength: ULong, regist
 
     val members = ArrayList<PackMember>()
     val bodyStart = cursor.offset - bodies.size
-    var offset = 0
+    var offset = 0L
     for (entry in directory) {
-        val end = offset + entry.bodyLength.toInt()
-        val body = bodies.copyOfRange(offset, end)
+        val end = offset + entry.bodyLength.toLong()
+        val body = bodies.slice(offset, end)
         var entries: List<Entry> = emptyList()
-        if (entry.kind == MemberKind.CHUNK && body.isEmpty()) throw PackError(WireReason.OUT_OF_RANGE, bodyStart + offset)
+        if (entry.kind == MemberKind.CHUNK && body.size == 0L) throw PackError(WireReason.OUT_OF_RANGE, bodyStart + offset)
         if (entry.kind.code >= MemberKind.RECIPE.code) {
             try {
                 entries =

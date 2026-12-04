@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 internal const val RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 internal const val XSD_NS = "http://www.w3.org/2001/XMLSchema#"
 
@@ -37,8 +39,8 @@ internal class ProfileDataset(val fold: ContentFold) {
 
     fun value(subject: Int, kind: Int): TypedValue? = values[subject]?.firstOrNull { it.kind == kind }
 
-    fun text(subject: Int): String? =
+    fun text(subject: Int): ByteKey? =
         (fold.terms.term(subject) as? TypedLiteral)?.takeIf { it.datatype == XSD_NS + "string" }?.lexical
 
-    fun octets(subject: Int): ByteArray? = value(subject, 5)?.value as? ByteArray
+    fun octets(subject: Int): WireBytes? = value(subject, 5)?.octetView()
 }

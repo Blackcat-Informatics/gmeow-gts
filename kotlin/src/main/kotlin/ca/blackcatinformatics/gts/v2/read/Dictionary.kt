@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -20,9 +21,13 @@ sealed interface LabelTerm : Term
 
 data class Iri(val text: String) : LabelTerm
 
-data class TypedLiteral(val lexical: String, val datatype: String) : LabelTerm
+data class TypedLiteral(val lexical: ByteKey, val datatype: String) : LabelTerm {
+    constructor(lexical: String, datatype: String) : this(ByteKey(lexical.encodeToByteArray()), datatype)
+}
 
-data class LanguageLiteral(val lexical: String, val language: String, val direction: Direction?) : LabelTerm
+data class LanguageLiteral(val lexical: ByteKey, val language: String, val direction: Direction?) : LabelTerm {
+    constructor(lexical: String, language: String, direction: Direction?) : this(ByteKey(lexical.encodeToByteArray()), language, direction)
+}
 
 class Blank(val segment: Int, val label: ByteArray) : LabelTerm {
     override fun equals(other: Any?): Boolean = other is Blank && segment == other.segment && label.contentEquals(other.label)
@@ -75,14 +80,13 @@ fun strictUtf8(octets: ByteArray): String? =
         null
     }
 
-private fun octetKey(octets: ByteArray): String = String(octets, Charsets.ISO_8859_1)
 
 /** Interns semantic values. */
 class TermPool {
     private val terms = ArrayList<Term>()
     private val ids = HashMap<Term, Int>()
-    private val referenceTexts = HashMap<String, String?>()
-    private val referenceOctets = HashMap<String, TypedLiteral>()
+    private val referenceTexts = HashMap<ValueReference, ByteKey?>()
+    private val referenceOctets = HashMap<ValueReference, TypedLiteral>()
 
     fun term(termId: Int): Term = terms[termId]
 
@@ -98,19 +102,13 @@ class TermPool {
         return termId
     }
 
-    fun referenceText(octets: ByteArray): String? {
-        val key = octetKey(octets)
-        if (!referenceTexts.containsKey(key)) referenceTexts[key] = strictUtf8(octets)
-        return referenceTexts[key]
+    fun referenceText(reference: ValueReference, octets: WireBytes): ByteKey? {
+        if (!referenceTexts.containsKey(reference)) referenceTexts[reference] = validatedText(octets)
+        return referenceTexts[reference]
     }
 
-    fun referenceValue(octets: ByteArray): TypedLiteral {
-        val key = octetKey(octets)
-        return referenceOctets.getOrPut(key) {
-            val (lexical, datatype) = TypedValue(5, octets).literal()
-            TypedLiteral(lexical, datatype)
-        }
-    }
+    fun referenceValue(reference: ValueReference, octets: WireBytes): TypedLiteral =
+        referenceOctets.getOrPut(reference) { TypedLiteral(hexLexical(octets), XSD_NS + "hexBinary") }
 }
 
 /**
@@ -163,6 +161,11 @@ private fun bigOf(value: Any): BigInteger =
     }
 
 private fun compareElement(left: Any, right: Any): Int {
+    if (left is ByteKey || right is ByteKey) {
+        val lhs = if (left is ByteKey) left.view else WireBytes.of(left as ByteArray)
+        val rhs = if (right is ByteKey) right.view else WireBytes.of(right as ByteArray)
+        return lhs.compareTo(rhs)
+    }
     if (left is ByteArray && right is ByteArray) {
         for (index in 0 until minOf(left.size, right.size)) {
             val order = (left[index].toInt() and 0xff).compareTo(right[index].toInt() and 0xff)
@@ -319,12 +322,12 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
 
     private fun beyondNext(source: Int): Boolean = BigInteger.valueOf(source.toLong()) >= next
 
-    private fun literal(term: LiteralTerm, termId: ULong, values: Map<ValueReference, ByteArray?>): Resolved {
+    private fun literal(term: LiteralTerm, termId: ULong, values: Map<ValueReference, WireBytes?>): Resolved {
         val lexical = term.lexical
-        val octets = if (lexical is ValueReference) values[lexical] else (lexical as InlineText).bytes
-        var text: String? = null
+        val octets = if (lexical is ValueReference) values[lexical] else WireBytes.of((lexical as InlineText).bytes)
+        var text: ByteKey? = null
         if (octets != null) {
-            text = if (lexical is ValueReference) pool.referenceText(octets) else strictUtf8(octets)
+            text = if (lexical is ValueReference) pool.referenceText(lexical, octets) else validatedText(octets)
             if (text == null) return Resolved(null, TermFinding.ILL_FORMED_TERM)
         }
         var datatype: String? = null
@@ -344,7 +347,7 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
         return Resolved(LanguageLiteral(text, requireNotNull(term.language), term.direction))
     }
 
-    private fun resolve(term: WireTerm, termId: ULong, values: Map<ValueReference, ByteArray?>): Resolved =
+    private fun resolve(term: WireTerm, termId: ULong, values: Map<ValueReference, WireBytes?>): Resolved =
         when (term) {
             is IriTerm -> {
                 val text = strictUtf8(term.text)
@@ -364,11 +367,10 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
                             Resolved(null, null, if (values.containsKey(value)) null else value)
                         }
                     } else {
-                        Resolved(pool.referenceValue(rebuilt))
+                        Resolved(pool.referenceValue(value, rebuilt))
                     }
                 } else {
-                    val (lexical, datatype) = (value as TypedValue).literal()
-                    Resolved(TypedLiteral(lexical, datatype))
+                    Resolved((value as TypedValue).resolvedLiteral())
                 }
             }
         }
@@ -394,7 +396,7 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
      * opaque item puts a segment's dictionary in doubt. Throws [IllegalArgumentException] when the
      * batch does not start at the next ID.
      */
-    fun add(batch: DecodedTerms, values: Map<ValueReference, ByteArray?>? = null, inDoubt: Boolean = false): TermResolution {
+    fun add(batch: DecodedTerms, values: Map<ValueReference, WireBytes?>? = null, inDoubt: Boolean = false): TermResolution {
         require(batch.idBase.toBig() == next) { "decoded term batch does not start at the next ID" }
         val sources = values ?: emptyMap()
         val findings = LinkedHashSet<TermFinding>()
@@ -414,7 +416,7 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
             val resolved = if (term != null && !inDoubt) pool.intern(term) else null
             if (wire is TypedValueTerm && resolved != null && term !is ByReference) {
                 val value = wire.value
-                val typed = if (value is ValueReference) TypedValue(5, requireNotNull(sources[value])) else value as TypedValue
+                val typed = if (value is ValueReference) TypedValue(5, ByteKey(requireNotNull(sources[value]))) else value as TypedValue
                 typedValues.add(resolved to typed)
             }
             if (key != null) {

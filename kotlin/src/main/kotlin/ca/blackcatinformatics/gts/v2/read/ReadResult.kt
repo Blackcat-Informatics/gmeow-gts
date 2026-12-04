@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
 
 /**
  * The outer `read_result` record of a read (P7 1.1): `[readers, registry_version, profiles, capacity, marks, inputs,
@@ -68,7 +69,10 @@ sealed interface ResultOutcome {
     class Stopped(val encoding: ByteArray) : ResultOutcome
 
     /** The deterministic encoding of the `read_result` record of a completed read. */
-    class Record(val encoding: ByteArray, val nestedResults: List<NestedResult> = emptyList()) : ResultOutcome
+    class Record(val view: WireBytes, val nestedResults: List<NestedResult> = emptyList()) : ResultOutcome {
+        constructor(encoding: ByteArray, nestedResults: List<NestedResult> = emptyList()) : this(WireBytes.of(encoding), nestedResults)
+        val encoding: ByteArray get() = view.toByteArray()
+    }
 }
 
 /** Returns the `capacity` record of P7 1.1: ten counts, then the `access` of the read. */
@@ -88,7 +92,7 @@ private fun capacityRecord(capacity: ContentCapacity): List<Any?> =
     )
 
 /** Returns the `file_result` variant `first_generation` of a first-generation reader's result (P9-3). */
-internal fun firstGenerationFile(result: ByteArray): List<Any?> = listOf(1, result)
+internal fun firstGenerationFile(result: WireBytes): List<Any?> = listOf(1, result)
 
 internal fun readRecord(declaration: ReadDeclaration, capacity: ContentCapacity, file: Any?, keys: AdmittedKeys): List<Any?> =
     listOf(
@@ -107,7 +111,10 @@ internal fun readRecord(declaration: ReadDeclaration, capacity: ContentCapacity,
  * `declaration.marks` states (P7 2.1).
  * A first-generation file is the `first_generation` variant (P9-3).
  */
-fun readResult(raw: ByteArray, capacity: ContentCapacity, declaration: ReadDeclaration = ReadDeclaration(), run: ReadRun = ReadRun()): ResultOutcome {
+fun readResult(raw: ByteArray, capacity: ContentCapacity, declaration: ReadDeclaration = ReadDeclaration(), run: ReadRun = ReadRun()): ResultOutcome =
+    readResult(WireBytes.of(raw), capacity, declaration, run)
+
+fun readResult(raw: WireBytes, capacity: ContentCapacity, declaration: ReadDeclaration = ReadDeclaration(), run: ReadRun = ReadRun()): ResultOutcome {
     val inputs =
         ReadInputs(
             readers = declaration.readers,
@@ -125,8 +132,8 @@ fun readResult(raw: ByteArray, capacity: ContentCapacity, declaration: ReadDecla
     return runRead(raw, capacity, inputs) { read ->
         when (read) {
             is TypedRead.Stopped -> ResultOutcome.Stopped(read.encoding)
-            is TypedRead.Completed -> ResultOutcome.Record(CborOut.encode(readRecord(declaration, capacity, encodeFile(read.file), read.keys)), read.nestedResults)
-            is TypedRead.FirstGeneration -> ResultOutcome.Record(CborOut.encode(readRecord(declaration, capacity, firstGenerationFile(read.result), read.keys)))
+            is TypedRead.Completed -> ResultOutcome.Record(CborOut.encodeView(readRecord(declaration, capacity, encodeFile(read.file), read.keys)), read.nestedResults)
+            is TypedRead.FirstGeneration -> ResultOutcome.Record(CborOut.encodeView(readRecord(declaration, capacity, firstGenerationFile(read.resultView), read.keys)))
         }
     }
 }

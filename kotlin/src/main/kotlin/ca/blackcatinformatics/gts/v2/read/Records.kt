@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 import ca.blackcatinformatics.gts.ByteString
 
 /** Wire records for GTS v2 bindings and suppression (P3 sections 6.3, 7.1 and 9.1). */
@@ -59,7 +61,7 @@ data class LineTarget(val terms: List<Leaf>, val graph: Leaf?) : SuppressionTarg
 
 data class SuppressionEntry(val kind: SuppressionKind, val target: SuppressionTarget)
 
-private class RecordsDecoder(data: ByteArray, private val registry: ULong) {
+private class RecordsDecoder(data: WireBytes, private val registry: ULong) {
     val decoder = Decoder(data, 0, ::ContentError)
     private val triples = ArrayList<Leaf>()
 
@@ -172,7 +174,7 @@ private fun tripleWithoutPair(leaf: Leaf): Long? {
     return invalid
 }
 
-private fun entryCount(content: ByteArray): ULong {
+private fun entryCount(content: WireBytes): ULong {
     val header = Decoder(content, 0, ::ContentError)
     header.record(1)
     val count = header.uint()
@@ -181,14 +183,14 @@ private fun entryCount(content: ByteArray): ULong {
 }
 
 /** Checks binding records before term and referent resolution. */
-fun decodeBindings(content: ByteArray, payload: ByteArray, registryVersion: ULong = 1uL): List<Binding> {
+fun decodeBindings(content: WireBytes, payload: WireBytes, registryVersion: ULong = 1uL): List<Binding> {
     val count = entryCount(content)
     val records = RecordsDecoder(payload, registryVersion)
     return records.records(count) { records.binding() }
 }
 
 /** Checks suppression records before term resolution and visibility checks. */
-fun decodeSuppression(content: ByteArray, payload: ByteArray, registryVersion: ULong = 1uL): List<SuppressionEntry> {
+fun decodeSuppression(content: WireBytes, payload: WireBytes, registryVersion: ULong = 1uL): List<SuppressionEntry> {
     val count = entryCount(content)
     val records = RecordsDecoder(payload, registryVersion)
     return records.records(count) { records.suppression() }

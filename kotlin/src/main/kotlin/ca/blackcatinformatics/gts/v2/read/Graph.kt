@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
 import java.math.BigInteger
 
 /** Validate and fold term blocks and graph row frames in item order. */
@@ -33,7 +34,7 @@ class GraphContent(private val budget: FormedBudget, private val registryVersion
         return true to key
     }
 
-    private fun reserve(content: ByteArray?): TermReservation {
+    private fun reserve(content: WireBytes?): TermReservation {
         // A reservation that starts beyond the uint range admits no run.
         val runs =
             if (content == null || nextId > UINT_LIMIT) {
@@ -46,7 +47,7 @@ class GraphContent(private val budget: FormedBudget, private val registryVersion
     }
 
     /** A terms frame can only start at the next ID; beyond the uint range no wire value matches it. */
-    private fun decodeTermsFrame(content: ByteArray, decoded: ByteArray): DecodedTerms {
+    private fun decodeTermsFrame(content: WireBytes, decoded: WireBytes): DecodedTerms {
         if (nextId <= UINT_LIMIT) return decodeTerms(content, decoded, nextId.toLong().toULong(), budget, registryVersion)
         val record = Decoder(content, 0) { reason, offset -> ContentError(reason, offset) }
         record.record(4)
@@ -61,7 +62,7 @@ class GraphContent(private val budget: FormedBudget, private val registryVersion
      * even for an opaque terms frame so its valid runs can reserve their IDs. Throws
      * [IllegalArgumentException] for a frame outside the graph row and term types.
      */
-    fun read(frameType: Int, content: ByteArray?, decoded: ByteArray?): GraphFrame {
+    fun read(frameType: Int, content: WireBytes?, decoded: WireBytes?): GraphFrame {
         require(frameType in 1..5) { "frame is outside the graph row and term types" }
         val previous = previousRows.remove(frameType)
         if (content == null || decoded == null) return GraphFrame(if (frameType == 1) reserve(content) else null)
@@ -96,7 +97,7 @@ class GraphFold(pool: TermPool, segment: Int, private val lines: LineFold, byRef
     val dictionary = TermDictionary(pool, segment, byReference)
 
     /** Applies a frame after preparing its preceding value declarations; returns a [TermResolution], a [RowResolution] or null. */
-    fun add(frame: GraphFrame, values: Map<ValueReference, ByteArray?>? = null, inDoubt: Boolean = false, hiddenBefore: ULong = 0uL): Any? {
+    fun add(frame: GraphFrame, values: Map<ValueReference, WireBytes?>? = null, inDoubt: Boolean = false, hiddenBefore: ULong = 0uL): Any? {
         when (val contribution = frame.contribution) {
             is TermReservation -> dictionary.reserve(contribution.runs)
             is DecodedTerms -> return dictionary.add(contribution, values, inDoubt)

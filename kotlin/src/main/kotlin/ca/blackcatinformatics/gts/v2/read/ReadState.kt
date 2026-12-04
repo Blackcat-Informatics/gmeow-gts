@@ -4,15 +4,13 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 /** The fold of the graph frames of one or more segments, with the values and record scope it needs. */
-
-/** The rebuilt-value reader of a read and the bytes it has already delivered. */
-class ValueSource(val blobs: BlobRead, val cache: MutableMap<ValueReference, ByteArray> = HashMap())
 
 /** The shared state of the per-segment stages: the wire, the values, the labelling credit and the findings. */
 class ReadState(
     val wire: WireRead,
-    val source: ValueSource,
+    val source: BlobRead,
     val labelling: FoldLabellingBudget,
     val findings: MutableList<ContentFinding>,
 )
@@ -68,23 +66,23 @@ fun valueReference(term: WireTerm): ValueReference? =
 private fun valuesAt(
     frame: GraphAt,
     segment: Int,
-    source: ValueSource,
+    source: BlobRead,
     state: StateValueScope?,
     own: Boolean,
-): Pair<Map<ValueReference, ByteArray?>, Set<ValueReference>> {
+): Pair<Map<ValueReference, WireBytes?>, Set<ValueReference>> {
     val batch = frame.frame.contribution
-    val values = LinkedHashMap<ValueReference, ByteArray?>()
+    val values = LinkedHashMap<ValueReference, WireBytes?>()
     val refused = LinkedHashSet<ValueReference>()
     if (batch !is DecodedTerms) return values to refused
     val seen = HashSet<ValueReference>()
     for (term in batch.terms) {
         val value = valueReference(term) ?: continue
         if (!seen.add(value)) continue
-        val selected = source.blobs.valueBefore(value, segment, frame.position, if (own) segment else 0, state)
+        val selected = source.valueBefore(value, segment, frame.position, if (own) segment else 0, state)
         if (selected.refused) refused.add(value)
         val rebuilt = selected.rebuilt
         if (rebuilt != null) {
-            values[value] = source.cache.getOrPut(value) { rebuilt.source.toByteArray() }
+            values[value] = rebuilt.source
         } else if (selected.declared) {
             values[value] = null
         }
@@ -100,7 +98,7 @@ private fun valuesAt(
  */
 fun foldGraph(
     graphs: Iterable<Pair<Int, List<GraphAt>>>,
-    source: ValueSource,
+    source: BlobRead,
     findings: MutableList<ContentFinding>?,
     prefix: StatePrefix? = null,
     own: Boolean = false,
@@ -113,7 +111,7 @@ fun foldGraph(
     val dictionaries = LinkedHashMap<Int, TermDictionary>()
     val state = prefix?.let { StateValueScope(it.firstSegment, it.boundary) }
     for ((ordinal, frames) in graphs) {
-        val fold = GraphFold(pool, if (own) 0 else ordinal, lines, source.blobs.forward)
+        val fold = GraphFold(pool, if (own) 0 else ordinal, lines, source.forward)
         dictionaries[ordinal] = fold.dictionary
         for (event in frames) {
             if (prefix != null && !prefix.includes(ordinal, event.position)) break

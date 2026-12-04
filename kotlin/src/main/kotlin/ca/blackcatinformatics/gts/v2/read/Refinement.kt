@@ -177,7 +177,7 @@ fun refineComponent(
     for (vertex in componentLines) {
         val encoded = source.mask(vertex, emptyMap<ByteKey, Int>())
         initial.getOrPut(ByteKey(encoded)) { HashSet() }.add(vertex)
-        startUnits += 1 + blocks(encoded.size.toLong())
+        startUnits += 1 + blocks(encoded.size)
     }
     val nodes = Partition(listOf(componentNodes))
     val lines = Partition(initial.keys.sorted().map { initial.getValue(it) })

@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
 import java.math.BigInteger
 import org.bouncycastle.crypto.digests.Blake3Digest
 import org.bouncycastle.crypto.params.Blake3Parameters
@@ -12,11 +13,11 @@ import org.bouncycastle.crypto.params.Blake3Parameters
 private const val COMPONENT_CONTEXT = "nested-refinement-labelling 1 component"
 
 /** One entry of a certificate: the largest position that the line names and its fixed encoding. */
-class CertificateEntry(val maximum: Int, val encoded: ByteArray)
+class CertificateEntry(val maximum: Int, val encoded: WireBytes)
 
 fun compareCertificateEntry(left: CertificateEntry, right: CertificateEntry): Int {
     val order = left.maximum.compareTo(right.maximum)
-    return if (order != 0) order else compareByteArrays(left.encoded, right.encoded)
+    return if (order != 0) order else left.encoded.compareTo(right.encoded)
 }
 
 fun compareEntries(left: List<CertificateEntry>, right: List<CertificateEntry>): Int {
@@ -54,16 +55,16 @@ data class Call(
     override fun hashCode(): Int = System.identityHashCode(this)
 
     /** Encodes the certificate in preorder without recursing into nested calls. */
-    fun certificateChunks(): Sequence<ByteArray> =
+    fun certificateChunks(): Sequence<WireBytes> =
         sequence {
             for (call in preorder()) {
-                yield(uint(call.fixed.size.toLong()))
-                yield(uint(call.entries.size.toLong()))
+                yield(WireBytes.of(uint(call.fixed.size.toLong())))
+                yield(WireBytes.of(uint(call.entries.size.toLong())))
                 for (entry in call.entries) {
-                    yield(uint(entry.maximum.toLong()))
+                    yield(WireBytes.of(uint(entry.maximum.toLong())))
                     yield(entry.encoded)
                 }
-                yield(uint(call.nested.size.toLong()))
+                yield(WireBytes.of(uint(call.nested.size.toLong())))
             }
         }
 
@@ -410,7 +411,7 @@ fun certifiedComponent(
 ): ComponentCertificate {
     val digest = Blake3Digest(256)
     digest.init(Blake3Parameters.context(COMPONENT_CONTEXT.encodeToByteArray()))
-    for (chunk in call.certificateChunks()) digest.update(chunk, 0, chunk.size)
+    for (chunk in call.certificateChunks()) chunk.forEachChunk(0, chunk.size, digest::update)
     val identity = ByteArray(digest.digestSize)
     digest.doFinal(identity, 0)
     return ComponentCertificate(

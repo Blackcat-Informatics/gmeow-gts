@@ -84,7 +84,7 @@ private class ContainerChecks(val data: ProfileDataset, val output: ProfileFindi
                 "exportedAt", "retrievedAt", "lastModified" -> data.value(it, 4) != null
                 "complete" -> data.value(it, 1) != null
                 "kind" -> data.iri(it)?.let { iri -> iri.startsWith(CONTAINER_NS) && iri.removePrefix(CONTAINER_NS) in kinds } == true
-                "mediaType", "entityTag", "relationType" -> data.octets(it)?.isNotEmpty() == true
+                "mediaType", "entityTag", "relationType" -> (data.octets(it)?.size ?: 0) > 0
                 "status" -> data.value(it, 2) != null
                 "graph" -> data.isNode(it)
                 else -> throw IllegalArgumentException("unknown container property $property")

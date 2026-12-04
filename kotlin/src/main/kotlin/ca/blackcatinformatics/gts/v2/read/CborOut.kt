@@ -3,6 +3,9 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
+import java.io.OutputStream
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 
@@ -18,7 +21,14 @@ object CborOut {
         return out.toByteArray()
     }
 
-    private fun head(out: ByteArrayOutputStream, major: Int, argument: ULong) {
+    /** Encodes a judgement or claim without requiring one JVM array for the whole record. */
+    fun encodeView(value: Any?): WireBytes {
+        val out = EncodedBytes()
+        write(out, value)
+        return out.finish()
+    }
+
+    private fun head(out: OutputStream, major: Int, argument: ULong) {
         val prefix = major shl 5
         when {
             argument < 24uL -> out.write(prefix or argument.toInt())
@@ -41,7 +51,7 @@ object CborOut {
         }
     }
 
-    private fun write(out: ByteArrayOutputStream, value: Any?) {
+    private fun write(out: OutputStream, value: Any?) {
         when (value) {
             is Boolean -> out.write(if (value) 0xf5 else 0xf4)
             is ULong -> head(out, 0, value)
@@ -50,6 +60,10 @@ object CborOut {
             is Long -> signed(out, value)
             is BigInteger ->
                 if (value.signum() >= 0) head(out, 0, value.toLong().toULong()) else head(out, 1, (-1L - value.toLong()).toULong())
+            is WireBytes -> {
+                head(out, 2, value.size.toULong())
+                if (out is EncodedBytes) out.append(value) else value.forEachChunk(0, value.size, out::write)
+            }
             is ByteArray -> {
                 head(out, 2, value.size.toULong())
                 out.write(value)
@@ -67,7 +81,7 @@ object CborOut {
         }
     }
 
-    private fun signed(out: ByteArrayOutputStream, value: Long) {
+    private fun signed(out: OutputStream, value: Long) {
         if (value >= 0) head(out, 0, value.toULong()) else head(out, 1, (-1L - value).toULong())
     }
 }

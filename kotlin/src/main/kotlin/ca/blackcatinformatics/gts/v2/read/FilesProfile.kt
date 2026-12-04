@@ -51,7 +51,7 @@ internal fun filesChecks(fold: ContentFold, output: ProfileFindings) {
         if (!output.includes(2)) continue
         val validPath = path?.all { ref ->
             val bytes = data.octets(ref)
-            bytes != null && bytes.isNotEmpty() && !(bytes.size <= 2 && bytes.all { it == 0x2e.toByte() })
+            bytes != null && bytes.size > 0 && !(bytes.size <= 2 && (0 until bytes.size).all { bytes[it] == 0x2e.toByte() })
         } == true
         if (path != null && !validPath) failed[2].add(entry)
         if (!output.includes(3)) continue
@@ -166,8 +166,8 @@ private fun fileRange(data: ProfileDataset, property: String, obj: Int): Boolean
         "ownerId", "groupId", "deviceMajor", "deviceMinor" -> data.value(obj, 2) != null
         "modified" -> data.value(obj, 4) != null
         "hardLinkOf", "extendedAttribute", "archiveRecord" -> data.isNode(obj)
-        "recordKey" -> !data.text(obj).isNullOrEmpty()
+        "recordKey" -> (data.text(obj)?.size ?: 0) > 0
         "attributeValue", "recordValue" -> data.octets(obj) != null
-        "ownerName", "groupName", "linkTarget", "attributeName" -> data.octets(obj)?.isNotEmpty() == true
+        "ownerName", "groupName", "linkTarget", "attributeName" -> (data.octets(obj)?.size ?: 0) > 0
         else -> throw IllegalArgumentException("unknown file property $property")
     }

@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 
 /** Canonical dictionary and row frames for the graph of a P3 fold. */
 
@@ -14,14 +15,17 @@ private const val LITERAL_REF_BYTES = 1 shl 20
 private const val VALUE_REF_BYTES = 1 shl 19
 
 /** An encoded frame: its frame type, its content record and its decoded payload. */
-class EncodedFrame(val kind: ULong, val content: List<Any>, val payload: ByteArray)
+class EncodedFrame(val kind: ULong, val content: List<Any>, val payloadView: WireBytes) {
+    constructor(kind: ULong, content: List<Any>, payload: ByteArray) : this(kind, content, WireBytes.of(payload))
+    val payload: ByteArray get() = payloadView.toByteArray()
+}
 
 /** The canonical terms, rows and value octets of a fold, and the canonical id of each pool term. */
 class CanonicalGraph(
     val termIds: Map<Int, Int>,
     val terms: List<WireTerm>,
     val rows: List<Row>,
-    val valueOctets: List<ByteArray>,
+    val valueOctets: List<WireBytes>,
 ) {
     /** Yields terms and row frames in canonical order for the segment writer. */
     fun frames(): Sequence<EncodedFrame> =
@@ -100,7 +104,7 @@ fun dictionaryTerms(
 ): Map<Int, Term> =
     reachable(pool, rowTerms(rows) + namedRecordTerms(records) + typedValues.asSequence())
 
-private fun reference(octets: ByteArray, values: MutableMap<ByteString, ValueReference>): ValueReference =
+private fun reference(octets: WireBytes, values: MutableMap<ByteString, ValueReference>): ValueReference =
     values.getOrPut(ByteString(octets)) { ValueReference(unitDigest(octets), octets.size.toULong()) }
 
 private fun literal(
@@ -110,15 +114,16 @@ private fun literal(
     stored: MutableMap<ByteString, ValueReference>,
 ): WireTerm {
     if (value != null) {
-        val octets = value.value
-        if (value.kind == 5 && octets is ByteArray && octets.size >= VALUE_REF_BYTES) {
-            return TypedValueTerm(reference(octets, stored))
+        val octets = value.octetView()
+        if (value.kind == 5 && octets != null) {
+            if (octets.size >= VALUE_REF_BYTES) return TypedValueTerm(reference(octets, stored))
+            return TypedValueTerm(TypedValue(5, octets.toByteArray()))
         }
         return TypedValueTerm(value)
     }
     val lexicalText = if (term is TypedLiteral) term.lexical else (term as LanguageLiteral).lexical
-    val lexical = lexicalText.toByteArray(Charsets.UTF_8)
-    val text: Lexical = if (lexical.size >= LITERAL_REF_BYTES) reference(lexical, stored) else InlineText(lexical)
+    val lexical = lexicalText.view
+    val text: Lexical = if (lexical.size >= LITERAL_REF_BYTES) reference(lexical, stored) else InlineText(lexical.toByteArray())
     if (term is TypedLiteral) return LiteralTerm(text, datatype = iris.getValue(term.datatype))
     val language = term as LanguageLiteral
     return LiteralTerm(text, language = language.language, direction = language.direction)
@@ -209,5 +214,5 @@ fun canonicalGraph(
             if (order != 0) order else compareRowKeys(rowKey(leftParts), rowKey(rightParts))
         }
     val valueOctets = stored.keys.sortedWith { left, right -> compareByteArrays(stored.getValue(left).digest, stored.getValue(right).digest) }
-    return CanonicalGraph(ids, ordered, sortedRows, valueOctets.map { it.bytes })
+    return CanonicalGraph(ids, ordered, sortedRows, valueOctets.map { it.view })
 }

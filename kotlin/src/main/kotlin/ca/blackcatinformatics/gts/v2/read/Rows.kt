@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 import java.math.BigInteger
 
 /** Read and write graph row frames (P3 sections 1.4, 3 and 11.2). */
@@ -255,7 +257,7 @@ private fun previousRow(frameType: Int, previous: PreviousRows?): Row? =
  * version below 1. Term ids at or above `Int.MAX_VALUE` are cut to `Int.MAX_VALUE` in the rows;
  * the order and repetition checks of the frame still use the exact values.
  */
-fun decodeRows(frameType: Int, content: ByteArray, payload: ByteArray, options: RowOptions = RowOptions()): DecodedRows {
+fun decodeRows(frameType: Int, content: WireBytes, payload: WireBytes, options: RowOptions = RowOptions()): DecodedRows {
     require(frameType in PAYLOAD_SIZES) { "frame type is not a row frame" }
     require(options.registryVersion >= 1uL) { "registry version must be positive" }
     val registryVersion = options.registryVersion

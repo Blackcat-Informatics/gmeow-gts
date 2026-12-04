@@ -3,7 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
-import java.io.ByteArrayOutputStream
+import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 import java.math.BigInteger
 import org.bouncycastle.crypto.digests.Blake3Digest
 import org.bouncycastle.crypto.params.Blake3Parameters
@@ -16,14 +17,20 @@ private val BIG_EIGHT: BigInteger = BigInteger.valueOf(8)
 private const val LINE_CONTEXT = "nested-refinement-labelling 1 lines"
 
 /** A byte string with structural equality and the unsigned lexicographic order of Python `bytes`. */
-class ByteKey(val bytes: ByteArray) : Comparable<ByteKey> {
-    override fun equals(other: Any?): Boolean = other is ByteKey && bytes.contentEquals(other.bytes)
+class ByteKey private constructor(private val content: ByteString) : Comparable<ByteKey> {
+    constructor(bytes: ByteArray) : this(ByteString(bytes))
+    constructor(view: WireBytes) : this(ByteString(view))
+    val bytes: ByteArray get() = content.bytes
+    val view: WireBytes get() = content.view
+    val size: Long get() = view.size
 
-    override fun hashCode(): Int = bytes.contentHashCode()
+    override fun equals(other: Any?): Boolean = other is ByteKey && content == other.content
 
-    override fun compareTo(other: ByteKey): Int = compareByteArrays(bytes, other.bytes)
+    override fun hashCode(): Int = content.hashCode()
 
-    override fun toString(): String = bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    override fun compareTo(other: ByteKey): Int = view.compareTo(other.view).coerceIn(-1, 1)
+
+    override fun toString(): String = "ByteKey($size bytes)"
 }
 
 /** Compares two byte strings as Python does: unsigned, lexicographic, a prefix is smaller. */
@@ -66,8 +73,6 @@ fun uint(value: Long): ByteArray = ByteArray(8) { (value ushr (56 - 8 * it)).toB
 
 fun uint(value: ULong): ByteArray = uint(value.toLong())
 
-fun octets(value: ByteArray): ByteArray = uint(value.size.toLong()) + value
-
 /** Interns typed values. The components of a triple name previously interned terms. */
 class LabellingTerms {
     /** The terms in order of identity: [LabellingIri], [LabellingLiteral], [LabellingBlank] or a [Triple]. */
@@ -79,7 +84,7 @@ class LabellingTerms {
     fun add(term: Any): Int {
         val size =
             when (term) {
-                is LabellingIri -> TermSize(big(9L + term.value.bytes.size), BigInteger.ZERO)
+                is LabellingIri -> TermSize(big(9L + term.value.size), BigInteger.ZERO)
                 is LabellingLiteral -> literalSize(term)
                 is LabellingBlank -> TermSize(BigInteger.ONE, BigInteger.ONE)
                 is Triple -> tripleSize(term)
@@ -95,9 +100,9 @@ class LabellingTerms {
     }
 
     private fun literalSize(term: LabellingLiteral): TermSize {
-        val languageLength = if (term.language == null) 0L else 8L + term.language.bytes.size
+        val languageLength = if (term.language == null) 0L else 8L + term.language.size
         val direction = if (term.direction != null) 1L else 0L
-        val length = 19L + term.lexical.bytes.size + term.datatype.bytes.size + languageLength + direction
+        val length = 19L + term.lexical.size + term.datatype.size + languageLength + direction
         return TermSize(big(length), BigInteger.ZERO)
     }
 
@@ -134,7 +139,7 @@ class Slots(
     fun orderedTerms(): List<Int> = if (graph == null) terms else terms + graph
 
     fun headerLength(): Long {
-        if (payload != null) return 17L + payload.bytes.size
+        if (payload != null) return 17L + payload.size
         val graphKind = if (kind == 0x40 || kind == 0x41 || kind == 0x42) 1L else 0L
         return 1L + (if (count != null) 8L else 0L) + graphKind
     }
@@ -162,7 +167,7 @@ fun slots(line: Any): Slots? =
         else -> null
     }
 
-class PositionedSequence(val encodings: List<ByteArray>, val digest: ByteArray)
+class PositionedSequence(val encodings: List<WireBytes>, val digest: ByteArray)
 
 /** The position of a blank node that a pass has fixed, or `null` when the node is free. */
 fun interface Positions {
@@ -320,13 +325,13 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
     fun incidences(index: Int, fixed: Map<ByteKey, Int>): Map<ByteKey, List<Int>> = incidences(index) { fixed[it] }
 
     /** Encodes one line, using free or fixed leaves for its blank nodes. */
-    fun mask(index: Int, fixed: Positions): ByteArray {
+    fun mask(index: Int, fixed: Positions): WireBytes {
         val line = lines[index]
-        val out = ByteArrayOutputStream()
+        val out = EncodedBytes()
         out.write(line.kind)
         if (line.count != null) out.write(uint(line.count))
         if (line.payload != null) {
-            out.write(octets(line.payload.bytes))
+            out.octets(line.payload)
             out.write(uint(line.terms.size.toLong()))
         }
         encodeTerms(out, line.terms, fixed)
@@ -338,17 +343,17 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
                 encodeTerms(out, listOf(line.graph), fixed)
             }
         }
-        return out.toByteArray()
+        return out.finish()
     }
 
-    fun mask(index: Int, fixed: Map<ByteKey, Int>): ByteArray = mask(index) { fixed[it] }
+    fun mask(index: Int, fixed: Map<ByteKey, Int>): WireBytes = mask(index) { fixed[it] }
 
-    private fun encodeTerms(out: ByteArrayOutputStream, refs: List<Int>, fixed: Positions) {
+    private fun encodeTerms(out: EncodedBytes, refs: List<Int>, fixed: Positions) {
         walkTerms(refs, false) { term ->
             when (term) {
                 is LabellingIri -> {
                     out.write(1)
-                    out.write(octets(term.value.bytes))
+                    out.octets(term.value)
                 }
                 is LabellingLiteral -> encodeLiteral(out, term)
                 is Triple -> out.write(3)
@@ -365,15 +370,15 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
         }
     }
 
-    private fun encodeLiteral(out: ByteArrayOutputStream, term: LabellingLiteral) {
+    private fun encodeLiteral(out: EncodedBytes, term: LabellingLiteral) {
         out.write(2)
-        out.write(octets(term.lexical.bytes))
-        out.write(octets(term.datatype.bytes))
+        out.octets(term.lexical)
+        out.octets(term.datatype)
         if (term.language == null) {
             out.write(0x20)
         } else {
             out.write(0x21)
-            out.write(octets(term.language.bytes))
+            out.octets(term.language)
         }
         if (term.direction == null) {
             out.write(0x20)
@@ -390,11 +395,11 @@ class LabellingInput(source: LabellingTerms, lines: Iterable<Any>) {
         require(positions.keys == sources && values == (0 until sources.size).toList()) {
             "positions must bijectively cover the input's blank nodes"
         }
-        val encodings = lines.indices.map { mask(it, positions) }.sortedWith(::compareByteArrays)
+        val encodings = lines.indices.map { mask(it, positions) }.sortedWith(WireBytes::compareTo)
         val digest = Blake3Digest(256)
         digest.init(Blake3Parameters.context(LINE_CONTEXT.encodeToByteArray()))
         digest.update(uint(encodings.size.toLong()), 0, 8)
-        for (encoding in encodings) digest.update(encoding, 0, encoding.size)
+        for (encoding in encodings) encoding.forEachChunk(0, encoding.size, digest::update)
         val out = ByteArray(digest.digestSize)
         digest.doFinal(out, 0)
         return PositionedSequence(encodings, out)

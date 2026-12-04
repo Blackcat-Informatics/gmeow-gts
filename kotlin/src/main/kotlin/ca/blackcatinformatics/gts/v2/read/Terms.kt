@@ -4,7 +4,6 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.WireBytes
-
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -92,20 +91,38 @@ data class TimeValue(val seconds: Long, val nanoseconds: Int)
 class TypedValue(val kind: Int, val value: Any) : TypedSource {
     override fun equals(other: Any?): Boolean {
         if (other !is TypedValue || kind != other.kind) return false
-        return if (value is ByteArray) other.value is ByteArray && value.contentEquals(other.value) else value == other.value
+        if (kind != 5) return value == other.value
+        val left = octetView() ?: return false
+        val right = other.octetView() ?: return false
+        return left.compareTo(right) == 0
     }
 
     override fun hashCode(): Int = 31 * kind + (if (value is ByteArray) value.contentHashCode() else value.hashCode())
 
     override fun toString(): String = "TypedValue($kind, ${if (value is ByteArray) "${value.size} bytes" else value})"
 
+    fun resolvedLiteral(): TypedLiteral {
+        if (kind == 5) return TypedLiteral(hexLexical(requireNotNull(octetView())), XSD_NS + "hexBinary")
+        val (lexical, datatype) = literal()
+        return TypedLiteral(lexical, datatype)
+    }
+
+    fun octetView(): WireBytes? = when (value) {
+        is ByteArray -> WireBytes.of(value)
+        is ByteKey -> value.view
+        else -> null
+    }
+
     /** Generates the lexical form and datatype of a P3 typed value. */
     fun literal(): Pair<String, String> {
+        if (kind == 5) {
+            val octets = requireNotNull(octetView()) { "typed octets required" }
+            return hexLexical(octets).bytes.decodeToString() to XSD + VALUE_DATATYPES[4]
+        }
         val encoded = valueRecord(this)
         val lexical =
             when (value) {
                 is TimeValue -> isoDateTime(value)
-                is ByteArray -> value.joinToString("") { "%02X".format(it) }
                 is Boolean -> if (value) "true" else "false"
                 else -> encoded[1].toString()
             }
@@ -200,12 +217,12 @@ private fun readRuns(
 }
 
 /** Reads the runs for ID reservation even when other frame fields fail; empty when they cannot be read. */
-fun reservedTermRuns(content: ByteArray, expectedBase: ULong, registryVersion: ULong = 1uL): List<Pair<ULong, ULong>> {
+fun reservedTermRuns(content: WireBytes, expectedBase: ULong, registryVersion: ULong = 1uL): List<Pair<ULong, ULong>> {
     try {
-        val head = readHead(WireBytes.of(content), 0, 0)
+        val head = readHead(content, 0, 0)
         val count = head.argument
         if (head.major != 4 || (count != null && count < 2uL)) return emptyList()
-        val runsAt = itemEnd(WireBytes.of(content), head.end)
+        val runsAt = itemEnd(content, head.end)
         val decoder = Decoder(content, runsAt, ::contentError)
         return readRuns(decoder, expectedBase, registryVersion, reserve = true)
     } catch (_: ContentError) {
@@ -218,7 +235,7 @@ fun reservedTermRuns(content: ByteArray, expectedBase: ULong, registryVersion: U
 /** Counts the IDs reserved by the runs field. */
 fun reservedTermCount(content: ByteArray, expectedBase: ULong, registryVersion: ULong = 1uL): BigInteger {
     var total = BigInteger.ZERO
-    for ((_, count) in reservedTermRuns(content, expectedBase, registryVersion)) total = total.add(count.toBig())
+    for ((_, count) in reservedTermRuns(WireBytes.of(content), expectedBase, registryVersion)) total = total.add(count.toBig())
     return total
 }
 
@@ -319,7 +336,7 @@ private fun readValue(decoder: Decoder, registryVersion: ULong): TypedValue {
                 }
                 TimeValue(seconds.toLong(), decoder.uint(maximum = MAX_NANOSECOND.toULong()).toInt())
             }
-            else -> decoder.bytes()
+            else -> ByteKey(decoder.byteView())
         }
     return TypedValue(kind, value)
 }
@@ -393,8 +410,8 @@ private fun readBlock(decoder: Decoder, registryVersion: ULong): Block {
  * of the read. Triple components and datatype ids at or above `Int.MAX_VALUE` are cut to it.
  */
 fun decodeTerms(
-    content: ByteArray,
-    payload: ByteArray,
+    content: WireBytes,
+    payload: WireBytes,
     expectedBase: ULong,
     budget: FormedBudget,
     registryVersion: ULong = 1uL,
@@ -453,7 +470,7 @@ fun valueRecord(typed: TypedValue): List<Any> {
     if (kind == 4 && value is TimeValue && value.seconds in OLDEST_SECOND..LATEST_SECOND && value.nanoseconds in 0..MAX_NANOSECOND.toInt()) {
         return listOf(kind, value.seconds, value.nanoseconds)
     }
-    if (kind == 5 && value is ByteArray) return listOf(kind, value)
+    if (kind == 5) typed.octetView()?.let { return listOf(kind, it) }
     throw IllegalArgumentException("typed value does not match its kind and range")
 }
 

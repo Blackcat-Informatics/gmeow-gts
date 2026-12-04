@@ -144,7 +144,7 @@ class ComponentWalk(val search: Search, val budget: WalkBudget, val meter: Meter
         search.position(fixed)
         try {
             val (entries, fixUnits) = search.entries(component, fixed)
-            val entryUnits = entries.sumOf { 1 + blocks(it.encoded.size.toLong()) }
+            val entryUnits = entries.sumOf { 1 + blocks(it.encoded.size) }
             if (best != null && comparePrefix(fixed.size, entries, best.fixed.size, best.entries) > 0) {
                 budget.charge(fixUnits + entryUnits)
                 return null

@@ -5,6 +5,7 @@ package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
+import ca.blackcatinformatics.gts.v2.V2SegmentWriter
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -431,6 +432,72 @@ class ReadConformanceTest {
     }
 
     @Test
+    fun rebuiltOctetsRemainAvailableToProfilesAndLabelTheEntireHexadecimalLiteral() {
+        val unit = ByteArray(1 shl 18) { 0xab.toByte() }
+        val length = 1uL shl 31
+        val copies = 8192
+        val entry = listOf(unitDigest(unit), unit.size)
+        // Independently computed BLAKE3 derive-key digests of the repeated octets and the L1 record line.
+        val digest = hex("6ad0ea22a00650ad49aedb38a1bfaf4d81f307a519ff2e4c6e377bfdf9b016cd")
+        val writer = V2SegmentWriter()
+        writer.append(8, CborOut.encode(listOf(entry[0])), unit)
+        writer.append(11, CborOut.encode(listOf(digest, length, copies)), CborOut.encode(List(copies) { entry }))
+        val terms = encodeTerms(listOf(TypedValueTerm(ValueReference(digest, length))))
+        writer.append(1, CborOut.encode(terms.content), terms.payload)
+        val bytes = WireBytes.of(writer.toBytes())
+        fun read(capacity: ContentCapacity): ContentRead {
+            val budget = WorkBudget(capacity.labellingUnits, capacity.cryptographicUnits)
+            return readContent(bytes, capacity, ReadInputs(), ReadSetup(budget, SignatureVerifier(budget = budget), ValidatedSealing()))
+        }
+        val admitted = read(ContentCapacity())
+        val fold = requireNotNull(admitted.fold)
+        val (ref, _) = fold.values.single()
+        assertEquals(length.toLong(), ProfileDataset(fold).octets(ref)?.size)
+        assertContentEquals(hex("4ec51546fbb977b6989e04d413408977413992ddcdd33ecfb13f8d4dbe24043f"), fold.contentDigest?.bytes)
+        assertEquals(length, admitted.usage.rebuilt)
+        val weight = 4294967380uL
+        assertEquals(2uL * weight, admitted.usage.labelled)
+        val refused = read(ContentCapacity(labelledBytesPerRead = weight - 1uL))
+        assertEquals(0uL, refused.usage.labelled)
+        assertEquals(length, refused.usage.rebuilt)
+        assertEquals(listOf("refusal_weight", "refusal_weight"), refused.findings.filter { it.code == "labelling_refused" }.map { it.reason })
+    }
+
+    @Test
+    fun integerOnlyResultArraysFlushTheirEncodedHeadBytes() {
+        val entries = List(150000) { 1 }
+        val encoded = CborOut.encodeView(entries)
+        val spans = ArrayList<Int>()
+        encoded.forEachChunk(0, encoded.size) { _, _, count -> spans.add(count) }
+        kotlin.test.assertTrue(spans.size > 1 && spans.all { it <= 65536 })
+        assertContentEquals(CborOut.encode(entries), encoded.toByteArray())
+    }
+
+    @Test
+    fun raisedFrameCapacityAdmitsInlineOctetsAcrossTheArrayBoundary() {
+        val length = 1L shl 31
+        val unit = ByteArray(1 shl 18) { 0xab.toByte() }
+        val octets = WireBytes.of(List(8192) { unit })
+        val block = listOf(6, listOf(listOf(5, octets)))
+        val payload = CborOut.encodeView(listOf(listOf(block), emptyList<Any>()))
+        val content = listOf(0, listOf(listOf(6, 1)), 2, 64)
+        val digest = hex("cd22ec7d6345710a953bf352872c97c09b863117a63788629a4249126d441575")
+        val opener = V2SegmentWriter()
+        val fields = listOf(1, true, false, content, payload.size, digest)
+        val identity = frameIdentifier(opener.head, WireBytes.join(fields.map { WireBytes.of(CborOut.encode(it)) }))
+        val frame = CborOut.encodeView(listOf(2) + fields + listOf(listOf(1), payload, identity, emptyList<Any>()))
+        val raw = WireBytes.join(listOf(WireBytes.of(opener.toBytes()), frame))
+        val capacity = ContentCapacity(storedBytesPerFrame = payload.size.toULong(), decodedBytesPerFrame = payload.size.toULong())
+        val file = assertIs<TypedRead.Completed>(readTyped(raw, capacity, ReadInputs())).file
+        val item = file.segments.single().frames.single().result
+        assertEquals(length, octets.size)
+        assertEquals(frame.size, item.length)
+        assertEquals(VerifiedPayload, item.payload)
+        assertEquals(FoldedFrame, item.fold)
+        assertContentEquals(hex("4ec51546fbb977b6989e04d413408977413992ddcdd33ecfb13f8d4dbe24043f"), file.contentDigest?.bytes)
+    }
+
+    @Test
     fun nestedRecipeSpansFourGiBAndPreservesPhysicalOffsets() {
         val capacity = ContentCapacity()
         val inputs = ReadInputs(profiles = listOf(4uL to 5uL))
@@ -470,6 +537,23 @@ class ReadConformanceTest {
             readOneFile(capacity, keyInputs) { error("file opened before key admission") }
         }
         assertEquals(BudgetRefusal(CRYPTOGRAPHIC, KEY_INPUT_VALIDATION), refusal.refusal)
+
+        // Two stage boundaries surround the ordering debit of every applicable empty list.
+        for ((registry, beforeOpen) in listOf(1 to 4, 2 to 6)) {
+            var observations = 0
+            val empty = ReadInputs(registryVersion = registry, cancelled = { observations++; false })
+            readOneFile(capacity, empty) {
+                assertEquals(beforeOpen, observations)
+                WireBytes.of(byteArrayOf())
+            }
+        }
+        for (sealingList in 4..5) {
+            var observations = 0
+            val empty = ReadInputs(cancelled = { ++observations == sealingList })
+            assertFailsWith<ReadCancelled> {
+                readOneFile(capacity, empty) { error("file opened before the empty sealing lists were admitted") }
+            }
+        }
 
         var cancelled = false
         val keys = object : AbstractList<ByteArray>() {
