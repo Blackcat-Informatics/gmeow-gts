@@ -248,17 +248,7 @@ class ReadConformanceTest {
 
     /** Compares the whole recorded `read_result` with the record [readResult] encodes from the declaration the record holds. */
     private fun judgeRecord(raw: ByteArray, capacity: ContentCapacity, inputs: ReadInputs, want: ByteArray, nested: String? = null): String? {
-        val declaration =
-            ReadDeclaration(
-                readers = inputs.readers,
-                profiles = inputs.profiles,
-                registryVersion = inputs.registryVersion,
-                trustedKeys = inputs.trustedKeys,
-                heldKeys = inputs.heldKeys,
-                marks = inputs.marks,
-            )
-        val run = ReadRun(inputs.holdsReferenceEncoder, inputs.sealingInput, inputs.signalled, inputs.readFailure)
-        return when (val outcome = readResult(raw, capacity, declaration, run)) {
+        return when (val outcome = declaredResult(raw, capacity, inputs)) {
             is ResultOutcome.Stopped -> "expected a read_result but the read stopped: ${hex(outcome.encoding)}"
             is ResultOutcome.Record -> {
                 if (nested != null) {
@@ -299,22 +289,6 @@ class ReadConformanceTest {
         return if (variant?.size == 2 && variant[0] == 1uL && variant[1] is ByteArray && (wantRecord[6] as List<*>)[1] is ByteArray) null else "first_generation variant is not [1, bytes]"
     }
 
-    /** The two recorded edits of PF-stream/stream-parity-misplaced.json move item 4213 after item 4215. */
-    private fun movedParity(input: ByteArray, rewrite: Boolean): ByteArray {
-        var start = 0
-        repeat(4213) { start = itemEnd(input, start) }
-        val end = itemEnd(input, start)
-        val predecessorAt = itemEnd(input, end)
-        val after = itemEnd(input, predecessorAt)
-        val moved = if (rewrite) {
-            val anchor = decodeFrame(input, predecessorAt).identifier.bytes
-            val parity = decodeFrame(input, start)
-            val c = readParityContent(Decoder(parity.content.bytes, 0))
-            encodePlainFrame(anchor, PARITY, listOf(c.geometry, c.first, c.end, anchor, c.tableDigest), parity.storedPayload.bytes)
-        } else input.copyOfRange(start, end)
-        return input.copyOfRange(0, start) + input.copyOfRange(end, after) + moved + input.copyOfRange(after, input.size)
-    }
-
     private fun heldKeys(declared: JsonObject): List<HeldKey> =
         declared["held_keys"]?.jsonArray.orEmpty().map {
             val key = if (it is JsonObject) listOf(it.getValue("key_id"), it.getValue("algorithm"), it.getValue("public_key")) else it.jsonArray
@@ -334,8 +308,11 @@ class ReadConformanceTest {
         val raw =
             if (edit != null) {
                 val base = edit.getValue("file").jsonPrimitive.content
-                check(file == "PF-stream/stream-parity-misplaced.json") { "unknown input edit in $file" }
-                val moved = movedParity(inputBytes(base, base.substringAfter('/')), case["label"]?.jsonPrimitive?.content == "anchor-rewritten")
+                val moved = when (file) {
+                    "PF-stream/stream-parity-misplaced.json" -> movedParity(inputBytes(base, base.substringAfter('/')), case["label"]?.jsonPrimitive?.content == "anchor-rewritten")
+                    "P7/stream-pending-signature-budget.json" -> inputBytes(file, base).let { it.copyOfRange(0, 3540) + it.copyOfRange(0, 11) }
+                    else -> error("unknown input edit in $file")
+                }
                 check(moved.size == edit.getValue("length").jsonPrimitive.content.toInt() && sha256(moved) == edit.getValue("sha256").jsonPrimitive.content)
                 moved
             } else if (cut != null) {
@@ -344,10 +321,10 @@ class ReadConformanceTest {
                 inputBytes(file, (case["observation_result_file"] ?: case.getValue("input_file")).jsonPrimitive.content)
             }
         var profiles: List<Pair<ULong, ULong>> = emptyList()
-        var readers = 2
+        var readers = if (declared["readers"]?.jsonPrimitive?.content == "second_only") 1 else 2
         var trusted = declared["trusted_keys"]?.jsonArray.orEmpty().map { hex(it.jsonPrimitive.content) }
         var held = heldKeys(declared)
-        var registry = 2
+        var registry = declared["registry_version"]?.jsonPrimitive?.content?.toInt() ?: 2
         var holdsEncoder = truthy(declared["holds_reference_encoder"])
         var recordedCapacity: List<Any?>? = null
         // A case that records `failed_read_result` records its `read_result` without the failed read.
@@ -400,10 +377,10 @@ class ReadConformanceTest {
             return judgeRecord(raw, capacity, inputs, checkNotNull(recorded), case["nested_results"]?.jsonPrimitive?.content)
                 ?: failedRecord?.let { judgeRecord(raw, capacity, inputs.copy(readFailure = declaredFailure), hex(it)) }
         }
-        val outcome = readFile(raw, capacity, inputs)
+        val outcome = declaredResult(raw, capacity, inputs)
         return when (outcome) {
-            is ReadOutcome.Stopped -> if (hex(outcome.encoding) == stopped) null else diff("read_stopped", hex(stopped), outcome.encoding)
-            is ReadOutcome.Read -> "expected read_stopped $stopped but the read completed"
+            is ResultOutcome.Stopped -> if (hex(outcome.encoding) == stopped) null else diff("read_stopped", hex(stopped), outcome.encoding)
+            is ResultOutcome.Record -> "expected read_stopped $stopped but the read completed"
         }
     }
 
@@ -718,6 +695,29 @@ class ReadConformanceTest {
     }
 
     @Test
+    fun forwardCryptoUsesEachObservedSignatureSubjectAndRecoveredOpening() {
+        for (file in listOf("P7/stream-pending-signature-budget.json", "P7/stream-recovered-segment-budget.json")) {
+            for (index in cases(file).indices) assertEquals(null, judge("$file#$index"), "$file#$index")
+        }
+    }
+
+    @Test
+    fun laterRecoveredOpeningUsesTheOriginalDecodedAllowance() {
+        val file = "P7/read__budget__sealed-example.json"
+        val keys = cases(file).first().jsonObject.getValue("read").jsonObject
+        val start = inputBytes("P1/resync-item-limit-accepted.json", "resync-item-limit-accepted.unlimited-forward.bin")
+        val examples = start + inputBytes(file, "read__budget__sealed-example.bin")
+        val declaration = ReadDeclaration(trustedKeys = keys.getValue("trusted_keys").jsonArray.map { hex(it.jsonPrimitive.content) }, heldKeys = heldKeys(keys))
+        val run = ReadRun(sealingInput = sealing(keys))
+        fun at(decoded: ULong, credit: ULong) = readResult(examples.copyOf(2083), ContentCapacity(access = Access.FORWARD, decodedBytesPerRead = decoded, cryptographicUnits = credit), declaration, run)
+        // The preceding payloads, candidate, keys payload and ciphertext require 5559 bytes before opening.
+        assertIs<ResultOutcome.Record>(at(5558uL, 644uL))
+        assertEquals("83010101", hex(assertIs<ResultOutcome.Stopped>(at(5559uL, 681uL)).encoding))
+        assertEquals("83010102", hex(assertIs<ResultOutcome.Stopped>(at(5559uL, 703uL)).encoding))
+        assertIs<ResultOutcome.Record>(at(5559uL, 704uL))
+    }
+
+    @Test
     fun forwardRecoveryMatchesTheRecordedKeptPrefixBounds() {
         val file = "P7/resync-stream-prefix-bound.json"
         for (index in cases(file).indices) {
@@ -745,4 +745,34 @@ class ReadConformanceTest {
         println(summary)
         assertEquals(emptyList<String>(), failures, "$summary\n" + failures.joinToString("\n"))
     }
+}
+
+private fun declaredResult(raw: ByteArray, capacity: ContentCapacity, inputs: ReadInputs): ResultOutcome {
+    val declaration =
+        ReadDeclaration(
+            readers = inputs.readers,
+            profiles = inputs.profiles,
+            registryVersion = inputs.registryVersion,
+            trustedKeys = inputs.trustedKeys,
+            heldKeys = inputs.heldKeys,
+            marks = inputs.marks,
+        )
+    val run = ReadRun(inputs.holdsReferenceEncoder, inputs.sealingInput, inputs.signalled, inputs.readFailure)
+    return readResult(raw, capacity, declaration, run)
+}
+
+/** The two recorded edits of PF-stream/stream-parity-misplaced.json move item 4213 after item 4215. */
+private fun movedParity(input: ByteArray, rewrite: Boolean): ByteArray {
+    var start = 0
+    repeat(4213) { start = itemEnd(input, start) }
+    val end = itemEnd(input, start)
+    val predecessorAt = itemEnd(input, end)
+    val after = itemEnd(input, predecessorAt)
+    val moved = if (rewrite) {
+        val anchor = decodeFrame(input, predecessorAt).identifier.bytes
+        val parity = decodeFrame(input, start)
+        val c = readParityContent(Decoder(parity.content.bytes, 0))
+        encodePlainFrame(anchor, PARITY, listOf(c.geometry, c.first, c.end, anchor, c.tableDigest), parity.storedPayload.bytes)
+    } else input.copyOfRange(start, end)
+    return input.copyOfRange(0, start) + input.copyOfRange(end, after) + moved + input.copyOfRange(after, input.size)
 }

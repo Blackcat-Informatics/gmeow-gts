@@ -61,6 +61,11 @@ class PayloadBudget(
     var totalRefused = false
         private set
 
+    internal fun snapshot() = PayloadBudget(storedBytesPerFrame, decodedBytesPerFrame, decodedBytesPerRead).also {
+        it.totalDecoded = totalDecoded
+        it.totalRefused = totalRefused
+    }
+
     /** Charges work against the read total or returns the refused count. */
     fun chargeDecoded(length: ULong): ULong? {
         val overflow = UINT_MAX - totalDecoded < length

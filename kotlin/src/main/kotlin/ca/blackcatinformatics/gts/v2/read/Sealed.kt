@@ -217,7 +217,9 @@ fun validateSealingInput(sealing: SealingInput, budget: WorkBudget?): ValidatedS
 }
 
 /** A recipient entry that the keys frame admits (P8 9.3). */
-data class AdmittedRecipient(val suite: ULong, val recipientKeyId: ByteString, val target: ByteString, val encapsulation: ByteString, val wrapped: ByteString)
+data class AdmittedRecipient(val suite: ULong, val recipientKeyId: ByteString, val target: ByteString, val encapsulation: ByteString, val wrapped: ByteString) {
+    internal var sourceRow = 0
+}
 
 /** The one key entry a keys frame applies, with its admitted recipient entries. */
 data class KeyEntry(val keyId: ByteString, val cipher: ULong, val context: ByteString, val recipients: List<AdmittedRecipient>)
@@ -268,7 +270,16 @@ class SealedRead(
     val payloadBudget: PayloadBudget,
     val decodedBytesPerFrame: ULong,
     val readerRegistry: ULong = DEFAULT_READER_REGISTRY,
-)
+) {
+    internal var replay: ForwardReceipts? = null
+    internal var innerDecoded = 0uL
+        private set
+
+    internal fun chargeInner(length: ULong): ULong? {
+        innerDecoded += minOf(length, ULong.MAX_VALUE - innerDecoded)
+        return payloadBudget.chargeDecoded(length)
+    }
+}
 
 // ---------------------------------------------------------------- generic CBOR (cbor2 loads / canonical dumps)
 
@@ -655,7 +666,7 @@ private fun judgeRecipients(
     val admitted = ArrayList<AdmittedRecipient>()
     val reasons = ArrayList<String>()
     var previous: RecipientRow? = null
-    for (row in rows) {
+    for ((sourceRow, row) in rows.withIndex()) {
         val before = previous
         val inOrder =
             before == null ||
@@ -675,7 +686,7 @@ private fun judgeRecipients(
         } else if (row.suite != HPKE_BASE_XWING) {
             reasons.add("out_of_range") // not a value of key_wrap_suite (P8 9.1)
         } else {
-            admitted.add(AdmittedRecipient(row.suite, ByteString(row.recipientKeyId), ByteString(row.target), ByteString(row.encapsulation), ByteString(row.wrapped)))
+            admitted.add(AdmittedRecipient(row.suite, ByteString(row.recipientKeyId), ByteString(row.target), ByteString(row.encapsulation), ByteString(row.wrapped)).also { it.sourceRow = sourceRow })
         }
     }
     return Pair(admitted, reasons)
@@ -780,6 +791,7 @@ private class SealedOpening(
 ) {
     val table = ArrayList<KeyEntry>()
     val resolved = HashMap<Int, ByteArray?>()
+    val keySources = ArrayList<Long>()
     val findings = ArrayList<SealedFinding>()
     val payloads = LinkedHashMap<Int, PayloadCheck>()
 
@@ -806,41 +818,56 @@ private class KeyResolution(val segmentKey: ByteArray?, val outcome: ResolutionO
  * under its key entry, and the opening (tag 2) of each sealed frame before its decryption.
  */
 fun openSegment(segment: WireSegment, read: SealedRead): OpenedSegment {
-    val opener = openerOf(segment, read.readerRegistry) ?: return OpenedSegment()
-    val frames = segment.frames
-    val state = SealedOpening(opener, read, segment.items, underEachEntry(frames))
-    val sealedIndexes = HashSet<Int>()
-    val applied = LinkedHashSet<Int>()
-    val inner = LinkedHashMap<Int, WireFrame>()
-    val reasons = LinkedHashMap<Int, SealedReason>()
-    val members = LinkedHashMap<Int, MemberIndex?>()
-    var ordinal = 0
-    for ((at, frame) in frames.withIndex()) {
+    val opening = SegmentOpening.create(segment, read) ?: return OpenedSegment()
+    for ((at, frame) in segment.frames.withIndex()) opening.frame(at, frame, false)
+    return opening.result
+}
+
+/** Applies R11 as each frame reaches the fold. An earlier critical value stops later openings. */
+internal class SegmentOpening private constructor(opener: ByteString, segment: WireSegment, read: SealedRead) {
+    companion object {
+        fun create(segment: WireSegment, read: SealedRead): SegmentOpening? =
+            openerOf(segment, read.readerRegistry)?.let { SegmentOpening(it, segment, read) }
+    }
+
+    private val frames = segment.frames
+    private val state = SealedOpening(opener, read, segment.items, underEachEntry(frames))
+    private val sealedIndexes = HashSet<Int>()
+    private val applied = LinkedHashSet<Int>()
+    private val inner = LinkedHashMap<Int, WireFrame>()
+    private val reasons = LinkedHashMap<Int, SealedReason>()
+    private val members = LinkedHashMap<Int, MemberIndex?>()
+    private var ordinal = 0
+    val result = OpenedSegment(inner, applied, reasons, state.findings, state.payloads, members)
+
+    fun frame(at: Int, frame: WireFrame, stopped: Boolean) {
         val position = frame.position
         val thisOrdinal = ordinal
         if (!frame.transparent && frame.link.effectiveIdentifier != null) ordinal += 1
+        if (stopped) return
         if (frame.frameType == KEYS_FRAME) {
             val following = frames.subList(at + 1, frames.size).firstOrNull { !it.transparent }
-            val verdict = judgeKeys(frame, state.table, sealedIndexes, following) ?: continue
+            val verdict = judgeKeys(frame, state.table, sealedIndexes, following) ?: return
             if (verdict.reason != null) { // P8-13: one finding, the frame is not applied
                 state.find(position, "malformed_value", verdict.reason)
-                continue
+                return
             }
             for (reason in verdict.recipientReasons) state.find(position, "malformed_value", reason) // P8 9.3: one per entry
             val entry = verdict.entry
             if (entry != null) {
                 state.table.add(entry)
+                state.keySources.add(state.items[position].offset)
                 applied.add(position)
             }
-            continue
+            return
         }
-        if (frame.frameType != SEALED_FRAME) continue
+        if (frame.frameType != SEALED_FRAME) return
         val index = sealedKeyIndex(frame)
         if (index != null) sealedIndexes.add(index)
-        if (frame.transparent || frame.link.state == LinkState.BROKEN) continue // P8 7.2 step 1: not judged, not opened
+        if (frame.transparent || frame.link.state == LinkState.BROKEN) return // P8 7.2 step 1: not judged, not opened
         if (index == null) { // P8-19: the content names no key index
             reasons[position] = SealedReason.MALFORMED
-            continue
+            return
         }
         val opened = openSealed(frame, thisOrdinal, state)
         if (opened.frame != null) {
@@ -852,7 +879,6 @@ fun openSegment(segment: WireSegment, read: SealedRead): OpenedSegment {
             reasons[position] = opened.reason!!
         }
     }
-    return OpenedSegment(inner, applied, reasons, state.findings, state.payloads, members)
 }
 
 /** A sealed member index that opened to an inner frame (P8 6.7); `index` is null when its content or payload fails P8-43. */
@@ -877,6 +903,10 @@ private fun damagedPayload(state: SealedOpening, position: Int): SealedOutcome {
     return SealedOutcome(SealedReason.DAMAGED)
 }
 
+private data class OpeningInput(val key: ByteString, val associated: ByteString)
+private data class OpenedBytes(val plain: ByteArray?, val failure: String?)
+private data class UnwrapInput(val opener: ByteString, val entry: Long, val row: Int)
+
 private fun countFailedOpening(state: SealedOpening, segmentKey: ByteArray) {
     val key = ByteString(segmentKey)
     state.read.failedOpenings[key] = (state.read.failedOpenings[key] ?: 0) + 1
@@ -888,7 +918,7 @@ private fun openSealed(frame: WireFrame, ordinal: Int, state: SealedOpening): Se
     if (frame.payload.state != PayloadState.VERIFIED) {
         // P8 7.2 step 1: above the reader's capacity the frame is opaque with `exceeds_capacity`; its finding is the
         // payload check's (P1, step 1).
-        if (frame.payload.state == PayloadState.UNCHECKED && frame.payload.reason == PayloadReason.STORED_SIZE) {
+        if (payloadRefused(frame)) {
             return SealedOutcome(SealedReason.EXCEEDS_CAPACITY)
         }
         return SealedOutcome(SealedReason.DAMAGED)
@@ -921,21 +951,25 @@ private fun openSealed(frame: WireFrame, ordinal: Int, state: SealedOpening): Se
         return SealedOutcome(SealedReason.EXCEEDS_CAPACITY)
     }
     val entry = state.table[index.toInt()]
-    val (aeadKey, commitKey) = deriveSealKeys(segmentKey)
     val associated = CborOut.encode(listOf(state.header.bytes, entry.keyId.bytes, entry.context.bytes, index.toLong(), claimed.value.toLong()))
-    state.read.budget.debit(CRYPTOGRAPHIC, SEALED_OPENING, "sealed_opening", primitiveCharge(OPENING_CHARGE, ciphertextSize))
-    val plain = openGcmSiv(aeadKey, sv.value.copyOfRange(0, SIV_NONCE.toLong()), envelope.storedPayload.bytes, associated)
-    if (plain == null) {
+    val offset = state.items[frame.position].offset
+    val replayKey = OpeningInput(ByteString(segmentKey), ByteString(associated))
+    val attempt = replayed(state.read.replay, offset, replayKey) {
+        state.read.budget.debit(CRYPTOGRAPHIC, SEALED_OPENING, "sealed_opening", primitiveCharge(OPENING_CHARGE, ciphertextSize))
+        val (aeadKey, commitKey) = deriveSealKeys(segmentKey)
+        val plain = openGcmSiv(aeadKey, sv.value.copyOfRange(0, SIV_NONCE.toLong()), envelope.storedPayload.bytes, associated)
+        when {
+            plain == null -> OpenedBytes(null, "aead")
+            !MessageDigest.isEqual(hmac(commitKey, associated, plain), sv.value.toByteArray()) -> OpenedBytes(null, "commitment")
+            else -> OpenedBytes(plain, null)
+        }
+    }
+    if (attempt.failure != null) {
         countFailedOpening(state, segmentKey)
-        state.find(frame.position, "seal_failed", "aead")
+        state.find(frame.position, "seal_failed", attempt.failure)
         return damagedPayload(state, frame.position)
     }
-    if (!MessageDigest.isEqual(hmac(commitKey, associated, plain), sv.value.toByteArray())) { // P8 7.2 step 7
-        countFailedOpening(state, segmentKey)
-        state.find(frame.position, "seal_failed", "commitment")
-        return damagedPayload(state, frame.position)
-    }
-    return inner(frame, plain, state, ordinal, index.toInt())
+    return inner(frame, checkNotNull(attempt.plain), state, ordinal, index.toInt())
 }
 
 /**
@@ -946,7 +980,7 @@ private fun openSealed(frame: WireFrame, ordinal: Int, state: SealedOpening): Se
  */
 private fun resolveEntry(state: SealedOpening, index: Int): ByteArray? {
     if (index !in state.resolved) {
-        val resolution = resolve(state.table[index], state.table, state.header, state.read)
+        val resolution = resolve(state, index)
         val (first, count) = state.under.getValue(index)
         repeat(resolution.unwrapFailures) { state.findings.add(SealedFinding(first, "unwrap_failed")) }
         when (resolution.outcome) {
@@ -960,23 +994,27 @@ private fun resolveEntry(state: SealedOpening, index: Int): ByteArray? {
 }
 
 /** Resolves the segment key of a key entry (P8 9.4), debiting each unwrap at tag 1. */
-private fun resolve(entry: KeyEntry, table: List<KeyEntry>, header: ByteString, read: SealedRead): KeyResolution {
+private fun resolve(state: SealedOpening, index: Int): KeyResolution {
+    val entry = state.table[index]
+    val read = state.read
+    val header = state.header
     // A cipher the reader does not hold has no candidate (9.4, step 1 and step 3).
     if (entry.cipher != AES256_GCM_SIV.toULong()) return KeyResolution(null, ResolutionOutcome.NOT_HELD, 0)
     val candidates = LinkedHashSet<ByteString>()
     var failures = 0
     read.sealing.segmentKeys[entry.keyId]?.let { candidates.add(it) }
     // The recipients of the segment whose target is this entry, in the order of entries (9.3, 9.4): a later keys frame may name an earlier key entry.
-    for (recipient in table.flatMap { it.recipients }.filter { it.target == entry.keyId }) {
-        val seed = read.sealing.recipientSeeds[Pair(recipient.suite, recipient.recipientKeyId)] ?: continue
-        read.budget.debit(CRYPTOGRAPHIC, SEALED_KEY_RESOLUTION, "unwrap", primitiveCharge(UNWRAP_CHARGE, recipient.wrapped.bytes.size.toLong()))
-        val info = CborOut.encode(listOf(header.bytes, recipient.suite, recipient.recipientKeyId.bytes, entry.keyId.bytes))
-        val unwrapped = unwrapSegmentKey(seed.bytes, recipient.encapsulation.bytes, recipient.wrapped.bytes, info)
-        if (unwrapped == null) {
-            failures += 1 // P8 9.4: an unwrap that fails gives no candidate
-            continue
+    for ((source, installed) in state.table.withIndex()) {
+        for (recipient in installed.recipients) {
+            if (recipient.target != entry.keyId) continue
+            val seed = read.sealing.recipientSeeds[Pair(recipient.suite, recipient.recipientKeyId)] ?: continue
+            val attempt = replayed(read.replay, state.keySources[source], UnwrapInput(header, state.keySources[index], recipient.sourceRow)) {
+                read.budget.debit(CRYPTOGRAPHIC, SEALED_KEY_RESOLUTION, "unwrap", primitiveCharge(UNWRAP_CHARGE, recipient.wrapped.bytes.size.toLong()))
+                val info = CborOut.encode(listOf(header.bytes, recipient.suite, recipient.recipientKeyId.bytes, entry.keyId.bytes))
+                unwrapSegmentKey(seed.bytes, recipient.encapsulation.bytes, recipient.wrapped.bytes, info)?.let(::ByteString)
+            }
+            if (attempt == null) failures++ else candidates.add(attempt)
         }
-        candidates.add(ByteString(unwrapped))
     }
     if (candidates.isEmpty()) return KeyResolution(null, ResolutionOutcome.NOT_HELD, failures)
     if (candidates.size > 1) return KeyResolution(null, ResolutionOutcome.CONFLICT, failures)
@@ -1015,7 +1053,7 @@ private fun innerPayload(frame: WireFrame, state: SealedOpening, fields: InnerFi
         state.payloads[position] = PayloadCheck(PayloadState.UNCHECKED, null, PayloadReason.DECODED_SIZE)
         return InnerDecoded(null, SealedOutcome(SealedReason.EXCEEDS_CAPACITY))
     }
-    val refused = state.read.payloadBudget.chargeDecoded(fields.length) // P1 5.4, step 1: total
+    val refused = state.read.chargeInner(fields.length) // P1 5.4, step 1: total
     if (refused != null) {
         state.find(position, "exceeds_capacity", "total_decoded", refused)
         state.payloads[position] = PayloadCheck(PayloadState.UNCHECKED, null, PayloadReason.TOTAL_DECODED, refused)

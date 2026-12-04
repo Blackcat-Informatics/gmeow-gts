@@ -55,6 +55,13 @@ fun authenticateSegment(
     verifier: SignatureVerifier,
     budget: WorkBudget? = null,
 ): SegmentAuthentication {
+    return authentication(frames, verifier) { _, signature, subject, _ -> verifier.verify(signature, opener, subject.bytes, budget) }
+}
+
+internal fun authentication(
+    frames: Iterable<AuthenticationFrame>, verifier: SignatureVerifier,
+    outcomeAt: (Int, Signature, ByteString, Int) -> SignatureOutcome,
+): SegmentAuthentication {
     val signatureResults = ArrayList<Pair<Int, List<SignatureResult>>>()
     val ordinary = ArrayList<Pair<AuthenticationFrame, Int>>()
     val runEnds = HashMap<Int, Int>()
@@ -72,8 +79,8 @@ fun authenticateSegment(
         if (frame.detached) runFirst = position
         ordinary.add(Pair(frame, runFirst))
         val results = ArrayList<SignatureResult>()
-        for (signature in frame.signatures.orEmpty()) {
-            val outcome = verifier.verify(signature, opener, identifier.bytes, budget)
+        for ((record, signature) in frame.signatures.orEmpty().withIndex()) {
+            val outcome = outcomeAt(frame.position, signature, identifier, record)
             val covered = holds && outcome.status == SignatureStatus.VALID
             val trusted = covered && verifier.trusts(signature.keyId.bytes)
             val authenticated = trusted && (frame.frameType != COMMIT || frame.validCommit)

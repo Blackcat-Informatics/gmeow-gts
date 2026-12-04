@@ -15,14 +15,13 @@ internal fun readContent(
     options: ReadInputs,
     setup: ReadSetup,
 ): ContentRead {
-    val wire =
-        readWire(
-            data,
-            WireLimits(capacity.itemsPerRead, capacity.storedBytesPerFrame, capacity.decodedBytesPerFrame, capacity.decodedBytesPerRead, capacity.forward, options.marks),
-            options.readers == FIRST_AND_SECOND,
-            options.registryVersion.toULong(),
-            options.readFailure,
-        )
+    val limits = WireLimits(capacity.itemsPerRead, capacity.storedBytesPerFrame, capacity.decodedBytesPerFrame, capacity.decodedBytesPerRead, capacity.forward, options.marks)
+    val mayVerifyOrOpen = setup.verifier.heldKeys.isNotEmpty() || setup.sealing.segmentKeys.isNotEmpty() || setup.sealing.recipientSeeds.isNotEmpty()
+    val wire = if (capacity.forward && mayVerifyOrOpen) {
+        forwardWire(data, limits, options)
+    } else {
+        readWire(data, limits, options.readers == FIRST_AND_SECOND, options.registryVersion.toULong(), options.readFailure)
+    }
     return ContentReader(data, capacity, options, setup, wire).run()
 }
 
@@ -44,10 +43,11 @@ private class ContentReader(
 ) {
     private val budget = setup.budget
     private val verifier = setup.verifier
-    private val sealedRead = SealedRead(budget, setup.sealing, HashMap(), wire.payloadBudget, capacity.decodedBytesPerFrame, options.registryVersion.toULong())
     private val marks = honouredMarks(wire, options.marks)
     private val lineages = checkLineages(wire.segments)
     private val formed = FormedBudget(capacity.formedBytesPerRead)
+    private val forwardWork = if (capacity.forward) ForwardWork(data, capacity, options.marks, setup, formed, wire) else null
+    private val sealedRead = forwardWork?.sealing ?: SealedRead(budget, setup.sealing, HashMap(), wire.payloadBudget, capacity.decodedBytesPerFrame, options.registryVersion.toULong())
     private val blobRead = BlobRead(capacity.rebuiltBytesPerRead, !capacity.forward)
     private val labellingBudget = FoldLabellingBudget(capacity.labelledLines, capacity.labelledBytesPerRead, budget = budget)
     private val findings = ArrayList<ContentFinding>()
@@ -82,6 +82,8 @@ private class ContentReader(
 
     private fun collect(): ContentRead {
         for ((ordinal, segment) in wire.segments.withIndex()) readSegment(ordinal, segment)
+        forwardWork?.through(data.size)
+        forwardWork?.flush()
         wholeReadFindings()
         if (wire.segments.isEmpty() || wire.stopped) {
             val coverage = closeFile()
@@ -110,7 +112,7 @@ private class ContentReader(
         val identifier = segment.opener.identifier
         if (header == null || identifier == null) {
             blobSegments.add(null)
-            if (capacity.forward) closeSegment(ordinal, segment)
+            forwardWork?.afterChecks { closeSegment(ordinal, segment) }
             // A `suppress` frame item of a segment whose opener is not readable is delimited and never folded (P7 1.3 VISIBILITY).
             unfolded += segment.items.count { it is Item && it.kind == ItemKind.FRAME && suppressItem(it) }
             return
@@ -123,26 +125,29 @@ private class ContentReader(
         for (note in segment.parity.findings) {
             findings.add(ContentFinding(ordinal, note.position, note.code, note.reason, note.count, note.offset, note.length))
         }
-        val opened = openSegment(segment, sealedRead)
-        suppressFrames += segment.frames.count { (it.envelope as? Frame)?.frameType == 7uL }
-        suppressFrames += opened.inner.values.count { it.frameType == 7uL }
-        for (note in opened.findings) {
-            findings.add(
-                ContentFinding(ordinal, note.position, note.code, note.reason, note.count, note.offset, note.length, SEALED_FINDING_STEP, note.subject),
-            )
-        }
-        for ((position, check) in opened.payloads) sealedPayloads[ordinal to position] = check
+        val openingFindingsAt = findings.size
+        val opening = if (forwardWork == null) null else SegmentOpening.create(segment, sealedRead)
+        val opened = if (forwardWork == null) openSegment(segment, sealedRead) else opening?.result ?: OpenedSegment()
         // An honoured `hostile` mark of the scope this segment opens judges its terms frames and declarations by the totals of its limits (P7 2.1).
         val scoped = options.marks?.takeIf { scopeMarked(segment.opener) }
         formed.scope = scoped?.let { FormedBudget(it.formedBytesPerRead) }
-        val content = readSegmentContent(SegmentScan(data, segment, ordinal, capacity, findings, options.registryVersion.toULong()), formed, scan.lastCommit, opened)
+        val segmentScan = SegmentScan(data, segment, ordinal, capacity, findings, options.registryVersion.toULong())
+        val outcomes = HashMap<Int, List<SignatureOutcome>>()
+        val content = forwardWork?.readSegment(segmentScan, opening, scan.lastCommit, outcomes)
+            ?: readSegmentContent(segmentScan, formed, scan.lastCommit, opened)
         formed.scope = null
+        suppressFrames += segment.frames.count { (it.envelope as? Frame)?.frameType == 7uL }
+        suppressFrames += opened.inner.values.count { it.frameType == 7uL }
+        findings.addAll(openingFindingsAt, opened.findings.map { note ->
+            ContentFinding(ordinal, note.position, note.code, note.reason, note.count, note.offset, note.length, SEALED_FINDING_STEP, note.subject)
+        })
+        for ((position, check) in opened.payloads) sealedPayloads[ordinal to position] = check
         findings.addAll(judgeSegmentMemberIndexes(ordinal, segment, opened, content).filterNot { capacity.forward && it.code == "index_claim_failed" })
         for ((position, reason) in content.opaqueReasons) opaqueReasons[ordinal to position] = reason
         val registry = minOf(header.registryVersion, options.registryVersion.toULong())
         observeVisibility(ordinal, segment, content, registry, opened)
         segments[ordinal] = content
-        if (capacity.forward) closeSegment(ordinal, segment)
+        forwardWork?.afterChecks { closeSegment(ordinal, segment, outcomes) }
         eligibleStates(ordinal, content, scan)
         blobRead.scope(scoped?.rebuiltBytesPerRead)
         val rebuilt = blobRead.foldSegment(ordinal, content.blobs, header.hashAlgorithm, opened.inner.keys)
@@ -225,7 +230,7 @@ private class ContentReader(
         }
     }
 
-    private fun closeSegment(ordinal: Int, segment: WireSegment) {
+    private fun closeSegment(ordinal: Int, segment: WireSegment, outcomes: Map<Int, List<SignatureOutcome>>? = null) {
         val identifier = segment.opener.identifier
         val content = segments[ordinal]
         if (identifier == null || content == null) {
@@ -233,7 +238,12 @@ private class ContentReader(
             return
         }
         budget.boundary()
-        val authenticity = authenticateSegment(identifier.bytes, authenticationFrames(segment, validCommits[ordinal].orEmpty()), verifier, budget)
+        val frames = authenticationFrames(segment, validCommits[ordinal].orEmpty())
+        val authenticity = if (outcomes == null) {
+            authenticateSegment(identifier.bytes, frames, verifier, budget)
+        } else {
+            authentication(frames, verifier) { position, _, _, record -> outcomes.getValue(position)[record] }
+        }
         authentication.add(authenticity)
         val lastCommit = lastCommits[ordinal] ?: 0
         coverageObservations[ordinal] =

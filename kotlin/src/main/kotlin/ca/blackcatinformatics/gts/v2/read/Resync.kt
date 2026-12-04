@@ -404,6 +404,16 @@ class ResyncScanner(private val data: WireBytes, private val budget: PayloadBudg
     private var testedUntil = 0L
     private var lastStart = 0L
 
+    /** A candidate's marker must start inside the run, including when its bytes cross the lost-item boundary. */
+    internal fun mayStart(start: Long, end: Long): Boolean {
+        val limit = end + minOf(data.size - end, RESYNC_PATTERN.size.toLong() - 1)
+        return indexOfPattern(data, RESYNC_PATTERN, maxOf(start, testedUntil), limit) >= 0
+    }
+
+    /** A speculative scan has the same tested offsets and decoded allowance through this prefix. */
+    internal fun atPrefix(prefix: WireBytes, allowance: PayloadBudget): ResyncScanner =
+        ResyncScanner(prefix, allowance).also { it.testedUntil = testedUntil; it.lastStart = lastStart }
+
     /**
      * Finds the first candidate starting in `[start, end)`, or a refusal. Supply runs in ascending order
      * of their starts. Runs may overlap and a candidate's final bytes may lie past the end of its run.

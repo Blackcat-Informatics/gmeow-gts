@@ -196,6 +196,8 @@ class FormedBudget(private val limit: ULong) {
     /** The totals of the limits of an honoured `hostile` mark over the frames of the scope being read (P7 2.1), or null. */
     var scope: FormedBudget? = null
 
+    internal fun snapshot() = FormedBudget(limit).also { it.used = used; it.refused = refused }
+
     /** Charges `length` bytes to the total of the read and then to that of `scope`; a total above its limit refuses this and every later charge. */
     fun charge(length: BigInteger) {
         chargeTotal(length)
