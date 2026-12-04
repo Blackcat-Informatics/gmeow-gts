@@ -44,6 +44,14 @@ RDF and archive semantics, index payload claims, parity checks and repair,
 cross-segment lineage, and signature authentication require separate support.
 The `--key` option is unavailable for v2 files.
 
+Use `v2.ReadWhole(ctx, data, capacity, inputs)` for ordinary signature verification
+and content-fold labelling under the two P7 work credits. A completed read returns
+its `ReadResult` and the credits spent. A budget refusal or cancellation returns
+a `*v2.ReadStopped` error, its preceding credit totals and an empty result.
+`v2.Convert` shares one credit allowance across source labelling, compaction and
+the independent whole read of the canonical candidate. `v2.ConvertReads` accepts
+a repeatable source and compares both readings before admission.
+
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.
 
 ## Composite signing

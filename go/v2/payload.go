@@ -19,6 +19,12 @@ type ReadCapacity struct {
 	DecodedBytesPerFrame uint64
 	DecodedBytesPerRead  uint64
 	ItemsPerRead         uint64
+	LabellingUnits       uint64
+	LabelledLines        uint64
+	RebuiltBytesPerRead  uint64
+	FormedBytesPerRead   uint64
+	LabelledBytesPerRead uint64
+	Access               Access
 	// CryptographicUnits bounds key admission, sealed openings and ordinary signature verification.
 	CryptographicUnits uint64
 	// RegistryVersion is the registry version the reader declares. From
@@ -40,7 +46,8 @@ func DefaultReadCapacity() ReadCapacity {
 	return ReadCapacity{
 		StoredBytesPerFrame: 1 << 26, DecodedBytesPerFrame: 1 << 26,
 		DecodedBytesPerRead: 1 << 36, ItemsPerRead: 1 << 26, RegistryVersion: 1,
-		CryptographicUnits: math.MaxUint64,
+		CryptographicUnits: math.MaxUint64, LabellingUnits: math.MaxUint64, Access: AccessWhole,
+		LabelledLines: 1 << 26, RebuiltBytesPerRead: 1 << 37, FormedBytesPerRead: 1 << 37, LabelledBytesPerRead: 1 << 37,
 	}
 }
 
@@ -127,6 +134,8 @@ func (f *frameFields) checkStored() {
 }
 
 type payloadBudget struct {
+	marks     *Limits
+	scope     *payloadBudget
 	capacity  ReadCapacity
 	total     uint64
 	exhausted bool
@@ -177,6 +186,11 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 		return Payload{State: Unchecked, Reason: reason, Count: count}
 	}
 
+	if scope := s.hostileScope(b); scope != nil {
+		if reason, count := scope.admit(f); reason != "" {
+			return Payload{State: Unchecked, Reason: reason, Count: count}
+		}
+	}
 	decoded := f.storedPayload
 	switch {
 	case f.storage.tag == 1:

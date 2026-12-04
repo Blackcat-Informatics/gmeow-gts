@@ -335,7 +335,8 @@ func (s Segment) foldedSuppress(keys sealKeys, payloads *payloadBudget, failed m
 			case frame.Type == keysType:
 				table.apply(s, i)
 			case frame.Type == sealedType:
-				opened, stops := s.openSuppress(i, ordinal, table, keys, payloads, failed, work)
+				outcome := s.openFrame(i, ordinal, table, keys, payloads, failed, work)
+				opened, stops := s.suppressOutcome(outcome, reader)
 				if work.stopped != nil {
 					return nil
 				}

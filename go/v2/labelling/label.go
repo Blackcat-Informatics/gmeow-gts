@@ -20,6 +20,12 @@ import "slices"
 // refinement and the walk; COMPONENT-ORDER; and CANONICAL-LINE-SEQUENCE. A debit of
 // zero units is made too, so that the meter can observe a signal at every point.
 func Label(source *Input, meter Meter) (*Result, error) {
+	return LabelWithLimit(source, meter, MaxUnits)
+}
+
+// LabelWithLimit applies the P7 work credit and an honoured mark's L1 walk
+// limit in one run. A failed debit ends the run before the operation it bounds.
+func LabelWithLimit(source *Input, meter Meter, limit uint64) (*Result, error) {
 	var d debiter = meterDebiter{meter}
 	if source.Len() == 0 {
 		// An empty labelled set has no debit or cancellation observation point.
@@ -61,7 +67,18 @@ func Label(source *Input, meter Meter) (*Result, error) {
 	prepared := prepare(dimensions)
 
 	// Pass 2: the walk. The fresh refinement of a component is debited again.
-	limitless := &walkBudget{ceiling: MaxUnits, r: r}
+	budget := &walkBudget{ceiling: max(limit, prepared.allowance), r: r}
+	if budget.ceiling != MaxUnits {
+		for _, p := range passes {
+			for _, f := range p.failures {
+				budget.brokenBy = append(budget.brokenBy, f.Failure)
+			}
+		}
+		slices.SortFunc(budget.brokenBy, compareFailure)
+	}
+	if err := budget.charge(wv(prepared.splitUnits)); err != nil {
+		return nil, err
+	}
 	certs := make([]*componentCertificate, 0, len(passes))
 	for _, p := range passes {
 		for _, e := range p.fresh {
@@ -69,7 +86,11 @@ func Label(source *Input, meter Meter) (*Result, error) {
 				return nil, err
 			}
 		}
-		walk := &componentWalk{s: p.search, budget: limitless, d: d, twins: newTwinClasses()}
+		if budget.ceiling != MaxUnits {
+			budget.source = smallestSource(p.search.top)
+			budget.nodes = p.dims.BlankNodes
+		}
+		walk := &componentWalk{s: p.search, budget: budget, d: d, twins: newTwinClasses()}
 		result, err := walk.run()
 		if err != nil {
 			return nil, err

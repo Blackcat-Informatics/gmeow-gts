@@ -91,6 +91,9 @@ type Item struct {
 // End is the exclusive segment boundary. A complete item can reach past End
 // when a scan finds the next opener inside that item.
 type Segment struct {
+	opening             *sealedOpening
+	scope               *payloadBudget
+	scoped              bool
 	foldedSuppressItems []int
 	Opener              Opener
 	Items               []Item
@@ -110,6 +113,8 @@ type FramingGap struct {
 // WireResult holds the generation decision and observations from the wire walk.
 // Dispatch can be empty if the first item could not be delimited.
 type WireResult struct {
+	data  []byte
+	Spent WorkSpent
 	// Stopped holds a P7 work refusal. No wire observations accompany it.
 	Stopped *ReadStopped
 	// Refused is the input error that ended this invocation before framing.
@@ -137,9 +142,15 @@ var ErrSealingRegistry = errors.New("sealing input requires reader registry vers
 // ReadInputs supplies caller authority and key material for a whole wire read.
 // Keep these lists and their bytes unchanged until the call returns.
 type ReadInputs struct {
-	TrustedKeys []Digest
-	HeldKeys    []HeldKey
-	Sealing     SealingInput
+	ReadFailure *ReadFailure
+	// ReadFirstGeneration supplies the encoded legacy result for first-generation bytes.
+	ReadFirstGeneration   func(context.Context, []byte) ([]byte, error)
+	Profiles              []ProfileChecks
+	Marks                 *Limits
+	HoldsReferenceEncoder bool
+	TrustedKeys           []Digest
+	HeldKeys              []HeldKey
+	Sealing               SealingInput
 }
 
 // ReadWith uses the supplied trust, verification and sealing inputs. It charges
@@ -184,17 +195,76 @@ func InspectWireContext(ctx context.Context, data []byte, capacity ReadCapacity,
 }
 
 func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPayload bool, inputs ReadInputs) WireResult {
-	work := wireSignatureBudget{done: ctx.Done(), remaining: capacity.CryptographicUnits}
+	work := newWork(ctx, capacity)
+	admitted, err := work.admitInputs(capacity, inputs)
+	if err != nil {
+		if work.stopped != nil {
+			return WireResult{Stopped: work.stopped, Spent: work.spent}
+		}
+		return WireResult{Refused: err, Spent: work.spent}
+	}
+	if !work.boundary() {
+		return WireResult{Stopped: work.stopped, Spent: work.spent}
+	}
+	payloads := payloadBudget{capacity: capacity, marks: inputs.Marks}
+	result := walkWire(data, &payloads, retainPayload, &work)
+	result.data, result.trusted = data, admitted.trusted
+	if work.stopped != nil {
+		return WireResult{Stopped: work.stopped, Spent: work.spent}
+	}
+	if retainPayload && (capacity.RegistryVersion >= 2 || slices.ContainsFunc(result.Segments, func(s Segment) bool {
+		return s.Opener.ID != nil && s.Opener.Profile == EvidenceProfile
+	})) {
+		failed := make(map[[32]byte]int)
+		for index := range result.Segments {
+			if !work.boundary() {
+				return WireResult{Stopped: work.stopped, Spent: work.spent}
+			}
+			segment := &result.Segments[index]
+			segment.foldedSuppressItems = segment.foldedSuppress(admitted.sealing, &payloads, failed, &work)
+			if work.stopped != nil {
+				return WireResult{Stopped: work.stopped, Spent: work.spent}
+			}
+		}
+	}
+	if !work.boundary() {
+		return WireResult{Stopped: work.stopped, Spent: work.spent}
+	}
+	for i := range result.Segments {
+		if !result.Segments[i].verifySignatures(admitted.held, &work) {
+			return WireResult{Stopped: work.stopped, Spent: work.spent}
+		}
+	}
+	if !work.boundary() {
+		return WireResult{Stopped: work.stopped, Spent: work.spent}
+	}
+	result.Spent = work.spent
+	return result
+}
+
+type admittedInputs struct {
+	trusted map[Digest]bool
+	held    map[Digest]heldPublic
+	sealing sealKeys
+}
+
+func newWork(ctx context.Context, capacity ReadCapacity) wireSignatureBudget {
+	return wireSignatureBudget{done: ctx.Done(), remaining: capacity.CryptographicUnits,
+		labellingRemaining: capacity.LabellingUnits}
+}
+
+func (work *wireSignatureBudget) admitInputs(capacity ReadCapacity, inputs ReadInputs) (admittedInputs, error) {
+	var admitted admittedInputs
 	// A trusted key is E(bytes32), 34 bytes. A direct sealing key is
 	// E([bytes32, bytes32]), 69 bytes. Charge before building either index.
 	if !work.boundary() {
-		return WireResult{Stopped: work.stopped}
+		return admitted, work.stopped
 	}
 	if capacity.RegistryVersion < 2 && (len(inputs.Sealing.SegmentKeys) != 0 || len(inputs.Sealing.RecipientKeys) != 0) {
-		return WireResult{Refused: ErrSealingRegistry}
+		return admitted, ErrSealingRegistry
 	}
 	if !work.admitFixed(len(inputs.TrustedKeys), 34) {
-		return WireResult{Stopped: work.stopped}
+		return admitted, work.stopped
 	}
 	trusted := make(map[Digest]bool, len(inputs.TrustedKeys))
 	for _, id := range inputs.TrustedKeys {
@@ -202,66 +272,38 @@ func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPay
 	}
 	held := work.admitHeld(inputs.HeldKeys)
 	if work.stopped != nil {
-		return WireResult{Stopped: work.stopped}
+		return admitted, work.stopped
 	}
 	var keys sealKeys
 	if capacity.RegistryVersion >= 2 {
 		var refused *SealingInputRefused
 		keys, refused = work.admitSealing(inputs.Sealing)
 		if work.stopped != nil {
-			return WireResult{Stopped: work.stopped}
+			return admitted, work.stopped
 		}
 		if refused != nil {
-			return WireResult{Refused: refused}
+			return admitted, refused
 		}
 	}
+	return admittedInputs{trusted: trusted, held: held, sealing: keys}, nil
+}
+
+func (s *Segment) verifySignatures(held map[Digest]heldPublic, work *wireSignatureBudget) bool {
 	if !work.boundary() {
-		return WireResult{Stopped: work.stopped}
+		return false
 	}
-	payloads := payloadBudget{capacity: capacity}
-	result := walkWire(data, &payloads, retainPayload, &work)
-	if work.stopped != nil {
-		return WireResult{Stopped: work.stopped}
-	}
-	result.trusted = trusted
-	if retainPayload && (capacity.RegistryVersion >= 2 || slices.ContainsFunc(result.Segments, func(s Segment) bool {
-		return s.Opener.ID != nil && s.Opener.Profile == EvidenceProfile
-	})) {
-		failed := make(map[[32]byte]int)
-		for index := range result.Segments {
-			if !work.boundary() {
-				return WireResult{Stopped: work.stopped}
-			}
-			segment := &result.Segments[index]
-			segment.foldedSuppressItems = segment.foldedSuppress(keys, &payloads, failed, &work)
-			if work.stopped != nil {
-				return WireResult{Stopped: work.stopped}
-			}
+	for _, item := range s.Items {
+		frame := item.Frame
+		if frame == nil || !frame.signed {
+			continue
 		}
-	}
-	if !work.boundary() { // entry to the signature phase
-		return WireResult{Stopped: work.stopped}
-	}
-	for _, segment := range result.Segments {
-		if !work.boundary() {
-			return WireResult{Stopped: work.stopped}
+		frame.Signatures = verifyFrame(frame.records, *s.Opener.ID, *frame.EffectiveID, held, work)
+		if work.stopped != nil {
+			return false
 		}
-		for _, item := range segment.Items {
-			frame := item.Frame
-			if frame == nil || !frame.signed {
-				continue
-			}
-			frame.Signatures = verifyFrame(frame.records, *segment.Opener.ID, *frame.EffectiveID, held, &work)
-			if work.stopped != nil {
-				return WireResult{Stopped: work.stopped}
-			}
-			frame.records = nil
-		}
+		frame.records = nil
 	}
-	if !work.boundary() {
-		return WireResult{Stopped: work.stopped}
-	}
-	return result
+	return true
 }
 
 func walkWire(data []byte, budget *payloadBudget, retainPayload bool, work *wireSignatureBudget) WireResult {

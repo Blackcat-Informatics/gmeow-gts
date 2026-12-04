@@ -27,16 +27,22 @@ const (
 
 // The cryptographic resource and the stages the ordinary wire verifier performs.
 const (
-	CryptographicCredit uint64 = 1
-	StageKeyResolution  uint64 = 1
-	StageSealedOpening  uint64 = 2
-	StageSignature      uint64 = 5
-	StageKeyInput       uint64 = 9
+	LabellingCredit          uint64 = 0
+	CryptographicCredit      uint64 = 1
+	StageOwnFoldLabelling    uint64 = 3
+	StageFoldLabelling       uint64 = 4
+	StageCanonicalCheck      uint64 = 6
+	StageConverterLabelling  uint64 = 7
+	StageConverterCompaction uint64 = 8
+	StageKeyResolution       uint64 = 1
+	StageSealedOpening       uint64 = 2
+	StageSignature           uint64 = 5
+	StageKeyInput            uint64 = 9
 )
 
 func (s ReadStopped) Error() string {
 	if s.Kind == StoppedCancelled {
-		return "wire read cancelled"
+		return "read cancelled"
 	}
 	return fmt.Sprintf("work budget exhausted: resource %d at stage %d", s.Resource, s.Stage)
 }
@@ -51,10 +57,19 @@ func (s ReadStopped) Encode() []byte {
 	return appendUint(out, s.Stage)
 }
 
+// WorkSpent reports the consumed P7 credits, including the debits before a refusal.
+type WorkSpent struct {
+	Labelling     uint64
+	Cryptographic uint64
+}
+
 type wireSignatureBudget struct {
-	done      <-chan struct{}
-	remaining uint64
-	stopped   *ReadStopped
+	converter          bool
+	labellingRemaining uint64
+	spent              WorkSpent
+	done               <-chan struct{}
+	remaining          uint64
+	stopped            *ReadStopped
 }
 
 func (b *wireSignatureBudget) boundary() bool {
@@ -75,6 +90,7 @@ func (b *wireSignatureBudget) debit(stage, units uint64, fits bool) bool {
 		b.stopped = &ReadStopped{Kind: StoppedBudget, Resource: CryptographicCredit, Stage: stage}
 		return false
 	}
+	b.spent.Cryptographic += units
 	b.remaining -= units
 	return true
 }
@@ -156,4 +172,21 @@ func (b *wireSignatureBudget) admitHeld(keys []HeldKey) map[Digest]heldPublic {
 		held[key.KeyID] = entry
 	}
 	return held
+}
+
+// debitLabelling charges a logical L1 debit before any operation it admits.
+func (b *wireSignatureBudget) debitLabelling(stage, units uint64, fits bool) *ReadStopped {
+	if b.converter && stage != StageConverterCompaction {
+		stage = StageConverterLabelling
+	}
+	if !b.boundary() {
+		return b.stopped
+	}
+	if !fits || units > b.labellingRemaining {
+		b.stopped = &ReadStopped{Kind: StoppedBudget, Resource: LabellingCredit, Stage: stage}
+		return b.stopped
+	}
+	b.labellingRemaining -= units
+	b.spent.Labelling += units
+	return nil
 }
