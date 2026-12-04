@@ -15,7 +15,10 @@ private const val LITERAL_REF_BYTES = 1 shl 20
 private const val VALUE_REF_BYTES = 1 shl 19
 
 /** An encoded frame: its frame type, its content record and its decoded payload. */
-class EncodedFrame(val kind: ULong, val content: List<Any>, val payload: ByteArray)
+class EncodedFrame(val kind: ULong, val content: List<Any>, val payloadView: WireBytes) {
+    constructor(kind: ULong, content: List<Any>, payload: ByteArray) : this(kind, content, WireBytes.of(payload))
+    val payload: ByteArray get() = payloadView.toByteArray()
+}
 
 /** The canonical terms, rows and value octets of a fold, and the canonical id of each pool term. */
 class CanonicalGraph(

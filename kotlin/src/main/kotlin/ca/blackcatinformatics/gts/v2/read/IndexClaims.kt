@@ -101,16 +101,18 @@ class IndexClaims {
      * Observes one frame a writer emits, counting its rows as accepted lines. A writer emits each
      * line of its fold once, so every decoded quad row is a line and its predicate is counted here.
      */
-    fun add(frameType: ULong, content: List<Any?>, payload: ByteArray) {
+    fun add(frameType: ULong, content: List<Any?>, payload: ByteArray) = add(frameType, content, WireBytes.of(payload))
+
+    fun add(frameType: ULong, content: List<Any?>, payload: WireBytes) {
         var rows: List<Row> = emptyList()
         var packed: List<PackMember> = emptyList()
         if (frameType in 2uL..5uL) {
-            rows = decodeRows(frameType.toInt(), WireBytes.of(CborOut.encode(content)), WireBytes.of(payload)).rows
+            rows = decodeRows(frameType.toInt(), CborOut.encodeView(content), payload).rows
             for (row in rows) {
                 if (row is QuadRow) predicateCounts[row.predicate] = (predicateCounts[row.predicate] ?: 0) + 1
             }
         } else if (frameType == PACK_FRAME) {
-            packed = decodePack(WireBytes.of(payload), uintOf(content[0]), uintOf(content[1]))
+            packed = decodePack(payload, uintOf(content[0]), uintOf(content[1]))
         }
         observe(frameType, rows, packed)
     }
@@ -158,9 +160,12 @@ class IndexClaims {
         }
 
     /** Encodes the index payload; throws [IllegalArgumentException] for a content digest that is not 32 bytes. */
-    fun payload(statistics: IndexStatistics, root: ByteArray, contentDigest: ByteArray?): ByteArray {
+    fun payload(statistics: IndexStatistics, root: ByteArray, contentDigest: ByteArray?): ByteArray =
+        payloadView(statistics, root, contentDigest).toByteArray()
+
+    fun payloadView(statistics: IndexStatistics, root: ByteArray, contentDigest: ByteArray?): WireBytes {
         require(contentDigest == null || contentDigest.size == 32) { "index content digest must be a 32-byte digest" }
-        return CborOut.encode(
+        return CborOut.encodeView(
             listOf(
                 typeRuns.map { listOf(it.first, it.second) },
                 graphDirectory(),

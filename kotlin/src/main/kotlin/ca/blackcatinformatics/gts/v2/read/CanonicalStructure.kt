@@ -137,14 +137,14 @@ private fun packKinds(items: List<StructureItem>): Map<Int, ULong> {
     return kinds
 }
 
-private fun indexFields(payload: ByteArray): List<ByteArray> {
-    if (payload.isEmpty() || payload[0] != 0x86.toByte()) return emptyList()
-    val fields = ArrayList<ByteArray>()
-    var offset = 1
+private fun indexFields(payload: WireBytes): List<WireBytes> {
+    if (payload.size == 0L || payload[0] != 0x86.toByte()) return emptyList()
+    val fields = ArrayList<WireBytes>()
+    var offset = 1L
     try {
         repeat(6) {
             val end = itemEnd(payload, offset)
-            fields.add(payload.copyOfRange(offset, end))
+            fields.add(payload.slice(offset, end))
             offset = end
         }
     } catch (_: ItemFramingError) {
@@ -155,20 +155,20 @@ private fun indexFields(payload: ByteArray): List<ByteArray> {
 
 private val DIGEST_PREFIX = byteArrayOf(0x82.toByte(), 0x02, 0x58, 0x20)
 
-private fun indexMatches(actual: ByteArray, expected: ByteArray, labelled: Boolean): Boolean {
+private fun indexMatches(actual: WireBytes, expected: WireBytes, labelled: Boolean): Boolean {
     val fields = indexFields(actual)
     if (fields.isEmpty()) return false
     val canonical = indexFields(expected)
     if (labelled &&
         (
-            !fields[2].contentEquals(canonical[2]) ||
-                !fields[4].copyOf(minOf(4, fields[4].size)).contentEquals(DIGEST_PREFIX) ||
-                fields[4].size != 36
+            fields[2].compareTo(canonical[2]) != 0 ||
+                fields[4].size != 36L ||
+                !fields[4].copyOfRange(0, DIGEST_PREFIX.size.toLong()).contentEquals(DIGEST_PREFIX)
         )
     ) {
         return false
     }
-    return listOf(0, 1, 3, 5).all { fields[it].contentEquals(canonical[it]) }
+    return listOf(0, 1, 3, 5).all { fields[it].compareTo(canonical[it]) == 0 }
 }
 
 private class Comparison(val items: List<StructureItem>) {
@@ -205,8 +205,8 @@ private class Comparison(val items: List<StructureItem>) {
         val envelope = item.envelope
         val decoded = item.decoded
         require(envelope != null && decoded != null) { "structure check requires the verified ordinary frame" }
-        val matches = if (kind == INDEX) indexMatches(decoded.bytes, encoded.payload, labelled) else decoded.bytes.contentEquals(encoded.payload)
-        if (!envelope.content.bytes.contentEquals(CborOut.encode(encoded.content)) || !matches) {
+        val matches = if (kind == INDEX) indexMatches(decoded.view, encoded.payloadView, labelled) else decoded.view.compareTo(encoded.payloadView) == 0
+        if (envelope.content.view.compareTo(CborOut.encodeView(encoded.content)) != 0 || !matches) {
             throw Mismatch(at, CHECKS.getValue(kind))
         }
         repeat(parityDue(item.size, kind == INDEX)) { take(StructureKind.FRAME, PARITY) }
@@ -272,14 +272,14 @@ private fun compareFold(comparison: Comparison, source: StructureFold, opener: B
         for (encoded in frames) {
             val observed = if (encoded.kind == PACK && region != null) region else encoded.kind
             leaves.append(comparison.frame(observed, encoded))
-            claims.add(encoded.kind, encoded.content, encoded.payload)
+            claims.add(encoded.kind, encoded.content, encoded.payloadView)
         }
     }
     var root = leaves.root()
     val commit = EncodedFrame(COMMIT, listOf(root.count - 1uL, root.digest), ByteArray(0))
     val head = comparison.frame(COMMIT, commit)
     leaves.append(head)
-    claims.add(commit.kind, commit.content, commit.payload)
+    claims.add(commit.kind, commit.content, commit.payloadView)
     val statistics =
         IndexStatistics(
             source.rows.size,
@@ -288,7 +288,7 @@ private fun compareFold(comparison: Comparison, source: StructureFold, opener: B
         )
     root = leaves.root()
     val digest = if (source.labellingSucceeded) ByteArray(32) else null
-    val payload = claims.payload(statistics, root.digest, digest)
+    val payload = claims.payloadView(statistics, root.digest, digest)
     comparison.frame(INDEX, EncodedFrame(INDEX, listOf(root.count - 1uL, head), payload), labelled = source.labellingSucceeded)
     comparison.finish()
 }

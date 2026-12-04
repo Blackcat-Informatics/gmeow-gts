@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 /** Actual usage of the five allowances shared across the files in one PF-bundle tree. */
 data class ReadUsage(
     val items: ULong = 0uL, val decoded: ULong = 0uL, val rebuilt: ULong = 0uL,
@@ -19,7 +21,10 @@ data class ReadUsage(
 }
 
 /** One nested result, retained separately from the result of the file that contained it (PF-bundle §4). */
-class NestedResult(val name: BlobName, val depth: Int, val result: ByteArray)
+class NestedResult(val name: BlobName, val depth: Int, val view: WireBytes) {
+    constructor(name: BlobName, depth: Int, result: ByteArray) : this(name, depth, WireBytes.of(result))
+    val result: ByteArray get() = view.toByteArray()
+}
 
 internal class BundleTerms(val reportingSegment: Int, val checks: ULong) {
     private val failures = IntArray(6)
@@ -134,10 +139,10 @@ internal fun readBundle(outer: BundleNode, capacity: ContentCapacity, inputs: Re
         inputs.observeCancellation()
         val (file, keys) = when (val read = node.read) {
             is TypedRead.Completed -> encodeFile(node.terms?.complete(read.file, nodes, overDepth, limited) ?: read.file) to read.keys
-            is TypedRead.FirstGeneration -> firstGenerationFile(read.result) to read.keys
+            is TypedRead.FirstGeneration -> firstGenerationFile(read.resultView) to read.keys
             is TypedRead.Stopped -> return read
         }
-        NestedResult(name, depths.getValue(name), CborOut.encode(readRecord(declaration, capacities.getValue(name), file, keys)))
+        NestedResult(name, depths.getValue(name), CborOut.encodeView(readRecord(declaration, capacities.getValue(name), file, keys)))
     }
     return TypedRead.Completed(terms.complete(outerRead.file, nodes, overDepth, limited), outerRead.keys, nested)
 }

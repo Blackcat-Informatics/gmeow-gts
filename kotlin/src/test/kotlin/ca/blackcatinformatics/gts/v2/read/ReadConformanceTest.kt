@@ -464,6 +464,16 @@ class ReadConformanceTest {
     }
 
     @Test
+    fun integerOnlyResultArraysFlushTheirEncodedHeadBytes() {
+        val entries = List(150000) { 1 }
+        val encoded = CborOut.encodeView(entries)
+        val spans = ArrayList<Int>()
+        encoded.forEachChunk(0, encoded.size) { _, _, count -> spans.add(count) }
+        kotlin.test.assertTrue(spans.size > 1 && spans.all { it <= 65536 })
+        assertContentEquals(CborOut.encode(entries), encoded.toByteArray())
+    }
+
+    @Test
     fun raisedFrameCapacityAdmitsInlineOctetsAcrossTheArrayBoundary() {
         val length = 1L shl 31
         val unit = ByteArray(1 shl 18) { 0xab.toByte() }
@@ -478,13 +488,13 @@ class ReadConformanceTest {
         val frame = CborOut.encodeView(listOf(2) + fields + listOf(listOf(1), payload, identity, emptyList<Any>()))
         val raw = WireBytes.join(listOf(WireBytes.of(opener.toBytes()), frame))
         val capacity = ContentCapacity(storedBytesPerFrame = payload.size.toULong(), decodedBytesPerFrame = payload.size.toULong())
-        val budget = WorkBudget(capacity.labellingUnits, capacity.cryptographicUnits)
-        val read = readContent(raw, capacity, ReadInputs(), ReadSetup(budget, SignatureVerifier(budget = budget), ValidatedSealing()))
-        val fold = requireNotNull(read.fold)
-        val (ref, _) = fold.values.single()
-        assertEquals(length, ProfileDataset(fold).octets(ref)?.size)
-        assertContentEquals(hex("4ec51546fbb977b6989e04d413408977413992ddcdd33ecfb13f8d4dbe24043f"), fold.contentDigest?.bytes)
-        assertEquals(0uL, read.usage.rebuilt)
+        val file = assertIs<TypedRead.Completed>(readTyped(raw, capacity, ReadInputs())).file
+        val item = file.segments.single().frames.single().result
+        assertEquals(length, octets.size)
+        assertEquals(frame.size, item.length)
+        assertEquals(VerifiedPayload, item.payload)
+        assertEquals(FoldedFrame, item.fold)
+        assertContentEquals(hex("4ec51546fbb977b6989e04d413408977413992ddcdd33ecfb13f8d4dbe24043f"), file.contentDigest?.bytes)
     }
 
     @Test
@@ -527,6 +537,23 @@ class ReadConformanceTest {
             readOneFile(capacity, keyInputs) { error("file opened before key admission") }
         }
         assertEquals(BudgetRefusal(CRYPTOGRAPHIC, KEY_INPUT_VALIDATION), refusal.refusal)
+
+        // Two stage boundaries surround the ordering debit of every applicable empty list.
+        for ((registry, beforeOpen) in listOf(1 to 4, 2 to 6)) {
+            var observations = 0
+            val empty = ReadInputs(registryVersion = registry, cancelled = { observations++; false })
+            readOneFile(capacity, empty) {
+                assertEquals(beforeOpen, observations)
+                WireBytes.of(byteArrayOf())
+            }
+        }
+        for (sealingList in 4..5) {
+            var observations = 0
+            val empty = ReadInputs(cancelled = { ++observations == sealingList })
+            assertFailsWith<ReadCancelled> {
+                readOneFile(capacity, empty) { error("file opened before the empty sealing lists were admitted") }
+            }
+        }
 
         var cancelled = false
         val keys = object : AbstractList<ByteArray>() {

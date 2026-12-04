@@ -65,16 +65,23 @@ internal class EncodedBytes : java.io.OutputStream() {
     private val parts = ArrayList<WireBytes>()
     private val fields = ByteArrayOutputStream()
 
-    override fun write(value: Int) = fields.write(value)
+    override fun write(value: Int) {
+        fields.write(value)
+        flushFullBuffer()
+    }
 
     override fun write(bytes: ByteArray, offset: Int, length: Int) {
         if (length < 4096) {
             fields.write(bytes, offset, length)
-            if (fields.size() >= 65536) flush()
+            flushFullBuffer()
         } else {
             flush()
             parts.add(WireBytes.of(bytes).slice(offset.toLong(), offset.toLong() + length))
         }
+    }
+
+    private fun flushFullBuffer() {
+        if (fields.size() >= 65536) flush()
     }
 
     override fun flush() {
