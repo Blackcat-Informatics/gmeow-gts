@@ -77,7 +77,10 @@ type itemWalk struct {
 	limit  uint64
 	// depthLimit is zero when no nesting bound applies.
 	depthLimit int
-	held       []boundary
+	// examined follows offset while a recovery lookahead ends inside an item.
+	examined int
+	framer   itemFramer
+	held     []boundary
 }
 
 func (w *itemWalk) delimit(limit int) (boundary, bool) {
@@ -85,13 +88,17 @@ func (w *itemWalk) delimit(limit int) (boundary, bool) {
 	if offset >= limit || w.count == w.limit {
 		return boundary{}, false
 	}
-	end, reason := itemEndWithin(w.data[:limit], offset, w.depthLimit)
+	if w.examined >= limit {
+		return boundary{}, false
+	}
+	n, reason := w.framer.advance(w.data[w.examined:limit], w.depthLimit)
+	w.examined += n
 	if reason == TornTail && limit < len(w.data) {
 		return boundary{}, false
 	}
-	refusedAt := 0
+	end, refusedAt := w.examined, 0
 	if reason == NestingDepth {
-		refusedAt = end
+		refusedAt = end - 1
 	}
 	if reason != "" {
 		end = len(w.data)
@@ -99,7 +106,8 @@ func (w *itemWalk) delimit(limit int) (boundary, bool) {
 	if reason != TornTail {
 		w.count++
 	}
-	w.offset = end
+	w.offset, w.examined = end, end
+	w.framer = itemFramer{}
 	return boundary{offset, end, reason, refusedAt}, true
 }
 
@@ -137,7 +145,8 @@ func (w *itemWalk) recover(s *resyncScanner, start int, failed boundary, budget 
 	segment, refusal := s.scan(start, failed.end, budget)
 	if segment != nil {
 		w.count++
-		w.offset = segment.End
+		w.offset, w.examined = segment.End, segment.End
+		w.framer = itemFramer{}
 		w.held = w.held[:0]
 	}
 	return segment, refusal

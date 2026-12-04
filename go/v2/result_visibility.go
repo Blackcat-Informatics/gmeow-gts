@@ -87,6 +87,6 @@ func (b *resultBuild) passesEnvelopeTest(item Item) bool {
 	if classifyItem(body, true).Kind != FrameItem {
 		return false
 	}
-	fields := decodeFrame(body, true)
+	fields := decodeFrame(body, true, 0)
 	return envelopeHolds(&fields.Frame)
 }

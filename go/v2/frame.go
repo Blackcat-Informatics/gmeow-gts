@@ -3,11 +3,7 @@
 
 package v2
 
-import (
-	"bytes"
-
-	"github.com/zeebo/blake3"
-)
+import "github.com/zeebo/blake3"
 
 const (
 	commitType = 14
@@ -99,7 +95,7 @@ type frameFields struct {
 	framingFailed   bool
 }
 
-func decodeFrame(item []byte, newer bool) frameFields {
+func decodeFrame(item []byte, newer bool, signatureLimit uint64) frameFields {
 	var f frameFields
 	values := itemValues{remaining: item[2:]}
 	var fields [10][]byte
@@ -148,7 +144,7 @@ func decodeFrame(item []byte, newer bool) frameFields {
 	f.StoredID = storedID(fields[8])
 	identifierReason := checkDigest(fields[8])
 	f.signaturesSize = len(fields[9])
-	records, signatureReason := decodeSignatures(fields[9], newer)
+	records, signatureReason := decodeSignatures(fields[9], newer, !f.Transparent && uint64(f.signaturesSize) <= signatureLimit)
 	f.records = records
 	f.signaturesTyped = signatureReason == ""
 	if signatureReason == "" && f.Type == parityType && fields[9][0] != 0x80 {
@@ -305,48 +301,4 @@ func checkQualifiedName(item []byte) Reason {
 	}
 	_, reason = byteValue(fields.next(), length)
 	return reason
-}
-
-// decodeSignatures reads the signature records of a frame's signatures element
-// (P6 section 1). The order key includes the full length head and a bounded value prefix.
-func decodeSignatures(item []byte, newer bool) ([]SignatureRecord, Reason) {
-	h, reason := typedHead(item, 4)
-	if reason != "" {
-		return nil, reason
-	}
-	signatures := itemValues{remaining: item[h.end:]}
-	var records []SignatureRecord
-	var previous []byte
-	for len(signatures.remaining) != 0 {
-		encoded := signatures.next()
-		fields, reason := array(encoded, 3)
-		if reason != "" {
-			return nil, reason
-		}
-		algorithm, reason := uintValue(fields.next())
-		if reason != "" {
-			return nil, reason
-		}
-		if algorithm < 2 || (!newer && algorithm > 2) {
-			return nil, UnregisteredValue
-		}
-		keyID, reason := byteValue(fields.next(), 32)
-		if reason != "" {
-			return nil, reason
-		}
-		value, reason := byteValue(fields.next(), -1)
-		if reason != "" {
-			return nil, reason
-		}
-		const orderPrefix = 3373
-		orderKey := encoded[:len(encoded)-max(0, len(value)-orderPrefix)]
-		if previous != nil && bytes.Compare(previous, orderKey) >= 0 {
-			return nil, UnorderedOrRepeated
-		}
-		previous = orderKey
-		record := SignatureRecord{Algorithm: algorithm, Value: value}
-		copy(record.KeyID[:], keyID)
-		records = append(records, record)
-	}
-	return records, ""
 }

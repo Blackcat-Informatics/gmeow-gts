@@ -340,12 +340,54 @@ func TestSignatureOrderPrefix(t *testing.T) {
 		{"sig-order-prefix.byte-3373.bin", ""},
 		{"sig-order-prefix.byte-3374.bin", UnorderedOrRepeated},
 	} {
-		result := ReadWire(vectorBytes(t, tc.name), DefaultReadCapacity())
+		wire := vectorBytes(t, tc.name)
+		result := ReadWire(wire, DefaultReadCapacity())
 		items := result.Segments[0].Items
-		frame := items[len(items)-1].Frame
+		last := items[len(items)-1]
+		frame := last.Frame
 		if frame == nil || frame.Malformed != tc.want {
 			t.Fatalf("%s: got frame %+v, want malformed %q", tc.name, frame, tc.want)
 		}
+		// Grammar precedes capacity. An elided list has the same envelope
+		// verdict even when the order key is split across reused chunks.
+		capacity := DefaultReadCapacity()
+		capacity.StoredBytesPerFrame = 128
+		small := ReadWire(wire, capacity).Segments[0].Items
+		refused := small[len(small)-1].Frame
+		if refused.Malformed != tc.want || refused.signed || len(refused.Signatures) != 0 {
+			t.Fatalf("%s: oversized list has malformed %q, signed %v", tc.name, refused.Malformed, refused.signed)
+		}
+		fields := itemValues{remaining: wire[last.Offset+2 : last.End]}
+		for range 9 {
+			fields.next()
+		}
+		var list signatureList
+		var scratch [7]byte
+		for rest := fields.remaining; len(rest) > 0; {
+			n := copy(scratch[:], rest)
+			list.feed(scratch[:n])
+			clear(scratch[:])
+			rest = rest[n:]
+		}
+		if got := list.verdict(); got != tc.want {
+			t.Errorf("%s: fragmented list has malformed %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDiscardedSignatureRecordsUseBoundedStorage(t *testing.T) {
+	list := arrayHead(512)
+	for algorithm := uint64(2); algorithm < 514; algorithm++ {
+		list = append(list, encArray(encUint(algorithm), encBytes(make([]byte, 32)), encBytes(nil))...)
+	}
+	allocs := testing.AllocsPerRun(3, func() {
+		records, reason := decodeSignatures(list, true, false)
+		if len(records) != 0 || reason != "" {
+			t.Fatalf("discarded signature list has %d records and malformed %q", len(records), reason)
+		}
+	})
+	if allocs > 2 {
+		t.Fatalf("grammar-only walk allocated %.0f times for 512 records", allocs)
 	}
 }
 

@@ -252,7 +252,7 @@ func (b *resultBuild) wireFrameFindings(index, position int) []stepFinding {
 // frameCodec is the codec of the storage of a frame whose payload is unchecked for
 // an unknown codec.
 func (b *resultBuild) frameCodec(s Segment, item Item) uint64 {
-	storage := decodeFrame(b.wire.data[item.Offset:item.End], s.Opener.Registry > 1).storage
+	storage := decodeFrame(b.wire.data[item.Offset:item.End], s.Opener.Registry > 1, 0).storage
 	if storage.tag > 2 {
 		return storage.tag
 	}
