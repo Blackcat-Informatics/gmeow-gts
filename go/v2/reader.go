@@ -103,6 +103,8 @@ type FramingGap struct {
 // WireResult holds the generation decision and observations from the wire walk.
 // Dispatch can be empty if the first item could not be delimited.
 type WireResult struct {
+	// Stopped holds a P7 work refusal. No wire observations accompany it.
+	Stopped    *ReadStopped
 	Dispatch   Dispatch
 	Grammar    Grammar
 	Generation uint64
@@ -127,8 +129,7 @@ type WireInspection WireResult
 // in use because encoded content and plain payloads borrow slices of it.
 //
 // ReadWire reports a first generation input for the legacy reader to process.
-// Content folding, signature verification, and parity recovery belong to
-// layers above this function.
+// It verifies eligible ordinary signatures under the cryptographic credit.
 func ReadWire(data []byte, capacity ReadCapacity, keys ...HeldKey) WireResult {
 	return readWire(data, capacity, true, keys)
 }
@@ -141,6 +142,29 @@ func InspectWire(data []byte, capacity ReadCapacity, keys ...HeldKey) WireInspec
 }
 
 func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []HeldKey) WireResult {
+	work := wireSignatureBudget{remaining: capacity.CryptographicUnits}
+	held := work.admitHeld(keys)
+	if work.stopped != nil {
+		return WireResult{Stopped: work.stopped}
+	}
+	result := walkWire(data, capacity, retainPayload)
+	for _, segment := range result.Segments {
+		for _, item := range segment.Items {
+			frame := item.Frame
+			if frame == nil || !frame.signed {
+				continue
+			}
+			frame.Signatures = verifyFrame(frame.records, *segment.Opener.ID, *frame.EffectiveID, held, &work)
+			if work.stopped != nil {
+				return WireResult{Stopped: work.stopped}
+			}
+			frame.records = nil
+		}
+	}
+	return result
+}
+
+func walkWire(data []byte, capacity ReadCapacity, retainPayload bool) WireResult {
 	result := WireResult{capacity: capacity}
 	if len(data) == 0 {
 		result.Dispatch = Empty
@@ -155,7 +179,7 @@ func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []Hel
 		return result
 	}
 	for current, ok := walk.take(); ok; current, ok = walk.take() {
-		item, next, failed := segment.inspect(&walk, current, &budget, retainPayload, keys)
+		item, next, failed := segment.inspect(&walk, current, &budget, retainPayload)
 		if failed && current.reason != NestingDepth {
 			last := &segment.Items[len(segment.Items)-1]
 			start := last.Offset + 1
@@ -297,7 +321,7 @@ func classifyItem(body []byte, newer bool) Item {
 	return item
 }
 
-func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudget, retainPayload bool, keys []HeldKey) (Item, *Segment, bool) {
+func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudget, retainPayload bool) (Item, *Segment, bool) {
 	if current.reason != "" {
 		return Item{}, nil, true
 	}
@@ -333,8 +357,10 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 		}
 		fields.contentWithinCapacity = uint64(len(fields.Content)) <= budget.capacity.StoredBytesPerFrame
 		if !fields.Transparent && fields.EffectiveID != nil && uint64(fields.signaturesSize) <= budget.capacity.StoredBytesPerFrame {
-			fields.Signatures = verifyFrame(fields.records, *s.Opener.ID, *fields.EffectiveID, keys)
 			fields.signed = fields.signaturesTyped
+		}
+		if !fields.signed {
+			fields.records = nil
 		}
 		item.Frame = &fields.Frame
 		failed = fields.framingFailed || fields.Link == Broken

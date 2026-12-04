@@ -218,37 +218,46 @@ func compositeStrict(publicKey, message, value []byte) SignatureReason {
 // identifier, and `keys` the keys the verifier holds. The outcome is that of the
 // first step that gives one.
 func VerifySignature(record SignatureRecord, h0, frame Digest, keys []HeldKey) SignatureResult {
+	var key heldPublic
+	filed := false
+	if record.Algorithm == CompositeAlgorithm {
+		for _, candidate := range keys {
+			if candidate.KeyID != record.KeyID {
+				continue
+			}
+			filed = true
+			if candidate.Algorithm == record.Algorithm && KeyIdentifier(candidate.Algorithm, candidate.PublicKey) == record.KeyID {
+				key = heldPublic{public: candidate.PublicKey, consistent: true}
+				break
+			}
+		}
+	}
+	return verifyPrepared(record, h0, frame, key, filed, nil)
+}
+
+func verifyPrepared(record SignatureRecord, h0, frame Digest, key heldPublic, filed bool, budget *wireSignatureBudget) SignatureResult {
 	result := func(status SignatureStatus, reason SignatureReason) SignatureResult {
 		return SignatureResult{Status: status, Reason: reason, Algorithm: record.Algorithm, KeyID: record.KeyID}
 	}
 	if record.Algorithm != CompositeAlgorithm {
 		return result(SignatureUnverified, ReasonUnknownAlgorithm)
 	}
-	filed := false
-	var key *HeldKey
-	for index := range keys {
-		candidate := &keys[index]
-		if candidate.KeyID != record.KeyID {
-			continue
-		}
-		filed = true
-		if candidate.Algorithm == record.Algorithm &&
-			KeyIdentifier(candidate.Algorithm, candidate.PublicKey) == record.KeyID {
-			key = candidate
-			break
-		}
-	}
 	if !filed {
 		return result(SignatureUnverified, ReasonKeyNotHeld)
 	}
-	if key == nil {
+	if !key.consistent {
 		return result(SignatureInvalid, ReasonKeyMismatch)
 	}
-	if len(key.PublicKey) != compositeKeyLength || len(record.Value) != compositeValueLength {
+	if len(key.public) != compositeKeyLength || len(record.Value) != compositeValueLength {
 		return result(SignatureInvalid, ReasonValueLength)
 	}
+	// P7 charges the 32-byte message before constructing it or calling either primitive.
+	const verificationUnits = 64 + 32/8
+	if budget != nil && !budget.debit(StageSignature, verificationUnits) {
+		return SignatureResult{}
+	}
 	message := SignedMessage(record, h0, frame)
-	reason := compositeStrict(key.PublicKey, message[:], record.Value)
+	reason := compositeStrict(key.public, message[:], record.Value)
 	if reason != "" {
 		return result(SignatureInvalid, reason)
 	}
@@ -257,10 +266,15 @@ func VerifySignature(record SignatureRecord, h0, frame Digest, keys []HeldKey) S
 
 // verifyFrame gives the result of each signature record of a frame, in envelope
 // order, with the opener identifier `h0` and the frame identifier `frame`.
-func verifyFrame(records []SignatureRecord, h0, frame Digest, keys []HeldKey) []SignatureResult {
+func verifyFrame(records []SignatureRecord, h0, frame Digest, keys map[Digest]heldPublic, budget *wireSignatureBudget) []SignatureResult {
 	results := make([]SignatureResult, 0, len(records))
 	for _, record := range records {
-		results = append(results, VerifySignature(record, h0, frame, keys))
+		key, filed := keys[record.KeyID]
+		result := verifyPrepared(record, h0, frame, key, filed, budget)
+		if budget.stopped != nil {
+			return nil
+		}
+		results = append(results, result)
 	}
 	return results
 }

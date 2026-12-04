@@ -19,6 +19,8 @@ type ReadCapacity struct {
 	DecodedBytesPerFrame uint64
 	DecodedBytesPerRead  uint64
 	ItemsPerRead         uint64
+	// CryptographicUnits bounds held key admission and ordinary signature verification.
+	CryptographicUnits uint64
 	// RegistryVersion is the registry version the reader declares. From
 	// version 3 the reader refuses an item deeper than the nesting limit.
 	RegistryVersion uint64
@@ -38,6 +40,7 @@ func DefaultReadCapacity() ReadCapacity {
 	return ReadCapacity{
 		StoredBytesPerFrame: 1 << 26, DecodedBytesPerFrame: 1 << 26,
 		DecodedBytesPerRead: 1 << 36, ItemsPerRead: 1 << 26, RegistryVersion: 1,
+		CryptographicUnits: math.MaxUint64,
 	}
 }
 

@@ -82,6 +82,9 @@ type EvidenceFinding struct {
 // stop the fold. It returns an error, and no findings, when sealing is not
 // valid.
 func (r WireResult) CheckEvidence(trusted []Digest, sealing SealingInput) ([]EvidenceFinding, error) {
+	if r.Stopped != nil {
+		return nil, r.Stopped
+	}
 	if err := sealing.Validate(); err != nil {
 		return nil, err
 	}

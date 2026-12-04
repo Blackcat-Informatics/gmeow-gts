@@ -143,6 +143,9 @@ func (result WireResult) WholeRDFProjection() (*RDFProjection, error) {
 // lexical or hex value consume the limit only once. The P4 rebuild budget
 // still applies independently, including for recipe declarations.
 func (result WireResult) WholeRDFProjectionWithValueLimit(valueTextBytes uint64) (*RDFProjection, error) {
+	if result.Stopped != nil {
+		return nil, result.Stopped
+	}
 	if result.Stop != "" {
 		return nil, fmt.Errorf("GTS v2 framing stopped at byte %d: %s", result.StopOffset, result.Stop)
 	}
