@@ -32,22 +32,24 @@ GtsV2FileResult >> setReport: aWireFindings labelling: aLabellingSource [
 { #category : #assembling }
 GtsV2FileResult >> record [
 	"The second-generation file_result of P7 1.1 as nested arrays, ready for GtsCborWriter."
-	| segments fileOutcome |
-	segments := (0 to: report segmentCount - 1) collect: [ :ordinal | self segmentAt: ordinal ].
+	| ordinals outcomes segments fileOutcome |
+	ordinals := 0 to: report segmentCount - 1.
+	outcomes := ordinals collect: [ :ordinal |
+		((report openerFieldsAt: ordinal) second size = 2) ifTrue: [ self labelledOutcomeOf: ordinal ] ].
+	fileOutcome := self fileLabelling.
+	segments := ordinals collect: [ :ordinal |
+		report verifySignaturesOfSegment: ordinal.
+		self segmentAt: ordinal outcome: (outcomes at: ordinal + 1) ].
 	visibility := self visibilityOf: segments.
-	fileOutcome := self fileLabelling: segments.
-	report work boundary.
-	labelling flushCanonical.
-	report work boundary.
 	^ { 2. segments. self fileFindingsWith: fileOutcome.
 		fileOutcome ifNil: [ #(1) ] ifNotNil: [ fileOutcome digestOption ].
 		visibility. report fileEnd. report wireLeftOut }
 ]
 
 { #category : #private }
-GtsV2FileResult >> fileLabelling: segments [
+GtsV2FileResult >> fileLabelling [
 	"A file with no segment has no fold to label (P7 1.2, content_digest)."
-	(segments isEmpty or: [ report fileEnd = 7 ]) ifTrue: [ ^ nil ].
+	(report segmentCount = 0 or: [ report fileEnd = 7 ]) ifTrue: [ ^ nil ].
 	^ labelling outcomeOfFile
 ]
 
@@ -92,13 +94,14 @@ GtsV2FileResult >> labelledOutcomeOf: ordinal [
 ]
 
 { #category : #private }
-GtsV2FileResult >> segmentAt: ordinal [
+GtsV2FileResult >> segmentAt: ordinal outcome: labelled [
 	| opener range readable authentication frames findings outcome |
 	opener := report openerFieldsAt: ordinal.
 	range := report segmentRangeAt: ordinal.
 	readable := opener second size = 2.
 	authentication := report authenticationAt: ordinal.
-	outcome := readable ifTrue: [ self labelledOutcomeOf: ordinal ].
+	report work boundary.
+	outcome := labelled.
 	(outcome notNil and: [ canonicalFeed notNil ]) ifTrue: [ outcome := canonicalFeed decorate: outcome ordinal: ordinal ].
 	frames := readable
 		ifTrue: [ self framesAt: ordinal outcome: outcome ]
@@ -204,7 +207,7 @@ GtsV2FileResult >> canonicalAt: ordinal outcome: outcome [
 	(outcome notNil and: [ outcome canonical notNil ]) ifTrue: [
 		| judged |
 		judged := outcome canonical.
-		(outcome digest notNil and: [ judged third first ~= 2 ]) ifTrue: [ labelling deferCanonicalOfSegment: ordinal ].
+		(outcome digest notNil and: [ judged third first ~= 2 ]) ifTrue: [ labelling debitCanonicalOfSegment: ordinal ].
 		^ judged ].
 	^ GtsV2EnvelopeError signal: 'the canonical claim of segment ', ordinal printString, ' is not checked by this reader'
 ]

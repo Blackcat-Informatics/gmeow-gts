@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireFindings,
 	#superclass : #Object,
-	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'authentication', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy' ],
+	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy' ],
 	#category : #'Gts-Core'
 }
 
@@ -46,13 +46,15 @@ GtsV2WireFindings >> initializeOn: bytes budget: budget held: held trusted: trus
 	positions := Dictionary new.
 	claimSteps := IdentityDictionary new.
 	committedCounts := OrderedCollection new.
-	self chargeScanOf: trusted length: [ :kid | (GtsV2WorkBudget headLengthOf: kid size) + kid size ].
-	self chargeScanOf: held length: [ :entry | self encodedLengthOfHeld: entry ].
 	inputs := {
-		self orderedSet: (trusted collect: [ :kid | kid copy ]).
-		self orderedSet: (held collect: [ :entry | { entry first copy. entry second. entry third copy } ]) }.
+		self orderedOffers: trusted
+			length: [ :kid | (GtsV2WorkBudget headLengthOf: kid size) + kid size ]
+			copy: [ :kid | kid copy ].
+		self orderedOffers: held length: [ :entry | self encodedLengthOfHeld: entry ]
+			copy: [ :entry | { entry first copy. entry second. entry third copy } ] }.
 	signatureChecks := GtsV2SignatureChecks held: (inputs second collect: [ :entry |
 		{ GtsHex encode: entry first. entry second. entry third } ]) work: work.
+	budget ifNotNil: [ signatureChecks storedLimit: budget sealedStoredLimit ].
 	signatureResults := Dictionary new.
 	segmentAuthentication := OrderedCollection new.
 	segmentFrameResults := OrderedCollection new.
@@ -62,20 +64,21 @@ GtsV2WireFindings >> initializeOn: bytes budget: budget held: held trusted: trus
 ]
 
 { #category : #private }
-GtsV2WireFindings >> chargeScanOf: entries length: lengthBlock [
+GtsV2WireFindings >> orderedOffers: entries length: lengthBlock copy: copyBlock [
 	"Take a caller list entry by entry, debiting each scan before the entry is inspected, then its ordering: R(m) times the sum of the scan charges (P7 2.2, tag 9)."
-	| total count resource stage |
+	| total admitted resource stage |
 	resource := GtsV2WorkBudget cryptographicResource.
 	stage := GtsV2WorkBudget keyInputValidationStage.
 	total := 0.
-	count := 0.
+	admitted := OrderedCollection new.
 	entries do: [ :entry |
 		| charge |
 		charge := 1 + (GtsV2WorkBudget blocks: (lengthBlock value: entry)).
 		work debit: resource stage: stage item: 'key_scan' units: charge.
 		total := total + charge.
-		count := count + 1 ].
-	work debit: resource stage: stage item: 'key_order' units: (GtsV2WorkBudget rounds: count) * total
+		admitted add: (copyBlock value: entry) ].
+	work debit: resource stage: stage item: 'key_order' units: (GtsV2WorkBudget rounds: admitted size) * total.
+	^ self orderedSet: admitted
 ]
 
 { #category : #private }
@@ -265,6 +268,7 @@ GtsV2WireFindings >> sealedLeftOutAdjustment [
 GtsV2WireFindings >> finishOpeners [
 	openers finish.
 	self foldRecords.
+	graphFold := nil.
 	self addDeclarationConflicts
 ]
 
@@ -336,6 +340,7 @@ GtsV2WireFindings >> observe: event [
 			at: #damagedRegion put: false;
 			yourself).
 		blobFrames := OrderedCollection new.
+		unitBodies := Set new.
 		segmentOrdinal := segmentFacts size - 1.
 		graphFrames := OrderedCollection new.
 		contents add: (Dictionary new at: #graph put: graphFrames; at: #blobs put: blobFrames; at: #values put: #(); at: #rebuilds put: Dictionary new; yourself).
@@ -350,7 +355,6 @@ GtsV2WireFindings >> observe: event [
 		claimChecks := headerIdentifier ifNotNil: [
 			GtsV2CommitChecks openedBy: headerIdentifier checkingIndexes: (GtsV2CommitChecks supportsOpener: event) ].
 		work boundary.
-		authentication := headerIdentifier ifNotNil: [ GtsV2Authentication trusted: inputs first ].
 		self remember: event.
 		^ self recordOpener: event ].
 	event kind = #stop ifTrue: [ ^ self framingStoppedAt: event offset reason: event problem ].
@@ -387,7 +391,9 @@ GtsV2WireFindings >> observe: event [
 		self markGraphFramesCommitted: event ].
 	event frame ifNotNil: [ self recordWireFoldStateOf: event ].
 	self observeEndAt: event validCommit: validCommit.
-	authentication ifNotNil: [ self checkSignaturesOf: event validCommit: validCommit ]
+	(headerIdentifier notNil and: [ event kind = #frame and: [ event frame isTransparent not ] ]) ifTrue: [
+		(segmentFacts last at: #signatureEvents ifAbsentPut: [ OrderedCollection new ])
+			add: { GtsV2WireEvent new initializeSignatureFrom: event. position. validCommit } ]
 ]
 
 { #category : #observing }
@@ -405,8 +411,6 @@ GtsV2WireFindings >> finishSegmentAt: boundary [
 	segmentRanges add: { segmentStart. segmentEnd - segmentStart }.
 	segmentFrameResults add: { frames asArray. anchoredCount. transparentPositions asArray }.
 	committedCounts add: (claimChecks ifNil: [ 0 ] ifNotNil: [ claimChecks committedFrames ]).
-	segmentAuthentication add: (authentication ifNil: [ #(3 0) ] ifNotNil: [ authentication summaryFields ]).
-	segmentFacts last at: #authenticatedOffsets put: (authentication ifNil: [ Set new ] ifNotNil: [ authentication authenticatedOffsets ]).
 	claimChecks ifNotNil: [
 		claimChecks tailOffset ifNotNil: [ :offset |
 			(frameFindings at: offset ifAbsentPut: [ OrderedCollection new ]) add:
@@ -417,6 +421,7 @@ GtsV2WireFindings >> finishSegmentAt: boundary [
 { #category : #private }
 GtsV2WireFindings >> observeEndAt: event validCommit: validCommit [
 	validCommit ifTrue: [
+		endCommitOffset := event offset.
 		fileEnd := 2.
 		^ self ].
 	fileEnd <= 2 ifFalse: [ ^ self ].
@@ -489,6 +494,11 @@ GtsV2WireFindings >> recordBlobOf: event [
 		(event frameType = 13 and: [ claimChecks notNil and: [ claimChecks checksIndexes ] ]) ifTrue: [ ^ self ].
 		^ self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil) to: event ].
 	members do: [ :member |
+		(member first between: 1 and: 2) ifTrue: [
+			| shared |
+			shared := unitBodies like: member fourth ifAbsent: [ unitBodies add: member fourth ].
+			member at: 4 put: shared.
+			event frameType = 13 ifFalse: [ event payload keepDecoded: shared ] ].
 		(#(0 2 3) includes: member first) ifTrue: [
 			declarations add: { member second. member third. position. event offset }.
 			blobNames add: member second ] ].
@@ -786,21 +796,38 @@ GtsV2WireFindings >> recordRowsOf: event columns: columns [
 ]
 
 { #category : #private }
-GtsV2WireFindings >> checkSignaturesOf: event validCommit: validCommit [
+GtsV2WireFindings >> verifySignaturesOfSegment: ordinal [
+	"R20 uses the original signature fields and the link decision of each completed frame."
+	| authentication opener facts events |
+	ordinal < segmentAuthentication size ifTrue: [ ^ self ].
+	work boundary.
+	authentication := GtsV2Authentication trusted: inputs first.
+	opener := (self openerFieldsAt: ordinal) second.
+	facts := segmentFacts at: ordinal + 1.
+	events := facts removeKey: #signatureEvents ifAbsent: [ #() ].
+	events do: [ :each |
+		self checkSignaturesOf: each first position: each second validCommit: each third
+			header: opener second authentication: authentication ].
+	segmentAuthentication add: authentication summaryFields.
+	facts at: #authenticatedOffsets put: authentication authenticatedOffsets
+]
+
+{ #category : #private }
+GtsV2WireFindings >> checkSignaturesOf: event position: itemPosition validCommit: validCommit header: header authentication: authentication [
 	| results |
 	authentication observe: event validCommit: validCommit.
-	signatureChecks event: event header: headerIdentifier resultsDo: [ :algorithm :kid :status :reason |
+	signatureChecks event: event header: header resultsDo: [ :algorithm :kid :status :reason |
 		| statusCode reasonCode coverage |
 		statusCode := #('valid' 'invalid' 'unverified') indexOf: status.
 		reasonCode := reason ifNotNil: [ self signatureReason: reason ].
 		coverage := authentication coverageFieldsFor: status keyId: kid.
-		(validCommit and: [ coverage third ]) ifTrue: [ fileEnd := 1 ].
+		(fileEnd = 2 and: [ event offset = endCommitOffset and: [ coverage third ] ]) ifTrue: [ fileEnd := 1 ].
 		results ifNil: [ results := OrderedCollection new ].
 		results add: { statusCode. self option: reasonCode. algorithm. kid }, coverage.
 		reasonCode ifNotNil: [
 			(frameFindings at: event offset ifAbsentPut: [ OrderedCollection new ]) add:
 				{ statusCode = 2 ifTrue: [ 40 ] ifFalse: [ 41 ].
-					{ 2. reasonCode }. { 2. { 3. algorithm } }. { 2. position }. #(1). #(1). #(1) } ] ].
+					{ 2. reasonCode }. { 2. { 3. algorithm } }. { 2. itemPosition }. #(1). #(1). #(1) } ] ].
 	results ifNotNil: [ signatureResults at: event offset put: results asArray ]
 ]
 

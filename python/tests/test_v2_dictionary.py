@@ -191,6 +191,35 @@ def test_opaque_term_runs_reserve_ids_without_materializing_them() -> None:
     assert dictionary.resolve_rows(batch).findings == {"opaque_term"}
 
 
+def test_nested_reference_terms_propagate_only_through_readable_rows() -> None:
+    dictionary = TermDictionary(TermPool(), 0)
+    ref = ValueReference(bytes(32), 3)
+    terms = DecodedTerms(
+        0,
+        1,
+        False,
+        (
+            IriTerm(b"urn:p"),
+            LiteralTerm(ref, language="en"),
+            TripleTerm(0, 0, 1),
+            TripleTerm(0, 0, 2),
+            IriTerm(b"\xff"),
+        ),
+    )
+    result = dictionary.add(terms, values={ref: None})
+    assert result.outcomes == (
+        "folded",
+        "by_reference",
+        "by_reference",
+        "by_reference",
+        "unreadable",
+    )
+    batch = DecodedRows(2, (QuadRow(0, 0, 3), QuadRow(0, 0, 3, 4)), None, None)
+    rows = dictionary.resolve_rows(batch, forward=True)
+    assert rows.outcomes == ("by_reference", "held")
+    assert rows.findings == {"opaque_term"}
+
+
 def test_canonical_triple_depth_uses_opaque_leaf_kind_from_runs() -> None:
     dictionary = TermDictionary(TermPool(), 0)
     dictionary.reserve(((1, 1),))
