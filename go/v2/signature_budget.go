@@ -28,6 +28,7 @@ const (
 // The cryptographic resource and the stages the ordinary wire verifier performs.
 const (
 	CryptographicCredit uint64 = 1
+	StageKeyResolution  uint64 = 1
 	StageSealedOpening  uint64 = 2
 	StageSignature      uint64 = 5
 	StageKeyInput       uint64 = 9

@@ -54,6 +54,11 @@ type Frame struct {
 	// order. It is empty when the frame is transparent, has no effective
 	// identifier, or its signatures element is outside the grammar or the capacity.
 	Signatures []SignatureResult
+	// RecipientIssues records rejected wrappers of an applied keys frame, in wire order.
+	RecipientIssues []RecipientIssue
+	// KeyResolution belongs to the first sealed frame under a resolved key entry.
+	// It contains public outcomes only and is nil when resolution was never reached.
+	KeyResolution *KeyResolution
 	// signed is true when Signatures was computed, so that an empty Signatures
 	// is a frame with no signature and not a frame whose signatures were not read.
 	signed bool
