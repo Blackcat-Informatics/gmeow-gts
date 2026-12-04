@@ -315,6 +315,12 @@ class ReadConformanceTest {
         return input.copyOfRange(0, start) + input.copyOfRange(end, after) + moved + input.copyOfRange(after, input.size)
     }
 
+    private fun heldKeys(declared: JsonObject): List<HeldKey> =
+        declared["held_keys"]?.jsonArray.orEmpty().map {
+            val key = if (it is JsonObject) listOf(it.getValue("key_id"), it.getValue("algorithm"), it.getValue("public_key")) else it.jsonArray
+            HeldKey(ByteString(hex(key[0].jsonPrimitive.content)), ulong(key[1]), ByteString(hex(key[2].jsonPrimitive.content)))
+        }
+
     /** Returns null when the case passes, else the reason it fails. */
     private fun judge(id: String): String? {
         current = id
@@ -340,11 +346,7 @@ class ReadConformanceTest {
         var profiles: List<Pair<ULong, ULong>> = emptyList()
         var readers = 2
         var trusted = declared["trusted_keys"]?.jsonArray.orEmpty().map { hex(it.jsonPrimitive.content) }
-        var held =
-            declared["held_keys"]?.jsonArray.orEmpty().map {
-                val key = if (it is JsonObject) listOf(it.getValue("key_id"), it.getValue("algorithm"), it.getValue("public_key")) else it.jsonArray
-                HeldKey(ByteString(hex(key[0].jsonPrimitive.content)), ulong(key[1]), ByteString(hex(key[2].jsonPrimitive.content)))
-            }
+        var held = heldKeys(declared)
         var registry = 2
         var holdsEncoder = truthy(declared["holds_reference_encoder"])
         var recordedCapacity: List<Any?>? = null
@@ -652,6 +654,36 @@ class ReadConformanceTest {
         val run = ReadRun(cancelled = { cancelled })
         val result = readResult(byteArrayOf(), capacity, ReadDeclaration(trustedKeys = keys), run)
         assertContentEquals(byteArrayOf(0x81.toByte(), 2), assertIs<ResultOutcome.Stopped>(result).encoding)
+    }
+
+    @Test
+    fun wholeReadSpendsCreditsInSegmentAndFileOrder() {
+        val file = "P7/read__budget__signature.json"
+        val declaration = ReadDeclaration(heldKeys = heldKeys(cases(file).first().jsonObject.getValue("read").jsonObject))
+        val signed = inputBytes(file, "read__budget__signature.bin")
+        val canonical = inputBytes(file, "canonical__check__signature-added.bin")
+        val oneQuad = inputBytes(file, "read__budget__one-quad.bin")
+        // Key admission uses 566 cryptographic units. The two own folds and file fold use
+        // 64 + 79 labelling units for oneQuad/signed, or 397 + 424 for canonical/signed.
+        fun stopped(bytes: ByteArray, labelling: ULong): String {
+            val capacity = ContentCapacity(labellingUnits = labelling, cryptographicUnits = 566uL)
+            return hex(assertIs<ResultOutcome.Stopped>(readResult(bytes, capacity, declaration)).encoding)
+        }
+        val own = BudgetRefusal(LABELLING, OWN_FOLD_LABELLING)
+        val fold = BudgetRefusal(LABELLING, FOLD_LABELLING)
+        val signature = BudgetRefusal(CRYPTOGRAPHIC, SIGNATURE_VERIFICATION)
+        val check = BudgetRefusal(LABELLING, CANONICAL_CHECK)
+        assertEquals(
+            listOf(own, own, fold, signature, check, signature).map { hex(it.encode()) },
+            listOf(
+                stopped(oneQuad + signed, 0uL),
+                stopped(oneQuad + signed, 55uL),
+                stopped(oneQuad + signed, 64uL),
+                stopped(oneQuad + signed, 143uL),
+                stopped(canonical + signed, 821uL),
+                stopped(signed + canonical, 821uL),
+            ),
+        )
     }
 
     @Test
