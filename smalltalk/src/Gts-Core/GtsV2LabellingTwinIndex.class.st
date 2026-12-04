@@ -21,7 +21,7 @@ GtsV2LabellingTwinIndex >> setInput: anInput lines: lines [
 	names := Dictionary new.
 	encoded := Set new.
 	lines do: [ :line |
-		(input lineNodes at: line) do: [ :node |
+		(input nodesOfLine: line) do: [ :node |
 			(incident at: node ifAbsentPut: [ Set new ]) add: line.
 			names at: node ifAbsentPut: [ names size ] ].
 		charges at: line put: 1 + (GtsV2WorkBudget blocks: (input freeShapeOf: line) first) ].
