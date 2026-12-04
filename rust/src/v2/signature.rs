@@ -8,10 +8,13 @@ use ed25519_dalek::{Signature as Ed25519Signature, VerifyingKey};
 use ml_dsa::{EncodedVerifyingKey, MlDsa65, Signature as MlDsaSignature};
 use sha2::{Digest, Sha512};
 
-use super::frame::Signature;
+use super::{
+    frame::Signature,
+    signature_work::{WireVerifier, WireWorkStop},
+};
 use crate::wire;
 
-const COMPOSITE: u64 = 2;
+pub(super) const COMPOSITE: u64 = 2;
 const ED25519_KEY_LENGTH: usize = 32;
 const ED25519_VALUE_LENGTH: usize = 64;
 const MLDSA_KEY_LENGTH: usize = 1952;
@@ -93,18 +96,14 @@ impl HeldKey {
         blake3::derive_key("gts2 key id", &wire::encode(&preimage))
     }
 
-    /// `E(held_key)`, the encoding that orders the set of held keys.
-    fn encoding(&self) -> Vec<u8> {
-        wire::encode(&Value::Array(vec![
-            Value::Bytes(self.key_id.to_vec()),
-            Value::from(self.algorithm),
-            Value::Bytes(self.public_key.clone()),
-        ]))
-    }
-
-    fn is_consistent_with(&self, signature: &Signature<'_>) -> bool {
-        self.algorithm == signature.algorithm
-            && Self::identifier(self.algorithm, &self.public_key) == *signature.key_id
+    /// Compare deterministic encodings without allocating them. Byte strings compare by
+    /// their encoded length head first, then by their bytes.
+    pub(super) fn compare_encoded(&self, other: &Self) -> std::cmp::Ordering {
+        self.key_id
+            .cmp(&other.key_id)
+            .then_with(|| self.algorithm.cmp(&other.algorithm))
+            .then_with(|| self.public_key.len().cmp(&other.public_key.len()))
+            .then_with(|| self.public_key.cmp(&other.public_key))
     }
 }
 
@@ -122,13 +121,10 @@ impl HeldKeys {
     /// Form the set of `keys`: sorted by `E(held_key)` and without repeats.
     #[must_use]
     pub fn new(keys: impl IntoIterator<Item = HeldKey>) -> Self {
-        let mut keyed: Vec<(Vec<u8>, HeldKey)> =
-            keys.into_iter().map(|key| (key.encoding(), key)).collect();
-        keyed.sort_by(|left, right| left.0.cmp(&right.0));
-        keyed.dedup_by(|left, right| left.0 == right.0);
-        Self {
-            keys: keyed.into_iter().map(|(_, key)| key).collect(),
-        }
+        let mut keys: Vec<_> = keys.into_iter().collect();
+        keys.sort_unstable_by(HeldKey::compare_encoded);
+        keys.dedup();
+        Self { keys }
     }
 
     /// The keys in ascending bytewise order of `E(held_key)`.
@@ -213,33 +209,29 @@ pub(super) fn verify_signature(
     signature: &Signature<'_>,
     h0: &[u8; 32],
     frame_identifier: &[u8; 32],
-    keys: &HeldKeys,
-) -> SignatureResult {
-    use SignatureReason::{KeyMismatch, KeyNotHeld, UnknownSignatureAlgorithm, ValueLength};
+    verifier: &mut WireVerifier<'_, '_>,
+) -> Result<SignatureResult, WireWorkStop> {
+    use SignatureReason::{KeyNotHeld, UnknownSignatureAlgorithm, ValueLength};
     use SignatureStatus::{Invalid, Unverified};
-    let failure = |status, reason| SignatureResult::of(signature, Some((status, reason)));
+    let failure = |status, reason| Ok(SignatureResult::of(signature, Some((status, reason))));
     if signature.algorithm != COMPOSITE {
         return failure(Unverified, UnknownSignatureAlgorithm);
     }
-    let mut filed = keys
-        .as_slice()
-        .iter()
-        .filter(|key| key.key_id == *signature.key_id)
-        .peekable();
-    if filed.peek().is_none() {
-        return failure(Unverified, KeyNotHeld);
-    }
-    let Some(key) = filed.find(|key| key.is_consistent_with(signature)) else {
-        return failure(Invalid, KeyMismatch);
+    let key = match verifier.lookup(signature.key_id) {
+        Ok(key) => key,
+        Err(KeyNotHeld) => return failure(Unverified, KeyNotHeld),
+        Err(mismatch) => return failure(Invalid, mismatch),
     };
-    if key.public_key.len() != COMPOSITE_KEY_LENGTH
-        || signature.value.len() != COMPOSITE_VALUE_LENGTH
-    {
+    if key.len() != COMPOSITE_KEY_LENGTH || signature.value.len() != COMPOSITE_VALUE_LENGTH {
         return failure(Invalid, ValueLength);
     }
+    verifier.charge_signature()?;
     let message = subject_message(signature, h0, frame_identifier);
-    let reason = composite_strict(&key.public_key, &message, signature.value);
-    SignatureResult::of(signature, reason.map(|reason| (Invalid, reason)))
+    let reason = composite_strict(key, &message, signature.value);
+    Ok(SignatureResult::of(
+        signature,
+        reason.map(|reason| (Invalid, reason)),
+    ))
 }
 
 /// `H_ctx(signature_subject, E(subject))` of P6 section 2.

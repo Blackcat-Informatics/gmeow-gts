@@ -83,6 +83,7 @@ pub(super) fn inspect(path: &str, bytes: &[u8], capacity: ReadCapacity) -> Optio
 
 fn print_stop(stop: ReadStop) {
     match stop {
+        ReadStop::Work(reason) => stdout_line!("  {reason}"),
         ReadStop::Framing(failure) => {
             stdout_line!(
                 "  framing stopped at byte {}: {:?}",
@@ -217,6 +218,7 @@ pub(super) fn report_repair(wire: &WireRead<'_>) -> bool {
     }
     if let Some(stop) = wire.stop {
         match stop {
+            ReadStop::Work(reason) => stderr_line!("gts repair: {reason}"),
             ReadStop::Framing(failure) => stderr_line!(
                 "gts repair: reading stopped at byte {}: {:?}",
                 failure.offset,

@@ -3,7 +3,7 @@
 """Whole-input graph and blob content reading for GTS v2."""
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, cast
 
@@ -98,11 +98,10 @@ from .records import (
 )
 from .rows import DecodedRows, QuadRow, Row
 from .sealed import (
-    OpenedSegment,
     SealingInput,
+    SegmentOpening,
     ValidatedSealing,
-    open_segment,
-    sealed_key_index,
+    begin_opening,
     validate_sealing_input,
 )
 from .sealed_members import FrameView, judge_member_indexes
@@ -565,7 +564,7 @@ def _blocks_state_prefix(frame: WireFrame) -> bool:
 def _judge_member_indexes(
     ordinal: int,
     segment: WireSegment,
-    opened: OpenedSegment,
+    opened: SegmentOpening,
     content: _SegmentContent,
     *,
     whole: bool,
@@ -605,7 +604,7 @@ def _judge_member_indexes(
                 frame_ordinal,
                 frame.transparent,
                 sealed=frame.frame_type == _SEALED_FRAME,
-                key_index=sealed_key_index(frame),
+                key_index=frame.sealed_key_index,
                 resolved=resolved,
                 is_pack=is_pack,
                 pack_units=pack_units,
@@ -643,10 +642,11 @@ def _read_segment_content(
     stored_limit: int,
     last_commit: int,
     findings: list[ContentFinding],
-    opened: OpenedSegment,
+    opened: SegmentOpening,
     reader_registry: int,
     forward: bool = False,
     arrival: ArrivalCollector | None = None,
+    after_frame: Callable[[WireFrame], None] | None = None,
 ) -> _SegmentContent:
     opener = segment.opener.value
     assert not isinstance(opener, WireError) and opener.identifier is not None
@@ -693,7 +693,21 @@ def _read_segment_content(
         findings.append(
             ContentFinding(ordinal, 0, "malformed_value", "forbidden_combination")
         )
-    for listed in segment.frames:
+
+    def frames_in_order() -> Iterator[WireFrame]:
+        # R11 admission sees the outcome of folding the previous clear or inner frame.
+        # Forward R20 still observes every wire frame, including after a content stop.
+        ordinary = 0
+        for at, listed in enumerate(segment.frames):
+            if registry >= 2 and not stopped:
+                opened.judge(at, listed, ordinary)
+            yield listed
+            if after_frame is not None:
+                after_frame(listed)
+            if not listed.transparent and listed.link.effective_identifier is not None:
+                ordinary += 1
+
+    for listed in frames_in_order():
         # An opened sealed frame is folded as its inner frame at its position (P8 6.7).
         frame = opened.inner.get(listed.position, listed)
         position = frame.position
@@ -789,7 +803,9 @@ def _read_segment_content(
                             index_digests[position] = index.content_digest
             continue
         if registry >= 2 and kind == _KEYS_FRAME:
-            if arrival is not None and not stopped and position in opened.layout_keys:
+            if stopped:
+                continue
+            if arrival is not None and position in opened.layout_keys:
                 arrival.layout_keys.add((ordinal, position))
             if position in opened.applied_keys:
                 opaque_positions.discard(position)
@@ -1830,6 +1846,7 @@ def _fold_content(
     if arrival is not None:
         arrival.segments = wire.segments
         arrival.item_limit_reached = wire.item_limit_reached
+        arrival.undecided_run_from = wire.undecided_run_from
     lineages = check_lineages(wire.segments)
     formed = FormedBudget(capacity.formed_bytes_per_read)
     blob_read = BlobRead(capacity.rebuilt_bytes_per_read, whole=not forward)
@@ -1982,15 +1999,28 @@ def _fold_content(
             if forward
             else (None, None)
         )
-        opened = open_segment(
+        opened = begin_opening(
             segment,
-            after_frame=on_frame,
             budget=budget,
             sealing=sealing,
             failed_openings=failed_openings,
             payload_budget=wire.payload_budget,
             decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
-            _reader_registry=registry_version,
+            reader_registry=registry_version,
+        )
+        segment_content = _read_segment_content(
+            data,
+            segment,
+            ordinal,
+            formed,
+            capacity.stored_bytes_per_frame,
+            last_commit,
+            findings,
+            opened,
+            registry_version,
+            forward=forward,
+            arrival=arrival,
+            after_frame=on_frame,
         )
         findings.extend(
             ContentFinding(
@@ -2008,19 +2038,6 @@ def _fold_content(
         )
         sealed_payloads.update(
             ((ordinal, position), check) for position, check in opened.payloads.items()
-        )
-        segment_content = _read_segment_content(
-            data,
-            segment,
-            ordinal,
-            formed,
-            capacity.stored_bytes_per_frame,
-            last_commit,
-            findings,
-            opened,
-            registry_version,
-            forward=forward,
-            arrival=arrival,
         )
         findings.extend(
             _judge_member_indexes(
