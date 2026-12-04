@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Capacity accounting and payload checks for GTS v2 (P1 §§3.5, 5.3–5.4)."""
 
-from dataclasses import dataclass
+from array import array
+from bisect import bisect_right
+from collections.abc import Callable
+from copy import copy
+from dataclasses import dataclass, field
 from typing import Literal
 
 import zstandard
@@ -47,6 +51,41 @@ class PayloadCheck:
     decoded: bytes | memoryview | None = None
     # The codec or storage tag of an unknown codec: the subject of its finding.
     codec: int | None = None
+    pending: "_PendingPayload | None" = field(default=None, compare=False, repr=False)
+
+    def finish(self) -> "PayloadCheck":
+        return self if self.pending is None else self.pending.finish()
+
+
+@dataclass(slots=True)
+class _PendingPayload:
+    run: Callable[[], PayloadCheck] | None
+    result: PayloadCheck | None = None
+
+    def finish(self, previous: PayloadCheck | None = None) -> PayloadCheck:
+        if self.result is None:
+            assert self.run is not None
+            self.result = previous if previous is not None else self.run()
+            self.run = None
+        return self.result
+
+
+@dataclass(frozen=True, slots=True)
+class WireCorrection:
+    slot: int
+    decoded: int
+    refused: bool
+    inner_requested: int
+
+
+class WireDebits:
+    """Wire charge sizes after the first sealed frame of a keyed forward read."""
+
+    def __init__(self, correction: WireCorrection | None = None) -> None:
+        self.charges = array("Q")
+        self.per_frame: set[int] = set()
+        self.correction = correction
+        self.initial: PayloadBudget | None = None
 
 
 class PayloadBudget:
@@ -78,6 +117,11 @@ class PayloadBudget:
         self._total_limit = decoded_bytes_per_read
         self._total_decoded = 0
         self._total_refused = False
+        self.inner_requested = 0
+        self.trace: WireDebits | None = None
+        self.slot = 0
+        self._synced_slot = -1
+        self.defer = False
         # Set by the reader of registry version 3 or later (P1 6.3a).
         self.bound_nesting = False
         # The registry version the reader declares, and that of the segment whose
@@ -87,10 +131,57 @@ class PayloadBudget:
 
     @property
     def total_refused(self) -> bool:
+        self._sync_inner()
         return self._total_refused
+
+    def _sync_inner(self) -> None:
+        if self.trace is not None and self.slot != self._synced_slot:
+            self._synced_slot = self.slot
+            before = self.trace.correction
+            if before is not None and self.slot == before.slot:
+                self._total_decoded = before.decoded
+                self._total_refused = before.refused
+                self.inner_requested = before.inner_requested
+
+    @property
+    def decoded_total(self) -> int:
+        return self._total_decoded
+
+    def with_prior_inner(self, cumulative: list[int], refused: bool) -> "PayloadBudget":
+        """Apply preceding inner payloads after the current prefix's wire phase."""
+        budget = copy(self)
+        if not budget.total_refused:
+            admitted = bisect_right(cumulative, self._total_limit - self.decoded_total)
+            if admitted:
+                budget._total_decoded += cumulative[admitted - 1]
+            budget._total_refused = refused or admitted < len(cumulative)
+        return budget
+
+    def charge_inner(self, length: int) -> int | None:
+        self.inner_requested += length
+        return self._charge(length)
+
+    def after_primary_inner(self, requested: int) -> "PayloadBudget":
+        """Apply earlier R11 charges after this prefix has completed its wire checks."""
+        budget = copy(self)
+        if requested > _UINT_MAX:
+            budget._total_refused = True
+        elif requested:
+            budget._charge(requested)
+        return budget
 
     def charge_decoded(self, length: int) -> int | None:
         """Charge work against the read total or return the refused count."""
+        if self.trace is not None:
+            self._sync_inner()
+            result = self._charge(length)
+            if self.trace.correction is None:
+                self.trace.charges.append(length)
+            self.slot += 1
+            return result
+        return self._charge(length)
+
+    def _charge(self, length: int) -> int | None:
         if type(length) is not int or not 0 <= length <= _UINT_MAX:
             raise ValueError("decoded charge must be a uint")
         total = self._total_decoded + length
@@ -99,6 +190,13 @@ class PayloadBudget:
             return min(total, _UINT_MAX)
         self._total_decoded = total
         return None
+
+    def _skipped(self, length: int) -> None:
+        if self.trace is not None:
+            if self.trace.correction is None:
+                self.trace.per_frame.add(self.slot)
+                self.trace.charges.append(length)
+            self.slot += 1
 
     def _allows_plain_candidate(self, length: int) -> bool:
         """Check the two per-frame limits for a plain recovery candidate."""
@@ -128,6 +226,19 @@ class PayloadBudget:
         result = self._check(
             fields, _storage_matches(fields.storage, fields.stored_payload)
         )
+        if result.pending is not None:
+
+            def invalid() -> PayloadCheck:
+                checked = result.finish()
+                return (
+                    PayloadCheck(checked.state, checked.stored_matches)
+                    if checked.reason == "codec_constraint"
+                    else checked
+                )
+
+            return PayloadCheck(
+                "unchecked", result.stored_matches, pending=_PendingPayload(invalid)
+            )
         if result.reason == "codec_constraint":
             return PayloadCheck(result.state, result.stored_matches)
         return result
@@ -145,24 +256,39 @@ class PayloadBudget:
         self, frame: Frame | _PayloadFields, stored: bool | None
     ) -> PayloadCheck:
         length = frame.decoded_length
-        if not self._total_refused:
+        if not self.total_refused:
             for size in (
                 len(frame.stored_payload),
                 len(frame.content),
                 frame.encoded_signatures_size,
             ):
                 if size > self._stored_limit:
+                    self._skipped(length)
                     return PayloadCheck("unchecked", stored, "stored_size", size)
 
             if length > self._decoded_limit:
+                self._skipped(length)
                 return PayloadCheck("unchecked", stored, "decoded_size", length)
-        if isinstance(frame, Frame) and frame.frame_type == _SEALED_FRAME_TYPE:
-            # P8 7.2 step 1: the container payload of a sealed frame is its stored
-            # bytes, with no codec run and no charge to the decoded total (step 9).
-            return self._check_sealed(frame, stored)
         refused = self.charge_decoded(length)
         if refused is not None:
             return PayloadCheck("unchecked", stored, "total_decoded", refused)
+        if self.defer:
+            limits = copy(self)
+            limits.trace = None
+            return PayloadCheck(
+                "unchecked",
+                stored,
+                pending=_PendingPayload(lambda: limits._decode(frame, stored)),
+            )
+        return self._decode(frame, stored)
+
+    def _decode(
+        self, frame: Frame | _PayloadFields, stored: bool | None
+    ) -> PayloadCheck:
+        length = frame.decoded_length
+        if isinstance(frame, Frame) and frame.frame_type == _SEALED_FRAME_TYPE:
+            # P7-44 counts ciphertext here and its inner payload at P8 step 9.
+            return self._check_sealed(frame, stored)
 
         payload = frame.stored_payload
         storage = frame.storage

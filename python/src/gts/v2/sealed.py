@@ -501,6 +501,14 @@ class SegmentOpening:
     members: dict[int, MemberIndex | None] = field(default_factory=dict)
     reasons: dict[int, SealedReason] = field(default_factory=dict)
 
+    def refresh(self, segment: WireSegment) -> None:
+        self.segment = segment
+        self.under = _under_each_entry(segment.frames)
+        counts = {position: count for position, count in self.under.values()}
+        for at, finding in enumerate(self.findings):
+            if finding.code == "segment_key_not_held":
+                self.findings[at] = replace(finding, count=counts[finding.position])
+
     def span(self, position: int) -> tuple[int, int]:
         """Return the offset and the length of the item at `position`."""
         item = self.segment.items[position]
@@ -636,7 +644,11 @@ def _open_sealed(
     envelope = frame.envelope
     assert isinstance(envelope, Frame)
     if frame.payload.state != "verified":
-        if frame.payload.state == "unchecked" and frame.payload.reason == "stored_size":
+        if frame.payload.state == "unchecked" and frame.payload.reason in (
+            "stored_size",
+            "decoded_size",
+            "total_decoded",
+        ):
             # P8 7.2 step 1: above the reader's capacity the frame is opaque with
             # `exceeds_capacity`; its finding is the payload check's (P1, step 1).
             return "exceeds_capacity"
@@ -669,19 +681,19 @@ def _open_sealed(
     # The immutable source offset identifies the ciphertext. The remaining
     # inputs distinguish a frame reprojection under another key or context.
     key = state.segment.opener.item.offset, span[0], segment_key, associated, bytes(sv)
+    if state.failed_openings.get(segment_key, 0) >= _MAX_FAILED_OPENINGS:
+        state.findings.append(
+            SealedFinding(
+                frame.position,
+                "exceeds_capacity",
+                "failed_openings",
+                _MAX_FAILED_OPENINGS,
+                *span,
+            )
+        )
+        return "exceeds_capacity"
     checked = None if replay is None else replay.openings.get(key)
     if checked is None:
-        if state.failed_openings.get(segment_key, 0) >= _MAX_FAILED_OPENINGS:
-            state.findings.append(
-                SealedFinding(
-                    frame.position,
-                    "exceeds_capacity",
-                    "failed_openings",
-                    _MAX_FAILED_OPENINGS,
-                    *span,
-                )
-            )
-            return "exceeds_capacity"
         state.budget.debit(
             CRYPTOGRAPHIC,
             SEALED_OPENING,
@@ -701,11 +713,10 @@ def _open_sealed(
                 )
                 else "commitment"
             )
-        if isinstance(checked, str):
-            _count_failed_opening(state, segment_key)
         if replay is not None and state.record_replay:
             replay.openings.remember(span[0], key, checked)
     if isinstance(checked, str):
+        _count_failed_opening(state, segment_key)
         state.findings.append(
             SealedFinding(frame.position, "seal_failed", checked, None, *span)
         )
@@ -882,7 +893,7 @@ def _inner_payload(
         )
         state.payloads[frame.position] = PayloadCheck("unchecked", None, "decoded_size")
         return "exceeds_capacity"
-    refused = state.payload_budget.charge_decoded(length)  # P1 5.4, step 1: total
+    refused = state.payload_budget.charge_inner(length)  # P1 5.4, step 1: total
     if refused is not None:
         state.findings.append(
             SealedFinding(

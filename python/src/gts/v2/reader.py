@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import deque
 from copy import copy
 from dataclasses import InitVar, dataclass, field, replace
+from itertools import groupby
 from typing import Literal
 
 from ._decode import WireError, _Decoder
@@ -42,9 +44,10 @@ from .items import (
 )
 from .link import FrameLink, _inspect_frame_link, check_frame_link
 from .parity import ParityCandidate, ParityRefusal, RecoveryResult, _ParityScanner
-from .payload import PayloadBudget, PayloadCheck
+from .payload import PayloadBudget, PayloadCheck, WireDebits
 from .resync import (
     RESYNC_MAX,
+    RESYNC_PATTERN,
     DecodedResync,
     ResyncRefusal,
     ResyncScanner,
@@ -111,6 +114,9 @@ class WireFrame:
     displaced_healing: bytes | None = None
     # The frame was absent from its first prefix and returned at its witness.
     signature_at_witness: bool = False
+    # The prefix's link before the next physical item completed.
+    unwitnessed_link: FrameLink | None = None
+    wire_slot: int = 0
 
 
 def _read_signatures(
@@ -157,6 +163,78 @@ class WireSegment:
     parity: SegmentParity = SegmentParity()
     # Source offset and already required subjects of a frame displaced by recovery.
     displaced_signatures: tuple[int, tuple[bytes, ...]] | None = None
+    end_slot: int = 0
+
+
+class _ProjectionCursors:
+    """Wire balances at each member's byte or item cutoff, whichever comes first."""
+
+    def __init__(
+        self, ends: list[int], remaining: list[int], initial_count: int
+    ) -> None:
+        self.ends = ends
+        self.remaining = remaining
+        self.left = 0
+        self.right = len(ends)
+        self.slot = 0
+        self.budgets: dict[int, PayloadBudget] = {}
+        self.initial_count = initial_count
+        self.slots: dict[tuple[int, int], int] = {}
+        self.stable = True
+
+    def scan(
+        self,
+        walk: _ItemWalk,
+        failed: _Boundary,
+        previous: _Boundary | None,
+        recovered: RecoveryResult,
+    ) -> None:
+        # Without a candidate start, shorter scans cannot replace any items.
+        start = previous.offset + 1 if previous is not None else failed.offset
+        through = min(len(walk._input), failed.end + len(RESYNC_PATTERN) - 1)
+        if walk._data.find(RESYNC_PATTERN, start, through) < 0:
+            return
+        # A nested scan can read ahead, count those items, then rewind to its
+        # resync opener. Share it only if every member has the decision bytes
+        # and enough original allowance for all lookahead and the opener.
+        if (
+            failed.failure is not None
+            or max(walk.recovery_lookahead, failed.end + RESYNC_MAX) > self.ends[0]
+            or walk._count - self.initial_count >= self.remaining[-1]
+        ):
+            self.stable = False
+        if isinstance(recovered, DecodedResync):
+            self.slot = walk._count - self.initial_count
+
+    def before(self, end: int, budget: PayloadBudget) -> None:
+        self.slot += 1
+        former_left, former_right = self.left, self.right
+        while self.left < self.right and self.ends[self.left] < end:
+            self.left += 1
+        while self.left < self.right and self.remaining[self.right - 1] < self.slot:
+            self.right -= 1
+        if self.left != former_left or self.right != former_right:
+            snapshot = copy(budget)
+            for i in range(former_left, self.left):
+                self.budgets[i] = snapshot
+            for i in range(self.right, former_right):
+                self.budgets[i] = snapshot
+
+
+@dataclass(eq=False, slots=True)
+class RecoveryPath:
+    """One recovered source path shared by successive outer item boundaries."""
+
+    segments: tuple[WireSegment, ...]
+    ordinals: list[list[int]]
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryStep:
+    run: RecoveryPath
+    frames: tuple[tuple[int, int, bool], ...]
+    payload_budget: PayloadBudget
+    last: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,11 +247,32 @@ class RecoveryPrefix:
     scanner: ResyncScanner
     registry: int
     stored_limit: int
+    origin: tuple[int, int]
+    step: RecoveryStep | None = None
 
-    def read(self, data: bytes) -> WireRead:
-        walk = copy(self.walk)
-        walk._held = deque()
+    def with_committed_inner(self, requested: int) -> RecoveryPrefix | None:
+        if not requested:
+            return self
         scanner, budget = self.scanner.fork(self.boundary)
+        additional = requested - budget.inner_requested
+        if additional > 0 and budget.charge_inner(additional) is not None:
+            return None
+        return replace(self, scanner=scanner)
+
+    def read(
+        self,
+        data: bytes,
+        *,
+        through: int | None = None,
+        cursors: _ProjectionCursors | None = None,
+        structure_only: bool = False,
+    ) -> WireRead:
+        walk = copy(self.walk)
+        end = self.boundary if through is None else through
+        walk._input = memoryview(data)[:end]
+        walk._held = deque()
+        scanner, budget = self.scanner.fork(end)
+        budget.defer = structure_only
         return _read_segments(
             data,
             walk,
@@ -185,6 +284,7 @@ class RecoveryPrefix:
             parity_recovery=False,
             pending_signatures=False,
             crypto_projection=True,
+            cursors=cursors,
         )
 
 
@@ -212,6 +312,7 @@ class WireRead:
     # Lookahead delimited while deciding a rejected first item.
     initial_scan: tuple[_Boundary, ...] = ()
     recovery_prefixes: tuple[RecoveryPrefix, ...] = ()
+    end_declared: bool = True
 
 
 @dataclass(slots=True)
@@ -352,6 +453,7 @@ class _ItemWalk:
         *,
         end_declared: bool = True,
     ) -> None:
+        self._data = data
         self._input = memoryview(data)
         self._depth_limit = depth_limit
         self._kept_prefix = kept_prefix
@@ -363,6 +465,10 @@ class _ItemWalk:
         self.undecided_run_from: tuple[int, int] | None = None
         self.recovery_prefixes: list[RecoveryPrefix] = []
         self.project_registry: int | None = None
+        self.recovery_lookahead = 0
+        self.origin = (0, 0)
+        self.prior_seal = False
+        self.trace: WireDebits | None = None
 
     @property
     def item_limit_reached(self) -> bool:
@@ -450,20 +556,31 @@ class _ItemWalk:
         if result is None:
             return None
         candidate, projected_scanner = result
-        # Resumption counts the opener once. Start at its absolute next
-        # offset with the counters of this prefix, including the lost item.
+        return self._resume_prefix(
+            through, count, candidate, projected_scanner, registry, cap
+        )
+
+    def _resume_prefix(
+        self,
+        through: int,
+        count: int,
+        candidate: DecodedResync,
+        scanner: ResyncScanner,
+        registry: int,
+        cap: int,
+    ) -> RecoveryPrefix:
         branch = copy(self)
         branch._input = self._input[:through]
-        # Only the terminal read can recover inside an incomplete inner item.
         branch._end_declared = False
         branch._count = count + 1
         branch._offset = candidate.next_offset
         branch._held = deque()
         branch.project_registry = None
+        branch.trace = None
         branch.recovery_prefixes = []
         branch.undecided_run_from = None
         return RecoveryPrefix(
-            through, candidate, branch, projected_scanner, registry, cap - RESYNC_MAX
+            through, candidate, branch, scanner, registry, cap - RESYNC_MAX, self.origin
         )
 
     def prefix_recovers(
@@ -499,6 +616,58 @@ class _ItemWalk:
         if scope is not None and scope.opener.next_offset < scope.boundary:
             self.recovery_prefixes.append(scope)
 
+    def remember_held_run(
+        self, scanner: ResyncScanner, failed: _Boundary, previous: _Boundary | None
+    ) -> None:
+        cap = self._kept_prefix
+        registry = self.project_registry
+        if (
+            cap is None
+            or registry is None
+            or failed.failure is not None
+            or failed.end - failed.offset > cap
+        ):
+            return
+        count = self._count - sum(b.failure != "torn_tail" for b in self._held)
+        ends = []
+        if count < self._limit:
+            ends.append(failed.end)
+        for i, boundary in enumerate(self._held, 1):
+            if (
+                boundary.failure is not None
+                or count + i >= self._limit
+                or boundary.end - failed.end > cap
+            ):
+                break
+            ends.append(boundary.end)
+        if len(ends) <= 2:
+            self.remember_recovery_prefix(scanner, failed, previous)
+            if len(ends) == 2:
+                self.remember_recovery_prefix(scanner, failed, previous, self._held[0])
+            return
+        start = (
+            previous.offset + 1
+            if previous and previous.end - previous.offset <= cap
+            else failed.offset
+        )
+        candidates = scanner.projected_candidates(start, failed.end, ends)
+        for _, items in groupby(
+            candidates, key=lambda t: (t[1].offset, t[2].decoded_total)
+        ):
+            members = [
+                self._resume_prefix(ends[i], count + i, candidate, probe, registry, cap)
+                for i, candidate, probe in items
+            ]
+            if not self.prior_seal and _record_shared_path(
+                members, self.recovery_prefixes, self._data, ends[1]
+            ):
+                continue
+            # A changed nested recovery or P8 key layout needs each exact
+            # prefix. Each walk starts immediately after its accepted opener.
+            self.recovery_prefixes.extend(
+                p for p in members if p.opener.next_offset < p.boundary
+            )
+
     def recover(
         self,
         scanner: ResyncScanner,
@@ -532,9 +701,8 @@ class _ItemWalk:
                 # A prefix file can already decide this scan. Its forward listing
                 # must wait for the full run, including an item that G witnessed.
                 self.undecided_run_from = first_held
-        self.remember_recovery_prefix(scanner, failed, previous)
-        if after is not None:
-            self.remember_recovery_prefix(scanner, failed, previous, after)
+        self.recovery_lookahead = self._offset
+        self.remember_held_run(scanner, failed, previous)
         if self._count == self._limit:
             return None
 
@@ -593,6 +761,91 @@ def _walked_opener(data: bytes, item: _Boundary, kind: _OpenerKind) -> _Opener:
     except WireError as error:
         value = error
     return _Opener(kind, item, value)
+
+
+def _record_shared_path(
+    members: list[RecoveryPrefix],
+    output: list[RecoveryPrefix],
+    data: bytes,
+    first_successor: int,
+) -> bool:
+    """Read a stable path once with the earliest member's item allowance."""
+    ends = [p.boundary for p in members]
+    first = members[0]
+    remaining = [m.walk._limit - m.walk._count for m in members]
+    # Original counts increase as more outer items are held.
+    negative_room = [-room for room in remaining]
+    cursors = _ProjectionCursors(ends, remaining, first.walk._count)
+    template = first.read(data, through=ends[-1], cursors=cursors, structure_only=True)
+    if not cursors.stable:
+        return False
+    batches: dict[int, list[tuple[int, int, bool]]] = {
+        i: []
+        for i, member in enumerate(members)
+        if member.boundary <= first_successor
+        and member.opener.next_offset < member.boundary
+    }
+    ordinals: list[list[int]] = []
+    for ordinal, segment in enumerate(template.segments):
+        opener = segment.opener.value
+        if (
+            isinstance(opener, WireError)
+            or opener.identifier is None
+            or (
+                segment.framing_failure is not None
+                and segment.framing_failure.failure != "torn_tail"
+            )
+        ):
+            return False
+        if (
+            opener.header.registry_version > first.registry
+            and first.registry >= 2
+            and any(frame.frame_type == _SEALED for frame in segment.frames)
+        ):
+            # An unknown typed value in a clear or opened frame can stop R11.
+            # Judge it in the complete prefix's actual fold and decoded budget.
+            return False
+        ordinary = 0
+        before: list[int] = []
+        for at, frame in enumerate(segment.frames):
+            before.append(ordinary)
+            if not frame.transparent and frame.link.effective_identifier is not None:
+                ordinary += 1
+            item = segment.items[frame.position]
+            slot = cursors.slots[segment.opener.item.offset, item.offset]
+            start = bisect_left(ends, item.end)
+            stop = bisect_right(negative_room, -slot)
+            if start >= stop:
+                continue
+            if frame.link.state != "healed":
+                batches.setdefault(start, []).append((ordinal, at, False))
+                continue
+            # The witness is the immediately following physical frame. A
+            # later outer count can remove it while the signed frame still fits.
+            if frame.frame_type in (17, _SEALED):
+                # A change of key layout or opening eligibility changes later
+                # P8 state. Resolve each of these shapes in its exact scope.
+                return False
+            witness = segment.items[frame.position + 1]
+            healed = max(start, bisect_left(ends, witness.end))
+            lost = min(stop, bisect_right(negative_room, -slot - 1))
+            if healed >= lost:
+                batches.setdefault(start, []).append((ordinal, at, True))
+            else:
+                batches.setdefault(healed, []).append((ordinal, at, False))
+                if start < healed:
+                    batches.setdefault(start, []).append((ordinal, at, True))
+                elif lost < stop:
+                    batches.setdefault(lost, []).append((ordinal, at, True))
+        ordinals.append(before)
+    run = RecoveryPath(template.segments, ordinals)
+    last = max(batches, default=-1)
+    for boundary in sorted(batches):
+        step = RecoveryStep(
+            run, tuple(batches[boundary]), cursors.budgets[boundary], boundary == last
+        )
+        output.append(replace(members[boundary], step=step))
+    return True
 
 
 def _scanned_opener(recovered: DecodedResync) -> _Opener:
@@ -733,6 +986,7 @@ def _read_frame(
         payload,
         detached=not fields.transparent and predecessor != segment.head,
         sealed_key_index=key_index,
+        wire_slot=budget.slot,
     )
     return frame, without_witness
 
@@ -771,6 +1025,7 @@ def read_wire(
     parity_recovery: bool = True,
     end_declared: bool = True,
     pending_signatures: bool = False,
+    wire_debits: WireDebits | None = None,
 ) -> WireRead:
     """Walk GTS v2 bytes and check openers, links, payloads and closing claims.
 
@@ -813,8 +1068,11 @@ def read_wire(
         kept_prefix=None if parity_recovery else stored_bytes_per_frame + RESYNC_MAX,
         end_declared=end_declared,
     )
+    budget.defer = bool(wire_debits and wire_debits.correction)
+    walk.trace = wire_debits
     if pending_signatures and not parity_recovery:
         walk.project_registry = registry_version
+        walk.prior_seal = bool(wire_debits and wire_debits.correction)
     scanner = ResyncScanner(data, budget)
     opening = _open_input(data, walk, scanner, first_and_second=first_and_second)
     return _read_segments(
@@ -842,6 +1100,7 @@ def _read_segments(
     parity_recovery: bool,
     pending_signatures: bool,
     crypto_projection: bool = False,
+    cursors: _ProjectionCursors | None = None,
 ) -> WireRead:
     if not isinstance(opening.decision, _Opener):
         return WireRead(
@@ -859,6 +1118,7 @@ def _read_segments(
     repairs: list[_Patch] = []
 
     def record_segment(complete: WireSegment) -> None:
+        complete = replace(complete, end_slot=budget.slot)
         if crypto_projection:
             segments.append(complete)
             return
@@ -874,6 +1134,8 @@ def _read_segments(
     previous = segment.opener.item
     depth_refusal = None
     while (boundary := walk.take()) is not None:
+        if cursors is not None:
+            cursors.before(boundary.end, budget)
         if boundary.failure == "nesting_depth":
             # P1 6.3a stop rule: no scan, no later item; a pending frame has no witness.
             segment.settle_witness(kept=False)
@@ -895,6 +1157,10 @@ def _read_segments(
                 failed = item.reason != "unknown_item_kind"
             elif segment.predecessor is not None:
                 if item.kind == "frame":
+                    if cursors is not None:
+                        cursors.slots[segment.opener.item.offset, item.offset] = (
+                            cursors.slot
+                        )
                     frame, without_witness = _read_frame(
                         data,
                         walk,
@@ -904,7 +1170,18 @@ def _read_segments(
                         segment.predecessor,
                         known,
                     )
-                    if crypto_projection and (
+                    if (
+                        frame.frame_type == _SEALED
+                        and walk.trace is not None
+                        and budget.trace is None
+                        and not budget.total_refused
+                    ):
+                        walk.trace.initial = copy(budget)
+                        budget.trace = walk.trace
+                        budget.defer = True
+                    if crypto_projection and frame.link.state == "healed":
+                        frame = replace(frame, unwitnessed_link=without_witness)
+                    if cursors is not None and (
                         frame.frame_type not in (17, _SEALED)
                         or not isinstance(frame.envelope, Frame)
                         or frame.envelope.storage is not None
@@ -928,6 +1205,7 @@ def _read_segments(
                     except WireError:
                         failed = True
 
+        walk.origin = len(segments), len(segment.items)
         previous_for_scan = previous if segment.pending is None else None
         healing_observed = False
         signed_pending = (
@@ -959,6 +1237,20 @@ def _read_segments(
                 signature_at_witness=absent,
             )
         if not failed and frame is not None and frame.link.state == "healed":
+            if cursors is not None:
+                # Before the witness, the broken frame can start its own scan.
+                start = (
+                    previous_for_scan.offset + 1
+                    if previous_for_scan is not None
+                    else boundary.offset
+                )
+                if (
+                    data.find(
+                        RESYNC_PATTERN, start, boundary.end + len(RESYNC_PATTERN) - 1
+                    )
+                    >= 0
+                ):
+                    cursors.stable = False
             walk.remember_recovery_prefix(scanner, boundary, previous_for_scan)
         if failed:
             if (
@@ -996,6 +1288,8 @@ def _read_segments(
                     else len(segment.items),
                 ),
             )
+            if cursors is not None:
+                cursors.scan(walk, boundary, previous_for_scan, recovered)
             if isinstance(recovered, DecodedResync):
                 segment.settle_witness(
                     kept=False,
@@ -1042,10 +1336,13 @@ def _read_segments(
             segment.items.append(item)
             if frame is not None:
                 segment.add_frame(frame, without_witness)
+                walk.prior_seal |= frame.frame_type == _SEALED
         previous = boundary
     else:
         segment.settle_witness(kept=True)
         record_segment(segment.finish(data, previous.end))
+    if cursors is not None:
+        cursors.before(cursors.ends[-1] + 1, budget)
     repaired = None
     if repairs:
         output = bytearray(data)
@@ -1063,4 +1360,5 @@ def _read_segments(
         item_limit_reached=walk.item_limit_reached,
         undecided_run_from=walk.undecided_run_from,
         recovery_prefixes=tuple(walk.recovery_prefixes),
+        end_declared=walk._end_declared,
     )
