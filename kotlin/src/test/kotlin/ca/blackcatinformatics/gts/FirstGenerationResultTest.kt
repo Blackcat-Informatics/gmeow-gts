@@ -14,6 +14,31 @@ import kotlin.test.assertTrue
 
 class FirstGenerationResultTest {
     @Test
+    fun unrecognizedFrameAndCodecNamesRetainWideDiagnostics() {
+        val unit = ByteArray(1 shl 18) { 'x'.code.toByte() }
+        val spelling = decodeText(WireBytes.of(List(8192) { unit }))
+        val headerId = parseHex("171e0534d8cded0c42ed03071f8179ac76c29b33df0d7cccd24b38737134411f")
+        val unknownId = parseHex("66f74a6d77ed9104d8c6c61f2fff9950ad1e9c8fe3625b8c123f77ac32dec632")
+        val lastId = "350f7158bf42584c36cbe6ff25d9dfcf648d93bb7af69eeed02a831bb2a69f10"
+        val header = cborMap(
+            text("gts") to text(MAGIC), text("v") to uint(1), text("prof") to text("dist"),
+            text("cat") to cborMap(uint(0) to cborMap(text("name") to spelling, text("cls") to spelling)),
+            text("id") to bytes(headerId),
+        )
+        val frame = cborMap(text("t") to spelling, text("prev") to bytes(headerId), text("d") to cborArray(), text("id") to bytes(unknownId))
+        val coded = cborMap(text("t") to text("blob"), text("prev") to bytes(unknownId), text("d") to bytes(byteArrayOf()), text("x") to cborArray(uint(0)), text("id") to bytes(parseHex(lastId)))
+        val wire = EncodedBytes()
+        listOf(CborTag(SELF_DESCRIBE_TAG, header), frame, coded).forEach { encodeInto(wire, it) }
+        val graph = read(wire.finish())
+        assertEquals(listOf("UnknownFrameType", "UnknownCodec"), graph.diagnostics.map { it.code })
+        assertEquals(spelling.surroundedBy("unsupported frame type '", "'"), graph.diagnostics.first().detailText)
+        assertEquals(spelling.surroundedBy("unsupported codec "), graph.diagnostics.last().copy(frameIndex = 2).detailText)
+        val expected = """{"blobs":{},"diagnostics":["UnknownFrameType","UnknownCodec"],"mode":"default","nquads":[],"opaque_reasons":["unknown-codec","unknown-frame-type"],""" +
+            """"profiles":["dist"],"quads":0,"segment_heads":["$lastId"],"segments":1,"streamable":[{"claimed":false,"covered":0,"tail":0}],"suppressions":0,"terms":0}"""
+        assertEquals(expected, foldSummaryBytes(graph).toByteArray().decodeToString())
+    }
+
+    @Test
     fun firstGenerationReportKeepsWideTermsReasonsAndSnapshotFieldsAcrossSegments() {
         val unit = ByteArray(1 shl 18) { 'a'.code.toByte() }
         val lexical = WireBytes.of(List(8192) { unit } + listOf("😺".encodeToByteArray()))

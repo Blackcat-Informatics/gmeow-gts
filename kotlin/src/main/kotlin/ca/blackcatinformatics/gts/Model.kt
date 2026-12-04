@@ -152,11 +152,20 @@ internal data class StoredSuppression(val targets: List<CborValue>, val reason: 
     fun bounded(): Suppression = native ?: Suppression(targets, reason.value, by).also { native = it }
 }
 
-data class Diagnostic(
-    val code: String,
-    val detail: String,
-    val frameIndex: Int? = null,
-)
+class Diagnostic internal constructor(val code: String, internal val detailText: CborText, val frameIndex: Int? = null) {
+    constructor(code: String, detail: String, frameIndex: Int? = null) : this(code, CborText(detail), frameIndex)
+
+    val detail: String get() = detailText.value
+    operator fun component1(): String = code
+    operator fun component2(): String = detail
+    operator fun component3(): Int? = frameIndex
+    fun copy(code: String = this.code, frameIndex: Int? = this.frameIndex): Diagnostic = Diagnostic(code, detailText, frameIndex)
+    fun copy(code: String = this.code, detail: String, frameIndex: Int? = this.frameIndex): Diagnostic = Diagnostic(code, detail, frameIndex)
+
+    override fun equals(other: Any?): Boolean = other is Diagnostic && code == other.code && detailText == other.detailText && frameIndex == other.frameIndex
+    override fun hashCode(): Int = (code.hashCode() * 31 + detailText.hashCode()) * 31 + frameIndex.hashCode()
+    override fun toString(): String = "Diagnostic(code=$code, detail=$detail, frameIndex=$frameIndex)"
+}
 
 class Signature internal constructor(
     val frameId: ByteArray,

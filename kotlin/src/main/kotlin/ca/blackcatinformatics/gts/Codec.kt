@@ -15,12 +15,15 @@ private const val DECODE_CHUNK_BYTES = 64 * 1024
 
 data class Codec(val name: String, val cls: String)
 
-class CodecException(
-    message: String,
+class CodecException internal constructor(
+    internal val detailText: CborText,
     val reason: String,
     val failed: Boolean,
     cause: Throwable? = null,
-) : RuntimeException(message, cause)
+) : RuntimeException(null, cause) {
+    constructor(message: String, reason: String, failed: Boolean, cause: Throwable? = null) : this(CborText(message), reason, failed, cause)
+    override val message: String get() = detailText.value
+}
 
 fun decodeChain(chain: List<Codec>, payload: ByteArray): ByteArray {
     val source = WireBytes.of(payload)
@@ -28,16 +31,19 @@ fun decodeChain(chain: List<Codec>, payload: ByteArray): ByteArray {
     return if (decoded === source) payload else decoded.toByteArray()
 }
 
-internal fun decodeChain(chain: List<Codec>, payload: WireBytes): WireBytes {
+internal fun decodeChain(chain: List<Codec>, payload: WireBytes): WireBytes =
+    decodeNamedChain(chain.map { CborText(it.name) }, payload)
+
+internal fun decodeNamedChain(chain: List<CborText>, payload: WireBytes): WireBytes {
     var out = payload
     for (codec in chain.asReversed()) {
         out =
-            when (codec.name) {
+            when (codec.knownText("identity", "gzip", "zstd", "zstd-rsyncable", "cose-encrypt0")) {
                 "identity" -> out
                 "gzip" -> decompress(out, "gzip", ::GZIPInputStream)
                 "zstd", "zstd-rsyncable" -> decompress(out, "zstd", ::ZstdInputStream)
                 "cose-encrypt0" -> throw CodecException("missing content key for cose-encrypt0", "missing-key", false)
-                else -> throw CodecException("unsupported codec ${codec.name}", "unknown-codec", false)
+                else -> throw CodecException(codec.surroundedBy("unsupported codec "), "unknown-codec", false)
             }
     }
     return out
