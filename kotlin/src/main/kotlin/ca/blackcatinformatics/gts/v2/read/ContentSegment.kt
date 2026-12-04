@@ -1,0 +1,485 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+package ca.blackcatinformatics.gts.v2.read
+
+import ca.blackcatinformatics.gts.ByteString
+import java.math.BigInteger
+
+/** The per-segment reading of whole-input content: commits, signatures and the frames the fold takes. */
+
+private const val LAST_FRAME = 16uL
+
+private const val INDEX_FRAME = 15uL
+private const val PACK_FRAME = 13uL
+private val UINT_BOUND: BigInteger = BigInteger.ONE.shiftLeft(64)
+
+/** The step of the P7 procedure that produces every finding of a sealed frame: CONTENT (R11, P7 1.4 and step 3.6). */
+const val SEALED_FINDING_STEP = 11
+
+/** The lowercase word of a wire reason, as a finding gives it. */
+fun WireReason.text(): String = name.lowercase()
+
+/** The term id limit as a `uint`: a segment whose last id is reserved holds `2^64`, which the cutoff clamps. */
+fun hiddenCutoff(nextId: BigInteger): ULong = if (nextId >= UINT_BOUND) UINT_MAX else nextId.toLong().toULong()
+
+/** The commits of a segment: the position of the last valid one, the graph state candidates and every valid position. */
+class CommitScan(val lastCommit: Int, val candidates: List<Pair<Int, ByteString>>, val valid: Set<Int>)
+
+/** Checks the commits of a segment against its range root and reports the uncommitted tail (P5). */
+fun commits(
+    segment: WireSegment,
+    ordinal: Int,
+    opener: ByteArray,
+    storedLimit: ULong,
+    findings: MutableList<ContentFinding>,
+): CommitScan {
+    val history = RangeAccumulator(opener)
+    var lastCommit = 0
+    var tailStart = 0
+    var tailCount = 0
+    val candidates = ArrayList<Pair<Int, ByteString>>()
+    val valid = LinkedHashSet<Int>()
+    for (wireFrame in segment.frames) {
+        val frame = wireFrame.envelope
+        val position = wireFrame.position
+        if (frame is Frame && frame.frameType == COMMIT && frame.content.bytes.size.toULong() <= storedLimit) {
+            val decoder = Decoder(frame.content.bytes, 0)
+            decoder.record(2)
+            val count = decoder.uint()
+            val root = decoder.bytes(32)
+            val expected = history.root()
+            val countHolds = count == expected.count - 1uL
+            val rootHolds = root.contentEquals(expected.digest)
+            if (!countHolds) findings.add(ContentFinding(ordinal, position, "commit_count_mismatch", count = expected.count - 1uL))
+            if (!rootHolds) findings.add(ContentFinding(ordinal, position, "commit_root_mismatch"))
+            if (countHolds && rootHolds && wireFrame.link.state != LinkState.BROKEN) {
+                lastCommit = position
+                valid.add(position)
+                tailCount = 0
+                if (wireFrame.payload.state == PayloadState.VERIFIED) {
+                    candidates.add(position to checkNotNull(wireFrame.link.effectiveIdentifier))
+                }
+            }
+        }
+        val identifier = wireFrame.link.effectiveIdentifier
+        if (identifier != null) {
+            history.append(identifier.bytes)
+            if (position != lastCommit && wireFrame.frameType != INDEX_FRAME) {
+                if (tailCount == 0) tailStart = position
+                tailCount += 1
+            }
+        }
+    }
+    if (tailCount != 0) findings.add(ContentFinding(ordinal, tailStart, "uncommitted_tail", count = tailCount.toULong()))
+    return CommitScan(lastCommit, candidates, valid)
+}
+
+/** The content bytes of a frame, from its envelope or, when the envelope failed, from the item bytes. */
+fun rawContent(data: ByteArray, segment: WireSegment, wireFrame: WireFrame): ByteArray {
+    val envelope = wireFrame.envelope
+    if (envelope is Frame) return envelope.content.bytes
+    val starts = frameFieldOffsets(data, segment.items[wireFrame.position].offset)
+    return data.copyOfRange(starts[3], starts[4])
+}
+
+/** The `critical` flag of a frame, read from the item bytes when its envelope failed; null when it is not a boolean pair. */
+fun rawCritical(data: ByteArray, segment: WireSegment, wireFrame: WireFrame): Boolean? {
+    val envelope = wireFrame.envelope
+    if (envelope is Frame) return envelope.critical
+    val starts = frameFieldOffsets(data, segment.items[wireFrame.position].offset)
+    if (starts[2] - starts[1] == 1 && starts[3] - starts[2] == 1 &&
+        data.octet(starts[1]) in 0xF4..0xF5 && data.octet(starts[2]) in 0xF4..0xF5
+    ) {
+        return data.octet(starts[1]) == 0xF5
+    }
+    return null
+}
+
+/** The signatures of an ordinary frame that the stored-size capacity admits; P6 judges them even if another field is invalid. */
+fun readSignatures(data: ByteArray, segment: WireSegment, frame: WireFrame, storedLimit: ULong, readerRegistry: ULong): List<Signature>? {
+    if (frame.transparent || frame.link.effectiveIdentifier == null) return null
+    val envelope = frame.envelope
+    if (envelope is Frame) {
+        return if (envelope.encodedSignaturesSize.toULong() <= storedLimit) envelope.signatures else null
+    }
+    val starts = frameFieldOffsets(data, segment.items[frame.position].offset)
+    val start = starts[starts.size - 2]
+    val end = starts[starts.size - 1]
+    if ((end - start).toULong() > storedLimit) return null
+    return try {
+        decodeSignatures(Decoder(data, start, ::FrameError), checkNotNull(segment.opener.header).registryVersion > readerRegistry)
+    } catch (_: FrameError) {
+        null
+    }
+}
+
+/** Records the finding of a content error; returns true when the error stops the fold (an unknown critical code). */
+fun recordContentError(error: RuntimeException, ordinal: Int, position: Int, findings: MutableList<ContentFinding>): Boolean {
+    when (error) {
+        is UnknownContentCode -> {
+            findings.add(ContentFinding(ordinal, position, "unsupported_critical"))
+            return true
+        }
+        is FormedCapacityError -> findings.add(ContentFinding(ordinal, position, "exceeds_capacity", "total_formed", error.count))
+        else -> findings.add(ContentFinding(ordinal, position, "malformed_value", (error as WireError).reason.text()))
+    }
+    return false
+}
+
+/** The opaque reason that a content error gives its frame (P2). */
+fun errorReason(error: RuntimeException): OpaqueReason =
+    when (error) {
+        is UnknownContentCode -> OpaqueReason.UNSUPPORTED_CRITICAL
+        is FormedCapacityError -> OpaqueReason.EXCEEDS_CAPACITY
+        else -> OpaqueReason.MALFORMED
+    }
+
+/** Whether the capacity refused the payload of a frame. */
+fun payloadRefused(frame: WireFrame): Boolean =
+    frame.payload.state == PayloadState.UNCHECKED &&
+        (frame.payload.reason == PayloadReason.STORED_SIZE || frame.payload.reason == PayloadReason.DECODED_SIZE || frame.payload.reason == PayloadReason.TOTAL_DECODED)
+
+private fun blocksStatePrefix(frame: WireFrame): Boolean {
+    if (frame.transparent) return false
+    if (frame.link.state == LinkState.BROKEN) return true
+    // Ordinary parity is damaged but remains not_content under P7.
+    if (frame.frameType == LAST_FRAME) return false
+    val envelope = frame.envelope
+    return envelope !is Frame || frame.payload.state != PayloadState.VERIFIED || envelope.frameType !in 1uL until LAST_FRAME
+}
+
+/**
+ * Judges the layout, claims and runs of a segment's sealed member indexes (P8 8.3). Runs after the fold: a pack
+ * counts its members only when its inner frame passes the fold. A refused member index becomes opaque with
+ * `malformed`; each failed claim or run is one `index_claim_failed` with the reason `sealed_members` (P8-44, P8-45).
+ */
+fun judgeSegmentMemberIndexes(ordinal: Int, segment: WireSegment, opened: OpenedSegment, content: SegmentContent): List<ContentFinding> {
+    val packs = HashMap<Int, List<PackMember>>()
+    for ((position, blob) in content.blobs) if (blob is PackContent) packs[position] = blob.members
+    val views = ArrayList<FrameView>()
+    var counted = 0
+    for (frame in segment.frames) {
+        val identified = !frame.transparent && frame.link.effectiveIdentifier != null
+        val frameOrdinal = if (identified) counted else null
+        if (identified) counted += 1
+        val position = frame.position
+        val inner = opened.inner[position]
+        val resolved = inner != null || opened.members.containsKey(position)
+        val isPack = inner != null && inner.frameType == PACK_FRAME
+        var packUnits: Map<Int, ByteString>? = null
+        val members = packs[position]
+        if (isPack && members != null) {
+            packUnits = LinkedHashMap()
+            for ((index, member) in members.withIndex()) {
+                if (member.kind == MemberKind.CHUNK || member.kind == MemberKind.BLOB) packUnits[index] = ByteString(member.digest)
+            }
+        }
+        views.add(
+            FrameView(
+                position,
+                frameOrdinal,
+                frame.transparent,
+                sealed = frame.frameType == SEALED_FRAME,
+                keyIndex = sealedKeyIndex(frame),
+                resolved = resolved,
+                isPack = isPack,
+                packUnits = packUnits,
+                isMemberIndex = opened.members.containsKey(position),
+                memberIndex = opened.members[position],
+            ),
+        )
+    }
+    val judgement = judgeMemberIndexes(views)
+    val found = ArrayList<ContentFinding>()
+    for ((position, reason) in judgement.broken) {
+        content.opaquePositions.add(position)
+        content.opaqueReasons[position] = OpaqueReason.MALFORMED
+        found.add(ContentFinding(ordinal, position, "malformed_value", reason, step = SEALED_FINDING_STEP))
+    }
+    // The claims take the step of their code (P7 1.4: index claims are step 19).
+    for (position in judgement.claims) found.add(ContentFinding(ordinal, position, "index_claim_failed", "sealed_members"))
+    return found
+}
+
+/** What a segment read needs: the input, the segment, its ordinal, the capacity, the shared findings and the reader's registry. */
+class SegmentScan(
+    val data: ByteArray,
+    val segment: WireSegment,
+    val ordinal: Int,
+    val capacity: ContentCapacity,
+    val findings: MutableList<ContentFinding>,
+    val readerRegistry: ULong = DEFAULT_READER_REGISTRY,
+) {
+    val storedLimit: ULong get() = capacity.storedBytesPerFrame
+    val forward: Boolean get() = capacity.forward
+}
+
+/** Reads the graph, record and blob frames of a segment, with the state that decides which stay opaque (P2, P7). */
+fun readSegmentContent(scan: SegmentScan, formed: FormedBudget, lastCommit: Int, opened: OpenedSegment): SegmentContent =
+    SegmentReader(scan, formed, lastCommit, opened).read()
+
+private class SegmentReader(
+    private val scan: SegmentScan,
+    formed: FormedBudget,
+    private val lastCommit: Int,
+    private val opened: OpenedSegment,
+) {
+    private val segment = scan.segment
+    private val ordinal = scan.ordinal
+    private val findings = scan.findings
+    private val headerRegistry: ULong = checkNotNull(segment.opener.header).registryVersion
+
+    // A segment is read at the lower of its header version and the reader's registry (P1 2.7); a header above the
+    // reader's registry is case (b).
+    private val later = headerRegistry > scan.readerRegistry
+    private val registry: ULong = minOf(headerRegistry, scan.readerRegistry)
+    private val identifier: ByteString = checkNotNull(segment.opener.identifier)
+    private val graph = GraphContent(formed, headerRegistry)
+    private val content = SegmentContent()
+    private val doubtAt =
+        segment.items.indexOfFirst { it is DamagedRegion || (it is Item && it.kind == ItemKind.OPAQUE) }.let { if (it < 0) segment.items.size else it }
+    private var stopped = false
+    private var hiddenBefore = 0uL
+
+    // The reasons each frame's own decision sites give, before the segment-level ones.
+    private val applies = HashMap<Int, MutableSet<OpaqueReason>>()
+    private var stoppedAt: Int? = null
+    private val checkedIndexes = LinkedHashMap<Int, IndexPayload>()
+
+    // P8-28: a segment that holds a `keys` or `sealed` frame has no `index` frame. The header's `canonical` is then a
+    // finding at position 0; each index frame is a malformed_value of forbidden_combination and is opaque with malformed.
+    private val sealedSegment = registry >= 2uL && segment.frames.any { it.frameType == KEYS_FRAME || it.frameType == SEALED_FRAME }
+
+    private fun mark(position: Int, reason: OpaqueReason) {
+        applies.getOrPut(position) { LinkedHashSet() }.add(reason)
+    }
+
+    fun read(): SegmentContent {
+        if (sealedSegment && segment.opener.header?.canonical != null) {
+            findings.add(ContentFinding(ordinal, 0, "malformed_value", "forbidden_combination"))
+        }
+        for (listed in segment.frames) {
+            // An opened sealed frame is folded as its inner frame at its position (P8 6.7).
+            frame(opened.inner[listed.position] ?: listed)
+        }
+        checkIndexClaims()
+        content.opaqueReasons.putAll(opaqueReasons())
+        return content
+    }
+
+    private fun frame(frame: WireFrame) {
+        val position = frame.position
+        val kind = frame.frameType
+        // An envelope that fails its grammar is a malformed value (P1, 2.2).
+        if (frame.envelope is FrameError) mark(position, OpaqueReason.MALFORMED)
+        val previousCutoff = hiddenBefore
+        if (frame.link.state == LinkState.BROKEN && !frame.transparent) hiddenBefore = hiddenCutoff(graph.nextId)
+        val stoppedOrdinary = stopped && !frame.transparent && kind != LAST_FRAME
+        if (content.firstIneligible == null && (stoppedOrdinary || blocksStatePrefix(frame))) content.firstIneligible = position
+        val decoded =
+            if (frame.envelope is Frame && frame.link.state != LinkState.BROKEN) frame.payload.decoded?.bytes else null
+        if (kind == LAST_FRAME) {
+            parityFrame(position, decoded)
+            return
+        }
+        content.opaquePositions.add(position)
+        if (kind == null || kind == 0uL) {
+            mark(position, OpaqueReason.MALFORMED)
+            return
+        }
+        if (kind == COMMIT) {
+            if (decoded != null && !stopped) content.opaquePositions.remove(position)
+            return
+        }
+        if (kind == INDEX_FRAME) {
+            indexFrame(frame, decoded)
+            return
+        }
+        if (registry >= 2uL && kind == KEYS_FRAME) {
+            if (position in opened.appliedKeys) content.opaquePositions.remove(position) else mark(position, OpaqueReason.MALFORMED)
+            return
+        }
+        if (registry >= 2uL && kind == SEALED_FRAME) {
+            sealedFrame(position)
+            return
+        }
+        if (kind > LAST_FRAME) {
+            unknownType(frame)
+            return
+        }
+        if (stopped) return
+        if (kind <= 5uL) {
+            graphFrame(frame, kind.toInt(), previousCutoff, decoded)
+        } else if (frame.envelope is Frame && decoded != null) {
+            recordOrBlob(frame, kind, previousCutoff, decoded)
+        }
+    }
+
+    private fun parityFrame(position: Int, decoded: ByteArray?) {
+        if (position !in segment.parity.futureGeometry) return
+        content.opaquePositions.add(position)
+        mark(position, OpaqueReason.UNKNOWN_FRAME_TYPE)
+        if (!stopped && decoded != null) {
+            findings.add(ContentFinding(ordinal, position, "unknown_enumeration_value", "unknown_frame_type"))
+        }
+    }
+
+    private fun failFrame(frame: WireFrame, position: Int) {
+        if (content.firstIneligible == null && !frame.transparent) content.firstIneligible = position
+    }
+
+    private fun indexFrame(frame: WireFrame, decoded: ByteArray?) {
+        val position = frame.position
+        if (sealedSegment) {
+            findings.add(ContentFinding(ordinal, position, "malformed_value", "forbidden_combination"))
+            mark(position, OpaqueReason.MALFORMED)
+            return
+        }
+        if (!stopped && frame.envelope is Frame && frame.link.state != LinkState.BROKEN && payloadRefused(frame)) {
+            content.indexDigests[position] = null
+        }
+        if (decoded == null) return
+        val index =
+            try {
+                checkIndexPayload(decoded, headerRegistry, stopped)
+            } catch (error: WireError) {
+                recordContentError(error, ordinal, position, findings)
+                mark(position, errorReason(error))
+                if (content.firstIneligible == null) content.firstIneligible = position
+                return
+            } catch (_: UnknownContentCode) {
+                if (!stopped) findings.add(ContentFinding(ordinal, position, "unknown_enumeration_value", "unknown_frame_type"))
+                mark(position, OpaqueReason.UNKNOWN_FRAME_TYPE)
+                if (content.firstIneligible == null) content.firstIneligible = position
+                return
+            }
+        checkedIndexes[position] = index
+        if (!stopped) {
+            content.opaquePositions.remove(position)
+            if (index.contentDigest != null) content.indexDigests[position] = index.contentDigest
+        }
+    }
+
+    private fun sealedFrame(position: Int) {
+        // A sealed frame that did not open stays opaque (P8 7.2, 3.6).
+        if (opened.members[position] != null) {
+            // An admitted member index gives the fold nothing; its layout is judged after the fold (P8 8.3),
+            // which keeps it opaque when it is refused.
+            content.opaquePositions.remove(position)
+        }
+        val reason = opened.reasons[position]
+        if (reason != null) mark(position, OpaqueReason.valueOf(reason.name))
+    }
+
+    private fun unknownType(frame: WireFrame) {
+        val position = frame.position
+        val critical = rawCritical(scan.data, segment, frame)
+        // A critical unknown type stops the fold only from registry version 2; version 1 reports it as an unknown type.
+        if (later && critical == true) {
+            findings.add(ContentFinding(ordinal, position, "unsupported_critical", step = 4))
+            mark(position, OpaqueReason.UNSUPPORTED_CRITICAL)
+            stopped = true
+            if (stoppedAt == null) stoppedAt = position
+        } else {
+            mark(position, OpaqueReason.UNKNOWN_FRAME_TYPE)
+            if (later && critical == false) {
+                findings.add(ContentFinding(ordinal, position, "unknown_enumeration_value", "unknown_frame_type"))
+            }
+        }
+    }
+
+    private fun graphFrame(frame: WireFrame, kind: Int, previousCutoff: ULong, decoded: ByteArray?) {
+        val position = frame.position
+        val raw = rawContent(scan.data, segment, frame)
+        val graphFrame = graph.read(kind, if (raw.size.toULong() <= scan.storedLimit) raw else null, decoded)
+        val error = graphFrame.error
+        if (error != null) {
+            stopped = recordContentError(error, ordinal, position, findings)
+            mark(position, errorReason(error))
+            if (stopped && stoppedAt == null) stoppedAt = position
+            failFrame(frame, position)
+        }
+        val rows = graphFrame.contribution
+        if (rows is DecodedTerms || rows is DecodedRows) content.opaquePositions.remove(position)
+        if (rows is DecodedRows && rows.orderHolds == false) findings.add(ContentFinding(ordinal, position, "declared_order_violated"))
+        content.graph.add(GraphAt(position, graphFrame, position >= doubtAt, if (scan.forward || position >= lastCommit) previousCutoff else 0uL))
+    }
+
+    private fun recordOrBlob(frame: WireFrame, kind: ULong, previousCutoff: ULong, decoded: ByteArray) {
+        val position = frame.position
+        val envelope = frame.envelope as Frame
+        try {
+            if (kind == 6uL || kind == 7uL) {
+                val entries: List<Any> =
+                    if (kind == 6uL) decodeBindings(envelope.content.bytes, decoded, headerRegistry) else decodeSuppression(envelope.content.bytes, decoded, headerRegistry)
+                content.records.add(
+                    RecordFrame(
+                        RecordLocation(ordinal, position),
+                        entries,
+                        graph.nextId,
+                        if (scan.forward || position >= lastCommit) previousCutoff else 0uL,
+                        position >= doubtAt,
+                    ),
+                )
+                content.opaquePositions.remove(position)
+                return
+            }
+            val blob = decodeBlobContent(envelope, decoded, headerRegistry)
+            content.blobs.add(position to blob)
+            content.opaquePositions.remove(position)
+        } catch (error: WireError) {
+            contentFailure(frame, error)
+        } catch (error: UnknownContentCode) {
+            contentFailure(frame, error)
+        }
+    }
+
+    private fun contentFailure(frame: WireFrame, error: RuntimeException) {
+        val position = frame.position
+        stopped = recordContentError(error, ordinal, position, findings)
+        mark(position, errorReason(error))
+        if (stopped && stoppedAt == null) stoppedAt = position
+        failFrame(frame, position)
+    }
+
+    private fun checkIndexClaims() {
+        if (checkedIndexes.isEmpty()) return
+        val rows = LinkedHashMap<Int, List<Row>>()
+        for (event in content.graph) {
+            val batch = event.frame.contribution
+            if (batch is DecodedRows) rows[event.position] = batch.rows
+        }
+        val packs = LinkedHashMap<Int, List<PackMember>>()
+        for ((position, blob) in content.blobs) if (blob is PackContent) packs[position] = blob.members
+        val (prefixFindings, closing) =
+            checkPrefixClaims(identifier.bytes, segment.frames, HeldContent(checkedIndexes, rows, packs, content.opaquePositions), scan.forward)
+        content.closingIndex = closing
+        for ((position, reason) in prefixFindings) findings.add(ContentFinding(ordinal, position, "index_claim_failed", reason.text))
+    }
+
+    private fun opaqueReasons(): Map<Int, OpaqueReason> {
+        val frames = segment.frames.associateBy { it.position }
+        val reasons = LinkedHashMap<Int, OpaqueReason>()
+        for (position in content.opaquePositions.sorted()) {
+            val frame = frames.getValue(position)
+            val found = HashSet<OpaqueReason>(applies[position] ?: emptySet())
+            if (frame.link.state == LinkState.BROKEN && !frame.transparent) found.add(OpaqueReason.CHAIN_BREAK)
+            // P2-30 `stopped`: an earlier frame gave `unsupported_critical`.
+            if (stoppedAt != null && position > checkNotNull(stoppedAt)) found.add(OpaqueReason.STOPPED)
+            if (frame.payload.state == PayloadState.DAMAGED) {
+                found.add(OpaqueReason.DAMAGED)
+                // P1: a codec constraint is `malformed_value`, parity frames excepted.
+                if (frame.payload.reason == PayloadReason.CODEC_CONSTRAINT && frame.frameType != LAST_FRAME) found.add(OpaqueReason.MALFORMED)
+            } else if (frame.payload.reason == PayloadReason.UNKNOWN_CODEC) {
+                found.add(OpaqueReason.UNKNOWN_CODEC)
+            } else if (payloadRefused(frame)) {
+                found.add(OpaqueReason.EXCEEDS_CAPACITY)
+            }
+            reasons[position] =
+                OpaqueReason.entries.firstOrNull { it in found }
+                    ?: throw IllegalArgumentException("opaque frame at position $position gives no P2 reason")
+        }
+        return reasons
+    }
+}

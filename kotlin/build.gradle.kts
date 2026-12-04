@@ -29,7 +29,29 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    exclude("**/ReadConformanceTest.class")
 }
+
+// P7 §4.4 fixes the encoder used by storage-verification vectors to libzstd 1.5.7 on x86-64.
+val referenceZstd = configurations.create("referenceZstd")
+dependencies.add(referenceZstd.name, "com.github.luben:zstd-jni:1.5.7-28")
+
+val referenceProfileTest = tasks.register<Test>("referenceProfileTest") {
+    maxHeapSize = "1536m"
+    description = "Verify the profile corpus in a JVM with the P7 reference encoder."
+    dependsOn(tasks.testClasses)
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = files(sourceSets.test.get().runtimeClasspath.filterNot { it.name.startsWith("zstd-jni-") }, referenceZstd)
+    if (System.getenv("GTS_V2_CORPUS") != null || System.getenv("READ_CONFORMANCE_MANIFEST") != null) {
+        outputs.upToDateWhen { false }
+    } else {
+        inputs.dir(rootProject.projectDir.parentFile.resolve("vectors/v2"))
+    }
+    include("**/ReadConformanceTest.class")
+    useJUnitPlatform()
+}
+
+tasks.test { dependsOn(referenceProfileTest) }
 
 detekt {
     buildUponDefaultConfig = true

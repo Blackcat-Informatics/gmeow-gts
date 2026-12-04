@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+package ca.blackcatinformatics.gts.v2.read
+
+/** Run the declared prefix of each profile's checks on the results of the core read (P7 R21). */
+internal val profileCheckCounts = mapOf(1uL to 5uL, 2uL to 8uL, 3uL to 2uL, 4uL to 5uL, 5uL to 11uL, 6uL to 17uL)
+
+internal class ProfileFindings(val profile: ULong, private val checks: ULong) {
+    val records = ArrayList<FindingRecord>()
+
+    fun includes(check: Int): Boolean = check.toULong() <= checks
+
+    fun report(check: Int, position: Int? = null, count: ULong? = null) {
+        if (includes(check)) {
+            records.add(FindingRecord(46, null, position, null, null, count, SUBJECT_PROFILE to profile, step = 21, profileCheck = check))
+        }
+    }
+}
+
+internal fun profileFindings(
+    read: ContentRead,
+    ordinal: Int,
+    capacity: ContentCapacity,
+    profiles: List<Pair<ULong, ULong>>,
+): List<FindingRecord> {
+    val segment = read.wire.segments[ordinal]
+    val profile = segment.opener.header?.profile ?: return emptyList()
+    if (segment.opener.identifier == null) return emptyList()
+    val checks = profiles.firstOrNull { it.first == profile }?.second
+    if (checks == null || profile !in profileCheckCounts || (capacity.forward && profile != 3uL)) {
+        return listOf(FindingRecord(48, null, null, null, null, null, SUBJECT_PROFILE to profile, step = 21))
+    }
+    val output = ProfileFindings(profile, checks)
+    val valid = read.validCommits[ordinal].orEmpty()
+    when (profile) {
+        1uL -> distributionChecks(read, ordinal, output)
+        2uL -> evidenceChecks(read, ordinal, valid, output)
+        3uL -> {
+            commitIntervals(segment, valid, 200) { position, count -> output.report(1, position, count) }
+            if (checks >= 2uL) streamParity(segment, output)
+        }
+        4uL -> Unit // The breadth-first traversal completes these findings after its last nested read.
+        5uL, 6uL -> {
+            if (profile == 6uL && segment.opener.header?.canonical != null) output.report(14)
+            if (read.wire.segments.indexOfLast { it.opener.identifier != null && it.opener.header?.profile == profile } == ordinal) {
+                if (profile == 5uL) read.fold?.let { filesChecks(it, output) } else containerChecks(read, output)
+            }
+        }
+    }
+    return output.records
+}
+
+private fun commitIntervals(segment: WireSegment, valid: Set<Int>, cadence: Int, report: (Int, ULong) -> Unit) {
+    var count = 0
+    var over = 0
+    for (frame in segment.frames) {
+        if (frame.transparent || frame.link.effectiveIdentifier == null) continue
+        if (frame.position in valid) {
+            if (count > cadence) report(over, count.toULong())
+            count = 0
+        } else {
+            count++
+            if (count == cadence + 1) over = frame.position
+        }
+    }
+    if (count > cadence) report(over, count.toULong())
+}
+
+private fun evidenceChecks(
+    read: ContentRead,
+    ordinal: Int,
+    valid: Set<Int>,
+    output: ProfileFindings,
+) {
+    val segment = read.wire.segments[ordinal]
+    if (ordinal > 0 && !read.lineages[ordinal].checked) output.report(1)
+    commitIntervals(segment, valid, 1024) { position, count -> output.report(2, position, count) }
+    val tail = read.findings.firstOrNull { it.segment == ordinal && it.code == "uncommitted_tail" }
+    if (tail != null) output.report(3, tail.position, tail.count)
+    val signatures = read.authentication[ordinal].signatures.toMap()
+    for (frame in segment.frames) {
+        if (frame.transparent || frame.link.effectiveIdentifier == null) continue
+        val rows = signatures[frame.position].orEmpty()
+        if (frame.frameType == COMMIT && frame.position in signatures) {
+            val pinned = rows.filter { it.algorithm == 2uL }
+            if (pinned.isEmpty()) output.report(4, frame.position)
+            else if (pinned.none { it.authenticated }) output.report(5, frame.position)
+        }
+        val other = rows.count { it.algorithm != 2uL }
+        if (other != 0) output.report(6, frame.position, other.toULong())
+    }
+    val unsigned = read.visibility?.unauthenticatedSuppress ?: 0
+    if (unsigned > 0 && read.wire.segments.indexOfLast { it.opener.identifier != null && it.opener.header?.profile == 2uL } == ordinal) {
+        output.report(7, count = unsigned.toULong())
+    }
+    if (valid.isEmpty()) output.report(8)
+}
+
+private fun streamParity(segment: WireSegment, output: ProfileFindings) {
+    val frames = segment.frames.associateBy { it.position }
+    val finalOrdinary = segment.frames.lastOrNull { !it.transparent && it.link.effectiveIdentifier != null }?.position ?: return
+    val damaged = segment.parity.findings.filter { it.code == "parity_damaged" }.mapTo(HashSet()) { it.position }
+    var bytes = 0L
+    for (position in 0 until finalOrdinary) {
+        if (frames[position]?.transparent == true) continue
+        val span = segment.items[position]
+        val first = bytes / PARITY_SPAN_LENGTH
+        bytes += span.end - span.offset
+        var missing = 0
+        for (index in first until bytes / PARITY_SPAN_LENGTH) {
+            val parityPosition = position + 1 + (index - first).toInt()
+            val frame = frames[parityPosition]
+            val envelope = frame?.envelope as? Frame
+            val fields = if (envelope?.frameType == PARITY && parityPosition !in damaged) readParityContent(Decoder(envelope.content.bytes, 0)) else null
+            if (fields == null || fields.first != (index * PARITY_SPAN_LENGTH).toULong() || fields.end != ((index + 1) * PARITY_SPAN_LENGTH).toULong()) missing++
+        }
+        if (missing > 0) output.report(2, position, missing.toULong())
+    }
+}
+
+private fun distributionChecks(read: ContentRead, ordinal: Int, output: ProfileFindings) {
+    val canonical = read.canonical[ordinal]
+    if (!canonical.claimed || canonical.structure.state == CheckStatus.FAILED || canonical.labelling.state == CheckStatus.FAILED) output.report(1)
+    if (read.wire.segments.size > 1) output.report(2, count = read.wire.segments.size.toULong())
+    val ceiling = 1uL shl 26
+    for (wire in read.wire.segments[ordinal].frames) {
+        val frame = wire.envelope as? Frame ?: continue
+        if (frame.decodedLength > ceiling) output.report(3, wire.position, frame.decodedLength)
+        val storedSize = frame.storedPayload.bytes.size.toULong()
+        if (storedSize > ceiling) output.report(4, wire.position, storedSize)
+        if (frame.frameType == 17uL || frame.frameType == 18uL) output.report(5, wire.position)
+    }
+}

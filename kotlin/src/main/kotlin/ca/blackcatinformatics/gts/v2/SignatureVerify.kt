@@ -80,22 +80,35 @@ internal fun verifySignature(
     headerIdentifier: ByteArray,
     heldKeys: List<HeldKey>,
 ): SignatureResult {
+    if (record.algorithm !in keyLengths) {
+        return record.verifyPreparedSignature(frameIdentifier, headerIdentifier, held = false, consistentKey = null)
+    }
+    val filed = heldKeySet(heldKeys).filter { it.keyId.contentEquals(record.keyId) }
+    val key = filed.firstOrNull { it.algorithm == record.algorithm && keyIdentifier(it.algorithm, it.publicKey).contentEquals(record.keyId) }
+    return record.verifyPreparedSignature(frameIdentifier, headerIdentifier, filed.isNotEmpty(), key?.publicKey)
+}
+
+/** P6 6.2 with the key-identifier consistency check already performed for this read. */
+internal fun SignatureRecord.verifyPreparedSignature(
+    frameIdentifier: ByteArray,
+    headerIdentifier: ByteArray,
+    held: Boolean,
+    consistentKey: ByteArray?,
+    beforePrimitive: (Int) -> Unit = {},
+): SignatureResult {
     require(frameIdentifier.size == DIGEST_LENGTH && headerIdentifier.size == DIGEST_LENGTH) {
         "a signature subject takes 32-byte identifiers"
     }
-    fun outcome(status: SignatureStatus, reason: String?) = SignatureResult(status, reason, record.algorithm, record.keyId)
-    val algorithm = record.algorithm
+    fun outcome(status: SignatureStatus, reason: String?) = SignatureResult(status, reason, algorithm, keyId)
     val keyLength = keyLengths[algorithm] ?: return outcome(SignatureStatus.UNVERIFIED, "unknown_signature_algorithm")
-    val filed = heldKeySet(heldKeys).filter { it.keyId.contentEquals(record.keyId) }
-    if (filed.isEmpty()) return outcome(SignatureStatus.UNVERIFIED, "key_not_held")
-    val key =
-        filed.firstOrNull { it.algorithm == algorithm && keyIdentifier(algorithm, it.publicKey).contentEquals(record.keyId) }
-            ?: return outcome(SignatureStatus.INVALID, "key_mismatch")
-    if (key.publicKey.size != keyLength || record.value.size != valueLengths.getValue(algorithm)) {
+    if (!held) return outcome(SignatureStatus.UNVERIFIED, "key_not_held")
+    val key = consistentKey ?: return outcome(SignatureStatus.INVALID, "key_mismatch")
+    if (key.size != keyLength || value.size != valueLengths.getValue(algorithm)) {
         return outcome(SignatureStatus.INVALID, "value_length")
     }
-    val message = signatureMessage(algorithm, record.keyId, headerIdentifier, frameIdentifier)
-    val reason = compositeStrict(key.publicKey, message, record.value)
+    beforePrimitive(DIGEST_LENGTH)
+    val message = signatureMessage(algorithm, keyId, headerIdentifier, frameIdentifier)
+    val reason = compositeStrict(key, message, value)
     return outcome(if (reason == null) SignatureStatus.VALID else SignatureStatus.INVALID, reason)
 }
 
@@ -105,14 +118,16 @@ private fun heldKeySet(keys: List<HeldKey>): List<HeldKey> {
 }
 
 /** `H_ctx(key_id, E([algorithm, public_key]))` of P6 section 3.2. */
-private fun keyIdentifier(algorithm: ULong, publicKey: ByteArray): ByteArray {
-    val preimage =
-        ByteArrayOutputStream().apply {
-            write(0x82)
-            encodeUnsignedHead(this, 0, algorithm)
-            writeByteString(publicKey)
-        }.toByteArray()
-    return contextHash("gts2 key id") { update(preimage, 0, preimage.size) }
+internal fun keyIdentifier(algorithm: ULong, publicKey: ByteArray): ByteArray {
+    val prefix = ByteArrayOutputStream().apply {
+        write(0x82)
+        encodeUnsignedHead(this, 0, algorithm)
+        encodeUnsignedHead(this, 2, publicKey.size.toULong())
+    }.toByteArray()
+    return contextHash("gts2 key id") {
+        update(prefix, 0, prefix.size)
+        update(publicKey, 0, publicKey.size)
+    }
 }
 
 /** `H_ctx(signature_subject, E([algorithm, key_id, h0, frame_identifier]))` of P6 section 2. */
