@@ -65,9 +65,9 @@ After extracting the base, run these commands from `vectors/v2` to check it and 
   set -eu
   base=PF-stream/stream-pass.bin
   awk -v path="$base" '$2 == path' SHA256SUMS | sha256sum --check -
-  for patch in PF-stream/*.bin.patch.zst; do
-    input=${patch%.patch.zst}
-    zstd -d --patch-from="$base" "$patch" -o "$input"
+  for case_name in interval-bad-commit no-parity parity-damaged parity-missing; do
+    input=PF-stream/stream-$case_name.bin
+    zstd -d --patch-from="$base" "$input.patch.zst" -o "$input"
     awk -v path="$input" '$2 == path' SHA256SUMS | sha256sum --check -
   done
 )
