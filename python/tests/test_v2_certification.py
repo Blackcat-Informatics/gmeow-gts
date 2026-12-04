@@ -13,8 +13,11 @@ from pathlib import Path
 import cbor2
 import pytest
 from asn1crypto import cms, core
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from gts.v2 import certification
+from gts.v2 import Header, certification
+from gts.v2._certification_cms import _status_at
 from gts.v2._certification_wire import (
     HEADER,
     CertificationError,
@@ -34,6 +37,7 @@ from gts.v2.certification import (
     append_certification,
     verify_certifications,
 )
+from gts.v2.resync import encode_resync
 
 CORPUS = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P11"
 MANIFEST = json.loads((CORPUS / "manifest.json").read_bytes())
@@ -310,6 +314,39 @@ def test_der_clock_and_grant_bounds_preserve_fractional_seconds(tmp_path):
         OpenSSLVerification(tmp_path).timestamp(future, trust(), boundary, 1)
 
 
+def test_leap_second_keeps_utc_order_and_counts_toward_crl_age():
+    parse = CertificationTime.from_der_contents
+    before = parse(b"20161231235959.999Z")
+    leap = parse(b"20161231235960Z")
+    fraction = parse(b"20161231235960.00000000001Z")
+    midnight = parse(b"20170101000000Z")
+    assert before < leap < fraction < midnight
+    assert fraction.isoformat() == "2016-12-31T23:59:60.00000000001+00:00"
+    with pytest.raises(CertificationError, match="generation time"):
+        parse(b"20171231235960Z")
+    grant_end = replace(
+        grant("ml-1"), valid_from=before.second, valid_until=before.second
+    )
+    with pytest.raises(certification.CertificationUntrusted, match="grant window"):
+        grant_end.require_grant(leap, 1)
+
+    leaf = x509.load_der_x509_certificate(grant("ml-1").certificate)
+    crl = (
+        x509.CertificateRevocationListBuilder()
+        .issuer_name(leaf.issuer)
+        .last_update(before.second)
+        .next_update(datetime(2017, 1, 2, tzinfo=UTC))
+        .sign(ed25519.Ed25519PrivateKey.generate(), None)
+    )
+    _status_at(crl, leaf, leap, 1, None)
+    _status_at(crl, leaf, midnight, 2, None)
+    for expired in (fraction, midnight):
+        with pytest.raises(
+            certification.CertificationUntrusted, match="permitted maximum"
+        ):
+            _status_at(crl, leaf, expired, 1, None)
+
+
 def test_predecessor_and_both_hashes_are_checked_before_authority(tmp_path):
     p = trust()
     provider = OpenSSLVerification(tmp_path)
@@ -409,6 +446,11 @@ def test_opener_and_cbor_depth_are_checked_before_signing(tmp_path):
     source = (CORPUS / "source.gts").read_bytes()
     assert read(source, p, provider).status == "absent"
     raw = (CORPUS / "archival-1.gts").read_bytes()
+    for prefix in (b"", raw):
+        opener = encode_resync(Header(), offset=len(prefix))
+        differing_id = opener[:-1] + bytes([opener[-1] ^ 1])
+        result = read(prefix + differing_id, p, provider)
+        assert result.status == ("uncertified_suffix" if prefix else "absent")
     frame_start = len(source) + len(HEADER)
     assert raw[frame_start : frame_start + 3] == bytes([0x8B, 2, 20])
     malformed = raw[: frame_start + 2] + bytes([0x18]) + raw[frame_start + 2 :]
