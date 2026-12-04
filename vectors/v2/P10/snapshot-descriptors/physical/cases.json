@@ -620,6 +620,36 @@
    "pack": 1,
    "segment": "segment-fence-upper.bin",
    "segment_bytes": 977
+  },
+  {
+   "audience": 1,
+   "dataset": "ca144d041b3b9b605b7e86a1fd8d2df926871619f569281012f1bb964ad86fd4",
+   "estimated_candidate_graphs": [
+    4
+   ],
+   "manifest_decoded": 426,
+   "manifest_digest": "5e8a0119c4007a1f27246c4ca33b134086bc4f4aa7ef5d7ee60f6950c2501f03",
+   "manifest_length": 509,
+   "manifest_offset": 2004,
+   "matching_graphs": [
+    0,
+    4
+   ],
+   "predicate": 6,
+   "segment": "scoped-counts.bin",
+   "source": "counts-source.bin",
+   "source_state": "f8a40224e412e194225fca3a2be7c51796049bf3ec74353b8731ca4098ea4f36",
+   "variant": 1,
+   "whole_predicate_intervals": [
+    [
+     0,
+     3
+    ],
+    [
+     2,
+     2
+    ]
+   ]
   }
  ]
 }

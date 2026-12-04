@@ -16,6 +16,13 @@
    "audience": 1,
    "dataset": "d1",
    "manifest": "m2"
+  },
+  "another_state": {
+   "source": "s2",
+   "variant": 1,
+   "audience": 1,
+   "dataset": "d1",
+   "manifest": "m1"
   }
  },
  "note": "coverage codes: 1 certified exclusion, 2 candidate only, 3 estimate only, 4 certified count bound. Query classes: 1 pattern scan, 2 label lookup, 3 text search, 4 count, 5 graph summary, 6 existence. verified and attested state that the coverage law was checked or is covered by a scoped attestation. covers_query states that a verified exclusion covers the whole queried extent.",
@@ -551,7 +558,7 @@
   },
   {
    "name": "planner-estimate-no-exclusion",
-   "note": "an estimate of zero rows does not exclude the row the core returns (QS-15); the case models a reader that implements the extension revision of a reserved kind",
+   "note": "an estimate of zero rows does not exclude the row the core returns (QS-15)",
    "binding": "B1",
    "descriptors": [
     {
@@ -591,12 +598,6 @@
     "lower_bound": null,
     "upper_bound": null
    },
-   "extension": [
-    [
-     3,
-     1
-    ]
-   ],
    "invocation": "accelerator"
   },
   {
@@ -826,7 +827,7 @@
   },
   {
    "name": "count-certified-bound-partial",
-   "note": "a certified bound gives the upper bound beside the verified lower bound (QS-15); the case models a reader that implements the extension revision of a reserved kind",
+   "note": "a certified bound gives the upper bound beside the verified lower bound (QS-15)",
    "binding": "B1",
    "descriptors": [
     {
@@ -866,17 +867,11 @@
     "lower_bound": 2,
     "upper_bound": 5
    },
-   "extension": [
-    [
-     4,
-     1
-    ]
-   ],
    "invocation": "accelerator"
   },
   {
    "name": "count-complete-ignores-bound",
-   "note": "a complete core count is exact and the bound is not used; the case models a reader that implements the extension revision of a reserved kind",
+   "note": "a complete core count is exact and the bound is not used",
    "binding": "B1",
    "descriptors": [
     {
@@ -919,12 +914,6 @@
     "lower_bound": null,
     "upper_bound": null
    },
-   "extension": [
-    [
-     4,
-     1
-    ]
-   ],
    "invocation": "accelerator"
   },
   {
@@ -1172,14 +1161,14 @@
    "invocation": "core_only"
   },
   {
-   "name": "reserved-kind-3-unsupported-advisory",
-   "note": "kind 3 is reserved: its descriptor is unsupported and the core result stands (QS-14)",
+   "name": "unknown-revision-kind-3-unsupported-advisory",
+   "note": "the reader does not implement this descriptor revision; the advisory descriptor is ignored",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D11",
      "kind": 3,
-     "revision": 1,
+     "revision": 2,
      "requirement": 2,
      "serves": [
       1
@@ -1222,14 +1211,14 @@
    "invocation": "accelerator"
   },
   {
-   "name": "reserved-kind-4-required-unsupported",
-   "note": "kind 4 is reserved: a required descriptor of it makes its class unsupported (QS-14)",
+   "name": "unknown-revision-kind-4-required-unsupported",
+   "note": "the reader does not implement this descriptor revision; the required invocation reports unsupported",
    "binding": "B1",
    "descriptors": [
     {
      "id": "D11",
      "kind": 4,
-     "revision": 1,
+     "revision": 2,
      "requirement": 1,
      "serves": [
       4
@@ -1610,6 +1599,98 @@
     "upper_bound": null
    },
    "invocation": "accelerator"
+  },
+  {
+   "name": "count-bound-of-another-state",
+   "note": "a matching dataset and manifest cannot transfer count authority across source states",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D10",
+     "kind": 4,
+     "revision": 1,
+     "requirement": 2,
+     "serves": [
+      4
+     ],
+     "coverage": 4,
+     "binding": "another_state",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [],
+     "witnesses": [],
+     "covers_query": false,
+     "bound": 5
+    }
+   ],
+   "query": {
+    "class": "count"
+   },
+   "core": "partial",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "incomplete",
+    "value": null,
+    "rows": null,
+    "used": [],
+    "findings": [
+     "binding"
+    ],
+    "lower_bound": 2,
+    "upper_bound": null
+   },
+   "invocation": "accelerator"
+  },
+  {
+   "name": "estimate-cannot-claim-exclusion",
+   "note": "a required statistics root with exclusion coverage fails the payload check",
+   "binding": "B1",
+   "descriptors": [
+    {
+     "id": "D10",
+     "kind": 3,
+     "revision": 1,
+     "requirement": 1,
+     "serves": [
+      4
+     ],
+     "coverage": 1,
+     "binding": "B1",
+     "payload": "ok",
+     "verified": true,
+     "attested": false,
+     "candidates": [],
+     "witnesses": [],
+     "covers_query": true,
+     "bound": 5
+    }
+   ],
+   "query": {
+    "class": "count"
+   },
+   "core": "partial",
+   "core_rows": [
+    "r1",
+    "r2"
+   ],
+   "disabled": [],
+   "expected": {
+    "outcome": "unsupported",
+    "value": null,
+    "rows": null,
+    "used": [],
+    "findings": [
+     "payload"
+    ],
+    "lower_bound": null,
+    "upper_bound": null
+   },
+   "invocation": "required"
   }
  ]
 }

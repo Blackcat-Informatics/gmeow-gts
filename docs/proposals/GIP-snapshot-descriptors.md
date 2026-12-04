@@ -3,7 +3,7 @@
 
 # Scoped snapshot descriptors and optional index descriptors
 
-**Decision status** — `accepted` for the descriptor carriage, the catalog and the acceptance rules. A descriptor is an optional metadata body that can speed a query, bound a count or describe a snapshot. It never changes a core scan. [P10 §4.7](../v2/P10.md#47-snapshot-descriptors) and [P10 §8.6](../v2/P10.md#86-descriptor-catalog)
+**Decision status** — `accepted` for the descriptor carriage, catalog, acceptance rules, scoped planner statistics and progressive graph summaries. A descriptor is an optional metadata body that can speed a query, bound a count or describe a snapshot. It never changes a core scan. [P10 §4.7](../v2/P10.md#47-snapshot-descriptors) and [P10 §8.6](../v2/P10.md#86-descriptor-catalog)
 
 The inverse blank map below remains `proposed`.
 
