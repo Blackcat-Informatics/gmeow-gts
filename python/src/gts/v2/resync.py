@@ -4,6 +4,7 @@
 
 import codecs
 from collections.abc import Sequence
+from copy import copy
 from dataclasses import dataclass, replace
 
 import cbor2
@@ -67,7 +68,7 @@ class DecodedResync:
 class _ResyncDecoder(_Decoder):
     """Apply the byte limit at field boundaries without losing earlier errors."""
 
-    def __init__(self, data: bytes, offset: int) -> None:
+    def __init__(self, data: bytes | memoryview, offset: int) -> None:
         super().__init__(data, offset, ResyncError)
         self.limit = offset + RESYNC_MAX
 
@@ -279,6 +280,17 @@ class ResyncScanner:
         Supply runs in ascending order of their starts. Runs may overlap and
         a candidate's final bytes may lie past the end of its run.
         """
+        return self._scan(start, end, len(self._data))
+
+    def accepts_at_boundary(self, start: int, end: int, through: int) -> bool:
+        """Project a run with its input ending at this boundary (P7 3.8)."""
+        probe = copy(self)
+        probe._budget = copy(self._budget)
+        return isinstance(probe._scan(start, end, through), DecodedResync)
+
+    def _scan(
+        self, start: int, end: int, through: int
+    ) -> DecodedResync | ResyncRefusal | None:
         if not self._last_start <= start <= end <= len(self._data):
             raise ValueError("resync scan runs must start in order within the input")
         self._last_start = start
@@ -286,13 +298,14 @@ class ResyncScanner:
             return None
 
         position = max(start, self._tested_until)
-        search_end = min(len(self._data), end + len(RESYNC_PATTERN) - 1)
+        search_end = min(through, end + len(RESYNC_PATTERN) - 1)
+        available = memoryview(self._data)[:through]
         while position < end:
             position = self._data.find(RESYNC_PATTERN, position, search_end)
             if position == -1:
                 break
             self._tested_until = position + 1
-            prefix = _ResyncDecoder(self._data, position)
+            prefix = _ResyncDecoder(available, position)
             try:
                 header, stated_offset = _decode_prefix(prefix, scan=True)
             except ResyncError:
@@ -302,7 +315,9 @@ class ResyncScanner:
                 refused = self._budget.charge_decoded(RESYNC_MAX)
                 if refused is not None:
                     return ResyncRefusal(position, refused)
-                candidate = self._candidate_tail(position, prefix.offset, header)
+                candidate = self._candidate_tail(
+                    position, prefix.offset, header, through
+                )
                 if candidate is not None:
                     return candidate
             position = self._tested_until
@@ -311,9 +326,9 @@ class ResyncScanner:
         return None
 
     def _candidate_tail(
-        self, position: int, tail_at: int, header: Header
+        self, position: int, tail_at: int, header: Header, through: int
     ) -> DecodedResync | None:
-        data = self._data[position : position + RESYNC_MAX]
+        data = self._data[position : min(through, position + RESYNC_MAX)]
         decoder = _ResyncDecoder(data, 0)
         decoder.offset = tail_at - position
         try:

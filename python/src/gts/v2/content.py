@@ -68,7 +68,7 @@ from .fold_labelling import (
     RefusalReason,
     folded_size,
 )
-from .frame import Frame, FrameError, Signature, _frame_field_offsets, _signatures
+from .frame import Frame, FrameError, _frame_field_offsets
 from .framing import NESTING_LIMIT
 from .graph import GraphContent, GraphFold, GraphFrame
 from .index import ClosingIndex, IndexPayload, check_index_payload, check_prefix_claims
@@ -78,7 +78,7 @@ from .lines import LineFold, LineResult
 from .pack import MemberKind, PackMember
 from .payload import PayloadCheck
 from .range import RangeAccumulator
-from .reader import WireFrame, WireRead, WireSegment, read_wire
+from .reader import WireFrame, WireRead, WireSegment, _read_signatures, read_wire
 from .rebuild import RefusedRebuild
 from .record_fold import (
     RecordFold,
@@ -491,32 +491,6 @@ def _raw_content_and_flags(
     return content, None
 
 
-def _read_signatures(
-    data: bytes,
-    segment: WireSegment,
-    frame: WireFrame,
-    stored_limit: int,
-    registry: int,
-) -> tuple[Signature, ...]:
-    if frame.transparent or frame.link.effective_identifier is None:
-        return ()
-    if isinstance(frame.envelope, Frame):
-        return (
-            frame.envelope.signatures
-            if frame.envelope.encoded_signatures_size <= stored_limit
-            else ()
-        )
-    starts = _frame_field_offsets(data, segment.items[frame.position].offset)
-    start, end = starts[-2:]
-    if end - start > stored_limit:
-        return ()
-    # P6 judges signatures on ordinary frames even if another field is invalid.
-    try:
-        return _signatures(_Decoder(data, start, FrameError), newer=registry > 1)
-    except FrameError:
-        return ()
-
-
 def _record_content_error(
     error: WireError | UnknownContentCode | FormedCapacityError,
     ordinal: int,
@@ -651,6 +625,7 @@ def _read_segment_content(
     forward: bool = False,
     arrival: ArrivalCollector | None = None,
     after_frame: Callable[[WireFrame], None] | None = None,
+    pending_check: Callable[[WireFrame | None, int, bytes], None] | None = None,
 ) -> _SegmentContent:
     opener = segment.opener.value
     assert not isinstance(opener, WireError) and opener.identifier is not None
@@ -702,14 +677,49 @@ def _read_segment_content(
         # R11 admission sees the outcome of folding the previous clear or inner frame.
         # Forward R20 still observes every wire frame, including after a content stop.
         ordinary = 0
+        waiting: WireFrame | None = None
         for at, listed in enumerate(segment.frames):
+            offset = segment.items[listed.position].offset
+            # An intervening non-frame already resolved the prior check. A
+            # frame itself awaiting a witness has no R11 opening at this point.
+            if (
+                waiting is not None
+                and after_frame is not None
+                and (
+                    waiting.position + 1 < listed.position
+                    or listed.pending_subject is not None
+                )
+            ):
+                after_frame(waiting)
+                waiting = None
+            if listed.pending_subject is not None and pending_check is not None:
+                pending_check(listed, offset, listed.pending_subject)
             if registry >= 2 and not stopped:
                 opened.judge(at, listed, ordinary)
+            if waiting is not None and after_frame is not None:
+                after_frame(waiting)
+                waiting = None
             yield listed
             if after_frame is not None:
-                after_frame(listed)
+                if listed.link.state == "healed" or listed.signature_at_witness:
+                    # This frame's witness is the next frame. R11 at their
+                    # shared boundary precedes both R20 checks, in frame order.
+                    waiting = listed
+                else:
+                    after_frame(listed)
+                    if (
+                        listed.displaced_healing is not None
+                        and pending_check is not None
+                    ):
+                        pending_check(listed, offset, listed.displaced_healing)
             if not listed.transparent and listed.link.effective_identifier is not None:
                 ordinary += 1
+        if waiting is not None and after_frame is not None:
+            after_frame(waiting)
+        if segment.displaced_signatures is not None and pending_check is not None:
+            offset, subjects = segment.displaced_signatures
+            for subject in subjects:
+                pending_check(None, offset, subject)
 
     for listed in frames_in_order():
         # An opened sealed frame is folded as its inner frame at its position (P8 6.7).
@@ -1791,6 +1801,8 @@ class _AdmittedRead:
             first_and_second=self.first_and_second,
             registry_version=self.registry_version,
             parity_recovery=self.capacity.access is Access.WHOLE,
+            pending_signatures=self.capacity.access is Access.FORWARD
+            and bool(self.verifier.held_keys),
         )
 
 
@@ -1884,7 +1896,11 @@ def _fold_content(
 
     def signature_observer(
         ordinal: int, opener_id: bytes, registry: int
-    ) -> tuple[SegmentAuthenticator, Callable[[WireFrame], None]]:
+    ) -> tuple[
+        SegmentAuthenticator,
+        Callable[[WireFrame], None],
+        Callable[[WireFrame | None, int, bytes], None],
+    ]:
         segment = wire.segments[ordinal]
         valid_commits = valid_by_segment[ordinal]
         auth = SegmentAuthenticator(opener_id, verifier, budget)
@@ -1898,7 +1914,11 @@ def _fold_content(
                     frame.frame_type,
                     frame.link,
                     _read_signatures(
-                        data, segment, frame, capacity.stored_bytes_per_frame, registry
+                        data,
+                        segment.items[frame.position].offset,
+                        frame,
+                        capacity.stored_bytes_per_frame,
+                        registry,
                     ),
                     frame.transparent,
                     frame.detached,
@@ -1906,7 +1926,14 @@ def _fold_content(
                 )
             )
 
-        return auth, observe
+        def pending_check(frame: WireFrame | None, offset: int, subject: bytes) -> None:
+            signatures = _read_signatures(
+                data, offset, frame, capacity.stored_bytes_per_frame, registry
+            )
+            for signature in signatures:
+                verifier.verify(signature, opener_id, subject, budget)
+
+        return auth, observe, pending_check
 
     def close_segment(ordinal: int, auth: SegmentAuthenticator | None = None) -> None:
         nonlocal unfolded, unopened, unauthenticated
@@ -1922,7 +1949,7 @@ def _fold_content(
         registry = min(opener.header.registry_version, registry_version)
         if auth is None:
             budget.boundary()
-            auth, observe = signature_observer(ordinal, opener.identifier, registry)
+            auth, observe, _ = signature_observer(ordinal, opener.identifier, registry)
             for frame in segment.frames:
                 observe(frame)
         authenticity = auth.finish()
@@ -2013,14 +2040,14 @@ def _fold_content(
             )
             for note in segment.parity.findings
         )
-        forward_auth, on_frame = (
+        forward_auth, on_frame, pending_check = (
             signature_observer(
                 ordinal,
                 opener.identifier,
                 min(opener.header.registry_version, registry_version),
             )
             if forward
-            else (None, None)
+            else (None, None, None)
         )
         opened = begin_opening(
             segment,
@@ -2044,6 +2071,7 @@ def _fold_content(
             forward=forward,
             arrival=arrival,
             after_frame=on_frame,
+            pending_check=pending_check,
         )
         findings.extend(
             ContentFinding(
