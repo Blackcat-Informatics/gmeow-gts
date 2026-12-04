@@ -10,11 +10,13 @@ use ciborium::value::Value;
 use crate::wire;
 
 mod attachments;
+pub mod budget;
 mod durability;
 pub mod frame;
 mod framing;
 mod import;
 mod index;
+pub mod labelling;
 mod parity;
 mod parity_repair;
 mod parity_runs;
