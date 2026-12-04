@@ -479,6 +479,98 @@ def test_forward_checks_a_signed_keys_frame_before_the_next_sealed_opening() -> 
         ) == BudgetRefusal(CRYPTOGRAPHIC, stage)
 
 
+@pytest.mark.parametrize("credit", [640, 708])
+def test_forward_result_and_point_charge_both_subjects_of_a_healed_frame(
+    credit: int,
+) -> None:
+    raw, (trusted, held), readers = gen._p6_inputs("subject-healed-frame")
+    declaration = ReadDeclaration(
+        readers=readers, registry_version=1, trusted_keys=trusted, held_keys=held
+    )
+    capacity = ContentCapacity(
+        access=Access.FORWARD, labelling_units=0, cryptographic_units=credit
+    )
+    for at in (3540, len(raw)):
+        for end in (False, True):
+            budget = WorkBudget(0, credit, record=True)
+            point = stream_point(
+                raw,
+                at,
+                end=end,
+                capacity=capacity,
+                declaration=declaration,
+                budget=budget,
+            )
+            assert budget.spent(CRYPTOGRAPHIC) == min(
+                credit, 640 if at == 3540 else 708
+            )
+            normal = read_result(raw[:at], capacity, declaration)
+            if at == len(raw) and credit == 640:
+                assert point == normal == BudgetRefusal(CRYPTOGRAPHIC, 5)
+            else:
+                assert isinstance(point, StreamPoint)
+                assert point.read_result == normal
+                assert len(point.listing) == (0 if at == 3540 else 6)
+
+
+def test_healing_signature_checks_follow_their_witness_opening() -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    stream = BytesIO((_CORPUS / "P7" / case["input_file"]).read_bytes())
+    header, keys, sealed = (cbor2.load(stream) for _ in range(3))
+    trusted, held = _keys(case)
+    # A damaged stored identifier is healed by the existing sealed frame.
+    # Two distinct records with the same key each get their own verification.
+    keys[9] = bytes(32)
+    keys[-1] = [[2, held[0].key_id, bytes([value]) * 3373] for value in (0, 1)]
+    raw = b"".join(cbor2.dumps(item) for item in (header, keys, sealed))
+    budget = WorkBudget(0, UINT_MAX, record=True)
+    assert isinstance(
+        read_content(
+            raw,
+            ContentCapacity(access=Access.FORWARD),
+            trusted_keys=trusted,
+            held_keys=held,
+            sealing_input=_sealing(case),
+            budget=budget,
+        ),
+        ContentRead,
+    )
+    assert budget.ledger is not None
+    assert [d.stage for d in budget.ledger if d.stage != 9] == [5, 5, 1, 2, 5, 5]
+
+
+def test_signed_seal_waits_for_healing_to_open_and_reuses_a_broken_subject() -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    wire = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    stream = BytesIO(wire)
+    header, keys, sealed = (cbor2.load(stream) for _ in range(3))
+    through_seal = stream.tell()
+    witness = cbor2.load(stream)
+    trusted, held = _keys(case)
+    declaration = ReadDeclaration(readers=1, trusted_keys=trusted, held_keys=held)
+    keys[-1] = sealed[-1] = [[2, held[0].key_id, bytes(3373)]]
+    sealed[9] = bytes(32)
+    first = cbor2.dumps(header) + cbor2.dumps(keys)
+    pending = first + cbor2.dumps(sealed)
+    for data, stages in (
+        (first, [5]),
+        (pending, [5, 5]),
+        (pending + cbor2.dumps(witness), [5, 5, 1, 2, 5, 5]),
+        (pending + wire[:through_seal], [5, 5, 1, 2]),
+    ):
+        budget = WorkBudget(0, UINT_MAX, record=True)
+        result = read_result(
+            data,
+            ContentCapacity(access=Access.FORWARD, labelling_units=0),
+            declaration,
+            sealing_input=_sealing(case),
+            budget=budget,
+        )
+        assert isinstance(result, list)
+        assert budget.ledger is not None
+        assert [d.stage for d in budget.ledger if d.stage != 9] == stages
+
+
 def test_the_key_inputs_are_charged_before_the_first_file_byte(
     file_reads: list[bytes],
 ) -> None:

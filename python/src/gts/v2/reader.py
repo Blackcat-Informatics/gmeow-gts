@@ -14,9 +14,11 @@ from .frame import (
     _SEALED,
     Frame,
     FrameError,
+    Signature,
     _decode_frame_at,
     _frame_field_offsets,
     _known_frame_types,
+    _signatures,
 )
 from .framing import (
     NESTING_LIMIT,
@@ -100,6 +102,40 @@ class WireFrame:
     detached: bool = False
     # P8 4.3 attributes even a refused envelope to a readable key index.
     sealed_key_index: int | None = None
+    # A forward prefix judged this subject before the healing decision.
+    pending_subject: bytes | None = None
+    # Healing was visible before recovery displaced its witness.
+    displaced_healing: bytes | None = None
+    # The frame was absent from its first prefix and returned at its witness.
+    signature_at_witness: bool = False
+
+
+def _read_signatures(
+    data: bytes,
+    offset: int,
+    frame: WireFrame | None,
+    stored_limit: int,
+    registry: int,
+) -> tuple[Signature, ...]:
+    if frame is not None and (
+        frame.transparent or frame.link.effective_identifier is None
+    ):
+        return ()
+    if frame is not None and isinstance(frame.envelope, Frame):
+        return (
+            frame.envelope.signatures
+            if frame.envelope.encoded_signatures_size <= stored_limit
+            else ()
+        )
+    starts = _frame_field_offsets(data, offset)
+    start, end = starts[-2:]
+    if end - start > stored_limit:
+        return ()
+    # P6 judges signatures on ordinary frames even if another field is invalid.
+    try:
+        return _signatures(_Decoder(data, start, FrameError), newer=registry > 1)
+    except FrameError:
+        return ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +152,8 @@ class WireSegment:
     resync_refusals: tuple[ResyncRefusal, ...]
     parity_refusals: tuple[ParityRefusal, ...]
     parity: SegmentParity = SegmentParity()
+    # Source offset and already required subjects of a frame displaced by recovery.
+    displaced_signatures: tuple[int, tuple[bytes, ...]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +196,7 @@ class _Segment:
     refusals: list[ResyncRefusal] = field(default_factory=list)
     parity_refusals: list[ParityRefusal] = field(default_factory=list)
     pending: tuple[WireFrame, FrameLink] | None = None
+    displaced_signatures: tuple[int, tuple[bytes, ...]] | None = None
 
     def __post_init__(
         self, data: bytes, budget: PayloadBudget, parity_recovery: bool
@@ -179,6 +218,12 @@ class _Segment:
         )
 
     def _save_frame(self, frame: WireFrame) -> None:
+        if (
+            frame.pending_subject is not None
+            and frame.pending_subject == frame.link.effective_identifier
+        ):
+            # The final verdict already accounts for this subject.
+            frame = replace(frame, pending_subject=None)
         self.frames.append(frame)
         if (
             self.parity is not None
@@ -219,13 +264,25 @@ class _Segment:
         )
         return _Boundary(item.offset, item.end)
 
-    def settle_witness(self, kept: bool) -> None:
+    def settle_witness(self, kept: bool, *, healing_observed: bool = False) -> None:
         if self.pending is None:
             return
         frame, without_witness = self.pending
         self.pending = None
         if not kept:
-            frame = replace(frame, link=without_witness)
+            healed_subject = (
+                frame.link.effective_identifier if healing_observed else None
+            )
+            frame = replace(
+                frame,
+                link=without_witness,
+                pending_subject=healed_subject
+                if frame.pending_subject is None
+                else None,
+                displaced_healing=healed_subject
+                if frame.pending_subject is not None
+                else None,
+            )
             self.head = without_witness.effective_identifier
             self.predecessor = self.head
         self._save_frame(frame)
@@ -246,6 +303,7 @@ class _Segment:
             failure,
             tuple(self.refusals),
             tuple(self.parity_refusals),
+            displaced_signatures=self.displaced_signatures,
         )
 
 
@@ -323,6 +381,34 @@ class _ItemWalk:
         if self._held:
             return self._held.popleft()
         return self._delimit(len(self._input))
+
+    def prefix_recovers(
+        self,
+        scanner: ResyncScanner,
+        failed: _Boundary,
+        previous: _Boundary | None,
+        following: _Boundary | None = None,
+    ) -> bool:
+        """Does the prefix ending at the failed item or its witness exclude it?"""
+        cap = self._kept_prefix
+        through = failed.end if following is None else following.end
+        if (
+            cap is None
+            or failed.end - failed.offset > cap
+            or through - failed.end > cap
+        ):
+            return False
+        count = self._count - sum(
+            boundary.failure != "torn_tail" for boundary in self._held
+        )
+        if count + (following is not None) >= self._limit:
+            return False
+        start = (
+            previous.offset + 1
+            if previous is not None and previous.end - previous.offset <= cap
+            else failed.offset
+        )
+        return scanner.accepts_at_boundary(start, failed.end, through)
 
     def recover(
         self,
@@ -586,6 +672,7 @@ def read_wire(
     registry_version: int = 2,
     parity_recovery: bool = True,
     end_declared: bool = True,
+    pending_signatures: bool = False,
 ) -> WireRead:
     """Walk GTS v2 bytes and check openers, links, payloads and closing claims.
 
@@ -603,6 +690,8 @@ def read_wire(
     resuming at a parity frame or repairing a span. Its resync scan uses only
     the eligible kept prefixes (P7 3.7 and 3.8). An open stream supplies
     ``end_declared=False`` to keep a proper incomplete item in flight.
+    With ``pending_signatures``, retain the subjects of checks required at
+    earlier logical boundaries for R20.
 
     ``registry_version`` is the registry version the reader declares. From
     version 3 it applies the nesting bound of P1 6.3a: the first item at depth
@@ -698,11 +787,64 @@ def read_wire(
                     except WireError:
                         failed = True
 
+        previous_for_scan = previous if segment.pending is None else None
+        healing_observed = False
+        signed_pending = (
+            pending_signatures
+            and frame is not None
+            and without_witness.state == "broken"
+            and without_witness.effective_identifier is not None
+            and without_witness.computed_identifier is not None
+            and without_witness.effective_identifier
+            != without_witness.computed_identifier
+            and bool(
+                _read_signatures(
+                    data,
+                    boundary.offset,
+                    frame,
+                    stored_bytes_per_frame,
+                    min(segment.registry_version, registry_version),
+                )
+            )
+        )
+        if signed_pending:
+            assert frame is not None
+            absent = walk.prefix_recovers(scanner, boundary, previous_for_scan)
+            frame = replace(
+                frame,
+                pending_subject=None
+                if absent
+                else without_witness.effective_identifier,
+                signature_at_witness=absent,
+            )
         if failed:
+            if (
+                pending_signatures
+                and segment.pending is not None
+                and boundary.failure is None
+                and _read_signatures(
+                    data,
+                    previous.offset,
+                    segment.pending[0],
+                    stored_bytes_per_frame,
+                    min(segment.registry_version, registry_version),
+                )
+            ):
+                healing_observed = not walk.prefix_recovers(
+                    scanner, boundary, previous_for_scan
+                )
+            discarded_healed_subject = None
+            if signed_pending and frame is not None and frame.link.state == "healed":
+                witness = walk.peek()
+                assert witness is not None
+                if not walk.prefix_recovers(
+                    scanner, boundary, previous_for_scan, witness
+                ):
+                    discarded_healed_subject = frame.link.effective_identifier
             recovered = walk.recover(
                 scanner,
                 boundary,
-                previous=previous if segment.pending is None else None,
+                previous=previous_for_scan,
                 parity=segment.parity,
                 first_held=(
                     len(segments),
@@ -712,7 +854,18 @@ def read_wire(
                 ),
             )
             if isinstance(recovered, DecodedResync):
-                segment.settle_witness(kept=False)
+                segment.settle_witness(
+                    kept=False,
+                    healing_observed=healing_observed,
+                )
+                if frame is not None:
+                    subjects = tuple(
+                        subject
+                        for subject in (frame.pending_subject, discarded_healed_subject)
+                        if subject is not None
+                    )
+                    if subjects:
+                        segment.displaced_signatures = (boundary.offset, subjects)
                 failure = _damage_before(data, boundary.offset, recovered.offset)
                 end = recovered.offset
                 if failure is not None:
