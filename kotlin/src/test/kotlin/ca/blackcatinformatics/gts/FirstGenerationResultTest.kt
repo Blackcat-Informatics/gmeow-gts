@@ -20,25 +20,26 @@ class FirstGenerationResultTest {
         val spelling = decodeText(lexical)
         val writer = Writer()
         var previous = writer.head()
-        fun frame(kind: String, data: CborValue): WireBytes {
+        // Independently computed CBOR frame IDs avoid hashing the large fields twice in this test.
+        fun frame(kind: String, id: String, data: CborValue): WireBytes {
             val fields = cborMap(text("t") to text(kind), text("prev") to bytes(previous), text("d") to data)
-            previous = contentId(fields)
+            previous = java.util.HexFormat.of().parseHex(id)
             val encoded = EncodedBytes()
             encodeInto(encoded, CborMap(fields.value + (text("id") to bytes(previous))))
             return encoded.finish()
         }
-        val terms = frame("terms", cborArray(
+        val terms = frame("terms", "f3efb0982b2e1e1c71aa3ed13c95323393cf30dc61db263a1e00510c66dbabbe", cborArray(
             cborMap(text("k") to uint(0), text("v") to text("urn:s")),
             cborMap(text("k") to uint(1), text("v") to spelling),
         ))
-        val quads = frame("quads", cborArray(cborArray(uint(0), uint(0), uint(1))))
-        val suppression = frame("suppress", cborMap(text("reason") to spelling, text("targets") to cborArray()))
+        val quads = frame("quads", "0f35791a30a284781586a869aadce45e630463858d2f8864e020d8140f31a291", cborArray(cborArray(uint(0), uint(0), uint(1))))
+        val suppression = frame("suppress", "bf0a65ae5da9db12041402b96c5e596eee5015b749107e52a3edd5df14d1fab4", cborMap(text("reason") to spelling, text("targets") to cborArray()))
         val digest = "blake3:f20032be2f233e4a50e104b74c364d4182046481175e3496ca880f9c3eeb045e"
-        val snapshot = frame("snapshot", cborMap(
+        val snapshot = frame("snapshot", "bf84fa24b2f207c7d7ebd2f284f82d6f870077b6705e2419f575d7a1949d2dac", cborMap(
             text("meta") to cborMap(spelling to uint(1)),
             text("blobs") to cborMap(text(digest) to CborBytes(ByteString(lexical))),
         ))
-        val opaque = frame("opaque", cborMap(text("reason") to spelling))
+        val opaque = frame("opaque", "208063779d46e93649609d96bf0e0212a2e0b93d5762d5b6dfcfcc820c690eb1", cborMap(text("reason") to spelling))
         val header = WireBytes.of(writer.toBytes())
         val file = WireBytes.join(listOf(header, terms, quads, suppression, snapshot, opaque, header))
         val result = readFile(file, ContentCapacity(), ReadInputs()) as ReadOutcome.Read
