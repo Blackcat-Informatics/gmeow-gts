@@ -316,10 +316,13 @@ class _ItemWalk:
         items_per_read: int,
         depth_limit: int | None = None,
         kept_prefix: int | None = None,
+        *,
+        end_declared: bool = True,
     ) -> None:
         self._input = memoryview(data)
         self._depth_limit = depth_limit
         self._kept_prefix = kept_prefix
+        self._end_declared = end_declared
         self._limit = items_per_read
         self._count = 0
         self._offset = 0
@@ -417,6 +420,9 @@ class _ItemWalk:
         first_held: tuple[int, int] = (0, 0),
     ) -> RecoveryResult:
         """Test the failed item's run after reaching its decision point."""
+        if failed.failure == "torn_tail" and not self._end_declared:
+            # The item can still complete with the marker inside its payload (P7 3.7).
+            return None
         after = None
         if failed.failure is None:
             after = self.peek()
@@ -665,6 +671,7 @@ def read_wire(
     first_and_second: bool = True,
     registry_version: int = 2,
     parity_recovery: bool = True,
+    end_declared: bool = True,
     pending_signatures: bool = False,
 ) -> WireRead:
     """Walk GTS v2 bytes and check openers, links, payloads and closing claims.
@@ -681,8 +688,10 @@ def read_wire(
 
     A forward read sets ``parity_recovery=False`` to check parity without
     resuming at a parity frame or repairing a span. Its resync scan uses only
-    the eligible kept prefixes (P7 3.7 and 3.8). With ``pending_signatures``, retain
-    the subjects of checks required at earlier logical boundaries for R20.
+    the eligible kept prefixes (P7 3.7 and 3.8). An open stream supplies
+    ``end_declared=False`` to keep a proper incomplete item in flight.
+    With ``pending_signatures``, retain the subjects of checks required at
+    earlier logical boundaries for R20.
 
     ``registry_version`` is the registry version the reader declares. From
     version 3 it applies the nesting bound of P1 6.3a: the first item at depth
@@ -704,6 +713,7 @@ def read_wire(
         items_per_read,
         NESTING_LIMIT if bounded else None,
         kept_prefix=None if parity_recovery else stored_bytes_per_frame + RESYNC_MAX,
+        end_declared=end_declared,
     )
     scanner = ResyncScanner(data, budget)
     opening = _open_input(data, walk, scanner, first_and_second=first_and_second)

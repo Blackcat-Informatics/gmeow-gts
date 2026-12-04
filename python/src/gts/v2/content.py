@@ -1791,7 +1791,7 @@ class _AdmittedRead:
     registry_version: int
     stream_checks: int = 0
 
-    def wire(self, data: bytes) -> WireRead:
+    def wire(self, data: bytes, *, end_declared: bool = True) -> WireRead:
         return read_wire(
             data,
             items_per_read=self.capacity.items_per_read,
@@ -1801,6 +1801,7 @@ class _AdmittedRead:
             first_and_second=self.first_and_second,
             registry_version=self.registry_version,
             parity_recovery=self.capacity.access is Access.WHOLE,
+            end_declared=end_declared,
             pending_signatures=self.capacity.access is Access.FORWARD
             and bool(self.verifier.held_keys),
         )
