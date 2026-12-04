@@ -73,17 +73,21 @@ pub fn label(input: &Input, limit: u64) -> Result<Labelling, LabellingError> {
 /// ```
 /// use gmeow_gts::v2::{
 ///     budget::{LabellingStage, WorkBudget},
-///     labelling::{label_metered, Input, Line, TermPool},
+///     labelling::{label_metered, Input, LabellingError, Line, TermPool},
 /// };
 ///
+/// # fn main() -> Result<(), LabellingError> {
 /// let mut pool = TermPool::new();
 /// let subject = pool.blank(b"a");
 /// let predicate = pool.iri(b"urn:p");
 /// let object = pool.iri(b"urn:o");
-/// let input = Input::new(pool, &[Line::Quad { subject, predicate, object, graph: None }]).unwrap();
+/// let input = Input::new(pool, &[Line::Quad { subject, predicate, object, graph: None }])
+///     .map_err(LabellingError::Refused)?;
 /// let mut budget = WorkBudget::new(55, 0, None);
-/// let result = label_metered(&input, &mut budget, LabellingStage::OwnFold, u64::MAX).unwrap();
+/// let result = label_metered(&input, &mut budget, LabellingStage::OwnFold, u64::MAX)?;
 /// assert_eq!(result.nodes[b"a".as_slice()].position, 0);
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// # Errors
@@ -365,7 +369,7 @@ fn finish(
 }
 
 #[cfg(test)]
-#[path = "reference_tests.rs"]
+#[path = "tests/reference.rs"]
 mod reference_tests;
 
 #[cfg(test)]

@@ -160,10 +160,7 @@ pub struct Labelling {
 ///
 /// INVARIANT: an identifier of the input is a count of the input's own nodes or lines, which is
 /// below `usize::MAX`, and `usize` is at most 64 bits on every supported target.
-#[expect(
-    clippy::expect_used,
-    reason = "INVARIANT: an identifier of the input fits in 64 bits"
-)]
 pub(crate) fn id64(id: usize) -> u64 {
-    u64::try_from(id).expect("INVARIANT: an identifier of the input fits in 64 bits")
+    const { assert!(usize::BITS <= u64::BITS) };
+    id as u64
 }
