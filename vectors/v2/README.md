@@ -92,14 +92,16 @@ A case states every further input of its read or judgement:
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is: 6,285 files.
+A file of at most 1 MiB stands here as it is. There are 6,281 such files.
 
-A larger input that compresses to at most 1 MiB stands here as `<name>.bin.zst`, a Zstandard frame of the input: 53 files,
-listed in `PACKED.md` with their expanded size and SHA-256. Expand one with `zstd -d` before use.
+Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
+[PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.
 
-A larger input that does not compress to that size is not in this directory: 31 files, 875,159,317 bytes, listed in `ABSENT.md`
-with their size and SHA-256. Their descriptions are here. The files are in the release archive that `ABSENT.md` names;
-extract it at the root of a checkout and compare each SHA-256 before use.
+The release archive supplies 31 files totaling 875,159,317 bytes. [ABSENT.md](ABSENT.md) lists their sizes,
+SHA-256 digests and download location. Extract the archive at the root of a checkout and compare each SHA-256 before use.
+
+Four PF-stream inputs are stored as `<name>.bin.patch.zst` against the released `PF-stream/stream-pass.bin`.
+After extracting the archive, expand and verify those inputs using [PACKED.md](PACKED.md#pf-stream-patches).
 
 ## How the recorded values were obtained
 
