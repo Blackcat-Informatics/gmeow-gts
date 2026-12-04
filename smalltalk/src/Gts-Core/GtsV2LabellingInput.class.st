@@ -117,40 +117,46 @@ GtsV2LabellingInput >> rankNodes [
 
 { #category : #private }
 GtsV2LabellingInput >> compileLines [
-	"Each line becomes the constant chunks of its encoding and the blank occurrences between them, so that a mask is the chunks interleaved with the encoded blanks."
+	"Ground lines have no incidence or refinement mask. Encode them after the final sequence debit."
 	| ranks |
 	ranks := Dictionary new.
 	nodeSources doWithIndex: [ :source :rank | ranks at: source put: rank ].
 	constants := Array new: lines size.
-	blanks := Array new: lines size.
-	lineNodes := Array new: lines size.
+	blanks := Array new: lines size withAll: #().
+	lineNodes := Array new: lines size withAll: #().
 	lines doWithIndex: [ :line :index |
-		| stream chunks occurrences kind |
-		stream := WriteStream on: (ByteArray new: 64).
-		chunks := OrderedCollection new.
-		occurrences := OrderedCollection new.
-		kind := line first.
-		stream nextPut: kind.
-		(line fourth) ifNotNil: [ :count | stream nextPutAll: (GtsV2LabellingOrder uint64: count) ].
-		(line fifth) ifNotNil: [ :payload |
-			stream nextPutAll: (GtsV2LabellingOrder uint64: payload size).
-			stream nextPutAll: payload.
-			stream nextPutAll: (GtsV2LabellingOrder uint64: line second size) ].
-		line second do: [ :ref | self encode: ref on: stream chunks: chunks occurrences: occurrences ranks: ranks ].
-		(kind between: 16r40 and: 16r42) ifTrue: [
-			line third
-				ifNil: [ stream nextPut: 16r20 ]
-				ifNotNil: [ :graph |
-					stream nextPut: 16r21.
-					self encode: graph on: stream chunks: chunks occurrences: occurrences ranks: ranks ] ].
-		chunks add: stream contents.
-		constants at: index put: chunks asArray.
-		blanks at: index put: occurrences asArray.
-		lineNodes at: index put: occurrences asSet ]
+		(shapes at: index) second > 0 ifTrue: [
+			| pieces nodes |
+			pieces := self encodeLine: line ranks: ranks.
+			nodes := pieces select: [ :piece | piece isInteger ].
+			constants at: index put: pieces.
+			blanks at: index put: nodes.
+			lineNodes at: index put: nodes asSet ] ]
 ]
 
 { #category : #private }
-GtsV2LabellingInput >> encode: ref on: stream chunks: chunks occurrences: occurrences ranks: ranks [
+GtsV2LabellingInput >> encodeLine: line ranks: ranks [
+	| stream kind |
+	stream := GtsV2LabellingBytes new.
+	kind := line first.
+	stream nextPut: kind.
+	line fourth ifNotNil: [ :count | stream nextPutAll: (GtsV2LabellingOrder uint64: count) ].
+	line fifth ifNotNil: [ :payload |
+		stream nextPutAll: (GtsV2LabellingOrder uint64: payload size).
+		stream nextPutAll: payload.
+		stream nextPutAll: (GtsV2LabellingOrder uint64: line second size) ].
+	line second do: [ :ref | self encode: ref on: stream ranks: ranks ].
+	(kind between: 16r40 and: 16r42) ifTrue: [
+		line third
+			ifNil: [ stream nextPut: 16r20 ]
+			ifNotNil: [ :graph |
+				stream nextPut: 16r21.
+				self encode: graph on: stream ranks: ranks ] ].
+	^ stream contents
+]
+
+{ #category : #private }
+GtsV2LabellingInput >> encode: ref on: stream ranks: ranks [
 	| term kind |
 	term := terms at: ref.
 	kind := term first.
@@ -179,11 +185,9 @@ GtsV2LabellingInput >> encode: ref on: stream chunks: chunks occurrences: occurr
 		^ self ].
 	kind = #triple ifTrue: [
 		stream nextPut: 3.
-		term allButFirst do: [ :child | self encode: child on: stream chunks: chunks occurrences: occurrences ranks: ranks ].
+		term allButFirst do: [ :child | self encode: child on: stream ranks: ranks ].
 		^ self ].
-	chunks add: stream contents.
-	stream resetContents.
-	occurrences add: (ranks at: term second)
+	stream blank: (ranks at: term second)
 ]
 
 { #category : #accessing }
@@ -225,23 +229,27 @@ GtsV2LabellingInput >> incidencesOf: index fixed: fixed [
 
 { #category : #accessing }
 GtsV2LabellingInput >> maskOf: index fixed: fixed overlay: overlay [
-	"One line encoded with the free or fixed leaves of its blank nodes. A node of the overlay takes its position from it, then from the fixed positions."
-	| chunks stream nodes |
-	chunks := constants at: index.
-	nodes := blanks at: index.
-	stream := WriteStream on: (ByteArray new: (chunks inject: 0 into: [ :sum :chunk | sum + chunk size ]) + (nodes size * 9)).
-	1 to: nodes size do: [ :number |
-		| position |
-		stream nextPutAll: (chunks at: number).
-		position := overlay ifNotNil: [ overlay at: (nodes at: number) ifAbsent: [ nil ] ].
-		position ifNil: [ position := fixed at: (nodes at: number) ifAbsent: [ nil ] ].
-		position
-			ifNil: [ stream nextPut: 4 ]
-			ifNotNil: [
-				stream nextPut: 5.
-				stream nextPutAll: (GtsV2LabellingOrder uint64: position) ] ].
-	stream nextPutAll: chunks last.
-	^ stream contents
+	"The contiguous mask used as a refinement key or a component certificate."
+	| pieces |
+	pieces := self piecesOf: index fixed: fixed overlay: overlay.
+	pieces size = 1 ifTrue: [ ^ pieces first ].
+	^ ByteArray streamContents: [ :stream | pieces do: [ :piece | stream nextPutAll: piece ] ]
+]
+
+{ #category : #private }
+GtsV2LabellingInput >> piecesOf: index fixed: fixed overlay: overlay [
+	"Replace each blank rank with the bytes of its free or fixed leaf."
+	| pieces |
+	pieces := constants at: index.
+	pieces ifNil: [ ^ self encodeLine: (lines at: index) ranks: nil ].
+	^ pieces collect: [ :piece |
+		piece isInteger
+			ifFalse: [ piece ]
+			ifTrue: [
+				| position |
+				position := overlay ifNotNil: [ overlay at: piece ifAbsent: [ nil ] ].
+				position ifNil: [ position := fixed at: piece ifAbsent: [ nil ] ].
+				position ifNil: [ #[4] ] ifNotNil: [ #[5] , (GtsV2LabellingOrder uint64: position) ] ] ]
 ]
 
 { #category : #accessing }
@@ -252,10 +260,8 @@ GtsV2LabellingInput >> maskOf: index fixed: fixed [
 { #category : #accessing }
 GtsV2LabellingInput >> sequenceDigestOf: positions [
 	"The digest of the sequence of lines under a bijection from the nodes to their positions (L1 6.1)."
-	| encodings stream |
-	encodings := GtsV2LabellingOrder sorted: ((1 to: lines size) collect: [ :index | self maskOf: index fixed: positions ]).
-	stream := WriteStream on: (ByteArray new: 1024).
-	stream nextPutAll: (GtsV2LabellingOrder uint64: encodings size).
-	encodings do: [ :encoding | stream nextPutAll: encoding ].
-	^ GtsBlake3 deriveWith: 'nested-refinement-labelling 1 lines' bytes: stream contents
+	| encodings |
+	encodings := (1 to: lines size) collect: [ :index | self piecesOf: index fixed: positions overlay: nil ].
+	encodings sort: [ :left :right | (GtsV2LabellingBytes compare: left with: right) <= 0 ].
+	^ GtsV2LabellingBytes digestOf: encodings
 ]

@@ -11,6 +11,16 @@ GtsV2LabellingTest >> defaultTimeLimit [
 	^ 5 minutes
 ]
 
+{ #category : #tests }
+GtsV2LabellingTest >> testPositionedLineOrderIgnoresOctetPieceBoundaries [
+	"L1 sorts the complete encoded line, including a first difference beyond a shared prefix."
+	| split |
+	split := { #[1]. #[2 3] }.
+	self assert: (GtsV2LabellingBytes compare: split with: { #[1 2]. #[3] }) equals: 0.
+	self assert: (GtsV2LabellingBytes compare: split with: { #[1 2]. #[4] }) equals: -1.
+	self assert: (GtsV2LabellingBytes compare: split with: { #[1 2] }) equals: 1
+]
+
 { #category : #private }
 GtsV2LabellingTest >> casesOf: directory named: name [
 	^ ((STONJSON fromString: ('/workspace/vectors/v2/', directory, '/', name, '.json') asFileReference contents) at: 'cases')
