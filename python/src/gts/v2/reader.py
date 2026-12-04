@@ -118,7 +118,7 @@ def _read_signatures(
     offset: int,
     frame: WireFrame | None,
     stored_limit: int,
-    registry: int,
+    newer: bool,
 ) -> tuple[Signature, ...]:
     if frame is not None and (
         frame.transparent or frame.link.effective_identifier is None
@@ -136,7 +136,7 @@ def _read_signatures(
         return ()
     # P6 judges signatures on ordinary frames even if another field is invalid.
     try:
-        return _signatures(_Decoder(data, start, FrameError), newer=registry > 1)
+        return _signatures(_Decoder(data, start, FrameError), newer=newer)
     except FrameError:
         return ()
 
@@ -697,7 +697,13 @@ def _read_frame(
     newer = segment.registry_version > 1
     envelope: Frame | FrameError
     try:
-        envelope = decoded = _decode_frame_at(data, offset, newer=newer, known=known)
+        envelope = decoded = _decode_frame_at(
+            data,
+            offset,
+            newer=newer,
+            known=known,
+            future_signatures=segment.registry_version > budget.reader_version,
+        )
     except FrameError as error:
         envelope = error
         budget.segment_version = segment.registry_version
@@ -938,7 +944,7 @@ def _read_segments(
                     boundary.offset,
                     frame,
                     stored_bytes_per_frame,
-                    min(segment.registry_version, registry_version),
+                    segment.registry_version > registry_version,
                 )
             )
         )
@@ -964,7 +970,7 @@ def _read_segments(
                     previous.offset,
                     segment.pending[0],
                     stored_bytes_per_frame,
-                    min(segment.registry_version, registry_version),
+                    segment.registry_version > registry_version,
                 )
             ):
                 healing_observed = not walk.prefix_recovers(

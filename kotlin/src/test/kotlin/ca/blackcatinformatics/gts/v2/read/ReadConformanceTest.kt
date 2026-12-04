@@ -677,6 +677,12 @@ class ReadConformanceTest {
         assertEquals(emptyList(), current.flatMap { it.result.signatures })
         val malformed = current.flatMap { it.findings }.single { it.code == 7 }
         assertEquals(7, malformed.reason)
+
+        val mixed = "P6/sig-list-reader-registry.json"
+        for (index in cases(mixed).indices) {
+            val id = "$mixed#$index"
+            assertEquals(null, judge(id), id)
+        }
     }
 
     @Test

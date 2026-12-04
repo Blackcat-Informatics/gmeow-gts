@@ -165,7 +165,12 @@ class Walk {
         }
         let frame: Frame;
         try {
-            frame = decodeFrame(this.working, cursor, this.registry);
+            frame = decodeFrame(
+                this.working,
+                cursor,
+                this.registry,
+                this.budget.readerVersion,
+            );
         } catch (error) {
             if (error instanceof FrameError) return undefined;
             throw error;

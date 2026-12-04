@@ -275,14 +275,32 @@ function observeFrame(
 ): { wire: WireFrame; malformed: boolean } {
     let decoded: { frame: Frame; lengthOffset: number } | undefined;
     let failure: FrameError | undefined;
-    try {
-        decoded = asFrameError(() =>
-            decodeEnvelope(data, boundary.offset, registryVersion, false),
-        );
-    } catch (error) {
-        if (!(error instanceof FrameError)) throw error;
-        failure = error;
+    function envelopeFor(reader: bigint) {
+        try {
+            return asFrameError(() =>
+                decodeEnvelope(
+                    data,
+                    boundary.offset,
+                    registryVersion,
+                    false,
+                    reader,
+                ),
+            );
+        } catch (error) {
+            if (!(error instanceof FrameError)) throw error;
+            return error;
+        }
     }
+    const envelopeResult = envelopeFor(budget.readerVersion);
+    if (envelopeResult instanceof FrameError) failure = envelopeResult;
+    else decoded = envelopeResult;
+    // The common framing test can pass a signature that this reader rejects.
+    const malformed =
+        failure?.reason === "unregistered_value" &&
+        registryVersion > REGISTRY_VERSION &&
+        registryVersion <= budget.readerVersion
+            ? envelopeFor(REGISTRY_VERSION) instanceof FrameError
+            : failure !== undefined;
     let frameType: bigint | undefined;
     let fields: {
         transparent: boolean;
@@ -403,7 +421,7 @@ function observeFrame(
             payload,
             typedFailure,
         },
-        malformed: decoded === undefined,
+        malformed,
     };
 }
 
@@ -805,7 +823,7 @@ export function readWire(
                     identifier,
                     capacity.storedBytesPerFrame,
                     verifier,
-                    registryVersion > REGISTRY_VERSION,
+                    registryVersion > readerVersion,
                 );
         }
         verifier.boundary();

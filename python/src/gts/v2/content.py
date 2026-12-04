@@ -1993,7 +1993,8 @@ class _RecoveryWork:
             if isinstance(opener, WireError) or opener.identifier is None:
                 continue
             registry = min(opener.header.registry_version, admitted.registry_version)
-            readable.append((segment, opener.identifier, registry))
+            newer = opener.header.registry_version > admitted.registry_version
+            readable.append((segment, opener.identifier, newer))
             if registry < 2:
                 continue
             opened = begin_opening(
@@ -2023,7 +2024,7 @@ class _RecoveryWork:
                     ordinary += 1
         # Every R11 operation at this boundary precedes its R20 checks,
         # which follow segment, frame and record order even after a content stop.
-        for segment, identifier, registry in readable:
+        for segment, identifier, newer in readable:
             for frame in segment.frames:
                 subject = frame.link.effective_identifier
                 if subject is None or frame.transparent:
@@ -2034,7 +2035,7 @@ class _RecoveryWork:
                     offset,
                     frame,
                     admitted.capacity.stored_bytes_per_frame,
-                    registry,
+                    newer,
                 )
                 if signatures:
                     self.check(
@@ -2094,7 +2095,7 @@ def _fold_content(
     )
 
     def signature_observer(
-        ordinal: int, opener_id: bytes, registry: int
+        ordinal: int, opener_id: bytes, segment_version: int
     ) -> tuple[
         SegmentAuthenticator,
         Callable[[WireFrame], None],
@@ -2103,13 +2104,14 @@ def _fold_content(
         segment = wire.segments[ordinal]
         valid_commits = valid_by_segment[ordinal]
         auth = SegmentAuthenticator(opener_id, verifier, budget)
+        newer = segment_version > registry_version
 
         def observe(frame: WireFrame) -> None:
             if forward:
                 budget.boundary()
             offset = segment.items[frame.position].offset
             signatures = _read_signatures(
-                data, offset, frame, capacity.stored_bytes_per_frame, registry
+                data, offset, frame, capacity.stored_bytes_per_frame, newer
             )
             subject = frame.link.effective_identifier
             checked = None
@@ -2137,7 +2139,11 @@ def _fold_content(
 
         def pending_check(frame: WireFrame | None, offset: int, subject: bytes) -> None:
             signatures = _read_signatures(
-                data, offset, frame, capacity.stored_bytes_per_frame, registry
+                data,
+                offset,
+                frame,
+                capacity.stored_bytes_per_frame,
+                newer,
             )
             if recovery is not None and recovery.includes(offset):
                 recovery.check(
@@ -2163,7 +2169,9 @@ def _fold_content(
         registry = min(opener.header.registry_version, registry_version)
         if auth is None:
             budget.boundary()
-            auth, observe, _ = signature_observer(ordinal, opener.identifier, registry)
+            auth, observe, _ = signature_observer(
+                ordinal, opener.identifier, opener.header.registry_version
+            )
             for frame in segment.frames:
                 observe(frame)
         authenticity = auth.finish()
@@ -2260,7 +2268,7 @@ def _fold_content(
             signature_observer(
                 ordinal,
                 opener.identifier,
-                min(opener.header.registry_version, registry_version),
+                opener.header.registry_version,
             )
             if forward
             else (None, None, None)

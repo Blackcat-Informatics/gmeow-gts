@@ -199,6 +199,10 @@ pub(super) struct PayloadBudget {
 }
 
 impl PayloadBudget {
+    pub(super) fn reader_version(&self) -> u64 {
+        self.capacity.registry_version
+    }
+
     pub(super) fn new(capacity: ReadCapacity) -> Self {
         Self {
             capacity,
