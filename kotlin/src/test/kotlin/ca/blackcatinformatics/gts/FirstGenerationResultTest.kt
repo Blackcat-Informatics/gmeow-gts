@@ -118,6 +118,88 @@ class FirstGenerationResultTest {
         assertReport(summary, encoded.fileView)
     }
 
+    @Test
+    fun repeatedShortTripleTermsShareTheirExpandedJson() {
+        val depth = 32
+        val terms = mutableListOf<Term>()
+        val length = LongArray(depth + 1)
+        val open = "<<( "
+        val middle = " <urn:p> "
+        val close = " )>>"
+        val subject = "<urn:s>"
+        length[0] = subject.length.toLong()
+        fun chain(): Int {
+            var last = terms.size
+            terms.add(Term(TermKind.IRI, "urn:s"))
+            val predicate = terms.size
+            terms.add(Term(TermKind.IRI, "urn:p"))
+            for (level in 1..depth) {
+                terms.add(Term(TermKind.TRIPLE, "", triple = Triple(last, predicate, last)))
+                last = terms.lastIndex
+                length[level] = length[level - 1] * 2 + open.length + middle.length + close.length
+            }
+            return last
+        }
+        val first = chain()
+        val second = chain()
+        val larger = terms.size
+        terms.add(Term(TermKind.IRI, "urn:q"))
+        val writer = Writer()
+        writer.addTerms(terms)
+        writer.addQuads(listOf(Quad(second, larger, 0), Quad(first, 1, 0)))
+        val wire = (readFile(writer.toBytes(), ContentCapacity(), ReadInputs()) as ReadOutcome.Read).fileView
+        val prefix = """{"blobs":{},"diagnostics":[],"mode":"default","nquads":[""""
+        val between = """ <urn:p> <urn:s> .",""""
+        val suffix = """ <urn:q> <urn:s> ."],"opaque_reasons":[],"profiles":["dist"],"quads":2,"segment_heads":["${hex(writer.head())}"],""" +
+            """"segments":1,"streamable":[{"claimed":false,"covered":0,"tail":0}],"suppressions":0,"terms":${terms.size}}"""
+        val summarySize = prefix.length + 2 * length[depth] + between.length + suffix.length
+        val head = byteArrayOf(0x82.toByte(), 1, 0x5b) + ByteBuffer.allocate(8).putLong(summarySize).array()
+        val at = head.size.toLong() + prefix.length
+        assertTrue(length[depth] > (1L shl 36))
+        assertEquals(head.size + summarySize, wire.size)
+        kotlin.test.assertContentEquals(head + prefix.encodeToByteArray(), wire.copyOfRange(0, at))
+        val splitAt = at + length[depth]
+        assertEquals(between, wire.copyOfRange(splitAt, splitAt + between.length).decodeToString())
+        assertEquals(suffix, wire.copyOfRange(wire.size - suffix.length, wire.size).decodeToString())
+        // Descend alternating sides of the shared triple and check both boundaries of every child.
+        var offset = at
+        for (level in depth downTo 1) {
+            val left = offset + open.length
+            val split = left + length[level - 1]
+            val right = split + middle.length
+            val end = right + length[level - 1]
+            assertEquals(open, wire.copyOfRange(offset, left).decodeToString())
+            assertEquals(middle, wire.copyOfRange(split, right).decodeToString())
+            assertEquals(close, wire.copyOfRange(end, end + close.length).decodeToString())
+            offset = if (level % 2 == 0) right else left
+        }
+        assertEquals(subject, wire.copyOfRange(offset, offset + subject.length).decodeToString())
+    }
+
+    @Test
+    fun lineBreaksInsideRepeatedBlankLabelsSplitJsonAtNonemptyPhysicalLines() {
+        val writer = Writer()
+        writer.addTerms(listOf(
+            Term(TermKind.BNODE, "a\r\nb\n\nc"), Term(TermKind.IRI, "urn:p"),
+            Term(TermKind.TRIPLE, "", triple = Triple(0, 1, 0)),
+        ))
+        writer.addQuads(listOf(Quad(0, 1, 2)))
+        val graph = read(writer.toBytes())
+        val report = foldSummaryBytes(graph).toByteArray().decodeToString()
+        assertEquals(foldSummaryJson(graph), report)
+        assertTrue(report.contains("""["_:a","b","c <urn:p> <<( _:a","b","c <urn:p> _:a","b","c )>> ."]"""))
+    }
+
+    @Test
+    fun orderedRepairsOfASlicedSharedViewOnlyChangeTheNamedOccurrence() {
+        val unit = WireBytes.of("abcdefgh".encodeToByteArray())
+        val body = WireBytes.join(listOf(unit, unit)).slice(3, 14)
+        val revised = body.patched(listOf(4L to "XYZ".encodeToByteArray(), 3L to "12".encodeToByteArray()))
+        assertEquals("def12YZcdef", revised.toByteArray().decodeToString())
+        assertEquals("defghabcdef", body.toByteArray().decodeToString())
+        assertEquals(3L, revised.commonPrefix(body))
+    }
+
     private fun assertReport(summary: WireBytes, file: WireBytes) {
         assertTrue(summary.size >= (1L shl 31))
         val payloadHead = if (summary.size < (1L shl 32)) {
