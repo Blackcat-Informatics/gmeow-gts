@@ -76,7 +76,7 @@ class ArrivalCollector:
     # Keys frames whose decision needs the next nontransparent item (P8-61).
     layout_keys: set[tuple[int, int]] = field(default_factory=set)
     item_limit_reached: bool = False
-    undecided_run_from: int | None = None
+    undecided_run_from: tuple[int, int] | None = None
     # The bytes that the listing reads: the input up to its item boundary (P7 3.8).
     data: bytes = b""
 
@@ -159,7 +159,7 @@ def _delivery_frames(
     for position, item in enumerate(segment.items):
         if (
             collector.undecided_run_from is not None
-            and item.offset >= collector.undecided_run_from
+            and (ordinal, position) >= collector.undecided_run_from
         ):
             return
         if isinstance(item, DamagedRegion):
@@ -184,7 +184,7 @@ def _delivery_frames(
         yield waiting
     elif ordinal + 1 < len(collector.segments) and (
         collector.undecided_run_from is None
-        or segment.end_offset < collector.undecided_run_from
+        or (ordinal + 1, 0) < collector.undecided_run_from
     ):
         yield waiting
 

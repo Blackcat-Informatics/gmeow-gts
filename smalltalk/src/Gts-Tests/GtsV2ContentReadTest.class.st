@@ -57,8 +57,8 @@ GtsV2ContentReadTest >> testP7ReadResultsAreRebuiltInFull [
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP6ReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P6: the signature cases of the whole access. The labelling and canonical results of the vector's own record are fed to the read; every other field is compared. The entries listed are the gaps of the reader: a signature order after a prefix and a parity frame whose transparency is not a boolean."
-	self assertPart: 'P6' failsOnlyIn: #( 'parity-transparent-not-bool-signed.json' 'sig-order-prefix.json' )
+	"P6: the signature cases of the whole access. The labelling and canonical results of the vector's own record are fed to the read; every other field is compared. The remaining gap is a parity frame whose transparency is not a boolean."
+	self assertPart: 'P6' failsOnlyIn: #( 'parity-transparent-not-bool-signed.json' )
 ]
 
 { #category : #tests }
