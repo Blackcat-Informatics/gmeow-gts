@@ -42,10 +42,10 @@ import {
     type IndexCheck,
 } from "./v2_prefix.js";
 import { verifyAdmittedSignature, type HeldKey } from "./v2_signature.js";
+import { BudgetExhausted, ReadCancelled } from "./v2_budget.js";
 import type { SignatureResult } from "./v2_read_result.js";
 import {
     WireVerifier,
-    WireWorkStopped,
     type WireWorkOptions,
     type WireWorkStop,
 } from "./v2_verifier_keys.js";
@@ -813,8 +813,18 @@ export function readWire(
         verifier.boundary();
         return read;
     } catch (error) {
-        if (error instanceof WireWorkStopped && options !== undefined)
-            return error.outcome;
+        if (options !== undefined) {
+            if (error instanceof ReadCancelled) return { kind: "cancelled" };
+            if (
+                error instanceof BudgetExhausted &&
+                (error.stage === 5n || error.stage === 9n)
+            )
+                return {
+                    kind: "budget",
+                    resource: "cryptographic",
+                    stage: error.stage === 5n ? 5 : 9,
+                };
+        }
         throw error;
     }
 }

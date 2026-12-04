@@ -26,3 +26,17 @@ export * as emojihash from "./emojihash.js";
 export * as mmr from "./mmr.js";
 export * as nested from "./nested.js";
 export * as policy from "./policy.js";
+export {
+    LabellingTerms,
+    LabellingInput,
+    LabellingRefused,
+    LabellingInvariantError,
+    fromUint8 as labellingBytes,
+} from "./v2_labelling.js";
+export {
+    labelBudgeted,
+    LabellingMeter,
+    type LabellingResult,
+} from "./v2_labelling_budget.js";
+export { LabellingLimitRefused } from "./v2_labelling_walk.js";
+export { WorkBudget, BudgetExhausted, ReadCancelled } from "./v2_budget.js";
