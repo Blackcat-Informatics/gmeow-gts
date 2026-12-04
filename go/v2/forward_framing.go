@@ -9,11 +9,34 @@ import "encoding/binary"
 // only a partial head, the remaining string length, and the open enclosures of P1
 // §6.3a. No part of a completed item or a string body is borrowed from a chunk.
 type itemFramer struct {
-	stack      []byte
-	depth      int
-	head       [9]byte
+	stack []byte
+	depth int
+	head  partialHead
+	body  uint64
+}
+
+// partialHead retains the header bytes spanning two or more chunks. The
+// original encoding is available through h.bytes[:decoded.end] on success.
+type partialHead struct {
+	bytes      [9]byte
 	have, need int
-	body       uint64
+}
+
+func (h *partialHead) read(data []byte) (int, head, Reason) {
+	if h.have == 0 {
+		h.need = 1
+		if info := data[0] & 31; info >= 24 && info <= 27 {
+			h.need += 1 << (info - 24)
+		}
+	}
+	n := copy(h.bytes[h.have:h.need], data)
+	h.have += n
+	if h.have != h.need {
+		return n, head{}, TornTail
+	}
+	h.have = 0
+	value, reason := readHead(h.bytes[:h.need], 0)
+	return n, value, reason
 }
 
 // The stack stores each enclosure in at most its original head width, with the
@@ -94,7 +117,7 @@ func (w *itemFramer) advance(data []byte, depthLimit int) (int, Reason) {
 		if at == len(data) {
 			return at, TornTail
 		}
-		if w.have == 0 {
+		if w.head.have == 0 {
 			first := data[at]
 			var parent byte
 			if len(w.stack) != 0 {
@@ -126,19 +149,9 @@ func (w *itemFramer) advance(data []byte, depthLimit int) (int, Reason) {
 			if stringChunk && (first>>5 != parent>>5 || first&31 == 31) {
 				return at + 1, UndelimitableInput
 			}
-			w.need = 1
-			if info := first & 31; info >= 24 && info <= 27 {
-				w.need += 1 << (info - 24)
-			}
 		}
-		n := copy(w.head[w.have:w.need], data[at:])
+		n, h, reason := w.head.read(data[at:])
 		at += n
-		w.have += n
-		if w.have != w.need {
-			return at, TornTail
-		}
-		h, reason := readHead(w.head[:w.need], 0)
-		w.have = 0
 		if reason != "" {
 			return at, reason
 		}
