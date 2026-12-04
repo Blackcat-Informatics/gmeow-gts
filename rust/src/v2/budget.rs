@@ -13,28 +13,19 @@ use crate::wire;
 
 /// The credit that a debit is taken from (P7 section 2.2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
 pub enum Resource {
     /// The labelling credit, `labelling_units`.
-    Labelling,
+    Labelling = 0,
     /// The cryptographic credit, `cryptographic_units`.
-    Cryptographic,
+    Cryptographic = 1,
 }
 
 impl Resource {
     /// The code of the resource in a `budget` refusal: `labelling` is `0`, `cryptographic` is `1`.
     #[must_use]
     pub const fn code(self) -> u64 {
-        match self {
-            Self::Labelling => 0,
-            Self::Cryptographic => 1,
-        }
-    }
-
-    const fn index(self) -> usize {
-        match self {
-            Self::Labelling => 0,
-            Self::Cryptographic => 1,
-        }
+        self as u64
     }
 }
 
@@ -181,7 +172,7 @@ impl<'s> WorkBudget<'s> {
     pub fn debit(&mut self, stage: Stage, units: u128) -> Result<(), ReadStopped> {
         self.boundary()?;
         let resource = stage.resource();
-        let slot = &mut self.remaining[resource.index()];
+        let slot = &mut self.remaining[resource as usize];
         let refused = ReadStopped::Budget(BudgetRefusal { resource, stage });
         let Ok(units) = u64::try_from(units) else {
             return Err(refused);
