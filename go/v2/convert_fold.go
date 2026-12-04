@@ -448,26 +448,23 @@ func sourceDigest(data []byte) [32]byte {
 func foldSource(read func() []byte, capacity ReadCapacity) (*foldedSource, *ConversionStop, error) {
 	first := read()
 	digest := sourceDigest(first)
-	ranges := sourceBoundaries(first)
 	second := read()
 	if digest != sourceDigest(second) {
 		return nil, &ConversionStop{SourceNotDeterministic, 0}, nil
 	}
-	if !slices.Equal(ranges, sourceBoundaries(second)) {
+	// Equal byte strings have identical boundaries under the same deterministic
+	// segmenter. Compare boundaries explicitly only if distinct inputs share a digest.
+	if !bytes.Equal(first, second) && !sameSourceLayout(first, second) {
 		return nil, &ConversionStop{SourceNotDeterministic, 0}, nil
 	}
 	fold := newSourceFold()
 	complete := true
-	items, err := readSourceItems(second, capacity)
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, item := range items {
+	err := readSourceItems(second, capacity, func(item sourceItem) {
 		offset := item.boundary.offset
 		if item.exceedsCapacity {
 			fold.note(offset, 0)
 			complete = false
-			break
+			return
 		}
 		if item.rule != ruleNone {
 			fold.note(offset, item.rule)
@@ -477,8 +474,28 @@ func foldSource(read func() []byte, capacity ReadCapacity) (*foldedSource, *Conv
 		} else if item.hasKind && fold.segment != nil {
 			fold.addFrame(item, fold.segment, item.kind)
 		}
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	fold.finishSegment(complete)
 	result, stop := fold.result(digest, complete)
 	return result, stop, nil
+}
+
+// sameSourceLayout compares the item counts and extents of the two reads without
+// retaining a boundary list. A terminal framing error still counts as one item.
+func sameSourceLayout(first, second []byte) bool {
+	if len(first) != len(second) {
+		return false
+	}
+	for offset := 0; offset < len(first); {
+		size := uint64(len(first) - offset)
+		left, right := sourceBoundaryAt(first, offset, size), sourceBoundaryAt(second, offset, size)
+		if left.end != right.end {
+			return false
+		}
+		offset = left.end
+	}
+	return true
 }

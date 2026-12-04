@@ -4,6 +4,7 @@
 package v2
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -57,5 +59,46 @@ func TestConversionCreditIncludesCandidateRead(t *testing.T) {
 		} else if err != nil || got.Stopped != nil || hex.EncodeToString(got.Proof.Encode()) != proof || spent.Labelling != c.credit {
 			t.Fatalf("exact credit: %+v %v, proof %x, spent %+v", got.Stopped, err, got.Proof.Encode(), spent)
 		}
+	}
+}
+
+// Conversion compares the complete source reads before judging any item. A terminal
+// framing failure is one item through the last byte, including for size admission.
+func TestConversionSourceCapacityOrder(t *testing.T) {
+	source, _ := conversionExample(t)
+	headerEnd, reason := itemEnd(source, 0)
+	if reason != "" {
+		t.Fatal(reason)
+	}
+	header := source[:headerEnd]
+	for _, c := range []struct {
+		name          string
+		tail          []byte
+		items, stored uint64
+		change        bool
+		want          ConversionStop
+	}{
+		{"item-limit", bytes.Repeat([]byte{0x00}, 8192), 1, 1 << 20, false, ConversionStop{SourceExceedsCapacity, headerEnd}},
+		{"changed-beyond-limit", bytes.Repeat([]byte{0x00}, 8192), 1, 1 << 20, true, ConversionStop{SourceNotDeterministic, 0}},
+		{"oversized-terminal", bytes.Repeat([]byte{0xff}, headerEnd+1), 2, uint64(headerEnd), false, ConversionStop{SourceExceedsCapacity, headerEnd}},
+		{"malformed-terminal", []byte{0xff, 0x00}, 2, 1 << 20, false, ConversionStop{SourceDamaged, headerEnd}},
+		{"torn-terminal", []byte{0x81}, 2, 1 << 20, false, ConversionStop{SourceDamaged, headerEnd}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			data := slices.Concat(header, c.tail)
+			capacity := DefaultReadCapacity()
+			capacity.ItemsPerRead, capacity.StoredBytesPerFrame = c.items, c.stored
+			reads := 0
+			got, _, err := ConvertReads(context.Background(), func() []byte {
+				reads++
+				if c.change && reads == 2 {
+					data[len(data)-1]++
+				}
+				return data
+			}, capacity)
+			if err != nil || reads != 2 || got.Stopped == nil || *got.Stopped != c.want {
+				t.Fatalf("got %v after %d reads, error %v, want %+v", got.Stopped, reads, err, c.want)
+			}
+		})
 	}
 }
