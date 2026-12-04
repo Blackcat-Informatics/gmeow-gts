@@ -135,6 +135,8 @@ class WireRead:
     depth_refusal: int | None = None
     # True even when the last allowed item ends exactly at EOF (P7 3.8).
     item_limit_reached: bool = False
+    # First item a stream must withhold until the scan of a complete lost item settles.
+    undecided_run_from: int | None = None
 
 
 @dataclass(slots=True)
@@ -250,6 +252,7 @@ class _ItemWalk:
         self._count = 0
         self._offset = 0
         self._held: deque[_Boundary] = deque()
+        self.undecided_run_from: int | None = None
 
     @property
     def item_limit_reached(self) -> bool:
@@ -305,6 +308,7 @@ class _ItemWalk:
         failed: _Boundary,
         *,
         parity: _ParityScanner | None = None,
+        witness_for: int | None = None,
     ) -> RecoveryResult:
         """Test the failed item's run after reaching its decision point."""
         if failed.failure is None:
@@ -314,6 +318,20 @@ class _ItemWalk:
                 limit = min(len(self._input), failed.end + RESYNC_MAX)
                 while (boundary := self._delimit(limit)) is not None:
                     self._held.append(boundary)
+            if (
+                self.undecided_run_from is None
+                and not self.item_limit_reached
+                and (
+                    after is None
+                    or after.failure == "torn_tail"
+                    or len(self._input) < failed.end + RESYNC_MAX
+                )
+            ):
+                # A prefix file can already decide this scan. Its forward listing
+                # must wait for the full run, including an item that G witnessed.
+                self.undecided_run_from = (
+                    failed.offset if witness_for is None else witness_for
+                )
         if self._count == self._limit:
             return None
 
@@ -485,6 +503,28 @@ def _read_frame(
     return frame, without_witness
 
 
+def _frame_fails_framing(
+    frame: WireFrame,
+    data: bytes,
+    offset: int,
+    segment_version: int,
+    reader_version: int,
+) -> bool:
+    if frame.link.state == "broken":
+        return True
+    if not isinstance(frame.envelope, FrameError):
+        return False
+    if min(segment_version, reader_version) == 1:
+        return True
+    # P1 6.7 uses only registry-1 envelope rules to recognize lost framing.
+    # A later flag rule may have hidden a failure in a subsequent common field.
+    try:
+        _decode_frame_at(data, offset, newer=True)
+    except FrameError:
+        return True
+    return False
+
+
 def read_wire(
     data: bytes,
     *,
@@ -579,9 +619,12 @@ def read_wire(
                         segment.predecessor,
                         known,
                     )
-                    failed = (
-                        isinstance(frame.envelope, FrameError)
-                        or frame.link.state == "broken"
+                    failed = _frame_fails_framing(
+                        frame,
+                        data,
+                        boundary.offset,
+                        segment.registry_version,
+                        registry_version,
                     )
                 else:
                     try:
@@ -593,7 +636,13 @@ def read_wire(
             start = (
                 boundary.offset if segment.pending is not None else previous.offset + 1
             )
-            recovered = walk.recover(scanner, start, boundary, parity=segment.parity)
+            recovered = walk.recover(
+                scanner,
+                start,
+                boundary,
+                parity=segment.parity,
+                witness_for=previous.offset if segment.pending is not None else None,
+            )
             if isinstance(recovered, DecodedResync):
                 segment.settle_witness(kept=False)
                 failure = _damage_before(data, boundary.offset, recovered.offset)
@@ -646,4 +695,5 @@ def read_wire(
         reader_registry=registry_version,
         depth_refusal=depth_refusal,
         item_limit_reached=walk.item_limit_reached,
+        undecided_run_from=walk.undecided_run_from,
     )

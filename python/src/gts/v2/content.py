@@ -1846,6 +1846,7 @@ def _fold_content(
     if arrival is not None:
         arrival.segments = wire.segments
         arrival.item_limit_reached = wire.item_limit_reached
+        arrival.undecided_run_from = wire.undecided_run_from
     lineages = check_lineages(wire.segments)
     formed = FormedBudget(capacity.formed_bytes_per_read)
     blob_read = BlobRead(capacity.rebuilt_bytes_per_read, whole=not forward)
