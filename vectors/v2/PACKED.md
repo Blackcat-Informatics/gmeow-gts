@@ -53,3 +53,29 @@
 | `P8/p8-members-layout-missing.clear-between.result.bin` | 16777630 | 1761 | `b0f75d1a208a7b55f99a1bfa2b1d5783718447cbca04d5c0e093b2bb7b788628` |
 | `P8/p8-members-layout-pass.result.bin` | 19200392 | 1934 | `84fac17bdbf0f37c7a9a47c5b1ae1995c5f27d0e26530bd9551750fa793b8f27` |
 | `PF-stream/stream-concat-two.json` | 1206402 | 73720 | `685ff3b8f5d5231932a6940ce74a852504ba0feeff4e66cb752d4fa891fd1ed2` |
+
+## PF-stream patches
+
+The four files below are stored as Zstandard patches against the same `PF-stream/stream-pass.bin` from
+[the release archive](ABSENT.md). The digest and byte length in the table apply to the expanded file.
+After extracting the base, run these commands from `vectors/v2` to check it and reconstruct each input.
+
+```sh
+(
+  set -eu
+  base=PF-stream/stream-pass.bin
+  awk -v path="$base" '$2 == path' SHA256SUMS | sha256sum --check -
+  for patch in PF-stream/*.bin.patch.zst; do
+    input=${patch%.patch.zst}
+    zstd -d --patch-from="$base" "$patch" -o "$input"
+    awk -v path="$input" '$2 == path' SHA256SUMS | sha256sum --check -
+  done
+)
+```
+
+| file | bytes | bytes as stored | SHA-256 |
+|---|---:|---:|---|
+| `PF-stream/stream-interval-bad-commit.bin` | 12568601 | 675239 | `10dd20ac3bdf711174aaa5291ffd83b9b0d5a2a77d5c1e81a007407719f1d8f2` |
+| `PF-stream/stream-no-parity.bin` | 12006971 | 1047 | `5519365759637d382585baa3af1136bec080cef2e31e4d7d1008ef38d577d260` |
+| `PF-stream/stream-parity-damaged.bin` | 12568601 | 1080 | `58151c7caf93cb83d98dc1687f6d761942eba37e2834bf0c8441c0e1d43034d2` |
+| `PF-stream/stream-parity-missing.bin` | 12287788 | 1061 | `e623a44e3e5f5663a822b375c7985eea64e765329aaf9ce6c4a51112b3484951` |
