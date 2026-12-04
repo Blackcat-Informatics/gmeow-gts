@@ -11,12 +11,12 @@ from ._parity_repair import _Patch
 from ._parity_verify import SegmentParity, check_parity
 from .frame import (
     _PARITY,
-    _REGISTRY_2_LAST_FRAME_TYPE,
-    _REGISTRY_3_LAST_FRAME_TYPE,
+    _SEALED,
     Frame,
     FrameError,
     _decode_frame_at,
     _frame_field_offsets,
+    _known_frame_types,
 )
 from .framing import (
     NESTING_LIMIT,
@@ -96,6 +96,8 @@ class WireFrame:
     link: FrameLink
     payload: PayloadCheck
     detached: bool = False
+    # P8 4.3 attributes even a refused envelope to a readable key index.
+    sealed_key_index: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,7 +426,7 @@ def _read_frame(
     segment: _Segment,
     offset: int,
     predecessor: bytes,
-    known: int | None,
+    known: int,
 ) -> tuple[WireFrame, FrameLink]:
     starts = _frame_field_offsets(data, offset)
     fields = _inspect_frame_link(data, offset, starts)
@@ -462,6 +464,14 @@ def _read_frame(
         budget.segment_version = segment.registry_version
         payload = budget.check(decoded)
         frame_type = decoded.frame_type
+    key_index = None
+    if frame_type == _SEALED and newer and known >= _SEALED:
+        content = _Decoder(data, starts[3], FrameError)
+        try:
+            if content.array():
+                key_index = content.uint()
+        except FrameError:
+            pass  # P8 8.3: an unreadable key index leaves the frame unattributed.
     frame = WireFrame(
         len(segment.items),
         frame_type,
@@ -470,6 +480,7 @@ def _read_frame(
         link,
         payload,
         detached=not fields.transparent and predecessor != segment.head,
+        sealed_key_index=key_index,
     )
     return frame, without_witness
 
@@ -524,9 +535,7 @@ def read_wire(
 
     segments: list[WireSegment] = []
     # A reader of registry version 2 knows the frame types above version 1 (P1 2.7).
-    known = _REGISTRY_2_LAST_FRAME_TYPE if registry_version > 1 else None
-    if registry_version >= 3:
-        known = _REGISTRY_3_LAST_FRAME_TYPE
+    known = _known_frame_types(registry_version)
     repairs: list[_Patch] = []
 
     def record_segment(complete: WireSegment) -> None:

@@ -48,6 +48,7 @@ _CAPACITY_FIELDS = (
 _VECTORS = (
     "p8-16.5-mutations",
     "p8-aead",
+    "p8-flags",
     "p8-audiences",
     "p8-audiences-suppress",
     "p8-commitment",

@@ -102,7 +102,6 @@ from .sealed import (
     SegmentOpening,
     ValidatedSealing,
     begin_opening,
-    sealed_key_index,
     validate_sealing_input,
 )
 from .sealed_members import FrameView, judge_member_indexes
@@ -605,7 +604,7 @@ def _judge_member_indexes(
                 frame_ordinal,
                 frame.transparent,
                 sealed=frame.frame_type == _SEALED_FRAME,
-                key_index=sealed_key_index(frame),
+                key_index=frame.sealed_key_index,
                 resolved=resolved,
                 is_pack=is_pack,
                 pack_units=pack_units,

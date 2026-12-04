@@ -302,20 +302,6 @@ def _padme(length: int) -> int:
     return -(-length // quantum) * quantum
 
 
-def sealed_key_index(frame: WireFrame) -> int | None:
-    """
-    Return the `key_index` of a sealed frame, read from its envelope alone (P8 6.1).
-    """
-    envelope = frame.envelope
-    if frame.frame_type != SEALED_FRAME or not isinstance(envelope, Frame):
-        return None
-    decoder = _Decoder(envelope.content, 0, WireError)
-    try:
-        return decoder.uint() if decoder.array() else None
-    except WireError:
-        return None
-
-
 def _uint(value: object) -> bool:
     return type(value) is int and value >= 0
 
@@ -413,8 +399,6 @@ def _judge_keys(
     envelope = frame.envelope
     if not isinstance(envelope, Frame) or frame.link.state == "broken":
         return None
-    if frame.transparent or envelope.critical:  # P8-6
-        return _refused("forbidden_combination")
     if frame.payload.state != "verified" or frame.payload.decoded is None:
         return None
     if envelope.storage is not None:  # P8-12
@@ -442,7 +426,7 @@ def _judge_keys(
     # frame earlier in the segment is under it.
     if len(keys) != 1 or index in sealed_indexes:
         return _refused("unordered_or_repeated")
-    if following is None or sealed_key_index(following) != index:
+    if following is None or following.sealed_key_index != index:
         return _KeysVerdict(reason="unordered_or_repeated", needs_following=True)
     key_id, cipher, context = keys[0]
     admitted, reasons = _judge_recipients(rows, key_id, key_indexes, sealed_indexes)
@@ -462,7 +446,7 @@ def _under_each_entry(frames: tuple[WireFrame, ...]) -> dict[int, tuple[int, int
     """
     under: dict[int, tuple[int, int]] = {}
     for frame in frames:
-        index = sealed_key_index(frame)
+        index = frame.sealed_key_index
         if index is None:
             continue
         first, count = under.get(index, (frame.position, 0))
@@ -545,7 +529,7 @@ class SegmentOpening:
             return
         if frame.frame_type != SEALED_FRAME:
             return
-        index = sealed_key_index(frame)
+        index = frame.sealed_key_index
         if index is not None:
             self.sealed_indexes.add(index)
         if frame.transparent or frame.link.state == "broken":
