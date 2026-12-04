@@ -10,6 +10,9 @@ import java.io.OutputStream
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 
+/** A validated UTF-8 field carried as CBOR text. */
+internal class Utf8Field(val octets: ByteKey)
+
 /**
  * The deterministic encoding of the typed results (P1). A value is an unsigned or signed integer
  * (`ULong`, `Long`, `Int`, `BigInteger`), a `Boolean`, a [ByteArray], a `String` or a `List` of
@@ -61,10 +64,8 @@ object CborOut {
             is Long -> signed(out, value)
             is BigInteger ->
                 if (value.signum() >= 0) head(out, 0, value.toLong().toULong()) else head(out, 1, (-1L - value.toLong()).toULong())
-            is WireBytes -> {
-                head(out, 2, value.size.toULong())
-                if (out is EncodedBytes) out.append(value) else value.forEachChunk(0, value.size, out::write)
-            }
+            is WireBytes -> writeString(out, 2, value)
+            is Utf8Field -> writeString(out, 3, value.octets.view)
             is ByteArray -> {
                 head(out, 2, value.size.toULong())
                 out.write(value)
@@ -80,6 +81,11 @@ object CborOut {
             }
             else -> throw IllegalArgumentException("not a typed result value: ${value?.javaClass}")
         }
+    }
+
+    private fun writeString(out: OutputStream, major: Int, value: WireBytes) {
+        head(out, major, value.size.toULong())
+        if (out is EncodedBytes) out.append(value) else value.forEachChunk(0, value.size, out::write)
     }
 
     private fun signed(out: OutputStream, value: Long) {

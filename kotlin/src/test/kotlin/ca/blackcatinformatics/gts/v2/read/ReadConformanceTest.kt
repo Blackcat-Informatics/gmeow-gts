@@ -505,6 +505,26 @@ class ReadConformanceTest {
     }
 
     @Test
+    fun raisedFrameCapacityReadsAWideIriAsPredicateAndLiteralDatatype() {
+        val repeated = ByteArray(1 shl 18) { 'a'.code.toByte() }
+        val iri = WireBytes.of(listOf("urn:".encodeToByteArray()) + List(8192) { repeated })
+        val writer = V2SegmentWriter(profile = 5)
+        val subject = encodeTerms(listOf(IriTerm("urn:s".encodeToByteArray())))
+        writer.append(1, CborOut.encode(subject.content), subject.payload)
+        val data = encodeTerms(listOf(IriTerm(ByteKey(iri))), idBase = 1uL)
+        val (predicate, head) = physicalFrame(writer.head, 1, data.content, data.payloadView, hex("8d002c32a5c80cc41448b229a3e65d5933454fd03f77e92d488e716739c0b077"))
+        val literal = encodeTerms(listOf(LiteralTerm(InlineText("x".encodeToByteArray()), datatype = 1)), idBase = 2uL)
+        val (obj, next) = physicalFrame(head, 1, literal.content, literal.payloadView, payloadDigest(literal.payload))
+        val row = encodeRows(listOf(QuadRow(0, 1, 2)))
+        val (quads, _) = physicalFrame(next, 2, row.content, WireBytes.of(row.payload), payloadDigest(row.payload))
+        val file = WireBytes.join(listOf(WireBytes.of(writer.toBytes()), predicate, obj, quads))
+        val capacity = ContentCapacity(storedBytesPerFrame = data.payloadView.size.toULong(), decodedBytesPerFrame = data.payloadView.size.toULong())
+        val result = assertIs<TypedRead.Completed>(readTyped(file, capacity, ReadInputs(profiles = listOf(5uL to 11uL)))).file
+        assertEquals(List(4) { FoldedFrame }, result.segments.single().frames.map { it.result.fold })
+        assertContentEquals(hex("5b6025b70e1d09e51c5b61c6efb8718c6204b1ad8756acde9eae90a9aacebb8e"), result.contentDigest?.bytes)
+    }
+
+    @Test
     fun raisedFrameCapacityAdmitsInlineOctetsAcrossTheArrayBoundary() {
         val length = 1L shl 31
         val unit = ByteArray(1 shl 18) { 0xab.toByte() }

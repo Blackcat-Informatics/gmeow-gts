@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
 import java.math.BigInteger
 
@@ -57,12 +58,15 @@ class InlineText(val text: ByteKey) : Lexical {
 /** A term as stored on the wire. Term ids inside a term are `Int` and are cut as [clampTermId] describes. */
 sealed interface WireTerm
 
-class IriTerm(val text: ByteArray) : WireTerm {
-    override fun equals(other: Any?): Boolean = other is IriTerm && text.contentEquals(other.text)
+class IriTerm(val octets: ByteKey) : WireTerm {
+    constructor(text: ByteArray) : this(ByteKey(text))
+    val text: ByteArray get() = octets.bytes
 
-    override fun hashCode(): Int = text.contentHashCode()
+    override fun equals(other: Any?): Boolean = other is IriTerm && octets == other.octets
 
-    override fun toString(): String = "IriTerm(${text.size} bytes)"
+    override fun hashCode(): Int = octets.hashCode()
+
+    override fun toString(): String = "IriTerm(${octets.size} bytes)"
 }
 
 data class LiteralTerm(
@@ -365,7 +369,7 @@ private fun readBlock(decoder: Decoder, registryVersion: ULong): Block {
     if (kind == 1 || kind == 2) {
         val front = FrontCoding(readArray(decoder) { decoder.uint() }, readArray(decoder) { decoder.uint() }, decoder.byteView())
         val counts = listOf(front.prefixes.size, front.lengths.size)
-        if (kind == 1) return Block(kind, offset, counts, { texts, _ -> texts.map { IriTerm(it.toByteArray()) } }, front)
+        if (kind == 1) return Block(kind, offset, counts, { texts, _ -> texts.map { IriTerm(ByteKey(it)) } }, front)
         val forms = readForms(decoder, registryVersion)
         return Block(
             kind,
@@ -549,7 +553,7 @@ private fun encodeBlock(
     languages: MutableMap<String, Int>,
 ): List<Any> {
     when (kind) {
-        1 -> return listOf(kind) + encodeFront(terms.filterIsInstance<IriTerm>().map { WireBytes.of(it.text) }, restart)
+        1 -> return listOf(kind) + encodeFront(terms.filterIsInstance<IriTerm>().map { it.octets.view }, restart)
         2, 5 -> {
             val literals = terms.filterIsInstance<LiteralTerm>()
             val encoded =
@@ -579,9 +583,11 @@ private fun encodeBlock(
 }
 
 /** A terms content record and its payload. */
-class EncodedTerms(val content: List<Any>, val payloadView: WireBytes) {
-    constructor(content: List<Any>, payload: ByteArray) : this(content, WireBytes.of(payload))
-    val payload: ByteArray get() = payloadView.toByteArray()
+class EncodedTerms private constructor(val content: List<Any>, private val body: ByteString) {
+    constructor(content: List<Any>, payloadView: WireBytes) : this(content, ByteString(payloadView))
+    constructor(content: List<Any>, payload: ByteArray) : this(content, ByteString(payload))
+    val payloadView: WireBytes get() = body.view
+    val payload: ByteArray get() = body.bytes
 }
 
 /** Returns a terms content record and payload in arrival order. Supply the earlier datatype and triple IDs from the same segment. */

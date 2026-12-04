@@ -65,33 +65,8 @@ internal fun EncodedBytes.octets(value: ByteKey) {
     append(value.view)
 }
 
-/** Deterministic CBOR heads use exactly the same argument widths in each major type. */
-private fun majorHead(major: Int, length: Long): ByteArray = CborOut.encode(length).also {
-    it[0] = (it[0].toInt() or (major shl 5)).toByte()
-}
-
-internal fun cborSequence(values: List<WireBytes>): WireBytes {
-    val out = EncodedBytes()
-    out.write(majorHead(4, values.size.toLong()))
-    for (value in values) {
-        out.write(majorHead(2, value.size))
-        out.append(value)
-    }
-    return out.finish()
-}
+internal fun cborSequence(values: List<WireBytes>): WireBytes = CborOut.encodeView(values)
 
 /** Wraps the deterministic literal record in the L1 nested source byte string. */
-internal fun literalSource(lexical: ByteKey, form: Int, suffix: String): WireBytes {
-    val record = EncodedBytes()
-    record.write(majorHead(4, 4))
-    record.write(2)
-    record.write(majorHead(3, lexical.size))
-    record.append(lexical.view)
-    record.write(form)
-    record.write(CborOut.encode(suffix))
-    val body = record.finish()
-    val out = EncodedBytes()
-    out.write(majorHead(2, body.size))
-    out.append(body)
-    return out.finish()
-}
+internal fun literalSource(lexical: ByteKey, form: Int, suffix: ByteKey): WireBytes =
+    CborOut.encodeView(CborOut.encodeView(listOf(2, Utf8Field(lexical), form, Utf8Field(suffix))))
