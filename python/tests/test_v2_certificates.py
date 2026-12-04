@@ -131,11 +131,11 @@ def test_tied_node_cell_can_have_nonattaining_children() -> None:
 
 
 def test_certificate_operations_accept_nesting_beyond_the_recursion_limit() -> None:
-    a = Call((b"a",), ((0, b"a"),), (), b"a", 0, 0)
-    b = Call((b"b",), ((0, b"b"),), (), b"b", 0, 0)
+    a = Call((b"a",), ((0, b"a"),), (), 0, 0, 0)
+    b = Call((b"b",), ((0, b"b"),), (), 1, 0, 0)
     for _ in range(1200):
-        a = Call((b"a",), (), (a,), b"a", 0, 0)
-        b = Call((b"b",), (), (b,), b"b", 0, 0)
+        a = Call((b"a",), (), (a,), 0, 0, 0)
+        b = Call((b"b",), (), (b,), 1, 0, 0)
     assert compare_certificates(a, b) < 0
     assert b"".join(a.certificate_chunks()).endswith(b"a" + bytes(8))
 

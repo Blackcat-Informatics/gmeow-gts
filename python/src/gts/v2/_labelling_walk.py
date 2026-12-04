@@ -4,22 +4,24 @@
 
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass, replace
-from functools import cmp_to_key
-from itertools import pairwise
 
 from ._certificates import (
     Call,
     ComponentCertificate,
-    _compare_nested,
     _Search,
     _singletons,
-    _smallest_source,
     certified_component,
     compare_certificates,
     drive_calls,
     order_components,
 )
-from ._labelling_charges import debit_completion, debit_fixing, line_units
+from ._labelling_charges import (
+    align,
+    complete_children,
+    debit_certificate,
+    debit_fixing,
+    line_units,
+)
 from ._labelling_structure import Failure, PreparedInput
 from ._twins import TwinClasses
 from .budget import blocks
@@ -70,17 +72,6 @@ class _Walked:
 type _WalkStep = Generator[RefinedComponent, _Walked, _Walked]
 
 
-def _align(first: Call, second: Call) -> _Permutation:
-    """Map the nodes of one certificate to the other's nodes at equal positions."""
-    return {
-        left: right
-        for left, right in zip(
-            first.ordered_nodes(), second.ordered_nodes(), strict=True
-        )
-        if left != right
-    }
-
-
 def _join_map(
     moved: _Permutation, target: frozenset[bytes], orbits: TwinClasses, known: list
 ) -> None:
@@ -100,7 +91,7 @@ class _ComponentWalk:
         # The work budget of the read, when the walk is one of its passes.
         self.meter = meter
         # The search-free run has its own classes.
-        self.twins = TwinClasses()
+        self.twins = TwinClasses(search.source._ranks)
 
     def run(self) -> _Walked:
         self.budget.charge(self.search.top.start_units)
@@ -109,12 +100,14 @@ class _ComponentWalk:
 
     def _call(self, component: RefinedComponent) -> _WalkStep:
         fixed = _singletons(component)
-        smallest = _smallest_source(component)
+        smallest = self.search.smallest_source(component)
         if fixed:
             result = yield from self._fix(component, fixed, smallest, 0, None, ())
             assert result is not None
             return result
-        target = tuple(sorted(component.node_cells[0]))
+        target = tuple(
+            sorted(component.node_cells[0], key=self.search.source._ranks.__getitem__)
+        )
         return (yield from self._branch(component, target, smallest))
 
     def _branch(
@@ -125,7 +118,7 @@ class _ComponentWalk:
         witness_limit = max((1 << 22) // len(free), 8)
         witnesses: list[Call] = []
         known: list[_Permutation] = []
-        orbits = TwinClasses()
+        orbits = TwinClasses(self.search.source._ranks)
         best: _Walked | None = None
         # The explored children whose certificate equals the best so far.
         tied: list[bytes] = []
@@ -133,13 +126,7 @@ class _ComponentWalk:
             # An orbit representative is always its least source identifier.
             if orbits.representative(vertex) != vertex:
                 continue
-            child = individualize(
-                self.search.source,
-                component,
-                self.search.positions,
-                vertex,
-                self.meter,
-            )
+            child = individualize(component, vertex, self.meter)
             self.budget.charge(child.refinement_units)
             result = yield from self._fix(
                 child,
@@ -164,7 +151,7 @@ class _ComponentWalk:
                 if self.meter is not None:
                     self.meter.debit("map_check", line_units(self.search, component))
                 self._add_maps(
-                    (_align(previous, result.call),), free, target_nodes, orbits, known
+                    (align(previous, result.call),), free, target_nodes, orbits, known
                 )
             elif len(witnesses) < witness_limit:
                 witnesses.append(result.call)
@@ -200,10 +187,10 @@ class _ComponentWalk:
         best: Call | None,
         first_target: tuple[bytes, ...],
     ) -> Generator[RefinedComponent, _Walked, _Walked | None]:
+        free = 0
+        if self.meter is not None:
+            free = debit_fixing(self.search, self.meter, component, fixed)
         with self.search._positioned(fixed):
-            free = 0
-            if self.meter is not None:
-                free = debit_fixing(self.search, self.meter, component, fixed)
             entries, fix_units = self.search._entries(component, fixed)
             entry_units = sum(1 + (len(encoded) + 7) // 8 for _, encoded in entries)
             if best is not None and (len(fixed), entries) > best.prefix():
@@ -219,26 +206,25 @@ class _ComponentWalk:
             for child in remainder:
                 result = yield child
                 nested.append(result)
-            weight = 0
-            if self.meter is not None:
-                weight = debit_completion(
-                    self.search,
-                    self.meter,
-                    component,
-                    entries,
-                    [item.call for item in nested],
-                )
-            nested.sort(key=cmp_to_key(lambda a, b: _compare_nested(a.call, b.call)))
+            exchanges = complete_children(
+                self.search, self.meter, component, nested, lambda child: child.call
+            )
+            weight = (
+                debit_certificate(self.meter, entries, [item.call for item in nested])
+                if self.meter is not None
+                else 0
+            )
             call = Call(
                 fixed,
                 entries,
                 tuple(item.call for item in nested),
-                smallest,
+                self.search.source._ranks[smallest],
                 refinement_units,
                 fix_units + split_units,
                 weight=weight,
             )
-            return _Walked(call, self._carried(nested, component))
+            inherited = (m for child in nested for m in child.maps)
+            return _Walked(call, (*inherited, *exchanges))
 
     def _test_twins(self, target: tuple[bytes, ...]) -> None:
         first = target[0]
@@ -260,23 +246,6 @@ class _ComponentWalk:
         for vertex in target:
             root = self.twins.representative(vertex)
             orbits.join(representatives.setdefault(root, vertex), vertex)
-
-    def _carried(
-        self, nested: list[_Walked], component: RefinedComponent
-    ) -> tuple[_Permutation, ...]:
-        maps = [permutation for item in nested for permutation in item.maps]
-        for left, right in pairwise(nested):
-            if compare_certificates(left.call, right.call) == 0:
-                exchange = _align(left.call, right.call)
-                reverse = {image: node for node, image in exchange.items()}
-                moved = exchange | reverse
-                # The check of this EXCHANGE map is debited once, by
-                # `debit_completion` (L1 8.6 item 11, `equal * line_units`); the
-                # check itself charges nothing here. The maps that the nested calls
-                # carry are not checked again.
-                if self.search.permutation_index().preserves(moved):
-                    maps.append(moved)
-        return tuple(maps)
 
     def _add_maps(
         self,
@@ -328,7 +297,7 @@ def walk(
     budget.charge(prepared.split_units)
     completed = []
     for search, dimensions, diagnostic in searches:
-        budget.source = _smallest_source(search.top)
+        budget.source = search.smallest_source(search.top)
         budget.nodes = dimensions.blank_nodes
         result = _ComponentWalk(search, budget).run()
         completed.append((search, dimensions, diagnostic, result.call))
