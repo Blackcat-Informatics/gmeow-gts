@@ -180,7 +180,11 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 		r.signatures = ForbiddenCombination
 	}
 	tailReason := firstReason(r.content, r.length, r.digest, r.storage, r.payload, r.id)
+	// P1-100 uses the common framing grammar even when the declared reader
+	// rejects a P8 flag or an unassigned algorithm.
 	f.framingFailed = firstReason(r.kind, r.critical, r.transparent, tailReason, r.signatures) != ""
+	// An unassigned algorithm can be the first invalid field for this reader
+	// even when later bytes also violate the common list grammar.
 	if segment <= reader && sawUnassigned {
 		r.signatures = UnregisteredValue
 		f.signaturesTyped = false
