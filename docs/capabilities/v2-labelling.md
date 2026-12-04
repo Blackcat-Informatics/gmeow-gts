@@ -53,7 +53,7 @@ Two disconnected three-cycles have two top components of equal identity. Each co
 
 ## Constraints
 
-- An empty input has no L1 observation points. Its canonical sequence is empty even when cancellation is already signalled.
+- The metered call observes cancellation at stage entry, including for an empty input. An empty input spends zero labelling credit and returns an empty canonical sequence when it proceeds.
 <!-- raf:tested-by gmeow_gts::v2::labelling::run::tests::the_empty_input_has_no_positions_and_no_lines -->
 
 - Term sizes saturate one above the largest representable width.

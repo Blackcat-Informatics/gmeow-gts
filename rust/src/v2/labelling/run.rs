@@ -93,7 +93,7 @@ pub fn label(input: &Input, limit: u64) -> Result<Labelling, LabellingError> {
 /// # Errors
 ///
 /// Returns [`LabellingError::Stopped`] when the credit cannot cover a debit or the caller's signal
-/// is observed at one. The walk limit and result-path width refusals are the same as for [`label`].
+/// is observed at stage entry or before a debit. The walk limit and result-path width refusals are the same as for [`label`].
 /// Returns [`LabellingError::Invariant`] when an internal state that the algorithm rules out is reached.
 pub fn label_metered(
     input: &Input,
@@ -101,6 +101,7 @@ pub fn label_metered(
     stage: LabellingStage,
     walk_limit: u64,
 ) -> Result<Labelling, LabellingError> {
+    budget.boundary()?;
     let mut meter = BudgetMeter::new(budget, stage);
     run_labelling(input, walk_limit, &mut meter)
 }
@@ -381,7 +382,13 @@ mod tests {
     #[test]
     fn the_empty_input_has_no_positions_and_no_lines() -> Result<(), LabellingError> {
         let input = Input::new(TermPool::new(), &[]).map_err(LabellingError::Refused)?;
-        let mut budget = WorkBudget::new(0, 0, Some(&|| true));
+        let mut cancelled = WorkBudget::new(0, 0, Some(&|| true));
+        assert!(matches!(
+            label_metered(&input, &mut cancelled, LabellingStage::FileFold, u64::MAX),
+            Err(LabellingError::Stopped(ReadStopped::Cancelled))
+        ));
+
+        let mut budget = WorkBudget::new(0, 0, None);
         let labelling = label_metered(&input, &mut budget, LabellingStage::FileFold, u64::MAX)?;
         assert!(labelling.nodes.is_empty());
         assert_eq!(labelling.encodings, Vec::<Vec<u8>>::new());
