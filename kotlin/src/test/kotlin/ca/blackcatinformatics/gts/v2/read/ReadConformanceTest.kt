@@ -680,6 +680,11 @@ class ReadConformanceTest {
     }
 
     @Test
+    fun forwardRecoveryMatchesTheRecordedKeptPrefixBounds() {
+        for (index in 0..1) assertEquals(null, judge("P7/resync-stream-prefix-bound.json#$index"))
+    }
+
+    @Test
     fun matchesEveryRecordedProfileRead() {
         val part = System.getenv("READ_CONFORMANCE_PART").orEmpty()
         val override = System.getenv("READ_CONFORMANCE_MANIFEST").orEmpty()
