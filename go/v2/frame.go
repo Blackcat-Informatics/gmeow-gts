@@ -120,7 +120,8 @@ func (f *frameFields) readIdentity(v *itemValues) identityReasons {
 	return r
 }
 
-func decodeFrame(item []byte, newer bool, reader, signatureLimit uint64) frameFields {
+func decodeFrame(item []byte, segment, reader, signatureLimit uint64) frameFields {
+	newer := segment > 1
 	var f frameFields
 	v := itemValues{remaining: item[2:]}
 	r := f.readIdentity(&v)
@@ -151,16 +152,24 @@ func decodeFrame(item []byte, newer bool, reader, signatureLimit uint64) frameFi
 	identifierReason := checkDigest(identifier)
 	signatures := v.remaining
 	f.signaturesSize = len(signatures)
-	records, signatureReason := decodeSignatures(signatures, newer, !f.Transparent && uint64(f.signaturesSize) <= signatureLimit)
-	f.records = records
+	list := signatureList{newer: newer}
+	f.records = list.decode(signatures, !f.Transparent && uint64(f.signaturesSize) <= signatureLimit)
+	signatureReason := list.verdict()
 	f.signaturesTyped = signatureReason == ""
 	if signatureReason == "" && f.Type == parityType && signatures[0] != 0x80 {
 		signatureReason = ForbiddenCombination
 	}
-	tailReason := firstReason(r.content, r.length, r.digest, storageReason, payloadReason, identifierReason, signatureReason)
+	tailReason := firstReason(r.content, r.length, r.digest, storageReason, payloadReason, identifierReason)
 	// P1-100 judges loss of framing with registry 1. The declared reader
 	// still reports P8-6 at the flag's place in the envelope.
-	f.framingFailed = firstReason(r.kind, r.critical, r.transparent, tailReason) != ""
+	f.framingFailed = firstReason(r.kind, r.critical, r.transparent, tailReason, signatureReason) != ""
+	// A higher algorithm can pass the registry 1 framing test but be the
+	// first invalid field for this reader, even if later list bytes also fail.
+	if segment <= reader && list.sawUnassigned {
+		signatureReason = UnregisteredValue
+		f.signaturesTyped = false
+		f.records = nil
+	}
 	if newer && reader >= 2 && (f.Type == keysType || f.Type == sealedType) {
 		if r.critical == "" && f.Critical != (f.Type == sealedType) {
 			r.critical = ForbiddenCombination
@@ -169,7 +178,7 @@ func decodeFrame(item []byte, newer bool, reader, signatureLimit uint64) frameFi
 			r.transparent = ForbiddenCombination
 		}
 	}
-	f.Malformed = firstReason(r.kind, r.critical, r.transparent, tailReason)
+	f.Malformed = firstReason(r.kind, r.critical, r.transparent, tailReason, signatureReason)
 	if f.Malformed == "" {
 		f.Malformed = checkPayloadLength(f.Type, f.DecodedLength)
 	}
