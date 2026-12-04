@@ -11,7 +11,7 @@ import cbor2
 from gts.v2.access import Access
 from gts.v2.content import ContentCapacity
 from gts.v2.read_result import ReadDeclaration
-from gts.v2.stream import item_boundaries, stream_point
+from gts.v2.stream import StreamPoint, item_boundaries, stream_point
 
 _VECTORS = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P7"
 
@@ -41,3 +41,24 @@ def test_a_stream_point_after_an_opaque_item_equals_its_recorded_result() -> Non
     )
     digest = hashlib.sha256(cbor2.dumps(got.read_result, canonical=True))
     assert digest.hexdigest() == point["result_sha256"]
+
+
+def test_the_item_limit_keeps_the_arrivals_at_the_last_complete_boundary() -> None:
+    (case,) = json.loads((_VECTORS / "stream-items-limit.json").read_text())["cases"]
+    raw = (_VECTORS / case["input_file"]).read_bytes()
+    capacity = ContentCapacity(
+        **{k: v for k, v in case["capacity"].items() if k != "access"},
+        access=Access.FORWARD,
+    )
+    readers, registry, *_ = cbor2.loads(bytes.fromhex(case["read_result"]))
+    declaration = ReadDeclaration(readers=readers, registry_version=registry)
+    for point in (p for p in case["stream_points"] if p["at"] == len(raw)):
+        got = stream_point(
+            raw,
+            point["at"],
+            end=point["end"],
+            capacity=capacity,
+            declaration=declaration,
+        )
+        assert isinstance(got, StreamPoint)
+        assert got.listing == point["listing"]

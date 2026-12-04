@@ -4,7 +4,7 @@
 
 A stream point is the value of a stream read at one input point: the `end` the caller
 declares there and the `read_result` that the access `forward` gives for the bytes the
-point names. The arrival listing (P7 3.8, THE ARRIVAL LISTING) is not built yet.
+point names and the arrival listing at the last established item boundary.
 """
 
 from __future__ import annotations
@@ -15,12 +15,12 @@ from dataclasses import dataclass
 
 from .access import Access
 from .arrival import ArrivalCollector, listing
-from .budget import BudgetRefusal, Cancelled
-from .content import ContentCapacity
+from .budget import BudgetExhausted, BudgetRefusal, Cancelled, ReadCancelled, WorkBudget
+from .content import ContentCapacity, SealingInput, _fold_content
 from .items import Item
-from .read_result import ReadDeclaration, encode_read_result, read_result
-from .reader import read_wire
-from .typed_file import CompleteVisibility, FileResult
+from .read_result import ReadDeclaration, _admit_declaration, _encode_admitted_result
+from .reader import WireRead, read_wire
+from .typed_file import CompleteVisibility, FileResult, file_result
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +35,13 @@ class StreamPoint:
     listing: list[list[object]]
 
 
-def item_boundaries(data: bytes, capacity: ContentCapacity) -> tuple[int, ...]:
+def item_boundaries(
+    data: bytes,
+    capacity: ContentCapacity,
+    *,
+    registry_version: int = 2,
+    first_and_second: bool = True,
+) -> tuple[int, ...]:
     """Return the ends of the complete items of ``data``, ascending.
 
     The item boundary `0` is not included. The ends are read from the wire walk of the
@@ -48,13 +54,22 @@ def item_boundaries(data: bytes, capacity: ContentCapacity) -> tuple[int, ...]:
         stored_bytes_per_frame=capacity.stored_bytes_per_frame,
         decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
         decoded_bytes_per_read=capacity.decoded_bytes_per_read,
+        registry_version=registry_version,
+        first_and_second=first_and_second,
     )
+    return _item_ends(wire)
+
+
+def _item_ends(wire: WireRead) -> tuple[int, ...]:
     ends = {
         item.end
         for segment in wire.segments
         for item in segment.items
         if isinstance(item, Item)
     }
+    first = wire.opening.first_item
+    if first is not None and first.failure is None:
+        ends.add(first.end)
     return tuple(sorted(ends))
 
 
@@ -66,11 +81,14 @@ def stream_point(
     capacity: ContentCapacity,
     declaration: ReadDeclaration,
     boundaries: Sequence[int] | None = None,
+    budget: WorkBudget | None = None,
+    sealing_input: SealingInput | None = None,
 ) -> StreamPoint | BudgetRefusal | Cancelled:
     """Return the stream point of ``data`` at the input point ``at`` (P7 3.8).
 
     With ``end`` true the result is the access `forward` read of the first ``at``
-    bytes as a file. With ``end`` false it is the read of the first `b` bytes, where
+    bytes as a file. While an item is in flight with ``end`` false the result is
+    the read of the first `b` bytes, where
     `b` is the last item boundary at or before ``at``; when `b` is `0` the result is
     the file with no segment and no finding. The listing is the arrival listing at `b`
     whatever `end` is. A refused debit or an observed cancellation is returned as the
@@ -83,26 +101,51 @@ def stream_point(
         raise ValueError("the input point is outside the input")
     if capacity.access is not Access.FORWARD:
         raise ValueError("a stream point is a read with the access forward")
-    ends = item_boundaries(data, capacity) if boundaries is None else boundaries
-    index = bisect.bisect_right(ends, at) - 1
-    boundary = ends[index] if index >= 0 else 0
-    if not end and boundary == 0:
-        empty = FileResult((), (), None, CompleteVisibility(0), "no_commit", 0)
-        return StreamPoint(False, encode_read_result(declaration, capacity, empty), [])
-    collector = ArrivalCollector(data=data[:boundary])
-    # An end-false point reads the bytes before its boundary, the input of the listing.
-    # An end-true point reads the bytes before the point; its listing is read separately
-    # at the boundary.
-    if end:
-        record = read_result(data[:at], capacity, declaration)
-    else:
-        record = read_result(data[:boundary], capacity, declaration, arrival=collector)
-    if isinstance(record, BudgetRefusal | Cancelled):
-        return record
-    if boundary == 0:
-        return StreamPoint(end, record, [])
-    if end:
-        arrived = read_result(data[:boundary], capacity, declaration, arrival=collector)
-        if isinstance(arrived, BudgetRefusal | Cancelled):
-            return arrived
-    return StreamPoint(end, record, listing(collector))
+    try:
+        admitted = _admit_declaration(
+            declaration,
+            capacity,
+            budget=budget,
+            sealing_input=sealing_input,
+        )
+        prefix = data[:at]
+        wire = admitted.wire(prefix)
+        ends = _item_ends(wire) if boundaries is None else boundaries
+        index = bisect.bisect_right(ends, at) - 1
+        boundary = ends[index] if index >= 0 else 0
+        # An impossible delimiter or an exhausted item count is already decisive
+        # even while the stream is open (P7 3.8).
+        decisive = wire.item_limit_offset is not None or (
+            wire.opening.decision == "undelimitable_input"
+            or bool(
+                wire.segments
+                and wire.segments[-1].framing_failure
+                and wire.segments[-1].framing_failure.failure == "undelimitable_input"
+            )
+        )
+        if not end and not decisive and boundary == 0:
+            empty = FileResult((), (), None, CompleteVisibility(0), "no_commit", 0)
+            admitted.budget.boundary()
+            return StreamPoint(
+                False,
+                _encode_admitted_result(
+                    declaration, capacity, admitted.verifier, empty
+                ),
+                [],
+            )
+        boundary_bytes = prefix[:boundary]
+        if not end and not decisive and boundary < at:
+            prefix = boundary_bytes
+            wire = admitted.wire(prefix)
+        collector = ArrivalCollector(data=boundary_bytes)
+        read = _fold_content(prefix, admitted, wire, collector)
+        file = file_result(read, prefix, capacity)
+        if boundary and boundary < len(prefix):
+            # Only items decided by the last completed boundary enter the listing.
+            collector.segments = admitted.wire(boundary_bytes).segments
+        record = _encode_admitted_result(declaration, capacity, admitted.verifier, file)
+        return StreamPoint(end, record, listing(collector) if boundary else [])
+    except BudgetExhausted as exhausted:
+        return exhausted.refusal
+    except ReadCancelled:
+        return Cancelled()

@@ -59,7 +59,7 @@ GtsV2CanonicalTest >> canonicalOf: bytes capacity: capacity holdsEncoder: holds 
 
 { #category : #private }
 GtsV2CanonicalTest >> runCorpus [
-	"Answer { cases run. cases skipped for an absent input. failures as strings }."
+	"Answer { cases run. cases skipped for an absent input or injected read failure. failures as strings }."
 	| run skipped failures |
 	run := 0.
 	skipped := 0.
@@ -69,12 +69,13 @@ GtsV2CanonicalTest >> runCorpus [
 		cases := [ (STONJSON fromString: file contents) at: 'cases' ifAbsent: [ #() ] ] on: Error do: [ :error | #() ].
 		cases isArray ifFalse: [ cases := #() ].
 		cases do: [ :entry |
-			| recorded name path |
+			| recorded name path read |
 			recorded := (entry includesKey: 'read_result') ifTrue: [ [ self recordedCanonicalOf: entry ] on: Error do: [ :error | #() ] ] ifFalse: [ #() ].
 			recorded isEmpty ifFalse: [
 				name := file basename, ':', (entry at: 'label' ifAbsent: [ '' ]).
 				path := (entry includesKey: 'input_file') ifTrue: [ file parent / (entry at: 'input_file') ].
-				(path notNil and: [ path isFile ])
+				read := entry at: 'read' ifAbsent: [ Dictionary new ].
+				(path notNil and: [ path isFile and: [ (read includesKey: 'read_failure') not ] ])
 					ifFalse: [ skipped := skipped + 1 ]
 					ifTrue: [
 						| got |
@@ -95,7 +96,7 @@ GtsV2CanonicalTest >> testEveryClaimedSegmentOfTheCorpusHasItsRecordedCanonicalR
 	| started outcome |
 	started := Time millisecondClockValue.
 	outcome := self runCorpus.
-	('canonical corpus: ', outcome first printString, ' cases, ', outcome second printString, ' skipped for an absent input, ',
+	('canonical corpus: ', outcome first printString, ' cases, ', outcome second printString, ' skipped for an absent input or injected read failure, ',
 		(Time millisecondClockValue - started // 1000) printString, ' seconds') crTrace.
 	outcome third do: [ :failure | failure crTrace ].
 	self assert: outcome first > 150 description: 'the canonical corpus ran ', outcome first printString, ' cases'.

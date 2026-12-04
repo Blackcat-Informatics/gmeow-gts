@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,11 +24,13 @@ import gts.v2.content as content_module
 import gts.v2.sealed as sealed_module
 import gts.v2.signatures as signatures_module
 from gts.v2._conversion_output import ConversionCapacity
+from gts.v2.access import Access
 from gts.v2.budget import (
     CANCELLED_ENCODING,
     CRYPTOGRAPHIC,
     LABELLING,
     UINT_MAX,
+    BudgetExhausted,
     BudgetRefusal,
     Cancelled,
     Debit,
@@ -37,6 +40,7 @@ from gts.v2.budget import (
 )
 from gts.v2.content import ContentCapacity, ContentRead, read_content
 from gts.v2.conversion import convert
+from gts.v2.read_result import ReadDeclaration, encode_read_result, read_result
 from gts.v2.sealed import (
     RecipientKey,
     SealingInput,
@@ -44,6 +48,8 @@ from gts.v2.sealed import (
     SegmentKey,
 )
 from gts.v2.signatures import HeldKey
+from gts.v2.stream import StreamPoint, stream_point
+from gts.v2.typed_file import CompleteVisibility, FileResult
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "gen_work_budget_vectors.py"
 sys.path.insert(0, str(_SCRIPT.parent))  # the script imports its sibling helper
@@ -358,6 +364,66 @@ def test_the_key_inputs_are_charged_before_the_first_file_byte(
     )
     assert stopped == BudgetRefusal(CRYPTOGRAPHIC, 9)
     assert file_reads == []
+
+
+@pytest.mark.parametrize(
+    "entry_point", ["whole", "encode", "forward_empty", "forward_open", "forward_end"]
+)
+def test_tag_9_refuses_the_first_offered_key_before_asking_for_another_or_reading(
+    entry_point: str,
+    file_reads: list[bytes],
+) -> None:
+    def offered() -> Iterator[bytes]:
+        yield bytes(32)
+        pytest.fail("the read requested another key after its first refused debit")
+
+    declaration = ReadDeclaration(trusted_keys=offered())
+    capacity = ContentCapacity(cryptographic_units=5)
+    raw = b"\x83\x00"
+    if entry_point == "encode":
+        empty = FileResult((), (), None, CompleteVisibility(0), "no_commit", 0)
+        with pytest.raises(BudgetExhausted) as stopped:
+            encode_read_result(declaration, capacity, empty)
+        refusal = stopped.value.refusal
+    elif entry_point == "whole":
+        refusal = read_result(raw, capacity, declaration)
+    else:
+        refusal = stream_point(
+            raw,
+            0 if entry_point == "forward_empty" else 1,
+            end=entry_point == "forward_end",
+            capacity=replace(capacity, access=Access.FORWARD),
+            declaration=declaration,
+        )
+    assert refusal == BudgetRefusal(CRYPTOGRAPHIC, 9)
+    assert file_reads == []
+
+
+@pytest.mark.parametrize("end", [False, True])
+def test_forward_points_reuse_admitted_keys_and_only_read_the_offered_prefix(
+    end: bool,
+    file_reads: list[bytes],
+) -> None:
+    raw = (_CORPUS / "P7" / "stream-field-offsets.wrong-length.bin").read_bytes()
+    # The item starting at 120 is incomplete at the point. Both roles require a
+    # six-unit scan; the unknown algorithm has no identifier or verification charge.
+    key_id = bytes(32)
+    key = HeldKey(key_id, 42, b"")
+    budget = WorkBudget(UINT_MAX, 12, record=True)
+    point = stream_point(
+        raw,
+        121,
+        end=end,
+        capacity=ContentCapacity(access=Access.FORWARD, cryptographic_units=12),
+        declaration=ReadDeclaration(trusted_keys=iter([key_id]), held_keys=iter([key])),
+        budget=budget,
+    )
+    assert isinstance(point, StreamPoint)
+    assert point.read_result[5] == [[key_id], [[key_id, 42, b""]]]
+    assert budget.spent(CRYPTOGRAPHIC) == 12
+    assert file_reads and all(
+        raw.startswith(part) and len(part) <= 121 for part in file_reads
+    )
 
 
 class _Hostile(bytes):

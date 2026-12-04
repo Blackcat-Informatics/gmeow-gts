@@ -95,13 +95,14 @@ Pass P6 held-key records and trusted key identifiers to
 through `verificationInputs`, signature records through `signaturesAt:`
 by frame byte offset, and the authenticity code and authenticated frame
 count through `authenticationAt:` by segment ordinal.
-Pass a `GtsV2WorkBudget` to `typedWireFindingsHeld:trusted:work:` to meter the
-cryptographic credit of P7: the key inputs at tag 9 and each signature
-verification at tag 5. A debit the credit cannot cover signals
-`GtsV2BudgetExhausted`, and the caller's signal (`cancelledWhen:`) signals
-`GtsV2ReadCancelled`; the `encoding` of each is the `read_stopped` result. The
-labelling credit and the sealed-frame tags 1 and 2 are not metered, because
-the engine has no L1 labelling and does not open sealed frames.
+Pass a `GtsV2WorkBudget` to `GtsV2ContentRead>>work:` to meter a whole read.
+Tag 9 admits signature and sealing keys before the reader inspects the wire.
+Recipient unwraps, sealed payload openings and ordinary signature verification
+debit the cryptographic credit at tags 1, 2 and 5. Segment, file and canonical
+labelling debit the labelling credit at tags 3, 4 and 6.
+An insufficient credit signals `GtsV2BudgetExhausted`. A caller signal
+supplied through `cancelledWhen:` signals `GtsV2ReadCancelled`. Each exception's
+`encoding` returns its `read_stopped` record.
 
 `gts verify` also checks v2 commit counts and Merkle range roots for registry
 version 1. It reports each segment's committed prefix and uncommitted tail.
@@ -113,8 +114,8 @@ directories when their covered frames can be read. Graph directory comparison
 also requires written term identities for multi-row annotation frames.
 Index fold statistics and content digests require additional support.
 
-Verify Ed25519 signatures with `--key KEY_ID:PUBLIC_KEY` and composite
-ML-DSA-65 and Ed25519 signatures with `--key KEY_ID:mldsa65_ed25519:PUBLIC_KEY`.
+Verify ordinary v2 composite ML-DSA-65 and Ed25519 signatures with
+`--key KEY_ID:mldsa65_ed25519:PUBLIC_KEY`.
 Supply the GTS v2 key identifier and the raw public key in hexadecimal.
 Invalid signatures fail verification. Signatures without a held key are
 reported as unverified. Use `--trust KEY_ID` to trust a v2 key explicitly.

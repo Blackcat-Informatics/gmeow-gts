@@ -44,7 +44,7 @@ import cbor2
 
 from gen_p6_read_results import _CAPACITY_ORDER, _capacity
 from gts.v2._zstd import reference_encoder_available
-from gts.v2.content import read_content
+from gts.v2.content import _read_content_raising
 from gts.v2.read_encoding import encode_file
 from gts.v2.signatures import HeldKey
 from gts.v2.typed_file import file_result
@@ -128,12 +128,13 @@ def rebuild(folder: Path, label: str, case: dict) -> str:
         raise ValueError(f"{label}: the record's capacity differs from the case's")
     trusted, held = inputs
     raw = (folder / case["input_file"]).read_bytes()
-    read = read_content(
+    read = _read_content_raising(
         raw,
         _capacity(case),
         trusted_keys=trusted,
         held_keys=[HeldKey(*key) for key in held],
         first_and_second=readers == 2,
+        registry_version=registry_version,
         holds_reference_encoder=holds,
     )
     file = encode_file(file_result(read, raw, _capacity(case)))

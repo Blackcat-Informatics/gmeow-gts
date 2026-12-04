@@ -99,6 +99,7 @@ from .rows import DecodedRows, QuadRow, Row
 from .sealed import (
     OpenedSegment,
     SealingInput,
+    ValidatedSealing,
     open_segment,
     sealed_key_index,
     validate_sealing_input,
@@ -1731,9 +1732,55 @@ def _read_content_raising(
     ``access`` of ``capacity`` is ``sparse``, which is not implemented: no partial
     result is returned for it. The access ``forward`` runs the steps of P7 3.7.
     """
+    admitted = _admit_read(
+        capacity,
+        trusted_keys=trusted_keys,
+        held_keys=held_keys,
+        budget=budget,
+        sealing_input=sealing_input,
+        first_and_second=first_and_second,
+        holds_reference_encoder=holds_reference_encoder,
+        registry_version=registry_version,
+    )
+    return _fold_content(data, admitted, admitted.wire(data), arrival)
+
+
+@dataclass(frozen=True, slots=True)
+class _AdmittedRead:
+    capacity: ContentCapacity
+    budget: WorkBudget
+    verifier: SignatureVerifier
+    sealing: ValidatedSealing
+    first_and_second: bool
+    holds_reference_encoder: bool
+    registry_version: int
+
+    def wire(self, data: bytes) -> WireRead:
+        return read_wire(
+            data,
+            items_per_read=self.capacity.items_per_read,
+            stored_bytes_per_frame=self.capacity.stored_bytes_per_frame,
+            decoded_bytes_per_frame=self.capacity.decoded_bytes_per_frame,
+            decoded_bytes_per_read=self.capacity.decoded_bytes_per_read,
+            first_and_second=self.first_and_second,
+            registry_version=self.registry_version,
+        )
+
+
+def _admit_read(
+    capacity: ContentCapacity,
+    *,
+    trusted_keys: Iterable[bytes],
+    held_keys: Iterable[HeldKey],
+    budget: WorkBudget | None = None,
+    sealing_input: SealingInput | None = None,
+    first_and_second: bool = True,
+    holds_reference_encoder: bool = False,
+    registry_version: int = 2,
+) -> _AdmittedRead:
+    """Charge and validate caller inputs before the read inspects any file bytes."""
     if capacity.access is Access.SPARSE:
         raise NotImplementedError(_ACCESS_NOT_IMPLEMENTED[capacity.access])
-    forward = capacity.access is Access.FORWARD
     if holds_reference_encoder and not reference_encoder_available():
         raise ValueError(
             "holds_reference_encoder requires the reference encoder of P7 4.4: "
@@ -1746,17 +1793,30 @@ def _read_content_raising(
         trusted_keys=trusted_keys, held_keys=held_keys, budget=budget
     )
     sealing = validate_sealing_input(sealing_input or SealingInput(), budget)
-    failed_openings: dict[bytes, int] = {}
     budget.boundary()
-    wire = read_wire(
-        data,
-        items_per_read=capacity.items_per_read,
-        stored_bytes_per_frame=capacity.stored_bytes_per_frame,
-        decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
-        decoded_bytes_per_read=capacity.decoded_bytes_per_read,
-        first_and_second=first_and_second,
-        registry_version=registry_version,
+    return _AdmittedRead(
+        capacity,
+        budget,
+        verifier,
+        sealing,
+        first_and_second,
+        holds_reference_encoder,
+        registry_version,
     )
+
+
+def _fold_content(
+    data: bytes,
+    admitted: _AdmittedRead,
+    wire: WireRead,
+    arrival: ArrivalCollector | None = None,
+) -> ContentRead:
+    capacity, budget = admitted.capacity, admitted.budget
+    verifier, sealing = admitted.verifier, admitted.sealing
+    holds_reference_encoder = admitted.holds_reference_encoder
+    registry_version = admitted.registry_version
+    forward = capacity.access is Access.FORWARD
+    failed_openings: dict[bytes, int] = {}
     if arrival is not None:
         arrival.segments = wire.segments
     lineages = check_lineages(wire.segments)
@@ -2015,7 +2075,20 @@ def _read_content_raising(
                 length=first_item.end - first_item.offset,
             )
         )
+    if arrival is not None:
+        _collect_record_items(arrival, segments)
+        _collect_blob_items(arrival, segments, blob_segments)
     if not wire.segments or wire.item_limit_offset is not None or _depth_stopped(wire):
+        if arrival is not None and segments:
+            # A capacity stop prevents a file fold, but preserves the entries of
+            # graph frames already delivered at earlier item boundaries (P7 3.8).
+            _fold_graph(
+                ((ordinal, segment.graph) for ordinal, segment in segments.items()),
+                blob_read,
+                cache,
+                [],
+                arrival=arrival,
+            )
         budget.boundary()
         labelling_budget.flush_canonical()
         budget.boundary()
@@ -2130,9 +2203,6 @@ def _read_content_raising(
         for note in records.findings
         if not forward or note.code in _FORWARD_RECORD_FINDINGS
     )
-    if arrival is not None:
-        _collect_record_items(arrival, segments)
-        _collect_blob_items(arrival, segments, blob_segments)
     budget.boundary()
     labelled = (
         _label_fold(labelling_budget, file_size, graph, records, blobs, findings, None)

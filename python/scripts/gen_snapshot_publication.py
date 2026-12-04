@@ -27,9 +27,9 @@ from _snapshot_publication import (
 )
 from _snapshot_transport import Member, ObjectRange, PhysicalFrame
 from gen_snapshot_vectors import Source, read_source, term_key
-from gts.v2 import read_content
 from gts.v2._zstd import reference_compressor
 from gts.v2.compaction import Written
+from gts.v2.content import _read_content_raising
 from gts.v2.frame import _encode_frame, decode_frame, encode_plain_frame
 from gts.v2.header import Header, decode_header, encode_header
 from gts.v2.index_claims import IndexStatistics, _IndexClaims
@@ -249,7 +249,7 @@ def vectors() -> tuple[dict[str, bytes], dict[str, Any]]:
         "default_exact": measure(standalone, None, pin),
         "default_prefetch": measure(standalone, None, pin, prefetch=True),
     }
-    compact = read_content(start).compact().outcome
+    compact = _read_content_raising(start).compact().outcome
     assert isinstance(compact, Written)
     after = read_source(compact.file)
     assert after.state != source.state and after.dataset_digest == source.dataset_digest
@@ -333,7 +333,7 @@ def vectors() -> tuple[dict[str, bytes], dict[str, Any]]:
     for f in (frame, commit):
         tree.append(f.identifier)
         claims.observe(f.frame_type)
-    empty_fold = read_content(encode_header(Header())).fold
+    empty_fold = _read_content_raising(encode_header(Header())).fold
     assert empty_fold is not None and empty_fold.content_digest is not None
     idx = encode_plain_frame(
         commit.identifier,

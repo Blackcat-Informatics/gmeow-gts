@@ -7,15 +7,20 @@ The reader's capacity and the `file_result` are the engine's own. The other five
 elements are what the caller of the read declares, held by `ReadDeclaration`.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-
-import cbor2
 
 from .arrival import ArrivalCollector
 from .budget import BudgetExhausted, BudgetRefusal, Cancelled, ReadCancelled, WorkBudget
-from .content import ContentCapacity, SealingInput, _read_content_raising
+from .content import (
+    ContentCapacity,
+    SealingInput,
+    _admit_read,
+    _AdmittedRead,
+    _fold_content,
+)
 from .read_encoding import encode_file
-from .signatures import HeldKey, _check_digest
+from .signatures import HeldKey, SignatureVerifier
 from .typed_file import FileResult, file_result
 
 # The `readers_claim` enumeration of P2.
@@ -53,7 +58,9 @@ class ReadDeclaration:
     - `marks`: the eight `uint` of `limits` of the reader's input, or `None` for a
       reader that honours no mark.
     - `trusted_keys` and `held_keys`: the verifier inputs of `P6` 3.3 as the caller
-      offers them. The record states them as the sets they are (P7-38).
+      offers them. Each read consumes its offered iterables once under tag 9 and
+      the result states their canonical sets (P7-38). Supply re-iterable collections
+      to use the same declaration for independent reads.
 
     The defaults are what `read_result` runs: both generations, registry version `2`,
     no profile, no mark and no key.
@@ -63,8 +70,8 @@ class ReadDeclaration:
     registry_version: int = 2
     profiles: tuple[tuple[int, int], ...] = ()
     marks: tuple[int, ...] | None = None
-    trusted_keys: tuple[bytes, ...] = ()
-    held_keys: tuple[HeldKey, ...] = ()
+    trusted_keys: Iterable[bytes] = ()
+    held_keys: Iterable[HeldKey] = ()
 
     def __post_init__(self) -> None:
         if self.readers not in (SECOND_ONLY, FIRST_AND_SECOND):
@@ -85,14 +92,6 @@ class ReadDeclaration:
             if len(marks) != _LIMITS_FIELDS:
                 raise ValueError(f"marks must hold {_LIMITS_FIELDS} limits")
             object.__setattr__(self, "marks", marks)
-        trusted = tuple(self.trusted_keys)
-        for key_id in trusted:
-            _check_digest(key_id)
-        object.__setattr__(self, "trusted_keys", trusted)
-        held = tuple(self.held_keys)
-        if not all(isinstance(key, HeldKey) for key in held):
-            raise ValueError("held_keys must be HeldKey values")
-        object.__setattr__(self, "held_keys", held)
 
 
 def _capacity_record(capacity: ContentCapacity) -> list[object]:
@@ -112,30 +111,62 @@ def _capacity_record(capacity: ContentCapacity) -> list[object]:
     ]
 
 
-def _inputs_record(declaration: ReadDeclaration) -> list[object]:
-    """Return `inputs` with each list a set: ascending by encoding, without repeats."""
-    trusted = sorted(set(declaration.trusted_keys), key=cbor2.dumps)
-    held = sorted(
-        set(declaration.held_keys),
-        key=lambda k: cbor2.dumps([k.key_id, k.algorithm, k.public_key]),
+def _admit_declaration(
+    declaration: ReadDeclaration,
+    capacity: ContentCapacity,
+    *,
+    budget: WorkBudget | None = None,
+    sealing_input: SealingInput | None = None,
+    holds_reference_encoder: bool = False,
+) -> _AdmittedRead:
+    if declaration.profiles:
+        raise NotImplementedError("the engine runs no profile check (P2 9a)")
+    if declaration.marks is not None:
+        raise NotImplementedError("the engine honours no hostile mark (P7 2.1)")
+    return _admit_read(
+        capacity,
+        trusted_keys=declaration.trusted_keys,
+        held_keys=declaration.held_keys,
+        budget=budget,
+        sealing_input=sealing_input,
+        first_and_second=declaration.readers == FIRST_AND_SECOND,
+        holds_reference_encoder=holds_reference_encoder,
+        registry_version=declaration.registry_version,
     )
-    return [list(trusted), [[k.key_id, k.algorithm, k.public_key] for k in held]]
 
 
 def encode_read_result(
     declaration: ReadDeclaration, capacity: ContentCapacity, file: FileResult
 ) -> list[object]:
-    """Return the `read_result` record of a read made with `capacity`.
+    """Encode a caller-supplied file result, admitting its keys under capacity.
 
-    The result is deterministic CBOR when given to `cbor2.dumps(..., canonical=True)`.
+    Raises `BudgetExhausted` if the capacity cannot cover the tag-9 schedule.
     """
+    admitted = _admit_read(
+        capacity,
+        trusted_keys=declaration.trusted_keys,
+        held_keys=declaration.held_keys,
+    )
+    return _encode_admitted_result(declaration, capacity, admitted.verifier, file)
+
+
+def _encode_admitted_result(
+    declaration: ReadDeclaration,
+    capacity: ContentCapacity,
+    verifier: SignatureVerifier,
+    file: FileResult,
+) -> list[object]:
+    """Build the record using the canonical key sets of the read that produced it."""
     return [
         declaration.readers,
         declaration.registry_version,
         [list(pair) for pair in declaration.profiles],
         _capacity_record(capacity),
         [1] if declaration.marks is None else [2, list(declaration.marks)],
-        _inputs_record(declaration),
+        [
+            list(verifier.trusted_keys),
+            [[k.key_id, k.algorithm, k.public_key] for k in verifier.held_keys],
+        ],
         encode_file(file),
     ]
 
@@ -164,28 +195,22 @@ def read_result(
     """
     if declaration is None:
         declaration = ReadDeclaration()
-    if declaration.profiles:
-        raise NotImplementedError("the engine runs no profile check (P2 9a)")
-    if declaration.marks is not None:
-        raise NotImplementedError("the engine honours no hostile mark (P7 2.1)")
     try:
-        read = _read_content_raising(
-            data,
+        admitted = _admit_declaration(
+            declaration,
             capacity,
-            trusted_keys=declaration.trusted_keys,
-            held_keys=declaration.held_keys,
-            first_and_second=declaration.readers == FIRST_AND_SECOND,
             holds_reference_encoder=holds_reference_encoder,
             budget=budget,
             sealing_input=sealing_input,
-            registry_version=declaration.registry_version,
-            arrival=arrival,
         )
+        read = _fold_content(data, admitted, admitted.wire(data), arrival)
     except BudgetExhausted as exhausted:
         return exhausted.refusal
     except ReadCancelled:
         return Cancelled()
-    return encode_read_result(declaration, capacity, file_result(read, data, capacity))
+    return _encode_admitted_result(
+        declaration, capacity, admitted.verifier, file_result(read, data, capacity)
+    )
 
 
 __all__ = [

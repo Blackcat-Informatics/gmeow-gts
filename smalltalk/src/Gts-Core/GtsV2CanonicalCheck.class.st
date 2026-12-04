@@ -333,14 +333,14 @@ GtsV2CanonicalCheck >> labellingLevel [
 	claim := self lastIndexClaim.
 	(claim notNil and: [ claim first = #refused ]) ifTrue: [ ^ #(2 2) ].
 	outcome labelled ifNil: [ ^ #(2 3) ].
-	found := self labellingDifference: (claim ifNotNil: [ :pair | pair first = #refused ifTrue: [ nil ] ifFalse: [ pair ] ]).
+	found := self labellingDifference: claim.
 	found ifNotNil: [ self offerDifference: found first position: found second ].
 	^ self states: found
 ]
 
 { #category : #levels }
 GtsV2CanonicalCheck >> lastIndexClaim [
-	"{ position. digest or nil } of the last index frame whose claim the wire read decoded, { #refused } when its payload was refused for capacity, or nil."
+	"{ position. digest } of the last index frame with a present digest, { #refused } when its payload was refused for capacity, or nil."
 	| last |
 	last := nil.
 	events withIndexDo: [ :event :index |
@@ -353,19 +353,17 @@ GtsV2CanonicalCheck >> lastIndexClaim [
 						(claim isArray and: [ claim size = 6 ]) ifTrue: [
 							| option |
 							option := claim at: 5.
-							option size = 2 ifTrue: [ last := { index - 1. option second } ].
-							option size = 1 ifTrue: [ last := { index - 1. nil } ] ] ] ] ] ].
+							option size = 2 ifTrue: [ last := { index - 1. option second } ] ] ] ] ] ].
 	^ last
 ]
 
 { #category : #levels }
 GtsV2CanonicalCheck >> labellingDifference: claim [
 	"The first difference of the labelling level { check. position } or nil (P7 4.6): the stored blank labels against the canonical positions, then the content digest of the last index."
-	| difference labellingDigest structure |
-	structure := self difference.
+	| difference labellingDigest |
 	difference := self labelDifference.
 	labellingDigest := outcome labelled second digest.
-	(claim notNil and: [ claim second ~= labellingDigest and: [ (claim second notNil or: [ structure isNil or: [ claim first <= structure second ] ]) and: [ difference isNil or: [ claim first < difference second ] ] ] ]) ifTrue: [
+	(claim notNil and: [ claim second ~= labellingDigest and: [ difference isNil or: [ claim first < difference second ] ] ]) ifTrue: [
 		^ { #content_digest. claim first } ].
 	^ difference
 ]
@@ -478,7 +476,7 @@ GtsV2CanonicalCheck >> image: leaf in: images ground: ground known: known [
 { #category : #levels }
 GtsV2CanonicalCheck >> storageLevel [
 	"The storage level (P7 4.4): verified [1], failed [3], unchecked for capacity [2 2] or because the reader does not hold the reference encoder [2 4]."
-	(self refusedPayloads anySatisfy: [ :event | event frameType ~= 16 ]) ifTrue: [ ^ #(2 2) ].
+	self refusedPayloads ifNotEmpty: [ ^ #(2 2) ].
 	holdsEncoder ifFalse: [ ^ #(2 4) ].
 	^ self storageVerified ifTrue: [ #(1) ] ifFalse: [ #(3) ]
 ]
