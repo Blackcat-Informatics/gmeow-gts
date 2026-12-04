@@ -883,6 +883,7 @@ GtsV2WireFindings >> recordFrameWireFields: event [
 	event frame isTransparent ifTrue: [
 		transparentPositions add: position.
 		^ self ].
+	event effectiveIdentifier ifNil: [ ^ self ].
 	(anchorLost or: [ event detached or: [ event link = #broken ] ])
 		ifTrue: [ anchorLost := true ]
 		ifFalse: [ anchoredCount := anchoredCount + 1 ]
