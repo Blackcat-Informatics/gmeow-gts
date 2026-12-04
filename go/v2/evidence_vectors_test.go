@@ -28,6 +28,7 @@ type evidenceVectorCase struct {
 		DecodedBytesPerFrame uint64 `json:"decoded_bytes_per_frame"`
 		DecodedBytesPerRead  uint64 `json:"decoded_bytes_per_read"`
 		ItemsPerRead         uint64 `json:"items_per_read"`
+		CryptographicUnits   uint64 `json:"cryptographic_units"`
 	} `json:"capacity"`
 	ReadResult string `json:"read_result"`
 	Read       struct {
@@ -272,6 +273,7 @@ func TestEvidenceVectorsMatchTheGoChecks(t *testing.T) {
 				capacity := ReadCapacity{
 					StoredBytesPerFrame: c.Capacity.StoredBytesPerFrame, DecodedBytesPerFrame: c.Capacity.DecodedBytesPerFrame,
 					DecodedBytesPerRead: c.Capacity.DecodedBytesPerRead, ItemsPerRead: c.Capacity.ItemsPerRead,
+					CryptographicUnits: c.Capacity.CryptographicUnits,
 				}
 				trusted, held := readInputs(t, c.ReadResult)
 				findings, err := ReadWire(data, capacity, held...).CheckEvidence(trusted, c.sealingInput(t))

@@ -57,6 +57,8 @@ type Frame struct {
 	// signed is true when Signatures was computed, so that an empty Signatures
 	// is a frame with no signature and not a frame whose signatures were not read.
 	signed bool
+	// records are retained until the wire walk settles the frames to verify.
+	records []SignatureRecord
 	// storedPlain is true when the storage field is well formed and stored_plain.
 	storedPlain bool
 	// Malformed is the first envelope field violation or codec constraint.
@@ -85,7 +87,6 @@ type frameFields struct {
 	storedPayload  []byte
 	encodedPayload []byte
 	signaturesSize int
-	records        []SignatureRecord
 	// signaturesTyped is true when the signatures element is inside the grammar.
 	signaturesTyped bool
 	payloadTyped    bool
