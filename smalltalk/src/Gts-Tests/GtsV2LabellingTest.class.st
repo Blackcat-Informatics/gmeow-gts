@@ -149,8 +149,7 @@ GtsV2LabellingTest >> testCanonicalCheckDebitsTheOwnFoldRunAgainAtStageSix [
 	source := GtsV2LabellingSource
 		read: ('/workspace/vectors/v2/P7/canonical__check__unused-component.with-lines.bin' asFileReference binaryReadStreamDo: [ :stream | stream upToEnd ])
 		capacity: GtsV2ReadCapacity default work: budget.
-	source deferCanonicalOfSegment: 0.
-	source flushCanonical.
+	source debitCanonicalOfSegment: 0.
 	self assert: (budget ledger collect: [ :debit | { debit second. debit third. debit fourth } ]) asArray
 		equals: #( #( 3 'canonical_line_sequence' 9 ) #( 4 'canonical_line_sequence' 9 ) #( 6 'canonical_line_sequence' 9 ) )
 ]
