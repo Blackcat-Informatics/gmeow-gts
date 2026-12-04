@@ -146,6 +146,9 @@ func (result WireResult) WholeRDFProjectionWithValueLimit(valueTextBytes uint64)
 	if result.Stopped != nil {
 		return nil, result.Stopped
 	}
+	if result.Refused != nil {
+		return nil, result.Refused
+	}
 	if result.Stop != "" {
 		return nil, fmt.Errorf("GTS v2 framing stopped at byte %d: %s", result.StopOffset, result.Stop)
 	}

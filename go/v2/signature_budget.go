@@ -28,6 +28,7 @@ const (
 // The cryptographic resource and the stages the ordinary wire verifier performs.
 const (
 	CryptographicCredit uint64 = 1
+	StageSealedOpening  uint64 = 2
 	StageSignature      uint64 = 5
 	StageKeyInput       uint64 = 9
 )
@@ -81,6 +82,25 @@ func blocksOfEight(length uint64) uint64 {
 	return length/8 + (length%8+7)/8
 }
 
+// orderInput charges the sort bound even when the canonical lookup uses a map.
+func (b *wireSignatureBudget) orderInput(count int, initial uint64) bool {
+	rounds := uint64(bits.Len(uint(max(0, count-1))))
+	high, order := bits.Mul64(rounds, initial-b.remaining)
+	return b.debit(StageKeyInput, order, high == 0)
+}
+
+// Fixed-size input records are charged individually so cancellation and refusal
+// are observed before the next offered entry is visited.
+func (b *wireSignatureBudget) admitFixed(count int, encodedBytes uint64) bool {
+	initial := b.remaining
+	for range count {
+		if !b.debit(StageKeyInput, 1+blocksOfEight(encodedBytes), true) {
+			return false
+		}
+	}
+	return b.orderInput(count, initial)
+}
+
 // All held key records have the same array and identifier heads. Deterministic uint
 // heads and byte string heads are ordered by the encoded value and length.
 func compareHeld(a, b HeldKey) int {
@@ -115,10 +135,7 @@ func (b *wireSignatureBudget) admitHeld(keys []HeldKey) map[Digest]heldPublic {
 			return nil
 		}
 	}
-	scanned := initial - b.remaining
-	rounds := uint64(bits.Len(uint(max(0, len(keys)-1))))
-	high, order := bits.Mul64(rounds, scanned)
-	if !b.debit(StageKeyInput, order, high == 0) || len(keys) == 0 {
+	if !b.orderInput(len(keys), initial) || len(keys) == 0 {
 		return nil
 	}
 	canonical := slices.Clone(keys)

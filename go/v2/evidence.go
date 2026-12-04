@@ -66,27 +66,22 @@ type EvidenceFinding struct {
 // that count, at the last segment whose opener is readable and declares the
 // profile; a file with no such segment has none.
 //
-// Checks 4, 5 and 6 read the signature results that ReadWire computed with the
-// held keys it was given; trusted holds the key identifiers the reader trusts,
-// and a signature authenticates only when its key identifier is among them.
-// The reader keeps no retirement table, so no algorithm is treated as retired.
+// Checks 4, 5 and 6 use the completed P6 results and the trusted key identifiers
+// supplied to ReadWith. Check 7 uses the clear and opened suppress frames
+// observed during the read. A changed trust or sealing input requires a new read.
+// CheckEvidence returns the originating budget, cancellation or sealing-input
+// error for a refused read.
 //
-// Check 7 opens sealed frames with sealing (P8 section 7.2) at the capacity of
-// the read, and stops the fold of a segment of a registry version above 2 at a
-// critical frame of an unknown type, at a suppress frame, clear or inner, whose
-// first violation in byte order is an unknown tag, and at an opened sealed frame
-// of an unknown inner type (P2-59, P2-62, P8-33); later frames of the segment
-// add nothing. The limits: the total decoded length of inner payloads is not
-// charged against the read; recipient keys are not supported (see SealingInput);
-// and an unknown value in the content record of a frame of another type does not
-// stop the fold. It returns an error, and no findings, when sealing is not
-// valid.
-func (r WireResult) CheckEvidence(trusted []Digest, sealing SealingInput) ([]EvidenceFinding, error) {
+// The reader opens direct segment keys and charges inner payload sizes to the
+// read's decoded-byte budget. Recipient keys are outside this reader's
+// implementation. An unknown value in a non-suppress content
+// record does not stop its suppress fold.
+func (r WireResult) CheckEvidence() ([]EvidenceFinding, error) {
 	if r.Stopped != nil {
 		return nil, r.Stopped
 	}
-	if err := sealing.Validate(); err != nil {
-		return nil, err
+	if r.Refused != nil {
+		return nil, r.Refused
 	}
 	var findings []EvidenceFinding
 	last := -1
@@ -100,10 +95,10 @@ func (r WireResult) CheckEvidence(trusted []Digest, sealing SealingInput) ([]Evi
 		if index > 0 && !r.Lineage(index).Checked {
 			findings = append(findings, EvidenceFinding{Segment: index, Check: EvidenceLineage})
 		}
-		findings = append(findings, segment.checkEvidence(index, trusted)...)
+		findings = append(findings, segment.checkEvidence(index, r.trusted)...)
 	}
 	if last >= 0 {
-		if count := r.unauthenticatedSuppress(trusted, sealing); count > 0 {
+		if count := r.unauthenticatedSuppress(); count > 0 {
 			findings = append(findings, EvidenceFinding{Segment: last, Check: EvidenceSuppressUnauthenticated, Count: &count})
 		}
 	}
@@ -116,7 +111,7 @@ func (r WireResult) CheckEvidence(trusted []Digest, sealing SealingInput) ([]Evi
 // checkEvidence judges one segment from its commit summary and signature
 // results. Checks 2, 4, 5 and 6 give one finding for each interval or frame
 // that fails, and checks 3 and 8 at most one each.
-func (s Segment) checkEvidence(index int, trusted []Digest) []EvidenceFinding {
+func (s Segment) checkEvidence(index int, trusted map[Digest]bool) []EvidenceFinding {
 	summary := s.CheckCommits()
 	valid := make(map[int]bool, len(summary.ValidCommits))
 	for _, item := range summary.ValidCommits {
@@ -173,7 +168,7 @@ func evidenceFinding(segment int, check EvidenceCheck, position, count uint64) E
 // frames, in that order. A frame whose signatures were not read, because its
 // signatures element is malformed or over capacity, has no result and is not
 // judged. valid marks the positions of valid commits.
-func (s Segment) checkSignatures(index int, valid map[int]bool, trusted []Digest) []EvidenceFinding {
+func (s Segment) checkSignatures(index int, valid map[int]bool, trusted map[Digest]bool) []EvidenceFinding {
 	var unsigned, unauthenticated, algorithm []EvidenceFinding
 	for i, item := range s.Items {
 		frame := item.Frame
@@ -188,7 +183,7 @@ func (s Segment) checkSignatures(index int, valid map[int]bool, trusted []Digest
 				continue
 			}
 			composite++
-			if valid[i] && result.Status == SignatureValid && slices.Contains(trusted, result.KeyID) {
+			if valid[i] && result.Status == SignatureValid && trusted[result.KeyID] {
 				authenticated = true
 			}
 		}

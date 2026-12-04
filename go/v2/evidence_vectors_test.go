@@ -146,7 +146,7 @@ func profileViolations(t *testing.T, segment int, findings any, into *[]evidence
 // readInputs decodes the trusted and held keys that a read_result records as
 // its inputs: the key identifiers of trusted_keys, and the key identifier,
 // algorithm and public key of each held key.
-func readInputs(t *testing.T, readResult string) ([]Digest, []HeldKey) {
+func readInputs(t *testing.T, readResult string) (uint64, ReadInputs) {
 	t.Helper()
 	encoded, err := hex.DecodeString(readResult)
 	if err != nil {
@@ -173,7 +173,7 @@ func readInputs(t *testing.T, readResult string) ([]Digest, []HeldKey) {
 		fields := entry.([]any)
 		held = append(held, HeldKey{KeyID: digest(fields[0]), Algorithm: fields[1].(uint64), PublicKey: fields[2].([]byte)})
 	}
-	return trusted, held
+	return result[1].(uint64), ReadInputs{TrustedKeys: trusted, HeldKeys: held}
 }
 
 // expectedEvidenceFindings decodes the evidence profile_violation findings of
@@ -275,8 +275,13 @@ func TestEvidenceVectorsMatchTheGoChecks(t *testing.T) {
 					DecodedBytesPerRead: c.Capacity.DecodedBytesPerRead, ItemsPerRead: c.Capacity.ItemsPerRead,
 					CryptographicUnits: c.Capacity.CryptographicUnits,
 				}
-				trusted, held := readInputs(t, c.ReadResult)
-				findings, err := ReadWire(data, capacity, held...).CheckEvidence(trusted, c.sealingInput(t))
+				registry, inputs := readInputs(t, c.ReadResult)
+				capacity.RegistryVersion = registry
+				inputs.Sealing = c.sealingInput(t)
+				if base == "evidence-suppress-sealed" {
+					checkEvidenceCredit(t, data, capacity, inputs, expected)
+				}
+				findings, err := ReadWith(t.Context(), data, capacity, inputs).CheckEvidence()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -289,4 +294,31 @@ func TestEvidenceVectorsMatchTheGoChecks(t *testing.T) {
 		}
 	}
 	t.Logf("visited %d cases of %d files", visited, len(names))
+}
+
+// The later segment's sealed opening costs 18 and precedes the earlier
+// segment's signature verification (68). The three input lists cost 582.
+func checkEvidenceCredit(t *testing.T, data []byte, capacity ReadCapacity, inputs ReadInputs, expected []evidenceExpectation) {
+	t.Helper()
+	for _, tc := range []struct{ credit, stage uint64 }{
+		{0, StageKeyInput},
+		{581, StageKeyInput},
+		{599, StageSealedOpening},
+		{600, StageSignature},
+		{667, StageSignature},
+	} {
+		capacity.CryptographicUnits = tc.credit
+		out := ReadWith(t.Context(), data, capacity, inputs)
+		if out.Stopped == nil || out.Stopped.Stage != tc.stage || out.Stopped.Resource != CryptographicCredit || len(out.Segments) != 0 {
+			t.Fatalf("credit %d: got %v, want stage %d", tc.credit, out.Stopped, tc.stage)
+		}
+	}
+	capacity.CryptographicUnits = 668
+	findings, err := ReadWith(t.Context(), data, capacity, inputs).CheckEvidence()
+	if err != nil {
+		t.Fatalf("exact credit failed: %v", err)
+	}
+	if !slices.Equal(sortedExpectations(evidenceExpectations(findings)), sortedExpectations(expected)) {
+		t.Fatalf("exact credit changed the evidence findings: %v", findings)
+	}
 }
