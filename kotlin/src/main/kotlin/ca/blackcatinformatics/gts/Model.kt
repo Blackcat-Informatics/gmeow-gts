@@ -42,6 +42,42 @@ data class Term(
     val triple: Triple? = null,
 )
 
+internal data class StoredTerm(
+    val kind: TermKind, val spelling: CborText, val datatype: Int?, val languageText: CborText?,
+    val reifier: Int?, val direction: String?, val triple: Triple?,
+) {
+    private var native: Term? = null
+
+    constructor(term: Term) : this(term.kind, CborText(term.value), term.datatype, term.lang?.let(::CborText), term.reifier, term.direction, term.triple) {
+        native = term
+    }
+
+    fun bounded(): Term = native ?: Term(kind, spelling.value, datatype, languageText?.value, reifier, direction, triple).also { native = it }
+}
+
+/** The mutable string-based API is a view of the fold's wide text storage. */
+private class ProjectedList<S, T>(private val items: MutableList<S>, val project: (S) -> T, val store: (T) -> S) : AbstractMutableList<T>() {
+    override val size: Int get() = items.size
+    override fun get(index: Int): T = project(items[index])
+
+    override fun add(index: Int, element: T) {
+        items.add(index, store(element))
+        modCount++
+    }
+
+    override fun set(index: Int, element: T): T = get(index).also { items[index] = store(element) }
+
+    override fun removeAt(index: Int): T = get(index).also {
+        items.removeAt(index)
+        modCount++
+    }
+
+    override fun clear() {
+        items.clear()
+        modCount++
+    }
+}
+
 data class Quad(
     val s: Int,
     val p: Int,
@@ -172,7 +208,8 @@ data class ReifierEntry(val rid: Int, val spo: Triple, val g: Int? = null)
 data class AnnotationEntry(val s: Int, val p: Int, val o: Int, val g: Int? = null)
 
 class Graph {
-    val terms: MutableList<Term> = mutableListOf()
+    internal val storedTerms = mutableListOf<StoredTerm>()
+    val terms: MutableList<Term> = ProjectedList(storedTerms, StoredTerm::bounded, ::StoredTerm)
     val quads: MutableList<Quad> = mutableListOf()
     val reifiers: MutableList<ReifierEntry> = mutableListOf()
     val annotations: MutableList<AnnotationEntry> = mutableListOf()
@@ -184,7 +221,8 @@ class Graph {
     val signatures: MutableList<Signature> = mutableListOf()
     val diagnostics: MutableList<Diagnostic> = mutableListOf()
     val segmentHeads: MutableList<ByteArray> = mutableListOf()
-    val segmentProfiles: MutableList<String> = mutableListOf()
+    internal val profileTexts = mutableListOf<CborText>()
+    val segmentProfiles: MutableList<String> = ProjectedList(profileTexts, CborText::value, ::CborText)
     val segmentMeta: MutableList<List<MetaEntry>> = mutableListOf()
     val segmentStreamable: MutableList<StreamableInfo> = mutableListOf()
 
@@ -217,7 +255,7 @@ class Graph {
      * its components name strictly smaller term-ids (§7.2).
      */
     fun tripleOf(termId: Int): Triple? {
-        val term = terms.getOrNull(termId) ?: return null
+        val term = storedTerms.getOrNull(termId) ?: return null
         term.triple?.let { return it }
         val spo = term.reifier?.let { reifier(it) } ?: return null
         val seen = mutableSetOf<Int>()
@@ -229,7 +267,7 @@ class Graph {
     private fun resolutionReaches(from: Int, anchor: Int, seen: MutableSet<Int>): Boolean {
         if (from == anchor) return true
         if (!seen.add(from)) return false
-        val term = terms.getOrNull(from) ?: return false
+        val term = storedTerms.getOrNull(from) ?: return false
         if (term.kind != TermKind.TRIPLE) return false
         val spo = term.triple ?: term.reifier?.let { reifier(it) } ?: return false
         return listOf(spo.s, spo.p, spo.o).any { resolutionReaches(it, anchor, seen) }
@@ -275,15 +313,16 @@ class Graph {
         }
     }
 
-    fun datatypeIri(term: Term): String {
+    fun datatypeIri(term: Term): String = datatypeText(StoredTerm(term)).value
+
+    internal fun datatypeText(term: StoredTerm): CborText {
         term.datatype?.let { dt ->
-            terms.getOrNull(dt)?.value?.takeIf { it.isNotEmpty() }?.let { return it }
-            return XSD_STRING
+            return storedTerms.getOrNull(dt)?.spelling?.takeIf { it.length > 0 } ?: CborText(XSD_STRING)
         }
-        return if (!term.lang.isNullOrEmpty()) {
+        return CborText(if ((term.languageText?.length ?: 0L) > 0) {
             if (isLiteralDirection(term.direction)) RDF_DIR_LANG_STRING else RDF_LANG_STRING
         } else {
             XSD_STRING
-        }
+        })
     }
 }

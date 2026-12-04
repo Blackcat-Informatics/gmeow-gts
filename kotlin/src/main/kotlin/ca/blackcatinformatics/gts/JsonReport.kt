@@ -29,19 +29,15 @@ internal fun foldSummaryBytes(graph: Graph): WireBytes {
     return out.finish()
 }
 
-private fun EncodedBytes.utf8(text: String, start: Int, end: Int) {
-    var at = start
-    while (at < end) {
-        val stop = textBlockEnd(text, at, end)
-        write(text.encodeToByteArray(at, stop))
-        at = stop
-    }
-}
-
 private fun writeFoldSummary(graph: Graph, raw: (String) -> Unit, escaped: (String) -> Unit) {
     fun quoted(value: String) {
         raw("\"")
         escaped(value)
+        raw("\"")
+    }
+    fun quotedText(value: CborText) {
+        raw("\"")
+        value.pieces.forEach(escaped)
         raw("\"")
     }
     fun <T> fields(values: Iterable<T>, emit: (T) -> Unit) {
@@ -55,7 +51,7 @@ private fun writeFoldSummary(graph: Graph, raw: (String) -> Unit, escaped: (Stri
         val meta = graph.blobMeta.firstOrNull { it.digest == blob.digest }?.meta as? CborMap
         quoted(blob.digest)
         raw(":{\"mt\":")
-        quoted(meta?.getTextKey("mt").asText() ?: "application/octet-stream")
+        quotedText(meta?.getTextKey("mt") as? CborText ?: CborText("application/octet-stream"))
         raw(",\"size\":${blob.size}}")
     }
     raw("},\"diagnostics\":[")
@@ -65,7 +61,7 @@ private fun writeFoldSummary(graph: Graph, raw: (String) -> Unit, escaped: (Stri
     raw("],\"opaque_reasons\":[")
     fields(graph.opaque.map { it.reason }.sorted(), ::quoted)
     raw("],\"profiles\":[")
-    fields(graph.segmentProfiles, ::quoted)
+    fields(graph.profileTexts, ::quotedText)
     raw("],\"quads\":${graph.quads.size},\"segment_heads\":[")
     fields(graph.segmentHeads) { quoted(hex(it)) }
     raw("],\"segments\":${graph.segmentHeads.size},\"streamable\":[")

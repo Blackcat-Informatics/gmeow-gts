@@ -45,3 +45,18 @@ internal class EncodedBytes : java.io.OutputStream() {
         return WireBytes.join(parts)
     }
 }
+
+/** End a bounded character block between code points before escaping or encoding it. */
+internal fun textBlockEnd(text: String, start: Int, limit: Int): Int {
+    val end = start + minOf(32768, limit - start)
+    return if (end < limit && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end - 1 else end
+}
+
+internal fun EncodedBytes.utf8(text: String, start: Int, end: Int) {
+    var at = start
+    while (at < end) {
+        val stop = textBlockEnd(text, at, end)
+        write(text.encodeToByteArray(at, stop))
+        at = stop
+    }
+}

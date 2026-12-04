@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts
 
+import java.util.IdentityHashMap
+
 private const val RDF_REIFIES = "http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies"
 
 fun toNQuads(graph: Graph): String = buildString {
@@ -47,36 +49,7 @@ internal fun nQuadLines(graph: Graph): List<List<String>> {
             add(" .")
         })
         for (a in graph.annotations) add(row(a.s, a.p, a.o, a.g))
-    }.sortedWith(::compareNQuadLines)
-}
-
-private fun compareNQuadLines(left: List<String>, right: List<String>): Int {
-    var a = 0
-    var b = 0
-    var offsetA = 0
-    var offsetB = 0
-    while (a < left.size && b < right.size) {
-        val x = left[a]
-        val y = right[b]
-        val count = minOf(x.length - offsetA, y.length - offsetB)
-        if (x !== y || offsetA != offsetB) {
-            for (i in 0 until count) {
-                val diff = x[offsetA + i].compareTo(y[offsetB + i])
-                if (diff != 0) return diff
-            }
-        }
-        offsetA += count
-        offsetB += count
-        if (offsetA == x.length) {
-            a++
-            offsetA = 0
-        }
-        if (offsetB == y.length) {
-            b++
-            offsetB = 0
-        }
-    }
-    return (left.size - a).compareTo(right.size - b)
+    }.sortedWith(::compareTextParts)
 }
 
 private sealed interface TermRender {
@@ -99,7 +72,7 @@ private fun renderTerm(graph: Graph, termId: Int, scalars: MutableMap<Int, List<
                 }
                 is TermRender.Visit -> {
                     val id = visit.id
-                    val term = graph.terms[id]
+                    val term = graph.storedTerms[id]
                     val scalar = scalars[id] ?: scalarParts(graph, id, term)?.also { scalars[id] = it }
                     if (scalar != null) {
                         addAll(scalar)
@@ -123,44 +96,46 @@ private fun renderTerm(graph: Graph, termId: Int, scalars: MutableMap<Int, List<
         }
     }
 
-/** End a bounded character block between code points before escaping or encoding it. */
-internal fun textBlockEnd(text: String, start: Int, limit: Int): Int {
-    val end = start + minOf(32768, limit - start)
-    return if (end < limit && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end - 1 else end
-}
-
 /** Escaped text may exceed the size of one string. */
-private fun MutableList<String>.escapedParts(value: String, escape: (String) -> String) {
-    var at = 0
-    while (at < value.length) {
-        val end = textBlockEnd(value, at, value.length)
-        add(escape(value.substring(at, end)))
-        at = end
+private fun MutableList<String>.escapedParts(text: CborText, escape: (String) -> String) {
+    val rendered = IdentityHashMap<String, List<String>>()
+    for (piece in text.pieces) {
+        addAll(rendered.getOrPut(piece) {
+            buildList {
+                var at = 0
+                while (at < piece.length) {
+                    val end = textBlockEnd(piece, at, piece.length)
+                    add(escape(piece.substring(at, end)))
+                    at = end
+                }
+            }
+        })
     }
 }
 
-private fun scalarParts(graph: Graph, id: Int, term: Term): List<String>? = buildList {
+private fun scalarParts(graph: Graph, id: Int, term: StoredTerm): List<String>? = buildList {
     when (term.kind) {
         TermKind.IRI -> {
             add("<")
-            escapedParts(term.value, ::escapeIri)
+            escapedParts(term.spelling, ::escapeIri)
             add(">")
         }
         TermKind.BNODE -> {
             add("_:")
-            add(term.value.ifEmpty { "b$id" })
+            if (term.spelling.length == 0L) add("b$id") else addAll(term.spelling.pieces)
         }
         TermKind.LITERAL -> {
             add("\"")
-            escapedParts(term.value, ::escapeLiteral)
+            escapedParts(term.spelling, ::escapeLiteral)
             add("\"")
-            if (!term.lang.isNullOrEmpty()) {
+            val language = term.languageText
+            if (language != null && language.length > 0) {
                 add("@")
-                add(term.lang)
+                addAll(language.pieces)
                 term.direction?.takeIf(::isLiteralDirection)?.let { add("--$it") }
             } else {
-                val datatype = graph.datatypeIri(term)
-                if (datatype != XSD_STRING) {
+                val datatype = graph.datatypeText(term)
+                if (!datatype.matches(XSD_STRING)) {
                     add("^^<")
                     escapedParts(datatype, ::escapeIri)
                     add(">")

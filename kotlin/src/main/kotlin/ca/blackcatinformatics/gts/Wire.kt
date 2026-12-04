@@ -5,7 +5,6 @@ package ca.blackcatinformatics.gts
 
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
-import java.nio.charset.StandardCharsets
 import org.bouncycastle.crypto.digests.Blake3Digest
 
 const val SELF_DESCRIBE_TAG: Long = 55799L
@@ -54,8 +53,6 @@ data class CborUInt(val value: Long) : CborValue
 data class CborNInt(val value: Long) : CborValue
 
 data class CborBytes(val value: ByteString) : CborValue
-
-data class CborText(val value: String) : CborValue
 
 data class CborArray(val value: List<CborValue>) : CborValue
 
@@ -135,7 +132,7 @@ fun headerId(header: CborMap): ByteArray = hashExcluding(header, setOf("id"))
 private fun hashExcluding(map: CborMap, excluded: Set<String>): ByteArray {
     val filtered = CborMap(
         map.value.filterNot { (key, _) ->
-            key is CborText && key.value in excluded
+            key is CborText && excluded.any(key::matches)
         },
     )
     return blake3WrittenBy { encodeInto(it, filtered) }
@@ -145,28 +142,20 @@ internal fun encodeInto(out: OutputStream, value: CborValue) {
     when (value) {
         is CborUInt -> encodeMajor(out, 0, value.value)
         is CborNInt -> encodeMajor(out, 1, -1L - value.value)
-        is CborBytes -> {
-            val bytes = value.value.view
-            encodeMajor(out, 2, bytes.size)
-            bytes.forEachChunk(0, bytes.size, out::write)
-        }
-        is CborText -> {
-            val encoded = value.value.toByteArray(StandardCharsets.UTF_8)
-            encodeMajor(out, 3, encoded.size.toLong())
-            out.write(encoded)
-        }
+        is CborBytes -> writeString(out, 2, value.value.view)
+        is CborText -> writeString(out, 3, value.utf8)
         is CborArray -> {
             encodeMajor(out, 4, value.value.size.toLong())
             value.value.forEach { encodeInto(out, it) }
         }
         is CborMap -> {
             val encoded = value.value.map { (key, entryValue) ->
-                val keyBytes = encode(key)
+                val keyBytes = EncodedBytes().also { encodeInto(it, key) }.finish()
                 EncodedMapEntry(keyBytes, entryValue)
-            }.sortedWith { a, b -> compareCborKeys(a.key, b.key) }
+            }.sortedWith { a, b -> a.key.compareTo(b.key) }
             encodeMajor(out, 5, encoded.size.toLong())
             encoded.forEach {
-                out.write(it.key)
+                it.key.forEachChunk(0, it.key.size, out::write)
                 encodeInto(out, it.value)
             }
         }
@@ -192,15 +181,11 @@ internal fun encodeInto(out: OutputStream, value: CborValue) {
     }
 }
 
-private data class EncodedMapEntry(val key: ByteArray, val value: CborValue)
+private data class EncodedMapEntry(val key: WireBytes, val value: CborValue)
 
-private fun compareCborKeys(a: ByteArray, b: ByteArray): Int {
-    val minLen = minOf(a.size, b.size)
-    for (i in 0 until minLen) {
-        val diff = (a[i].toInt() and 0xff) - (b[i].toInt() and 0xff)
-        if (diff != 0) return diff
-    }
-    return a.size - b.size
+private fun writeString(out: OutputStream, major: Int, bytes: WireBytes) {
+    encodeMajor(out, major, bytes.size)
+    if (out is EncodedBytes) out.append(bytes) else bytes.forEachChunk(0, bytes.size, out::write)
 }
 
 private fun encodeMajor(out: OutputStream, major: Int, value: Long) {
@@ -288,7 +273,7 @@ private class CborDecoder(
                 val bytes = readDefiniteBytes(info)
                 CborBytes(if (copyBytes) ByteString(bytes.toByteArray()) else ByteString(bytes))
             }
-            3 -> CborText(readDefiniteBytes(info).toByteArray().toString(StandardCharsets.UTF_8))
+            3 -> decodeText(readDefiniteBytes(info))
             4 -> {
                 val n = readArgument(info).toIntExact()
                 CborArray((0 until n).map { decode() })
@@ -427,7 +412,7 @@ private fun readLengthForScan(data: WireBytes, offset: Long, info: Int): Pair<Lo
     }
 
 fun CborMap.getTextKey(key: String): CborValue? =
-    value.firstOrNull { (k, _) -> k is CborText && k.value == key }?.second
+    value.firstOrNull { (k, _) -> k is CborText && k.matches(key) }?.second
 
 fun CborValue?.asText(): String? = (this as? CborText)?.value
 
