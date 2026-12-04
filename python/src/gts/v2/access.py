@@ -26,7 +26,7 @@ class UnsupportedReadCapability(NotImplementedError):
         self.capability = capability
         messages = {
             "sparse": "access sparse (P7 3.9) is not implemented: stage S3",
-            "profiles": "the engine runs no profile check (P2 9a)",
+            "profiles": "the requested profile checks are not implemented (P2 9a)",
             "marks": "the engine honours no hostile mark (P7 2.1)",
         }
         super().__init__(messages[capability])

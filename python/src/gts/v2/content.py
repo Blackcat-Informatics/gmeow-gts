@@ -13,6 +13,8 @@ from ._fold_record_lines import record_bodies
 from ._labelling_result import ComponentStatistics, InputStatistics
 from ._labelling_structure import Diagnostic
 from ._read_coverage import SegmentCoverage, file_coverage
+from ._stream_profile import STREAM_PROFILE
+from ._stream_profile import violations as stream_violations
 from ._zstd import reference_encoder_available
 from .access import Access, UnsupportedReadCapability
 from .arrival import ArrivalCollector
@@ -195,7 +197,7 @@ class ContentFinding:
     # that its code and reason give (P7 1.4): the CONTENT step of an inner payload.
     step: int | None = None
     # The typed subject (`subject_kind`, subject value) of a finding that states one.
-    subject: tuple[int, int] | None = None
+    subject: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,6 +289,7 @@ class ContentRead:
     sealed_payloads: dict[tuple[int, int], PayloadCheck] = field(default_factory=dict)
     # The position of the last valid commit of each segment that has one.
     last_commits: dict[int, int] = field(default_factory=dict)
+    stream_checks: int = 0
 
     @property
     def repaired_copy(self) -> bytes | None:
@@ -1775,6 +1778,7 @@ class _AdmittedRead:
     first_and_second: bool
     holds_reference_encoder: bool
     registry_version: int
+    stream_checks: int = 0
 
     def wire(self, data: bytes) -> WireRead:
         return read_wire(
@@ -1799,6 +1803,7 @@ def _admit_read(
     first_and_second: bool = True,
     holds_reference_encoder: bool = False,
     registry_version: int = 2,
+    stream_checks: int = 0,
 ) -> _AdmittedRead:
     """Charge and validate caller inputs before the read inspects any file bytes."""
     if capacity.access is Access.SPARSE:
@@ -1831,6 +1836,7 @@ def _admit_read(
         first_and_second,
         holds_reference_encoder,
         registry_version,
+        stream_checks,
     )
 
 
@@ -1943,6 +1949,19 @@ def _fold_content(
             ):
                 # A sealed frame that the fold does not fold is not opened (P8 7.2).
                 unopened += 1
+        if admitted.stream_checks and opener.header.profile == STREAM_PROFILE:
+            findings.extend(
+                ContentFinding(
+                    ordinal,
+                    position,
+                    "profile_violation",
+                    count=count,
+                    subject=(4, STREAM_PROFILE, check_number),
+                )
+                for check_number, position, count in stream_violations(
+                    segment, valid_by_segment[ordinal], admitted.stream_checks
+                )
+            )
         budget.boundary()
         if check := canonical_checks.pop(ordinal, None):
             canonical = check()
@@ -2185,6 +2204,7 @@ def _fold_content(
             canonical=tuple(canonical_reports),
             opaque_reasons=opaque_reasons,
             last_commits=last_commits,
+            stream_checks=admitted.stream_checks,
         )
         budget.boundary()
         return result
@@ -2309,6 +2329,7 @@ def _fold_content(
         tuple(canonical_reports),
         opaque_reasons=opaque_reasons,
         last_commits=last_commits,
+        stream_checks=admitted.stream_checks,
         sealed_payloads=sealed_payloads,
     )
     budget.boundary()

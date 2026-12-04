@@ -10,6 +10,7 @@ elements are what the caller of the read declares, held by `ReadDeclaration`.
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from ._stream_profile import STREAM_PROFILE
 from .access import UnsupportedReadCapability
 from .arrival import ArrivalCollector
 from .budget import BudgetExhausted, BudgetRefusal, Cancelled, ReadCancelled, WorkBudget
@@ -120,7 +121,10 @@ def _admit_declaration(
     sealing_input: SealingInput | None = None,
     holds_reference_encoder: bool = False,
 ) -> _AdmittedRead:
-    if declaration.profiles:
+    if any(
+        profile != STREAM_PROFILE or checks not in (1, 2)
+        for profile, checks in declaration.profiles
+    ):
         raise UnsupportedReadCapability("profiles")
     if declaration.marks is not None:
         raise UnsupportedReadCapability("marks")
@@ -133,6 +137,7 @@ def _admit_declaration(
         first_and_second=declaration.readers == FIRST_AND_SECOND,
         holds_reference_encoder=holds_reference_encoder,
         registry_version=declaration.registry_version,
+        stream_checks=declaration.profiles[0][1] if declaration.profiles else 0,
     )
 
 
@@ -189,8 +194,7 @@ def read_result(
 
     Return the `read_stopped` that ends the read, as `read_content` does, when a debit
     fails or the caller's signal is observed. Raise `UnsupportedReadCapability` for a
-    declaration of `profiles` or `marks`: this engine runs no profile check and honours
-    no mark, and a record that claimed either would state what the read did not do.
+    profile declaration outside PF-stream checks 1 and 2, or for an honoured mark.
     Raise `UnsupportedReadCapability` for the access `sparse` and `ValueError` for a
     first-generation file, as `read_content` and `file_result` do. A `declaration` of
     `None` is the default `ReadDeclaration`.

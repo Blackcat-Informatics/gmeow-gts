@@ -11,8 +11,12 @@ import pytest
 
 from gts.v2.access import Access
 from gts.v2.content import ContentCapacity
-from gts.v2.read_result import ReadDeclaration
+from gts.v2.findings import FINDING_CODES
+from gts.v2.framing import item_end
+from gts.v2.parity import SPAN_LENGTH
+from gts.v2.read_result import ReadDeclaration, read_result
 from gts.v2.sealed import SealingInput, SegmentKey
+from gts.v2.signatures import HeldKey
 from gts.v2.stream import StreamPoint, item_boundaries, stream_point
 
 _VECTORS = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P7"
@@ -202,3 +206,78 @@ def test_broken_frame_arrives_when_its_recovery_run_is_decided() -> None:
                 )
                 if delivered:
                     assert got.listing.index(handover) < len(got.listing) - 4
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "P7/stream-forward-and-whole",
+        "PF-stream/stream-interval",
+        "PF-stream/stream-interval-boundary",
+    ],
+)
+def test_stream_profile_results_match_the_recorded_reads(fixture: str) -> None:
+    document = _VECTORS.parent / f"{fixture}.json"
+    for case in json.loads(document.read_bytes())["cases"]:
+        raw = (document.parent / case["input_file"]).read_bytes()
+        expected = bytes.fromhex(case["read_result"])
+        readers, registry, profiles, _, _, (trusted, held), _ = cbor2.loads(expected)
+        declaration = ReadDeclaration(
+            readers=readers,
+            registry_version=registry,
+            profiles=tuple(map(tuple, profiles)),
+            trusted_keys=trusted,
+            held_keys=tuple(HeldKey(*entry) for entry in held),
+        )
+        limits = dict(case["capacity"])
+        capacity = ContentCapacity(
+            access=Access[limits.pop("access").upper()], **limits
+        )
+        result = read_result(raw, capacity, declaration)
+        assert cbor2.dumps(result, canonical=True) == expected
+        for point in case.get("stream_points", ()):
+            got = stream_point(
+                raw,
+                point["at"],
+                end=point["end"],
+                capacity=capacity,
+                declaration=declaration,
+            )
+            assert isinstance(got, StreamPoint)
+            assert got.listing == point["listing"]
+            assert point["end"] and point["at"] == len(raw)
+            assert cbor2.dumps(got.read_result, canonical=True) == expected
+
+
+def test_stream_profile_judges_due_spans_only_after_the_next_ordinary_frame() -> None:
+    stream = (_VECTORS.parent / "PF-stream/stream-interval-boundary.bin").read_bytes()
+    header_end = item_end(stream)
+    # An opaque item reaches two full spans. The small ordinary frame following it
+    # makes both spans due even if its own identity is damaged.
+    prefix = stream[:header_end] + cbor2.dumps(bytes(2 * SPAN_LENGTH))
+    ordinary = cbor2.loads(stream[header_end : item_end(stream, header_end)])
+    # An ill-typed identity field and missing stored identifier leave the frame
+    # without an effective identifier. P1 still calls it ordinary for placement.
+    ordinary[4] = ordinary[9] = None
+    data = prefix + cbor2.dumps(ordinary)
+    capacity = ContentCapacity(access=Access.FORWARD)
+    both = ReadDeclaration(profiles=((3, 2),))
+    for at, declaration, findings in (
+        (len(prefix), both, []),
+        (len(data), ReadDeclaration(profiles=((3, 1),)), []),
+        (len(data), both, [[46, [1], [2, [4, 3, [2, 2]]], [2, 1], [1], [1], [2, 2]]]),
+    ):
+        got = stream_point(
+            data, at, end=False, capacity=capacity, declaration=declaration
+        )
+        assert isinstance(got, StreamPoint)
+        segment_findings = got.read_result[6][1][0][-1]
+        assert [
+            row
+            for row in segment_findings
+            if row[0]
+            in (
+                FINDING_CODES["profile_violation"],
+                FINDING_CODES["profile_not_checked"],
+            )
+        ] == findings

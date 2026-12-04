@@ -133,6 +133,8 @@ def test_profiles_must_ascend_without_repeat() -> None:
     "declaration",
     [
         ReadDeclaration(profiles=((1, 5),)),
+        ReadDeclaration(profiles=((3, 0),)),
+        ReadDeclaration(profiles=((3, 3),)),
         ReadDeclaration(marks=(0,) * 8),
     ],
 )
