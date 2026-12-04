@@ -57,3 +57,5 @@ content; the caller's signal ends it with `cancelled`. [L1](../docs/v2/L1.md) fi
 [P9](../docs/v2/P9.md) applies them to the converter, which makes no cryptographic debit. P11 applies its own limits to certification and renewal.
 A forward reader pays for each signature subject that a pending frame requires. Repeated observations reuse the
 verification result. Healing that changes the signed subject requires a second verification.
+A complete prefix can expose a recovered segment before its arrivals are released. The reader charges eligible key resolution
+and opening before signature verification at that boundary and retains those charges if the segment later disappears.
