@@ -351,6 +351,7 @@ offset. Exact claims about missing operations require complete coverage of the s
 audience. The existing distribution cases distinguish a declared external part from available bytes and a mixed
 release from a consistent one. [Required external part](FIXTURES.md#fx-094-a-verified-distribution-whose-required-blob-is-external)
 · [Mixed manifests](FIXTURES.md#fx-095-a-capsule-with-two-module-versions-and-mixed-manifests)
+· [Two release-scoped RDF cards](../../vectors/v2/P10/snapshot-release-card/INDEX.md)
 
 ### 5.4 Datasets, ontologies and packages
 
