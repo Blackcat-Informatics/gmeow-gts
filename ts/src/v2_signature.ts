@@ -8,7 +8,17 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { sha512 } from "@noble/hashes/sha2.js";
 import { contextHash } from "./v2_integrity.js";
 
-export const COMPOSITE_ALGORITHM = 2n;
+import {
+    COMPOSITE_ALGORITHM,
+    WireVerifier,
+    type HeldKey,
+} from "./v2_verifier_keys.js";
+import { mustEncode } from "./wire.js";
+export {
+    COMPOSITE_ALGORITHM,
+    heldKeyIdentifier,
+    type HeldKey,
+} from "./v2_verifier_keys.js";
 
 const ED25519_KEY_LENGTH = 32;
 const ED25519_VALUE_LENGTH = 64;
@@ -67,26 +77,11 @@ export interface SignatureResult {
     keyId: Uint8Array;
 }
 
-/** A public key a verifier can check a signature with (P6 section 3.3). */
-export interface HeldKey {
-    keyId: Uint8Array;
-    algorithm: bigint;
-    publicKey: Uint8Array;
-}
-
 /** One signature record of a frame as read: algorithm, key identifier and value. */
 export interface SignatureRecord {
     algorithm: bigint;
     keyId: Uint8Array;
     value: Uint8Array;
-}
-
-/** `H_ctx(key_id, E([algorithm, public_key]))` (P6 section 3.2). */
-export function heldKeyIdentifier(
-    algorithm: bigint,
-    publicKey: Uint8Array,
-): Uint8Array {
-    return contextHash("gts2 key id", cborArray([algorithm, publicKey]));
 }
 
 /** `H_ctx(signature_subject, E(subject))` of P6 section 2. */
@@ -97,49 +92,8 @@ export function signatureSubject(
 ): Uint8Array {
     return contextHash(
         "gts2 signature subject",
-        cborArray([record.algorithm, record.keyId, h0, frameIdentifier]),
+        mustEncode([record.algorithm, record.keyId, h0, frameIdentifier]),
     );
-}
-
-/** The head of a CBOR item of `major` type with the argument `value` (RFC 8949 section 3). */
-function cborHead(major: number, value: number | bigint): Uint8Array {
-    const argument = BigInt(value);
-    if (argument < 24n) return Uint8Array.of((major << 5) | Number(argument));
-    if (argument < 0x100n)
-        return Uint8Array.of((major << 5) | 24, Number(argument));
-    if (argument < 0x10000n) {
-        return Uint8Array.of(
-            (major << 5) | 25,
-            Number(argument >> 8n),
-            Number(argument & 0xffn),
-        );
-    }
-    throw new RangeError(
-        "CBOR argument outside the range this encoder supports",
-    );
-}
-
-/**
- * The deterministic CBOR encoding of an array of unsigned integers and byte
- * strings, the only shapes the signature preimages use (P6 section 2 and 3.2).
- */
-function cborArray(items: readonly (bigint | Uint8Array)[]): Uint8Array {
-    const parts: Uint8Array[] = [cborHead(4, items.length)];
-    for (const item of items) {
-        if (typeof item === "bigint") {
-            parts.push(cborHead(0, item));
-        } else {
-            parts.push(cborHead(2, item.length), item);
-        }
-    }
-    const length = parts.reduce((sum, part) => sum + part.length, 0);
-    const out = new Uint8Array(length);
-    let offset = 0;
-    for (const part of parts) {
-        out.set(part, offset);
-        offset += part.length;
-    }
-    return out;
 }
 
 function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
@@ -243,6 +197,20 @@ export function verifySignature(
     frameIdentifier: Uint8Array,
     keys: readonly HeldKey[],
 ): SignatureResult {
+    return verifyAdmittedSignature(
+        record,
+        h0,
+        frameIdentifier,
+        new WireVerifier(keys),
+    );
+}
+
+export function verifyAdmittedSignature(
+    record: SignatureRecord,
+    h0: Uint8Array,
+    frameIdentifier: Uint8Array,
+    verifier: WireVerifier,
+): SignatureResult {
     const result = (
         status: SignatureStatus,
         reason?: SignatureReason,
@@ -255,24 +223,17 @@ export function verifySignature(
     if (record.algorithm !== COMPOSITE_ALGORITHM) {
         return result("unverified", "unknown_signature_algorithm");
     }
-    const filed = keys.filter((key) => equalBytes(key.keyId, record.keyId));
-    if (filed.length === 0) return result("unverified", "key_not_held");
-    const key = filed.find(
-        (candidate) =>
-            candidate.algorithm === record.algorithm &&
-            equalBytes(
-                heldKeyIdentifier(candidate.algorithm, candidate.publicKey),
-                record.keyId,
-            ),
-    );
-    if (key === undefined) return result("invalid", "key_mismatch");
+    const key = verifier.lookup(record.keyId);
+    if (key === undefined) return result("unverified", "key_not_held");
+    if (key === null) return result("invalid", "key_mismatch");
     if (
-        key.publicKey.length !== COMPOSITE_KEY_LENGTH ||
+        key.length !== COMPOSITE_KEY_LENGTH ||
         record.value.length !== COMPOSITE_VALUE_LENGTH
     ) {
         return result("invalid", "value_length");
     }
+    verifier.chargeVerification();
     const message = signatureSubject(record, h0, frameIdentifier);
-    const reason = compositeStrict(key.publicKey, message, record.value);
+    const reason = compositeStrict(key, message, record.value);
     return reason === undefined ? result("valid") : result("invalid", reason);
 }

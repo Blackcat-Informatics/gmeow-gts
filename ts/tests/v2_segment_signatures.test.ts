@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { readWire } from "../src/v2_segment.js";
+import { readWire, type WireRead } from "../src/v2_segment.js";
 import { COMPOSITE_ALGORITHM, type HeldKey } from "../src/v2_signature.js";
 
 const P6 = new URL("../../../vectors/v2/P6/", import.meta.url);
@@ -20,18 +20,20 @@ const heldKey: HeldKey = {
     publicKey: bytes(signer.public_key_file),
 };
 
+function signatures(read: WireRead) {
+    return read.segments.flatMap((segment) =>
+        segment.frames.flatMap((frame) => frame.signatures),
+    );
+}
+
 /** The results of the signatures of every frame of the vector, in order. */
 function results(name: string): (string | undefined)[][] {
     const read = readWire(bytes(name), undefined, [heldKey]);
     assert.equal(read.stop, undefined, name);
-    return read.segments.flatMap((segment) =>
-        segment.frames.flatMap((frame) =>
-            frame.signatures.map((signature) => [
-                signature.status,
-                signature.reason,
-            ]),
-        ),
-    );
+    return signatures(read).map((signature) => [
+        signature.status,
+        signature.reason,
+    ]);
 }
 
 /** The status and reason that the corpus states for the vector's single signature. */
@@ -107,4 +109,83 @@ test("a composite held under part of its key gives the corpus outcome of the hel
             name,
         );
     }
+});
+
+test("the wire reader charges raw key entries and each eligible composite verification", () => {
+    const data = bytes("composite-honest.bin");
+    for (const [keys, cryptographicUnits, stage] of [
+        [[heldKey], 565n, 9],
+        [[heldKey], 633n, 5],
+        [[heldKey], 634n, undefined],
+        [[heldKey, heldKey], 1395n, 5],
+        [[heldKey, heldKey], 1396n, undefined],
+    ] as const) {
+        const result = readWire(data, undefined, keys, 1n, {
+            cryptographicUnits,
+        });
+        if (stage === undefined) {
+            assert.ok("segments" in result);
+            assert.equal(signatures(result)[0].status, "valid");
+        } else {
+            assert.deepEqual(result, {
+                kind: "budget",
+                resource: "cryptographic",
+                stage,
+            });
+        }
+    }
+    assert.deepEqual(
+        readWire(new Uint8Array(), undefined, [heldKey], 1n, {
+            cryptographicUnits: 0n,
+        }),
+        { kind: "budget", resource: "cryptographic", stage: 9 },
+    );
+    assert.deepEqual(
+        readWire(data, undefined, [heldKey], 1n, {
+            cryptographicUnits: 0n,
+            cancelled: () => true,
+        }),
+        { kind: "cancelled" },
+    );
+    const absent = readWire(data, undefined, [], 1n, {
+        cryptographicUnits: 0n,
+    });
+    assert.ok("segments" in absent);
+    assert.equal(signatures(absent)[0].reason, "key_not_held");
+});
+
+test("tag 9 accepts full-width CBOR key lengths before P6 checks the held key", () => {
+    const key = { ...heldKey, publicKey: new Uint8Array(65536) };
+    // E([bytes32, 2, bytes65536]) has 65577 bytes; scan 8199, identify 8256.
+    const credit = 16455n;
+    const result = readWire(
+        bytes("composite-honest.bin"),
+        undefined,
+        [key],
+        1n,
+        { cryptographicUnits: credit },
+    );
+    assert.ok("segments" in result);
+    assert.equal(signatures(result)[0].reason, "key_mismatch");
+    assert.deepEqual(
+        readWire(new Uint8Array(), undefined, [key], 1n, {
+            cryptographicUnits: credit - 1n,
+        }),
+        { kind: "budget", resource: "cryptographic", stage: 9 },
+    );
+});
+
+test("cancellation observed after framing replaces the read before a short signature debit", () => {
+    const data = bytes("composite-honest.bin");
+    const subarray = data.subarray.bind(data);
+    let readStarted = false;
+    data.subarray = (begin, end) => {
+        readStarted = true;
+        return subarray(begin, end);
+    };
+    const result = readWire(data, undefined, [heldKey], 1n, {
+        cryptographicUnits: 633n,
+        cancelled: () => readStarted,
+    });
+    assert.deepEqual(result, { kind: "cancelled" });
 });
