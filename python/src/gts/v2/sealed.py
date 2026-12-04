@@ -673,19 +673,19 @@ def _open_sealed(
     # The immutable source offset identifies the ciphertext. The remaining
     # inputs distinguish a frame reprojection under another key or context.
     key = state.segment.opener.item.offset, span[0], segment_key, associated, bytes(sv)
+    if state.failed_openings.get(segment_key, 0) >= _MAX_FAILED_OPENINGS:
+        state.findings.append(
+            SealedFinding(
+                frame.position,
+                "exceeds_capacity",
+                "failed_openings",
+                _MAX_FAILED_OPENINGS,
+                *span,
+            )
+        )
+        return "exceeds_capacity"
     checked = None if replay is None else replay.openings.get(key)
     if checked is None:
-        if state.failed_openings.get(segment_key, 0) >= _MAX_FAILED_OPENINGS:
-            state.findings.append(
-                SealedFinding(
-                    frame.position,
-                    "exceeds_capacity",
-                    "failed_openings",
-                    _MAX_FAILED_OPENINGS,
-                    *span,
-                )
-            )
-            return "exceeds_capacity"
         state.budget.debit(
             CRYPTOGRAPHIC,
             SEALED_OPENING,
@@ -705,11 +705,10 @@ def _open_sealed(
                 )
                 else "commitment"
             )
-        if isinstance(checked, str):
-            _count_failed_opening(state, segment_key)
         if replay is not None and state.record_replay:
             replay.openings.remember(span[0], key, checked)
     if isinstance(checked, str):
+        _count_failed_opening(state, segment_key)
         state.findings.append(
             SealedFinding(frame.position, "seal_failed", checked, None, *span)
         )
@@ -886,7 +885,7 @@ def _inner_payload(
         )
         state.payloads[frame.position] = PayloadCheck("unchecked", None, "decoded_size")
         return "exceeds_capacity"
-    refused = state.payload_budget.charge_decoded(length)  # P1 5.4, step 1: total
+    refused = state.payload_budget.charge_inner(length)  # P1 5.4, step 1: total
     if refused is not None:
         state.findings.append(
             SealedFinding(

@@ -5,6 +5,7 @@
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from copy import copy
 from dataclasses import dataclass, field, replace
 from typing import Literal, cast
 
@@ -650,7 +651,7 @@ def _read_segment_content(
     arrival: ArrivalCollector | None = None,
     after_frame: Callable[[WireFrame], None] | None = None,
     pending_check: Callable[[WireFrame | None, int, bytes], None] | None = None,
-    advance_projections: Callable[[int, int], None] | None = None,
+    advance_projections: Callable[[int, int, int], None] | None = None,
 ) -> _SegmentContent:
     opener = segment.opener.value
     assert not isinstance(opener, WireError) and opener.identifier is not None
@@ -712,7 +713,7 @@ def _read_segment_content(
                     if waiting is not None
                     else offset
                 )
-                advance_projections(item.end, keep_from)
+                advance_projections(item.end, keep_from, listed.position)
             # An intervening non-frame already resolved the prior check. A
             # frame itself awaiting a witness has no R11 opening at this point.
             if (
@@ -1891,8 +1892,16 @@ def _admit_read(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _RecoveryBaseline:
+    formed: FormedBudget
+    inner_requested: int
+    failed_openings: dict[bytes, int]
+
+
 @dataclass(slots=True)
 class _PathOpeningState:
+    failed_openings: dict[bytes, int]
     opened: dict[int, SegmentOpening] = field(default_factory=dict)
     stopped: set[int] = field(default_factory=set)
     inner_totals: list[int] = field(default_factory=list)
@@ -1908,12 +1917,20 @@ class _RecoveryWork:
         admitted: _AdmittedRead,
         wire: WireRead,
         failed_openings: dict[bytes, int],
+        formed: FormedBudget | None = None,
     ) -> None:
         self.data = data
         self.admitted = admitted
         self.failed_openings = failed_openings
         self.prefixes = sorted(wire.recovery_prefixes, key=lambda p: p.boundary)
         self.next = 0
+        self.formed = formed or FormedBudget(admitted.capacity.formed_bytes_per_read)
+        self.primary_payloads = wire.payload_budget
+        self.ordinal = 0
+        self.uses = Counter(p.origin for p in self.prefixes)
+        self.origins = iter(sorted(self.uses))
+        self.next_origin = next(self.origins, None)
+        self.baselines: dict[tuple[int, int], _RecoveryBaseline] = {}
         self.exposures: dict[int, list[int]] = {}
         self.path_openings: dict[RecoveryPath, _PathOpeningState] = {}
         self.walked_exposures: set[int] = set()
@@ -1969,7 +1986,25 @@ class _RecoveryWork:
         index = bisect_right(self.starts, offset) - 1
         return index >= 0 and offset < self.ends[index]
 
+    def baseline(self) -> _RecoveryBaseline:
+        return _RecoveryBaseline(
+            copy(self.formed),
+            self.primary_payloads.inner_requested,
+            self.failed_openings.copy(),
+        )
+
+    def capture_through(self, position: tuple[int, int]) -> None:
+        # A recovered opener can rewind into an earlier item. Capture cumulative
+        # fold counters at the primary walk's loss, before judging that item.
+        while self.next_origin is not None and self.next_origin <= position:
+            origin = self.next_origin
+            if origin in self.uses and origin not in self.baselines:
+                self.baselines[origin] = self.baseline()
+            self.next_origin = next(self.origins, None)
+
     def begin_segment(self, ordinal: int, segment: WireSegment) -> None:
+        self.ordinal = ordinal
+        self.capture_through((ordinal, 0))
         self.following = self.future_openers[ordinal + 1]
         source = segment.opener.item.offset
         self.current_exposures = (
@@ -1980,7 +2015,8 @@ class _RecoveryWork:
         if self.current_exposures:
             self.advance(self.current_exposures[0], segment.opener.item.offset)
 
-    def before_frame(self, end: int, keep_from: int) -> None:
+    def before_frame(self, end: int, keep_from: int, position: int) -> None:
+        self.capture_through((self.ordinal, position))
         # A recovered frame becomes visible with its outer logical boundary,
         # which can expose several other frames with earlier R11 operations.
         at = bisect_left(self.current_exposures, end)
@@ -2015,22 +2051,32 @@ class _RecoveryWork:
         ):
             self.admitted.budget.boundary()
             prefix = self.prefixes[self.next]
+            before = self.baselines.get(prefix.origin)
+            if before is None:
+                before = self.baselines[prefix.origin] = self.baseline()
             if prefix.step is None:
-                self.observe(prefix.read(self.data))
+                self.observe(prefix.read(self.data), before)
             else:
-                self.observe_step(prefix.step)
+                self.observe_step(prefix.step, before)
+            self.uses[prefix.origin] -= 1
+            if not self.uses[prefix.origin]:
+                del self.uses[prefix.origin], self.baselines[prefix.origin]
             self.next += 1
         floor = min(keep_from, self.future_prefixes[self.next], self.following)
         self.outcomes.release_before(floor)
         self.sealing.openings.release_before(floor)
         self.sealing.resolutions.release_before(floor)
 
-    def observe_step(self, step: RecoveryStep) -> None:
-        state = self.path_openings.setdefault(step.run, _PathOpeningState())
+    def observe_step(self, step: RecoveryStep, before_fold: _RecoveryBaseline) -> None:
+        state = self.path_openings.get(step.run)
+        if state is None:
+            state = self.path_openings[step.run] = _PathOpeningState(
+                before_fold.failed_openings.copy()
+            )
         admitted = self.admitted
-        payload_budget = step.payload_budget.with_prior_inner(
-            state.inner_totals, state.inner_refused
-        )
+        payload_budget = step.payload_budget.after_primary_inner(
+            before_fold.inner_requested
+        ).with_prior_inner(state.inner_totals, state.inner_refused)
         for ordinal, at, unwitnessed in step.frames:
             segment = step.run.segments[ordinal]
             opener = segment.opener.value
@@ -2048,7 +2094,7 @@ class _RecoveryWork:
                     segment,
                     budget=admitted.budget,
                     sealing=admitted.sealing,
-                    failed_openings=self.failed_openings,
+                    failed_openings=state.failed_openings,
                     payload_budget=payload_budget,
                     decoded_bytes_per_frame=admitted.capacity.decoded_bytes_per_frame,
                     reader_registry=admitted.registry_version,
@@ -2105,43 +2151,43 @@ class _RecoveryWork:
                 segment.opener.item.offset, offset, identifier, subject, signatures
             )
 
-    def observe(self, scope: WireRead) -> None:
+    def observe(self, scope: WireRead, before: _RecoveryBaseline | None = None) -> None:
         admitted = self.admitted
+        before = before or self.baseline()
+        formed = copy(before.formed)
+        failed = before.failed_openings.copy()
+        payloads = scope.payload_budget.after_primary_inner(before.inner_requested)
         readable = []
-        for segment in scope.segments:
+        for ordinal, segment in enumerate(scope.segments):
             opener = segment.opener.value
             if isinstance(opener, WireError) or opener.identifier is None:
                 continue
-            registry = min(opener.header.registry_version, admitted.registry_version)
             newer = opener.header.registry_version > admitted.registry_version
             readable.append((segment, opener.identifier, newer))
-            if registry < 2:
-                continue
             opened = begin_opening(
                 segment,
                 budget=admitted.budget,
                 sealing=admitted.sealing,
-                failed_openings=self.failed_openings,
-                payload_budget=scope.payload_budget,
+                failed_openings=failed,
+                payload_budget=payloads,
                 decoded_bytes_per_frame=admitted.capacity.decoded_bytes_per_frame,
                 reader_registry=admitted.registry_version,
             )
             opened.replay = self.sealing
-            ordinary = 0
-            for at, frame in enumerate(segment.frames):
-                opened.judge(at, frame, ordinary)
-                inner = opened.inner.pop(frame.position, frame)
-                if (
-                    _unknown_critical(self.data, segment, inner, registry, opened.newer)
-                    is True
-                ):
-                    break
-                opened.members.pop(frame.position, None)
-                if (
-                    not frame.transparent
-                    and frame.link.effective_identifier is not None
-                ):
-                    ordinary += 1
+            # R11 eligibility includes stops from typed clear and opened payloads.
+            # The forward fold uses the preceding formed allowance across segments.
+            _read_segment_content(
+                self.data,
+                segment,
+                ordinal,
+                formed,
+                admitted.capacity.stored_bytes_per_frame,
+                0,
+                [],
+                opened,
+                admitted.registry_version,
+                forward=True,
+            )
         # Every R11 operation at this boundary precedes its R20 checks,
         # which follow segment, frame and record order even after a content stop.
         for segment, identifier, newer in readable:
@@ -2191,7 +2237,7 @@ def _fold_content(
     canonical_checks: dict[int, Callable[[], CanonicalResult]] = {}
 
     recovery = (
-        _RecoveryWork(data, admitted, wire, failed_openings)
+        _RecoveryWork(data, admitted, wire, failed_openings, formed)
         if wire.recovery_prefixes
         else None
     )

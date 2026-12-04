@@ -245,6 +245,7 @@ class RecoveryPrefix:
     scanner: ResyncScanner
     registry: int
     stored_limit: int
+    origin: tuple[int, int]
     step: RecoveryStep | None = None
 
     def read(
@@ -451,6 +452,7 @@ class _ItemWalk:
         self.recovery_prefixes: list[RecoveryPrefix] = []
         self.project_registry: int | None = None
         self.recovery_lookahead = 0
+        self.origin = (0, 0)
 
     @property
     def item_limit_reached(self) -> bool:
@@ -561,7 +563,7 @@ class _ItemWalk:
         branch.recovery_prefixes = []
         branch.undecided_run_from = None
         return RecoveryPrefix(
-            through, candidate, branch, scanner, registry, cap - RESYNC_MAX
+            through, candidate, branch, scanner, registry, cap - RESYNC_MAX, self.origin
         )
 
     def prefix_recovers(
@@ -777,6 +779,14 @@ def _record_shared_path(
                 and segment.framing_failure.failure != "torn_tail"
             )
         ):
+            return False
+        if (
+            opener.header.registry_version > first.registry
+            and first.registry >= 2
+            and any(frame.frame_type == _SEALED for frame in segment.frames)
+        ):
+            # An unknown typed value in a clear or opened frame can stop R11.
+            # Judge it in the complete prefix's actual fold and decoded budget.
             return False
         ordinary = 0
         before: list[int] = []
@@ -1139,7 +1149,7 @@ def _read_segments(
                     )
                     if crypto_projection and frame.link.state == "healed":
                         frame = replace(frame, unwitnessed_link=without_witness)
-                    if crypto_projection and (
+                    if cursors is not None and (
                         frame.frame_type not in (17, _SEALED)
                         or not isinstance(frame.envelope, Frame)
                         or frame.envelope.storage is not None
@@ -1163,6 +1173,7 @@ def _read_segments(
                     except WireError:
                         failed = True
 
+        walk.origin = len(segments), len(segment.items)
         previous_for_scan = previous if segment.pending is None else None
         healing_observed = False
         signed_pending = (

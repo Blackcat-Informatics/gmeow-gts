@@ -80,6 +80,7 @@ class PayloadBudget:
         self._total_limit = decoded_bytes_per_read
         self._total_decoded = 0
         self._total_refused = False
+        self.inner_requested = 0
         # Set by the reader of registry version 3 or later (P1 6.3a).
         self.bound_nesting = False
         # The registry version the reader declares, and that of the segment whose
@@ -103,6 +104,19 @@ class PayloadBudget:
             if admitted:
                 budget._total_decoded += cumulative[admitted - 1]
             budget._total_refused = refused or admitted < len(cumulative)
+        return budget
+
+    def charge_inner(self, length: int) -> int | None:
+        self.inner_requested += length
+        return self.charge_decoded(length)
+
+    def after_primary_inner(self, requested: int) -> "PayloadBudget":
+        """Apply earlier R11 charges after this prefix has completed its wire checks."""
+        budget = copy(self)
+        if requested > _UINT_MAX:
+            budget._total_refused = True
+        elif requested:
+            budget.charge_decoded(requested)
         return budget
 
     def charge_decoded(self, length: int) -> int | None:

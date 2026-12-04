@@ -660,6 +660,56 @@ def test_projected_signature_list_uses_the_declared_registry(
         assert ledger.spent(CRYPTOGRAPHIC) == spent
 
 
+def test_unsupported_typed_content_stops_recovered_openings_but_keeps_signatures() -> (
+    None
+):
+    import gen_snapshot_recipient_vectors as snapshot
+
+    # An older reader meets a linked terms frame using a future term kind.
+    source = BytesIO((_CORPUS / "P2" / "registry__unknown__term_kind.bin").read_bytes())
+    cbor2.load(source)
+    terms = cbor2.load(source)
+    segment = snapshot.Segment()
+    segment.append(1, terms[4], terms[8])
+    segment.key("A")
+    segment.sealed("A", 1, terms[4], terms[8])
+    # The following ordinary commit authenticates the same subject after the stop.
+    start = len(segment.data)
+    identifier = segment.commit()
+    commit = cbor2.loads(segment.data[start:])
+    signing = gen.FixtureCompositeKey(bytes([0x41]) * 32 + bytes([0x42]) * 32)
+    signer = _held_key()
+    commit[-1] = [
+        [
+            2,
+            signer.key_id,
+            signing.sign(
+                gen.signature_message(2, signer.key_id, snapshot.opener(), identifier)
+            ),
+        ]
+    ]
+    data = (
+        _CORPUS / "P1" / "resync-item-limit-accepted.unlimited-forward.bin"
+    ).read_bytes()
+    data += segment.data[:start] + cbor2.dumps(commit)
+    sealing = SealingInput(
+        segment_keys=(SegmentKey(snapshot.IDS["A"], snapshot.SK["A"]),)
+    )
+    budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+    point = stream_point(
+        data,
+        len(data),
+        end=True,
+        capacity=ContentCapacity(access=Access.FORWARD),
+        declaration=ReadDeclaration(registry_version=2, held_keys=(signer,)),
+        sealing_input=sealing,
+        budget=budget,
+    )
+    assert isinstance(point, StreamPoint)
+    assert budget.ledger is not None
+    assert [(d.stage, d.units) for d in budget.ledger if d.stage != 9] == [(5, 68)]
+
+
 @pytest.mark.parametrize(
     ("name", "label", "until", "at", "items", "decoded", "operations"),
     [
