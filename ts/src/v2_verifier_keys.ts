@@ -15,7 +15,9 @@ export interface HeldKey {
 }
 
 export interface WireWorkOptions {
-    /** The credit for held-key admission and ordinary signatures. Defaults to the maximum uint64. */
+    /** P6 key identifiers the caller trusts to authenticate ordinary frames. */
+    trustedKeys?: readonly Uint8Array[];
+    /** The credit for verifier key admission and ordinary signatures. Defaults to the maximum uint64. */
     cryptographicUnits?: bigint;
     /** The live P7 signal, observed at stage boundaries and before every debit. */
     cancelled?: () => boolean;
@@ -57,6 +59,10 @@ function blocks(size: bigint): bigint {
     return (size + 7n) / 8n;
 }
 
+function sortRounds(count: number): bigint {
+    return count < 2 ? 0n : BigInt((count - 1).toString(2).length);
+}
+
 // Deterministic byte-string heads compare by length before the content bytes.
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
     return a.length - b.length || Buffer.compare(a, b);
@@ -73,6 +79,7 @@ function compareKeys(a: HeldKey, b: HeldKey): number {
 /** One read owns its remaining credits and its canonical held-key index. */
 export class WireVerifier {
     readonly #cancelled?: () => boolean;
+    readonly #trusted: Set<string>;
     #remaining: bigint;
     readonly #keys = new Map<string, Uint8Array | null>();
 
@@ -92,8 +99,20 @@ export class WireVerifier {
                 "cryptographicUnits must be an unsigned 64-bit integer",
             );
         this.boundary();
-        // The wire API offers an empty trusted-key list before the held keys.
-        this.debit(9, 0n);
+        const trusted: string[] = [];
+        // The deterministic encoding of a trusted digest is a 34-byte CBOR byte string.
+        const ids = options.trustedKeys ?? [];
+        for (let i = 0; i < ids.length; i++) {
+            this.debit(9, 6n);
+            const id = ids[i];
+            if (!(id instanceof Uint8Array) || id.length !== 32)
+                throw new RangeError(
+                    "expected a 32-byte trusted key identifier",
+                );
+            trusted.push(Buffer.from(id).toString("hex"));
+        }
+        this.debit(9, sortRounds(trusted.length) * 6n * BigInt(trusted.length));
+        this.#trusted = new Set(trusted);
         const offered: HeldKey[] = [];
         let scan = 0n;
         for (const { keyId, algorithm, publicKey } of keys) {
@@ -115,9 +134,7 @@ export class WireVerifier {
             });
             scan += charge;
         }
-        const rounds =
-            offered.length < 2 ? 0 : (offered.length - 1).toString(2).length;
-        this.debit(9, BigInt(rounds) * scan);
+        this.debit(9, sortRounds(offered.length) * scan);
         offered.sort(compareKeys);
         let previous: HeldKey | undefined;
         for (const key of offered) {
@@ -150,6 +167,10 @@ export class WireVerifier {
     /** Undefined means no key is filed under the ID. Null means no consistent key. */
     lookup(id: Uint8Array): Uint8Array | null | undefined {
         return this.#keys.get(Buffer.from(id).toString("hex"));
+    }
+
+    trusts(id: Uint8Array): boolean {
+        return this.#trusted.has(Buffer.from(id).toString("hex"));
     }
 
     chargeVerification(): void {
