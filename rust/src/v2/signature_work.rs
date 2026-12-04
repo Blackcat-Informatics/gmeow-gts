@@ -55,6 +55,7 @@ impl<'k, 's> WireVerifier<'k, 's> {
         offered: &'k [HeldKey],
         remaining: u64,
         cancelled: Option<&'s dyn Fn() -> bool>,
+        registry_version: u64,
     ) -> Result<Self, WireWorkStop> {
         let mut verifier = Self {
             keys: HashMap::new(),
@@ -101,6 +102,11 @@ impl<'k, 's> WireVerifier<'k, 's> {
             if consistent && filed.is_none() {
                 *filed = Some(key.public_key.as_slice());
             }
+        }
+        if registry_version >= 2 {
+            // The wire API offers empty segment-key and recipient-key lists.
+            verifier.debit(SignatureStage::KeyInput, 0)?;
+            verifier.debit(SignatureStage::KeyInput, 0)?;
         }
         Ok(verifier)
     }

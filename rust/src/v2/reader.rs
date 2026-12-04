@@ -1222,7 +1222,12 @@ pub fn read_wire_with_work<'a>(
     cryptographic_units: u64,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<WireRead<'a>, WireWorkStop> {
-    let mut verifier = WireVerifier::admit(held_keys, cryptographic_units, cancelled)?;
+    let mut verifier = WireVerifier::admit(
+        held_keys,
+        cryptographic_units,
+        cancelled,
+        capacity.registry_version,
+    )?;
     verifier.boundary()?;
     let mut result = read_segments(data, capacity, &verifier)?;
     verifier.boundary()?;
