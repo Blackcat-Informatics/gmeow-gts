@@ -23,15 +23,15 @@ GtsV2SealedReader class >> read: bytes segmentKeys: segmentKeys recipientKeys: r
 
 { #category : #reading }
 GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget: budget registry: readerRegistry [
-	| wire failed current segmentList position |
+	| wire failed current segmentList position remaining |
 	input := validated.
 	segments := OrderedCollection new.
 	failed := Dictionary new.
 	wire := GtsV2Wire inspect: bytes budget: budget.
 	wire format = #v2 ifFalse: [ ^ self ].
 	segmentList := OrderedCollection new.
-	wire
-		eventsDo: [ :event |
+	remaining := wire
+		payloadBudgetAfterEventsDo: [ :event |
 			event startsSegment ifTrue: [
 				current := OrderedCollection new.
 				position := 0.
@@ -47,7 +47,7 @@ GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget:
 			input: validated
 			work: work
 			failedOpenings: failed
-			totalBudget: budget sealedFreshCopy.
+			totalBudget: remaining.
 		opening readerRegistry: readerRegistry.
 		(opener notNil and: [ opener identifier notNil and: [ opener registry >= 2 and: [ readerRegistry >= 2 ] ] ])
 			ifTrue: [
