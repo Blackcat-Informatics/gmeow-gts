@@ -18,6 +18,7 @@ type forwardOpeningSubject struct {
 }
 
 type resolvedEntry struct {
+	id     [32]byte
 	result KeyResolution
 	key    [32]byte
 	held   bool
@@ -40,20 +41,23 @@ type forwardSealingAttempt struct {
 }
 
 func (a *forwardSealingAttempt) resolve(entry *keyEntry, opener Digest, keys sealKeys, work *wireSignatureBudget) KeyResolution {
+	if saved := entry.forwardResolution; saved != nil {
+		entry.forwardResolution = nil
+		return saved.apply(entry)
+	}
 	if a == nil {
 		return entry.resolve(opener, keys, work)
 	}
 	key := forwardResolutionSubject{opener, entry.declarationOffset}
 	if stored, ok := a.receipts.resolutions[key]; ok {
-		entry.key, entry.held, entry.resolved = stored.key, stored.held, true
-		return stored.result
+		return stored.apply(entry)
 	}
 	result := entry.resolve(opener, keys, work)
 	if a.pending && work.stopped == nil {
 		if a.receipts.resolutions == nil {
 			a.receipts.resolutions = make(map[forwardResolutionSubject]resolvedEntry)
 		}
-		a.receipts.resolutions[key] = resolvedEntry{result, entry.key, entry.held}
+		a.receipts.resolutions[key] = resolvedEntry{entry.id, result, entry.key, entry.held}
 	}
 	return result
 }
@@ -74,4 +78,34 @@ func (a *forwardSealingAttempt) open(entry *keyEntry, opener Digest, ciphertext,
 		a.receipts.openings[key] = openedBytes{plaintext, reason}
 	}
 	return plaintext, reason
+}
+
+func (r resolvedEntry) apply(entry *keyEntry) KeyResolution {
+	entry.key, entry.held, entry.resolved = r.key, r.held, true
+	return r.result
+}
+
+// Once a declaration cannot be replayed it can survive only in the current
+// segment's key table. Keep its prior resolution there until the first live
+// use reports it. Plaintext belongs only to its replayable sealed frame.
+func (s *forwardSealingReceipts) forgetBefore(offset int, opener *Digest, table *segmentKeyTable) {
+	for subject := range s.openings {
+		if subject.offset < offset {
+			delete(s.openings, subject)
+		}
+	}
+	for subject, saved := range s.resolutions {
+		if subject.declaration >= offset {
+			continue
+		}
+		if table != nil && opener != nil && subject.opener == *opener {
+			if n, ok := table.byID[saved.id]; ok {
+				entry := &table.entries[n]
+				if !entry.resolved && entry.declarationOffset == subject.declaration {
+					entry.forwardResolution = &saved
+				}
+			}
+		}
+		delete(s.resolutions, subject)
+	}
 }

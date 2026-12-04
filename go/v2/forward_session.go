@@ -175,7 +175,7 @@ func (r *ForwardReader) FeedTo(chunk []byte, h *ForwardHistory, visit func(*Forw
 		h.state.receive(batch)
 		h.wire = projected
 		h.at = batch.at
-		r.forgetSignatures()
+		r.forgetReceipts()
 		if visit != nil {
 			visit(h)
 		}
@@ -230,7 +230,7 @@ func (r *ForwardReader) ingest(data []byte, batch *forwardBatch) (int, bool, err
 	return n, true, nil
 }
 
-func (r *ForwardReader) forgetSignatures() {
+func (r *ForwardReader) forgetReceipts() {
 	floor := int(r.wire.input.start)
 	if p := r.segment.links.pending; p != nil {
 		floor = min(floor, p.item.Offset)
@@ -247,11 +247,7 @@ func (r *ForwardReader) forgetSignatures() {
 			floor = min(floor, p.item.Offset)
 		}
 	}
-	crypto := r.segment.decisions.content.crypto
-	crypto.forgetBefore(floor)
-	if r.run == nil && r.segment.links.pending == nil && r.segment.decisions.keys == nil {
-		crypto.sealingReceipts = nil
-	}
+	r.segment.decisions.content.crypto.forgetBefore(floor)
 }
 
 func (r *ForwardReader) segmentRegistry() uint64 {

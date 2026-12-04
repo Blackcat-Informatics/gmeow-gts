@@ -64,9 +64,22 @@ func TestForwardHeldSealingAndSignatureDebits(t *testing.T) {
 						t.Fatalf("frames %+v listing %d spent %+v", s.Frames, len(p.Listing), r.Spent())
 					}
 				}
-				// Reach the run's decision with a single complete opaque item.
-				if err := feed(encBytes(bytes.Repeat([]byte{0}, 4096))); err != nil {
+				// A second header and malformed item start a new recovery run as
+				// the first one replays. The reader never reaches an idle boundary
+				// between them. Only the old window could reuse the plaintext.
+				crypto := r.segment.decisions.content.crypto
+				if cache := crypto.sealingReceipts; cache == nil || len(cache.openings) != 1 {
+					t.Fatal("missing receipt for replayable sealed frame")
+				}
+				next := slices.Concat(data[:11], []byte{0x80}, encBytes(bytes.Repeat([]byte{0}, resyncMax)))
+				if err := feed(next[:12+resyncMax-len(prefix)]); err != nil {
 					t.Fatal(err)
+				}
+				if r.run == nil || r.run.failed.start <= uint64(len(prefix)) {
+					t.Fatal("second recovery window did not replace the first")
+				}
+				if cache := crypto.sealingReceipts; cache != nil && (len(cache.openings) != 0 || len(cache.resolutions) != 0) {
+					t.Fatal("new recovery window retained the old segment's opening or resolution")
 				}
 				if len(h.Latest().Listing) == 0 || r.Spent().Cryptographic != tc.spent {
 					t.Fatalf("after replay listing %d spent %+v", len(h.Latest().Listing), r.Spent())

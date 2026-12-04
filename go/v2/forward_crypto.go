@@ -154,5 +154,11 @@ func (r *forwardCrypto) forgetBefore(offset int) {
 			delete(r.receipts, subject)
 		}
 	}
+	if sealing := r.sealingReceipts; sealing != nil {
+		sealing.forgetBefore(offset, r.opener.ID, r.table)
+		if len(sealing.openings) == 0 && len(sealing.resolutions) == 0 {
+			r.sealingReceipts = nil
+		}
+	}
 	r.receiptFloor = offset
 }

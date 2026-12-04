@@ -90,6 +90,7 @@ func (in SealingInput) segmentKeyIndex() (map[[32]byte][32]byte, *SealingInputRe
 
 // keyEntry is an entry of the key table of a segment (P8 section 4.3).
 type keyEntry struct {
+	forwardResolution *resolvedEntry
 	declarationOffset int
 	id                [32]byte
 	cipher            uint64
