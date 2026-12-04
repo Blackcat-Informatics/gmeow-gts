@@ -14,7 +14,7 @@ from ._labelling_result import ComponentStatistics, InputStatistics
 from ._labelling_structure import Diagnostic
 from ._read_coverage import SegmentCoverage, file_coverage
 from ._zstd import reference_encoder_available
-from .access import Access
+from .access import Access, UnsupportedReadCapability
 from .arrival import ArrivalCollector
 from .authentication import (
     AuthenticationFrame,
@@ -176,13 +176,6 @@ class ContentCapacity:
 
 
 _DEFAULT_CAPACITY = ContentCapacity()
-
-# The reader implements the access `whole` only; each message names the stage that adds
-# the access.
-_ACCESS_NOT_IMPLEMENTED = {
-    Access.SPARSE: "access sparse (P7 3.9) is not implemented: stage S3",
-}
-
 
 # The step of the P7 procedure that produces every finding of a sealed frame: CONTENT
 # (R11, P7 1.4 and the sealed frame of its step 3.6).
@@ -1728,9 +1721,8 @@ def _read_content_raising(
     reports ``verified`` or ``failed`` (the ``differs`` of P7 4.4).
 
     Raises ``ValueError`` when ``holds_reference_encoder`` is true and this runtime
-    does not run the reference encoder of P7 4.4, and ``NotImplementedError`` when the
-    ``access`` of ``capacity`` is ``sparse``, which is not implemented: no partial
-    result is returned for it. The access ``forward`` runs the steps of P7 3.7.
+    cannot run the reference encoder of P7 4.4. Sparse access raises
+    ``UnsupportedReadCapability``. Forward access runs the steps of P7 3.7.
     """
     admitted = _admit_read(
         capacity,
@@ -1780,7 +1772,7 @@ def _admit_read(
 ) -> _AdmittedRead:
     """Charge and validate caller inputs before the read inspects any file bytes."""
     if capacity.access is Access.SPARSE:
-        raise NotImplementedError(_ACCESS_NOT_IMPLEMENTED[capacity.access])
+        raise UnsupportedReadCapability("sparse")
     if holds_reference_encoder and not reference_encoder_available():
         raise ValueError(
             "holds_reference_encoder requires the reference encoder of P7 4.4: "

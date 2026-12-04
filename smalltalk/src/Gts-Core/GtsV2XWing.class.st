@@ -15,7 +15,7 @@ GtsV2XWing class >> label [
 { #category : #expanding }
 GtsV2XWing class >> expandSeed: seed [
 	"The 96 bytes SHAKE256(seed): d, z of ML-KEM-768 and the X25519 secret key."
-	seed size = 32 ifFalse: [ self error: 'an X-Wing seed is 32 bytes' ].
+	seed size = 32 ifFalse: [ GtsCryptoError signal: 'an X-Wing seed is 32 bytes' ].
 	^ GtsV2SealedHash shake256: seed length: 96
 ]
 
@@ -45,15 +45,15 @@ GtsV2XWing class >> mlkemKeyFromSeed: seed [
 	| library context builder parameters keyOut key |
 	library := GtsV2SealedLibcrypto uniqueInstance.
 	context := library newKeyContextNamed: 'ML-KEM-768' asByteArray, #[0].
-	context isNull ifTrue: [ self error: 'OpenSSL has no ML-KEM-768' ].
+	context isNull ifTrue: [ GtsCryptoError signal: 'OpenSSL has no ML-KEM-768' ].
 	builder := library newParameterBuilder.
 	keyOut := ByteArray new: 8.
 	[ (library builder: builder pushOctets: 'seed' asByteArray, #[0] data: seed asByteArray length: 64) = 1
-		ifFalse: [ self error: 'OpenSSL refused the ML-KEM seed parameter' ].
+		ifFalse: [ GtsCryptoError signal: 'OpenSSL refused the ML-KEM seed parameter' ].
 	parameters := library builderParameters: builder.
-	(library fromDataInit: context) = 1 ifFalse: [ self error: 'OpenSSL refused ML-KEM key import' ].
+	(library fromDataInit: context) = 1 ifFalse: [ GtsCryptoError signal: 'OpenSSL refused ML-KEM key import' ].
 	(library fromData: context key: keyOut selection: 16r87 parameters: parameters) = 1
-		ifFalse: [ self error: 'OpenSSL refused the ML-KEM seed' ].
+		ifFalse: [ GtsCryptoError signal: 'OpenSSL refused the ML-KEM seed' ].
 	key := ExternalAddress fromAddress: (keyOut unsignedLongLongAt: 1) ]
 		ensure: [
 			parameters ifNotNil: [ library freeParameters: parameters ].
@@ -71,7 +71,7 @@ GtsV2XWing class >> mlkemPublicKeyOf: seed64 [
 	buffer := ByteArray new: 1184.
 	length := ByteArray new: 8.
 	[ (library key: key octetParameter: 'pub' asByteArray, #[0] into: buffer size: 1184 length: length) = 1
-		ifFalse: [ self error: 'OpenSSL gave no ML-KEM public key' ] ]
+		ifFalse: [ GtsCryptoError signal: 'OpenSSL gave no ML-KEM public key' ] ]
 		ensure: [ library freeKey: key ].
 	^ buffer
 ]
@@ -86,9 +86,9 @@ GtsV2XWing class >> mlkemDecapsulate: ciphertext seed: seed64 [
 	secret := ByteArray new: 32.
 	length := ByteArray new: 8.
 	length unsignedLongLongAt: 1 put: 32.
-	[ (library decapsulateInit: context) = 1 ifFalse: [ self error: 'OpenSSL refused ML-KEM decapsulation' ].
+	[ (library decapsulateInit: context) = 1 ifFalse: [ GtsCryptoError signal: 'OpenSSL refused ML-KEM decapsulation' ].
 	(library decapsulate: context secret: secret secretLength: length wrapped: ciphertext asByteArray wrappedLength: ciphertext size) = 1
-		ifFalse: [ self error: 'OpenSSL ML-KEM decapsulation failed' ] ]
+		ifFalse: [ GtsCryptoError signal: 'OpenSSL ML-KEM decapsulation failed' ] ]
 		ensure: [ library freeKeyContext: context. library freeKey: key ].
 	^ secret
 ]
@@ -105,7 +105,7 @@ GtsV2XWing class >> publicKeyOf: seed [
 GtsV2XWing class >> decapsulate: ciphertext seed: seed [
 	"The 32-byte shared secret of the 1,120-byte ciphertext: SHA3-256(ss_M || ss_X || ct_X || pk_X || label)."
 	| expanded secretM secretX ciphertextX publicX |
-	ciphertext size = 1120 ifFalse: [ self error: 'an X-Wing ciphertext is 1,120 bytes' ].
+	ciphertext size = 1120 ifFalse: [ GtsCryptoError signal: 'an X-Wing ciphertext is 1,120 bytes' ].
 	expanded := self expandSeed: seed.
 	ciphertextX := ciphertext copyFrom: 1089 to: 1120.
 	secretM := self mlkemDecapsulate: (ciphertext copyFrom: 1 to: 1088) seed: (expanded copyFrom: 1 to: 64).
@@ -120,15 +120,15 @@ GtsV2XWing class >> mlkemKeyFromPublic: publicKey [
 	| library context builder parameters keyOut key |
 	library := GtsV2SealedLibcrypto uniqueInstance.
 	context := library newKeyContextNamed: 'ML-KEM-768' asByteArray, #[0].
-	context isNull ifTrue: [ self error: 'OpenSSL has no ML-KEM-768' ].
+	context isNull ifTrue: [ GtsCryptoError signal: 'OpenSSL has no ML-KEM-768' ].
 	builder := library newParameterBuilder.
 	keyOut := ByteArray new: 8.
 	[ (library builder: builder pushOctets: 'pub' asByteArray, #[0] data: publicKey asByteArray length: 1184) = 1
-		ifFalse: [ self error: 'OpenSSL refused the ML-KEM public key parameter' ].
+		ifFalse: [ GtsCryptoError signal: 'OpenSSL refused the ML-KEM public key parameter' ].
 	parameters := library builderParameters: builder.
-	(library fromDataInit: context) = 1 ifFalse: [ self error: 'OpenSSL refused ML-KEM key import' ].
+	(library fromDataInit: context) = 1 ifFalse: [ GtsCryptoError signal: 'OpenSSL refused ML-KEM key import' ].
 	(library fromData: context key: keyOut selection: 16r86 parameters: parameters) = 1
-		ifFalse: [ self error: 'OpenSSL refused the ML-KEM public key' ].
+		ifFalse: [ GtsCryptoError signal: 'OpenSSL refused the ML-KEM public key' ].
 	key := ExternalAddress fromAddress: (keyOut unsignedLongLongAt: 1) ]
 		ensure: [
 			parameters ifNotNil: [ library freeParameters: parameters ].
@@ -152,12 +152,12 @@ GtsV2XWing class >> mlkemEncapsulate: publicKey coins: coins [
 	secretLength := ByteArray new: 8.
 	secretLength unsignedLongLongAt: 1 put: 32.
 	[ (library builder: builder pushOctets: 'ikme' asByteArray, #[0] data: coins asByteArray length: 32) = 1
-		ifFalse: [ self error: 'OpenSSL refused the ML-KEM randomness parameter' ].
+		ifFalse: [ GtsCryptoError signal: 'OpenSSL refused the ML-KEM randomness parameter' ].
 	parameters := library builderParameters: builder.
 	(library encapsulateInit: context parameters: parameters) = 1
-		ifFalse: [ self error: 'OpenSSL refused ML-KEM encapsulation' ].
+		ifFalse: [ GtsCryptoError signal: 'OpenSSL refused ML-KEM encapsulation' ].
 	(library encapsulate: context wrapped: ciphertext wrappedLength: ciphertextLength secret: secret secretLength: secretLength) = 1
-		ifFalse: [ self error: 'OpenSSL ML-KEM encapsulation failed' ] ]
+		ifFalse: [ GtsCryptoError signal: 'OpenSSL ML-KEM encapsulation failed' ] ]
 		ensure: [
 			parameters ifNotNil: [ library freeParameters: parameters ].
 			library freeParameterBuilder: builder.
@@ -170,7 +170,7 @@ GtsV2XWing class >> mlkemEncapsulate: publicKey coins: coins [
 GtsV2XWing class >> encapsulateTo: publicKey seed: ephemeralSeed [
 	"EncapsulateDerand of draft-connolly-cfrg-xwing-kem-11: the 64 bytes ephemeralSeed give the ML-KEM randomness (the first 32) and the ephemeral X25519 key (the last 32). Answers { ciphertext (1,120 bytes). shared secret (32 bytes) }."
 	| keyM publicX ephemeral encapsulated ciphertextX secretX |
-	(publicKey size = 1216 and: [ ephemeralSeed size = 64 ]) ifFalse: [ self error: 'an X-Wing public key is 1,216 bytes and its encapsulation seed 64' ].
+	(publicKey size = 1216 and: [ ephemeralSeed size = 64 ]) ifFalse: [ GtsCryptoError signal: 'an X-Wing public key is 1,216 bytes and its encapsulation seed 64' ].
 	keyM := publicKey copyFrom: 1 to: 1184.
 	publicX := publicKey copyFrom: 1185 to: 1216.
 	ephemeral := ephemeralSeed copyFrom: 33 to: 64.

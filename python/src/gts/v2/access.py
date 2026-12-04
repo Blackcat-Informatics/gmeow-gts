@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from enum import IntEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from .content import ContentCapacity
@@ -17,6 +17,19 @@ class Access(IntEnum):
     WHOLE = 1
     FORWARD = 2
     SPARSE = 3
+
+
+class UnsupportedReadCapability(NotImplementedError):
+    """The read requested a capability this engine does not provide."""
+
+    def __init__(self, capability: Literal["sparse", "profiles", "marks"]) -> None:
+        self.capability = capability
+        messages = {
+            "sparse": "access sparse (P7 3.9) is not implemented: stage S3",
+            "profiles": "the engine runs no profile check (P2 9a)",
+            "marks": "the engine honours no hostile mark (P7 2.1)",
+        }
+        super().__init__(messages[capability])
 
 
 # The minimum values of P7 section 2 that hold for every access (P7-8, P7-34, P7-35,

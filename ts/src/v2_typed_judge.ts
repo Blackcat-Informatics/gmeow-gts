@@ -56,10 +56,10 @@ export class UnknownCode extends Error {
     }
 }
 
-/** The registry version that registers a frame type above 16: keys, sealed (P8 3.1), snapshot (P2 9b). */
+/** Registry versions for keys, sealed, snapshot and certification (P2). */
 function frameTypeSince(code: number): number {
     if (code === 17 || code === 18) return 2;
-    return code === 19 ? 3 : 0;
+    return code === 19 || code === 20 ? 3 : 0;
 }
 
 function fail(reason: HeaderError["reason"], offset: number): never {

@@ -78,7 +78,7 @@ GtsV2AesGcm class >> tagFor: ciphertext key: key nonce: nonce additionalData: ad
 GtsV2AesGcm class >> encrypt: plaintext key: key nonce: nonce additionalData: additionalData [
 	"NIST SP 800-38D with a 96-bit nonce and a 128-bit tag, as RFC 9180 fixes AES-256-GCM."
 	| ciphertext |
-	nonce size = 12 ifFalse: [ self error: 'an AES-GCM nonce is 12 bytes' ].
+	nonce size = 12 ifFalse: [ GtsCryptoError signal: 'an AES-GCM nonce is 12 bytes' ].
 	ciphertext := self keystreamXor: plaintext asByteArray cipher: (GtsV2Aes256 key: key) nonce: nonce asByteArray.
 	^ ciphertext, (self tagFor: ciphertext key: key nonce: nonce additionalData: additionalData)
 ]

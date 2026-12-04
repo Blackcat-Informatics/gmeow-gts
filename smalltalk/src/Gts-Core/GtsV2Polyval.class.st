@@ -16,7 +16,7 @@ GtsV2Polyval class >> reduction [
 { #category : #'instance creation' }
 GtsV2Polyval class >> key: hashKey [
 	"hashKey is the 16-byte POLYVAL key H."
-	hashKey size = 16 ifFalse: [ self error: 'a POLYVAL key is 16 bytes' ].
+	hashKey size = 16 ifFalse: [ GtsCryptoError signal: 'a POLYVAL key is 16 bytes' ].
 	^ self new initializeKey: hashKey
 ]
 
