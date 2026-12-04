@@ -31,7 +31,7 @@ repos:
         always_run: true
       - id: rust-deny
         name: Rust dependency policy (cargo deny check bans sources)
-        entry: cargo deny --manifest-path rust/Cargo.toml check bans sources
+        entry: scripts/rust-deny.sh
         language: system
         pass_filenames: false
         always_run: true

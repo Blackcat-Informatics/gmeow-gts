@@ -24,7 +24,7 @@ log() { printf '\033[1m== %s\033[0m\n' "$*"; }
 
 # --- build / locate each engine's `gts` CLI -------------------------------- #
 log "Building engine CLIs"
-( cd "$ROOT/rust" && cargo build --release --quiet )
+( cd "$ROOT/rust" && cargo build --locked --release --quiet )
 RUST_BIN="$ROOT/rust/target/release/gts"
 
 GO_BIN="$WORK/gts-go"

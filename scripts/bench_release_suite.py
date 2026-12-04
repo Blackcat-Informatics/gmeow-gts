@@ -393,6 +393,7 @@ def setup_engine(
             [
                 "cargo",
                 "build",
+                "--locked",
                 "--release",
                 "--quiet",
                 "--manifest-path",

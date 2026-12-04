@@ -39,7 +39,7 @@ jobs:
         working-directory: rust/capi
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#capi-v}"
-          PKG_VERSION="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gmeow-gts-capi"))')"
+          PKG_VERSION="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gmeow-gts-capi"))')"
           if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
             echo "Tag version $TAG_VERSION does not match rust/capi/Cargo.toml version $PKG_VERSION"
             exit 1
