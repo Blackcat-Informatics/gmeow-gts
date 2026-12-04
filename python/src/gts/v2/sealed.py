@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import io
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -299,6 +300,8 @@ class OpenedSegment:
     # Each sealed member index that opened (P8 8.3), keyed by position; None when its
     # content or payload fails P8-43, so its layout is not judged.
     members: dict[int, MemberIndex | None] = field(default_factory=dict)
+    # Keys frames for which P8-61 needs the following nontransparent item.
+    layout_keys: frozenset[int] = frozenset()
 
 
 def _derive(segment_key: bytes) -> tuple[bytes, bytes]:
@@ -359,6 +362,7 @@ class _KeysVerdict:
     reason: str | None = None
     entry: _KeyEntry | None = None
     recipient_reasons: tuple[str, ...] = ()
+    needs_following: bool = False
 
 
 def _refused(reason: str) -> _KeysVerdict:
@@ -462,18 +466,16 @@ def _judge_keys(
     index = len(key_indexes)
     # P8-61: exactly one entry, the next item is a sealed frame under it, and no sealed
     # frame earlier in the segment is under it.
-    if (
-        len(keys) != 1
-        or following is None
-        or sealed_key_index(following) != index
-        or index in sealed_indexes
-    ):
+    if len(keys) != 1 or index in sealed_indexes:
         return _refused("unordered_or_repeated")
+    if following is None or sealed_key_index(following) != index:
+        return _KeysVerdict(reason="unordered_or_repeated", needs_following=True)
     key_id, cipher, context = keys[0]
     admitted, reasons = _judge_recipients(rows, key_id, key_indexes, sealed_indexes)
     return _KeysVerdict(
         entry=_KeyEntry(key_id, cipher, bytes(context), admitted),
         recipient_reasons=reasons,
+        needs_following=True,
     )
 
 
@@ -550,6 +552,7 @@ def open_segment(
     payload_budget: PayloadBudget,
     decoded_bytes_per_frame: int,
     _reader_registry: int = 2,
+    after_frame: Callable[[WireFrame], None] | None = None,
 ) -> OpenedSegment:
     """
     Apply the keys frames of a segment and open its sealed frames (P8 4.3, 7.2).
@@ -561,12 +564,16 @@ def open_segment(
     at step 6 or 7 (P8-37). `payload_budget` is the read's decoded total, charged by the
     inner payloads in reader order (P1 5.4, step 1). `decoded_bytes_per_frame` is the
     decoded size limit that the payload check of an inner payload is judged against.
+    Forward access uses `after_frame` for the signature step at the same item boundary.
     """
     opener = segment.opener.value
     if isinstance(opener, WireError) or opener.identifier is None:
         return OpenedSegment()
     # A segment read at registry 1 opens no sealed frame (P8 7.2).
     if min(opener.header.registry_version, _reader_registry) < 2:
+        if after_frame is not None:
+            for frame in segment.frames:
+                after_frame(frame)
         return OpenedSegment()
     frames = segment.frames
     state = _Opening(
@@ -581,15 +588,13 @@ def open_segment(
     )
     sealed_indexes: set[int] = set()
     applied: set[int] = set()
+    layout_keys: set[int] = set()
     inner: dict[int, WireFrame] = {}
     reasons: dict[int, SealedReason] = {}
     members: dict[int, MemberIndex | None] = {}
-    ordinal = 0
-    for at, frame in enumerate(frames):
+
+    def judge(at: int, frame: WireFrame, this_ordinal: int) -> None:
         position = frame.position
-        this_ordinal = ordinal
-        if not frame.transparent and frame.link.effective_identifier is not None:
-            ordinal += 1
         if frame.frame_type == KEYS_FRAME:
             # Only ordinary keys frames look ahead, over disjoint transparent runs.
             following = None if frame.transparent else _following_item(frames, at)
@@ -601,7 +606,9 @@ def open_segment(
                 opener.header.registry_version > _reader_registry,
             )
             if verdict is None:
-                continue
+                return
+            if verdict.needs_following:
+                layout_keys.add(position)
             if (
                 verdict.reason is not None
             ):  # P8-13: one finding, the frame is not applied
@@ -611,7 +618,7 @@ def open_segment(
                         *state.span(position),
                     )
                 )  # fmt: skip
-                continue
+                return
             for reason in verdict.recipient_reasons:  # P8 9.3: one per entry
                 state.findings.append(
                     SealedFinding(
@@ -623,17 +630,17 @@ def open_segment(
                 state.key_indexes[verdict.entry.key_id] = len(state.table)
                 state.table.append(verdict.entry)
                 applied.add(position)
-            continue
+            return
         if frame.frame_type != SEALED_FRAME:
-            continue
+            return
         index = sealed_key_index(frame)
         if index is not None:
             sealed_indexes.add(index)
         if frame.transparent or frame.link.state == "broken":
-            continue  # P8 7.2 step 1: not judged, not opened, no opening counted
+            return  # P8 7.2 step 1: not judged, not opened, no opening counted
         if not isinstance(frame.envelope, Frame):
             reasons[position] = "malformed"
-            continue
+            return
         opened = _open_sealed(frame, this_ordinal, state)
         if isinstance(opened, WireFrame):
             inner[position] = opened
@@ -643,6 +650,14 @@ def open_segment(
                 reasons[position] = "malformed"
         else:
             reasons[position] = opened
+
+    ordinal = 0
+    for at, frame in enumerate(frames):
+        judge(at, frame, ordinal)
+        if after_frame is not None:
+            after_frame(frame)
+        if not frame.transparent and frame.link.effective_identifier is not None:
+            ordinal += 1
     return OpenedSegment(
         inner,
         frozenset(applied),
@@ -650,6 +665,7 @@ def open_segment(
         tuple(state.findings),
         state.payloads,
         members,
+        frozenset(layout_keys),
     )
 
 

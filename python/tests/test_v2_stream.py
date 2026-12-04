@@ -11,6 +11,7 @@ import cbor2
 from gts.v2.access import Access
 from gts.v2.content import ContentCapacity
 from gts.v2.read_result import ReadDeclaration
+from gts.v2.sealed import SealingInput, SegmentKey
 from gts.v2.stream import StreamPoint, item_boundaries, stream_point
 
 _VECTORS = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P7"
@@ -62,3 +63,56 @@ def test_the_item_limit_keeps_the_arrivals_at_the_last_complete_boundary() -> No
         )
         assert isinstance(got, StreamPoint)
         assert got.listing == point["listing"]
+
+
+def test_keys_arrivals_wait_only_for_an_eligible_layout_check() -> None:
+    document = json.loads((_VECTORS / "stream-keys-pending.json").read_text())
+    capacity = ContentCapacity(access=Access.FORWARD)
+    for case in document["cases"]:
+        readers, registry, *_ = cbor2.loads(bytes.fromhex(case["read_result"]))
+        declaration = ReadDeclaration(readers=readers, registry_version=registry)
+        raw = (_VECTORS / case["input_file"]).read_bytes()
+        keys = case["read"]["sealing_input"]["segment_keys"]
+        sealing = SealingInput(
+            segment_keys=tuple(
+                SegmentKey(bytes.fromhex(k["key_id"]), bytes.fromhex(k["segment_key"]))
+                for k in keys
+            )
+        )
+        for point in case["stream_points"]:
+            result = stream_point(
+                raw,
+                point["at"],
+                end=point["end"],
+                capacity=capacity,
+                declaration=declaration,
+                sealing_input=sealing,
+            )
+            assert isinstance(result, StreamPoint)
+            assert result.listing == point["listing"], (case["label"], point["at"])
+            encoded = cbor2.dumps(result.read_result, canonical=True)
+            assert hashlib.sha256(encoded).hexdigest() == point["result_sha256"]
+
+
+def test_item_limit_and_later_opener_decide_keys_at_their_boundaries() -> None:
+    raw = (_VECTORS / "stream-keys-pending.pending-then-decided.bin").read_bytes()
+    capacity = ContentCapacity(access=Access.FORWARD)
+    header, end_of_keys, *_ = item_boundaries(raw, capacity)
+    keys_prefix = raw[:end_of_keys]
+    following_opener = keys_prefix + raw[:header]
+    declaration = ReadDeclaration(registry_version=2)
+    for data, limit, delivered in (
+        (keys_prefix, 3, False),
+        (keys_prefix, 2, True),
+        (following_opener, 4, True),
+    ):
+        for end in (False, True):
+            result = stream_point(
+                data,
+                len(data),
+                end=end,
+                capacity=ContentCapacity(access=Access.FORWARD, items_per_read=limit),
+                declaration=declaration,
+            )
+            assert isinstance(result, StreamPoint)
+            assert result.listing == ([[8, 0, 1, 0, 1, [1]]] if delivered else [])

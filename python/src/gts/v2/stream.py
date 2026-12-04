@@ -125,14 +125,15 @@ def stream_point(
         )
         if not end and not decisive and boundary == 0:
             empty = FileResult((), (), None, CompleteVisibility(0), "no_commit", 0)
-            admitted.budget.boundary()
-            return StreamPoint(
+            point = StreamPoint(
                 False,
                 _encode_admitted_result(
                     declaration, capacity, admitted.verifier, empty
                 ),
                 [],
             )
+            admitted.budget.boundary()
+            return point
         boundary_bytes = prefix[:boundary]
         if not end and not decisive and boundary < at:
             prefix = boundary_bytes
@@ -142,9 +143,13 @@ def stream_point(
         file = file_result(read, prefix, capacity)
         if boundary and boundary < len(prefix):
             # Only items decided by the last completed boundary enter the listing.
-            collector.segments = admitted.wire(boundary_bytes).segments
+            boundary_wire = admitted.wire(boundary_bytes)
+            collector.segments = boundary_wire.segments
+            collector.item_limit_reached = boundary_wire.item_limit_reached
         record = _encode_admitted_result(declaration, capacity, admitted.verifier, file)
-        return StreamPoint(end, record, listing(collector) if boundary else [])
+        point = StreamPoint(end, record, listing(collector) if boundary else [])
+        admitted.budget.boundary()
+        return point
     except BudgetExhausted as exhausted:
         return exhausted.refusal
     except ReadCancelled:
