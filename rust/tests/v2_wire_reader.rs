@@ -10,10 +10,10 @@ use gmeow_gts::v2::read_result::parity_findings;
 use gmeow_gts::{
     v2::{
         reader::{
-            read_wire, read_wire_with_keys, ClosingFinding, CommitCheck, Dispatch, FramingFailure,
-            FramingReason, IndexOutcome, IndexWireClaims, ItemKind, Judgement, LinkState, Opener,
-            PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, ReadStop, ResyncRefusal,
-            UncommittedTail,
+            read_wire, read_wire_with_keys, read_wire_with_work, ClosingFinding, CommitCheck,
+            Dispatch, FramingFailure, FramingReason, IndexOutcome, IndexWireClaims, ItemKind,
+            Judgement, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
+            ReadCapacity, ReadStop, ResyncRefusal, SignatureStage, UncommittedTail, WireWorkStop,
         },
         signature::{HeldKey, HeldKeys, SignatureReason, SignatureStatus},
         writer::SegmentWriter,
@@ -1029,6 +1029,57 @@ fn assert_signature_vectors(names: &[&str]) {
 #[test]
 fn honest_composite_signatures_are_valid() {
     assert_signature_vectors(&["sig-record-valid", "composite-honest", "composite-hedged"]);
+}
+
+/// The credit pays for every offered entry, one identifier per distinct key and each
+/// eligible signature. Key admission and cancellation precede generation dispatch.
+#[test]
+fn wire_signature_credit_uses_raw_offers_and_stops_before_verification() {
+    let case = signature_cases("composite-honest")
+        .pop()
+        .expect("honest composite case");
+    let capacity = ReadCapacity::default();
+    let [key] = case.held.as_slice() else {
+        panic!("expected one composite key")
+    };
+    for (offered, exact) in [
+        (vec![key.clone()], 634),
+        (vec![key.clone(), key.clone()], 1_396),
+    ] {
+        let finished = read_wire_with_work(&case.input, capacity, &offered, exact, None)
+            .expect("exact credit completes the read");
+        assert_eq!(
+            finished,
+            read_wire_with_keys(&case.input, capacity, &HeldKeys::new(offered.clone()))
+        );
+        assert!(finished
+            .segments
+            .iter()
+            .flat_map(|segment| &segment.frames)
+            .flat_map(|frame| &frame.signatures)
+            .any(|s| s.status == SignatureStatus::Valid));
+        assert_eq!(
+            read_wire_with_work(&case.input, capacity, &offered, exact - 1, None),
+            Err(WireWorkStop::CryptographicBudget(
+                SignatureStage::Verification
+            ))
+        );
+    }
+    assert_eq!(
+        read_wire_with_work(&[], capacity, &case.held, 0, None),
+        Err(WireWorkStop::CryptographicBudget(SignatureStage::KeyInput))
+    );
+    // Entry and the empty trusted list precede the held scan. Cancellation at
+    // that scan takes precedence over its insufficient credit.
+    let observations = std::cell::Cell::new(0);
+    let cancel_at_scan = || {
+        observations.set(observations.get() + 1);
+        observations.get() == 3
+    };
+    assert_eq!(
+        read_wire_with_work(&[], capacity, &case.held, 0, Some(&cancel_at_scan)),
+        Err(WireWorkStop::Cancelled)
+    );
 }
 
 /// P6 4.2 and P6-26: the classical half over `M'` is judged before the post-quantum half, and a
