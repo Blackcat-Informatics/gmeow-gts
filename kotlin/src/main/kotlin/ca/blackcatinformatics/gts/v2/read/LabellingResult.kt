@@ -114,7 +114,7 @@ fun componentStatistics(component: ComponentCertificate): ComponentStatistics {
         branchingDepth = maxOf(branchingDepth, branches)
         refine += call.refinementUnits
         fix += call.fixUnits
-        entries += call.entries.sumOf { 1 + (it.encoded.size + 7) / 8 }
+        entries += call.entries.sumOf { 1 + blocks(it.encoded.size.toLong()) }
         if (call.nested.isNotEmpty()) {
             val multiplicities = nestings(call.nested)
             nestingList.add(multiplicities)

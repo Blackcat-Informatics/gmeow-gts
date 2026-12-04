@@ -10,7 +10,9 @@ class TwinIndex(private val source: LabellingInput, lines: Iterable<Int>, lineNo
     private val incident: MutableMap<ByteKey, MutableSet<Int>> = HashMap()
     private val charges: MutableMap<Int, Long> = LinkedHashMap()
     private val names: MutableMap<ByteKey, Int> = LinkedHashMap()
-    private val encoded: MutableSet<ByteKey> = HashSet()
+    private val encoded: Set<ByteKey> by lazy {
+        charges.keys.mapTo(HashSet()) { ByteKey(source.mask(it, names)) }
+    }
 
     init {
         for (line in lines) {
@@ -21,7 +23,6 @@ class TwinIndex(private val source: LabellingInput, lines: Iterable<Int>, lineNo
             val (length, _) = source.freeShape(line)
             charges[line] = 1 + (length + 7) / 8
         }
-        for (line in charges.keys) encoded.add(ByteKey(source.mask(line, names)))
     }
 
     private fun affected(left: ByteKey, right: ByteKey): Set<Int> {
@@ -56,7 +57,7 @@ class TwinIndex(private val source: LabellingInput, lines: Iterable<Int>, lineNo
 }
 
 /** The union of the transpositions that have passed. */
-class TwinClasses {
+class TwinClasses(private val ranks: Map<ByteKey, Int>) {
     private val parent: MutableMap<ByteKey, ByteKey> = HashMap()
 
     fun representative(start: ByteKey): ByteKey {
@@ -73,7 +74,7 @@ class TwinClasses {
         val leftRoot = representative(left)
         val rightRoot = representative(right)
         if (leftRoot != rightRoot) {
-            parent[maxOf(leftRoot, rightRoot)] = minOf(leftRoot, rightRoot)
+            if (ranks.getValue(leftRoot) < ranks.getValue(rightRoot)) parent[rightRoot] = leftRoot else parent[leftRoot] = rightRoot
         }
     }
 }

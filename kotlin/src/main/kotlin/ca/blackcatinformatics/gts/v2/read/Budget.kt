@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import java.math.BigInteger
+
 /**
  * The complete work budget of a generation 2 read: two credits, typed stops (P7 section 2.2).
  *
@@ -37,7 +39,10 @@ val OPENING_CHARGE = PrimitiveCharge(8, 1)
 val RECIPIENT_KEY_CHARGE = PrimitiveCharge(64, 1)
 
 /** Returns `ceil(length / 8)`. */
-fun blocks(length: Long): Long = (length + 7) / 8
+fun blocks(length: Long): Long = length / 8 + if (length % 8 == 0L) 0 else 1
+
+/** The logical size of one item in a sort or sequence, for any admitted L1 line length. */
+fun itemUnits(length: BigInteger): BigInteger = BigInteger.ONE + (length + BigInteger.valueOf(7)).shiftRight(3)
 
 fun primitiveCharge(constant: PrimitiveCharge, length: Long): Long = constant.base + constant.perBlock * blocks(length)
 
@@ -45,14 +50,14 @@ fun primitiveCharge(constant: PrimitiveCharge, length: Long): Long = constant.ba
 fun rounds(items: Long): Long = if (items >= 2) (64 - java.lang.Long.numberOfLeadingZeros(items - 1)).toLong() else 0L
 
 /** Charges one merge sort of items of the given logical sizes (L1 section 8.6). */
-fun sortCharge(sizes: Iterable<Long>): Long {
+fun sortCharge(sizes: Iterable<Long>): BigInteger {
     var count = 0L
-    var total = 0L
+    var total = BigInteger.ZERO
     for (size in sizes) {
         count += 1
-        total += 1 + blocks(size)
+        total += BigInteger.valueOf(1 + blocks(size))
     }
-    return rounds(count) * total
+    return BigInteger.valueOf(rounds(count)) * total
 }
 
 /** The refusal `budget` of P7: the resource of the credit and the stage tag. */
@@ -76,7 +81,9 @@ data class Debit(val resource: Int, val stage: Int, val item: String, val units:
 
 /** Debits one metered operation; implemented by the [WorkBudget] meters and by [Recorder]. */
 fun interface Meter {
-    fun debit(item: String, units: Long)
+    fun debit(item: String, units: BigInteger)
+
+    fun debit(item: String, units: Long) = debit(item, BigInteger.valueOf(units))
 }
 
 /**
@@ -109,10 +116,15 @@ class WorkBudget(
         debitUnsigned(resource, stage, item, units.toULong())
     }
 
-    internal fun debitUnsigned(resource: Int, stage: Int, item: String, units: ULong) {
+    internal fun debitExact(resource: Int, stage: Int, item: String, units: BigInteger) {
+        require(units.signum() >= 0) { "a work debit must be nonnegative" }
+        debitUnsigned(resource, stage, item, units.toLong().toULong(), overflow = units.bitLength() > ULong.SIZE_BITS)
+    }
+
+    internal fun debitUnsigned(resource: Int, stage: Int, item: String, units: ULong, overflow: Boolean = false) {
         boundary()
         val tag = if (resource == LABELLING) relabel[stage] ?: stage else stage
-        if (units > remaining[resource]) throw BudgetExhausted(BudgetRefusal(resource, tag))
+        if (overflow || units > remaining[resource]) throw BudgetExhausted(BudgetRefusal(resource, tag))
         remaining[resource] -= units
         if (ledger != null && units != 0uL) ledger.add(Debit(resource, tag, item, units))
     }
@@ -123,24 +135,24 @@ class WorkBudget(
 
 /** The debits of one L1 run, kept so that a cached run can be debited again. */
 class LabellingMeter(private val budget: WorkBudget, private val stage: Int) : Meter {
-    val entries: MutableList<Pair<String, Long>> = ArrayList()
+    val entries: MutableList<Pair<String, BigInteger>> = ArrayList()
 
-    override fun debit(item: String, units: Long) {
-        budget.debit(LABELLING, stage, item, units)
-        if (units != 0L) entries.add(item to units)
+    override fun debit(item: String, units: BigInteger) {
+        budget.debitExact(LABELLING, stage, item, units)
+        entries.add(item to units)
     }
 
     /** Debits the entries of an earlier run of the same input, in order. */
-    fun replay(replayed: Iterable<Pair<String, Long>>) {
+    fun replay(replayed: Iterable<Pair<String, BigInteger>>) {
         for ((item, units) in replayed) debit(item, units)
     }
 }
 
 /** A meter that keeps its debits without any credit, to replay them later. */
 class Recorder : Meter {
-    val entries: MutableList<Pair<String, Long>> = ArrayList()
+    val entries: MutableList<Pair<String, BigInteger>> = ArrayList()
 
-    override fun debit(item: String, units: Long) {
-        if (units != 0L) entries.add(item to units)
+    override fun debit(item: String, units: BigInteger) {
+        entries.add(item to units)
     }
 }

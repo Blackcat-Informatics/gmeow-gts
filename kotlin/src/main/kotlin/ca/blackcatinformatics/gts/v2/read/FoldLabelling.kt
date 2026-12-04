@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import java.math.BigInteger
+
 /** Build and label the RDF and record set of a P3 fold. */
 
 enum class RefusalReason {
@@ -28,7 +30,7 @@ class LabelledFold(
     val contentDigest: ByteArray?,
     val blankPositions: Map<Int, Int>,
     val termNodePositions: Map<Int, Int>,
-    val debits: List<Pair<String, Long>> = emptyList(),
+    val debits: List<Pair<String, BigInteger>> = emptyList(),
 )
 
 /** Counts the folded-frame contributions before resolving terms and rows. */
@@ -141,23 +143,6 @@ class FoldLabellingBudget(
     }
 
     /**
-     * Runs the walk of L1 with the limit `limit` of an honoured mark and refuses the fold with `refusal_limit` when it
-     * trips; the walk never trips for a `guaranteed` input (P7-9). The run is unmetered: the work budget is debited by
-     * the run of the fold, not by this judgement.
-     */
-    private fun refuseAtLimit(input: LabellingInput, limit: ULong) {
-        if (limit == UINT_MAX) return
-        try {
-            label(input, limit)
-        } catch (error: LabellingLimitRefused) {
-            throw FoldLabellingRefused(RefusalReason.REFUSAL_LIMIT, error)
-        } catch (error: LabellingRefused) {
-            if (error.kind == "width") throw FoldLabellingRefused(RefusalReason.REFUSAL_WIDTH, error)
-            throw error
-        }
-    }
-
-    /**
      * Weighs one resolved fold and labels all of its content in a single run. Throws
      * [FoldLabellingRefused] for the P3 refusals, [LabellingRefused] for the other L1 input
      * refusals, and [BudgetExhausted] or [ReadCancelled] from the meter.
@@ -194,10 +179,11 @@ class FoldLabellingBudget(
             }
         val meter = budget.labelling(stage)
         val input = LabellingInput(lowered, foldLines(content.lines, recordLines, terms).asIterable())
-        judge?.labellingUnits?.let { refuseAtLimit(input, it) }
         val result =
             try {
-                labelBudgeted(input, meter)
+                labelBudgeted(input, meter, judge?.labellingUnits ?: UINT_MAX)
+            } catch (error: LabellingLimitRefused) {
+                throw FoldLabellingRefused(RefusalReason.REFUSAL_LIMIT, error)
             } catch (error: LabellingRefused) {
                 if (error.kind == "width") throw FoldLabellingRefused(RefusalReason.REFUSAL_WIDTH, error)
                 throw error

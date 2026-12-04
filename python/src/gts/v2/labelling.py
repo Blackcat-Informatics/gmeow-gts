@@ -4,6 +4,7 @@
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Literal as Choice
 
 from blake3 import blake3
@@ -244,6 +245,73 @@ class LabellingInput:
         """Return the all-free encoding length and number of blank occurrences."""
         return self._lines[index].free_shape(self._sizes)
 
+    @cached_property
+    def _blank_refs(self) -> dict[bytes, int]:
+        """Find used blank identifiers, visiting each interned term once."""
+        found: dict[bytes, int] = {}
+        seen: set[int] = set()
+        for line in self._lines:
+            pending = list(line.ordered_terms())
+            while pending:
+                ref = pending.pop()
+                if ref in seen or not self._sizes[ref][1]:
+                    continue
+                seen.add(ref)
+                term = self._terms[ref]
+                if isinstance(term, Blank):
+                    found[term.source] = ref
+                elif isinstance(term, Triple):
+                    pending.extend((term.subject, term.predicate, term.object))
+        return found
+
+    @cached_property
+    def _ranks(self) -> dict[bytes, int]:
+        return {source: rank for rank, source in enumerate(sorted(self._blank_refs))}
+
+    def top_components(self) -> Iterator[tuple[set[bytes], set[int]]]:
+        """Split the compact term graph without expanding any occurrence labels."""
+        # Nonnegative vertices are terms. The complement of a line index names its
+        # vertex. Sharing a blank-bearing subterm connects its enclosing lines.
+        adjacent: dict[int, list[int]] = {}
+        visited: set[int] = set()
+        for index, line in enumerate(self._lines):
+            pending = [(~index, ref) for ref in line.ordered_terms()]
+            while pending:
+                parent, ref = pending.pop()
+                if not self._sizes[ref][1]:
+                    continue
+                adjacent.setdefault(parent, []).append(ref)
+                adjacent.setdefault(ref, []).append(parent)
+                if ref in visited:
+                    continue
+                visited.add(ref)
+                term = self._terms[ref]
+                if isinstance(term, Triple):
+                    pending.extend(
+                        (ref, child)
+                        for child in (term.subject, term.predicate, term.object)
+                    )
+        for name in self._ranks:
+            start = self._blank_refs[name]
+            if start not in adjacent:
+                continue
+            nodes: set[bytes] = set()
+            lines: set[int] = set()
+            stack = [start]
+            while stack:
+                vertex = stack.pop()
+                neighbours = adjacent.pop(vertex, None)
+                if neighbours is None:
+                    continue
+                stack.extend(neighbours)
+                if vertex < 0:
+                    lines.add(~vertex)
+                else:
+                    term = self._terms[vertex]
+                    if isinstance(term, Blank):
+                        nodes.add(term.source)
+            yield nodes, lines
+
     @staticmethod
     def _valid_slots(terms: LabellingTerms, shape: _Slots) -> bool:
         if not isinstance(shape.terms, tuple) or not all(
@@ -333,11 +401,7 @@ class LabellingInput:
 
     def positioned_sequence(self, positions: Mapping[bytes, int]) -> PositionedSequence:
         """Encode and hash the sequence using an externally supplied bijection."""
-        sources = {
-            source
-            for index in range(len(self._lines))
-            for source in self.incidences(index, {})
-        }
+        sources = self._blank_refs.keys()
         values = positions.values()
         if (
             positions.keys() != sources

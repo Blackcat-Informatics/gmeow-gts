@@ -542,6 +542,15 @@ class ReadConformanceTest {
     }
 
     @Test
+    fun exhaustedCreditStopsAnHonouredMarkBeforeItsWalkCanRefuse() {
+        val raw = inputBytes("P7/marks-hostile-forged-earlier.json", "marks-hostile-forged-earlier.present.bin")
+        val marks = MarkLimits.of(List(8) { ULong.MAX_VALUE }).copy(labellingUnits = 0uL)
+        val result = readFile(raw, ContentCapacity(labellingUnits = 0uL), ReadInputs(marks = marks))
+        val stopped = assertIs<ReadOutcome.Stopped>(result)
+        assertContentEquals(BudgetRefusal(LABELLING, OWN_FOLD_LABELLING).encode(), stopped.encoding)
+    }
+
+    @Test
     fun unknownSignatureUsesTheReaderAndSegmentRegistries() {
         val raw = inputBytes("P2/registry__signature__unknown.json", "registry__signature__unknown.bin")
         fun frames(version: Int): List<FrameRecord> {
