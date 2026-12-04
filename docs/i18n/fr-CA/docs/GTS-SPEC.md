@@ -20,7 +20,9 @@ d’horodatage du maillon précédent avant d’avancer un point de contrôle co
 
 La capacité de lecture de P7 contient onze champs et distingue le crédit d’étiquetage du crédit
 cryptographique. Une opération gratuite peut être exécutée avec un crédit nul. Si le coût dépasse
-le crédit disponible, la lecture s’arrête avant l’opération. P11 fixe ses propres limites pour la
+le crédit disponible, la lecture s’arrête avant l’opération. En lecture séquentielle, une signature en attente est vérifiée
+avec l’identifiant enregistré. Si le rétablissement du lien change l’identifiant signé, une seconde vérification consomme
+du crédit. Les observations répétées réutilisent le résultat. P11 fixe ses propres limites pour la
 certification et le renouvellement.
 
 [Spécification complète](../../../GTS-SPEC.md) · [Corpus de conformité](../../../../vectors/v2/README.md)
