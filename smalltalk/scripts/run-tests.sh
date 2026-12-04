@@ -5,39 +5,38 @@ set -eu
 
 cd /opt/pharo
 
-pharo eval "[ | testClasses results |
-Metacello new
+# Save the loaded packages in the container's image once. Each suite starts
+# from that image and releases its heap before the next suite starts.
+pharo eval "Metacello new
   baseline: 'Gts';
   repository: 'tonel:///workspace/smalltalk/src';
   load: #('tests').
-testClasses := {
-  Smalltalk globals at: #GtsConformanceTest.
-  Smalltalk globals at: #GtsCborReaderTest.
-  Smalltalk globals at: #GtsV2WireTest.
-  Smalltalk globals at: #GtsV2ParityTest.
-  Smalltalk globals at: #GtsV2WorkBudgetTest.
-  Smalltalk globals at: #GtsV2LabellingTest.
-  Smalltalk globals at: #GtsV2SealedPrimitivesTest.
-  Smalltalk globals at: #GtsV2SealedVectorTest.
-  Smalltalk globals at: #GtsV2ContentReadTest.
-  Smalltalk globals at: #GtsV2CanonicalTest.
-  Smalltalk globals at: #GtsCborWriterTest.
-  Smalltalk globals at: #GtsReaderTest.
-  Smalltalk globals at: #GtsBlake3Test.
-  Smalltalk globals at: #GtsMinimalVectorTest.
-  Smalltalk globals at: #GtsZstdTest.
-  Smalltalk globals at: #GtsSodiumTest.
-  Smalltalk globals at: #GtsWriterTest.
-  Smalltalk globals at: #GtsFilesTest.
-  Smalltalk globals at: #GtsCliParityTest.
-  Smalltalk globals at: #GtsMMRTest.
-  Smalltalk globals at: #GtsCoseTest.
-  Smalltalk globals at: #GtsOpenPGPTest.
-  Smalltalk globals at: #GtsFromNQuadsTest.
-  Smalltalk globals at: #GtsCompactTest.
-  Smalltalk globals at: #GtsVerifyTest }.
-results := testClasses collect: [ :testClass | testClass suite run ].
-results do: [ :result | result printString crTrace ].
-(results allSatisfy: [ :result | result hasPassed ])
-  ifTrue: [ Smalltalk exitSuccess ]
-  ifFalse: [ Smalltalk exitFailure ] ] value"
+Smalltalk snapshot: true andQuit: true"
+
+test_classes=$(pharo eval "[ | classes out |
+classes := TestCase allSubclasses select: [ :class |
+  class package name asString = 'Gts-Tests' and: [ class isAbstract not ] ].
+classes ifEmpty: [ Error signal: 'No SUnit test classes in Gts-Tests' ].
+out := Stdio stdout.
+(classes collect: [ :class | class name ]) sorted do: [ :name |
+  out nextPutAll: name; nextPutAll: String lf ].
+out flush.
+Smalltalk exitSuccess ] value")
+
+status=0
+for test_class in $test_classes; do
+  printf 'Running %s\n' "$test_class"
+  if pharo eval "[ | result out |
+    result := (Smalltalk globals at: #'$test_class') suite run.
+    out := Stdio stdout.
+    out nextPutAll: result printString; nextPutAll: String lf.
+    result failures, result errors do: [ :test | out nextPutAll: test printString; nextPutAll: String lf ].
+    out flush.
+    result hasPassed ifTrue: [ Smalltalk exitSuccess ] ifFalse: [ Smalltalk exitFailure ] ] value"; then
+    continue
+  else
+    status=$?
+    printf '%s exited with status %s\n' "$test_class" "$status" >&2
+  fi
+done
+exit "$status"
