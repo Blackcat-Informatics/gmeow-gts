@@ -158,7 +158,7 @@ function solveStripe(
         Uint8Array.from(missing.map((column) => coefficient(row, column))),
     );
     const rhs = held.map(([row, block]) => {
-        const value = block.slice();
+        const value = new Uint8Array(block);
         xorInto(value, combine(columns, row, size));
         return value;
     });
