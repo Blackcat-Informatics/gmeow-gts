@@ -2,7 +2,7 @@
  "name": "stream-keys-pending",
  "section": "P7",
  "status": "built and matches",
- "note": "registry version 2: a keys frame is decided when the item after it arrives (P8-61): pending with malformed_value unordered_or_repeated and no item until the sealed frame comes; stored_compressed: forbidden_combination; two signatures in descending order: decided at its arrival",
+ "note": "A valid keys frame waits for the following sealed frame. Compressed storage violates P8-12. Descending signatures fail the framing test and hold delivery until the recovery run is decided.",
  "cases": [
   {
    "label": "pending-then-decided",
@@ -472,7 +472,7 @@
     },
     "registry_version": 2
    },
-   "note": "the keys frame decided at its arrival with the malformed_value of R4; its item of kind frame delivered at the boundary after it",
+   "note": "R4 reports the signature order at the keys frame. The frame fails the framing test. Its recovery run is undecided at every recorded point, so the reader holds both frames.",
    "read_result": "870102808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000002810182808087028192000019023d8101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810103030200008085f482020582020582020581018101828b010b19014d82021101810181018082030280828707820208810182020182020b820219014d8101871181018101820201810181018202028b0219015818e58202120181018101808203028081870782020681018202028202190158820218e581018080810184020001000402",
    "stream_points": [
     {
@@ -515,18 +515,7 @@
        ]
       }
      ],
-     "listing": [
-      [
-       8,
-       0,
-       1,
-       0,
-       1,
-       [
-        1
-       ]
-      ]
-     ]
+     "listing": []
     },
     {
      "at": 573,
@@ -586,28 +575,7 @@
        ]
       }
      ],
-     "listing": [
-      [
-       8,
-       0,
-       1,
-       0,
-       1,
-       [
-        1
-       ]
-      ],
-      [
-       8,
-       0,
-       2,
-       0,
-       1,
-       [
-        1
-       ]
-      ]
-     ]
+     "listing": []
     },
     {
      "at": 573,
@@ -667,28 +635,7 @@
        ]
       }
      ],
-     "listing": [
-      [
-       8,
-       0,
-       1,
-       0,
-       1,
-       [
-        1
-       ]
-      ],
-      [
-       8,
-       0,
-       2,
-       0,
-       1,
-       [
-        1
-       ]
-      ]
-     ]
+     "listing": []
     }
    ]
   }

@@ -20,7 +20,8 @@ use super::{
     parity_repair,
     payload::{malformed_payload, PayloadBudget},
     resync::{decode_resync, Candidate, ResyncScanner, RESYNC_MAX},
-    signature::{verify_signature, HeldKeys, SignatureResult},
+    signature::{verify_signature, HeldKey, HeldKeys, SignatureResult},
+    signature_work::WireVerifier,
     DecodedHeader, Decoder, HeaderError, MalformedReason, REGISTRY_VERSION,
 };
 
@@ -34,6 +35,7 @@ pub use super::{
 pub use super::parity::Judgement;
 pub use super::parity_repair::{ParityCode, ParityFinding, ParityReason, Patch};
 pub use super::resync::DecodedResync;
+pub use super::signature_work::{SignatureStage, WireWorkStop};
 
 /// The first item determines which generation reads the file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,6 +55,8 @@ pub enum Dispatch {
 /// Why reading stopped before the end of the input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadStop {
+    /// The P7 work stop replaces the entire read, including generation dispatch.
+    Work(WireWorkStop),
     /// The framing of the input failed.
     Framing(FramingFailure),
     /// The item limit was reached at an item.
@@ -363,19 +367,20 @@ impl<'a> WireSegment<'a> {
         );
     }
 
-    /// Check the claims of a finished segment and verify the signatures of its frames.
+    /// Check the closing claims of a finished segment. R20 runs after framing the file.
     fn finish(
         mut self,
         data: &'a [u8],
         capacity: ReadCapacity,
-        keys: &HeldKeys,
+        verifier: &WireVerifier<'_, '_>,
         budget: &mut PayloadBudget,
-    ) -> Self {
+    ) -> Result<Self, WireWorkStop> {
+        verifier.boundary()?;
         let stored_limit = capacity.stored_bytes_per_frame;
         let (registry, identifier) = self.opener.state();
         if let Some(identifier) = identifier {
-            self.verify_signatures(data, &identifier, stored_limit, keys);
             self.closing_findings = check_closing(data, &self.items, &self.frames);
+            verifier.boundary()?;
             match check_prefixes(&identifier, &self.frames, stored_limit, registry) {
                 Ok((commits, indexes)) => {
                     self.commits = Ok(commits);
@@ -383,11 +388,12 @@ impl<'a> WireSegment<'a> {
                 }
                 Err(error) => self.commits = Err(error),
             }
+            verifier.boundary()?;
             let verification = parity_repair::verify(data, &self, budget);
             self.parity_findings = verification.findings;
             self.parity_patches = verification.patches;
         }
-        self
+        Ok(self)
     }
 
     /// Verify each signature of each eligible frame (P6 6.2) against `h0`.
@@ -400,8 +406,8 @@ impl<'a> WireSegment<'a> {
         data: &'a [u8],
         h0: &[u8; 32],
         stored_limit: u64,
-        keys: &HeldKeys,
-    ) {
+        verifier: &mut WireVerifier<'_, '_>,
+    ) -> Result<(), WireWorkStop> {
         let newer = self.opener.state().0 > REGISTRY_VERSION;
         for frame in &mut self.frames {
             let Some(identifier) = frame
@@ -419,10 +425,11 @@ impl<'a> WireSegment<'a> {
             if u64::try_from(size).is_ok_and(|size| size <= stored_limit) {
                 frame.signatures = records
                     .iter()
-                    .map(|signature| verify_signature(signature, h0, &identifier, keys))
-                    .collect();
+                    .map(|signature| verify_signature(signature, h0, &identifier, verifier))
+                    .collect::<Result<_, _>>()?;
             }
         }
+        Ok(())
     }
 }
 
@@ -1193,13 +1200,66 @@ pub fn read_wire_with_keys<'a>(
     capacity: ReadCapacity,
     keys: &HeldKeys,
 ) -> WireRead<'a> {
+    read_wire_with_work(data, capacity, keys.as_slice(), u64::MAX, None).unwrap_or_else(|stop| {
+        WireRead {
+            stop: Some(ReadStop::Work(stop)),
+            ..WireRead::default()
+        }
+    })
+}
+
+/// Read a whole file under a P7 cryptographic credit. Supply the held keys as offered,
+/// including repeated entries. The reader admits them before examining the input.
+///
+/// # Errors
+///
+/// Returns the first cryptographic budget refusal or observed cancellation, with no
+/// partial observations. The signal is checked before each debit and at stage boundaries.
+pub fn read_wire_with_work<'a>(
+    data: &'a [u8],
+    capacity: ReadCapacity,
+    held_keys: &[HeldKey],
+    cryptographic_units: u64,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> Result<WireRead<'a>, WireWorkStop> {
+    let mut verifier = WireVerifier::admit(
+        held_keys,
+        cryptographic_units,
+        cancelled,
+        capacity.registry_version,
+    )?;
+    verifier.boundary()?;
+    let mut result = read_segments(data, capacity, &verifier)?;
+    verifier.boundary()?;
+    for segment in &mut result.segments {
+        verifier.boundary()?;
+        if let Some(identifier) = segment.opener.state().1 {
+            segment.verify_signatures(
+                data,
+                &identifier,
+                capacity.stored_bytes_per_frame,
+                &mut verifier,
+            )?;
+        }
+    }
+    verifier.boundary()?;
+    result.repaired_copy = repaired_copy(data, &result.segments);
+    verifier.boundary()?;
+    Ok(result)
+}
+
+fn read_segments<'a>(
+    data: &'a [u8],
+    capacity: ReadCapacity,
+    verifier: &WireVerifier<'_, '_>,
+) -> Result<WireRead<'a>, WireWorkStop> {
     let mut result = WireRead::default();
     let mut walk = ItemWalk::new(data, capacity);
     let mut scanner = ResyncScanner::new(data);
     let mut budget = PayloadBudget::new(capacity);
     let Some(mut segment) = first_segment(data, &mut walk, &mut scanner, &mut budget, &mut result)
     else {
-        return result;
+        return Ok(result);
     };
     while let Some(boundary) = walk.take() {
         let (mut item, classified) =
@@ -1233,7 +1293,7 @@ pub fn read_wire_with_keys<'a>(
                 Ok(Some(Candidate::Accepted { offset, value })) => {
                     result
                         .segments
-                        .push(segment.finish(data, capacity, keys, &mut budget));
+                        .push(segment.finish(data, capacity, verifier, &mut budget)?);
                     segment = recovered_segment(offset, value);
                     continue;
                 }
@@ -1263,7 +1323,7 @@ pub fn read_wire_with_keys<'a>(
             segment.end_offset = item.offset;
             result
                 .segments
-                .push(segment.finish(data, capacity, keys, &mut budget));
+                .push(segment.finish(data, capacity, verifier, &mut budget)?);
             segment = next;
             continue;
         }
@@ -1287,7 +1347,6 @@ pub fn read_wire_with_keys<'a>(
     result.stop = result.stop.or_else(|| walk.stop());
     result
         .segments
-        .push(segment.finish(data, capacity, keys, &mut budget));
-    result.repaired_copy = repaired_copy(data, &result.segments);
-    result
+        .push(segment.finish(data, capacity, verifier, &mut budget)?);
+    Ok(result)
 }
