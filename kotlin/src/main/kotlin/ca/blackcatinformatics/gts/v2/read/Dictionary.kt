@@ -30,8 +30,10 @@ data class TypedLiteral(val lexical: ByteKey, val datatypeIri: Iri) : LabelTerm 
     val datatype: String get() = datatypeIri.text
 }
 
-data class LanguageLiteral(val lexical: ByteKey, val language: String, val direction: Direction?) : LabelTerm {
+data class LanguageLiteral(val lexical: ByteKey, val languageTag: ByteKey, val direction: Direction?) : LabelTerm {
+    constructor(lexical: ByteKey, language: String, direction: Direction?) : this(lexical, ByteKey(language.encodeToByteArray()), direction)
     constructor(lexical: String, language: String, direction: Direction?) : this(ByteKey(lexical.encodeToByteArray()), language, direction)
+    val language: String get() = languageTag.bytes.decodeToString()
 }
 
 class Blank(val segment: Int, val label: ByteArray) : LabelTerm {
@@ -213,7 +215,7 @@ internal fun wideOrderKey(term: WireTerm, datatypeText: (Int) -> ByteKey?, depth
             }
         is LiteralTerm -> {
             val formValue: ByteKey? =
-                if (term.datatype != null) datatypeText(term.datatype) else ByteKey(requireNotNull(term.language).toByteArray(Charsets.UTF_8))
+                if (term.datatype != null) datatypeText(term.datatype) else requireNotNull(term.languageTag)
             if (formValue == null) {
                 null
             } else {
@@ -348,11 +350,11 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
         }
         if (text == null) {
             val reference = lexical as ValueReference
-            if (byReference && values.containsKey(reference)) return Resolved(ByReference(reference, termKind(term), listOf(datatype, term.language, term.direction)))
+            if (byReference && values.containsKey(reference)) return Resolved(ByReference(reference, termKind(term), listOf(datatype, term.languageTag, term.direction)))
             return Resolved(null, null, if (values.containsKey(reference)) null else reference)
         }
         if (datatype != null) return Resolved(TypedLiteral(text, datatype))
-        return Resolved(LanguageLiteral(text, requireNotNull(term.language), term.direction))
+        return Resolved(LanguageLiteral(text, requireNotNull(term.languageTag), term.direction))
     }
 
     private fun resolve(term: WireTerm, termId: ULong, values: Map<ValueReference, WireBytes?>): Resolved =

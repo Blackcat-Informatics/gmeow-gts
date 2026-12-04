@@ -126,7 +126,7 @@ private fun literal(
     val text: Lexical = if (lexical.size >= LITERAL_REF_BYTES) reference(lexical, stored) else InlineText(lexical.toByteArray())
     if (term is TypedLiteral) return LiteralTerm(text, datatype = iris.getValue(term.datatypeIri.octets))
     val language = term as LanguageLiteral
-    return LiteralTerm(text, language = language.language, direction = language.direction)
+    return LiteralTerm.withLanguage(text, language.languageTag, language.direction)
 }
 
 private fun tripleLayers(terms: Map<Int, Term>): Map<Int, List<Pair<Int, Triple>>> {

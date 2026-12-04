@@ -483,25 +483,26 @@ class ReadConformanceTest {
     }
 
     @Test
-    fun raisedFrameCapacityAdmitsTwoGiBOfFrontCodedTextAndItsReusedPrefix() {
+    fun raisedFrameCapacityAdmitsTwoGiBOfLanguageTextAndReconstructedLexicalPrefix() {
         val length = 1L shl 31
         val repeated = ByteArray(1 shl 18) { 'a'.code.toByte() }
-        val suffixes = WireBytes.of(List(8192) { repeated } + listOf("!".encodeToByteArray()))
+        val language = WireBytes.of(List(8192) { repeated })
+        val suffixes = WireBytes.join(listOf(language, WireBytes.of("!".encodeToByteArray())))
         val block = listOf(2, listOf(0, length), listOf(length, 1), suffixes, listOf(2, 2), emptyList<Any>(), listOf(0, 0))
-        val payload = CborOut.encodeView(listOf(listOf(block), listOf("en")))
+        val payload = CborOut.encodeView(listOf(listOf(block), listOf(Utf8Field(ByteKey(language)))))
         val writer = V2SegmentWriter()
         val iri = encodeTerms(listOf(IriTerm("urn:s".encodeToByteArray())))
         writer.append(1, CborOut.encode(iri.content), iri.payload)
         val content = listOf(1, listOf(listOf(2, 2)), 2, 64)
-        val (terms, head) = physicalFrame(writer.head, 1, content, payload, hex("4162c94bfcb4b0d94e1bef5c8898f1279a678dba829672cd43d49c036a639580"))
+        val (terms, head) = physicalFrame(writer.head, 1, content, payload, hex("d4ff4b6d4618cb736b5116a042a5749e80ba1de6312f9bbe9f2ef3df7a47c62f"))
         val row = encodeRows(listOf(QuadRow(0, 0, 2)))
         val (quads, _) = physicalFrame(head, 2, row.content, WireBytes.of(row.payload), payloadDigest(row.payload))
         val file = WireBytes.join(listOf(WireBytes.of(writer.toBytes()), terms, quads))
         val capacity = ContentCapacity(storedBytesPerFrame = payload.size.toULong(), decodedBytesPerFrame = payload.size.toULong())
         val result = assertIs<TypedRead.Completed>(readTyped(file, capacity, ReadInputs())).file
         assertEquals(listOf(FoldedFrame, FoldedFrame, FoldedFrame), result.segments.single().frames.map { it.result.fold })
-        // Independently computed L1 digest of the single quad whose object is 2^31 'a' octets followed by '!'.
-        assertContentEquals(hex("bfcbebc510974405f07a42506c727a124ed651c4839fd49b18f845913b9c0ed6"), result.contentDigest?.bytes)
+        // Independently computed L1 digest of the quad with a 2^31-byte language and a 2^31-byte lexical prefix followed by '!'.
+        assertContentEquals(hex("8c2378b5b88ccfc4d118e5459136db4cc6697461686ac6be41497c0d2997fcff"), result.contentDigest?.bytes)
     }
 
     @Test

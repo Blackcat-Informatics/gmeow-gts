@@ -69,12 +69,35 @@ class IriTerm(val octets: ByteKey) : WireTerm {
     override fun toString(): String = "IriTerm(${octets.size} bytes)"
 }
 
-data class LiteralTerm(
+class LiteralTerm private constructor(
     val lexical: Lexical,
-    val datatype: Int? = null,
-    val language: String? = null,
-    val direction: Direction? = null,
-) : WireTerm
+    val datatype: Int?,
+    val languageTag: ByteKey?,
+    val direction: Direction?,
+) : WireTerm {
+    constructor(lexical: Lexical, datatype: Int? = null, language: String? = null, direction: Direction? = null) :
+        this(lexical, datatype, language?.let { ByteKey(it.encodeToByteArray()) }, direction)
+
+    val language: String? get() = languageTag?.bytes?.decodeToString()
+
+    operator fun component1(): Lexical = lexical
+    operator fun component2(): Int? = datatype
+    operator fun component3(): String? = language
+    operator fun component4(): Direction? = direction
+
+    fun copy(lexical: Lexical = this.lexical, datatype: Int? = this.datatype, language: String? = this.language, direction: Direction? = this.direction): LiteralTerm =
+        LiteralTerm(lexical, datatype, language, direction)
+
+    override fun equals(other: Any?): Boolean = other is LiteralTerm && lexical == other.lexical && datatype == other.datatype &&
+        languageTag == other.languageTag && direction == other.direction
+
+    override fun hashCode(): Int = ((lexical.hashCode() * 31 + datatype.hashCode()) * 31 + languageTag.hashCode()) * 31 + direction.hashCode()
+
+    companion object {
+        internal fun withLanguage(lexical: Lexical, languageTag: ByteKey, direction: Direction?): LiteralTerm =
+            LiteralTerm(lexical, null, languageTag, direction)
+    }
+}
 
 class BlankTerm(val label: ByteArray) : WireTerm {
     override fun equals(other: Any?): Boolean = other is BlankTerm && label.contentEquals(other.label)
@@ -285,7 +308,7 @@ private class FrontCoding(val prefixes: List<ULong>, val lengths: List<ULong>, v
 }
 
 private class Forms(val forms: List<ULong>, val datatypes: List<ULong>, val indexes: List<ULong>) {
-    fun literals(lexical: List<Lexical>, languages: List<String>): List<WireTerm> {
+    fun literals(lexical: List<Lexical>, languages: List<ByteKey>): List<WireTerm> {
         var datatypeAt = 0
         var indexAt = 0
         val terms = ArrayList<WireTerm>(lexical.size)
@@ -300,7 +323,7 @@ private class Forms(val forms: List<ULong>, val datatypes: List<ULong>, val inde
                         4uL -> Direction.RTL
                         else -> null
                     }
-                terms.add(LiteralTerm(value, language = languages[indexes[indexAt++].toInt()], direction = direction))
+                terms.add(LiteralTerm.withLanguage(value, languages[indexes[indexAt++].toInt()], direction))
             }
         }
         return terms
@@ -311,7 +334,7 @@ private class Block(
     val kind: Int,
     val offset: Long,
     val counts: List<Int>,
-    val make: (List<WireBytes>, List<String>) -> List<WireTerm>,
+    val make: (List<WireBytes>, List<ByteKey>) -> List<WireTerm>,
     val front: FrontCoding? = null,
     val forms: Forms? = null,
 ) {
@@ -440,7 +463,7 @@ fun decodeTerms(
     val blocksAt = decoder.offset
     val blocks = readArray(decoder) { readBlock(decoder, registryVersion) }
     val languagesAt = decoder.offset
-    val languages = readArray(decoder) { decoder.textValue() }
+    val languages = readArray(decoder) { decoder.textView() }
     if (decoder.offset != decoder.data.size) throw ContentError(WireReason.WRONG_LENGTH, decoder.offset)
     if (blocks.size.toULong() != runs.size.toULong()) throw ContentError(WireReason.INCONSISTENT_COUNTS, blocksAt)
     for ((block, run) in blocks.zip(runs)) block.checkCounts(run.second)
@@ -516,7 +539,7 @@ private fun referenceFields(refs: List<ValueReference>): List<Any> {
     return listOf(refs.map { it.digest }, refs.map { it.length })
 }
 
-private fun encodeForms(terms: List<LiteralTerm>, base: ULong, languages: MutableMap<String, Int>): List<Any> {
+private fun encodeForms(terms: List<LiteralTerm>, base: ULong, languages: MutableMap<ByteKey, Int>): List<Any> {
     val forms = ArrayList<Int>()
     val datatypes = ArrayList<Int>()
     val indexes = ArrayList<Int>()
@@ -525,13 +548,13 @@ private fun encodeForms(terms: List<LiteralTerm>, base: ULong, languages: Mutabl
         val datatype = term.datatype
         if (datatype != null) {
             checkedId(datatype)
-            require(term.language == null && term.direction == null && datatype.toULong() < termId) {
+            require(term.languageTag == null && term.direction == null && datatype.toULong() < termId) {
                 "a typed literal requires an earlier datatype ID"
             }
             forms.add(1)
             datatypes.add(datatype)
         } else {
-            val language = requireNotNull(term.language) { "a language literal requires a language and an optional direction" }
+            val language = requireNotNull(term.languageTag) { "a language literal requires a language and an optional direction" }
             forms.add(
                 when (term.direction) {
                     null -> 2
@@ -550,7 +573,7 @@ private fun encodeBlock(
     terms: List<WireTerm>,
     base: ULong,
     restart: ULong,
-    languages: MutableMap<String, Int>,
+    languages: MutableMap<ByteKey, Int>,
 ): List<Any> {
     when (kind) {
         1 -> return listOf(kind) + encodeFront(terms.filterIsInstance<IriTerm>().map { it.octets.view }, restart)
@@ -601,7 +624,7 @@ fun encodeTermsRecord(terms: List<WireTerm>, idBase: ULong, restartGroup: ULong,
     }
     val runs = ArrayList<Any>()
     val blocks = ArrayList<Any>()
-    val languages = LinkedHashMap<String, Int>()
+    val languages = LinkedHashMap<ByteKey, Int>()
     var base = idBase
     var start = 0
     while (start < terms.size) {
@@ -616,6 +639,6 @@ fun encodeTermsRecord(terms: List<WireTerm>, idBase: ULong, restartGroup: ULong,
     }
     return EncodedTerms(
         listOf(idBase, runs, if (canonical) 1 else 2, restartGroup),
-        CborOut.encodeView(listOf(blocks, languages.keys.toList())),
+        CborOut.encodeView(listOf(blocks, languages.keys.map(::Utf8Field))),
     )
 }

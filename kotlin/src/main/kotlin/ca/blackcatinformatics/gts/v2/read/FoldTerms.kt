@@ -17,8 +17,6 @@ class TermNodeCollision : RuntimeException("distinct nested terms share an L1 so
 
 private fun datatypeOf(term: LanguageLiteral): String = RDF + (if (term.direction == null) "langString" else "dirLangString")
 
-private fun textLength(text: String): Long = text.toByteArray(Charsets.UTF_8).size.toLong()
-
 private fun TermPool.labelTerm(ref: Int): LabelTerm {
     val term = term(ref)
     require(term is LabelTerm) { "a term by reference is not labelled" }
@@ -31,8 +29,8 @@ private fun leafWeight(term: LabelTerm): BigInteger =
         is Iri -> 9.toBigInteger() + term.octets.size.toBigInteger()
         is TypedLiteral -> term.lexical.size.toBigInteger() + 19.toBigInteger() + term.datatypeIri.octets.size.toBigInteger()
         is LanguageLiteral -> {
-            val suffix = 27L + textLength(term.language) + datatypeOf(term).length + (if (term.direction != null) 1 else 0)
-            term.lexical.size.toBigInteger() + suffix.toBigInteger()
+            val suffix = 27L + datatypeOf(term).length + (if (term.direction != null) 1 else 0)
+            term.lexical.size.toBigInteger() + term.languageTag.size.toBigInteger() + suffix.toBigInteger()
         }
         is Triple -> throw AssertionError("triple weights depend on their components")
     }
@@ -114,7 +112,7 @@ class FoldTerms(private val pool: TermPool) {
                         LabellingLiteral(
                             term.lexical,
                             ByteKey(datatypeOf(term).toByteArray()),
-                            ByteKey(term.language.toByteArray()),
+                            term.languageTag,
                             directionOf(term.direction),
                         )
                     is Triple -> {
@@ -157,7 +155,7 @@ class FoldTerms(private val pool: TermPool) {
                         Direction.LTR -> 3
                         Direction.RTL -> 4
                     }
-                    literalSource(term.lexical, form, ByteKey(term.language.encodeToByteArray()))
+                    literalSource(term.lexical, form, term.languageTag)
                 }
             }
         sources[ref] = source

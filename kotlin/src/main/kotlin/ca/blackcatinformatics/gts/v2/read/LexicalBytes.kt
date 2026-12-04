@@ -12,6 +12,7 @@ import java.util.IdentityHashMap
 
 /** UTF-8 validity depends on adjacent octets even when they belong to different recipe units. */
 internal fun validatedText(data: WireBytes): ByteKey? {
+    if (data.size < 4096) return if (validUtf8(data, final = true)) ByteKey(data) else null
     val decoder = Charsets.UTF_8.newDecoder()
     return try {
         InputStreamReader(WireInputStream(data), decoder).use { reader ->
