@@ -50,12 +50,12 @@ fun primitiveCharge(constant: PrimitiveCharge, length: Long): Long = constant.ba
 fun rounds(items: Long): Long = if (items >= 2) (64 - java.lang.Long.numberOfLeadingZeros(items - 1)).toLong() else 0L
 
 /** Charges one merge sort of items of the given logical sizes (L1 section 8.6). */
-fun sortCharge(sizes: Iterable<Long>): BigInteger {
+fun sortCharge(sizes: Iterable<BigInteger>): BigInteger {
     var count = 0L
     var total = BigInteger.ZERO
     for (size in sizes) {
         count += 1
-        total += BigInteger.valueOf(1 + blocks(size))
+        total += itemUnits(size)
     }
     return BigInteger.valueOf(rounds(count)) * total
 }

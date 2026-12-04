@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.WireBytes
+import java.math.BigInteger
 
 /** Measure and lower the interned terms handed to L1 by a P3 fold. */
 
@@ -24,13 +25,15 @@ private fun TermPool.labelTerm(ref: Int): LabelTerm {
     return term
 }
 
-private fun leafWeight(term: LabelTerm): Long =
+private fun leafWeight(term: LabelTerm): BigInteger =
     when (term) {
-        is Blank -> 9L
-        is Iri -> 9L + textLength(term.text)
-        is TypedLiteral -> 19L + term.lexical.size + textLength(term.datatype)
-        is LanguageLiteral ->
-            27L + term.lexical.size + textLength(term.language) + datatypeOf(term).length + (if (term.direction != null) 1 else 0)
+        is Blank -> 9.toBigInteger()
+        is Iri -> (9L + textLength(term.text)).toBigInteger()
+        is TypedLiteral -> term.lexical.size.toBigInteger() + (19L + textLength(term.datatype)).toBigInteger()
+        is LanguageLiteral -> {
+            val suffix = 27L + textLength(term.language) + datatypeOf(term).length + (if (term.direction != null) 1 else 0)
+            term.lexical.size.toBigInteger() + suffix.toBigInteger()
+        }
         is Triple -> throw AssertionError("triple weights depend on their components")
     }
 
@@ -43,7 +46,7 @@ private fun directionOf(direction: Direction?): LiteralDirection? =
 
 /** Tracks only terms reached from the RDF lines and named record slots. */
 class FoldTerms(private val pool: TermPool) {
-    private val weights = LinkedHashMap<Int, Long>()
+    private val weights = LinkedHashMap<Int, BigInteger>()
     private val nested = LinkedHashSet<Int>()
     private val sources = HashMap<Int, WireBytes>()
     private val lowered = HashMap<Int, Int>()
@@ -53,7 +56,7 @@ class FoldTerms(private val pool: TermPool) {
     val nodeSources = HashMap<Int, ByteArray>()
 
     /** Weighs one term and discovers its nested terms without encoding them. */
-    fun weight(ref: Int): Long {
+    fun weight(ref: Int): BigInteger {
         val pending = arrayListOf(ref)
         while (pending.isNotEmpty()) {
             val current = pending.last()
@@ -73,11 +76,11 @@ class FoldTerms(private val pool: TermPool) {
                 pending.addAll(unmeasured)
                 continue
             }
-            var weight = 1L
+            var weight = BigInteger.ONE
             for (child in children) {
                 if (pool.term(child) is Triple) {
                     nested.add(child)
-                    weight += 9
+                    weight += BigInteger.valueOf(9)
                 } else {
                     weight += weights.getValue(child)
                 }
@@ -89,7 +92,7 @@ class FoldTerms(private val pool: TermPool) {
     }
 
     /** The fixed term node and record framing replace the triple tag. */
-    val nestedWeight: Long get() = nested.sumOf { 36 + weights.getValue(it) }
+    val nestedWeight: BigInteger get() = nested.sumOf { BigInteger.valueOf(36) + weights.getValue(it) }
 
     /** Constructs the lowered terms after admitting the fold's weight. Throws [TermNodeCollision]. */
     fun lower(): LabellingTerms {

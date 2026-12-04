@@ -3,14 +3,16 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import java.math.BigInteger
+
 /** The labelling debits that the walk and the search-free pass share (L1 8.6). */
 
-const val CERTIFICATE_FIXED_SIZE = 24L
-const val ENTRY_FIXED_SIZE = 8L
+private val CERTIFICATE_FIXED_SIZE = BigInteger.valueOf(24)
+private val ENTRY_FIXED_SIZE = BigInteger.valueOf(8)
 
 /** Returns the start charges of the lines of a call (L1 8.1 (a)): one map check. */
-fun lineUnits(search: Search, component: RefinedComponent): Long =
-    component.lineCells.sumOf { cell -> cell.sumOf { index -> 1 + blocks(search.source.freeShape(index).first) } }
+fun lineUnits(search: Search, component: RefinedComponent): BigInteger =
+    component.lineCells.sumOf { cell -> cell.sumOf { index -> itemUnits(search.source.exactShape(index).length) } }
 
 /**
  * Debits the FIX-SUM and the entry sort of a fixing (L1 8.6 item 5).
@@ -20,7 +22,7 @@ fun lineUnits(search: Search, component: RefinedComponent): Long =
  */
 fun debitFixing(search: Search, meter: Meter, component: RefinedComponent, fixed: List<ByteKey>): Long {
     val plan = search.plan(component, fixed)
-    meter.debit("fix_sum", plan.fixUnits + plan.entryUnits)
+    meter.debit("fix_sum", plan.fixUnits.toBigInteger() + plan.entryUnits)
     meter.debit("sort_entries", sortCharge(plan.entryLengths.map { ENTRY_FIXED_SIZE + it }))
     return plan.remainder
 }
@@ -51,12 +53,12 @@ fun <T> completeChildren(
 }
 
 /** Debits the completed certificate and returns its logical size. */
-fun debitCertificate(meter: Meter, entries: List<CertificateEntry>, nested: List<Call>): Long {
+fun debitCertificate(meter: Meter, entries: List<CertificateEntry>, nested: List<Call>): BigInteger {
     val weight =
         CERTIFICATE_FIXED_SIZE +
-            entries.sumOf { ENTRY_FIXED_SIZE + it.encoded.size } +
+            entries.sumOf { ENTRY_FIXED_SIZE + it.encoded.size.toBigInteger() } +
             nested.sumOf { it.weight }
-    meter.debit("certificate", 1 + blocks(weight))
+    meter.debit("certificate", itemUnits(weight))
     return weight
 }
 

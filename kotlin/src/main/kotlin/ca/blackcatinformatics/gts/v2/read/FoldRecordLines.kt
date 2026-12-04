@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import java.io.ByteArrayOutputStream
+import java.math.BigInteger
 
 /** P3 record payloads and term slots, including unresolved pairs. */
 
@@ -136,20 +137,20 @@ private fun numberOf(part: Any): ULong? =
     }
 
 /** The weight of a record line: its tag, byte count and term list count, then each part. */
-fun recordWeight(body: RecordBody, ground: List<GroundTerm>, terms: FoldTerms): Long {
+fun recordWeight(body: RecordBody, ground: List<GroundTerm>, terms: FoldTerms): BigInteger {
     // Line tag, payload byte count, and term list count.
-    var weight = 17L
+    var weight = BigInteger.valueOf(17)
     for (part in recordParts(body, ground)) {
         val number = numberOf(part)
         if (part is RecordSlot && part.term is TermRef) {
-            weight += 2 + terms.weight(part.term.id)
+            weight += BigInteger.TWO + terms.weight(part.term.id)
         } else if (part is ArrayHead) {
-            weight += headSize(part.length.toULong())
+            weight += headSize(part.length.toULong()).toBigInteger()
         } else if (number != null) {
-            weight += headSize(number)
+            weight += headSize(number).toBigInteger()
         } else if (part is String || part is ByteArray) {
             val length = if (part is String) part.toByteArray(Charsets.UTF_8).size else (part as ByteArray).size
-            weight += headSize(length.toULong()) + length
+            weight += (headSize(length.toULong()) + length).toBigInteger()
         } else {
             throw AssertionError("unresolved record slot")
         }

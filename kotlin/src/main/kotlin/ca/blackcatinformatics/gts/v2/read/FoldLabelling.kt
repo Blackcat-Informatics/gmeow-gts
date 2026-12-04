@@ -131,11 +131,11 @@ class FoldLabellingBudget(
         if (size > labelledLines || size > (judge?.labelledLines ?: UINT_MAX)) throw FoldLabellingRefused(RefusalReason.REFUSAL_SIZE)
     }
 
-    private fun weigh(content: FoldContent, terms: FoldTerms, bodies: List<RecordBody>): Long {
-        var weight = 0L
+    private fun weigh(content: FoldContent, terms: FoldTerms, bodies: List<RecordBody>): BigInteger {
+        var weight = BigInteger.ZERO
         for (row in content.lines.lines) {
             val shape = requireNotNull(slots(row))
-            weight += shape.headerLength() + shape.orderedTerms().sumOf { terms.weight(it) }
+            weight += shape.headerLength().toBigInteger() + shape.orderedTerms().sumOf { terms.weight(it) }
         }
         weight += bodies.sumOf { recordWeight(it, content.records.groundTerms, terms) }
         weight += terms.nestedWeight
@@ -154,15 +154,15 @@ class FoldLabellingBudget(
         val terms = FoldTerms(content.pool)
         val records = content.records
         val bodies = recordBodies(records, content.blobs, content.values).toList()
-        val weight = weigh(content, terms, bodies).toULong()
-        val total = usedWeight + weight
-        if (total < usedWeight || total > labelledBytesPerRead) {
+        val weight = weigh(content, terms, bodies)
+        val total = usedWeight.toBig() + weight
+        if (total > labelledBytesPerRead.toBig()) {
             weightRefused = true
             throw FoldLabellingRefused(RefusalReason.REFUSAL_WEIGHT)
         }
         // A fold that the limits of a mark refuse is not admitted: its weight stays out of the total (P7 2.1).
-        if (weight > (judge?.labelledBytesPerRead ?: UINT_MAX)) throw FoldLabellingRefused(RefusalReason.REFUSAL_WEIGHT)
-        usedWeight = total
+        if (weight > (judge?.labelledBytesPerRead ?: UINT_MAX).toBig()) throw FoldLabellingRefused(RefusalReason.REFUSAL_WEIGHT)
+        usedWeight = total.toLong().toULong()
 
         val lowered =
             try {
