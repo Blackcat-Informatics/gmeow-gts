@@ -147,6 +147,7 @@ def encode_read_result(
         capacity,
         trusted_keys=declaration.trusted_keys,
         held_keys=declaration.held_keys,
+        registry_version=declaration.registry_version,
     )
     return _encode_admitted_result(declaration, capacity, admitted.verifier, file)
 
@@ -205,13 +206,15 @@ def read_result(
             sealing_input=sealing_input,
         )
         read = _fold_content(data, admitted, admitted.wire(data), arrival)
+        result = _encode_admitted_result(
+            declaration, capacity, admitted.verifier, file_result(read, data, capacity)
+        )
+        admitted.budget.boundary()
+        return result
     except BudgetExhausted as exhausted:
         return exhausted.refusal
     except ReadCancelled:
         return Cancelled()
-    return _encode_admitted_result(
-        declaration, capacity, admitted.verifier, file_result(read, data, capacity)
-    )
 
 
 __all__ = [
