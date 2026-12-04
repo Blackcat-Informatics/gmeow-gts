@@ -484,7 +484,7 @@ GtsV2Wire >> frameWitnessAt: offset registry: registry held: held [
 { #category : #validation }
 GtsV2Wire >> prepare: event predecessor: predecessor witness: peek [
 	self check: event witness: peek predecessor: predecessor.
-	event framingFailure: (event problem notNil or: [ event link = #broken ])
+	event framingFailure: (event failsFraming or: [ event link = #broken ])
 ]
 
 { #category : #validation }
@@ -580,8 +580,11 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
 					(#(offsets locator) includes: kind) ifTrue: [
 						framingFailure := GtsV2ClosingChecks framingFailsFor: kind item: field ].
 					kind = #frame ifTrue: [
-						frame := GtsV2FrameEnvelope read: field registry: registry.
-						problem := frame problem ] ] ].
+						frame := GtsV2FrameEnvelope read: field registry: registry reader: initialBudget registryVersion.
+						problem := frame problem.
+						framingFailure := problem notNil.
+						(problem = 'unregistered_value' and: [ registry > 1 and: [ registry <= initialBudget registryVersion ] ])
+							ifTrue: [ framingFailure := (GtsV2FrameEnvelope read: field registry: registry) problem notNil ] ] ] ].
 	^ (GtsV2WireEvent kind: kind from: offset - 1 to: limit - 1 problem: problem)
 		opener: opener frame: frame;
 		unreadableOpenerOffset: unreadableOpenerOffset;

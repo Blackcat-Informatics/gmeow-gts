@@ -1354,6 +1354,39 @@ fn frames_without_a_subject_or_in_grammar_carry_no_signature_result() {
 }
 
 #[test]
+fn a_known_registry_rejects_a_mixed_list_before_verification() {
+    let cases = signature_cases("sig-list-reader-registry");
+    let case = &cases[0];
+    for registry_version in [1, 2, 3] {
+        let capacity = ReadCapacity {
+            registry_version,
+            ..ReadCapacity::default()
+        };
+        let run = |credit| read_wire_with_work(&case.input, capacity, &case.held, credit, None);
+        if registry_version == 1 {
+            assert_eq!(
+                run(566),
+                Err(WireWorkStop::CryptographicBudget(
+                    SignatureStage::Verification
+                ))
+            );
+            assert_eq!(
+                signature_outcomes(&run(634).expect("verification credit")),
+                case.expected
+            );
+        } else {
+            let read = run(566).expect("only key admission is charged");
+            let frame = read.segments[0].frames.last().expect("signed frame");
+            assert_eq!(
+                frame.envelope.as_ref().unwrap_err().reason,
+                MalformedReason::UnregisteredValue
+            );
+            assert_eq!(frame.signatures, []);
+        }
+    }
+}
+
+#[test]
 fn retired_signature_code_is_malformed_even_in_a_newer_registry() {
     for version in ["current", "newer"] {
         let name = format!("registry__signature__code-one.{version}.bin");

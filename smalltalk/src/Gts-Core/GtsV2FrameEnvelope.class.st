@@ -9,7 +9,12 @@ Class {
 
 { #category : #'instance creation' }
 GtsV2FrameEnvelope class >> read: item registry: registry [
-	^ self new read: item registry: registry
+	^ self read: item registry: registry reader: 1
+]
+
+{ #category : #'instance creation' }
+GtsV2FrameEnvelope class >> read: item registry: registry reader: reader [
+	^ self new read: item registry: registry reader: reader
 ]
 
 { #category : #accessing }
@@ -69,13 +74,13 @@ GtsV2FrameEnvelope >> identifierOn: bytes predecessor: predecessor [
 ]
 
 { #category : #parsing }
-GtsV2FrameEnvelope >> read: item registry: registry [
-	self check: (item fields: 11) newer: registry > 1.
+GtsV2FrameEnvelope >> read: item registry: registry reader: reader [
+	self check: (item fields: 11) newer: registry > 1 futureSignatures: registry > reader.
 	^ self
 ]
 
 { #category : #validation }
-GtsV2FrameEnvelope >> check: fields newer: newer [
+GtsV2FrameEnvelope >> check: fields newer: newer futureSignatures: futureSignatures [
 	| known parity contentWellTyped length digest storage stored bodyStart identifier signatures |
 	fields next uint.
 	identityStart := fields offset.
@@ -111,7 +116,7 @@ GtsV2FrameEnvelope >> check: fields newer: newer [
 	storedIdentifier := identifier observedIdentifier.
 	signatures := fields next.
 	signatureRecords := self observe: [
-		self checkSignatures: signatures newer: newer parity: parity.
+		self checkSignatures: signatures newer: futureSignatures parity: parity.
 		signatures ].
 	(length isNotNil and: [ (frameType = 8 and: [ length = 0 ])
 		or: [ (#(12 14) includes: frameType) and: [ length ~= 0 ] ] ])

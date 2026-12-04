@@ -327,7 +327,12 @@ def decode_frame(data: bytes, offset: int = 0, *, registry_version: int = 1) -> 
 
 
 def _decode_frame_at(
-    data: bytes | memoryview, offset: int, *, newer: bool, known: int | None = None
+    data: bytes | memoryview,
+    offset: int,
+    *,
+    newer: bool,
+    known: int | None = None,
+    future_signatures: bool | None = None,
 ) -> Frame:
     decoder = _Decoder(data, offset, FrameError)
     decoder.record(11)
@@ -354,7 +359,9 @@ def _decode_frame_at(
     payload = decoder.bytes()
     identifier = bytes(decoder.bytes(32))
     offset = decoder.offset
-    signatures = _signatures(decoder, newer=newer)
+    signatures = _signatures(
+        decoder, newer=newer if future_signatures is None else future_signatures
+    )
     if frame_type == _PARITY and signatures:
         raise FrameError("forbidden_combination", offset)
     if (frame_type in (_COMMIT, _EXTERNAL) and decoded_length) or (

@@ -426,6 +426,20 @@ private fun openInput(data: WireBytes, walk: ItemWalk, scanner: ResyncScanner, f
 /** Reads the envelope, link and payload of a frame item of the current segment. */
 private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: PayloadBudget, val readerRegistry: ULong) {
     private val known = lastFrameType(readerRegistry)
+
+    /** P1-100 judges the common envelope at registry 1 even when this reader rejects a field. */
+    fun failsFraming(frame: WireFrame, offset: Long, registry: ULong): Boolean {
+        if (frame.link.state == LinkState.BROKEN) return true
+        if (frame.envelope !is FrameError) return false
+        if (readerRegistry == 1uL || registry == 1uL) return true
+        return try {
+            decodeFrameAt(data, offset, registry, 1uL)
+            false
+        } catch (_: FrameError) {
+            true
+        }
+    }
+
     fun read(segment: OpenSegment, offset: Long, predecessor: ByteArray): Pair<WireFrame, FrameLink> {
         val starts = frameFieldOffsets(data, offset)
         val fields = checkNotNull(inspectLinkItem(data, offset, known).first)
@@ -535,7 +549,7 @@ fun readWire(
                     val read = frameReader.read(segment, classified.offset, checkNotNull(segment.predecessor).bytes)
                     frame = read.first
                     withoutWitness = read.second
-                    failed = read.first.envelope is FrameError || read.first.link.state == LinkState.BROKEN
+                    failed = frameReader.failsFraming(frame, classified.offset, segment.registryVersion)
                 } else {
                     try {
                         checkClosingGrammar(data, classified)
