@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireFindings,
 	#superclass : #Object,
-	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy' ],
+	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy' ],
 	#category : #'Gts-Core'
 }
 
@@ -340,6 +340,7 @@ GtsV2WireFindings >> observe: event [
 			at: #damagedRegion put: false;
 			yourself).
 		blobFrames := OrderedCollection new.
+		unitBodies := Set new.
 		segmentOrdinal := segmentFacts size - 1.
 		graphFrames := OrderedCollection new.
 		contents add: (Dictionary new at: #graph put: graphFrames; at: #blobs put: blobFrames; at: #values put: #(); at: #rebuilds put: Dictionary new; yourself).
@@ -493,6 +494,11 @@ GtsV2WireFindings >> recordBlobOf: event [
 		(event frameType = 13 and: [ claimChecks notNil and: [ claimChecks checksIndexes ] ]) ifTrue: [ ^ self ].
 		^ self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil) to: event ].
 	members do: [ :member |
+		(member first between: 1 and: 2) ifTrue: [
+			| shared |
+			shared := unitBodies like: member fourth ifAbsent: [ unitBodies add: member fourth ].
+			member at: 4 put: shared.
+			event frameType = 13 ifFalse: [ event payload keepDecoded: shared ] ].
 		(#(0 2 3) includes: member first) ifTrue: [
 			declarations add: { member second. member third. position. event offset }.
 			blobNames add: member second ] ].
