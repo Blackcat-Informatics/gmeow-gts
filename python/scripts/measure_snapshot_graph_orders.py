@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Measure physical native ranges for graph-predicate and graph-object patterns."""
 
+import argparse
 import json
+from time import perf_counter
 from typing import Any
 
 import cbor2
@@ -17,6 +19,12 @@ COUNT = 32768
 PAGE_ROWS = 256
 FANOUT = 16
 Quad = tuple[int, int, int, int]
+LAYOUTS = {
+    "four": (1, 2, 3, 4),
+    "six": (1, 2, 3, 4, 8, 9),
+    "seven": tuple(range(1, 8)),
+    "nine": tuple(range(1, 10)),
+}
 
 
 def workload() -> tuple[list[Any], list[Quad], bytes]:
@@ -77,7 +85,11 @@ def layout(
 
 
 def scan(
-    data: bytes, manifest: Location, order: int, bound: dict[int, int]
+    data: bytes,
+    manifest: Location,
+    order: int,
+    bound: dict[int, int],
+    expected: list[Quad],
 ) -> dict[str, int]:
     source = holder(data, Bounds(1 << 20, 1 << 32, 1 << 24))
     perm = native.ORDERS[order]
@@ -90,10 +102,12 @@ def scan(
     hi = [*prefix, *([native.MAX] * (4 - len(prefix)))]
     dec = manifest.read(source, BLOCK)
     top = cbor2.loads(dec.data[dec.offset :])
-    hits = examined = 0
+    matches: list[Quad] = []
+    examined = 0
+    s, p, o, g = (perm.index(slot) for slot in range(4))
 
     def visit(parent: int, raw: list[Any], upper: list[int] | None) -> None:
-        nonlocal hits, examined
+        nonlocal examined
         loc = Location.parse(_Decoder(cbor2.dumps(raw), 0, WireError), parent)
         payload = loc.read(source, BLOCK)
         page = cbor2.loads(payload.data[payload.offset :])
@@ -110,10 +124,12 @@ def scan(
         for index, record in enumerate(page[2]):
             key = record if not index else previous[: record[0]] + record[1:]
             examined += 1
-            hits += all(key[perm.index(slot)] == value for slot, value in bound.items())
+            if all(key[perm.index(slot)] == value for slot, value in bound.items()):
+                matches.append((key[s], key[p], key[o], key[g]))
             previous = key
 
     visit(manifest.start, dict(top[6])[1 + order], None)
+    assert sorted(matches) == expected
     return {
         "order": order,
         "prefix": len(prefix),
@@ -121,11 +137,16 @@ def scan(
         "encoded": source.physical_bytes,
         "decoded": source.decoded_bytes,
         "rows_examined": examined,
-        "hits": hits,
+        "hits": len(matches),
     }
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--layout", choices=LAYOUTS, help="measure one layout in isolation"
+    )
+    selected = parser.parse_args().layout
     terms, rows, dataset = workload()
     terms_by_name = {t[1]: i for i, t in enumerate(terms, 1)}
     ids = {
@@ -145,28 +166,30 @@ def main() -> None:
         "dataset": dataset.hex(),
         "layouts": {},
     }
-    for label, orders in (
-        ("four", (1, 2, 3, 4)),
-        ("six", (1, 2, 3, 4, 8, 9)),
-        ("seven", tuple(range(1, 8))),
-        ("nine", tuple(range(1, 10))),
-    ):
+    for label, orders in LAYOUTS.items():
+        if selected and label != selected:
+            continue
+        started = perf_counter()
         data, manifest = layout(orders, terms, rows, dataset)
+        build_seconds = perf_counter() - started
         results = {}
         for name, pattern in patterns.items():
+            expected = sorted(
+                q for q in rows if all(q[slot] == v for slot, v in pattern.items())
+            )
             choices = [
-                scan(data, manifest, order, pattern)
+                scan(data, manifest, order, pattern, expected)
                 for order in orders
                 if native.ORDERS[order][0] in pattern
             ]
-            expected = sum(
-                all(q[slot] == v for slot, v in pattern.items()) for q in rows
-            )
-            assert all(result["hits"] == expected for result in choices)
             results[name] = min(
                 choices, key=lambda q: (q["encoded"], q["requests"], q["order"])
             )
-        output["layouts"][label] = {"bytes": len(data), "queries": results}
+        output["layouts"][label] = {
+            "bytes": len(data),
+            "build_seconds": build_seconds,
+            "queries": results,
+        }
     print(json.dumps(output, indent=2))
 
 

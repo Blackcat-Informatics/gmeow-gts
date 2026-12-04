@@ -36,3 +36,12 @@ Run `python python/scripts/measure_snapshot_graph_orders.py` in the repository's
 | All nine | 3,152,722 | 4 / 3,553 | 6 / 5,930 | 4 / 3,808 | 4 / 3,808 |
 
 Each query cell gives physical requests and requested bytes. The four-order and seven-order layouts examine 16,384 to 16,640 leaf rows per query. With GPOS and GOSP the queries examine 256 to 512 rows. All four layouts produce the same answers.
+
+To isolate construction cost, run the measurement program with `--layout four` and `--layout six` in separate processes. Both construct the same 32,768-quad workload. The reported `build_seconds` times only the call that builds the layout from the prepared terms and rows. Peak resident memory covers the entire process, including source reconstruction, sorting, encoding, and the query comparisons.
+
+| Orders | Layout build (s) | Peak process RSS (KiB) | Encoded layout (bytes) |
+| --- | ---: | ---: | ---: |
+| Four required | 0.157 | 140,600 | 2,004,266 |
+| Four plus GPOS and GOSP | 0.262 | 141,468 | 2,404,876 |
+
+These observations use CPython 3.13.12 on x86-64 Linux, one process per layout, with peak RSS from the kernel's child resource usage. The shared projected dataset digest is `52ee2981858fee6aaaf01d7b83c5bb6c6677f98c89b04b75e936aa244c968291`. Each scan reproduces the zero or one row obtained directly from the source.
