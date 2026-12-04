@@ -88,6 +88,11 @@ GtsV2ResolvedTerms >> blankId: label [
 { #category : #adding }
 GtsV2ResolvedTerms >> addPayload: payload values: valueBlock inDoubt: inDoubt canonical: canonical [
 	"Resolve the terms of a verified terms payload. valueBlock answers the rebuilt octets of a { digest. length } reference, nil where it is declared but did not rebuild, or #absent where nothing declares it. The answer is { findings. missing references. whether the declared order holds, nil when the frame declares none }, the findings being those of the literals that name a value, among #ill, #forward and #position."
+	^ self addWireTerms: (self wireTermsOf: payload) values: valueBlock inDoubt: inDoubt canonical: canonical
+]
+
+{ #category : #adding }
+GtsV2ResolvedTerms >> addWireTerms: wires values: valueBlock inDoubt: inDoubt canonical: canonical [
 	| findings missing last lastInFrame holds kinds |
 	findings := Set new.
 	missing := OrderedCollection new.
@@ -95,7 +100,7 @@ GtsV2ResolvedTerms >> addPayload: payload values: valueBlock inDoubt: inDoubt ca
 	lastInFrame := nil.
 	holds := true.
 	kinds := Dictionary new.
-	(self wireTermsOf: payload) do: [ :wire |
+	wires do: [ :wire |
 		| outcome resolved first order |
 		order := self orderKeyOf: wire.
 		outcome := self resolve: wire values: valueBlock.

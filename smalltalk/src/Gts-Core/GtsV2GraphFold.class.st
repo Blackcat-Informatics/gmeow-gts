@@ -70,8 +70,8 @@ GtsV2GraphFold >> addRow: row [
 GtsV2GraphFold >> lines [
 	"The resolved lines of the read: { #quad. s. p. o. g }, { #reifierBinding. reifier. triple. g }, { #annotation. reifier. p. o. g } and { #graph. g } for an empty graph no line names."
 	| result |
-	result := Set new.
-	result addAll: quads; addAll: annotations.
+	result := quads copy.
+	result addAll: annotations.
 	(empty reject: [ :graph | named includes: graph ]) do: [ :graph | result add: { #graph. graph } ].
 	^ result
 ]
