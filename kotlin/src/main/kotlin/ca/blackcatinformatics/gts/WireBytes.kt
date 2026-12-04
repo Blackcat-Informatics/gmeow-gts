@@ -100,8 +100,8 @@ class WireBytes private constructor(
 
     fun copyOfRange(start: Long, end: Long): ByteArray = slice(start, end).toByteArray()
 
-    /** Orders bytes lexicographically, comparing the contiguous pieces at each position. */
-    fun compareTo(other: WireBytes): Int {
+    /** Counts shared leading octets, skipping complete spans borrowed from the same array. */
+    fun commonPrefix(other: WireBytes): Long {
         val shared = minOf(size, other.size)
         var position = 0L
         while (position < shared) {
@@ -117,12 +117,19 @@ class WireBytes private constructor(
             val fromA = leftPart.offset + a
             val fromB = rightPart.offset + b
             if (leftPart.data !== rightPart.data || fromA != fromB) {
-                val cmp = java.util.Arrays.compareUnsigned(leftPart.data, fromA, fromA + length, rightPart.data, fromB, fromB + length)
-                if (cmp != 0) return cmp
+                val mismatch = java.util.Arrays.mismatch(leftPart.data, fromA, fromA + length, rightPart.data, fromB, fromB + length)
+                if (mismatch >= 0) return position + mismatch
             }
             position += length
         }
-        return size.compareTo(other.size)
+        return shared
+    }
+
+    /** Orders bytes lexicographically, comparing contiguous pieces at each position. */
+    fun compareTo(other: WireBytes): Int {
+        val prefix = commonPrefix(other)
+        if (prefix == minOf(size, other.size)) return size.compareTo(other.size)
+        return (get(prefix).toInt() and 255) - (other[prefix].toInt() and 255)
     }
 
     /** Copies an already bounded field into its JVM array representation. */

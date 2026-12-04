@@ -31,7 +31,7 @@ class CanonicalGraph(
     fun frames(): Sequence<EncodedFrame> =
         sequence {
             var first = 0
-            var used = 0
+            var used = 0L
             for ((index, term) in terms.withIndex()) {
                 val weight = 8 + termTextLength(term)
                 if (index > first && used + weight > TERMS_FRAME_BYTES) {
@@ -58,15 +58,15 @@ class CanonicalGraph(
 
 private fun termsFrame(terms: List<WireTerm>, base: Int): EncodedFrame {
     val encoded = encodeTermsRecord(terms, base.toULong(), RESTART_GROUP, canonical = true)
-    return EncodedFrame(1uL, encoded.content, encoded.payload)
+    return EncodedFrame(1uL, encoded.content, encoded.payloadView)
 }
 
-private fun termTextLength(term: WireTerm): Int =
+private fun termTextLength(term: WireTerm): Long =
     when {
-        term is IriTerm -> term.text.size
-        term is BlankTerm -> term.label.size
-        term is LiteralTerm && term.lexical is InlineText -> term.lexical.bytes.size
-        term is TypedValueTerm && term.value is TypedValue -> CborOut.encode(valueRecord(term.value)).size
+        term is IriTerm -> term.text.size.toLong()
+        term is BlankTerm -> term.label.size.toLong()
+        term is LiteralTerm && term.lexical is InlineText -> term.lexical.text.size
+        term is TypedValueTerm && term.value is TypedValue -> CborOut.encodeView(valueRecord(term.value)).size
         else -> 0
     }
 

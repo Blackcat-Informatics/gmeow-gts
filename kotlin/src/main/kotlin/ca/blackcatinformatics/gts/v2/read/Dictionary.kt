@@ -212,7 +212,7 @@ fun termOrderKey(term: WireTerm, datatypeText: (Int) -> ByteArray?, depth: Int):
                 val suffix = listOf(literalForm(term), formValue)
                 when (val lexical = term.lexical) {
                     is ValueReference -> listOf<Any>(2, lexical.digest, lexical.length) + suffix
-                    is InlineText -> listOf<Any>(1, lexical.bytes) + suffix
+                    is InlineText -> listOf<Any>(1, lexical.text) + suffix
                 }
             }
         }
@@ -324,7 +324,7 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
 
     private fun literal(term: LiteralTerm, termId: ULong, values: Map<ValueReference, WireBytes?>): Resolved {
         val lexical = term.lexical
-        val octets = if (lexical is ValueReference) values[lexical] else WireBytes.of((lexical as InlineText).bytes)
+        val octets = if (lexical is ValueReference) values[lexical] else (lexical as InlineText).text.view
         var text: ByteKey? = null
         if (octets != null) {
             text = if (lexical is ValueReference) pool.referenceText(lexical, octets) else validatedText(octets)

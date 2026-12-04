@@ -5,9 +5,6 @@ package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.WireBytes
 import java.math.BigInteger
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
 
 /** Term storage records, front coding and formed-byte capacity (P3 sections 1.5 and 2.1 to 2.5). */
 
@@ -46,12 +43,15 @@ class ValueReference(val digest: ByteArray, val length: ULong) : Lexical, TypedS
 }
 
 /** Inline lexical octets of a literal. */
-class InlineText(val bytes: ByteArray) : Lexical {
-    override fun equals(other: Any?): Boolean = other is InlineText && bytes.contentEquals(other.bytes)
+class InlineText(val text: ByteKey) : Lexical {
+    constructor(bytes: ByteArray) : this(ByteKey(bytes))
+    val bytes: ByteArray get() = text.bytes
 
-    override fun hashCode(): Int = bytes.contentHashCode()
+    override fun equals(other: Any?): Boolean = other is InlineText && text == other.text
 
-    override fun toString(): String = "InlineText(${bytes.size} bytes)"
+    override fun hashCode(): Int = text.hashCode()
+
+    override fun toString(): String = "InlineText(${text.size} bytes)"
 }
 
 /** A term as stored on the wire. Term ids inside a term are `Int` and are cut as [clampTermId] describes. */
@@ -250,23 +250,28 @@ private fun <T> readArray(decoder: Decoder, read: () -> T): List<T> {
     return values
 }
 
-private class FrontCoding(val prefixes: List<ULong>, val lengths: List<ULong>, val suffixes: ByteArray) {
-    fun expand(restart: ULong, offset: Long): List<ByteArray> {
+private class FrontCoding(val prefixes: List<ULong>, val lengths: List<ULong>, val suffixes: WireBytes) {
+    fun expand(restart: ULong, offset: Long): List<WireBytes> {
         if (sumOrNull(lengths) != suffixes.size.toULong()) throw ContentError(WireReason.INCONSISTENT_COUNTS, offset)
-        var previous = ByteArray(0)
-        var start = 0
-        val texts = ArrayList<ByteArray>()
+        var previous = WireBytes.of(ByteArray(0))
+        var start = 0L
+        val texts = ArrayList<WireBytes>()
         for (index in prefixes.indices) {
             val prefix = prefixes[index]
-            val length = lengths[index].toInt()
+            val length = lengths[index].toLong()
             if (index > 0 && prefix > previous.size.toULong()) throw ContentError(WireReason.OUT_OF_RANGE, offset)
             if (index.toULong() % restart == 0uL) {
                 if (prefix != 0uL) throw ContentError(WireReason.FORBIDDEN_COMBINATION, offset)
-            } else if (prefix < previous.size.toULong() && length != 0 && previous[prefix.toInt()] == suffixes[start]) {
+            } else if (prefix < previous.size.toULong() && length != 0L && previous[prefix.toLong()] == suffixes[start]) {
                 throw ContentError(WireReason.NOT_DETERMINISTIC, offset)
             }
             val end = start + length
-            val text = previous.copyOfRange(0, prefix.toInt()) + suffixes.copyOfRange(start, end)
+            val suffix = suffixes.slice(start, end)
+            val text = when {
+                prefix == 0uL -> suffix
+                length == 0L -> previous.slice(0, prefix.toLong())
+                else -> WireBytes.join(listOf(previous.slice(0, prefix.toLong()), suffix))
+            }
             texts.add(text)
             previous = text
             start = end
@@ -302,7 +307,7 @@ private class Block(
     val kind: Int,
     val offset: Long,
     val counts: List<Int>,
-    val make: (List<ByteArray>, List<String>) -> List<WireTerm>,
+    val make: (List<WireBytes>, List<String>) -> List<WireTerm>,
     val front: FrontCoding? = null,
     val forms: Forms? = null,
 ) {
@@ -358,15 +363,15 @@ private fun readBlock(decoder: Decoder, registryVersion: ULong): Block {
     val kind = contentCode(decoder, 7uL, registryVersion).toInt()
     if (size != BLOCK_SIZES[kind - 1].toULong()) throw ContentError(WireReason.WRONG_LENGTH, offset)
     if (kind == 1 || kind == 2) {
-        val front = FrontCoding(readArray(decoder) { decoder.uint() }, readArray(decoder) { decoder.uint() }, decoder.bytes())
+        val front = FrontCoding(readArray(decoder) { decoder.uint() }, readArray(decoder) { decoder.uint() }, decoder.byteView())
         val counts = listOf(front.prefixes.size, front.lengths.size)
-        if (kind == 1) return Block(kind, offset, counts, { texts, _ -> texts.map { IriTerm(it) } }, front)
+        if (kind == 1) return Block(kind, offset, counts, { texts, _ -> texts.map { IriTerm(it.toByteArray()) } }, front)
         val forms = readForms(decoder, registryVersion)
         return Block(
             kind,
             offset,
             counts + forms.forms.size,
-            { texts, languages -> forms.literals(texts.map { InlineText(it) }, languages) },
+            { texts, languages -> forms.literals(texts.map { InlineText(ByteKey(it)) }, languages) },
             front,
             forms,
         )
@@ -488,28 +493,18 @@ private fun checkedId(value: Int) {
     require(value >= 0) { "term field must be a uint" }
 }
 
-private fun encodeFront(texts: List<ByteArray>, restart: ULong): List<Any> {
-    val prefixes = ArrayList<Int>()
-    val suffixes = ArrayList<ByteArray>()
-    var previous = ByteArray(0)
+private fun encodeFront(texts: List<WireBytes>, restart: ULong): List<Any> {
+    val prefixes = ArrayList<Long>()
+    val suffixes = ArrayList<WireBytes>()
+    var previous = WireBytes.of(ByteArray(0))
     for ((index, text) in texts.withIndex()) {
-        try {
-            Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(text))
-        } catch (error: CharacterCodingException) {
-            throw IllegalArgumentException("front-coded text must be UTF-8", error)
-        }
-        var prefix = 0
-        if (index.toULong() % restart != 0uL) {
-            while (prefix < minOf(previous.size, text.size) && previous[prefix] == text[prefix]) prefix++
-        }
+        require(validatedText(text) != null) { "front-coded text must be UTF-8" }
+        val prefix = if (index.toULong() % restart == 0uL) 0L else previous.commonPrefix(text)
         prefixes.add(prefix)
-        suffixes.add(text.copyOfRange(prefix, text.size))
+        suffixes.add(text.slice(prefix, text.size))
         previous = text
     }
-    return listOf(prefixes, suffixes.map { it.size }, suffixes.fold(ByteArray(0)) { all, part -> all + part })
+    return listOf(prefixes, suffixes.map { it.size }, WireBytes.join(suffixes))
 }
 
 private fun referenceFields(refs: List<ValueReference>): List<Any> {
@@ -554,12 +549,12 @@ private fun encodeBlock(
     languages: MutableMap<String, Int>,
 ): List<Any> {
     when (kind) {
-        1 -> return listOf(kind) + encodeFront(terms.filterIsInstance<IriTerm>().map { it.text }, restart)
+        1 -> return listOf(kind) + encodeFront(terms.filterIsInstance<IriTerm>().map { WireBytes.of(it.text) }, restart)
         2, 5 -> {
             val literals = terms.filterIsInstance<LiteralTerm>()
             val encoded =
                 if (kind == 2) {
-                    encodeFront(literals.map { (it.lexical as InlineText).bytes }, restart)
+                    encodeFront(literals.map { (it.lexical as InlineText).text.view }, restart)
                 } else {
                     referenceFields(literals.map { it.lexical as ValueReference })
                 }
@@ -584,7 +579,10 @@ private fun encodeBlock(
 }
 
 /** A terms content record and its payload. */
-class EncodedTerms(val content: List<Any>, val payload: ByteArray)
+class EncodedTerms(val content: List<Any>, val payloadView: WireBytes) {
+    constructor(content: List<Any>, payload: ByteArray) : this(content, WireBytes.of(payload))
+    val payload: ByteArray get() = payloadView.toByteArray()
+}
 
 /** Returns a terms content record and payload in arrival order. Supply the earlier datatype and triple IDs from the same segment. */
 fun encodeTerms(terms: List<WireTerm>, idBase: ULong = 0uL, restartGroup: ULong = 64uL): EncodedTerms =
@@ -612,6 +610,6 @@ fun encodeTermsRecord(terms: List<WireTerm>, idBase: ULong, restartGroup: ULong,
     }
     return EncodedTerms(
         listOf(idBase, runs, if (canonical) 1 else 2, restartGroup),
-        CborOut.encode(listOf(blocks, languages.keys.toList())),
+        CborOut.encodeView(listOf(blocks, languages.keys.toList())),
     )
 }
