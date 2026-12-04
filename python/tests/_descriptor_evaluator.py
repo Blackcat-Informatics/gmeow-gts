@@ -6,9 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-# P10 section 8.6 defines kinds 1 and 2. Kinds 3 and 4 are reserved, so a reader
-# treats every revision of them as unsupported unless a case models an extension.
-KNOWN_REVISIONS = {1: {1}, 2: {1}}
+KNOWN_REVISIONS = {(1, 1), (2, 1), (3, 1), (4, 1)}
 CLASSES = {"pattern_scan": 1, "label_lookup": 2, "text_search": 3, "count": 4, "ask": 6}
 
 
@@ -16,15 +14,14 @@ def _state(
     descriptor: dict[str, Any],
     snapshot: dict[str, Any],
     bindings: dict[str, Any],
-    extension: set[tuple[int, int]],
 ) -> str:
     """QS-14: classify one descriptor before any use."""
     kind, revision = descriptor["kind"], descriptor["revision"]
-    if (kind, revision) not in extension and revision not in KNOWN_REVISIONS.get(
-        kind, set()
-    ):
+    if (kind, revision) not in KNOWN_REVISIONS:
         return "unsupported"
-    if descriptor["payload"] != "ok":
+    if descriptor["payload"] != "ok" or (
+        kind in (3, 4) and descriptor["coverage"] != kind
+    ):
         return "payload"
     # QS-13: an unknown binding is a mismatch.
     if bindings.get(descriptor["binding"]) != snapshot:
@@ -45,7 +42,6 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
     if invocation == "required" and case.get("discovery") == "unavailable":
         # QS-11, QS-14: discovery needs a certificate or a local verification.
         return _result("incomplete", None, None, [], {"certification"})
-    extension = {tuple(pair) for pair in case.get("extension", [])}
     descriptors = list(case["descriptors"])
     findings: set[str] = set()
     card = case.get("card")
@@ -74,14 +70,14 @@ def evaluate(case: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:
             ):
                 return _result("incomplete", None, None, [], findings)
             continue
-        state = _state(descriptor, snapshot, bindings, extension)
+        state = _state(descriptor, snapshot, bindings)
         if state != "accepted":
             findings.add(state)
             continue
         accepted.append(descriptor)
         # QS-15: exclusion and witnesses count only when verified or attested.
         trusted = descriptor["verified"] or descriptor["attested"]
-        if descriptor["coverage"] == 1 and not trusted:
+        if descriptor["coverage"] in (1, 4) and not trusted:
             findings.add("unverified")
         if descriptor["witnesses"] and not trusted:
             findings.add("unverified")

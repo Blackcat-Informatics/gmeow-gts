@@ -18,7 +18,7 @@ For a range operation, compare the selected identity, physical reads, verified b
 | [Immutable shard sets](snapshot-shards/cases.json) | Global and member bindings, translated blank positions, gaps, overlaps, joins, partial rows and verified absence. |
 | [Derivation and release checkpoints](snapshot-authority/INDEX.md) | Local reconstruction, grants scoped to the offered layout, signed statements, historical and conflicting releases. |
 | [Compound query evidence](snapshot-query-evidence/INDEX.md) | Multiplicity, correlated scans, count bounds, witnesses and deciding absence proofs. |
-| [Snapshot descriptors](snapshot-descriptors/INDEX.md) | Descriptor acceptance and byte vectors for the paged catalog: two packings, a withheld catalog, stale bindings, the core-scan fallback and secondary entries that disagree with their primary entries. |
+| [Snapshot descriptors](snapshot-descriptors/INDEX.md) | Paged catalog discovery, stale bindings, core scans, scoped planner estimates and progressive count bounds checked against the selected dataset. |
 
 The publication, native layout, shard and descriptor generators in `python/scripts/` record their inputs and derived identities.
 The projection, locator and compound-query expectations follow from the rules of P1, P2, P3, P7 and P10.
