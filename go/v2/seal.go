@@ -90,13 +90,15 @@ func (in SealingInput) segmentKeyIndex() (map[[32]byte][32]byte, *SealingInputRe
 
 // keyEntry is an entry of the key table of a segment (P8 section 4.3).
 type keyEntry struct {
-	id         [32]byte
-	cipher     uint64
-	context    []byte
-	recipients []recipientEntry
-	resolved   bool
-	held       bool
-	key        [32]byte
+	forwardResolution *resolvedEntry
+	declarationOffset int
+	id                [32]byte
+	cipher            uint64
+	context           []byte
+	recipients        []recipientEntry
+	resolved          bool
+	held              bool
+	key               [32]byte
 }
 
 // sealedFields reads the envelope fields of a sealed frame that name its place
@@ -119,6 +121,9 @@ func sealedKeyIndex(item Item) (uint64, bool) {
 	frame := item.Frame
 	if frame == nil || frame.Type != sealedType {
 		return 0, false
+	}
+	if frame.wireKeyIndex != nil {
+		return *frame.wireKeyIndex, true
 	}
 	head, reason := typedHead(frame.Content, 4)
 	if reason != "" || head.value == 0 {
@@ -301,7 +306,15 @@ func malformedInner(reason FindingReason) sealedFrameOutcome {
 // openFrame resolves and opens one eligible sealed frame using the key table
 // at its position. The outer frame retains its wire link and signatures.
 func (s Segment) openFrame(i int, ordinal uint64, table *segmentKeyTable, keys sealKeys, payloads *payloadBudget, failed map[[32]byte]int, work *wireSignatureBudget) sealedFrameOutcome {
-	frame := s.Items[i].Frame
+	return s.Opener.openFrame(s.Items[i].Frame, i, ordinal, table, keys, payloads, failed, work, nil, func(position int, resolution KeyResolution) {
+		s.Items[position].Frame.KeyResolution = &resolution
+	})
+}
+
+// openFrame resolves and opens one decided sealed frame. A streaming caller receives
+// the key resolution at the position of its first sealed use, even when a later
+// frame is the first one eligible for an actual opening.
+func (o Opener) openFrame(frame *Frame, i int, ordinal uint64, table *segmentKeyTable, keys sealKeys, payloads *payloadBudget, failed map[[32]byte]int, work *wireSignatureBudget, replay *forwardSealingAttempt, report func(int, KeyResolution)) sealedFrameOutcome {
 	if frame.Malformed != "" || !frame.Critical || frame.Transparent {
 		return sealedFrameOutcome{reason: OpaqueMalformed}
 	}
@@ -333,7 +346,7 @@ func (s Segment) openFrame(i int, ordinal uint64, table *segmentKeyTable, keys s
 	}
 	entry := &table.entries[keyIndex]
 	if !entry.resolved {
-		resolution := entry.resolve(*s.Opener.ID, keys, work)
+		resolution := replay.resolve(entry, *o.ID, keys, work)
 		if work.stopped != nil {
 			return sealedFrameOutcome{}
 		}
@@ -341,7 +354,7 @@ func (s Segment) openFrame(i int, ordinal uint64, table *segmentKeyTable, keys s
 		if resolution.Status == KeyNotHeld {
 			resolution.SealedFrames = use.count
 		}
-		s.Items[use.first].Frame.KeyResolution = &resolution
+		report(use.first, resolution)
 	}
 	if !entry.held {
 		return sealedFrameOutcome{reason: OpaqueMissingKey}
@@ -350,16 +363,40 @@ func (s Segment) openFrame(i int, ordinal uint64, table *segmentKeyTable, keys s
 	if failed[segmentKey] >= maxFailedOpenings {
 		return sealedFrameOutcome{reason: OpaqueExceedsCapacity, finding: Finding{Code: FindingExceedsCapacity, Reason: ReasonFailedOpenings, Count: uintPointer(maxFailedOpenings)}}
 	}
-	aeadKey, commitKey := keySchedule(segmentKey)
 	associated := arrayHead(5)
-	associated = appendBytes(associated, s.Opener.ID[:])
+	associated = appendBytes(associated, o.ID[:])
 	associated = appendBytes(associated, entry.id[:])
 	associated = appendBytes(associated, entry.context)
 	associated = appendUint(associated, keyIndex)
 	associated = appendUint(associated, claimed)
-	if !work.debit(StageSealedOpening, 8+blocksOfEight(uint64(len(ciphertext))), true) {
+	plaintext, reason := replay.open(entry, *o.ID, ciphertext, sv, associated, work)
+	if work.stopped != nil {
 		return sealedFrameOutcome{}
 	}
+	if reason == 0 {
+		out := o.openInner(plaintext, payloads)
+		if out.isMember && out.member != nil {
+			out.member.position, out.member.ordinal, out.member.keyIndex = i, ordinal, keyIndex
+			if out.member.first >= ordinal {
+				out = malformedInner(ReasonOutOfRange)
+				out.isMember = true
+			}
+		}
+		if out.frame != nil {
+			out.frame.Link = frame.Link
+			out.frame.EffectiveID = frame.EffectiveID
+		}
+		return out
+	}
+	failed[segmentKey]++
+	return sealedFrameOutcome{reason: OpaqueDamaged, finding: Finding{Code: FindingSealFailed, Reason: reason}, payload: &Payload{State: Damaged}}
+}
+
+func openCommitted(key [32]byte, ciphertext, sv, associated []byte, work *wireSignatureBudget) ([]byte, FindingReason) {
+	if !work.debit(StageSealedOpening, 8+blocksOfEight(uint64(len(ciphertext))), true) {
+		return nil, 0
+	}
+	aeadKey, commitKey := keySchedule(key)
 	plaintext, err := gcmSIVOpen(aeadKey, sv[:12], associated, ciphertext)
 	reason := ReasonAEAD
 	if err == nil {
@@ -367,36 +404,23 @@ func (s Segment) openFrame(i int, ordinal uint64, table *segmentKeyTable, keys s
 		mac.Write(associated)
 		mac.Write(plaintext)
 		if hmac.Equal(mac.Sum(nil), sv) {
-			out := s.openInner(plaintext, payloads)
-			if out.isMember && out.member != nil {
-				out.member.position, out.member.ordinal, out.member.keyIndex = i, ordinal, keyIndex
-				if out.member.first >= ordinal {
-					out = malformedInner(ReasonOutOfRange)
-					out.isMember = true
-				}
-			}
-			if out.frame != nil {
-				out.frame.Link = frame.Link
-				out.frame.EffectiveID = frame.EffectiveID
-			}
-			return out
+			return plaintext, 0
 		}
 		reason = ReasonCommitment
 	}
-	failed[segmentKey]++
-	return sealedFrameOutcome{reason: OpaqueDamaged, finding: Finding{Code: FindingSealFailed, Reason: reason}, payload: &Payload{State: Damaged}}
+	return nil, reason
 }
 
 // openInner checks the authenticated record, the decoded-byte charge and the
 // typed payload, in the order of P8 steps 8 to 10.
-func (s Segment) openInner(plaintext []byte, payloads *payloadBudget) sealedFrameOutcome {
+func (o Opener) openInner(plaintext []byte, payloads *payloadBudget) sealedFrameOutcome {
 	reader := payloads.capacity.RegistryVersion
-	newer := s.Opener.Registry > reader
+	newer := o.Registry > reader
 	inner, reason := parseInner(plaintext, payloads.capacity.depthLimit(), newer)
 	if reason != "" {
 		return malformedInner(reasonCode(reason))
 	}
-	known := inner.innerType <= sealedMembersInner || inner.innerType == 11 && min(reader, s.Opener.Registry) >= 3
+	known := inner.innerType <= sealedMembersInner || inner.innerType == 11 && min(reader, o.Registry) >= 3
 	if (!known || inner.codec > 1) && !newer {
 		return malformedInner(ReasonUnregisteredValue)
 	}
@@ -430,7 +454,7 @@ func (s Segment) openInner(plaintext []byte, payloads *payloadBudget) sealedFram
 	if cborPayload(kind) || inner.innerType == sealedMembersInner || kind == 19 {
 		if at, deep := firstDeepOffset(payload.Decoded, nestingLimit); deep && payloads.capacity.depthLimit() != 0 {
 			if inner.innerType != sealedMembersInner {
-				if failure := firstTypedFailure(kind, inner.content, payload.Decoded, at, s.Opener.Registry, reader); failure != nil {
+				if failure := firstTypedFailure(kind, inner.content, payload.Decoded, at, o.Registry, reader); failure != nil {
 					return malformedInner(reasonCode(failure.Reason))
 				}
 			}
@@ -440,7 +464,7 @@ func (s Segment) openInner(plaintext []byte, payloads *payloadBudget) sealedFram
 	if inner.innerType == sealedMembersInner {
 		return openedMember(inner.content, payload.Decoded)
 	}
-	return sealedFrameOutcome{frame: &Frame{Type: kind, Critical: kind < commitType, Content: inner.content, DecodedLength: inner.decodedLength, Payload: payload, storedPlain: inner.storageTag == 1, contentWithinCapacity: uint64(len(inner.content)) <= payloads.capacity.StoredBytesPerFrame}}
+	return sealedFrameOutcome{frame: &Frame{typeKnown: true, flagsKnown: true, Type: kind, Critical: kind < commitType, Content: inner.content, DecodedLength: inner.decodedLength, Payload: payload, storedPlain: inner.storageTag == 1, contentWithinCapacity: uint64(len(inner.content)) <= payloads.capacity.StoredBytesPerFrame}}
 }
 
 func (s Segment) suppressOutcome(out sealedFrameOutcome, reader uint64) (bool, bool) {

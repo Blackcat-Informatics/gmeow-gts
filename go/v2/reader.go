@@ -144,13 +144,17 @@ var ErrSealingRegistry = errors.New("sealing input requires reader registry vers
 type ReadInputs struct {
 	ReadFailure *ReadFailure
 	// ReadFirstGeneration supplies the encoded legacy result for first-generation bytes.
-	ReadFirstGeneration   func(context.Context, []byte) ([]byte, error)
-	Profiles              []ProfileChecks
-	Marks                 *Limits
-	HoldsReferenceEncoder bool
-	TrustedKeys           []Digest
-	HeldKeys              []HeldKey
-	Sealing               SealingInput
+	ReadFirstGeneration func(context.Context, []byte) ([]byte, error)
+	// ReadFirstGenerationPoint supplies the encoded legacy result at a declared
+	// end or read failure of a forward stream. Its first-generation reader
+	// receives the same chunks from the caller. Offset counts received bytes.
+	ReadFirstGenerationPoint func(ctx context.Context, offset uint64, failure *ReadFailure) ([]byte, error)
+	Profiles                 []ProfileChecks
+	Marks                    *Limits
+	HoldsReferenceEncoder    bool
+	TrustedKeys              []Digest
+	HeldKeys                 []HeldKey
+	Sealing                  SealingInput
 }
 
 // ReadWith uses the supplied trust, verification and sealing inputs. It charges
@@ -293,17 +297,22 @@ func (s *Segment) verifySignatures(held map[Digest]heldPublic, work *wireSignatu
 		return false
 	}
 	for _, item := range s.Items {
-		frame := item.Frame
-		if frame == nil || !frame.signed {
-			continue
-		}
-		frame.Signatures = verifyFrame(frame.records, *s.Opener.ID, *frame.EffectiveID, held, work)
-		if work.stopped != nil {
+		if item.Frame != nil && !item.Frame.verifySignatures(s.Opener.ID, held, work) {
 			return false
 		}
-		frame.records = nil
 	}
 	return true
+}
+
+// verifySignatures observes R20 once for a frame after its effective identifier
+// is settled. It releases the on-wire signature records after checking them.
+func (frame *Frame) verifySignatures(opener *Digest, held map[Digest]heldPublic, work *wireSignatureBudget) bool {
+	if !frame.signed {
+		return true
+	}
+	frame.Signatures = verifyFrame(frame.records, *opener, *frame.EffectiveID, held, work)
+	frame.records = nil
+	return work.stopped == nil
 }
 
 func walkWire(data []byte, budget *payloadBudget, retainPayload bool, work *wireSignatureBudget) WireResult {
@@ -424,6 +433,10 @@ func openSegment(data []byte, item Item) *Segment {
 
 func (result *WireResult) dispatch(item []byte) bool {
 	result.Grammar, result.Generation = generation(item)
+	return result.classifyGeneration()
+}
+
+func (result *WireResult) classifyGeneration() bool {
 	switch {
 	case result.Grammar == RecordGrammar && result.Generation == 2:
 		result.Dispatch = SecondGeneration
@@ -494,23 +507,13 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 	switch item.Kind {
 	case FrameItem:
 		fields := decodeFrame(body, s.Opener.Registry, budget.capacity.RegistryVersion, budget.capacity.StoredBytesPerFrame)
-		fields.checkLink(*s.Head)
+		fields.checkLink(*s.Head, nil)
 		if !fields.Transparent && fields.Link == Broken && fields.ComputedID != nil && fields.StoredID != nil {
 			if next, ok := walk.peek(); ok && next.reason == "" {
 				fields.tryHealing(walk.data[next.offset:next.end])
 			}
 		}
-		fields.Payload = budget.check(&fields, s)
-		if !retainPayload {
-			fields.Payload.Decoded = nil
-		}
-		fields.contentWithinCapacity = uint64(len(fields.Content)) <= budget.capacity.StoredBytesPerFrame
-		if !fields.Transparent && fields.EffectiveID != nil && uint64(fields.signaturesSize) <= budget.capacity.StoredBytesPerFrame {
-			fields.signed = fields.signaturesTyped
-		}
-		if !fields.signed {
-			fields.records = nil
-		}
+		fields.observePayload(s, budget, retainPayload)
 		item.Frame = &fields.Frame
 		failed = fields.framingFailed || fields.Link == Broken
 	case OffsetsItem:
@@ -521,6 +524,21 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 		failed = reason != ""
 	}
 	return item, nil, failed
+}
+
+// observePayload performs R6/R7 and retains ordinary signatures eligible for R20.
+func (f *frameFields) observePayload(s *Segment, budget *payloadBudget, retainPayload bool) {
+	f.Payload = budget.check(f, s)
+	if !retainPayload {
+		f.Payload.Decoded = nil
+	}
+	f.contentWithinCapacity = f.contentSize <= budget.capacity.StoredBytesPerFrame
+	if !f.Transparent && f.EffectiveID != nil && f.signaturesSize <= budget.capacity.StoredBytesPerFrame {
+		f.signed = f.signaturesTyped
+	}
+	if !f.signed {
+		f.records = nil
+	}
 }
 
 func (s *Segment) appendItem(item Item) {

@@ -52,6 +52,20 @@ a `*v2.ReadStopped` error, its preceding credit totals and an empty result.
 the independent whole read of the canonical candidate. `v2.ConvertReads` accepts
 a repeatable source and compares both readings before admission.
 
+For an input arriving in chunks, set `capacity.Access = v2.AccessForward` and
+call `v2.NewForwardReader(ctx, capacity, inputs)`. Pass the returned history to
+`Feed`. Use `FeedTo` to observe every successful boundary inside a chunk and
+`Point(true, history)` to inspect a declared end. After a budget stop,
+`history.Latest()` owns the last successful observation and `reader.Spent()`
+reports completed debits, including work before the stop.
+
+The forward interface supports reader registry declarations 1 and 2. It returns
+an error matching `errors.ErrUnsupported` for higher declarations, unsupported
+profile claims, and at the first observation that requires parity adjudication
+(R8) or its tail finding (R10). Earlier handovers remain available. A header
+profile receives `profile_not_checked`. Forward stream-profile checks (R21)
+and registry 3 snapshot-locator checks remain open.
+
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.
 
 ## Composite signing

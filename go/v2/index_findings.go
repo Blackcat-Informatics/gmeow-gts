@@ -35,7 +35,7 @@ func (b *resultBuild) checkedIndexes(index int) map[int]*indexPayload {
 		if frame == nil || frame.Link == Broken || !envelopeHolds(frame) || frame.Payload.State != Verified {
 			continue
 		}
-		if kind := b.frameType(item); kind == nil || *kind != indexType {
+		if kind := item.frameType(); kind == nil || *kind != indexType {
 			continue
 		}
 		if checkIndexPayload(frame.Payload.Decoded, s.Opener.Registry, stopAt >= 0 && stopAt < position) != nil {
@@ -109,7 +109,7 @@ func (b *resultBuild) prefixClaimFindings(index int) map[int][]stepFinding {
 		}
 		head = *frame.EffectiveID
 		history.push(head)
-		kind := b.frameType(item)
+		kind := item.frameType()
 		if kind != nil {
 			if _, isRows := rowPayloadSizes[*kind]; isRows && rows[position] == nil {
 				graphAvailable = false
