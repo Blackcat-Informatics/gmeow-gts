@@ -131,3 +131,23 @@ GtsV2PayloadBudget >> admit: length stored: storedSize content: contentSize sign
 GtsV2PayloadBudget >> unchecked: reason count: count [
 	^ GtsV2PayloadResult state: #unchecked reason: reason count: count
 ]
+
+{ #category : #accessing }
+GtsV2PayloadBudget >> sealedStoredLimit [
+	^ storedLimit
+]
+
+{ #category : #accessing }
+GtsV2PayloadBudget >> sealedFrameLimit [
+	^ frameLimit
+]
+
+{ #category : #copying }
+GtsV2PayloadBudget >> sealedFreshCopy [
+	"A budget with the same limits and no total decoded length counted yet."
+	^ ((GtsV2PayloadBudget withReadLimit: readLimit) storedLimit: storedLimit frameLimit: frameLimit)
+		itemLimit: itemLimit;
+		rebuiltLimit: rebuiltLimit;
+		formedLimit: formedLimit;
+		yourself
+]

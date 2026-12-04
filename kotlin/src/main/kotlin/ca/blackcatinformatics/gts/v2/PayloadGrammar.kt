@@ -10,11 +10,11 @@ private val BLOCK_SIZES = intArrayOf(4, 7, 2, 4, 6, 2, 3)
 private const val LAST_FRAME_TYPE = 16
 private val UINT_32_LIMIT: ULong = 1uL shl 32
 
-/** The registry version that registers a frame type above 16: keys and sealed (P8 section 3.1), snapshot (P2 section 9b). */
+/** Registry versions for keys, sealed, snapshot and certification (P2). */
 private fun frameTypeSince(code: Int): Int =
     when (code) {
         17, 18 -> 2
-        19 -> 3
+        19, 20 -> 3
         else -> 0
     }
 private val ROW_PAYLOAD_SIZES = mapOf(2 to 4, 3 to 3, 4 to 5, 5 to 1)

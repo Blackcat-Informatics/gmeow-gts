@@ -96,12 +96,11 @@ struct RecordWalk<'a> {
     reader: u64,
 }
 
-/// The registry version that registers a frame type above 16: `keys` and `sealed` (P8 3.1) and
-/// `snapshot` (P2 9b).
+/// Registry versions for `keys`, `sealed`, `snapshot` and `certification` (P2).
 const fn frame_type_since(code: u64) -> u64 {
     match code {
         17 | 18 => 2,
-        19 => 3,
+        19 | 20 => 3,
         _ => 0,
     }
 }

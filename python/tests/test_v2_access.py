@@ -10,7 +10,7 @@ from typing import Any
 import cbor2
 import pytest
 
-from gts.v2.access import Access, claims_minimum_capacity
+from gts.v2.access import Access, UnsupportedReadCapability, claims_minimum_capacity
 from gts.v2.content import ContentCapacity, ContentRead, read_content
 from gts.v2.read_result import ReadDeclaration, read_result
 from gts.v2.signatures import HeldKey
@@ -46,7 +46,7 @@ def test_an_unknown_access_is_refused(value: object) -> None:
 @pytest.mark.parametrize("access", [Access.SPARSE, 3])
 def test_a_sparse_read_is_refused_naming_its_stage(access: int) -> None:
     _, raw = _case()
-    with pytest.raises(NotImplementedError, match="S3"):
+    with pytest.raises(UnsupportedReadCapability, match="S3"):
         read_content(raw, ContentCapacity(access=access))  # type: ignore[arg-type]
 
 
@@ -142,8 +142,9 @@ def test_a_declaration_the_engine_does_not_run_is_refused(
     # A record that claimed a profile check or an honoured mark would state work the
     # read did not do.
     _, raw = _case()
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(UnsupportedReadCapability) as refused:
         read_result(raw, ContentCapacity(), declaration)
+    assert refused.value.capability == ("profiles" if declaration.profiles else "marks")
 
 
 # Each requirement of P7 2 with its minimum value, its field, and the accesses it binds.

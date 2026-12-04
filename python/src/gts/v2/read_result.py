@@ -10,6 +10,7 @@ elements are what the caller of the read declares, held by `ReadDeclaration`.
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from .access import UnsupportedReadCapability
 from .arrival import ArrivalCollector
 from .budget import BudgetExhausted, BudgetRefusal, Cancelled, ReadCancelled, WorkBudget
 from .content import (
@@ -120,9 +121,9 @@ def _admit_declaration(
     holds_reference_encoder: bool = False,
 ) -> _AdmittedRead:
     if declaration.profiles:
-        raise NotImplementedError("the engine runs no profile check (P2 9a)")
+        raise UnsupportedReadCapability("profiles")
     if declaration.marks is not None:
-        raise NotImplementedError("the engine honours no hostile mark (P7 2.1)")
+        raise UnsupportedReadCapability("marks")
     return _admit_read(
         capacity,
         trusted_keys=declaration.trusted_keys,
@@ -186,10 +187,10 @@ def read_result(
     With ``arrival`` the fold records the arrival items of the read in it (P7 3.8).
 
     Return the `read_stopped` that ends the read, as `read_content` does, when a debit
-    fails or the caller's signal is observed. Raise `NotImplementedError` for a
+    fails or the caller's signal is observed. Raise `UnsupportedReadCapability` for a
     declaration of `profiles` or `marks`: this engine runs no profile check and honours
     no mark, and a record that claimed either would state what the read did not do.
-    Raise `NotImplementedError` for the access `sparse` and `ValueError` for a
+    Raise `UnsupportedReadCapability` for the access `sparse` and `ValueError` for a
     first-generation file, as `read_content` and `file_result` do. A `declaration` of
     `None` is the default `ReadDeclaration`.
     """

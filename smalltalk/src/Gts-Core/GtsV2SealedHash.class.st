@@ -55,11 +55,11 @@ GtsV2SealedHash class >> shake256: aByteArray length: length [
 	digest := library fetchDigest: 'SHAKE-256' asByteArray, #[0].
 	context := library newDigestContext.
 	[ (library digestInit: context digest: digest) = 1
-		ifFalse: [ self error: 'SHAKE-256 initialization failed' ].
+		ifFalse: [ GtsCryptoError signal: 'SHAKE-256 initialization failed' ].
 	(library digestUpdate: context data: input length: aByteArray size) = 1
-		ifFalse: [ self error: 'SHAKE-256 update failed' ].
+		ifFalse: [ GtsCryptoError signal: 'SHAKE-256 update failed' ].
 	(library digestFinalXof: context output: output length: length) = 1
-		ifFalse: [ self error: 'SHAKE-256 output failed' ] ]
+		ifFalse: [ GtsCryptoError signal: 'SHAKE-256 output failed' ] ]
 		ensure: [ library freeDigestContext: context. library freeDigest: digest ].
 	^ output
 ]

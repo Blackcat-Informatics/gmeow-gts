@@ -11,8 +11,8 @@ Class {
 GtsV2AesGcmSiv class >> key: key nonce: nonce [
 	"RFC 8452 section 4: derive the per-nonce keys of AEAD_AES_256_GCM_SIV."
 	| generator authentication encryption |
-	key size = 32 ifFalse: [ self error: 'an AES-256-GCM-SIV key is 32 bytes' ].
-	nonce size = 12 ifFalse: [ self error: 'an AES-GCM-SIV nonce is 12 bytes' ].
+	key size = 32 ifFalse: [ GtsCryptoError signal: 'an AES-256-GCM-SIV key is 32 bytes' ].
+	nonce size = 12 ifFalse: [ GtsCryptoError signal: 'an AES-GCM-SIV nonce is 12 bytes' ].
 	generator := GtsV2Aes256 key: key.
 	authentication := ByteArray new: 16.
 	encryption := ByteArray new: 32.

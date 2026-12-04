@@ -10,7 +10,7 @@ Class {
 
 { #category : #'instance creation' }
 GtsV2Aes256 class >> key: aByteArray [
-	aByteArray size = 32 ifFalse: [ self error: 'an AES-256 key is 32 bytes' ].
+	aByteArray size = 32 ifFalse: [ GtsCryptoError signal: 'an AES-256 key is 32 bytes' ].
 	^ self new initializeKey: aByteArray asByteArray
 ]
 
@@ -92,7 +92,7 @@ GtsV2Aes256 >> rcon: round [
 GtsV2Aes256 >> encryptBlock: block [
 	"FIPS 197 section 5.1 on a 16-byte block."
 	| state next sbox mul2 mul3 a0 a1 a2 a3 b0 b1 b2 b3 |
-	block size = 16 ifFalse: [ self error: 'an AES block is 16 bytes' ].
+	block size = 16 ifFalse: [ GtsCryptoError signal: 'an AES block is 16 bytes' ].
 	sbox := self class sbox.
 	mul2 := self class mul2.
 	mul3 := self class mul3.
