@@ -21,4 +21,17 @@ For a range operation, compare the selected identity, physical reads, verified b
 | [Snapshot descriptors](snapshot-descriptors/INDEX.md) | Paged catalog discovery, stale bindings, core scans, scoped planner estimates and progressive count bounds checked against the selected dataset. |
 
 The publication, native layout, shard and descriptor generators in `python/scripts/` record their inputs and derived identities.
+
+For the forward publication check, append the one-offer catalog to the 998-byte layout in
+[`standalone.bin`](snapshot-publication/standalone.bin). Repeat with the 346-byte source before the layout in
+[`published.bin`](snapshot-publication/published.bin). A write-only destination that accepts seven bytes per call
+produces the same bytes and the same `first_publication` pin in both cases. The three output units are the 11-byte
+opener, the 453-byte catalog page and the 349-byte close with locator. The publisher keeps up to three selector entries
+per admitted offer and emits one encoded catalog page at a time. The encoded page ceiling is 4,096 bytes and the
+closing suffix ceiling is 429 bytes.
+
+Split each file at every byte boundary and feed the two fragments to the same forward reader. The first publication
+event occurs at the exclusive end of the complete locator, byte 1,811 standalone and byte 2,157 appended. An interruption
+inside the commit or locator leaves the event pending until the remaining bytes arrive. The event identifies the
+publication. Source certification and proofs for individual queries have their own checks. [Publication expectations](snapshot-publication/discovery.json)
 The projection, locator and compound-query expectations follow from the rules of P1, P2, P3, P7 and P10.
