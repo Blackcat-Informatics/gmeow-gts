@@ -35,6 +35,7 @@ pub use super::{
 pub use super::parity::Judgement;
 pub use super::parity_repair::{ParityCode, ParityFinding, ParityReason, Patch};
 pub use super::resync::DecodedResync;
+pub use super::signature_coverage::Authenticity;
 pub use super::signature_work::{SignatureStage, WireWorkStop};
 
 /// The first item determines which generation reads the file.
@@ -221,6 +222,12 @@ pub struct WireSegment<'a> {
     pub commits: Result<CommitReport, CommitReadError>,
     /// The index checks of the segment.
     pub indexes: Vec<IndexCheck>,
+    /// Item positions of the authenticated frames in ascending order (P6 section 7.2).
+    pub authenticated_positions: Vec<usize>,
+    /// The number of authenticated ordinary frames other than index frames.
+    pub authenticated_frames: u64,
+    /// Authentication of the segment's counted frames (P6 section 7.2).
+    pub authenticity: Authenticity,
     /// The findings of the parity layer, in input order (P5 6.6, 6.7 and 7.2).
     pub parity_findings: Vec<ParityFinding>,
     /// The byte patches of the accepted repairs, which the repaired copy writes (P5 7.1).
@@ -330,6 +337,9 @@ fn segment_at(opener: Opener<'_>, item: WireItem, scanned: bool) -> WireSegment<
         closing_findings: Vec::new(),
         commits: Ok(CommitReport::default()),
         indexes: Vec::new(),
+        authenticated_positions: Vec::new(),
+        authenticated_frames: 0,
+        authenticity: Authenticity::Unauthenticated,
         parity_findings: Vec::new(),
         parity_patches: Vec::new(),
     }
@@ -1222,7 +1232,33 @@ pub fn read_wire_with_work<'a>(
     cryptographic_units: u64,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<WireRead<'a>, WireWorkStop> {
+    read_wire_with_trust(
+        data,
+        capacity,
+        &[],
+        held_keys,
+        cryptographic_units,
+        cancelled,
+    )
+}
+
+/// Read a whole file with trusted identifiers and held keys as offered, including repeats.
+/// P7 charges each trusted identifier and its list ordering before admitting any held key.
+/// A valid signature authenticates only under the carrier and trust rules of P6 section 7.
+///
+/// # Errors
+///
+/// Returns the first cryptographic budget refusal or observed cancellation in place of the read.
+pub fn read_wire_with_trust<'a>(
+    data: &'a [u8],
+    capacity: ReadCapacity,
+    trusted_keys: &[[u8; 32]],
+    held_keys: &[HeldKey],
+    cryptographic_units: u64,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> Result<WireRead<'a>, WireWorkStop> {
     let mut verifier = WireVerifier::admit(
+        trusted_keys,
         held_keys,
         cryptographic_units,
         cancelled,
@@ -1240,6 +1276,7 @@ pub fn read_wire_with_work<'a>(
                 capacity.stored_bytes_per_frame,
                 &mut verifier,
             )?;
+            segment.finish_authentication(&verifier);
         }
     }
     verifier.boundary()?;

@@ -55,3 +55,5 @@ input alone, so no measurement of an engine enters a result and every engine com
 a credit cannot cover ends the read with the typed refusal `budget`, which names the credit and the stage and carries no
 content; the caller's signal ends it with `cancelled`. [L1](../docs/v2/L1.md) fixes the labelling charges and
 [P9](../docs/v2/P9.md) applies them to the converter, which makes no cryptographic debit. P11 applies its own limits to certification and renewal.
+A forward reader pays for each signature subject that a pending frame requires. Repeated observations reuse the
+verification result. Healing that changes the signed subject requires a second verification.
