@@ -238,7 +238,9 @@ def segment_results(
                 sum(
                     1
                     for frame in segment.frames
-                    if not frame.transparent and frame.position <= last_commit
+                    if frame.position <= last_commit
+                    and not frame.transparent
+                    and frame.link.effective_identifier is not None
                 )
                 if readable
                 else 0,
