@@ -14,12 +14,11 @@ GtsV2LabellingTerms >> typedValues [
 ]
 
 { #category : #adding }
-GtsV2LabellingTerms >> addPayload: payload values: valueBlock inDoubt: inDoubt canonical: canonical [
+GtsV2LabellingTerms >> addWireTerms: wires values: valueBlock inDoubt: inDoubt canonical: canonical [
 	"As the fold of the read resolves a terms payload, and notes each typed value term that resolved: the kind of a value reference is 5 (P3 6.3)."
-	| base wires result |
+	| base result |
 	base := nextId.
-	wires := self wireTermsOf: payload.
-	result := super addPayload: payload values: valueBlock inDoubt: inDoubt canonical: canonical.
+	result := super addWireTerms: wires values: valueBlock inDoubt: inDoubt canonical: canonical.
 	wires doWithIndex: [ :wire :index |
 		wire first >= 6 ifTrue: [
 			(self resolvedId: base + index - 1) ifNotNil: [ :ref |

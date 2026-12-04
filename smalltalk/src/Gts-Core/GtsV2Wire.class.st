@@ -168,7 +168,10 @@ GtsV2Wire >> typedWireFindingsHeld: held trusted: trusted work: work beforeEvent
 	| report |
 	report := GtsV2WireFindings on: bytes budget: initialBudget held: held trusted: trusted work: work.
 	aBlock value: report.
-	^ self collectFindings: report work: work
+	self collectFindings: report work: work.
+	0 to: report segmentCount - 1 do: [ :ordinal | report verifySignaturesOfSegment: ordinal ].
+	work boundary.
+	^ report
 ]
 
 { #category : #accessing }

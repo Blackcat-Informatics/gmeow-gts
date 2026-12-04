@@ -95,7 +95,7 @@ GtsV2ContentRead >> labelling: aLabellingSource [
 { #category : #reading }
 GtsV2ContentRead >> result [
 	"The read_result of P7 1.1 as nested arrays. A debit that a credit cannot cover signals GtsV2BudgetExhausted and the caller's signal signals GtsV2ReadCancelled; no result is then returned."
-	| report budget wire |
+	| report budget wire result |
 	capacity access = 'whole' ifFalse: [ GtsV2EnvelopeError signal: 'only the access whole is read' ].
 	budget := capacity payloadBudget registryVersion: registryVersion; yourself.
 	report := GtsV2WireFindings on: bytes budget: budget held: held trusted: trusted work: self workBudget.
@@ -109,9 +109,11 @@ GtsV2ContentRead >> result [
 	wire collectFindings: report work: self workBudget.
 	report isLegacy ifTrue: [ GtsV2EnvelopeError signal: 'the legacy reader has a separate result' ].
 	labelling ifNil: [ labelling := GtsV2LabellingSource on: report work: self workBudget capacity: capacity ].
-	^ { readers. registryVersion. profiles. capacity record. marks. report verificationInputs.
+	result := { readers. registryVersion. profiles. capacity record. marks. report verificationInputs.
 		(GtsV2FileResult from: report labelling: labelling canonicalFeed: (canonicalFeed ifNil: [
-			GtsV2CanonicalFeed report: report bytes: bytes holdsEncoder: holdsReferenceEncoder = true ])) record }
+			GtsV2CanonicalFeed report: report bytes: bytes holdsEncoder: holdsReferenceEncoder = true ])) record }.
+	self workBudget boundary.
+	^ result
 ]
 
 { #category : #reading }

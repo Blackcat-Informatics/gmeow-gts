@@ -136,7 +136,7 @@ class WireRead:
     # True even when the last allowed item ends exactly at EOF (P7 3.8).
     item_limit_reached: bool = False
     # First item a stream must withhold until the scan of a complete lost item settles.
-    undecided_run_from: int | None = None
+    undecided_run_from: tuple[int, int] | None = None
 
 
 @dataclass(slots=True)
@@ -252,7 +252,7 @@ class _ItemWalk:
         self._count = 0
         self._offset = 0
         self._held: deque[_Boundary] = deque()
-        self.undecided_run_from: int | None = None
+        self.undecided_run_from: tuple[int, int] | None = None
 
     @property
     def item_limit_reached(self) -> bool:
@@ -308,7 +308,7 @@ class _ItemWalk:
         failed: _Boundary,
         *,
         parity: _ParityScanner | None = None,
-        witness_for: int | None = None,
+        first_held: tuple[int, int] = (0, 0),
     ) -> RecoveryResult:
         """Test the failed item's run after reaching its decision point."""
         if failed.failure is None:
@@ -329,9 +329,7 @@ class _ItemWalk:
             ):
                 # A prefix file can already decide this scan. Its forward listing
                 # must wait for the full run, including an item that G witnessed.
-                self.undecided_run_from = (
-                    failed.offset if witness_for is None else witness_for
-                )
+                self.undecided_run_from = first_held
         if self._count == self._limit:
             return None
 
@@ -641,7 +639,12 @@ def read_wire(
                 start,
                 boundary,
                 parity=segment.parity,
-                witness_for=previous.offset if segment.pending is not None else None,
+                first_held=(
+                    len(segments),
+                    segment.pending[0].position
+                    if segment.pending
+                    else len(segment.items),
+                ),
             )
             if isinstance(recovered, DecodedResync):
                 segment.settle_witness(kept=False)

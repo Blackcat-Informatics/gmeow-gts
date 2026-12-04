@@ -321,3 +321,15 @@ GtsV2WireEvent >> sealedAdopt: envelope decoded: bytes identifier: identifier [
 	effectiveIdentifier := identifier.
 	payload := (GtsV2PayloadResult state: #verified reason: nil count: nil) keepDecoded: bytes
 ]
+
+{ #category : #initialization }
+GtsV2WireEvent >> initializeSignatureFrom: event [
+	"Keep the envelope and final link fields needed at R20 without retaining decoded payloads."
+	kind := #frame.
+	offset := event offset.
+	frame := event frame.
+	link := event link.
+	detached := event detached.
+	effectiveIdentifier := event effectiveIdentifier.
+	^ self
+]

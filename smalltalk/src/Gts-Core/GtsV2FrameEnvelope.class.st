@@ -112,7 +112,7 @@ GtsV2FrameEnvelope >> check: fields newer: newer [
 	signatures := fields next.
 	signatureRecords := self observe: [
 		self checkSignatures: signatures newer: newer parity: parity.
-		signatures size <= (1 bitShift: 26) ifTrue: [ signatures ] ].
+		signatures ].
 	(length isNotNil and: [ (frameType = 8 and: [ length = 0 ])
 		or: [ (#(12 14) includes: frameType) and: [ length ~= 0 ] ] ])
 		ifTrue: [ self recordProblem: 'out_of_range' ].
