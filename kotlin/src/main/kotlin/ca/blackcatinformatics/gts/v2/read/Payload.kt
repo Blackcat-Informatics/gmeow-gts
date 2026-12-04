@@ -151,12 +151,21 @@ private fun decompressExactly(payload: WireBytes, headerSize: Int, length: ULong
     return try {
         ZstdInputStream(WireInputStream(payload)).use { input ->
             val parts = ArrayList<ByteArray>()
+            var block = ByteArray(minOf(length, 65536uL).toInt())
             var left = length
             while (left != 0uL) {
-                val block = input.readNBytes(minOf(left, 65536uL).toInt())
-                if (block.isEmpty()) return null
-                parts.add(block)
-                left -= block.size.toULong()
+                val count = minOf(left, block.size.toULong()).toInt()
+                if (input.readNBytes(block, 0, count) != count) return null
+                val previous = parts.lastOrNull()
+                when {
+                    count < block.size -> parts.add(block.copyOf(count))
+                    previous != null && previous.contentEquals(block) -> parts.add(previous)
+                    else -> {
+                        parts.add(block)
+                        if (left > count.toULong()) block = ByteArray(block.size)
+                    }
+                }
+                left -= count.toULong()
             }
             if (input.read() == -1) ByteString(WireBytes.of(parts)) else null
         }
