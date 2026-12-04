@@ -1243,6 +1243,7 @@ def _fold_graph(
     *,
     own: bool = False,
     arrival: ArrivalCollector | None = None,
+    forward: bool = False,
 ) -> _GraphResult | None:
     pool = TermPool()
     lines = LineFold()
@@ -1269,6 +1270,7 @@ def _fold_graph(
                 values=values,
                 in_doubt=event.in_doubt,
                 hidden_before=event.hidden_before,
+                forward=forward,
             )
             if result is None:
                 continue
@@ -2166,6 +2168,7 @@ def _fold_content(
                 cache,
                 [],
                 arrival=arrival,
+                forward=forward,
             )
         budget.boundary()
         coverage = close_file()
@@ -2213,6 +2216,7 @@ def _fold_content(
         cache,
         findings,
         arrival=arrival,
+        forward=forward,
     )
     assert graph is not None
     blobs = blob_set(declarations)
