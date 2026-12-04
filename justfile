@@ -25,7 +25,7 @@ check-rust:
     just clippy-all
     just census-receipt
     cd rust && cargo test --workspace --locked
-    cd rust && cargo deny check bans sources
+    scripts/rust-deny.sh
 
 # Capture the production Clippy receipt that the census test reads. The capture is
 # native Linux only; other platforms skip it and the receipt cases do not compile.

@@ -21,7 +21,7 @@ require_tool() {
 }
 
 metadata_value() {
-  cargo metadata --manifest-path rust/capi/Cargo.toml --no-deps --format-version 1 \
+  cargo metadata --locked --manifest-path rust/capi/Cargo.toml --no-deps --format-version 1 \
     | python3 -c "import json,sys; print(json.load(sys.stdin)['packages'][0]['$1'])"
 }
 

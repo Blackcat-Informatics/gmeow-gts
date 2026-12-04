@@ -38,12 +38,12 @@ log() {
 }
 
 target_directory() {
-  cargo metadata --manifest-path "${CAPI}/Cargo.toml" --no-deps --format-version 1 \
+  cargo metadata --locked --manifest-path "${CAPI}/Cargo.toml" --no-deps --format-version 1 \
     | python3 -c "import json,sys; print(json.load(sys.stdin)['target_directory'])"
 }
 
 cargo_package_version() {
-  cargo metadata --manifest-path "$1" --no-deps --format-version 1 \
+  cargo metadata --locked --manifest-path "$1" --no-deps --format-version 1 \
     | python3 -c "import json,sys; print(json.load(sys.stdin)['packages'][0]['version'])"
 }
 

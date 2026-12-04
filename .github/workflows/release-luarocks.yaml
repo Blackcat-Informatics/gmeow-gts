@@ -56,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           capi_target="$(
-            cargo metadata --manifest-path rust/capi/Cargo.toml --no-deps --format-version 1 \
+            cargo metadata --locked --manifest-path rust/capi/Cargo.toml --no-deps --format-version 1 \
               | python3 -c "import json,sys; print(json.load(sys.stdin)['target_directory'])"
           )/debug"
           export GTS_LIBGTS="${capi_target}/libgts.so"
