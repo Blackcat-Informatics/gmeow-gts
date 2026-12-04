@@ -26,6 +26,7 @@ with pytest.MonkeyPatch.context() as patch:
         Selector,
         discover,
         publish,
+        publish_to,
     )
     from _snapshot_transport import Member, ObjectRange
     from gen_snapshot_publication import (
@@ -42,6 +43,52 @@ with pytest.MonkeyPatch.context() as patch:
 VECTORS = Path(__file__).resolve().parents[2] / "vectors/v2/P10/snapshot-publication"
 CASES = json.loads((VECTORS / "discovery.json").read_text())
 PIN = bytes.fromhex(CASES["first_publication"])
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+def test_write_only_publication_matches_the_frozen_extent(embedded: bool) -> None:
+    source = source_file()
+    prefix = source if embedded else b""
+    blocks, offer = layout(len(prefix), read_source(source))
+    expected = (
+        VECTORS / ("published.bin" if embedded else "standalone.bin")
+    ).read_bytes()
+    output = bytearray(prefix + blocks)
+    largest = 0
+
+    def write(part: memoryview) -> int:
+        nonlocal largest
+        largest = max(largest, len(part))
+        count = min(len(part), 7)
+        output.extend(part[:count])
+        return count
+
+    with pytest.raises(DiscoveryError, match="capacity"):
+        publish_to(write, len(output), [offer], max_offers=0)
+    with pytest.raises(ValueError, match="publication start"):
+        publish_to(write, True, [offer])
+    with pytest.raises(ValueError, match="selector"):
+        publish_to(write, len(output), [replace(offer, dataset=b"")])
+    assert largest == 0
+    assert publish_to(write, len(output), [offer], max_offers=1) == PIN
+    assert bytes(output) == expected
+    assert largest <= 4096
+
+
+@pytest.mark.parametrize("omitted", [12, 1])
+def test_torn_publication_sink_cannot_return_a_pin(omitted: int) -> None:
+    blocks, offer = layout(0, read_source(source_file()))
+    expected = (VECTORS / "standalone.bin").read_bytes()
+    output = bytearray(blocks)
+
+    def write(part: memoryview) -> int:
+        count = min(len(part), len(expected) - omitted - len(output))
+        output.extend(part[:count])
+        return count
+
+    with pytest.raises(OSError, match="write count"):
+        publish_to(write, len(blocks), [offer])
+    assert output == expected[:-omitted]
 
 
 def test_vectors_reproduce_exact_gts_bytes_and_observed_ranges() -> None:
