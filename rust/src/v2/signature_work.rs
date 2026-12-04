@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use super::{
+    budget::{rounds, ReadStopped, Stage, WorkBudget},
     parity::head_size,
     signature::{HeldKey, SignatureReason, COMPOSITE},
 };
@@ -46,8 +47,7 @@ impl std::error::Error for WireWorkStop {}
 
 pub(super) struct WireVerifier<'k, 's> {
     keys: HashMap<[u8; 32], Option<&'k [u8]>>,
-    remaining: u64,
-    cancelled: Option<&'s dyn Fn() -> bool>,
+    budget: WorkBudget<'s>,
 }
 
 impl<'k, 's> WireVerifier<'k, 's> {
@@ -59,8 +59,7 @@ impl<'k, 's> WireVerifier<'k, 's> {
     ) -> Result<Self, WireWorkStop> {
         let mut verifier = Self {
             keys: HashMap::new(),
-            remaining,
-            cancelled,
+            budget: WorkBudget::new(0, remaining, cancelled),
         };
         verifier.boundary()?;
         // This wire API supplies an empty trusted-key list before the held keys.
@@ -80,12 +79,7 @@ impl<'k, 's> WireVerifier<'k, 's> {
             total += scan;
             keys.push(key);
         }
-        let rounds = if keys.len() < 2 {
-            0
-        } else {
-            (keys.len() - 1).ilog2() + 1
-        };
-        verifier.debit(SignatureStage::KeyInput, u128::from(rounds) * total)?;
+        verifier.debit(SignatureStage::KeyInput, rounds(keys.len()) * total)?;
         keys.sort_unstable_by(|a, b| a.compare_encoded(b));
         keys.dedup();
         for key in keys {
@@ -124,19 +118,21 @@ impl<'k, 's> WireVerifier<'k, 's> {
     }
 
     pub(super) fn boundary(&self) -> Result<(), WireWorkStop> {
-        if self.cancelled.is_some_and(|signal| signal()) {
-            return Err(WireWorkStop::Cancelled);
-        }
-        Ok(())
+        self.budget
+            .boundary()
+            .map_err(|_cancelled| WireWorkStop::Cancelled)
     }
 
     fn debit(&mut self, stage: SignatureStage, units: u128) -> Result<(), WireWorkStop> {
-        self.boundary()?;
-        let refusal = WireWorkStop::CryptographicBudget(stage);
-        self.remaining = self
-            .remaining
-            .checked_sub(u64::try_from(units).map_err(|_overflow| refusal)?)
-            .ok_or(refusal)?;
-        Ok(())
+        let operation = match stage {
+            SignatureStage::KeyInput => Stage::KeyInputValidation,
+            SignatureStage::Verification => Stage::SignatureVerification,
+        };
+        self.budget
+            .debit(operation, units)
+            .map_err(|stop| match stop {
+                ReadStopped::Cancelled => WireWorkStop::Cancelled,
+                ReadStopped::Budget(_) => WireWorkStop::CryptographicBudget(stage),
+            })
     }
 }
