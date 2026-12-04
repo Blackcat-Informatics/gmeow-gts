@@ -65,7 +65,16 @@ GtsV2LabellingSource >> outcomeOfSegment: ordinal [
 GtsV2LabellingSource >> outcomeOfFile [
 	^ outcomes at: #file ifAbsent: [
 		work boundary.
-		outcomes at: #file put: (self outcomeOf: [ content fileFold ] key: #file stage: 4) ]
+		outcomes at: #file put: (self outcomeOf: [ self fileFold ] key: #file stage: 4) ]
+]
+
+{ #category : #private }
+GtsV2LabellingSource >> fileFold [
+	"In a file consisting of one readable segment, the term and value scopes coincide. A record can resolve a state referent only in the file fold."
+	(report segmentCount = 1 and: [ (content readableOrdinals includes: 0) and: [ report labellingRecordFrames isEmpty ] ]) ifTrue: [
+		outcomes at: 0 ifPresent: [ :own |
+			own labelled ifNotNil: [ :pair | ^ pair first ] ] ].
+	^ content fileFold
 ]
 
 { #category : #labelling }

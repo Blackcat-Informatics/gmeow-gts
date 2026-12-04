@@ -268,6 +268,7 @@ GtsV2WireFindings >> sealedLeftOutAdjustment [
 GtsV2WireFindings >> finishOpeners [
 	openers finish.
 	self foldRecords.
+	graphFold := nil.
 	self addDeclarationConflicts
 ]
 
