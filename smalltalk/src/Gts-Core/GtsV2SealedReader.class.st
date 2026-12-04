@@ -23,17 +23,15 @@ GtsV2SealedReader class >> read: bytes segmentKeys: segmentKeys recipientKeys: r
 
 { #category : #reading }
 GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget: budget registry: readerRegistry [
-	| wire failed current segmentList position events |
+	| wire failed current segmentList position |
 	input := validated.
 	segments := OrderedCollection new.
 	failed := Dictionary new.
 	wire := GtsV2Wire inspect: bytes budget: budget.
 	wire format = #v2 ifFalse: [ ^ self ].
 	segmentList := OrderedCollection new.
-	events := OrderedCollection new.
 	wire
 		eventsDo: [ :event |
-			events add: event.
 			event startsSegment ifTrue: [
 				current := OrderedCollection new.
 				position := 0.
@@ -42,7 +40,7 @@ GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget:
 				(current notNil and: [ self counts: event ]) ifTrue: [
 					position := position + 1.
 					current add: position -> event ] ] ]
-		decodedWhen: [ :event | (event frameType notNil and: [ event frameType between: 17 and: 18 ]) or: [ GtsV2CommitChecks needsDecoded: event ] ].
+		decodedWhen: [ :event | readerRegistry >= 2 and: [ event frameType = 17 ] ].
 	segmentList do: [ :pair | | opener opening |
 		opener := pair first opener.
 		opening := GtsV2SealedOpening
@@ -58,11 +56,11 @@ GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget:
 					header: opener identifier
 					newer: opener registry > readerRegistry) ]
 			ifFalse: [ segments add: #() ] ].
-	self foldInnerFramesOver: events bytes: bytes budget: budget
+	self foldInnerFramesOver: wire bytes: bytes budget: budget
 ]
 
 { #category : #folding }
-GtsV2SealedReader >> foldInnerFramesOver: events bytes: bytes budget: budget [
+GtsV2SealedReader >> foldInnerFramesOver: wire bytes: bytes budget: budget [
 	"Step 10 of P8 7.2 for the inner frames that the typed fold of the clear frames judges (terms, bindings, suppression, external, pack declarations and the unsupported values): the read is replayed through a second wire-findings pass in which each opened sealed frame stands as its inner frame (P8 6.7), so that the rules, their state across frames and their order are those of the clear frame of the same type. Only the outcomes at the sealed frames are kept."
 	| byOffset substituted |
 	byOffset := Dictionary new.
@@ -75,7 +73,9 @@ GtsV2SealedReader >> foldInnerFramesOver: events bytes: bytes budget: budget [
 		trusted: #()
 		work: GtsV2WorkBudget unlimited.
 	substituted := OrderedCollection new.
-	events do: [ :event | shadow observe: (self standIn: event for: byOffset into: substituted) ].
+	wire
+		eventsDo: [ :event | shadow observe: (self standIn: event for: byOffset into: substituted) ]
+		decodedWhen: [ :event | (event frameType notNil and: [ event frameType between: 17 and: 18 ]) or: [ GtsV2CommitChecks needsDecoded: event ] ].
 	shadow finishSegment.
 	substituted do: [ :frame | self adopt: shadow outcomeAt: frame ]
 ]

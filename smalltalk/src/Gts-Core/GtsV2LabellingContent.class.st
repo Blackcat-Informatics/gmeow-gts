@@ -69,12 +69,13 @@ GtsV2LabellingContent >> replay: ordinal into: graph own: own triples: triples [
 		kind := entry first.
 		kind = #reserve ifTrue: [ terms reserve: (entry at: 3) ].
 		kind = #terms ifTrue: [
-			| base |
+			| base wires |
 			base := terms nextId.
-			(terms wireTermsOf: (entry at: 4)) doWithIndex: [ :wire :offset |
+			wires := terms wireTermsOf: (entry at: 4).
+			wires doWithIndex: [ :wire :offset |
 				wire first >= 6 ifTrue: [ size := size + 1 ].
 				wire first = 4 ifTrue: [ reserved at: base + offset - 1 put: wire fourth ] ].
-			terms addPayload: (entry at: 4)
+			terms addWireTerms: wires
 				values: (self valueBlockOver: index ordinal: ordinal position: (entry at: 2))
 				inDoubt: (entry at: 5) canonical: (entry at: 6) ].
 		kind = #rows ifTrue: [
