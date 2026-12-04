@@ -87,14 +87,23 @@ fun recordBodies(records: RecordFold, blobs: BlobSet, values: Iterable<Pair<Int,
 
 /** Expands a body into array heads, slots and scalars; an unresolved pair or triple becomes its tagged form. */
 fun recordParts(body: RecordBody, ground: List<GroundTerm>, wire: Boolean = false): Sequence<Any> =
-    wideRecordParts(body, ground, wire).map { if (it is ByteString) it.bytes else it }
+    wideRecordParts(body, ground, wire).map {
+        when (it) {
+            is ByteString -> it.bytes
+            is Utf8Field -> it.octets.bytes.decodeToString()
+            else -> it
+        }
+    }
 
 internal fun wideRecordParts(body: RecordBody, ground: List<GroundTerm>, wire: Boolean = false): Sequence<Any> =
     sequence {
         val pending = arrayListOf<Any>(body)
         while (pending.isNotEmpty()) {
             val field = pending.removeAt(pending.lastIndex)
-            if (field is List<*>) {
+            if (field is BlobMediaList) {
+                yield(ArrayHead(field.keys.size))
+                for (key in field.keys) yield(Utf8Field(key))
+            } else if (field is List<*>) {
                 yield(ArrayHead(field.size))
                 for (element in field.asReversed()) pending.add(requireNotNull(element))
             } else if (field is RecordSlot && field.term is GroundRef) {
@@ -156,6 +165,7 @@ fun recordWeight(body: RecordBody, ground: List<GroundTerm>, terms: FoldTerms): 
         } else {
             val length = when (part) {
                 is ByteString -> part.view.size
+                is Utf8Field -> part.octets.size
                 is String -> part.toByteArray(Charsets.UTF_8).size.toLong()
                 is ByteArray -> part.size.toLong()
                 else -> throw AssertionError("unresolved record slot")

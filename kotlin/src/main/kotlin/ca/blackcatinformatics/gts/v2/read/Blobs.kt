@@ -30,8 +30,6 @@ class MemberContent(val member: PackMember) : BlobContent
 /** The members of a pack frame. */
 class PackContent(val members: List<PackMember>) : BlobContent
 
-data class ExternalBlob(val name: BlobName, val length: ULong, val mediaType: String?) : BlobContent
-
 /**
  * Interprets P4 content after the envelope, link and payload checks pass. Throws [ContentError],
  * [UnknownContentCode], [PackError] or [EntryListError] for the first violation, and
@@ -47,7 +45,7 @@ fun decodeBlobContent(frame: Frame, decoded: WireBytes, registryVersion: ULong =
             val algorithm = contentCode(decoder, 1uL, registryVersion)
             val name = BlobName(algorithm, ByteString(decoder.bytes(32)))
             val length = decoder.uint()
-            return ExternalBlob(name, length, decoder.option { decoder.textValue() })
+            return ExternalBlob(name, length, BlobMedia(decoder.option { decoder.textView() }))
         }
         13uL -> {
             decoder.record(2)
@@ -64,7 +62,7 @@ fun decodeBlobContent(frame: Frame, decoded: WireBytes, registryVersion: ULong =
     val isRebuild = memberKind.code >= MemberKind.RECIPE.code
     val length = if (isRebuild) decoder.uint() else frame.decodedLength
     val media =
-        if (memberKind == MemberKind.BLOB || memberKind == MemberKind.RECIPE) decoder.option { decoder.textValue() } else null
+        if (memberKind == MemberKind.BLOB || memberKind == MemberKind.RECIPE) BlobMedia(decoder.option { decoder.textView() }) else BlobMedia(null)
     var entries: List<Entry> = emptyList()
     if (isRebuild) {
         val entryCount = decoder.uint()
@@ -74,23 +72,6 @@ fun decodeBlobContent(frame: Frame, decoded: WireBytes, registryVersion: ULong =
 }
 
 data class BlobLocation(val segment: Int, val position: Int, val member: Int? = null)
-
-/**
- * A blob, recipe or external declaration. `stored` holds the bytes of a verified blob unit and
- * `rebuilt` those of a verified recipe; a declaration has at most one of them.
- */
-data class BlobDeclaration(
-    val location: BlobLocation,
-    val name: BlobName,
-    val length: ULong,
-    val mediaType: String?,
-    val state: BlobState,
-    val stored: ByteString? = null,
-    val rebuilt: VerifiedRebuild? = null,
-) {
-    /** The verified blob or recipe as a seekable file. */
-    fun source(): WireBytes? = rebuilt?.source ?: stored?.view
-}
 
 enum class BlobFindingCode {
     DAMAGED_FRAME,
@@ -346,7 +327,7 @@ class BlobRead(rebuiltBytesPerRead: ULong, private val whole: Boolean = true) {
 
         for ((location, record) in records) {
             if (record is ExternalBlob) {
-                declarations.add(BlobDeclaration(location, record.name, record.length, record.mediaType, BlobState.EXTERNAL))
+                declarations.add(BlobDeclaration(location, record.name, record.length, record.media, BlobState.EXTERNAL))
                 continue
             }
             val member = record as PackMember
@@ -358,7 +339,7 @@ class BlobRead(rebuiltBytesPerRead: ULong, private val whole: Boolean = true) {
                         location,
                         BlobName(algorithm, ByteString(member.digest)),
                         member.totalLength,
-                        member.mediaType,
+                        member.media,
                         if (stored != null) BlobState.COMPLETE else BlobState.INCOMPLETE,
                         stored?.let { ByteString(it) },
                     ),
@@ -377,7 +358,7 @@ class BlobRead(rebuiltBytesPerRead: ULong, private val whole: Boolean = true) {
                         location,
                         BlobName(algorithm, ByteString(member.digest)),
                         member.totalLength,
-                        member.mediaType,
+                        member.media,
                         state,
                         rebuilt = outcome as? VerifiedRebuild,
                     ),
@@ -400,7 +381,14 @@ class BlobRead(rebuiltBytesPerRead: ULong, private val whole: Boolean = true) {
 }
 
 data class BlobEntry(val name: BlobName, val length: ULong, val mediaTypes: List<String>, val state: BlobState) {
+    internal val mediaKeys: List<ByteKey> get() = (mediaTypes as? BlobMediaList)?.keys ?: mediaTypes.map { ByteKey(it.encodeToByteArray()) }
     val present: Boolean get() = state != BlobState.EXTERNAL
+
+    override fun equals(other: Any?): Boolean = other is BlobEntry && name == other.name &&
+        length == other.length && state == other.state && mediaKeys == other.mediaKeys
+
+    override fun hashCode(): Int = listOf(name, length, mediaKeys, state).hashCode()
+
 }
 
 class BlobSet(val entries: List<BlobEntry>, val lengthConflicts: List<BlobLocation>)
@@ -418,9 +406,7 @@ fun blobSet(declarations: Iterable<BlobDeclaration>): BlobSet {
         val group = byName.getValue(name)
         val shortest = group.minOf { it.length }
         for (declaration in group) if (declaration.length != shortest) conflicts.add(declaration.location)
-        val media = group.mapNotNull { it.mediaType }.toSet().sortedWith { left, right ->
-            compareByteArrays(CborOut.encode(left), CborOut.encode(right))
-        }
+        val media = group.mapNotNull { it.media.key }.distinct().sortedWith(MEDIA_ORDER)
         val states = group.map { it.state }.toSet()
         val state =
             when {
@@ -429,7 +415,7 @@ fun blobSet(declarations: Iterable<BlobDeclaration>): BlobSet {
                 BlobState.INCOMPLETE in states -> BlobState.INCOMPLETE
                 else -> BlobState.EXTERNAL
             }
-        entries.add(BlobEntry(name, shortest, media, state))
+        entries.add(BlobEntry(name, shortest, BlobMediaList(media), state))
     }
     return BlobSet(entries, conflicts)
 }

@@ -75,6 +75,13 @@ object CborOut {
                 head(out, 3, bytes.size.toULong())
                 out.write(bytes)
             }
+            is BlobMediaList -> {
+                head(out, 4, value.keys.size.toULong())
+                for (key in value.keys) writeString(out, 3, key.view)
+            }
+            is BlobMedia -> {
+                write(out, value.key?.let { listOf(2, Utf8Field(it)) } ?: listOf(1))
+            }
             is List<*> -> {
                 head(out, 4, value.size.toULong())
                 for (element in value) write(out, element)
