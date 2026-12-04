@@ -53,19 +53,30 @@ func contentOf(count byte) []byte { return []byte{0x81, count} }
 func TestUnknownSuppressValueStopsTheFold(t *testing.T) {
 	unknown := [2][]byte{contentOf(2), payloadOf(entryTerm, entryUnknown)}
 	valid := [2][]byte{contentOf(1), payloadOf(entryTerm)}
-	folded := func(segment Segment) []int {
-		return segment.foldedSuppress(SealingInput{}, DefaultReadCapacity(), map[[32]byte]int{})
+	folded := func(segment Segment, registry uint64) []int {
+		c := DefaultReadCapacity()
+		c.RegistryVersion = registry
+		return segment.foldedSuppress(nil, &payloadBudget{capacity: c}, map[[32]byte]int{}, &wireSignatureBudget{})
 	}
-	if got := folded(suppressSegment(3, unknown, valid)); len(got) != 0 {
+	if got := folded(suppressSegment(3, unknown, valid), 2); len(got) != 0 {
 		t.Errorf("above registry 2: folded %v, want none after the stop", got)
 	}
-	if got := folded(suppressSegment(2, unknown, valid)); !slices.Equal(got, []int{2}) {
+	if got := folded(suppressSegment(2, unknown, valid), 2); !slices.Equal(got, []int{2}) {
 		t.Errorf("at registry 2: folded %v, want the second frame", got)
 	}
-	if got := suppressSegment(3).judgeSuppress(contentOf(2), payloadOf(entryBadLeaf, entryUnknown)); got != suppressMalformed {
+	if got := suppressSegment(3).judgeSuppress(contentOf(2), payloadOf(entryBadLeaf, entryUnknown), 2); got != suppressMalformed {
 		t.Errorf("malformed value before the unknown tag: verdict %d, want malformed", got)
 	}
-	if got := folded(suppressSegment(3, valid, valid)); !slices.Equal(got, []int{1, 2}) {
+	if got := folded(suppressSegment(3, valid, valid), 2); !slices.Equal(got, []int{1, 2}) {
 		t.Errorf("valid frames above registry 2: folded %v, want both", got)
 	}
+	segment := suppressSegment(2, valid, valid)
+	segment.Items[1].Frame.Type = sealedType
+	if got := folded(segment, 1); len(got) != 0 {
+		t.Fatalf("registry 1 folded past an unknown critical sealed frame: %v", got)
+	}
+	if got := folded(segment, 2); !slices.Equal(got, []int{2}) {
+		t.Fatalf("registry 2 lost the clear suppress following an unopened seal: %v", got)
+	}
+
 }

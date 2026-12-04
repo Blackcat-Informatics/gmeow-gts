@@ -84,7 +84,7 @@ func TestWireSignatureCreditUsesRawAdmissionAndCanonicalVerification(t *testing.
 					if result.Dispatch != "" || len(result.Segments) != 0 || result.Stop != "" {
 						t.Fatalf("wire observations exposed after a budget refusal: %+v", result)
 					}
-					if _, err := result.CheckEvidence(nil, SealingInput{}); !errors.Is(err, result.Stopped) {
+					if _, err := result.CheckEvidence(); !errors.Is(err, result.Stopped) {
 						t.Fatalf("evidence did not propagate the stop: %v", err)
 					}
 					continue

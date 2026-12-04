@@ -53,7 +53,7 @@ func (sc *suppressScan) unregistered(at []byte) suppressVerdict {
 // entries, then the rule that a leaf of tag 3 holds a leaf of tag 2 at some
 // depth. A frame that passes is not malformed; whether its entries hide
 // anything is not judged here.
-func (s Segment) judgeSuppress(content, payload []byte) suppressVerdict {
+func (s Segment) judgeSuppress(content, payload []byte, reader uint64) suppressVerdict {
 	record, reason := array(content, 1)
 	if reason != "" {
 		return suppressMalformed
@@ -70,7 +70,7 @@ func (s Segment) judgeSuppress(content, payload []byte) suppressVerdict {
 	if reason != "" {
 		return suppressMalformed
 	}
-	scan := suppressScan{digestLength: -1, newer: s.Opener.Registry > 2}
+	scan := suppressScan{digestLength: -1, newer: s.Opener.Registry > reader}
 	if s.Opener.HashAlgorithm == 1 {
 		scan.digestLength = 32
 	}
@@ -289,12 +289,14 @@ func (sc *suppressScan) leaf(data []byte) ([]byte, suppressVerdict) {
 	}
 }
 
-// unknownCriticalStop reports whether the frame gives unsupported_critical by
-// its type alone: a critical frame of a type above the sealed frame type in a
-// segment of a registry version that the reader does not implement (P2-59). The
-// fold of the segment stops there.
-func (s Segment) unknownCriticalStop(frame *Frame) bool {
-	return frame.Malformed == "" && frame.Critical && frame.Type > sealedType && s.Opener.Registry > 2
+// unknownCriticalStop checks a future segment's critical frame type against
+// the registry declared by the reader (P2-59).
+func (s Segment) unknownCriticalStop(frame *Frame, reader uint64) bool {
+	if frame.Malformed != "" || !frame.Critical || s.Opener.Registry <= reader || frame.Type <= parityType {
+		return false
+	}
+	since := frameTypeSince(frame.Type)
+	return since == 0 || since > reader
 }
 
 // foldedSuppress returns the item index of every folded suppress frame of the
@@ -303,10 +305,11 @@ func (s Segment) unknownCriticalStop(frame *Frame) bool {
 // the frame and its content pass P3-46, and the fold has not stopped. Sealed
 // frames open only in a segment of registry version 2 or above. failed counts
 // the failed openings of a segment key across the read.
-func (s Segment) foldedSuppress(sealing SealingInput, capacity ReadCapacity, failed map[[32]byte]int) []int {
+func (s Segment) foldedSuppress(keys map[[32]byte][32]byte, payloads *payloadBudget, failed map[[32]byte]int, work *wireSignatureBudget) []int {
 	if s.Opener.ID == nil || !s.openerReadable() {
 		return nil
 	}
+	reader := max(uint64(1), payloads.capacity.RegistryVersion)
 	var folded []int
 	var table []keyEntry
 	var ordinal uint64
@@ -321,26 +324,29 @@ func (s Segment) foldedSuppress(sealing SealingInput, capacity ReadCapacity, fai
 			case frame.Type == suppressType:
 				if frame.Malformed == "" && (frame.Link == Linked || frame.Link == Healed) &&
 					frame.Payload.State == Verified {
-					switch s.judgeSuppress(frame.Content, frame.Payload.Decoded) {
+					switch s.judgeSuppress(frame.Content, frame.Payload.Decoded, reader) {
 					case suppressFolds:
 						folded = append(folded, i)
 					case suppressUnknownValue:
 						stopped = true
 					}
 				}
-			case s.Opener.Registry < 2:
+			case s.Opener.Registry < 2 || reader < 2:
 			case frame.Type == keysType:
 				if entry, ok := s.keysEntry(i, table); ok {
 					table = append(table, entry)
 				}
 			case frame.Type == sealedType:
-				opened, stops := s.openSuppress(i, ordinal, table, sealing, capacity, failed)
+				opened, stops := s.openSuppress(i, ordinal, table, keys, payloads, failed, work)
+				if work.stopped != nil {
+					return nil
+				}
 				if opened {
 					folded = append(folded, i)
 				}
 				stopped = stopped || stops
 			}
-			stopped = stopped || s.unknownCriticalStop(frame)
+			stopped = stopped || s.unknownCriticalStop(frame, reader)
 		}
 		if !frame.Transparent && frame.EffectiveID != nil {
 			ordinal++
@@ -360,7 +366,7 @@ func (s Segment) foldedSuppress(sealing SealingInput, capacity ReadCapacity, fai
 // reading resumes at a parity frame after a damaged region, which this reader
 // does not do, so no frame is detached here. The retirement of an algorithm is
 // not judged: the reader keeps no retirement table.
-func (s Segment) authenticatedFrames(trusted []Digest, valid map[int]bool) []bool {
+func (s Segment) authenticatedFrames(trusted map[Digest]bool, valid map[int]bool) []bool {
 	authenticated := make([]bool, len(s.Items))
 	var commitAfter, covered bool
 	for i := len(s.Items) - 1; i >= 0; i-- {
@@ -375,7 +381,7 @@ func (s Segment) authenticatedFrames(trusted []Digest, valid map[int]bool) []boo
 		}
 		if frame.signed && (frame.Type != commitType || valid[i]) &&
 			slices.ContainsFunc(frame.Signatures, func(result SignatureResult) bool {
-				return result.Status == SignatureValid && slices.Contains(trusted, result.KeyID)
+				return result.Status == SignatureValid && trusted[result.KeyID]
 			}) {
 			if frame.Type == commitType {
 				commitAfter = true
@@ -393,11 +399,10 @@ func (s Segment) authenticatedFrames(trusted []Digest, valid map[int]bool) []boo
 // suppress frame is authenticated when it is an authenticated frame of its
 // segment, and an inner suppress frame exactly when the sealed frame that
 // carries it is.
-func (r WireResult) unauthenticatedSuppress(trusted []Digest, sealing SealingInput) uint64 {
-	failed := make(map[[32]byte]int)
+func (r WireResult) unauthenticatedSuppress() uint64 {
 	var count uint64
 	for _, segment := range r.Segments {
-		folded := segment.foldedSuppress(sealing, r.capacity, failed)
+		folded := segment.foldedSuppressItems
 		if len(folded) == 0 {
 			continue
 		}
@@ -405,7 +410,7 @@ func (r WireResult) unauthenticatedSuppress(trusted []Digest, sealing SealingInp
 		for _, item := range segment.CheckCommits().ValidCommits {
 			valid[item] = true
 		}
-		authenticated := segment.authenticatedFrames(trusted, valid)
+		authenticated := segment.authenticatedFrames(r.trusted, valid)
 		for _, item := range folded {
 			if !authenticated[item] {
 				count++

@@ -5,7 +5,11 @@
 // payloads. Its wire observations are inputs to a content and recovery reader.
 package v2
 
-import "context"
+import (
+	"context"
+	"errors"
+	"slices"
+)
 
 // Reason is a wire finding reason or the reason forward framing stopped.
 type Reason string
@@ -87,13 +91,14 @@ type Item struct {
 // End is the exclusive segment boundary. A complete item can reach past End
 // when a scan finds the next opener inside that item.
 type Segment struct {
-	Opener        Opener
-	Items         []Item
-	Head          *Digest
-	End           int
-	Scanned       bool
-	FramingGap    *FramingGap
-	ResyncRefusal *ResyncRefusal
+	foldedSuppressItems []int
+	Opener              Opener
+	Items               []Item
+	Head                *Digest
+	End                 int
+	Scanned             bool
+	FramingGap          *FramingGap
+	ResyncRefusal       *ResyncRefusal
 }
 
 // FramingGap identifies the bytes between a framing failure and a recovered opener.
@@ -106,7 +111,10 @@ type FramingGap struct {
 // Dispatch can be empty if the first item could not be delimited.
 type WireResult struct {
 	// Stopped holds a P7 work refusal. No wire observations accompany it.
-	Stopped    *ReadStopped
+	Stopped *ReadStopped
+	// Refused is the input error that ended this invocation before framing.
+	Refused    error
+	trusted    map[Digest]bool
 	Dispatch   Dispatch
 	Grammar    Grammar
 	Generation uint64
@@ -117,13 +125,31 @@ type WireResult struct {
 	StopOffset    int
 	PrefixGap     *FramingGap
 	ResyncRefusal *ResyncRefusal
-	// capacity is the capacity the read ran with; later judgements of inner
-	// payloads use it.
-	capacity ReadCapacity
 }
 
 // WireInspection holds wire observations without retaining decoded payloads.
 type WireInspection WireResult
+
+// ErrSealingRegistry means the caller supplied sealing keys to a read that
+// declares a registry without P8 sealing inputs.
+var ErrSealingRegistry = errors.New("sealing input requires reader registry version 2 or later")
+
+// ReadInputs supplies caller authority and key material for a whole wire read.
+// Keep these lists and their bytes unchanged until the call returns.
+type ReadInputs struct {
+	TrustedKeys []Digest
+	HeldKeys    []HeldKey
+	Sealing     SealingInput
+}
+
+// ReadWith uses the supplied trust, verification and sealing inputs. It charges
+// key admission before reading the file and opens eligible sealed frames before
+// verifying ordinary signatures. CheckEvidence uses the resulting judgments.
+// Keep data unchanged while the result is in use. The caller can release or
+// change the key inputs after the read returns.
+func ReadWith(ctx context.Context, data []byte, capacity ReadCapacity, inputs ReadInputs) WireResult {
+	return readWire(ctx, data, capacity, true, inputs)
+}
 
 // ReadWire walks a byte input, scanning for valid resync openers when framing
 // fails. It checks frame links, stored and decoded payloads, and offsets and
@@ -141,7 +167,7 @@ func ReadWire(data []byte, capacity ReadCapacity, keys ...HeldKey) WireResult {
 // ReadWireContext runs ReadWire with a caller's cancellation signal. Cancellation
 // at a P7 stage boundary or debit returns only the cancelled outcome in Stopped.
 func ReadWireContext(ctx context.Context, data []byte, capacity ReadCapacity, keys ...HeldKey) WireResult {
-	return readWire(ctx, data, capacity, true, keys)
+	return ReadWith(ctx, data, capacity, ReadInputs{HeldKeys: keys})
 }
 
 // InspectWire performs the same wire checks as ReadWire and releases each
@@ -154,24 +180,76 @@ func InspectWire(data []byte, capacity ReadCapacity, keys ...HeldKey) WireInspec
 // InspectWireContext runs InspectWire with the same cancellation and held key
 // lifetime as ReadWireContext.
 func InspectWireContext(ctx context.Context, data []byte, capacity ReadCapacity, keys ...HeldKey) WireInspection {
-	return WireInspection(readWire(ctx, data, capacity, false, keys))
+	return WireInspection(readWire(ctx, data, capacity, false, ReadInputs{HeldKeys: keys}))
 }
 
-func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPayload bool, keys []HeldKey) WireResult {
+func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPayload bool, inputs ReadInputs) WireResult {
 	work := wireSignatureBudget{done: ctx.Done(), remaining: capacity.CryptographicUnits}
-	// Enter tag 9 and charge the empty trusted-key list of this interface.
-	if !work.boundary() || !work.debit(StageKeyInput, 0, true) {
+	// A trusted key is E(bytes32), 34 bytes. A direct sealing key is
+	// E([bytes32, bytes32]), 69 bytes. Charge before building either index.
+	if !work.boundary() {
 		return WireResult{Stopped: work.stopped}
 	}
-	held := work.admitHeld(keys)
-	if work.stopped != nil || !work.boundary() {
+	if capacity.RegistryVersion < 2 && len(inputs.Sealing.SegmentKeys) != 0 {
+		return WireResult{Refused: ErrSealingRegistry}
+	}
+	if !work.admitFixed(len(inputs.TrustedKeys), 34) {
 		return WireResult{Stopped: work.stopped}
 	}
-	result := walkWire(data, capacity, retainPayload, &work)
-	if work.stopped != nil || !work.boundary() { // entry to the signature phase
+	trusted := make(map[Digest]bool, len(inputs.TrustedKeys))
+	for _, id := range inputs.TrustedKeys {
+		trusted[id] = true
+	}
+	held := work.admitHeld(inputs.HeldKeys)
+	if work.stopped != nil {
+		return WireResult{Stopped: work.stopped}
+	}
+	var direct map[[32]byte][32]byte
+	if capacity.RegistryVersion >= 2 {
+		if !work.admitFixed(len(inputs.Sealing.SegmentKeys), 69) {
+			return WireResult{Stopped: work.stopped}
+		}
+		var refused *SealingInputRefused
+		direct, refused = inputs.Sealing.segmentKeyIndex()
+		if refused != nil {
+			return WireResult{Refused: refused}
+		}
+		// This API has no recipient key input. Its empty list still has an ordering debit.
+		if !work.admitFixed(0, 0) {
+			return WireResult{Stopped: work.stopped}
+		}
+	}
+	if !work.boundary() {
+		return WireResult{Stopped: work.stopped}
+	}
+	payloads := payloadBudget{capacity: capacity}
+	result := walkWire(data, &payloads, retainPayload, &work)
+	if work.stopped != nil {
+		return WireResult{Stopped: work.stopped}
+	}
+	result.trusted = trusted
+	if retainPayload && (len(direct) != 0 || slices.ContainsFunc(result.Segments, func(s Segment) bool {
+		return s.Opener.ID != nil && s.Opener.Profile == EvidenceProfile
+	})) {
+		failed := make(map[[32]byte]int)
+		for index := range result.Segments {
+			if !work.boundary() {
+				return WireResult{Stopped: work.stopped}
+			}
+			segment := &result.Segments[index]
+			segment.foldedSuppressItems = segment.foldedSuppress(direct, &payloads, failed, &work)
+			if work.stopped != nil {
+				return WireResult{Stopped: work.stopped}
+			}
+		}
+	}
+	if !work.boundary() { // entry to the signature phase
 		return WireResult{Stopped: work.stopped}
 	}
 	for _, segment := range result.Segments {
+		if !work.boundary() {
+			return WireResult{Stopped: work.stopped}
+		}
 		for _, item := range segment.Items {
 			frame := item.Frame
 			if frame == nil || !frame.signed {
@@ -190,8 +268,9 @@ func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPay
 	return result
 }
 
-func walkWire(data []byte, capacity ReadCapacity, retainPayload bool, work *wireSignatureBudget) WireResult {
-	result := WireResult{capacity: capacity}
+func walkWire(data []byte, budget *payloadBudget, retainPayload bool, work *wireSignatureBudget) WireResult {
+	capacity := budget.capacity
+	var result WireResult
 	if len(data) == 0 {
 		result.Dispatch = Empty
 		return result
@@ -199,8 +278,7 @@ func walkWire(data []byte, capacity ReadCapacity, retainPayload bool, work *wire
 
 	walk := itemWalk{data: data, limit: capacity.ItemsPerRead, depthLimit: capacity.depthLimit()}
 	scanner := resyncScanner{data: data}
-	budget := payloadBudget{capacity: capacity}
-	segment := result.firstSegment(&walk, &scanner, &budget)
+	segment := result.firstSegment(&walk, &scanner, budget)
 	if segment == nil {
 		return result
 	}
@@ -213,14 +291,14 @@ func walkWire(data []byte, capacity ReadCapacity, retainPayload bool, work *wire
 		if !work.boundary() {
 			return WireResult{}
 		}
-		item, next, failed := segment.inspect(&walk, current, &budget, retainPayload)
+		item, next, failed := segment.inspect(&walk, current, budget, retainPayload)
 		if failed && current.reason != NestingDepth {
 			last := &segment.Items[len(segment.Items)-1]
 			start := last.Offset + 1
 			if last.Frame != nil && last.Frame.Link == Healed {
 				start = current.offset
 			}
-			recovered, refusal := walk.recover(&scanner, start, current, &budget)
+			recovered, refusal := walk.recover(&scanner, start, current, budget)
 			if refusal != nil {
 				refusal.Position = len(segment.Items)
 				if refusal.Offset < current.offset {

@@ -50,23 +50,32 @@ type SealingInput struct {
 // SegmentKeys have one key identifier. It returns an error that names the
 // zero-based index of the first entry that repeats an earlier one.
 func (in SealingInput) Validate() error {
-	seen := make(map[[32]byte]bool, len(in.SegmentKeys))
-	for index, entry := range in.SegmentKeys {
-		if seen[entry.KeyID] {
-			return fmt.Errorf("sealing input refused: duplicate_segment_key at index %d", index)
-		}
-		seen[entry.KeyID] = true
+	_, refused := in.segmentKeyIndex()
+	if refused != nil {
+		return refused
 	}
 	return nil
 }
 
-func (in SealingInput) segmentKey(id [32]byte) (key [32]byte, held bool) {
-	for _, entry := range in.SegmentKeys {
-		if entry.KeyID == id {
-			return entry.Key, true
-		}
+// SealingInputRefused reports the first duplicate direct key at its caller index.
+type SealingInputRefused struct{ Index int }
+
+func (e *SealingInputRefused) Error() string {
+	return fmt.Sprintf("sealing input refused: duplicate_segment_key at index %d", e.Index)
+}
+
+func (in SealingInput) segmentKeyIndex() (map[[32]byte][32]byte, *SealingInputRefused) {
+	if len(in.SegmentKeys) == 0 {
+		return nil, nil
 	}
-	return key, false
+	keys := make(map[[32]byte][32]byte, len(in.SegmentKeys))
+	for i, entry := range in.SegmentKeys {
+		if _, exists := keys[entry.KeyID]; exists {
+			return nil, &SealingInputRefused{Index: i}
+		}
+		keys[entry.KeyID] = entry.Key
+	}
+	return keys, nil
 }
 
 // keyEntry is an entry of the key table of a segment (P8 section 4.3).
@@ -249,9 +258,9 @@ type sealedInner struct {
 // parseInner decodes the inner record that starts the padded plaintext of a
 // sealed frame and judges the padding after it (P8-31, P8-32 and step 8 of
 // section 7.2).
-func parseInner(plaintext []byte) (sealedInner, bool) {
+func parseInner(plaintext []byte, depthLimit int, newer bool) (sealedInner, bool) {
 	var inner sealedInner
-	end, reason := itemEnd(plaintext, 0)
+	end, reason := itemEndWithin(plaintext, 0, depthLimit)
 	if reason != "" {
 		return inner, false
 	}
@@ -286,15 +295,40 @@ func parseInner(plaintext []byte) (sealedInner, bool) {
 		var codecReason Reason
 		inner.codec, codecReason = uintValue(values.next())
 		return inner, codecReason == "" && inner.codec != 0 && inner.decodedLength != 0
+	case inner.storageTag > 2 && newer:
+		return inner, grammar(storage) == ""
 	}
 	return inner, false
+}
+
+// contentShape checks the record selected by the inner type before its payload
+// uses decoded-byte credit. Content values and counts are judged at step 10.
+func (inner sealedInner) contentShape(known bool) Reason {
+	if !known {
+		return grammar(inner.content)
+	}
+	switch inner.innerType {
+	case 8: // external
+		return checkContent(12, inner.content)
+	case 9: // pack
+		return checkContent(13, inner.content)
+	case sealedMembersInner:
+		return checkRecord(inner.content, checkUint, checkUint)
+	case 11: // snapshot
+		return checkRecord(inner.content)
+	default:
+		return checkContent(inner.innerType, inner.content)
+	}
 }
 
 // innerPayload checks the inner payload by step 9 of P8 section 7.2: the
 // decoded length against the reader's capacity and the payload, the codec, and
 // the payload digest. It returns the decoded payload.
-func (inner sealedInner) innerPayload(capacity ReadCapacity) ([]byte, bool) {
-	if inner.decodedLength > capacity.DecodedBytesPerFrame {
+func (inner sealedInner) innerPayload(budget *payloadBudget) ([]byte, bool) {
+	if inner.decodedLength > budget.capacity.DecodedBytesPerFrame {
+		return nil, false
+	}
+	if reason, _ := budget.charge(inner.decodedLength); reason != "" {
 		return nil, false
 	}
 	decoded := inner.payload
@@ -303,7 +337,7 @@ func (inner sealedInner) innerPayload(capacity ReadCapacity) ([]byte, bool) {
 		if uint64(len(decoded)) != inner.decodedLength {
 			return nil, false
 		}
-	case inner.codec == 1:
+	case inner.storageTag == 2 && inner.codec == 1:
 		blocks, ok := bytes.CutPrefix(decoded, zstdHeader(inner.decodedLength))
 		if !ok {
 			return nil, false
@@ -326,7 +360,7 @@ func (inner sealedInner) innerPayload(capacity ReadCapacity) ([]byte, bool) {
 // its inner suppress frame, is one the reader does not know gives
 // unsupported_critical (P8-33, P2-59, P2-62). failed counts, per segment key and within the read, the
 // openings that ended at step 6 or 7 (P8-37); it is updated.
-func (s Segment) openSuppress(i int, ordinal uint64, table []keyEntry, sealing SealingInput, capacity ReadCapacity, failed map[[32]byte]int) (opened, stops bool) {
+func (s Segment) openSuppress(i int, ordinal uint64, table []keyEntry, keys map[[32]byte][32]byte, payloads *payloadBudget, failed map[[32]byte]int, work *wireSignatureBudget) (opened, stops bool) {
 	frame := s.Items[i].Frame
 	// Step 1: the container checks need no key, and a sealed frame is critical.
 	if !frame.Critical || frame.Transparent || frame.Malformed != "" ||
@@ -347,7 +381,7 @@ func (s Segment) openSuppress(i int, ordinal uint64, table []keyEntry, sealing S
 	if entry.cipher != sealingCipher {
 		return false, false
 	}
-	segmentKey, held := sealing.segmentKey(entry.id)
+	segmentKey, held := keys[entry.id]
 	if !held {
 		return false, false
 	}
@@ -363,6 +397,10 @@ func (s Segment) openSuppress(i int, ordinal uint64, table []keyEntry, sealing S
 	associated = appendBytes(associated, entry.context)
 	associated = appendUint(associated, keyIndex)
 	associated = appendUint(associated, claimed)
+	// The tag-2 charge covers the admitted ciphertext including the tag.
+	if !work.debit(StageSealedOpening, 8+blocksOfEight(uint64(len(ciphertext))), true) {
+		return false, false
+	}
 	plaintext, err := gcmSIVOpen(aeadKey, sv[:12], associated, ciphertext)
 	if err != nil {
 		failed[segmentKey]++
@@ -375,26 +413,45 @@ func (s Segment) openSuppress(i int, ordinal uint64, table []keyEntry, sealing S
 		failed[segmentKey]++
 		return false, false
 	}
-	// Steps 8 to 10, for an inner suppress frame; another inner type adds
-	// nothing to the folded suppress frames.
-	inner, ok := parseInner(plaintext)
+	return s.innerSuppress(plaintext, payloads)
+}
+
+// innerSuppress judges the authenticated plaintext by P8 steps 8 to 10. A
+// malformed record spends no decoded bytes. A future codec spends the declared
+// bytes at step 9 before leaving the frame unopened.
+func (s Segment) innerSuppress(plaintext []byte, payloads *payloadBudget) (opened, stops bool) {
+	reader := payloads.capacity.RegistryVersion
+	newer := s.Opener.Registry > reader
+	inner, ok := parseInner(plaintext, payloads.capacity.depthLimit(), newer)
 	if !ok {
 		return false, false
 	}
-	known := inner.innerType <= sealedMembersInner
-	if known && inner.innerType != suppressType {
+	// Registry 3 adds the snapshot inner type. It contributes no suppress frame.
+	known := inner.innerType <= sealedMembersInner || inner.innerType == 11 && min(reader, s.Opener.Registry) >= 3
+	// Step 8 rejects an unknown inner type or codec in the current registry
+	// and enforces the clear external frame's zero decoded length.
+	if (!known || inner.codec > 1) && !newer || inner.contentShape(known) != "" ||
+		inner.innerType == 8 && inner.decodedLength != 0 {
 		return false, false
 	}
-	decoded, ok := inner.innerPayload(capacity)
+	decoded, ok := inner.innerPayload(payloads)
 	if !ok {
 		return false, false
 	}
 	if !known {
 		// Judged after step 9, as P8-32 and P8-33 say; below the registry
 		// version that holds the value it was refused as malformed at step 8.
-		return false, s.Opener.Registry > 2
+		return false, newer
 	}
-	switch s.judgeSuppress(inner.content, decoded) {
+	if inner.innerType != suppressType {
+		return false, false
+	}
+	if limit := payloads.capacity.depthLimit(); limit != 0 {
+		if _, deep := firstDeepOffset(decoded, limit); deep {
+			return false, false
+		}
+	}
+	switch s.judgeSuppress(inner.content, decoded, reader) {
 	case suppressFolds:
 		return true, false
 	case suppressUnknownValue:

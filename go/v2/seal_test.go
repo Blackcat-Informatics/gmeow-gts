@@ -5,7 +5,9 @@ package v2
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,6 +84,54 @@ func TestPadmeLengths(t *testing.T) {
 	}
 }
 
+// A second suppress frame has exactly enough decoded credit if the first
+// authenticated record failed its shape check before payload admission.
+func TestSealedInnerAdmission(t *testing.T) {
+	payload := payloadOf(entryTerm)
+	plaintext := func(kind byte, content, storage []byte) []byte {
+		item := append([]byte{0x86, kind}, content...)
+		item = appendUint(item, uint64(len(payload)))
+		digest := hash("gts2 payload", payload)
+		item = appendBytes(item, digest[:])
+		item = append(item, storage...)
+		item = appendBytes(item, payload)
+		return append(item, make([]byte, int(padme(uint64(len(item))))-len(item))...)
+	}
+	plain := []byte{0x81, 1}
+	future := []byte{0x82, 3, 0}
+	for _, test := range []struct {
+		name             string
+		reader, segment  uint64
+		kind             byte
+		content, storage []byte
+		secondFolds      bool
+	}{
+		{"future storage", 2, 3, 7, contentOf(1), future, false},
+		{"unregistered storage", 2, 2, 7, contentOf(1), future, true},
+		{"malformed future storage", 2, 3, 7, contentOf(1), []byte{0x82, 3, 0xf6}, true},
+		{"wrong stored_plain arity", 2, 3, 7, contentOf(1), []byte{0x82, 1, 0}, true},
+		{"malformed pack content", 2, 2, 9, contentOf(1), plain, true},
+		{"malformed member index content", 2, 2, 10, contentOf(1), plain, true},
+		{"malformed snapshot content", 3, 3, 11, contentOf(1), plain, true},
+		{"zero-length external required", 2, 2, 8, []byte{0x83, 0x82, 2, 0x40, 0, 0x81, 1}, plain, true},
+		{"suppress count mismatch", 2, 2, 7, contentOf(2), plain, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			segment := suppressSegment(test.segment)
+			capacity := DefaultReadCapacity()
+			capacity.RegistryVersion = test.reader
+			capacity.DecodedBytesPerRead = uint64(len(payload))
+			budget := payloadBudget{capacity: capacity}
+			if folded, stopped := segment.innerSuppress(plaintext(test.kind, test.content, test.storage), &budget); folded || stopped {
+				t.Fatalf("first inner fold = %v, stopped = %v", folded, stopped)
+			}
+			if folded, stopped := segment.innerSuppress(plaintext(7, contentOf(1), plain), &budget); folded != test.secondFolds || stopped {
+				t.Fatalf("second inner fold = %v, want %v, stopped = %v", folded, test.secondFolds, stopped)
+			}
+		})
+	}
+}
+
 // TestSealedSuppressNeedsItsKey protects P8 section 7.2 as check 7 uses it: an
 // inner suppress frame counts only when the sealed frame opens. With the right
 // segment key the unsigned sealed frame of evidence-suppress-sealed gives one
@@ -100,10 +150,14 @@ func TestSealedSuppressNeedsItsKey(t *testing.T) {
 	for i := range key {
 		key[i], other[i] = byte(i), byte(i+1)
 	}
-	result := ReadWire(data, DefaultReadCapacity())
+	capacity := DefaultReadCapacity()
+	capacity.RegistryVersion = 2
+	read := func(sealing SealingInput) WireResult {
+		return ReadWith(t.Context(), data, capacity, ReadInputs{Sealing: sealing})
+	}
 	count := func(sealing SealingInput) uint64 {
 		t.Helper()
-		findings, err := result.CheckEvidence(nil, sealing)
+		findings, err := read(sealing).CheckEvidence()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,8 +177,36 @@ func TestSealedSuppressNeedsItsKey(t *testing.T) {
 	if got := count(SealingInput{SegmentKeys: []SegmentKey{{KeyID: id, Key: other}}}); got != 0 {
 		t.Errorf("with a wrong key: %d, want 0", got)
 	}
+	// The seven outer frames declare exactly 188 decoded bytes. The
+	// authenticated inner suppress payload also needs credit from that total.
+	capacity.DecodedBytesPerRead = 188
+	if got := count(SealingInput{SegmentKeys: []SegmentKey{{KeyID: id, Key: key}}}); got != 0 {
+		t.Fatalf("inner suppress counted after the outer frames exhausted the decoded budget: %d", got)
+	}
+	capacity.DecodedBytesPerRead = DefaultReadCapacity().DecodedBytesPerRead
 	duplicated := SealingInput{SegmentKeys: []SegmentKey{{KeyID: id, Key: key}, {KeyID: id, Key: key}}}
-	if _, err := result.CheckEvidence(nil, duplicated); err == nil {
-		t.Error("a duplicate segment key was accepted")
+	capacity.CryptographicUnits = 39
+	if out := read(duplicated); out.Stopped == nil || out.Stopped.Stage != StageKeyInput || out.Refused != nil {
+		t.Fatalf("ordering debit did not take precedence over duplicate keys: %+v", out.Stopped)
+	}
+	capacity.CryptographicUnits = 40
+	out := read(duplicated)
+	var refused *SealingInputRefused
+	if !errors.As(out.Refused, &refused) || refused.Index != 1 || out.Dispatch != "" {
+		t.Fatalf("unexpected duplicate-key outcome: %+v", out.Refused)
+	}
+	if _, err := out.CheckEvidence(); err != out.Refused {
+		t.Fatalf("evidence changed duplicate-key outcome: %v", err)
+	}
+	capacity.RegistryVersion = 1
+	if out := read(duplicated); !errors.Is(out.Refused, ErrSealingRegistry) || out.Dispatch != "" {
+		t.Fatalf("unexpected registry 1 outcome: %v", out.Refused)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	capacity.RegistryVersion = 2
+	capacity.CryptographicUnits = 0
+	if out := ReadWith(cancelled, data, capacity, ReadInputs{Sealing: duplicated}); out.Stopped == nil || out.Stopped.Kind != StoppedCancelled || out.Refused != nil || len(out.Segments) != 0 {
+		t.Fatalf("cancelled read produced %v, %v", out.Stopped, out.Refused)
 	}
 }
