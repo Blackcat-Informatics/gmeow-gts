@@ -20,6 +20,7 @@ application {
 
 dependencies {
     implementation("com.github.luben:zstd-jni:1.6.0-1")
+    implementation("net.java.dev.jna:jna:5.19.1")
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation("org.bouncycastle:bcpg-jdk18on:1.87")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
@@ -29,7 +30,7 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
-    exclude("**/ReadConformanceTest.class")
+    exclude("**/ReadConformanceTest.class", "**/ReferenceStorageTest.class")
 }
 
 // P7 §4.4 fixes the encoder used by storage-verification vectors to libzstd 1.5.7 on x86-64.
@@ -47,7 +48,7 @@ val referenceProfileTest = tasks.register<Test>("referenceProfileTest") {
     } else {
         inputs.dir(rootProject.projectDir.parentFile.resolve("vectors/v2"))
     }
-    include("**/ReadConformanceTest.class")
+    include("**/ReadConformanceTest.class", "**/ReferenceStorageTest.class")
     useJUnitPlatform()
 }
 
