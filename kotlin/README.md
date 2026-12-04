@@ -7,7 +7,7 @@ The [GTS v2 specification](https://github.com/Blackcat-Informatics/gmeow-gts/blo
 
 ## Build and test
 
-Run `gradle test` from the `kotlin/` directory with a local JDK and Gradle installation.
+Run `gradle test` from the `kotlin/` directory with JDK 21 and Gradle. On x86-64 the profile corpus task uses the P7 reference encoder, libzstd 1.5.7. Production keeps its own Zstandard dependency. Extract the external inputs and set `GTS_V2_ABSENT_INPUTS` to the directory containing their `vectors/v2/` tree. The profile test checks each external input against the published digest. [External corpus inputs](../vectors/v2/ABSENT.md)
 
 ## Format and conformance
 
@@ -29,6 +29,8 @@ projection without a corresponding N-Quads statement.
 
 `gts from-nq` imports RDF N-Quads into a committed v2 segment. It uses
 value packs for large lexical forms.
+
+In `ca.blackcatinformatics.gts.v2.read`, `readResult` takes the file bytes, a `ContentCapacity`, a `ReadDeclaration` and optional runtime inputs. The declaration admits registry versions 1 and 2. Its `profiles` field holds ascending pairs of profile code and last check. Codes 1 through 6 implement distribution, evidence, streaming, nested files, filesystem archives and container archives. A completed result carries the encoded P7 record and the ordered PF-bundle `nestedResults`. A budget refusal or cancellation returns its encoded `read_stopped`.
 
 Use `V2SegmentWriter` to write header-led segments with plain frames and
 generate commits. The caller supplies the encoded payload and values for

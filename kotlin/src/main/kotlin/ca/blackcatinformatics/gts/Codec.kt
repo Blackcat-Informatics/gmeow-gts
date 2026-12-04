@@ -5,14 +5,13 @@ package ca.blackcatinformatics.gts
 
 import com.github.luben.zstd.Zstd
 import com.github.luben.zstd.ZstdInputStream
-import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
-private const val DEFAULT_ZSTD_STREAM_CAPACITY = 64 * 1024
-private const val MAX_ZSTD_PREALLOCATED_BYTES = 16 * 1024 * 1024
+private const val DECODE_CHUNK_BYTES = 64 * 1024
 
 data class Codec(val name: String, val cls: String)
 
@@ -24,13 +23,19 @@ class CodecException(
 ) : RuntimeException(message, cause)
 
 fun decodeChain(chain: List<Codec>, payload: ByteArray): ByteArray {
+    val source = WireBytes.of(payload)
+    val decoded = decodeChain(chain, source)
+    return if (decoded === source) payload else decoded.toByteArray()
+}
+
+internal fun decodeChain(chain: List<Codec>, payload: WireBytes): WireBytes {
     var out = payload
     for (codec in chain.asReversed()) {
         out =
             when (codec.name) {
                 "identity" -> out
-                "gzip" -> gunzip(out)
-                "zstd", "zstd-rsyncable" -> zstdDecompress(out)
+                "gzip" -> decompress(out, "gzip", ::GZIPInputStream)
+                "zstd", "zstd-rsyncable" -> decompress(out, "zstd", ::ZstdInputStream)
                 "cose-encrypt0" -> throw CodecException("missing content key for cose-encrypt0", "missing-key", false)
                 else -> throw CodecException("unsupported codec ${codec.name}", "unknown-codec", false)
             }
@@ -58,41 +63,40 @@ private fun gzip(data: ByteArray): ByteArray {
     return out.toByteArray()
 }
 
-private fun gunzip(data: ByteArray): ByteArray =
-    try {
-        GZIPInputStream(ByteArrayInputStream(data)).use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8192)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                out.write(buf, 0, n)
-            }
-            out.toByteArray()
+/** Feeds codecs from the input's chunks without allocating for its logical length. */
+internal class WireInputStream(private val data: WireBytes) : InputStream() {
+    private var position = 0L
+
+    override fun read(): Int = if (position == data.size) -1 else data[position++].toInt() and 0xff
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        java.util.Objects.checkFromIndexSize(offset, length, buffer.size)
+        if (length == 0) return 0
+        if (position == data.size) return -1
+        val count = minOf(length.toLong(), data.size - position).toInt()
+        var dest = offset
+        data.forEachChunk(position, position + count) { chunk, start, size ->
+            chunk.copyInto(buffer, dest, start, start + size)
+            dest += size
         }
-    } catch (err: IOException) {
-        throw CodecException("gzip decode failed: ${err.message}", "damaged", true, err)
+        position += count
+        return count
     }
 
-private fun zstdDecompress(data: ByteArray): ByteArray =
+    override fun available(): Int = minOf(data.size - position, Int.MAX_VALUE.toLong()).toInt()
+}
+
+private fun decompress(data: WireBytes, name: String, codec: (InputStream) -> InputStream): WireBytes =
     try {
-        ZstdInputStream(ByteArrayInputStream(data)).use { input ->
-            val declared = Zstd.getFrameContentSize(data)
-            val initialCapacity =
-                if (declared in 1..MAX_ZSTD_PREALLOCATED_BYTES.toLong()) {
-                    declared.toInt()
-                } else {
-                    DEFAULT_ZSTD_STREAM_CAPACITY
-                }
-            val out = ByteArrayOutputStream(initialCapacity)
-            val buf = ByteArray(8192)
+        codec(WireInputStream(data)).use { input ->
+            val chunks = mutableListOf<ByteArray>()
             while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                out.write(buf, 0, n)
+                val chunk = input.readNBytes(DECODE_CHUNK_BYTES)
+                if (chunk.isEmpty()) break
+                chunks.add(chunk)
             }
-            out.toByteArray()
+            WireBytes.of(chunks)
         }
     } catch (err: IOException) {
-        throw CodecException("zstd decode failed: ${err.message}", "damaged", true, err)
+        throw CodecException("$name decode failed: ${err.message}", "damaged", true, err)
     }

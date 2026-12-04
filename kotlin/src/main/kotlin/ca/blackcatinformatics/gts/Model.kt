@@ -95,25 +95,34 @@ data class Diagnostic(
     val frameIndex: Int? = null,
 )
 
-data class Signature(
+class Signature internal constructor(
     val frameId: ByteArray,
     val kid: String,
     val status: String,
-    val cose: ByteArray? = null,
+    private val envelope: ByteString?,
 ) {
+    constructor(frameId: ByteArray, kid: String, status: String, cose: ByteArray? = null) :
+        this(frameId, kid, status, cose?.let(::ByteString))
+
+    val cose: ByteArray? get() = envelope?.bytes
+
+    operator fun component1(): ByteArray = frameId
+    operator fun component2(): String = kid
+    operator fun component3(): String = status
+    operator fun component4(): ByteArray? = cose
+
+    fun copy(frameId: ByteArray = this.frameId, kid: String = this.kid, status: String = this.status, cose: ByteArray? = this.cose): Signature =
+        Signature(frameId, kid, status, cose)
+
     override fun equals(other: Any?): Boolean =
-        other is Signature &&
-            frameId.contentEquals(other.frameId) &&
-            kid == other.kid &&
-            status == other.status &&
-            ((cose == null && other.cose == null) || (cose != null && other.cose != null && cose.contentEquals(other.cose)))
+        other is Signature && frameId.contentEquals(other.frameId) && kid == other.kid && status == other.status &&
+            envelope == other.envelope
 
     override fun hashCode(): Int {
         var result = frameId.contentHashCode()
         result = 31 * result + kid.hashCode()
         result = 31 * result + status.hashCode()
-        result = 31 * result + (cose?.contentHashCode() ?: 0)
-        return result
+        return 31 * result + (envelope?.hashCode() ?: 0)
     }
 }
 
@@ -141,10 +150,19 @@ data class StreamableInfo(
 
 data class MetaEntry(val key: String, val value: CborValue)
 
-data class BlobEntry(val digest: String, val data: ByteArray) {
-    override fun equals(other: Any?): Boolean = other is BlobEntry && digest == other.digest && data.contentEquals(other.data)
+/** A folded blob. Chunked inputs may exceed the capacity of one JVM byte array. */
+class BlobEntry internal constructor(val digest: String, internal val contents: ByteString) {
+    constructor(digest: String, data: ByteArray) : this(digest, ByteString(data))
 
-    override fun hashCode(): Int = 31 * digest.hashCode() + data.contentHashCode()
+    val data: ByteArray get() = contents.bytes
+    val size: Long get() = contents.view.size
+
+    operator fun component1(): String = digest
+    operator fun component2(): ByteArray = data
+    fun copy(digest: String = this.digest, data: ByteArray = this.data): BlobEntry = BlobEntry(digest, data)
+
+    override fun equals(other: Any?): Boolean = other is BlobEntry && digest == other.digest && contents == other.contents
+    override fun hashCode(): Int = 31 * digest.hashCode() + contents.hashCode()
 }
 
 data class BlobMetaEntry(val digest: String, val meta: CborValue)
@@ -246,12 +264,14 @@ class Graph {
         }
     }
 
-    fun setBlob(digest: String, data: ByteArray) {
+    fun setBlob(digest: String, data: ByteArray) = setBlob(digest, ByteString(data.copyOf()))
+
+    internal fun setBlob(digest: String, data: ByteString) {
         val idx = blobs.indexOfFirst { it.digest == digest }
         if (idx >= 0) {
-            blobs[idx] = BlobEntry(digest, data.copyOf())
+            blobs[idx] = BlobEntry(digest, data)
         } else {
-            blobs += BlobEntry(digest, data.copyOf())
+            blobs += BlobEntry(digest, data)
         }
     }
 

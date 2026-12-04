@@ -1,0 +1,102 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+package ca.blackcatinformatics.gts.v2.read
+
+/** Decode a GTS v2 pack directory and its member bodies (P4 section 4). */
+
+/** The first content violation, relative to the start of the payload. */
+class PackError(reason: WireReason, offset: Long) : WireError(reason, offset)
+
+enum class MemberKind(val code: Int) {
+    CHUNK(1),
+    BLOB(2),
+    RECIPE(3),
+    VALUE(4),
+}
+
+/** A decoded pack member: `totalLength` is the body length for chunks and blobs, `entries` the recipe or value list. */
+class PackMember(
+    val kind: MemberKind,
+    val digest: ByteArray,
+    val mediaType: String?,
+    val totalLength: ULong,
+    val body: ByteArray,
+    val entries: List<Entry>,
+)
+
+private class DirectoryEntry(
+    val kind: MemberKind,
+    val digest: ByteArray,
+    val mediaType: String?,
+    val bodyLength: ULong,
+    val totalLength: ULong,
+    val entryCount: ULong,
+)
+
+private fun decodeMember(cursor: Decoder, registryVersion: ULong): DirectoryEntry {
+    val start = cursor.offset
+    val size = cursor.array()
+    if (size == 0uL) throw PackError(WireReason.WRONG_LENGTH, start)
+    val kind = MemberKind.entries[contentCode(cursor, 4uL, registryVersion).toInt() - 1]
+    if (size != 3uL) throw PackError(WireReason.WRONG_LENGTH, start)
+    cursor.record(intArrayOf(1, 2, 4, 3)[kind.code - 1])
+    val digest = cursor.bytes(32)
+    val declaration = kind.code >= MemberKind.RECIPE.code
+    val totalLength = if (declaration) cursor.uint() else 0uL
+    val mediaType = if (kind == MemberKind.BLOB || kind == MemberKind.RECIPE) cursor.option { cursor.textValue() } else null
+    val entryCount = if (declaration) cursor.uint() else 0uL
+    val bodyLength = cursor.uint()
+    return DirectoryEntry(kind, digest, mediaType, bodyLength, if (declaration) totalLength else bodyLength, entryCount)
+}
+
+/**
+ * Validates the outer record and each member before returning the pack. Member digests are
+ * checked separately so a bad unit does not hide the other members. Throws [PackError] for the
+ * first violation.
+ */
+fun decodePack(payload: ByteArray, memberCount: ULong, unitLength: ULong, registryVersion: ULong = 1uL): List<PackMember> {
+    if (memberCount == 0uL) throw PackError(WireReason.OUT_OF_RANGE, 0)
+    val cursor = Decoder(payload, 0) { reason, offset -> PackError(reason, offset) }
+    cursor.record(2)
+    val directory = ArrayList<DirectoryEntry>()
+    val length = cursor.array()
+    var done = 0uL
+    while (done < length) {
+        directory.add(decodeMember(cursor, registryVersion))
+        done += 1uL
+    }
+    val bodies = cursor.bytes()
+    if (cursor.offset != payload.size.toLong()) throw PackError(WireReason.WRONG_LENGTH, cursor.offset)
+    if (directory.size.toULong() != memberCount) throw PackError(WireReason.INCONSISTENT_COUNTS, 0)
+    if (sumOrNull(directory.map { it.bodyLength }) != bodies.size.toULong()) throw PackError(WireReason.INCONSISTENT_COUNTS, 0)
+    if (sumOrNull(directory.filter { it.kind.code <= MemberKind.BLOB.code }.map { it.bodyLength }) != unitLength) {
+        throw PackError(WireReason.INCONSISTENT_COUNTS, 0)
+    }
+
+    val members = ArrayList<PackMember>()
+    val bodyStart = cursor.offset - bodies.size
+    var offset = 0
+    for (entry in directory) {
+        val end = offset + entry.bodyLength.toInt()
+        val body = bodies.copyOfRange(offset, end)
+        var entries: List<Entry> = emptyList()
+        if (entry.kind == MemberKind.CHUNK && body.isEmpty()) throw PackError(WireReason.OUT_OF_RANGE, bodyStart + offset)
+        if (entry.kind.code >= MemberKind.RECIPE.code) {
+            try {
+                entries =
+                    decodeEntries(
+                        body,
+                        if (entry.kind == MemberKind.RECIPE) RebuildKind.RECIPE else RebuildKind.VALUE,
+                        entry.entryCount,
+                        entry.totalLength,
+                    )
+            } catch (error: EntryListError) {
+                throw PackError(error.reason, bodyStart + offset + error.offset).also { it.initCause(error) }
+            }
+        }
+        members.add(PackMember(entry.kind, entry.digest, entry.mediaType, entry.totalLength, body, entries))
+        offset = end
+    }
+    return members
+}

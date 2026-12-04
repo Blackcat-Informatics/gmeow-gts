@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2
 
+import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.CborArray
 import ca.blackcatinformatics.gts.CborBytes
 import ca.blackcatinformatics.gts.CborUInt
@@ -10,6 +11,13 @@ import ca.blackcatinformatics.gts.CborValue
 import ca.blackcatinformatics.gts.decode
 import ca.blackcatinformatics.gts.hex
 import ca.blackcatinformatics.gts.parseHex
+import ca.blackcatinformatics.gts.v2.read.CRYPTOGRAPHIC
+import ca.blackcatinformatics.gts.v2.read.HeldKey as ReadHeldKey
+import ca.blackcatinformatics.gts.v2.read.SignatureStatus as ReadSignatureStatus
+import ca.blackcatinformatics.gts.v2.read.SignatureVerifier
+import ca.blackcatinformatics.gts.v2.read.WorkBudget
+import ca.blackcatinformatics.gts.v2.read.decodeFrame
+import ca.blackcatinformatics.gts.v2.read.decodeHeader
 import kotlin.io.path.Path
 import kotlin.io.path.readBytes
 import kotlin.io.path.readText
@@ -95,6 +103,32 @@ class SignatureVerifyTest {
             assertTrue(case.expected.isNotEmpty(), "${case.name} records at least one signature result")
             assertEquals(case.expected, verifyAll(case), case.name)
         }
+    }
+
+    @Test
+    fun preparedVerifierKeepsTheKeyAndTrustSetAdmittedForTheRead() {
+        val case = cases("composite-honest").single()
+        val source = case.heldKeys.single()
+        val offered = ReadHeldKey(ByteString(source.keyId), source.algorithm, ByteString(source.publicKey))
+        val trusted = source.keyId.copyOf()
+        val header = decodeHeader(case.data)
+        val frame = decodeFrame(case.data, case.expected.keys.single())
+        val signature = frame.signatures.single()
+        // P7 tag 9 costs 6 + 254 scan units and 312 for this key identifier. Tag 5 costs 68.
+        val budget = WorkBudget(0uL, 640uL)
+        val verifier = SignatureVerifier(listOf(offered), listOf(trusted), budget)
+
+        source.publicKey.fill(0)
+        source.keyId.fill(0)
+        trusted.fill(0)
+        verifier.heldKeys.single().publicKey.bytes.fill(1)
+        verifier.heldKeys.single().keyId.bytes.fill(1)
+        verifier.trustedKeys.single().fill(1)
+
+        assertTrue(verifier.trusts(signature.keyId.bytes))
+        val outcome = verifier.verify(signature, checkNotNull(header.identifier).bytes, frame.identifier.bytes, budget)
+        assertEquals(ReadSignatureStatus.VALID, outcome.status)
+        assertEquals(640uL, budget.spent(CRYPTOGRAPHIC))
     }
 
     @Test

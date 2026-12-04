@@ -9,7 +9,7 @@ fun foldSummaryJson(graph: Graph): String {
         graph.blobs.sortedBy { it.digest }.joinToString(",") { blob ->
             val meta = graph.blobMeta.firstOrNull { it.digest == blob.digest }?.meta as? CborMap
             val mt = meta?.getTextKey("mt").asText() ?: "application/octet-stream"
-            "\"${json(blob.digest)}\":{\"mt\":\"${json(mt)}\",\"size\":${blob.data.size}}"
+            "\"${json(blob.digest)}\":{\"mt\":\"${json(mt)}\",\"size\":${blob.size}}"
         }
     val diagnostics = graph.diagnostics.joinToString(",") { "\"${json(it.code)}\"" }
     val opaque = graph.opaque.map { it.reason }.sorted().joinToString(",") { "\"${json(it)}\"" }

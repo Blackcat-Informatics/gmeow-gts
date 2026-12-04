@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+package ca.blackcatinformatics.gts.v2.read
+
+import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
+
+/**
+ * Read and write the GTS v2 header record (P1 sections 1, 2.4, 2.7 and 4). These functions operate
+ * on one header item at a known offset. File framing, generation detection and lineage comparison
+ * belong to the file reader.
+ */
+
+private const val REGISTRY_VERSION = 1uL
+private const val BLAKE3_256 = 1uL
+private const val CANONICAL_FORM = 1uL
+private const val LAST_PROFILE = 6uL
+private const val DIGEST_SIZE = 32
+
+/** A P1 header rejection reason and absolute byte offset; a truncated argument or string reports where it begins. */
+class HeaderError(reason: WireReason, offset: Long) : WireError(reason, offset)
+
+data class Lineage(val previousHead: ByteString, val ordinal: ULong)
+
+data class Header(
+    val registryVersion: ULong = REGISTRY_VERSION,
+    val hashAlgorithm: ULong = BLAKE3_256,
+    val profile: ULong? = null,
+    val canonical: ULong? = null,
+    val lineage: Lineage? = null,
+)
+
+data class DecodedHeader(val header: Header, val nextOffset: Long, val identifier: ByteString?)
+
+/** The registry code of an opener field: bounded by `last` for registry version 1, only by 1 for a newer registry. */
+fun openerRegistryCode(decoder: Decoder, registryVersion: ULong, last: ULong, reader: ULong): ULong =
+    if (registryVersion <= reader) {
+        decoder.uint(minimum = 1uL, maximum = last, reason = WireReason.UNREGISTERED_VALUE)
+    } else {
+        decoder.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
+    }
+
+/** The registry version, hash algorithm and optional profile of an opener. */
+data class OpenerFields(val registry: ULong, val algorithm: ULong, val profile: ULong?)
+
+private fun decodeOpenerFields(decoder: Decoder, reader: ULong): OpenerFields {
+    val registry = decoder.uint(minimum = 1uL)
+    val algorithm = openerRegistryCode(decoder, registry, BLAKE3_256, reader)
+    val profile = decoder.option { decoder.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE) }
+    return OpenerFields(registry, algorithm, profile)
+}
+
+fun decodeLineage(decoder: Decoder, digestSize: Int?): Lineage? =
+    decoder.option {
+        decoder.record(2)
+        val head = decoder.byteView(digestSize)
+        Lineage(ByteString(head), decoder.uint(minimum = 1uL))
+    }
+
+/**
+ * Reads one header and returns the next item position and P1 header identifier. A supported hash is
+ * evaluated on the original bytes. A newer registry with an unknown hash returns a header whose
+ * identifier is absent.
+ */
+fun decodeHeader(data: ByteArray, offset: Int = 0, reader: ULong = DEFAULT_READER_REGISTRY): DecodedHeader =
+    decodeHeader(WireBytes.of(data), offset.toLong(), reader)
+
+fun decodeHeader(data: WireBytes, offset: Long = 0, reader: ULong = DEFAULT_READER_REGISTRY): DecodedHeader {
+    require(offset in 0..data.size) { "header offset is outside the input" }
+    val decoder = Decoder(data, offset, ::HeaderError)
+    decoder.record(7)
+    decoder.uint(minimum = 1uL, maximum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
+    decoder.uint(minimum = 2uL, maximum = 2uL)
+    val (registryVersion, algorithm, profile) = decodeOpenerFields(decoder, reader)
+    val hasHash = algorithm == BLAKE3_256
+    val canonical = decoder.option { openerRegistryCode(decoder, registryVersion, CANONICAL_FORM, reader) }
+    val lineage = decodeLineage(decoder, if (hasHash) DIGEST_SIZE else null)
+    val header = Header(registryVersion, algorithm, profile, canonical, lineage)
+    var identifier: ByteString? = null
+    if (hasHash) {
+        val end = decoder.offset
+        identifier = ByteString(blake3Derive("gts2 header") { data.forEachChunk(offset, end, it::update) })
+    }
+    return DecodedHeader(header, decoder.offset, identifier)
+}
+
+/** The validated opener fields of a header to write: `profile` and `lineage` are the `option` encodings. */
+data class EncodedOpenerFields(
+    val registry: ULong,
+    val algorithm: ULong,
+    val profile: List<Any>,
+    val lineage: List<Any>,
+)
+
+fun encodeOpenerFields(header: Header, assignedProfileOnly: Boolean = true): EncodedOpenerFields {
+    require(header.registryVersion == REGISTRY_VERSION) { "only registry version 1 can be written" }
+    require(header.hashAlgorithm == BLAKE3_256) { "only BLAKE3-256 can be written" }
+    val profileCode = header.profile
+    require(!assignedProfileOnly || profileCode == null || profileCode in 1uL..LAST_PROFILE) { "profile must be assigned in the profile table" }
+    var lineage: List<Any> = listOf(1)
+    val held = header.lineage
+    if (held != null) {
+        require(held.previousHead.bytes.size == DIGEST_SIZE) { "previous_head must be a 32-byte digest" }
+        require(held.ordinal >= 1uL) { "lineage ordinal must be a positive uint" }
+        lineage = listOf(2, listOf(held.previousHead.bytes, held.ordinal))
+    }
+    val profile: List<Any> = if (profileCode == null) listOf(1) else listOf(2, profileCode)
+    return EncodedOpenerFields(header.registryVersion, header.hashAlgorithm, profile, lineage)
+}
+
+/**
+ * Encodes a registry version 1 header for a segment writer. A caller sets lineage from the preceding
+ * segment and sets the canonical claim only when it has produced the corresponding canonical file.
+ */
+fun encodeHeader(header: Header, assignedProfileOnly: Boolean = true): ByteArray {
+    val fields = encodeOpenerFields(header, assignedProfileOnly)
+    val canonical = header.canonical
+    require(canonical == null || canonical == CANONICAL_FORM) { "canonical form must be assigned in registry version 1" }
+    return CborOut.encode(
+        listOf(
+            1,
+            2,
+            fields.registry,
+            fields.algorithm,
+            fields.profile,
+            if (canonical == null) listOf(1) else listOf(2, canonical),
+            fields.lineage,
+        ),
+    )
+}

@@ -1,0 +1,600 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+package ca.blackcatinformatics.gts.v2.read
+
+import ca.blackcatinformatics.gts.WireBytes
+
+import java.math.BigInteger
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+
+/** Term storage records, front coding and formed-byte capacity (P3 sections 1.5 and 2.1 to 2.5). */
+
+private val BLOCK_SIZES = intArrayOf(4, 7, 2, 4, 6, 2, 3)
+private const val OLDEST_SECOND = -62135596800L
+private const val LATEST_SECOND = 253402300799L
+private const val MAX_NANOSECOND = 999999999L
+private const val XSD = "http://www.w3.org/2001/XMLSchema#"
+private val VALUE_DATATYPES = listOf("boolean", "nonNegativeInteger", "integer", "dateTime", "hexBinary")
+private val RANGE_LIMIT: BigInteger = BigInteger.ONE.shiftLeft(64)
+private val SIGNED_MINIMUM: BigInteger = RANGE_LIMIT.negate()
+private val SIGNED_MAXIMUM: BigInteger = RANGE_LIMIT.subtract(BigInteger.ONE)
+
+enum class Direction {
+    LTR,
+    RTL,
+    ;
+
+    val text: String get() = name.lowercase()
+}
+
+/** The lexical form of a literal: inline text or a reference to a value declared elsewhere. */
+sealed interface Lexical
+
+/** The source of a typed value term: a typed value or a reference. */
+sealed interface TypedSource
+
+/** The digest and byte length of a value stored in a blob or value member. */
+class ValueReference(val digest: ByteArray, val length: ULong) : Lexical, TypedSource {
+    override fun equals(other: Any?): Boolean =
+        other is ValueReference && length == other.length && digest.contentEquals(other.digest)
+
+    override fun hashCode(): Int = 31 * digest.contentHashCode() + length.hashCode()
+
+    override fun toString(): String = "ValueReference(${digest.joinToString("") { "%02x".format(it) }}, $length)"
+}
+
+/** Inline lexical octets of a literal. */
+class InlineText(val bytes: ByteArray) : Lexical {
+    override fun equals(other: Any?): Boolean = other is InlineText && bytes.contentEquals(other.bytes)
+
+    override fun hashCode(): Int = bytes.contentHashCode()
+
+    override fun toString(): String = "InlineText(${bytes.size} bytes)"
+}
+
+/** A term as stored on the wire. Term ids inside a term are `Int` and are cut as [clampTermId] describes. */
+sealed interface WireTerm
+
+class IriTerm(val text: ByteArray) : WireTerm {
+    override fun equals(other: Any?): Boolean = other is IriTerm && text.contentEquals(other.text)
+
+    override fun hashCode(): Int = text.contentHashCode()
+
+    override fun toString(): String = "IriTerm(${text.size} bytes)"
+}
+
+data class LiteralTerm(
+    val lexical: Lexical,
+    val datatype: Int? = null,
+    val language: String? = null,
+    val direction: Direction? = null,
+) : WireTerm
+
+class BlankTerm(val label: ByteArray) : WireTerm {
+    override fun equals(other: Any?): Boolean = other is BlankTerm && label.contentEquals(other.label)
+
+    override fun hashCode(): Int = label.contentHashCode()
+
+    override fun toString(): String = "BlankTerm(${label.size} bytes)"
+}
+
+data class TripleTerm(val subject: Int, val predicate: Int, val obj: Int) : WireTerm
+
+data class TimeValue(val seconds: Long, val nanoseconds: Int)
+
+/**
+ * A typed value. `value` is a [Boolean] (kind 1), a [ULong] (kind 2), a [BigInteger] from
+ * `-2^64` to `2^64 - 1` (kind 3), a [TimeValue] (kind 4) or a [ByteArray] (kind 5).
+ */
+class TypedValue(val kind: Int, val value: Any) : TypedSource {
+    override fun equals(other: Any?): Boolean {
+        if (other !is TypedValue || kind != other.kind) return false
+        return if (value is ByteArray) other.value is ByteArray && value.contentEquals(other.value) else value == other.value
+    }
+
+    override fun hashCode(): Int = 31 * kind + (if (value is ByteArray) value.contentHashCode() else value.hashCode())
+
+    override fun toString(): String = "TypedValue($kind, ${if (value is ByteArray) "${value.size} bytes" else value})"
+
+    /** Generates the lexical form and datatype of a P3 typed value. */
+    fun literal(): Pair<String, String> {
+        val encoded = valueRecord(this)
+        val lexical =
+            when (value) {
+                is TimeValue -> isoDateTime(value)
+                is ByteArray -> value.joinToString("") { "%02X".format(it) }
+                is Boolean -> if (value) "true" else "false"
+                else -> encoded[1].toString()
+            }
+        return lexical to XSD + VALUE_DATATYPES[kind - 1]
+    }
+}
+
+data class TypedValueTerm(val value: TypedSource) : WireTerm
+
+private fun isoDateTime(value: TimeValue): String {
+    val days = Math.floorDiv(value.seconds, 86400L)
+    val second = Math.floorMod(value.seconds, 86400L)
+    val shifted = days + 719468
+    val era = Math.floorDiv(shifted, 146097L)
+    val dayOfEra = shifted - era * 146097
+    val yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365
+    val dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
+    val monthIndex = (5 * dayOfYear + 2) / 153
+    val day = dayOfYear - (153 * monthIndex + 2) / 5 + 1
+    val month = if (monthIndex < 10) monthIndex + 3 else monthIndex - 9
+    val year = yearOfEra + era * 400 + (if (month <= 2) 1 else 0)
+    val fraction = if (value.nanoseconds != 0) "." + "%09d".format(value.nanoseconds).trimEnd('0') else ""
+    return "%04d-%02d-%02dT%02d:%02d:%02d".format(year, month, day, second / 3600, second / 60 % 60, second % 60) + fraction + "Z"
+}
+
+/** The terms of one frame: id base, restart group, whether the frame declares canonical order. */
+data class DecodedTerms(
+    val idBase: ULong,
+    val restartGroup: ULong,
+    val canonical: Boolean,
+    val terms: List<WireTerm>,
+)
+
+/** The attempted formed-byte total after applying the uint bound. */
+class FormedCapacityError(val count: ULong) : RuntimeException("total formed length refused at $count bytes")
+
+/** Tracks front-coded prefixes copied across all frames of a read. */
+class FormedBudget(private val limit: ULong) {
+    var used = 0uL
+        private set
+    private var refused = false
+
+    /** The totals of the limits of an honoured `hostile` mark over the frames of the scope being read (P7 2.1), or null. */
+    var scope: FormedBudget? = null
+
+    /** Charges `length` bytes to the total of the read and then to that of `scope`; a total above its limit refuses this and every later charge. */
+    fun charge(length: BigInteger) {
+        chargeTotal(length)
+        scope?.chargeTotal(length)
+    }
+
+    private fun chargeTotal(length: BigInteger) {
+        val total = used.toBig().add(length)
+        if (refused || total > limit.toBig()) {
+            refused = true
+            throw FormedCapacityError(if (total > SIGNED_MAXIMUM) UINT_MAX else total.toLong().toULong())
+        }
+        used = total.toLong().toULong()
+    }
+}
+
+private fun contentError(reason: WireReason, offset: Long): WireError = ContentError(reason, offset)
+
+private fun readRuns(
+    decoder: Decoder,
+    base: ULong,
+    registryVersion: ULong,
+    reserve: Boolean = false,
+): List<Pair<ULong, ULong>> {
+    val start = decoder.offset
+    val size = decoder.array()
+    if (size == 0uL) throw ContentError(WireReason.OUT_OF_RANGE, start)
+    val runs = ArrayList<Pair<ULong, ULong>>()
+    var done = 0uL
+    while (done < size) {
+        decoder.record(2)
+        val offset = decoder.offset
+        val kind =
+            if (reserve && registryVersion > 1uL) {
+                decoder.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
+            } else {
+                contentCode(decoder, 7uL, registryVersion)
+            }
+        if (runs.isNotEmpty() && runs.last().first == kind) throw ContentError(WireReason.NOT_DETERMINISTIC, offset)
+        runs.add(kind to decoder.uint(minimum = 1uL))
+        done += 1uL
+    }
+    var total = base.toBig()
+    for ((_, count) in runs) total = total.add(count.toBig())
+    if (total > RANGE_LIMIT) throw ContentError(WireReason.OUT_OF_RANGE, start)
+    return runs
+}
+
+/** Reads the runs for ID reservation even when other frame fields fail; empty when they cannot be read. */
+fun reservedTermRuns(content: ByteArray, expectedBase: ULong, registryVersion: ULong = 1uL): List<Pair<ULong, ULong>> {
+    try {
+        val head = readHead(WireBytes.of(content), 0, 0)
+        val count = head.argument
+        if (head.major != 4 || (count != null && count < 2uL)) return emptyList()
+        val runsAt = itemEnd(WireBytes.of(content), head.end)
+        val decoder = Decoder(content, runsAt, ::contentError)
+        return readRuns(decoder, expectedBase, registryVersion, reserve = true)
+    } catch (_: ContentError) {
+        return emptyList()
+    } catch (_: ItemFramingError) {
+        return emptyList()
+    }
+}
+
+/** Counts the IDs reserved by the runs field. */
+fun reservedTermCount(content: ByteArray, expectedBase: ULong, registryVersion: ULong = 1uL): BigInteger {
+    var total = BigInteger.ZERO
+    for ((_, count) in reservedTermRuns(content, expectedBase, registryVersion)) total = total.add(count.toBig())
+    return total
+}
+
+private fun <T> readArray(decoder: Decoder, read: () -> T): List<T> {
+    val values = ArrayList<T>()
+    val size = decoder.array()
+    var done = 0uL
+    while (done < size) {
+        values.add(read())
+        done += 1uL
+    }
+    return values
+}
+
+private class FrontCoding(val prefixes: List<ULong>, val lengths: List<ULong>, val suffixes: ByteArray) {
+    fun expand(restart: ULong, offset: Long): List<ByteArray> {
+        if (sumOrNull(lengths) != suffixes.size.toULong()) throw ContentError(WireReason.INCONSISTENT_COUNTS, offset)
+        var previous = ByteArray(0)
+        var start = 0
+        val texts = ArrayList<ByteArray>()
+        for (index in prefixes.indices) {
+            val prefix = prefixes[index]
+            val length = lengths[index].toInt()
+            if (index > 0 && prefix > previous.size.toULong()) throw ContentError(WireReason.OUT_OF_RANGE, offset)
+            if (index.toULong() % restart == 0uL) {
+                if (prefix != 0uL) throw ContentError(WireReason.FORBIDDEN_COMBINATION, offset)
+            } else if (prefix < previous.size.toULong() && length != 0 && previous[prefix.toInt()] == suffixes[start]) {
+                throw ContentError(WireReason.NOT_DETERMINISTIC, offset)
+            }
+            val end = start + length
+            val text = previous.copyOfRange(0, prefix.toInt()) + suffixes.copyOfRange(start, end)
+            texts.add(text)
+            previous = text
+            start = end
+        }
+        return texts
+    }
+}
+
+private class Forms(val forms: List<ULong>, val datatypes: List<ULong>, val indexes: List<ULong>) {
+    fun literals(lexical: List<Lexical>, languages: List<String>): List<WireTerm> {
+        var datatypeAt = 0
+        var indexAt = 0
+        val terms = ArrayList<WireTerm>(lexical.size)
+        for ((position, value) in lexical.withIndex()) {
+            val form = forms[position]
+            if (form == 1uL) {
+                terms.add(LiteralTerm(value, datatype = datatypes[datatypeAt++].clampTermId()))
+            } else {
+                val direction =
+                    when (form) {
+                        3uL -> Direction.LTR
+                        4uL -> Direction.RTL
+                        else -> null
+                    }
+                terms.add(LiteralTerm(value, language = languages[indexes[indexAt++].toInt()], direction = direction))
+            }
+        }
+        return terms
+    }
+}
+
+private class Block(
+    val kind: Int,
+    val offset: Long,
+    val counts: List<Int>,
+    val make: (List<ByteArray>, List<String>) -> List<WireTerm>,
+    val front: FrontCoding? = null,
+    val forms: Forms? = null,
+) {
+    fun checkCounts(expected: ULong) {
+        if (counts.any { it.toULong() != expected }) throw ContentError(WireReason.INCONSISTENT_COUNTS, offset)
+        if (forms != null) {
+            val typed = forms.forms.count { it == 1uL }
+            if (forms.datatypes.size != typed || forms.indexes.size.toULong() != expected - typed.toULong()) {
+                throw ContentError(WireReason.INCONSISTENT_COUNTS, offset)
+            }
+        }
+    }
+}
+
+private fun readValue(decoder: Decoder, registryVersion: ULong): TypedValue {
+    val offset = decoder.offset
+    val size = decoder.array()
+    if (size == 0uL) throw ContentError(WireReason.WRONG_LENGTH, offset)
+    val kind = contentCode(decoder, 5uL, registryVersion).toInt()
+    if (size != (if (kind == 4) 3uL else 2uL)) throw ContentError(WireReason.WRONG_LENGTH, offset)
+    val value: Any =
+        when (kind) {
+            1 -> decoder.boolean()
+            2 -> decoder.uint()
+            3 -> decoder.signedInteger().toBigInteger()
+            4 -> {
+                val secondsAt = decoder.offset
+                val seconds = decoder.signedInteger().toBigInteger()
+                if (seconds < BigInteger.valueOf(OLDEST_SECOND) || seconds > BigInteger.valueOf(LATEST_SECOND)) {
+                    throw ContentError(WireReason.OUT_OF_RANGE, secondsAt)
+                }
+                TimeValue(seconds.toLong(), decoder.uint(maximum = MAX_NANOSECOND.toULong()).toInt())
+            }
+            else -> decoder.bytes()
+        }
+    return TypedValue(kind, value)
+}
+
+private fun readForms(decoder: Decoder, registryVersion: ULong): Forms =
+    Forms(
+        readArray(decoder) { contentCode(decoder, 4uL, registryVersion) },
+        readArray(decoder) { decoder.uint() },
+        readArray(decoder) { decoder.uint() },
+    )
+
+private fun references(digests: List<ByteArray>, lengths: List<ULong>): List<ValueReference> =
+    digests.indices.map { ValueReference(digests[it], lengths[it]) }
+
+private fun readBlock(decoder: Decoder, registryVersion: ULong): Block {
+    val offset = decoder.offset
+    val size = decoder.array()
+    if (size == 0uL) throw ContentError(WireReason.WRONG_LENGTH, offset)
+    val kind = contentCode(decoder, 7uL, registryVersion).toInt()
+    if (size != BLOCK_SIZES[kind - 1].toULong()) throw ContentError(WireReason.WRONG_LENGTH, offset)
+    if (kind == 1 || kind == 2) {
+        val front = FrontCoding(readArray(decoder) { decoder.uint() }, readArray(decoder) { decoder.uint() }, decoder.bytes())
+        val counts = listOf(front.prefixes.size, front.lengths.size)
+        if (kind == 1) return Block(kind, offset, counts, { texts, _ -> texts.map { IriTerm(it) } }, front)
+        val forms = readForms(decoder, registryVersion)
+        return Block(
+            kind,
+            offset,
+            counts + forms.forms.size,
+            { texts, languages -> forms.literals(texts.map { InlineText(it) }, languages) },
+            front,
+            forms,
+        )
+    }
+    if (kind == 3) {
+        val labels = readArray(decoder) { decoder.bytes() }
+        return Block(kind, offset, listOf(labels.size), { _, _ -> labels.map { BlankTerm(it) } })
+    }
+    if (kind == 4) {
+        val subjects = readArray(decoder) { decoder.uint() }
+        val predicates = readArray(decoder) { decoder.uint() }
+        val objects = readArray(decoder) { decoder.uint() }
+        return Block(
+            kind,
+            offset,
+            listOf(subjects.size, predicates.size, objects.size),
+            { _, _ -> subjects.indices.map { TripleTerm(subjects[it].clampTermId(), predicates[it].clampTermId(), objects[it].clampTermId()) } },
+        )
+    }
+    if (kind == 6) {
+        val values = readArray(decoder) { readValue(decoder, registryVersion) }
+        return Block(kind, offset, listOf(values.size), { _, _ -> values.map { TypedValueTerm(it) } })
+    }
+    val digests = readArray(decoder) { decoder.bytes(32) }
+    val lengths = readArray(decoder) { decoder.uint() }
+    val counts = listOf(digests.size, lengths.size)
+    if (kind == 7) return Block(kind, offset, counts, { _, _ -> references(digests, lengths).map { TypedValueTerm(it) } })
+    val forms = readForms(decoder, registryVersion)
+    return Block(
+        kind,
+        offset,
+        counts + forms.forms.size,
+        { _, languages -> forms.literals(references(digests, lengths), languages) },
+        forms = forms,
+    )
+}
+
+/**
+ * Decodes the storage forms of a term frame after its wire checks. Reconstructed text octets are
+ * kept for the dictionary's per-term checks. Pass a single [FormedBudget] across all term frames
+ * of the read. Triple components and datatype ids at or above `Int.MAX_VALUE` are cut to it.
+ */
+fun decodeTerms(
+    content: ByteArray,
+    payload: ByteArray,
+    expectedBase: ULong,
+    budget: FormedBudget,
+    registryVersion: ULong = 1uL,
+): DecodedTerms {
+    val record = Decoder(content, 0, ::contentError)
+    record.record(4)
+    val offset = record.offset
+    val base = record.uint()
+    if (base != expectedBase) throw ContentError(WireReason.INCONSISTENT_COUNTS, offset)
+    val runs = readRuns(record, expectedBase, registryVersion)
+    val canonical = contentCode(record, 2uL, registryVersion) == 1uL
+    val restart = record.uint(minimum = 1uL)
+    if (record.offset != record.data.size) throw ContentError(WireReason.WRONG_LENGTH, record.offset)
+
+    val decoder = Decoder(payload, 0, ::contentError)
+    decoder.record(2)
+    val blocksAt = decoder.offset
+    val blocks = readArray(decoder) { readBlock(decoder, registryVersion) }
+    val languagesAt = decoder.offset
+    val languages = readArray(decoder) { decoder.textValue() }
+    if (decoder.offset != decoder.data.size) throw ContentError(WireReason.WRONG_LENGTH, decoder.offset)
+    if (blocks.size.toULong() != runs.size.toULong()) throw ContentError(WireReason.INCONSISTENT_COUNTS, blocksAt)
+    for ((block, run) in blocks.zip(runs)) block.checkCounts(run.second)
+    for ((block, run) in blocks.zip(runs)) {
+        if (block.kind.toULong() != run.first) throw ContentError(WireReason.FORBIDDEN_COMBINATION, block.offset)
+    }
+
+    var formed = BigInteger.ZERO
+    for (block in blocks) {
+        for (prefix in block.front?.prefixes ?: continue) formed = formed.add(prefix.toBig())
+    }
+    budget.charge(formed)
+    val texts = blocks.map { it.front?.expand(restart, it.offset) ?: emptyList() }
+    val used = LinkedHashSet<ULong>()
+    for (block in blocks) {
+        for (index in block.forms?.indexes ?: continue) {
+            if (index >= languages.size.toULong()) throw ContentError(WireReason.OUT_OF_RANGE, block.offset)
+            used.add(index)
+        }
+    }
+    if (used.toList() != languages.indices.map { it.toULong() } || languages.toSet().size != languages.size) {
+        throw ContentError(WireReason.NOT_DETERMINISTIC, languagesAt)
+    }
+    val terms = ArrayList<WireTerm>()
+    for ((block, reconstructed) in blocks.zip(texts)) terms.addAll(block.make(reconstructed, languages))
+    return DecodedTerms(base, restart, canonical, terms)
+}
+
+/** Returns the typed value as the content record `[kind, ...]`; throws [IllegalArgumentException] when it does not fit its kind. */
+fun valueRecord(typed: TypedValue): List<Any> {
+    val kind = typed.kind
+    val value = typed.value
+    if (kind == 1 && value is Boolean) return listOf(kind, value)
+    if (kind == 2 && value is ULong) return listOf(kind, value)
+    if (kind == 3 && value is BigInteger && value >= SIGNED_MINIMUM && value <= SIGNED_MAXIMUM) return listOf(kind, value)
+    if (kind == 4 && value is TimeValue && value.seconds in OLDEST_SECOND..LATEST_SECOND && value.nanoseconds in 0..MAX_NANOSECOND.toInt()) {
+        return listOf(kind, value.seconds, value.nanoseconds)
+    }
+    if (kind == 5 && value is ByteArray) return listOf(kind, value)
+    throw IllegalArgumentException("typed value does not match its kind and range")
+}
+
+/** Returns the registry code of the term's storage form (1 IRI, 2 literal, 3 blank, 4 triple, 5 referenced literal, 6 typed value, 7 referenced value). */
+fun termKind(term: WireTerm): Int =
+    when (term) {
+        is IriTerm -> 1
+        is LiteralTerm -> if (term.lexical is InlineText) 2 else 5
+        is BlankTerm -> 3
+        is TripleTerm -> 4
+        is TypedValueTerm -> if (term.value is TypedValue) 6 else 7
+    }
+
+private fun checkedId(value: Int) {
+    require(value >= 0) { "term field must be a uint" }
+}
+
+private fun encodeFront(texts: List<ByteArray>, restart: ULong): List<Any> {
+    val prefixes = ArrayList<Int>()
+    val suffixes = ArrayList<ByteArray>()
+    var previous = ByteArray(0)
+    for ((index, text) in texts.withIndex()) {
+        try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(text))
+        } catch (error: CharacterCodingException) {
+            throw IllegalArgumentException("front-coded text must be UTF-8", error)
+        }
+        var prefix = 0
+        if (index.toULong() % restart != 0uL) {
+            while (prefix < minOf(previous.size, text.size) && previous[prefix] == text[prefix]) prefix++
+        }
+        prefixes.add(prefix)
+        suffixes.add(text.copyOfRange(prefix, text.size))
+        previous = text
+    }
+    return listOf(prefixes, suffixes.map { it.size }, suffixes.fold(ByteArray(0)) { all, part -> all + part })
+}
+
+private fun referenceFields(refs: List<ValueReference>): List<Any> {
+    for (ref in refs) require(ref.digest.size == 32) { "value reference requires a 32-byte digest" }
+    return listOf(refs.map { it.digest }, refs.map { it.length })
+}
+
+private fun encodeForms(terms: List<LiteralTerm>, base: ULong, languages: MutableMap<String, Int>): List<Any> {
+    val forms = ArrayList<Int>()
+    val datatypes = ArrayList<Int>()
+    val indexes = ArrayList<Int>()
+    for ((position, term) in terms.withIndex()) {
+        val termId = base + position.toULong()
+        val datatype = term.datatype
+        if (datatype != null) {
+            checkedId(datatype)
+            require(term.language == null && term.direction == null && datatype.toULong() < termId) {
+                "a typed literal requires an earlier datatype ID"
+            }
+            forms.add(1)
+            datatypes.add(datatype)
+        } else {
+            val language = requireNotNull(term.language) { "a language literal requires a language and an optional direction" }
+            forms.add(
+                when (term.direction) {
+                    null -> 2
+                    Direction.LTR -> 3
+                    Direction.RTL -> 4
+                },
+            )
+            indexes.add(languages.getOrPut(language) { languages.size })
+        }
+    }
+    return listOf(forms, datatypes, indexes)
+}
+
+private fun encodeBlock(
+    kind: Int,
+    terms: List<WireTerm>,
+    base: ULong,
+    restart: ULong,
+    languages: MutableMap<String, Int>,
+): List<Any> {
+    when (kind) {
+        1 -> return listOf(kind) + encodeFront(terms.filterIsInstance<IriTerm>().map { it.text }, restart)
+        2, 5 -> {
+            val literals = terms.filterIsInstance<LiteralTerm>()
+            val encoded =
+                if (kind == 2) {
+                    encodeFront(literals.map { (it.lexical as InlineText).bytes }, restart)
+                } else {
+                    referenceFields(literals.map { it.lexical as ValueReference })
+                }
+            return listOf(kind) + encoded + encodeForms(literals, base, languages)
+        }
+        3 -> return listOf(kind, terms.filterIsInstance<BlankTerm>().map { it.label })
+        4 -> {
+            val triples = terms.filterIsInstance<TripleTerm>()
+            for ((position, triple) in triples.withIndex()) {
+                val termId = base + position.toULong()
+                for (component in listOf(triple.subject, triple.predicate, triple.obj)) {
+                    checkedId(component)
+                    require(component.toULong() < termId) { "triple components must refer to earlier IDs" }
+                }
+            }
+            return listOf(kind, triples.map { it.subject }, triples.map { it.predicate }, triples.map { it.obj })
+        }
+    }
+    val values = terms.filterIsInstance<TypedValueTerm>().map { it.value }
+    if (kind == 6) return listOf(kind, values.filterIsInstance<TypedValue>().map { valueRecord(it) })
+    return listOf(kind) + referenceFields(values.filterIsInstance<ValueReference>())
+}
+
+/** A terms content record and its payload. */
+class EncodedTerms(val content: List<Any>, val payload: ByteArray)
+
+/** Returns a terms content record and payload in arrival order. Supply the earlier datatype and triple IDs from the same segment. */
+fun encodeTerms(terms: List<WireTerm>, idBase: ULong = 0uL, restartGroup: ULong = 64uL): EncodedTerms =
+    encodeTermsRecord(terms, idBase, restartGroup, canonical = false)
+
+/** Returns a terms content record and payload that declare canonical order when `canonical`; the caller supplies dictionary order. */
+fun encodeTermsRecord(terms: List<WireTerm>, idBase: ULong, restartGroup: ULong, canonical: Boolean): EncodedTerms {
+    require(terms.isNotEmpty() && restartGroup != 0uL && idBase.toBig().add(BigInteger.valueOf(terms.size.toLong())) <= RANGE_LIMIT) {
+        "terms require a positive restart group and uint IDs"
+    }
+    val runs = ArrayList<Any>()
+    val blocks = ArrayList<Any>()
+    val languages = LinkedHashMap<String, Int>()
+    var base = idBase
+    var start = 0
+    while (start < terms.size) {
+        val kind = termKind(terms[start])
+        var end = start
+        while (end < terms.size && termKind(terms[end]) == kind) end++
+        val run = terms.subList(start, end)
+        runs.add(listOf(kind, run.size))
+        blocks.add(encodeBlock(kind, run, base, restartGroup, languages))
+        base += run.size.toULong()
+        start = end
+    }
+    return EncodedTerms(
+        listOf(idBase, runs, if (canonical) 1 else 2, restartGroup),
+        CborOut.encode(listOf(blocks, languages.keys.toList())),
+    )
+}

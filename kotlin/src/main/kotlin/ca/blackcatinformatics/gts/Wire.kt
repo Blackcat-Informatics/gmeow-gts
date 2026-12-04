@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts
 
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import org.bouncycastle.crypto.digests.Blake3Digest
 
@@ -11,10 +12,37 @@ const val SELF_DESCRIBE_TAG: Long = 55799L
 const val MAGIC = "GTS1"
 const val VERSION = 1
 
-data class ByteString(val bytes: ByteArray) {
-    override fun equals(other: Any?): Boolean = other is ByteString && bytes.contentEquals(other.bytes)
+/** An octet string whose backing bytes can span several verified units. */
+class ByteString private constructor(private val source: WireBytes, initial: ByteArray?) {
+    constructor(bytes: ByteArray) : this(WireBytes.of(bytes), bytes)
+    constructor(view: WireBytes) : this(view, null)
 
-    override fun hashCode(): Int = bytes.contentHashCode()
+    private var contiguous: ByteArray? = initial
+    private var currentView = source
+    val view: WireBytes get() = currentView
+
+    /** The array representation of a bounded field. It keeps the original array for array-backed values. */
+    val bytes: ByteArray get() = contiguous ?: source.toByteArray().also {
+        contiguous = it
+        currentView = WireBytes.of(it)
+    }
+
+    fun copy(bytes: ByteArray = this.bytes): ByteString = ByteString(bytes)
+
+    operator fun component1(): ByteArray = bytes
+
+    override fun equals(other: Any?): Boolean =
+        this === other || other is ByteString && source.size == other.source.size && view.compareTo(other.view) == 0
+
+    override fun hashCode(): Int {
+        val array = contiguous
+        if (array != null) return array.contentHashCode()
+        var hash = 1
+        source.forEachChunk(0, source.size) { part, at, count ->
+            for (i in at until at + count) hash = 31 * hash + part[i]
+        }
+        return hash
+    }
 
     override fun toString(): String = "h'${hex(bytes)}'"
 }
@@ -70,13 +98,21 @@ fun encode(value: CborValue): ByteArray {
     return out.toByteArray()
 }
 
-fun blake3_256(data: ByteArray): ByteArray {
+private fun blake3WrittenBy(write: (OutputStream) -> Unit): ByteArray {
     val digest = Blake3Digest(256)
-    digest.update(data, 0, data.size)
-    val out = ByteArray(32)
-    digest.doFinal(out, 0)
-    return out
+    val stream = object : OutputStream() {
+        override fun write(value: Int) = digest.update(value.toByte())
+        override fun write(bytes: ByteArray, offset: Int, length: Int) = digest.update(bytes, offset, length)
+    }
+    write(stream)
+    return ByteArray(32).also { digest.doFinal(it, 0) }
 }
+
+fun blake3_256(data: ByteArray): ByteArray = blake3WrittenBy { it.write(data) }
+
+internal fun digestStr(data: WireBytes): String = "blake3:" + hex(blake3WrittenBy { out ->
+    data.forEachChunk(0, data.size, out::write)
+})
 
 fun hex(data: ByteArray): String = data.joinToString(separator = "") { "%02x".format(it.toInt() and 0xff) }
 
@@ -102,16 +138,17 @@ private fun hashExcluding(map: CborMap, excluded: Set<String>): ByteArray {
             key is CborText && key.value in excluded
         },
     )
-    return blake3_256(encode(filtered))
+    return blake3WrittenBy { encodeInto(it, filtered) }
 }
 
-internal fun encodeInto(out: ByteArrayOutputStream, value: CborValue) {
+internal fun encodeInto(out: OutputStream, value: CborValue) {
     when (value) {
         is CborUInt -> encodeMajor(out, 0, value.value)
         is CborNInt -> encodeMajor(out, 1, -1L - value.value)
         is CborBytes -> {
-            encodeMajor(out, 2, value.value.bytes.size.toLong())
-            out.write(value.value.bytes)
+            val bytes = value.value.view
+            encodeMajor(out, 2, bytes.size)
+            bytes.forEachChunk(0, bytes.size, out::write)
         }
         is CborText -> {
             val encoded = value.value.toByteArray(StandardCharsets.UTF_8)
@@ -125,12 +162,12 @@ internal fun encodeInto(out: ByteArrayOutputStream, value: CborValue) {
         is CborMap -> {
             val encoded = value.value.map { (key, entryValue) ->
                 val keyBytes = encode(key)
-                EncodedMapEntry(keyBytes, encode(entryValue))
+                EncodedMapEntry(keyBytes, entryValue)
             }.sortedWith { a, b -> compareCborKeys(a.key, b.key) }
             encodeMajor(out, 5, encoded.size.toLong())
             encoded.forEach {
                 out.write(it.key)
-                out.write(it.value)
+                encodeInto(out, it.value)
             }
         }
         is CborTag -> {
@@ -155,7 +192,7 @@ internal fun encodeInto(out: ByteArrayOutputStream, value: CborValue) {
     }
 }
 
-private data class EncodedMapEntry(val key: ByteArray, val value: ByteArray)
+private data class EncodedMapEntry(val key: ByteArray, val value: CborValue)
 
 private fun compareCborKeys(a: ByteArray, b: ByteArray): Int {
     val minLen = minOf(a.size, b.size)
@@ -166,12 +203,12 @@ private fun compareCborKeys(a: ByteArray, b: ByteArray): Int {
     return a.size - b.size
 }
 
-private fun encodeMajor(out: ByteArrayOutputStream, major: Int, value: Long) {
+private fun encodeMajor(out: OutputStream, major: Int, value: Long) {
     require(value >= 0) { "negative CBOR length" }
     encodeUnsignedHead(out, major, value.toULong())
 }
 
-internal fun encodeUnsignedHead(out: ByteArrayOutputStream, major: Int, value: ULong) {
+internal fun encodeUnsignedHead(out: OutputStream, major: Int, value: ULong) {
     val prefix = major shl 5
     when {
         value <= 23uL -> out.write(prefix or value.toInt())
@@ -197,41 +234,46 @@ internal fun encodeUnsignedHead(out: ByteArrayOutputStream, major: Int, value: U
 
 fun iterItems(data: ByteArray): Pair<List<CborItem>, Int> {
     val out = mutableListOf<CborItem>()
-    var offset = 0
-    while (offset < data.size) {
-        val start = offset
-        val length =
-            try {
-                cborItemLength(data, offset)
-            } catch (_: RuntimeException) {
-                return out to start
-            }
-        val decoder = CborDecoder(data, start, start + length)
-        val item =
-            try {
-                decoder.decode()
-            } catch (_: RuntimeException) {
-                return out to start
-            }
-        out += CborItem(start, item)
-        offset += length
+    val torn = visitItems(WireBytes.of(data), copyBytes = true) { offset, item ->
+        out += CborItem(offset.toInt(), item)
+        true
     }
-    return out to -1
+    return out to torn.toInt()
 }
 
-fun decode(data: ByteArray): CborValue {
-    val decoder = CborDecoder(data, 0, data.size)
+/** Delimits items at logical byte offsets. Returning false from the visitor ends the walk. */
+internal fun visitItems(data: WireBytes, copyBytes: Boolean, visit: (Long, CborValue) -> Boolean): Long {
+    var offset = 0L
+    while (offset < data.size) {
+        val length: Long
+        val item = try {
+            length = cborItemLength(data, offset)
+            CborDecoder(data, offset, offset + length, copyBytes).decode()
+        } catch (_: CborDecodeException) {
+            return offset
+        }
+        if (!visit(offset, item)) break
+        offset += length
+    }
+    return -1L
+}
+
+fun decode(data: ByteArray): CborValue = decode(WireBytes.of(data), copyBytes = true)
+
+internal fun decode(data: WireBytes, copyBytes: Boolean = false): CborValue {
+    val decoder = CborDecoder(data, 0L, data.size, copyBytes)
     val value = decoder.decode()
-    if (decoder.position != data.size) throw CborDecodeException("trailing CBOR bytes")
+    if (decoder.position != data.size.toLong()) throw CborDecodeException("trailing CBOR bytes")
     return value
 }
 
 private class CborDecoder(
-    private val data: ByteArray,
-    start: Int,
-    private val end: Int,
+    private val data: WireBytes,
+    start: Long,
+    private val end: Long,
+    private val copyBytes: Boolean,
 ) {
-    var position: Int = start
+    var position: Long = start
         private set
 
     fun decode(): CborValue {
@@ -242,8 +284,11 @@ private class CborDecoder(
         return when (major) {
             0 -> CborUInt(readArgument(info))
             1 -> CborNInt(-1L - readArgument(info))
-            2 -> CborBytes(ByteString(readDefiniteBytes(info)))
-            3 -> CborText(readDefiniteBytes(info).toString(StandardCharsets.UTF_8))
+            2 -> {
+                val bytes = readDefiniteBytes(info)
+                CborBytes(if (copyBytes) ByteString(bytes.toByteArray()) else ByteString(bytes))
+            }
+            3 -> CborText(readDefiniteBytes(info).toByteArray().toString(StandardCharsets.UTF_8))
             4 -> {
                 val n = readArgument(info).toIntExact()
                 CborArray((0 until n).map { decode() })
@@ -274,11 +319,11 @@ private class CborDecoder(
             else -> throw CborDecodeException("unsupported CBOR simple value $info")
         }
 
-    private fun readDefiniteBytes(info: Int): ByteArray {
+    private fun readDefiniteBytes(info: Int): WireBytes {
         if (info == 31) throw CborDecodeException("indefinite strings are not supported")
-        val n = readArgument(info).toIntExact()
-        if (position + n > end) throw CborDecodeException("unexpected EOF")
-        val out = data.copyOfRange(position, position + n)
+        val n = readArgument(info)
+        if (n < 0 || n > end - position) throw CborDecodeException("unexpected EOF")
+        val out = data.slice(position, position + n)
         position += n
         return out
     }
@@ -312,7 +357,7 @@ private fun Long.toIntExact(): Int {
     return toInt()
 }
 
-private fun cborItemLength(data: ByteArray, offset: Int): Int {
+private fun cborItemLength(data: WireBytes, offset: Long): Long {
     if (offset >= data.size) throw CborDecodeException("EOF")
     val start = offset
     var pos = offset
@@ -339,12 +384,15 @@ private fun cborItemLength(data: ByteArray, offset: Int): Int {
         when (major) {
             0, 1, 7 -> complete()
             2, 3 -> {
-                if (data.size - pos < length.first) throw CborDecodeException("unexpected EOF")
-                pos += length.first.toIntExact()
+                if (length.first < 0 || data.size - pos < length.first) throw CborDecodeException("unexpected EOF")
+                pos += length.first
                 complete()
             }
-            4 -> if (length.first == 0L) complete() else stack.addLast(length.first)
-            5 -> if (length.first == 0L) complete() else stack.addLast(length.first * 2)
+            4, 5 -> {
+                val fields = if (major == 5) 2 else 1
+                if (length.first < 0 || length.first > (data.size - pos) / fields) throw CborDecodeException("unexpected EOF")
+                if (length.first == 0L) complete() else stack.addLast(length.first * fields)
+            }
             6 -> stack.addLast(1)
             else -> throw CborDecodeException("unsupported CBOR major type $major")
         }
@@ -352,7 +400,7 @@ private fun cborItemLength(data: ByteArray, offset: Int): Int {
     }
 }
 
-private fun readLengthForScan(data: ByteArray, offset: Int, info: Int): Pair<Long, Int> =
+private fun readLengthForScan(data: WireBytes, offset: Long, info: Int): Pair<Long, Int> =
     when {
         info <= 23 -> info.toLong() to 0
         info == 24 -> {
