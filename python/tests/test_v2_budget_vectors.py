@@ -24,6 +24,7 @@ import cbor2
 import pytest
 
 import gts.v2.content as content_module
+import gts.v2.payload as payload_module
 import gts.v2.sealed as sealed_module
 import gts.v2.signatures as signatures_module
 from gts.v2._conversion_output import ConversionCapacity
@@ -825,20 +826,26 @@ def test_sealed_ciphertext_and_inner_payload_have_separate_capacity_steps(
         assert [(d.stage, d.units) for d in budget.ledger if d.stage in (1, 2)] == opens
 
 
-def test_whole_prefix_charges_all_ciphertexts_before_either_inner() -> None:
+@pytest.mark.parametrize("access", [Access.WHOLE, Access.FORWARD])
+def test_two_segments_charge_the_decoded_allowance_in_access_order(
+    access: Access,
+) -> None:
     case = _case_of("read__budget__sealed-example", "credit-840")
     raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
     end = item_end(raw, item_end(raw, item_end(raw)))
     data = raw[:end] * 2
-    for limit, spent, refused in (
-        (2845, 2802, {0, 1}),
-        (2846, 2846, {1}),
-        (2890, 2890, set()),
+    for limit, spent, refused, opens in (
+        (2802, 2802, {0, 1}, 2) if access is Access.WHOLE else (2802, 2734, {1}, 1),
+        (2845, 2802, {0, 1}, 2) if access is Access.WHOLE else (2845, 2734, {1}, 1),
+        (2846, 2846, {1}, 2),
+        (2890, 2890, set(), 2),
     ):
+        budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
         result = read_content(
             data,
-            ContentCapacity(access=Access.WHOLE, decoded_bytes_per_read=limit),
+            ContentCapacity(access=access, decoded_bytes_per_read=limit),
             sealing_input=_sealing(case),
+            budget=budget,
         )
         assert isinstance(result, ContentRead)
         assert result.wire.payload_budget.decoded_total == spent
@@ -847,6 +854,103 @@ def test_whole_prefix_charges_all_ciphertexts_before_either_inner() -> None:
             for ordinal in (0, 1)
             if result.opaque_reasons.get((ordinal, 2)) == "exceeds_capacity"
         } == refused
+        assert budget.ledger is not None
+        assert [e.stage for e in budget.ledger if e.stage in (1, 2)] == [1, 2] * opens
+
+
+def test_forward_listing_preserves_the_first_opened_inner_at_a_later_cutoff() -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    end = item_end(raw, item_end(raw, item_end(raw)))
+    data = raw[:end] * 2
+    for declared_end in (False, True):
+        points = [
+            stream_point(
+                data,
+                at,
+                end=declared_end,
+                capacity=ContentCapacity(
+                    access=Access.FORWARD, decoded_bytes_per_read=2802
+                ),
+                declaration=ReadDeclaration(),
+                sealing_input=_sealing(case),
+            )
+            for at in (end, len(data))
+        ]
+        first, second = points
+        assert isinstance(first, StreamPoint) and isinstance(second, StreamPoint)
+        assert len(first.listing) == 3 and len(second.listing) == 5
+        assert second.listing[: len(first.listing)] == first.listing
+
+
+@pytest.mark.parametrize(
+    ("source", "capacity", "per_frame", "count"),
+    [
+        ("zstd-ok", 1701, UINT_MAX, 1745),
+        ("nesting-payload.compressed-1024-accepted", 1444, 1400, 6032),
+    ],
+)
+def test_refused_forward_payload_never_enters_the_decoder(
+    source: str,
+    capacity: int,
+    per_frame: int,
+    count: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    end = item_end(raw, item_end(raw, item_end(raw)))
+    following = (_CORPUS / "P1" / (source + ".bin")).read_bytes()
+
+    def forbidden() -> None:
+        pytest.fail("a refused wire payload entered the Zstandard decoder")
+
+    monkeypatch.setattr(payload_module.zstandard, "ZstdDecompressor", forbidden)
+    result = read_content(
+        raw[:end] + following,
+        ContentCapacity(
+            access=Access.FORWARD,
+            decoded_bytes_per_frame=per_frame,
+            decoded_bytes_per_read=capacity,
+        ),
+        sealing_input=_sealing(case),
+    )
+    assert isinstance(result, ContentRead)
+    check = result.wire.segments[1].frames[0].payload
+    assert (check.state, check.reason, check.count) == (
+        "unchecked",
+        "total_decoded",
+        count,
+    )
+
+
+def test_forward_resync_uses_the_decided_inner_allowance() -> None:
+    from gts.v2.header import Header
+    from gts.v2.resync import ResyncRefusal, encode_resync
+
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    end = item_end(raw, item_end(raw, item_end(raw)))
+    damaged = raw[:end] + b"\xff"
+    data = damaged + encode_resync(Header(), offset=len(damaged))
+    for limit in (5540, 5541):
+        budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+        result = read_content(
+            data,
+            ContentCapacity(access=Access.FORWARD, decoded_bytes_per_read=limit),
+            sealing_input=_sealing(case),
+            budget=budget,
+        )
+        assert isinstance(result, ContentRead)
+        if limit == 5540:
+            assert len(result.wire.segments) == 1
+            assert result.wire.segments[0].resync_refusals == (
+                ResyncRefusal(len(damaged), 5541),
+            )
+        else:
+            assert result.wire.segments[1].opener.item.offset == len(damaged)
+        assert budget.ledger is not None
+        assert [d.stage for d in budget.ledger if d.stage != 9] == [1, 2]
 
 
 def test_reexposing_a_sealed_frame_reuses_its_unwrap_and_opening() -> None:

@@ -317,6 +317,8 @@ class ResyncScanner:
         probe = copy(self)
         probe.through = through
         probe._budget = copy(self._budget)
+        probe._budget.trace = None
+        probe._budget.defer = False
         return probe, probe._budget
 
     def _scan(

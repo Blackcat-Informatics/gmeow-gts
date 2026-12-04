@@ -44,7 +44,7 @@ from .items import (
 )
 from .link import FrameLink, _inspect_frame_link, check_frame_link
 from .parity import ParityCandidate, ParityRefusal, RecoveryResult, _ParityScanner
-from .payload import PayloadBudget, PayloadCheck
+from .payload import PayloadBudget, PayloadCheck, WireDebits
 from .resync import (
     RESYNC_MAX,
     RESYNC_PATTERN,
@@ -116,6 +116,7 @@ class WireFrame:
     signature_at_witness: bool = False
     # The prefix's link before the next physical item completed.
     unwitnessed_link: FrameLink | None = None
+    wire_slot: int = 0
 
 
 def _read_signatures(
@@ -162,6 +163,7 @@ class WireSegment:
     parity: SegmentParity = SegmentParity()
     # Source offset and already required subjects of a frame displaced by recovery.
     displaced_signatures: tuple[int, tuple[bytes, ...]] | None = None
+    end_slot: int = 0
 
 
 class _ProjectionCursors:
@@ -248,18 +250,29 @@ class RecoveryPrefix:
     origin: tuple[int, int]
     step: RecoveryStep | None = None
 
+    def with_committed_inner(self, requested: int) -> RecoveryPrefix | None:
+        if not requested:
+            return self
+        scanner, budget = self.scanner.fork(self.boundary)
+        additional = requested - budget.inner_requested
+        if additional > 0 and budget.charge_inner(additional) is not None:
+            return None
+        return replace(self, scanner=scanner)
+
     def read(
         self,
         data: bytes,
         *,
         through: int | None = None,
         cursors: _ProjectionCursors | None = None,
+        structure_only: bool = False,
     ) -> WireRead:
         walk = copy(self.walk)
         end = self.boundary if through is None else through
         walk._input = memoryview(data)[:end]
         walk._held = deque()
         scanner, budget = self.scanner.fork(end)
+        budget.defer = structure_only
         return _read_segments(
             data,
             walk,
@@ -299,6 +312,7 @@ class WireRead:
     # Lookahead delimited while deciding a rejected first item.
     initial_scan: tuple[_Boundary, ...] = ()
     recovery_prefixes: tuple[RecoveryPrefix, ...] = ()
+    end_declared: bool = True
 
 
 @dataclass(slots=True)
@@ -453,6 +467,8 @@ class _ItemWalk:
         self.project_registry: int | None = None
         self.recovery_lookahead = 0
         self.origin = (0, 0)
+        self.prior_seal = False
+        self.trace: WireDebits | None = None
 
     @property
     def item_limit_reached(self) -> bool:
@@ -560,6 +576,7 @@ class _ItemWalk:
         branch._offset = candidate.next_offset
         branch._held = deque()
         branch.project_registry = None
+        branch.trace = None
         branch.recovery_prefixes = []
         branch.undecided_run_from = None
         return RecoveryPrefix(
@@ -641,7 +658,7 @@ class _ItemWalk:
                 self._resume_prefix(ends[i], count + i, candidate, probe, registry, cap)
                 for i, candidate, probe in items
             ]
-            if _record_shared_path(
+            if not self.prior_seal and _record_shared_path(
                 members, self.recovery_prefixes, self._data, ends[1]
             ):
                 continue
@@ -759,7 +776,7 @@ def _record_shared_path(
     # Original counts increase as more outer items are held.
     negative_room = [-room for room in remaining]
     cursors = _ProjectionCursors(ends, remaining, first.walk._count)
-    template = first.read(data, through=ends[-1], cursors=cursors)
+    template = first.read(data, through=ends[-1], cursors=cursors, structure_only=True)
     if not cursors.stable:
         return False
     batches: dict[int, list[tuple[int, int, bool]]] = {
@@ -969,6 +986,7 @@ def _read_frame(
         payload,
         detached=not fields.transparent and predecessor != segment.head,
         sealed_key_index=key_index,
+        wire_slot=budget.slot,
     )
     return frame, without_witness
 
@@ -1007,6 +1025,7 @@ def read_wire(
     parity_recovery: bool = True,
     end_declared: bool = True,
     pending_signatures: bool = False,
+    wire_debits: WireDebits | None = None,
 ) -> WireRead:
     """Walk GTS v2 bytes and check openers, links, payloads and closing claims.
 
@@ -1049,8 +1068,11 @@ def read_wire(
         kept_prefix=None if parity_recovery else stored_bytes_per_frame + RESYNC_MAX,
         end_declared=end_declared,
     )
+    budget.defer = bool(wire_debits and wire_debits.correction)
+    walk.trace = wire_debits
     if pending_signatures and not parity_recovery:
         walk.project_registry = registry_version
+        walk.prior_seal = bool(wire_debits and wire_debits.correction)
     scanner = ResyncScanner(data, budget)
     opening = _open_input(data, walk, scanner, first_and_second=first_and_second)
     return _read_segments(
@@ -1096,6 +1118,7 @@ def _read_segments(
     repairs: list[_Patch] = []
 
     def record_segment(complete: WireSegment) -> None:
+        complete = replace(complete, end_slot=budget.slot)
         if crypto_projection:
             segments.append(complete)
             return
@@ -1147,6 +1170,15 @@ def _read_segments(
                         segment.predecessor,
                         known,
                     )
+                    if (
+                        frame.frame_type == _SEALED
+                        and walk.trace is not None
+                        and budget.trace is None
+                        and not budget.total_refused
+                    ):
+                        walk.trace.initial = copy(budget)
+                        budget.trace = walk.trace
+                        budget.defer = True
                     if crypto_projection and frame.link.state == "healed":
                         frame = replace(frame, unwitnessed_link=without_witness)
                     if cursors is not None and (
@@ -1304,6 +1336,7 @@ def _read_segments(
             segment.items.append(item)
             if frame is not None:
                 segment.add_frame(frame, without_witness)
+                walk.prior_seal |= frame.frame_type == _SEALED
         previous = boundary
     else:
         segment.settle_witness(kept=True)
@@ -1327,4 +1360,5 @@ def _read_segments(
         item_limit_reached=walk.item_limit_reached,
         undecided_run_from=walk.undecided_run_from,
         recovery_prefixes=tuple(walk.recovery_prefixes),
+        end_declared=walk._end_declared,
     )

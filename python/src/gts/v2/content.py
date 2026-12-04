@@ -14,6 +14,7 @@ from ._decode import WireError, _Decoder
 from ._fold_record_lines import record_bodies
 from ._labelling_result import ComponentStatistics, InputStatistics
 from ._labelling_structure import Diagnostic
+from ._parity_verify import check_parity
 from ._read_coverage import SegmentCoverage, file_coverage
 from ._replay import ReplayCache
 from ._stream_profile import STREAM_PROFILE
@@ -79,7 +80,7 @@ from .index_claims import IndexStatistics
 from .lineage import SegmentLineage, check_lineages
 from .lines import LineFold, LineResult
 from .pack import MemberKind, PackMember
-from .payload import PayloadCheck
+from .payload import PayloadBudget, PayloadCheck, WireCorrection, WireDebits
 from .range import RangeAccumulator
 from .reader import (
     RecoveryPath,
@@ -652,6 +653,7 @@ def _read_segment_content(
     after_frame: Callable[[WireFrame], None] | None = None,
     pending_check: Callable[[WireFrame | None, int, bytes], None] | None = None,
     advance_projections: Callable[[int, int, int], None] | None = None,
+    prepare: Callable[[int], WireSegment] | None = None,
 ) -> _SegmentContent:
     opener = segment.opener.value
     assert not isinstance(opener, WireError) and opener.identifier is not None
@@ -704,7 +706,32 @@ def _read_segment_content(
         # Forward R20 still observes every wire frame, including after a content stop.
         ordinary = 0
         waiting: WireFrame | None = None
-        for at, listed in enumerate(segment.frames):
+        nonlocal segment, doubt_at, sealed_segment
+        at = -1
+        while True:
+            at += 1
+            if prepare is not None:
+                latest = prepare(at)
+                if latest is not segment:
+                    segment = latest
+                    opened.refresh(segment)
+                    doubt_at = next(
+                        (
+                            p
+                            for p, item in enumerate(segment.items)
+                            if item.kind in ("opaque", "damaged_region")
+                        ),
+                        len(segment.items),
+                    )
+                    sealed_segment = registry >= 2 and any(
+                        f.frame_type in (_KEYS_FRAME, _SEALED_FRAME)
+                        for f in segment.frames
+                    )
+            if at >= len(segment.frames):
+                break
+            listed = segment.frames[at]
+            if listed.payload.pending is not None:
+                listed = replace(listed, payload=listed.payload.finish())
             item = segment.items[listed.position]
             offset = item.offset
             if advance_projections is not None:
@@ -1825,7 +1852,19 @@ class _AdmittedRead:
     registry_version: int
     stream_checks: int = 0
 
-    def wire(self, data: bytes, *, end_declared: bool = True) -> WireRead:
+    def wire(
+        self,
+        data: bytes,
+        *,
+        end_declared: bool = True,
+        correction: WireCorrection | None = None,
+    ) -> WireRead:
+        trace = (
+            WireDebits(correction)
+            if self.capacity.access is Access.FORWARD
+            and (self.sealing.segment_keys or self.sealing.recipient_seeds)
+            else None
+        )
         return read_wire(
             data,
             items_per_read=self.capacity.items_per_read,
@@ -1836,6 +1875,7 @@ class _AdmittedRead:
             registry_version=self.registry_version,
             parity_recovery=self.capacity.access is Access.WHOLE,
             end_declared=end_declared,
+            wire_debits=trace,
             pending_signatures=self.capacity.access is Access.FORWARD
             and bool(
                 self.verifier.held_keys
@@ -1892,6 +1932,40 @@ def _admit_read(
     )
 
 
+class _ChangedWireCharge(Exception):
+    """The first R7 or candidate charge affected by an earlier decided inner."""
+
+
+class _ForwardDecoded:
+    def __init__(self, trace: WireDebits) -> None:
+        assert trace.initial is not None
+        self.budget = copy(trace.initial)
+        self.original = trace.initial
+        self.trace = trace
+        self.at = 0
+        self.correction: WireCorrection | None = None
+
+    def advance(self, through: int) -> None:
+        if self.correction is not None:
+            return
+        while self.at < through:
+            length = self.trace.charges[self.at]
+            before_refused = self.budget.total_refused
+            before_decoded = self.budget.decoded_total
+            if self.at in self.trace.per_frame:
+                actual = self.budget.charge_decoded(length) if before_refused else None
+                expected = None
+            else:
+                actual = self.budget.charge_decoded(length)
+                expected = self.original.charge_decoded(length)
+            if actual != expected:
+                self.correction = WireCorrection(
+                    self.at, before_decoded, before_refused, self.budget.inner_requested
+                )
+                raise _ChangedWireCharge
+            self.at += 1
+
+
 @dataclass(frozen=True, slots=True)
 class _RecoveryBaseline:
     formed: FormedBudget
@@ -1918,14 +1992,24 @@ class _RecoveryWork:
         wire: WireRead,
         failed_openings: dict[bytes, int],
         formed: FormedBudget | None = None,
+        primary: PayloadBudget | None = None,
+        completed: set[tuple[int, int]] | None = None,
+        ranges: Iterable[tuple[int, int]] = (),
     ) -> None:
         self.data = data
         self.admitted = admitted
         self.failed_openings = failed_openings
-        self.prefixes = sorted(wire.recovery_prefixes, key=lambda p: p.boundary)
+        self.prefixes = sorted(
+            (
+                p
+                for p in wire.recovery_prefixes
+                if not completed or (p.boundary, p.opener.offset) not in completed
+            ),
+            key=lambda p: p.boundary,
+        )
         self.next = 0
         self.formed = formed or FormedBudget(admitted.capacity.formed_bytes_per_read)
-        self.primary_payloads = wire.payload_budget
+        self.primary_payloads = primary or wire.payload_budget
         self.ordinal = 0
         self.uses = Counter(p.origin for p in self.prefixes)
         self.origins = iter(sorted(self.uses))
@@ -1934,7 +2018,7 @@ class _RecoveryWork:
         self.exposures: dict[int, list[int]] = {}
         self.path_openings: dict[RecoveryPath, _PathOpeningState] = {}
         self.walked_exposures: set[int] = set()
-        primary = sorted({s.opener.item.offset for s in wire.segments})
+        primary_openers = sorted({s.opener.item.offset for s in wire.segments})
         for prefix in self.prefixes:
             offsets = {prefix.opener.offset}
             if prefix.step is not None:
@@ -1942,23 +2026,52 @@ class _RecoveryWork:
                 offsets.update(
                     step.run.segments[i].opener.item.offset for i, _, _ in step.frames
                 )
-            elif bisect_right(primary, prefix.opener.offset) < bisect_left(
-                primary, prefix.boundary
+            elif bisect_right(primary_openers, prefix.opener.offset) < bisect_left(
+                primary_openers, prefix.boundary
             ):
                 # A second primary segment can begin within this exact scope.
                 # Discover its actual outer observation points without retaining
                 # a separate copy of every unresolved source projection.
                 offsets.update(
-                    s.opener.item.offset for s in prefix.read(data).segments if s.frames
+                    s.opener.item.offset
+                    for s in prefix.read(data, structure_only=True).segments
+                    if s.frames
                 )
             self.walked_exposures.update(offsets - {prefix.opener.offset})
             for offset in offsets:
                 self.exposures.setdefault(offset, []).append(prefix.boundary)
+        self.wire_slots: dict[tuple[int, int], int] = {}
+        if primary is not None:
+            groups: dict[int, list[tuple[int, int, int]]] = {}
+            for ordinal, segment in enumerate(wire.segments):
+                source = segment.opener.item.offset
+                if not segment.opener.scanned and source not in self.walked_exposures:
+                    continue
+                boundaries = self.exposures.get(source, [])
+                for at, frame in enumerate(segment.frames):
+                    last = (
+                        at + 1
+                        if frame.link.state == "healed" and at + 1 < len(segment.frames)
+                        else at
+                    )
+                    witness = segment.frames[last]
+                    end = segment.items[witness.position].end
+                    i = bisect_left(boundaries, end)
+                    if i < len(boundaries):
+                        groups.setdefault(boundaries[i], []).append(
+                            (ordinal, frame.position, witness.wire_slot)
+                        )
+            for group in groups.values():
+                through = max(slot for _, _, slot in group)
+                for ordinal, position, _ in group:
+                    self.wire_slots[ordinal, position] = through
         self.current_exposures: list[int] = []
         # Cache only operations from byte ranges seen in another projection.
         self.starts: list[int] = []
         self.ends: list[int] = []
-        for start, end in sorted((p.opener.offset, p.boundary) for p in self.prefixes):
+        windows = [(p.opener.offset, p.boundary) for p in self.prefixes]
+        windows.extend(ranges)
+        for start, end in sorted(windows):
             if self.ends and start <= self.ends[-1]:
                 self.ends[-1] = max(self.ends[-1], end)
             else:
@@ -1982,6 +2095,26 @@ class _RecoveryWork:
             tuple[int, int, bytes], tuple[SignatureOutcome, ...]
         ] = ReplayCache()
 
+    def corrected(self, wire: WireRead, ordinal: int) -> "_RecoveryWork":
+        completed = {(p.boundary, p.opener.offset) for p in self.prefixes[: self.next]}
+        remaining = _RecoveryWork(
+            self.data,
+            self.admitted,
+            wire,
+            self.failed_openings,
+            self.formed,
+            self.primary_payloads,
+            completed=completed,
+            ranges=zip(self.starts, self.ends, strict=True),
+        )
+        remaining.baselines.update(self.baselines)
+        remaining.outcomes = self.outcomes
+        remaining.sealing.openings = self.sealing.openings
+        remaining.sealing.resolutions = self.sealing.resolutions
+        if 0 <= ordinal < len(wire.segments):
+            remaining.select_segment(ordinal, wire.segments[ordinal])
+        return remaining
+
     def includes(self, offset: int) -> bool:
         index = bisect_right(self.starts, offset) - 1
         return index >= 0 and offset < self.ends[index]
@@ -2002,7 +2135,7 @@ class _RecoveryWork:
                 self.baselines[origin] = self.baseline()
             self.next_origin = next(self.origins, None)
 
-    def begin_segment(self, ordinal: int, segment: WireSegment) -> None:
+    def select_segment(self, ordinal: int, segment: WireSegment) -> None:
         self.ordinal = ordinal
         self.capture_through((ordinal, 0))
         self.following = self.future_openers[ordinal + 1]
@@ -2012,6 +2145,9 @@ class _RecoveryWork:
             if segment.opener.scanned or source in self.walked_exposures
             else []
         )
+
+    def begin_segment(self, ordinal: int, segment: WireSegment) -> None:
+        self.select_segment(ordinal, segment)
         if self.current_exposures:
             self.advance(self.current_exposures[0], segment.opener.item.offset)
 
@@ -2055,7 +2191,8 @@ class _RecoveryWork:
             if before is None:
                 before = self.baselines[prefix.origin] = self.baseline()
             if prefix.step is None:
-                self.observe(prefix.read(self.data), before)
+                if eligible := prefix.with_committed_inner(before.inner_requested):
+                    self.observe(eligible.read(self.data), before)
             else:
                 self.observe_step(prefix.step, before)
             self.uses[prefix.origin] -= 1
@@ -2088,6 +2225,11 @@ class _RecoveryWork:
                 frame = replace(frame, link=frame.unwitnessed_link)
             if registry < 2 or ordinal in state.stopped:
                 continue
+            if (
+                frame.frame_type in (_KEYS_FRAME, _SEALED_FRAME)
+                and frame.payload.pending is not None
+            ):
+                frame = replace(frame, payload=frame.payload.finish())
             opened = state.opened.get(ordinal)
             if opened is None:
                 opened = begin_opening(
@@ -2156,7 +2298,7 @@ class _RecoveryWork:
         before = before or self.baseline()
         formed = copy(before.formed)
         failed = before.failed_openings.copy()
-        payloads = scope.payload_budget.after_primary_inner(before.inner_requested)
+        payloads = scope.payload_budget
         readable = []
         for ordinal, segment in enumerate(scope.segments):
             opener = segment.opener.value
@@ -2201,6 +2343,19 @@ def _fold_content(
     wire: WireRead,
     arrival: ArrivalCollector | None = None,
 ) -> ContentRead:
+    trace = wire.payload_budget.trace
+    if trace is None:
+        return _fold_file(data, admitted, wire, arrival)
+    return _fold_file(data, admitted, wire, arrival, _ForwardDecoded(trace))
+
+
+def _fold_file(
+    data: bytes,
+    admitted: _AdmittedRead,
+    wire: WireRead,
+    arrival: ArrivalCollector | None,
+    timing: _ForwardDecoded | None = None,
+) -> ContentRead:
     capacity, budget = admitted.capacity, admitted.budget
     verifier, sealing = admitted.verifier, admitted.sealing
     holds_reference_encoder = admitted.holds_reference_encoder
@@ -2237,10 +2392,63 @@ def _fold_content(
     canonical_checks: dict[int, Callable[[], CanonicalResult]] = {}
 
     recovery = (
-        _RecoveryWork(data, admitted, wire, failed_openings, formed)
-        if wire.recovery_prefixes
+        _RecoveryWork(
+            data,
+            admitted,
+            wire,
+            failed_openings,
+            formed,
+            primary=timing.budget if timing else None,
+        )
+        if wire.recovery_prefixes or timing is not None
         else None
     )
+
+    definitive: dict[int, WireSegment] = {}
+
+    def advance_wire(slot: int, ordinal: int, processed: int) -> bool:
+        nonlocal wire, lineages, recovery
+        if timing is None:
+            return False
+        try:
+            timing.advance(slot)
+        except _ChangedWireCharge:
+            # The first changed refusal latches. Later wire decisions, including
+            # resync, are now definitive. Continue the active fold at this item.
+            previous = wire
+            wire = admitted.wire(
+                data, end_declared=wire.end_declared, correction=timing.correction
+            )
+            if 0 <= ordinal < len(wire.segments):
+                # R7 already checked the immutable records this fold consumed.
+                for old, new in zip(
+                    previous.segments[ordinal].frames[:processed],
+                    wire.segments[ordinal].frames,
+                    strict=False,
+                ):
+                    if new.payload.pending is not None:
+                        check = old.payload
+                        if check.pending is not None:
+                            assert check.pending.result is not None
+                            check = check.pending.result
+                        new.payload.pending.finish(check)
+            wire.payload_budget.trace = None
+            del timing.trace.charges[:]
+            lineages = check_lineages(wire.segments)
+            own_reports[ordinal + 1 :] = [None] * max(
+                0, len(wire.segments) - ordinal - 1
+            )
+            canonical_reports[ordinal + 1 :] = [NOT_CLAIMED] * max(
+                0, len(wire.segments) - ordinal - 1
+            )
+            if arrival is not None:
+                arrival.segments = wire.segments
+                arrival.item_limit_reached = wire.item_limit_reached
+                arrival.undecided_run_from = wire.undecided_run_from
+            if recovery is not None:
+                recovery = recovery.corrected(wire, ordinal)
+            return True
+        return False
 
     def signature_observer(
         ordinal: int, opener_id: bytes, segment_version: int
@@ -2249,12 +2457,12 @@ def _fold_content(
         Callable[[WireFrame], None],
         Callable[[WireFrame | None, int, bytes], None],
     ]:
-        segment = wire.segments[ordinal]
         valid_commits = valid_by_segment[ordinal]
         auth = SegmentAuthenticator(opener_id, verifier, budget)
         newer = segment_version > registry_version
 
         def observe(frame: WireFrame) -> None:
+            segment = wire.segments[ordinal]
             if forward:
                 budget.boundary()
             offset = segment.items[frame.position].offset
@@ -2286,6 +2494,7 @@ def _fold_content(
             )
 
         def pending_check(frame: WireFrame | None, offset: int, subject: bytes) -> None:
+            segment = wire.segments[ordinal]
             signatures = _read_signatures(
                 data,
                 offset,
@@ -2305,7 +2514,7 @@ def _fold_content(
 
     def close_segment(ordinal: int, auth: SegmentAuthenticator | None = None) -> None:
         nonlocal unfolded, unopened, unauthenticated
-        segment = wire.segments[ordinal]
+        segment = definitive.get(ordinal, wire.segments[ordinal])
         opener = segment.opener.value
         if isinstance(opener, WireError) or opener.identifier is None:
             authentication.append(
@@ -2380,7 +2589,9 @@ def _fold_content(
                 close_segment(ordinal)
         return file_coverage(wire, coverage_observations)
 
-    for ordinal, segment in enumerate(wire.segments):
+    def read_segment(ordinal: int) -> None:
+        nonlocal run_is_usable
+        segment = wire.segments[ordinal]
         if recovery is not None:
             recovery.begin_segment(ordinal, segment)
         segment_findings_at = len(findings)
@@ -2389,29 +2600,28 @@ def _fold_content(
             blob_segments.append(None)
             if forward:
                 close_segment(ordinal)
-            continue
-        last_commit, candidates, valid_commits = _commits(
-            segment,
-            ordinal,
-            opener.identifier,
-            capacity.stored_bytes_per_frame,
-            findings,
-        )
+            return
+        opener_id = opener.identifier
+
+        def wire_findings(
+            segment: WireSegment, notes: list[ContentFinding]
+        ) -> tuple[int, list[tuple[int, bytes]], set[int]]:
+            commits = _commits(
+                segment, ordinal, opener_id, capacity.stored_bytes_per_frame, notes
+            )
+            notes.extend(
+                ContentFinding(
+                    ordinal, n.position, n.code, n.reason, n.count, n.offset, n.length
+                )
+                for n in segment.parity.findings
+            )
+            return commits
+
+        last_commit, candidates, valid_commits = wire_findings(segment, findings)
+        wire_notes_end = len(findings)
         valid_by_segment[ordinal] = valid_commits
         if last_commit:
             last_commits[ordinal] = last_commit
-        findings.extend(
-            ContentFinding(
-                ordinal,
-                note.position,
-                note.code,
-                note.reason,
-                note.count,
-                note.offset,
-                note.length,
-            )
-            for note in segment.parity.findings
-        )
         forward_auth, on_frame, pending_check = (
             signature_observer(
                 ordinal,
@@ -2426,12 +2636,73 @@ def _fold_content(
             budget=budget,
             sealing=sealing,
             failed_openings=failed_openings,
-            payload_budget=wire.payload_budget,
+            payload_budget=timing.budget if timing is not None else wire.payload_budget,
             decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
             reader_registry=registry_version,
         )
         if recovery is not None:
             opened.replay = recovery.sealing
+
+        def prepare(at: int) -> WireSegment:
+            nonlocal segment, candidates, last_commit
+            assert timing is not None
+            if at < len(segment.frames):
+                listed = segment.frames[at]
+                through = at
+                if listed.link.state == "healed":
+                    through = min(at + 1, len(segment.frames) - 1)
+                slot = segment.frames[through].wire_slot
+                if listed.frame_type == _KEYS_FRAME and not listed.transparent:
+                    # Its table entry is decided by the next ordinary item.
+                    for i in range(at + 1, len(segment.frames)):
+                        following = segment.frames[i]
+                        if following.position != listed.position + i - at:
+                            break
+                        if not following.transparent:
+                            slot = max(slot, following.wire_slot)
+                            break
+                    else:
+                        slot = segment.end_slot
+                if recovery is not None:
+                    slot = max(
+                        slot, recovery.wire_slots.get((ordinal, listed.position), 0)
+                    )
+            else:
+                slot = segment.end_slot
+            if advance_wire(slot, ordinal, at):
+                segment = wire.segments[ordinal]
+                if recovery is not None:
+                    opened.replay = recovery.sealing
+                _, _, valid = wire_findings(segment, [])
+                valid_commits.clear()
+                valid_commits.update(valid)
+                return prepare(at)
+            if at >= len(segment.frames) and ordinal not in definitive:
+                frames = tuple(
+                    replace(frame, payload=frame.payload.finish())
+                    if frame.payload.pending is not None
+                    else frame
+                    for frame in segment.frames
+                )
+                segment = replace(segment, frames=frames)
+                parity, _ = check_parity(
+                    data, segment, timing.budget, allow_repair=False
+                )
+                segment = replace(segment, parity=parity)
+                definitive[ordinal] = segment
+                authoritative_notes: list[ContentFinding] = []
+                last_commit, candidates, valid = wire_findings(
+                    segment, authoritative_notes
+                )
+                findings[segment_findings_at:wire_notes_end] = authoritative_notes
+                valid_commits.clear()
+                valid_commits.update(valid)
+                if last_commit:
+                    last_commits[ordinal] = last_commit
+                else:
+                    last_commits.pop(ordinal, None)
+            return segment
+
         segment_content = _read_segment_content(
             data,
             segment,
@@ -2446,7 +2717,12 @@ def _fold_content(
             arrival=arrival,
             after_frame=on_frame,
             pending_check=pending_check,
-            advance_projections=recovery.before_frame if recovery is not None else None,
+            advance_projections=(
+                lambda end, keep, position: recovery.before_frame(end, keep, position)
+            )
+            if recovery is not None
+            else None,
+            prepare=prepare if timing is not None else None,
         )
         findings.extend(
             ContentFinding(
@@ -2531,6 +2807,19 @@ def _fold_content(
         elif _claims_canonical(segment):
             canonical_reports[ordinal] = ITEM_LIMIT
 
+    ordinal = -1
+    while ordinal + 1 < len(wire.segments):
+        ordinal += 1
+        read_segment(ordinal)
+    if timing is not None:
+        advance_wire(len(timing.trace.charges), ordinal, 0)
+        wire = replace(
+            wire,
+            segments=tuple(definitive.get(i, s) for i, s in enumerate(wire.segments)),
+            payload_budget=timing.budget,
+        )
+        if arrival is not None:
+            arrival.segments = wire.segments
     if recovery is not None:
         recovery.advance(len(data), len(data))
     if wire.opening.decision == "empty_input":

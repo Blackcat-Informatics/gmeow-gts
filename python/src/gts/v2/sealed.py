@@ -501,6 +501,14 @@ class SegmentOpening:
     members: dict[int, MemberIndex | None] = field(default_factory=dict)
     reasons: dict[int, SealedReason] = field(default_factory=dict)
 
+    def refresh(self, segment: WireSegment) -> None:
+        self.segment = segment
+        self.under = _under_each_entry(segment.frames)
+        counts = {position: count for position, count in self.under.values()}
+        for at, finding in enumerate(self.findings):
+            if finding.code == "segment_key_not_held":
+                self.findings[at] = replace(finding, count=counts[finding.position])
+
     def span(self, position: int) -> tuple[int, int]:
         """Return the offset and the length of the item at `position`."""
         item = self.segment.items[position]
