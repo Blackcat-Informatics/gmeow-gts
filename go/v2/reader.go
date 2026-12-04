@@ -5,6 +5,8 @@
 // payloads. Its wire observations are inputs to a content and recovery reader.
 package v2
 
+import "context"
+
 // Reason is a wire finding reason or the reason forward framing stopped.
 type Reason string
 
@@ -130,24 +132,45 @@ type WireInspection WireResult
 //
 // ReadWire reports a first generation input for the legacy reader to process.
 // It verifies eligible ordinary signatures under the cryptographic credit.
+// The caller must keep the held key list and its public key bytes unchanged
+// until the read returns.
 func ReadWire(data []byte, capacity ReadCapacity, keys ...HeldKey) WireResult {
-	return readWire(data, capacity, true, keys)
+	return ReadWireContext(context.Background(), data, capacity, keys...)
+}
+
+// ReadWireContext runs ReadWire with a caller's cancellation signal. Cancellation
+// at a P7 stage boundary or debit returns only the cancelled outcome in Stopped.
+func ReadWireContext(ctx context.Context, data []byte, capacity ReadCapacity, keys ...HeldKey) WireResult {
+	return readWire(ctx, data, capacity, true, keys)
 }
 
 // InspectWire performs the same wire checks as ReadWire and releases each
 // decoded payload after verification. Its result carries the payload statuses
 // and encoded frame content, which borrows the input buffer.
 func InspectWire(data []byte, capacity ReadCapacity, keys ...HeldKey) WireInspection {
-	return WireInspection(readWire(data, capacity, false, keys))
+	return InspectWireContext(context.Background(), data, capacity, keys...)
 }
 
-func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []HeldKey) WireResult {
-	work := wireSignatureBudget{remaining: capacity.CryptographicUnits}
-	held := work.admitHeld(keys)
-	if work.stopped != nil {
+// InspectWireContext runs InspectWire with the same cancellation and held key
+// lifetime as ReadWireContext.
+func InspectWireContext(ctx context.Context, data []byte, capacity ReadCapacity, keys ...HeldKey) WireInspection {
+	return WireInspection(readWire(ctx, data, capacity, false, keys))
+}
+
+func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPayload bool, keys []HeldKey) WireResult {
+	work := wireSignatureBudget{done: ctx.Done(), remaining: capacity.CryptographicUnits}
+	// Enter tag 9 and charge the empty trusted-key list of this interface.
+	if !work.boundary() || !work.debit(StageKeyInput, 0, true) {
 		return WireResult{Stopped: work.stopped}
 	}
-	result := walkWire(data, capacity, retainPayload)
+	held := work.admitHeld(keys)
+	if work.stopped != nil || !work.boundary() {
+		return WireResult{Stopped: work.stopped}
+	}
+	result := walkWire(data, capacity, retainPayload, &work)
+	if work.stopped != nil || !work.boundary() { // entry to the signature phase
+		return WireResult{Stopped: work.stopped}
+	}
 	for _, segment := range result.Segments {
 		for _, item := range segment.Items {
 			frame := item.Frame
@@ -161,10 +184,13 @@ func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []Hel
 			frame.records = nil
 		}
 	}
+	if !work.boundary() {
+		return WireResult{Stopped: work.stopped}
+	}
 	return result
 }
 
-func walkWire(data []byte, capacity ReadCapacity, retainPayload bool) WireResult {
+func walkWire(data []byte, capacity ReadCapacity, retainPayload bool, work *wireSignatureBudget) WireResult {
 	result := WireResult{capacity: capacity}
 	if len(data) == 0 {
 		result.Dispatch = Empty
@@ -178,7 +204,15 @@ func walkWire(data []byte, capacity ReadCapacity, retainPayload bool) WireResult
 	if segment == nil {
 		return result
 	}
-	for current, ok := walk.take(); ok; current, ok = walk.take() {
+	for work.boundary() {
+		current, ok := walk.take()
+		if !ok {
+			break
+		}
+		// Framing has delimited the item. Its envelope and payload checks follow.
+		if !work.boundary() {
+			return WireResult{}
+		}
 		item, next, failed := segment.inspect(&walk, current, &budget, retainPayload)
 		if failed && current.reason != NestingDepth {
 			last := &segment.Items[len(segment.Items)-1]
@@ -211,6 +245,9 @@ func walkWire(data []byte, capacity ReadCapacity, retainPayload bool) WireResult
 			continue
 		}
 		segment.appendItem(item)
+	}
+	if work.stopped != nil {
+		return WireResult{}
 	}
 	if result.Stop == "" && walk.offset < len(data) {
 		result.Stop, result.StopOffset = ItemLimit, walk.offset

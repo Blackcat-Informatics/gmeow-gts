@@ -5,9 +5,46 @@ package v2
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 )
+
+func TestWireCancellationWinsOverInsufficientCreditAndEmptyDispatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	capacity := DefaultReadCapacity()
+	capacity.CryptographicUnits = 0
+	for _, keys := range [][]HeldKey{nil, {{Algorithm: CompositeAlgorithm}}} {
+		read := ReadWireContext(ctx, nil, capacity, keys...)
+		inspection := WireResult(InspectWireContext(ctx, nil, capacity, keys...))
+		for _, result := range []WireResult{read, inspection} {
+			if result.Stopped == nil || result.Stopped.Kind != StoppedCancelled ||
+				!bytes.Equal(result.Stopped.Encode(), []byte{0x81, 2}) ||
+				result.Dispatch != "" || len(result.Segments) != 0 {
+				t.Fatalf("cancelled read exposed another outcome: %+v", result)
+			}
+		}
+	}
+}
+
+func TestCancellationAfterAdmissionPrecedesFailingSignatureDebit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	work := wireSignatureBudget{remaining: 566, done: ctx.Done()}
+	key, _ := recoveredKeys()
+	public := key.PublicKey()
+	id := KeyIdentifier(CompositeAlgorithm, public)
+	held := work.admitHeld([]HeldKey{{KeyID: id, Algorithm: CompositeAlgorithm, PublicKey: public}})
+	if work.stopped != nil || work.remaining != 0 {
+		t.Fatalf("exact admission did not exhaust the credit: %+v", work)
+	}
+	cancel()
+	record := SignatureRecord{Algorithm: CompositeAlgorithm, KeyID: id, Value: make([]byte, compositeValueLength)}
+	results := verifyFrame([]SignatureRecord{record}, Digest{}, Digest{}, held, &work)
+	if len(results) != 0 || work.stopped == nil || work.stopped.Kind != StoppedCancelled {
+		t.Fatalf("cancelled verification published a result or budget stop: %v, %v", results, work.stopped)
+	}
+}
 
 func TestWireSignatureCreditUsesRawAdmissionAndCanonicalVerification(t *testing.T) {
 	key, _ := recoveredKeys()

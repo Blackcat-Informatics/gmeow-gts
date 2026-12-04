@@ -253,7 +253,7 @@ func verifyPrepared(record SignatureRecord, h0, frame Digest, key heldPublic, fi
 	}
 	// P7 charges the 32-byte message before constructing it or calling either primitive.
 	const verificationUnits = 64 + 32/8
-	if budget != nil && !budget.debit(StageSignature, verificationUnits) {
+	if budget != nil && !budget.debit(StageSignature, verificationUnits, true) {
 		return SignatureResult{}
 	}
 	message := SignedMessage(record, h0, frame)

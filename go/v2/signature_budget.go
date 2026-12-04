@@ -11,11 +11,19 @@ import (
 	"slices"
 )
 
-// ReadStopped is the P7 budget outcome in place of a completed wire read.
+// ReadStopped is a P7 budget or cancellation outcome in place of a completed
+// wire read. Resource and Stage are meaningful only for a budget refusal.
 type ReadStopped struct {
+	Kind     uint64
 	Resource uint64
 	Stage    uint64
 }
+
+// The P7 read_stopped variants.
+const (
+	StoppedBudget    uint64 = 1
+	StoppedCancelled uint64 = 2
+)
 
 // The cryptographic resource and the stages the ordinary wire verifier performs.
 const (
@@ -25,24 +33,44 @@ const (
 )
 
 func (s ReadStopped) Error() string {
+	if s.Kind == StoppedCancelled {
+		return "wire read cancelled"
+	}
 	return fmt.Sprintf("work budget exhausted: resource %d at stage %d", s.Resource, s.Stage)
 }
 
-// Encode returns the P7 read_stopped budget variant.
+// Encode returns the P7 read_stopped variant.
 func (s ReadStopped) Encode() []byte {
-	out := appendUint(arrayHead(3), 1)
+	if s.Kind == StoppedCancelled {
+		return appendUint(arrayHead(1), StoppedCancelled)
+	}
+	out := appendUint(arrayHead(3), StoppedBudget)
 	out = appendUint(out, s.Resource)
 	return appendUint(out, s.Stage)
 }
 
 type wireSignatureBudget struct {
+	done      <-chan struct{}
 	remaining uint64
 	stopped   *ReadStopped
 }
 
-func (b *wireSignatureBudget) debit(stage, units uint64) bool {
-	if units > b.remaining {
-		b.stopped = &ReadStopped{Resource: CryptographicCredit, Stage: stage}
+func (b *wireSignatureBudget) boundary() bool {
+	select {
+	case <-b.done:
+		b.stopped = &ReadStopped{Kind: StoppedCancelled}
+		return false
+	default:
+		return true
+	}
+}
+
+func (b *wireSignatureBudget) debit(stage, units uint64, fits bool) bool {
+	if !b.boundary() {
+		return false
+	}
+	if !fits || units > b.remaining {
+		b.stopped = &ReadStopped{Kind: StoppedBudget, Resource: CryptographicCredit, Stage: stage}
 		return false
 	}
 	b.remaining -= units
@@ -83,20 +111,14 @@ func (b *wireSignatureBudget) admitHeld(keys []HeldKey) map[Digest]heldPublic {
 		// [bytes32, uint, bytes]: one array head, a 34-byte identifier item,
 		// then the algorithm head, public key head and public key bytes.
 		size := 35 + uint64(len(cborHead(0, key.Algorithm))) + uint64(len(cborHead(2, publicSize))) + publicSize
-		if !b.debit(StageKeyInput, 1+blocksOfEight(size)) {
+		if !b.debit(StageKeyInput, 1+blocksOfEight(size), true) {
 			return nil
 		}
 	}
-	if len(keys) == 0 {
-		return nil
-	}
 	scanned := initial - b.remaining
-	high, order := bits.Mul64(uint64(bits.Len(uint(len(keys)-1))), scanned)
-	if high != 0 {
-		b.stopped = &ReadStopped{Resource: CryptographicCredit, Stage: StageKeyInput}
-		return nil
-	}
-	if !b.debit(StageKeyInput, order) {
+	rounds := uint64(bits.Len(uint(max(0, len(keys)-1))))
+	high, order := bits.Mul64(rounds, scanned)
+	if !b.debit(StageKeyInput, order, high == 0) || len(keys) == 0 {
 		return nil
 	}
 	canonical := slices.Clone(keys)
@@ -106,7 +128,7 @@ func (b *wireSignatureBudget) admitHeld(keys []HeldKey) map[Digest]heldPublic {
 	for _, key := range canonical {
 		entry := held[key.KeyID]
 		if key.Algorithm == CompositeAlgorithm {
-			if !b.debit(StageKeyInput, 64+blocksOfEight(uint64(len(key.PublicKey)))) {
+			if !b.debit(StageKeyInput, 64+blocksOfEight(uint64(len(key.PublicKey))), true) {
 				return nil
 			}
 			if KeyIdentifier(key.Algorithm, key.PublicKey) == key.KeyID && !entry.consistent {
