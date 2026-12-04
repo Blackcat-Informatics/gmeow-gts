@@ -33,15 +33,7 @@ class ByteString private constructor(private val source: WireBytes, initial: Byt
     override fun equals(other: Any?): Boolean =
         this === other || other is ByteString && source.size == other.source.size && view.compareTo(other.view) == 0
 
-    override fun hashCode(): Int {
-        val array = contiguous
-        if (array != null) return array.contentHashCode()
-        var hash = 1
-        source.forEachChunk(0, source.size) { part, at, count ->
-            for (i in at until at + count) hash = 31 * hash + part[i]
-        }
-        return hash
-    }
+    override fun hashCode(): Int = contiguous?.contentHashCode() ?: source.contentHashCode()
 
     override fun toString(): String = "h'${hex(bytes)}'"
 }
@@ -248,7 +240,7 @@ fun decode(data: ByteArray): CborValue = decode(WireBytes.of(data), copyBytes = 
 internal fun decode(data: WireBytes, copyBytes: Boolean = false): CborValue {
     val decoder = CborDecoder(data, 0L, data.size, copyBytes)
     val value = decoder.decode()
-    if (decoder.position != data.size.toLong()) throw CborDecodeException("trailing CBOR bytes")
+    if (decoder.position != data.size) throw CborDecodeException("trailing CBOR bytes")
     return value
 }
 

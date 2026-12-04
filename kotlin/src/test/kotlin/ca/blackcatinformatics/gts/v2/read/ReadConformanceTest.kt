@@ -476,7 +476,7 @@ class ReadConformanceTest {
     private fun physicalFrame(
         previous: ByteArray, type: Int, content: List<Any>, payload: WireBytes, digest: ByteArray,
     ): Pair<WireBytes, ByteArray> {
-        val fields = listOf(type, true, false, content, payload.size, digest)
+        val fields = listOf(type, type !in 14..17, false, content, payload.size, digest)
         val identity = frameIdentifier(previous, WireBytes.join(fields.map { WireBytes.of(CborOut.encode(it)) }))
         val frame = CborOut.encodeView(listOf(2) + fields + listOf(listOf(1), payload, identity, emptyList<Any>()))
         return frame to identity
@@ -523,6 +523,92 @@ class ReadConformanceTest {
         val result = assertIs<TypedRead.Completed>(readTyped(file, capacity, ReadInputs(profiles = listOf(5uL to 11uL)))).file
         assertEquals(List(4) { FoldedFrame }, result.segments.single().frames.map { it.result.fold })
         assertContentEquals(hex("5b6025b70e1d09e51c5b61c6efb8718c6204b1ad8756acde9eae90a9aacebb8e"), result.contentDigest?.bytes)
+    }
+
+    @Test
+    fun inspectingBoundedBlankSourcesKeepsLaterWideLoweringAvailable() {
+        val pool = TermPool()
+        val fold = FoldTerms(pool)
+        val small = pool.intern(Blank(0, byteArrayOf(1)))
+        fold.weight(small)
+        fold.lower()
+        assertContentEquals(CborOut.encode(listOf(0, byteArrayOf(1))), fold.blankSources.getValue(small))
+        val unit = ByteArray(1 shl 18)
+        val label = WireBytes.of(List(8192) { unit })
+        val wide = pool.intern(Blank(0, ByteKey(label)))
+        fold.weight(wide)
+        val lowered = fold.lower()
+        val source = assertIs<LabellingBlank>(lowered.terms[fold.lowered(wide)]).source
+        assertEquals(0, source.view.compareTo(CborOut.encodeView(listOf(0, label))))
+    }
+
+    @Test
+    fun raisedFrameCapacityResolvesWideBlankLabelsAndRetainsAnUnresolvedPair() {
+        val repeated = ByteArray(1 shl 18) { 0xa5.toByte() }
+        val label = WireBytes.of(List(8192) { repeated })
+        val writer = V2SegmentWriter()
+        val iri = encodeTerms(listOf(IriTerm("urn:p".encodeToByteArray())))
+        writer.append(1, CborOut.encode(iri.content), iri.payload)
+        val blank = encodeTerms(listOf(BlankTerm(ByteKey(label))), idBase = 1uL)
+        val (terms, head) = physicalFrame(writer.head, 1, blank.content, blank.payloadView, hex("8d43703ff1f457febbd9810b9ab422f37f65e7e91ff6cde7b2b92169de3b03c7"))
+        val row = encodeRows(listOf(QuadRow(1, 0, 1)))
+        val (quads, next) = physicalFrame(head, 2, row.content, WireBytes.of(row.payload), payloadDigest(row.payload))
+        val origin = ByteString(ByteArray(32) { 17 })
+        val state = ByteString(ByteArray(32) { 34 })
+        val pair = listOf(2, listOf(origin.bytes, label))
+        val payload = CborOut.encodeView(listOf(listOf(pair, listOf(3, state.bytes))))
+        val (bindings, _) = physicalFrame(next, 6, listOf(1), payload, hex("1489e34e8e35c03d836796e04d469aaf69047a96fdeec2cac8195c5b51f8730c"))
+        val file = WireBytes.join(listOf(WireBytes.of(writer.toBytes()), terms, quads, bindings))
+        val capacity = ContentCapacity(storedBytesPerFrame = payload.size.toULong(), decodedBytesPerFrame = payload.size.toULong())
+        val result = assertIs<TypedRead.Completed>(readTyped(file, capacity, ReadInputs())).file
+        assertEquals(List(4) { FoldedFrame }, result.segments.single().frames.map { it.result.fold })
+        assertContentEquals(hex("9b5009036cb9767fdbe8539e6028d272e0be9b37a5d8908ce4373736a6d11d4d"), result.contentDigest?.bytes)
+
+        val ground = GroundBlank(BlankPair(origin, ByteString(label)))
+        val binding = ResolvedBinding(GroundRef(0), StateReference(state))
+        val records = RecordFold(setOf(binding), emptySet(), listOf(ground), emptyList(), HiddenRecords(emptySet(), emptySet(), emptySet()))
+        assertEquals(0, canonicalRecordFrames(records, emptyMap()).single().payloadView.compareTo(payload))
+    }
+
+    @Test
+    fun indexValidatesAWideFutureGraphDescriptorAfterACriticalStop() {
+        val header = CborOut.encode(listOf(1, 2, 3, 1, listOf(1), listOf(1), listOf(1)))
+        val opener = requireNotNull(decodeHeader(header).identifier).bytes
+        val empty = byteArrayOf()
+        val (unknown, head) = physicalFrame(opener, 30, emptyList(), WireBytes.of(empty), payloadDigest(empty))
+        val history = RangeAccumulator(opener).apply { append(head) }
+        val unit = ByteArray(1 shl 18)
+        val wide = WireBytes.of(List(8192) { unit })
+        val graph = listOf(listOf(3, wide), emptyList<Any>())
+        val payload = CborOut.encodeView(listOf(listOf(listOf(30, 1)), listOf(graph), listOf(0, 0, 0, emptyList<Any>()), history.root().digest, listOf(1), emptyList<Any>()))
+        val (index, _) = physicalFrame(head, 15, listOf(1, head), payload, hex("52291d9faed0db147112697a4bec03693b19f5c2b708879a58507a63b07c0029"))
+        val wire = WireBytes.join(listOf(WireBytes.of(header), unknown, index))
+        val capacity = ContentCapacity(storedBytesPerFrame = payload.size.toULong(), decodedBytesPerFrame = payload.size.toULong())
+        val (stop, checked) = assertIs<TypedRead.Completed>(readTyped(wire, capacity, ReadInputs())).file.segments.single().frames
+        assertEquals(2147483706L, payload.size)
+        assertEquals(index.size, checked.result.length)
+        assertEquals(VerifiedPayload, checked.result.payload)
+        assertEquals(listOf(1), stop.findings.filter { it.code == FINDING_CODES.getValue("unsupported_critical") }.map { it.position })
+        val claims = checked.findings.filter { it.code == FINDING_CODES.getValue("index_claim_failed") }
+        assertEquals(listOf(2 to REASON_CODES.getValue("index_directory")), claims.map { it.position to it.reason })
+    }
+
+    @Test
+    fun keysAuthenticatesAWideContextBeforeReportingItsLength() {
+        val header = CborOut.encode(listOf(1, 2, 2, 1, listOf(1), listOf(1), listOf(1)))
+        val opener = requireNotNull(decodeHeader(header).identifier).bytes
+        val unit = ByteArray(1 shl 18)
+        val context = WireBytes.of(List(8192) { unit })
+        val payload = CborOut.encodeView(listOf(listOf(listOf(ByteArray(32), 1, context)), emptyList<Any>()))
+        val (keys, _) = physicalFrame(opener, 17, listOf(1, 0), payload, hex("57aba6ac631c37d011cb3bccc27d64ddd1ec331df0e68c9150537e836ea8f324"))
+        val wire = WireBytes.join(listOf(WireBytes.of(header), keys))
+        val capacity = ContentCapacity(storedBytesPerFrame = payload.size.toULong(), decodedBytesPerFrame = payload.size.toULong())
+        val frame = assertIs<TypedRead.Completed>(readTyped(wire, capacity, ReadInputs())).file.segments.single().frames.single()
+        assertEquals(2147483692L, payload.size)
+        assertEquals(keys.size, frame.result.length)
+        assertEquals(VerifiedPayload, frame.result.payload)
+        val errors = frame.findings.filter { it.code == FINDING_CODES.getValue("malformed_value") }
+        assertEquals(listOf(1 to REASON_CODES.getValue("wrong_length")), errors.map { it.position to it.reason })
     }
 
     @Test

@@ -132,6 +132,28 @@ class WireBytes private constructor(
         return (get(prefix).toInt() and 255) - (other[prefix].toInt() and 255)
     }
 
+    /** Array-compatible hash. Reuse the polynomial of consecutive shared spans during this call. */
+    internal fun contentHashCode(): Int {
+        var last: ByteArray? = null
+        var lastOffset = 0
+        var lastCount = 0
+        var multiplier = 1
+        var contribution = 0
+        var hash = 1
+        forEachChunk(0, size) { bytes, offset, count ->
+            if (bytes !== last || offset != lastOffset || count != lastCount) {
+                multiplier = powerOf31(count)
+                contribution = 0
+                for (i in offset until offset + count) contribution = 31 * contribution + bytes[i]
+                last = bytes
+                lastOffset = offset
+                lastCount = count
+            }
+            hash = hash * multiplier + contribution
+        }
+        return hash
+    }
+
     /** Copies an already bounded field into its JVM array representation. */
     fun toByteArray(): ByteArray {
         val bytes = ByteArray(Math.toIntExact(size))
@@ -142,4 +164,16 @@ class WireBytes private constructor(
         }
         return bytes
     }
+}
+
+internal fun powerOf31(exponent: Int): Int {
+    var remaining = exponent
+    var factor = 31
+    var result = 1
+    while (remaining > 0) {
+        if (remaining and 1 == 1) result *= factor
+        factor *= factor
+        remaining = remaining ushr 1
+    }
+    return result
 }

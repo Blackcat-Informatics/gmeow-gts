@@ -33,18 +33,6 @@ class CborText internal constructor(internal val pieces: List<String>) : CborVal
         return hash
     }
 
-    private fun powerOf31(exponent: Int): Int {
-        var remaining = exponent
-        var factor = 31
-        var result = 1
-        while (remaining > 0) {
-            if (remaining and 1 == 1) result *= factor
-            factor *= factor
-            remaining = remaining ushr 1
-        }
-        return result
-    }
-
     internal val utf8: WireBytes by lazy {
         val out = EncodedBytes()
         val encoded = IdentityHashMap<String, WireBytes>()

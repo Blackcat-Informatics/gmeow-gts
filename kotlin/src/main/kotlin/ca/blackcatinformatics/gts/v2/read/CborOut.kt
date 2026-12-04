@@ -55,7 +55,7 @@ object CborOut {
         }
     }
 
-    private fun write(out: OutputStream, value: Any?) {
+    internal fun write(out: OutputStream, value: Any?) {
         when (value) {
             is Boolean -> out.write(if (value) 0xf5 else 0xf4)
             is ULong -> head(out, 0, value)

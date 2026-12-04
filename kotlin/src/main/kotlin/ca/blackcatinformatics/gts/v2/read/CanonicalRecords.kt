@@ -3,8 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
-import ca.blackcatinformatics.gts.ByteString
-import java.io.ByteArrayOutputStream
+import ca.blackcatinformatics.gts.EncodedBytes
+import ca.blackcatinformatics.gts.WireBytes
 
 /** Canonical GTS v2 binding and suppression frames (P3 sections 11.3 and 11.4). */
 
@@ -43,26 +43,18 @@ private fun suppressionRecord(suppression: ResolvedSuppression): RecordBody {
     return listOf(kind.code, target)
 }
 
-private fun arrayHeadOf(length: Int): ByteArray {
-    val argument = CborOut.encode(length)
-    argument[0] = (0x80 or argument[0].toInt()).toByte()
-    return argument
-}
-
-private fun encodePartOf(part: Any): ByteArray = if (part is ArrayHead) arrayHeadOf(part.length) else CborOut.encode(part)
-
-private fun encodeRecord(body: RecordBody, ground: List<GroundTerm>, termIds: Map<Int, Int>): ByteArray {
-    val payload = ByteArrayOutputStream()
-    for (part in recordParts(body, ground, wire = true)) {
+private fun encodeRecord(body: RecordBody, ground: List<GroundTerm>, termIds: Map<Int, Int>): WireBytes {
+    val payload = EncodedBytes()
+    for (part in wideRecordParts(body, ground, wire = true)) {
         if (part is RecordSlot) {
             val term = part.term
             if (term !is TermRef) throw AssertionError("unresolved record slot")
             payload.write(CborOut.encode(listOf(1, termIds.getValue(term.id))))
         } else {
-            payload.write(encodePartOf(part))
+            writeRecordPart(payload, part)
         }
     }
-    return payload.toByteArray()
+    return payload.finish()
 }
 
 /** Yields sorted canonical bindings followed by the suppression frames. */
@@ -71,15 +63,15 @@ fun canonicalRecordFrames(records: RecordFold, termIds: Map<Int, Int>): Sequence
         val bindings = records.bindings.asSequence().map { bindingRecord(it.term, it.referent) }
         val suppression = records.suppression.asSequence().map { suppressionRecord(it) }
         for ((kind, bodies) in listOf(6uL to bindings, 7uL to suppression)) {
-            val entries = LinkedHashSet<ByteString>()
-            for (body in bodies) entries.add(ByteString(encodeRecord(body, records.groundTerms, termIds)))
-            val sorted = entries.sortedWith { left, right -> compareByteArrays(left.bytes, right.bytes) }
+            val entries = LinkedHashSet<ByteKey>()
+            for (body in bodies) entries.add(ByteKey(encodeRecord(body, records.groundTerms, termIds)))
+            val sorted = entries.sorted()
             for (batch in sorted.chunked(ROWS_PER_FRAME)) {
                 val count = batch.size
-                val joined = ByteArrayOutputStream()
-                joined.write(arrayHeadOf(count))
-                for (entry in batch) joined.write(entry.bytes)
-                yield(EncodedFrame(kind, listOf(count), joined.toByteArray()))
+                val joined = EncodedBytes()
+                joined.write(arrayHead(count))
+                for (entry in batch) joined.append(entry.view)
+                yield(EncodedFrame(kind, listOf(count), joined.finish()))
             }
         }
     }

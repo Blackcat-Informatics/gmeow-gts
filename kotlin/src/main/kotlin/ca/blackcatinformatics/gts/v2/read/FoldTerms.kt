@@ -50,7 +50,9 @@ class FoldTerms(private val pool: TermPool) {
     private val lowered = HashMap<Int, Int>()
     private val components = LinkedHashMap<Int, List<Int>>()
     private val termNodes = HashMap<Int, Int>()
-    val blankSources = HashMap<Int, ByteArray>()
+    internal val blankKeys = HashMap<Int, ByteKey>()
+    /** A bounded snapshot of the blank sources already lowered. */
+    val blankSources: HashMap<Int, ByteArray> get() = blankKeys.mapValuesTo(HashMap()) { it.value.bytes }
     val nodeSources = HashMap<Int, ByteArray>()
 
     /** Weighs one term and discovers its nested terms without encoding them. */
@@ -102,8 +104,8 @@ class FoldTerms(private val pool: TermPool) {
             val lowerTerm: Any =
                 when (term) {
                     is Blank -> {
-                        val source = CborOut.encode(listOf(term.segment, term.label))
-                        blankSources[ref] = source
+                        val source = ByteKey(CborOut.encodeView(listOf(term.segment, term.octets.view)))
+                        blankKeys[ref] = source
                         LabellingBlank(source)
                     }
                     is Iri -> LabellingIri(term.octets)
@@ -146,7 +148,11 @@ class FoldTerms(private val pool: TermPool) {
         val source =
             when (val term = pool.labelTerm(ref)) {
                 is Triple -> WireBytes.of(nodeSources.getValue(ref))
-                is Blank -> WireBytes.of(CborOut.encode(listOf(0, contextDigest(NESTED_CONTEXT, blankSources.getValue(ref)))))
+                is Blank -> {
+                    val key = blankKeys.getValue(ref).view
+                    val digest = blake3Derive(NESTED_CONTEXT) { key.forEachChunk(0, key.size, it::update) }
+                    WireBytes.of(CborOut.encode(listOf(0, digest)))
+                }
                 is Iri -> CborOut.encodeView(CborOut.encodeView(listOf(1, Utf8Field(term.octets))))
                 is TypedLiteral -> literalSource(term.lexical, 1, term.datatypeIri.octets)
                 is LanguageLiteral -> {

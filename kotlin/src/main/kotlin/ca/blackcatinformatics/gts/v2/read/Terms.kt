@@ -99,12 +99,13 @@ class LiteralTerm private constructor(
     }
 }
 
-class BlankTerm(val label: ByteArray) : WireTerm {
-    override fun equals(other: Any?): Boolean = other is BlankTerm && label.contentEquals(other.label)
+class BlankTerm(val octets: ByteKey) : WireTerm {
+    constructor(label: ByteArray) : this(ByteKey(label))
+    val label: ByteArray get() = octets.bytes
 
-    override fun hashCode(): Int = label.contentHashCode()
-
-    override fun toString(): String = "BlankTerm(${label.size} bytes)"
+    override fun equals(other: Any?): Boolean = other is BlankTerm && octets == other.octets
+    override fun hashCode(): Int = octets.hashCode()
+    override fun toString(): String = "BlankTerm(${octets.size} bytes)"
 }
 
 data class TripleTerm(val subject: Int, val predicate: Int, val obj: Int) : WireTerm
@@ -404,7 +405,7 @@ private fun readBlock(decoder: Decoder, registryVersion: ULong): Block {
         )
     }
     if (kind == 3) {
-        val labels = readArray(decoder) { decoder.bytes() }
+        val labels = readArray(decoder) { ByteKey(decoder.byteView()) }
         return Block(kind, offset, listOf(labels.size), { _, _ -> labels.map { BlankTerm(it) } })
     }
     if (kind == 4) {
@@ -587,7 +588,7 @@ private fun encodeBlock(
                 }
             return listOf(kind) + encoded + encodeForms(literals, base, languages)
         }
-        3 -> return listOf(kind, terms.filterIsInstance<BlankTerm>().map { it.label })
+        3 -> return listOf(kind, terms.filterIsInstance<BlankTerm>().map { it.octets.view })
         4 -> {
             val triples = terms.filterIsInstance<TripleTerm>()
             for ((position, triple) in triples.withIndex()) {

@@ -36,12 +36,13 @@ data class LanguageLiteral(val lexical: ByteKey, val languageTag: ByteKey, val d
     val language: String get() = languageTag.bytes.decodeToString()
 }
 
-class Blank(val segment: Int, val label: ByteArray) : LabelTerm {
-    override fun equals(other: Any?): Boolean = other is Blank && segment == other.segment && label.contentEquals(other.label)
+class Blank(val segment: Int, val octets: ByteKey) : LabelTerm {
+    constructor(segment: Int, label: ByteArray) : this(segment, ByteKey(label))
+    val label: ByteArray get() = octets.bytes
 
-    override fun hashCode(): Int = 31 * segment + label.contentHashCode()
-
-    override fun toString(): String = "Blank($segment, ${label.size} bytes)"
+    override fun equals(other: Any?): Boolean = other is Blank && segment == other.segment && octets == other.octets
+    override fun hashCode(): Int = 31 * segment + octets.hashCode()
+    override fun toString(): String = "Blank($segment, ${octets.size} bytes)"
 }
 
 /** A resolved triple term. Within the read package this name stands for it, not for `kotlin.Triple`. */
@@ -197,12 +198,12 @@ fun compareOrderKeys(left: OrderKey, right: OrderKey): Int {
 
 /** Returns the dictionary-order key of a term, or null when its datatype text is not known. */
 fun termOrderKey(term: WireTerm, datatypeText: (Int) -> ByteArray?, depth: Int): OrderKey? =
-    wideOrderKey(term, { datatypeText(it)?.let(::ByteKey) }, depth)
+    wideOrderKey(term, { datatypeText(it)?.let(::ByteKey) }, depth)?.map { if (it is ByteKey && term !is TypedValueTerm) it.bytes else it }
 
 internal fun wideOrderKey(term: WireTerm, datatypeText: (Int) -> ByteKey?, depth: Int): OrderKey? =
     when (term) {
         is IriTerm -> listOf(0, term.octets)
-        is BlankTerm -> listOf(5, term.label)
+        is BlankTerm -> listOf(5, term.octets)
         is TripleTerm -> listOf(6, depth, term.subject, term.predicate, term.obj)
         is TypedValueTerm ->
             when (val value = term.value) {
@@ -288,7 +289,8 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
     }
 
     /** Finds a readable blank label defined by this segment. */
-    fun blankId(label: ByteArray): Int? = pool.lookup(Blank(segment, label))
+    fun blankId(label: ByteArray): Int? = blankId(ByteKey(label))
+    internal fun blankId(label: ByteKey): Int? = pool.lookup(Blank(segment, label))
 
     private fun kindAt(termId: Int): ULong? {
         val entry = entries[termId.toLong()]
@@ -363,7 +365,7 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
                 val text = validatedText(term.octets.view)
                 if (text == null) Resolved(null, TermFinding.ILL_FORMED_TERM) else Resolved(Iri(text))
             }
-            is BlankTerm -> Resolved(Blank(segment, term.label))
+            is BlankTerm -> Resolved(Blank(segment, term.octets))
             is LiteralTerm -> literal(term, termId, values)
             is TripleTerm -> resolveTriple(term, termId)
             is TypedValueTerm -> {

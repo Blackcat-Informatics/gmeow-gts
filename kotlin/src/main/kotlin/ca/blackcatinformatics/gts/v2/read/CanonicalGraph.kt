@@ -64,7 +64,7 @@ private fun termsFrame(terms: List<WireTerm>, base: Int): EncodedFrame {
 private fun termTextLength(term: WireTerm): Long =
     when {
         term is IriTerm -> term.octets.size
-        term is BlankTerm -> term.label.size.toLong()
+        term is BlankTerm -> term.octets.size
         term is LiteralTerm && term.lexical is InlineText -> term.lexical.text.size
         term is TypedValueTerm && term.value is TypedValue -> CborOut.encodeView(valueRecord(term.value)).size
         else -> 0
@@ -175,7 +175,7 @@ fun canonicalGraph(
     for ((ref, term) in terms) {
         val wire: WireTerm =
             if (term is Blank) {
-                BlankTerm(if (blankPositions == null) term.label else CborOut.encode(blankPositions.getValue(ref)))
+                BlankTerm(if (blankPositions == null) term.octets else ByteKey(CborOut.encode(blankPositions.getValue(ref))))
             } else if (term is TypedLiteral || term is LanguageLiteral) {
                 literal(term, typedValues[ref], iris, stored)
             } else {
