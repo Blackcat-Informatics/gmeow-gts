@@ -120,7 +120,7 @@ func (f *frameFields) readIdentity(v *itemValues) identityReasons {
 	return r
 }
 
-func decodeFrame(item []byte, newer bool, signatureLimit uint64) frameFields {
+func decodeFrame(item []byte, newer bool, reader, signatureLimit uint64) frameFields {
 	var f frameFields
 	v := itemValues{remaining: item[2:]}
 	r := f.readIdentity(&v)
@@ -157,9 +157,19 @@ func decodeFrame(item []byte, newer bool, signatureLimit uint64) frameFields {
 	if signatureReason == "" && f.Type == parityType && signatures[0] != 0x80 {
 		signatureReason = ForbiddenCombination
 	}
-	f.Malformed = firstReason(r.kind, r.critical, r.transparent, r.content, r.length,
-		r.digest, storageReason, payloadReason, identifierReason, signatureReason)
-	f.framingFailed = f.Malformed != ""
+	tailReason := firstReason(r.content, r.length, r.digest, storageReason, payloadReason, identifierReason, signatureReason)
+	// P1-100 judges loss of framing with registry 1. The declared reader
+	// still reports P8-6 at the flag's place in the envelope.
+	f.framingFailed = firstReason(r.kind, r.critical, r.transparent, tailReason) != ""
+	if newer && reader >= 2 && (f.Type == keysType || f.Type == sealedType) {
+		if r.critical == "" && f.Critical != (f.Type == sealedType) {
+			r.critical = ForbiddenCombination
+		}
+		if r.transparent == "" && f.Transparent {
+			r.transparent = ForbiddenCombination
+		}
+	}
+	f.Malformed = firstReason(r.kind, r.critical, r.transparent, tailReason)
 	if f.Malformed == "" {
 		f.Malformed = checkPayloadLength(f.Type, f.DecodedLength)
 	}
