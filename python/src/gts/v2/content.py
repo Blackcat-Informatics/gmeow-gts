@@ -1785,6 +1785,7 @@ class _AdmittedRead:
             decoded_bytes_per_read=self.capacity.decoded_bytes_per_read,
             first_and_second=self.first_and_second,
             registry_version=self.registry_version,
+            parity_recovery=self.capacity.access is Access.WHOLE,
         )
 
 

@@ -44,9 +44,9 @@ def item_boundaries(
 ) -> tuple[int, ...]:
     """Return the ends of the complete items of ``data``, ascending.
 
-    The item boundary `0` is not included. The ends are read from the wire walk of the
-    whole input; an item boundary at or before an input point does not depend on the
-    bytes after that point (P7 3.8).
+    The forward wire walk establishes these boundaries for the supplied bytes.
+    A shorter prefix can still have a resynchronization decision pending (P7 3.8).
+    The returned tuple omits the initial boundary at zero.
     """
     wire = read_wire(
         data,
@@ -56,6 +56,7 @@ def item_boundaries(
         decoded_bytes_per_read=capacity.decoded_bytes_per_read,
         registry_version=registry_version,
         first_and_second=first_and_second,
+        parity_recovery=False,
     )
     return _item_ends(wire)
 
@@ -110,7 +111,13 @@ def stream_point(
         )
         prefix = data[:at]
         wire = admitted.wire(prefix)
-        ends = _item_ends(wire) if boundaries is None else boundaries
+        # A table for the complete input can contain resync items that the
+        # current prefix cannot yet establish.
+        ends = (
+            boundaries
+            if boundaries is not None and at == len(data)
+            else _item_ends(wire)
+        )
         index = bisect.bisect_right(ends, at) - 1
         boundary = ends[index] if index >= 0 else 0
         # An impossible delimiter or an exhausted item count is already decisive
