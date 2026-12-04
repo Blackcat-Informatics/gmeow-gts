@@ -41,10 +41,16 @@ import {
     type IndexCheck,
 } from "./v2_prefix.js";
 import {
-    verifySignature,
+    verifyAdmittedSignature,
     type HeldKey,
     type SignatureResult,
 } from "./v2_signature.js";
+import {
+    WireVerifier,
+    WireWorkStopped,
+    type WireWorkOptions,
+    type WireWorkStop,
+} from "./v2_verifier_keys.js";
 import { fieldOffsets, inspectLink, malformedPayload } from "./v2_inspect.js";
 import {
     EarlierParity,
@@ -464,7 +470,7 @@ function emptySegment(opener: SegmentOpener): WireSegment {
 }
 
 /**
- * The signature records of a frame item and the encoded size of its `signatures` element,
+ * The signature records of a frame item whose encoded list fits the stored size limit,
  * or absent when the element is outside the grammar of P6 section 1.
  */
 function signatureRecords(
@@ -472,21 +478,19 @@ function signatureRecords(
     item: WireItem,
     frame: WireFrame,
     newer: boolean,
-): { records: readonly Signature[]; size: number } | undefined {
+    storedLimit: bigint,
+): readonly Signature[] | undefined {
     if ("frame" in frame.envelope) {
-        return {
-            records: frame.envelope.frame.signatures,
-            size: frame.envelope.frame.encodedSignaturesSize,
-        };
+        const decoded = frame.envelope.frame;
+        return BigInt(decoded.encodedSignaturesSize) <= storedLimit
+            ? decoded.signatures
+            : undefined;
     }
     const itemData = data.subarray(0, item.end);
     try {
         const offsets = fieldOffsets(itemData, item.offset);
-        const records = readSignatures(
-            new Decoder(itemData, offsets[9]),
-            newer,
-        );
-        return { records, size: offsets[10] - offsets[9] };
+        if (BigInt(offsets[10] - offsets[9]) > storedLimit) return undefined;
+        return readSignatures(new Decoder(itemData, offsets[9]), newer);
     } catch (error) {
         if (error instanceof HeaderError || error instanceof FramingError) {
             return undefined;
@@ -506,23 +510,19 @@ function verifySignatures(
     data: Uint8Array,
     h0: Uint8Array,
     storedLimit: bigint,
-    keys: readonly HeldKey[],
+    verifier: WireVerifier,
     newer: boolean,
 ): void {
     for (const frame of segment.frames) {
+        const item = segment.items[frame.position];
         const identifier = frame.transparent
             ? undefined
             : frame.link.effectiveIdentifier;
         if (identifier === undefined) continue;
-        const found = signatureRecords(
-            data,
-            segment.items[frame.position],
-            frame,
-            newer,
-        );
-        if (found === undefined || BigInt(found.size) > storedLimit) continue;
-        frame.signatures = found.records.map((record) =>
-            verifySignature(record, h0, identifier, keys),
+        const records = signatureRecords(data, item, frame, newer, storedLimit);
+        if (records === undefined) continue;
+        frame.signatures = records.map((record) =>
+            verifyAdmittedSignature(record, h0, identifier, verifier),
         );
     }
 }
@@ -531,19 +531,12 @@ function finish(
     segment: WireSegment,
     data: Uint8Array,
     capacity: ReadCapacity,
-    keys: readonly HeldKey[],
     budget: PayloadBudget,
+    verifier: WireVerifier,
 ): void {
+    verifier.boundary();
     const { registryVersion, identifier } = headerOf(segment.opener);
     if (identifier === undefined) return;
-    verifySignatures(
-        segment,
-        data,
-        identifier,
-        capacity.storedBytesPerFrame,
-        keys,
-        registryVersion > REGISTRY_VERSION,
-    );
     const items: ClosingItem[] = segment.items.map((item) => ({
         kind:
             item.kind === "offsets" || item.kind === "locator"
@@ -557,6 +550,7 @@ function finish(
         frameType: frame.frameType,
     }));
     segment.closing = checkClosing(data, items, frames);
+    verifier.boundary();
     const checked = checkPrefixes(
         identifier,
         segment.frames,
@@ -569,6 +563,7 @@ function finish(
     } else {
         segment.commits = checked.error;
     }
+    verifier.boundary();
     const verification = verifyParity(
         data,
         segment,
@@ -587,7 +582,7 @@ function repairedCopy(
 ): Uint8Array | undefined {
     const patches = segments.flatMap((segment) => segment.parityPatches);
     if (patches.length === 0) return undefined;
-    const output = data.slice();
+    const output = new Uint8Array(data);
     for (const patch of patches) output.set(patch.data, patch.offset);
     return output;
 }
@@ -749,9 +744,59 @@ function recoverLostItem(
  */
 export function readWire(
     data: Uint8Array,
+    capacity?: ReadCapacity,
+    keys?: readonly HeldKey[],
+    readerVersion?: bigint,
+): WireRead;
+/** With explicit work options a P7 budget or cancellation outcome replaces all wire observations. */
+export function readWire(
+    data: Uint8Array,
+    capacity: ReadCapacity | undefined,
+    keys: readonly HeldKey[],
+    readerVersion: bigint | undefined,
+    options: WireWorkOptions,
+): WireRead | WireWorkStop;
+export function readWire(
+    data: Uint8Array,
     capacity: ReadCapacity = DEFAULT_CAPACITY,
     keys: readonly HeldKey[] = [],
     readerVersion: bigint = 1n,
+    options?: WireWorkOptions,
+): WireRead | WireWorkStop {
+    try {
+        const verifier = new WireVerifier(keys, options, readerVersion);
+        verifier.boundary();
+        const read = readSegments(data, capacity, readerVersion, verifier);
+        verifier.boundary();
+        for (const segment of read.segments) {
+            verifier.boundary();
+            const { identifier, registryVersion } = headerOf(segment.opener);
+            if (identifier !== undefined)
+                verifySignatures(
+                    segment,
+                    data,
+                    identifier,
+                    capacity.storedBytesPerFrame,
+                    verifier,
+                    registryVersion > REGISTRY_VERSION,
+                );
+        }
+        verifier.boundary();
+        read.repairedCopy = repairedCopy(data, read.segments);
+        verifier.boundary();
+        return read;
+    } catch (error) {
+        if (error instanceof WireWorkStopped && options !== undefined)
+            return error.outcome;
+        throw error;
+    }
+}
+
+function readSegments(
+    data: Uint8Array,
+    capacity: ReadCapacity,
+    readerVersion: bigint,
+    verifier: WireVerifier,
 ): WireRead {
     const result: WireRead = {
         segments: [],
@@ -902,7 +947,7 @@ export function readWire(
                 data,
             );
             if (recovered?.kind === "accepted") {
-                finish(segment, data, capacity, keys, budget);
+                finish(segment, data, capacity, budget, verifier);
                 result.segments.push(segment);
                 segment = recoveredSegment(recovered.offset, recovered);
                 continue;
@@ -926,7 +971,7 @@ export function readWire(
                 break;
             }
             segment.endOffset = next.offset;
-            finish(segment, data, capacity, keys, budget);
+            finish(segment, data, capacity, budget, verifier);
             result.segments.push(segment);
             segment = emptySegment(begun);
             segment.items.push({
@@ -956,8 +1001,7 @@ export function readWire(
         walk.limitOffset === undefined
             ? undefined
             : { kind: "item_limit", offset: walk.limitOffset };
-    finish(segment, data, capacity, keys, budget);
+    finish(segment, data, capacity, budget, verifier);
     result.segments.push(segment);
-    result.repairedCopy = repairedCopy(data, result.segments);
     return result;
 }

@@ -31,7 +31,7 @@ private fun packOf(members: List<PackEntry>): EncodedFrame {
     val directory = members.map { listOf(it.kind.code, it.content, it.body.size) }
     val bodies = ByteArrayOutputStream()
     for (member in members) bodies.write(member.body)
-    return EncodedFrame(PACK_FRAME, listOf(members.size, unitLength), CborOut.encode(listOf(directory, bodies.toByteArray())))
+    return EncodedFrame(PACK_FRAME, listOf(members.size, unitLength), CborOut.encodeView(listOf(directory, bodies.toByteArray())))
 }
 
 private fun packsOf(members: Sequence<PackEntry>): Sequence<EncodedFrame> =
@@ -96,9 +96,9 @@ private fun planBlobs(blobs: BlobSet, verified: Map<BlobName, WireBytes>): List<
     val entries = blobs.entries.sortedWith { left, right -> compareByteArrays(blobKey(left.name), blobKey(right.name)) }
     for (entry in entries) {
         val media: List<Media> =
-            entry.mediaTypes.sortedWith { left, right -> compareByteArrays(CborOut.encode(left), CborOut.encode(right)) }
-                .map { listOf(2, it) }
-                .ifEmpty { listOf(listOf(1)) }
+            entry.mediaKeys.sortedWith(MEDIA_ORDER)
+                .map { BlobMedia(it) }
+                .ifEmpty { listOf(BlobMedia(null)) }
         var units: List<ChunkUnit> = emptyList()
         if (entry.present) {
             val data = requireNotNull(verified[entry.name]) { "canonical blob region requires bytes for every present blob" }

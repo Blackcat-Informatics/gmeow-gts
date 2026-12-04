@@ -9,6 +9,7 @@ class WireBytes private constructor(
     private val starts: LongArray,
     private val begin: Long,
     val size: Long,
+    private val children: List<WireBytes>? = null,
 ) {
     private class Part(val data: ByteArray, val offset: Int, val size: Int)
 
@@ -20,13 +21,18 @@ class WireBytes private constructor(
         fun of(chunks: List<ByteArray>): WireBytes =
             fromParts(chunks.filter { it.isNotEmpty() }.map { Part(it, 0, it.size) })
 
-        /** Joins complete and partial backing arrays without copying their contents. */
+        /** Joins views by reference. A repeated child keeps one physical representation. */
         fun join(views: Iterable<WireBytes>): WireBytes {
-            val parts = ArrayList<Part>()
-            for (view in views) {
-                view.forEachChunk(0, view.size) { bytes, offset, count -> parts.add(Part(bytes, offset, count)) }
+            val children = views.filter { it.size != 0L }
+            if (children.isEmpty()) return of(byteArrayOf())
+            if (children.size == 1) return children[0]
+            var length = 0L
+            val starts = LongArray(children.size) { index ->
+                val start = length
+                length = Math.addExact(length, children[index].size)
+                start
             }
-            return fromParts(parts)
+            return WireBytes(emptyList(), starts, 0, length, children)
         }
 
         private fun fromParts(parts: List<Part>): WireBytes {
@@ -48,36 +54,88 @@ class WireBytes private constructor(
 
     operator fun get(offset: Long): Byte {
         require(offset in 0 until size) { "file offset outside input: $offset" }
-        val absolute = begin + offset
-        val index = part(absolute)
-        return parts[index].data[parts[index].offset + (absolute - starts[index]).toInt()]
+        var view = this
+        var position = offset
+        while (true) {
+            val absolute = view.begin + position
+            val index = view.part(absolute)
+            position = absolute - view.starts[index]
+            val branch = view.children
+            if (branch == null) {
+                val leaf = view.parts[index]
+                return leaf.data[leaf.offset + position.toInt()]
+            }
+            view = branch[index]
+        }
     }
 
     fun slice(start: Long, end: Long): WireBytes {
         require(start in 0..end && end <= size) { "file range outside input: [$start, $end)" }
-        return WireBytes(parts, starts, begin + start, end - start)
+        return WireBytes(parts, starts, begin + start, end - start, children)
+    }
+
+    private class Span {
+        lateinit var bytes: ByteArray
+        var offset = 0
+        var count = 0
+    }
+
+    /** Descends through slices iteratively and clips the span at every enclosing boundary. */
+    private fun loadSpan(at: Long, limit: Long, span: Span) {
+        var view = this
+        var position = at
+        var available = limit
+        while (true) {
+            available = minOf(available, view.size - position)
+            val absolute = view.begin + position
+            val index = view.part(absolute)
+            position = absolute - view.starts[index]
+            val branch = view.children
+            if (branch == null) {
+                val leaf = view.parts[index]
+                span.bytes = leaf.data
+                span.offset = leaf.offset + position.toInt()
+                span.count = minOf(available, leaf.size - position).toInt()
+                return
+            }
+            view = branch[index]
+        }
     }
 
     /** Delivers nonempty spans as (backing array, start in array, byte count). */
     fun forEachChunk(start: Long, end: Long, consume: (ByteArray, Int, Int) -> Unit) {
         require(start in 0..end && end <= size) { "file range outside input: [$start, $end)" }
-        if (start == end) return
-        var absolute = begin + start
-        val limit = begin + end
-        var index = part(absolute)
-        while (absolute < limit) {
-            val bytes = parts[index]
-            val inPart = (absolute - starts[index]).toInt()
-            val length = minOf(limit - absolute, (bytes.size - inPart).toLong()).toInt()
-            consume(bytes.data, bytes.offset + inPart, length)
-            absolute += length
-            index++
+        val span = Span()
+        var at = start
+        while (at < end) {
+            loadSpan(at, end - at, span)
+            consume(span.bytes, span.offset, span.count)
+            at += span.count
         }
     }
 
     /** Applies ordered repairs to private copies of the touched chunks. */
     fun patched(edits: List<Pair<Long, ByteArray>>): WireBytes {
         if (edits.isEmpty()) return this
+        if (children != null) {
+            val result = ArrayList<WireBytes>()
+            var source = this
+            var at = 0L
+            for ((offset, patch) in edits) {
+                require(offset in 0..size && patch.size <= size - offset) { "repair extends outside the input" }
+                if (offset < at) {
+                    result.add(source.slice(at, size))
+                    source = join(result)
+                    result.clear()
+                    at = 0L
+                }
+                result.add(source.slice(at, offset))
+                result.add(of(patch.copyOf()))
+                at = offset + patch.size
+            }
+            result.add(source.slice(at, size))
+            return join(result)
+        }
         val working = parts.toMutableList()
         for ((offset, patch) in edits) {
             require(offset in 0..size && patch.size <= size - offset) { "repair extends outside the input" }
@@ -100,29 +158,55 @@ class WireBytes private constructor(
 
     fun copyOfRange(start: Long, end: Long): ByteArray = slice(start, end).toByteArray()
 
-    /** Orders bytes lexicographically, comparing the contiguous pieces at each position. */
-    fun compareTo(other: WireBytes): Int {
+    /** Counts shared leading octets, skipping complete spans borrowed from the same array. */
+    fun commonPrefix(other: WireBytes): Long {
         val shared = minOf(size, other.size)
+        if (parts === other.parts && children === other.children && starts === other.starts && begin == other.begin) return shared
+        val left = Span()
+        val right = Span()
         var position = 0L
         while (position < shared) {
-            val left = begin + position
-            val right = other.begin + position
-            val li = part(left)
-            val ri = other.part(right)
-            val a = (left - starts[li]).toInt()
-            val b = (right - other.starts[ri]).toInt()
-            val length = minOf(shared - position, (parts[li].size - a).toLong(), (other.parts[ri].size - b).toLong()).toInt()
-            val leftPart = parts[li]
-            val rightPart = other.parts[ri]
-            val fromA = leftPart.offset + a
-            val fromB = rightPart.offset + b
-            if (leftPart.data !== rightPart.data || fromA != fromB) {
-                val cmp = java.util.Arrays.compareUnsigned(leftPart.data, fromA, fromA + length, rightPart.data, fromB, fromB + length)
-                if (cmp != 0) return cmp
+            loadSpan(position, shared - position, left)
+            other.loadSpan(position, shared - position, right)
+            val length = minOf(left.count, right.count)
+            if (left.bytes !== right.bytes || left.offset != right.offset) {
+                val mismatch = java.util.Arrays.mismatch(
+                    left.bytes, left.offset, left.offset + length, right.bytes, right.offset, right.offset + length,
+                )
+                if (mismatch >= 0) return position + mismatch
             }
             position += length
         }
-        return size.compareTo(other.size)
+        return shared
+    }
+
+    /** Orders bytes lexicographically, comparing contiguous pieces at each position. */
+    fun compareTo(other: WireBytes): Int {
+        val prefix = commonPrefix(other)
+        if (prefix == minOf(size, other.size)) return size.compareTo(other.size)
+        return (get(prefix).toInt() and 255) - (other[prefix].toInt() and 255)
+    }
+
+    /** Array-compatible hash. Reuse the polynomial of consecutive shared spans during this call. */
+    internal fun contentHashCode(): Int {
+        var last: ByteArray? = null
+        var lastOffset = 0
+        var lastCount = 0
+        var multiplier = 1
+        var contribution = 0
+        var hash = 1
+        forEachChunk(0, size) { bytes, offset, count ->
+            if (bytes !== last || offset != lastOffset || count != lastCount) {
+                multiplier = powerOf31(count)
+                contribution = 0
+                for (i in offset until offset + count) contribution = 31 * contribution + bytes[i]
+                last = bytes
+                lastOffset = offset
+                lastCount = count
+            }
+            hash = hash * multiplier + contribution
+        }
+        return hash
     }
 
     /** Copies an already bounded field into its JVM array representation. */
@@ -135,4 +219,16 @@ class WireBytes private constructor(
         }
         return bytes
     }
+}
+
+internal fun powerOf31(exponent: Int): Int {
+    var remaining = exponent
+    var factor = 31
+    var result = 1
+    while (remaining > 0) {
+        if (remaining and 1 == 1) result *= factor
+        factor *= factor
+        remaining = remaining ushr 1
+    }
+    return result
 }

@@ -14,9 +14,11 @@ data class FileSegments(
 private data class PayloadError(
     val unavailable: Boolean,
     val reason: String,
-    val detail: String,
+    val detail: CborText,
     val damaged: Boolean,
-)
+) {
+    constructor(unavailable: Boolean, reason: String, detail: String, damaged: Boolean) : this(unavailable, reason, CborText(detail), damaged)
+}
 
 private data class IndexRecord(
     val pos: Int,
@@ -32,10 +34,10 @@ private data class BlobEvent(
 
 private class Folder(
     private val graph: Graph,
-    private val catalog: Map<Long, Codec>,
+    private val catalog: Map<Long, CborText>,
 ) {
     val indexRecords: MutableList<IndexRecord> = mutableListOf()
-    val described: MutableSet<String> = mutableSetOf()
+    val described: MutableSet<CborText> = mutableSetOf()
     val blobEvents: MutableList<BlobEvent> = mutableListOf()
 
     fun diag(code: String, detail: String, index: Int? = null) {
@@ -43,21 +45,22 @@ private class Folder(
     }
 
     fun foldFrame(frame: CborMap, index: Int) {
-        val frameType = frame.getTextKey("t").asText().orEmpty()
-        val payload = payload(frame, frameType == "blob")
+        val frameType = frame.getTextKey("t") as? CborText ?: CborText("")
+        val kind = frameType.knownText("terms", "quads", "reifies", "annot", "blob", "meta", "suppress", "snapshot", "index", "opaque")
+        val payload = payload(frame, kind == "blob")
         if (payload.error != null) {
             val perr = payload.error
             if (perr.unavailable) {
                 opaque(frame, frameType, perr.reason)
-                diag(diagCodeFor(perr.reason), perr.detail, index)
+                graph.diagnostics += Diagnostic(diagCodeFor(perr.reason), perr.detail, index)
             } else {
                 opaque(frame, frameType, "damaged")
-                diag("DamagedFrame", "payload decode failed: ${perr.detail}", index)
+                graph.diagnostics += Diagnostic("DamagedFrame", perr.detail.surroundedBy("payload decode failed: "), index)
             }
             return
         }
         try {
-            when (frameType) {
+            when (kind) {
                 "terms" -> hTerms(payload.value, index)
                 "quads" -> hQuads(payload.value, index)
                 "reifies" -> hReifies(payload.value, index)
@@ -70,7 +73,7 @@ private class Folder(
                 "opaque" -> hOpaque(payload.value)
                 else -> {
                     opaque(frame, frameType, "unknown-frame-type")
-                    diag("UnknownFrameType", "unsupported frame type '$frameType'", index)
+                    graph.diagnostics += Diagnostic("UnknownFrameType", frameType.surroundedBy("unsupported frame type '", "'"), index)
                 }
             }
         } catch (err: RuntimeException) {
@@ -94,9 +97,9 @@ private class Folder(
             if (chain.error != null) return PayloadResult(null, chain.error)
             val decoded =
                 try {
-                    decodeChain(chain.codecs, bytes)
+                    decodeNamedChain(chain.codecs, bytes)
                 } catch (err: CodecException) {
-                    return PayloadResult(null, PayloadError(!err.failed, err.reason, err.message.orEmpty(), err.failed))
+                    return PayloadResult(null, PayloadError(!err.failed, err.reason, err.detailText, err.failed))
                 } catch (err: Exception) {
                     return PayloadResult(null, PayloadError(false, "", err.message.orEmpty(), true))
                 }
@@ -110,10 +113,10 @@ private class Folder(
         return PayloadResult(d)
     }
 
-    private data class CodecResolution(val codecs: List<Codec>, val error: PayloadError? = null)
+    private data class CodecResolution(val codecs: List<CborText>, val error: PayloadError? = null)
 
     private fun resolveCodecs(ids: List<CborValue>): CodecResolution {
-        val out = mutableListOf<Codec>()
+        val out = mutableListOf<CborText>()
         for (id in ids) {
             val n = id.asInt()?.toLong()
                 ?: return CodecResolution(
@@ -135,10 +138,10 @@ private class Folder(
         for (raw in rows) {
             val entries = raw as? CborMap ?: continue
             val kind = termKindFromWire(entries.getTextKey("k").asInt() ?: 0)
-            val value = entries.getTextKey("v").asText().orEmpty()
-            val lang = entries.getTextKey("l").asText()
-            val direction = entries.getTextKey("dir").asText()?.takeIf { it == "ltr" || it == "rtl" }
-            val termId = graph.terms.size
+            val value = entries.getTextKey("v") as? CborText ?: CborText("")
+            val lang = entries.getTextKey("l") as? CborText
+            val direction = entries.getTextKey("dir").knownText("ltr", "rtl")
+            val termId = graph.storedTerms.size
             fun sanitize(v: CborValue?): Int? {
                 val n = v.asInt() ?: return null
                 return if (n in 0 until termId) n else null
@@ -161,7 +164,7 @@ private class Folder(
                 diag("ForwardReference", "term $termId has an out-of-range ref", index)
             }
             if (triple != null && !checkTripleTermPositions(triple, termId, index)) triple = null
-            graph.terms += Term(kind, value, datatype, lang, reifier, direction, triple)
+            graph.storedTerms += StoredTerm(kind, value, datatype, lang, reifier, direction, triple)
         }
     }
 
@@ -181,9 +184,9 @@ private class Folder(
             }
             if (!checkPositions(s, p, o, g, index)) continue
             graph.quads += Quad(s, p, o, g)
-            if (graph.terms[p].value == STREAM_DIGEST) {
-                val obj = graph.terms[o]
-                if (obj.value.isNotEmpty()) described += obj.value
+            if (graph.storedTerms[p].spelling.matches(STREAM_DIGEST)) {
+                val obj = graph.storedTerms[o]
+                if (obj.spelling.length > 0) described += obj.spelling
             }
         }
     }
@@ -204,7 +207,7 @@ private class Folder(
             val o = items[3].asInt()
             val hasGraph = items.size == 5
             val g = if (hasGraph) items[4].asInt() else null
-            val n = graph.terms.size
+            val n = graph.storedTerms.size
             if (
                 rid == null ||
                 s == null ||
@@ -239,7 +242,7 @@ private class Folder(
             val v = items[2].asInt()
             val hasGraph = items.size == 4
             val g = if (hasGraph) items[3].asInt() else null
-            val n = graph.terms.size
+            val n = graph.storedTerms.size
             if (
                 r == null ||
                 p == null ||
@@ -253,12 +256,12 @@ private class Folder(
                 diag("DamagedFrame", "annot row has bad/out-of-range ids", index)
                 continue
             }
-            if (graph.terms[p].kind != TermKind.IRI) {
+            if (graph.storedTerms[p].kind != TermKind.IRI) {
                 diag("PositionConstraint", "annot predicate $p not an IRI", index)
                 continue
             }
             if (g != null) {
-                val graphKind = graph.terms[g].kind
+                val graphKind = graph.storedTerms[g].kind
                 if (graphKind == TermKind.LITERAL || graphKind == TermKind.TRIPLE) {
                     diag("PositionConstraint", "annot graph name is not an IRI or blank node", index)
                     continue
@@ -273,24 +276,24 @@ private class Folder(
         val digest = digestStr(data.view)
         (frame.getTextKey("pub") as? CborMap)?.let { graph.setBlobMeta(digest, it) }
         graph.setBlob(digest, data)
-        blobEvents += BlobEvent(index, digest, digest in described)
+        blobEvents += BlobEvent(index, digest, CborText(digest) in described)
     }
 
     private fun hMeta(payload: CborValue?) {
         val entries = (payload as? CborMap)?.value ?: return
-        for ((key, value) in entries) graph.setMeta(key.asText() ?: key.toString(), value)
+        for ((key, value) in entries) graph.setMeta(key as? CborText ?: CborText(key.toString()), value)
     }
 
     private fun hSuppress(payload: CborValue?) {
         val entries = payload as? CborMap ?: return
         val targets = (entries.getTextKey("targets") as? CborArray)?.value?.filterIsInstance<CborMap>() ?: return
         val by = entries.getTextKey("by").asInt()
-        graph.suppressions += Suppression(targets, entries.getTextKey("reason").asText().orEmpty(), by)
+        graph.storedSuppressions += StoredSuppression(targets, entries.getTextKey("reason") as? CborText ?: CborText(""), by)
     }
 
     private fun hSnapshot(payload: CborValue?, index: Int) {
         val entries = payload as? CborMap ?: return
-        val base = graph.terms.size
+        val base = graph.storedTerms.size
         fun shift(v: CborValue): CborValue = v.asInt()?.let { uint(it + base) } ?: v
         fun shiftRow(row: CborValue): CborValue {
             val items = (row as? CborArray)?.value ?: return row
@@ -306,7 +309,7 @@ private class Folder(
                                 // A snapshot's local ids are shifted into the enclosing segment's
                                 // id space; each "tt" component shifts too (§7.3).
                                 k to
-                                    when (k.asText()) {
+                                    when (k.knownText("dt", "rf", "tt")) {
                                         "dt", "rf" -> shift(v)
                                         "tt" -> shiftRow(v)
                                         else -> v
@@ -328,11 +331,9 @@ private class Folder(
         }
         (entries.getTextKey("annot") as? CborArray)?.let { hAnnot(CborArray(it.value.map(::shiftRow)), index) }
         (entries.getTextKey("blobs") as? CborMap)?.value?.forEach { (_, v) ->
-            v.asBytes()?.let { graph.setBlob(digestStr(it), it) }
+            (v as? CborBytes)?.value?.let { graph.setBlob(digestStr(it.view), it) }
         }
-        (entries.getTextKey("meta") as? CborMap)?.value?.forEach { (k, v) ->
-            graph.setMeta(k.asText() ?: k.toString(), v)
-        }
+        hMeta(entries.getTextKey("meta"))
     }
 
     private fun hIndex(payload: CborValue?, index: Int) {
@@ -344,27 +345,27 @@ private class Folder(
 
     private fun hOpaque(payload: CborValue?) {
         val entries = payload as? CborMap ?: return
-        graph.opaque +=
-            OpaqueNode(
-                id = entries.getTextKey("id").asBytes() ?: ByteArray(0),
-                frameType = entries.getTextKey("type").asText() ?: "opaque",
-                reason = entries.getTextKey("reason").asText() ?: "unknown-codec",
-                sigStat = entries.getTextKey("sigstat").asText() ?: "none",
+        graph.storedOpaque +=
+            StoredOpaque(
+                id = (entries.getTextKey("id") as? CborBytes)?.value ?: ByteString(ByteArray(0)),
+                frameType = entries.getTextKey("type") as? CborText ?: CborText("opaque"),
+                reason = entries.getTextKey("reason") as? CborText ?: CborText("unknown-codec"),
+                sigStat = entries.getTextKey("sigstat") as? CborText ?: CborText("none"),
                 pubMeta = entries.getTextKey("pub"),
             )
     }
 
     private fun checkPositions(s: Int, p: Int, o: Int, g: Int?, index: Int): Boolean {
-        val n = graph.terms.size
+        val n = graph.storedTerms.size
         val inBounds = s in 0 until n && p in 0 until n && o in 0 until n && (g == null || g in 0 until n)
         if (!inBounds) {
             diag("PositionConstraint", "quad ($s,$p,$o,${g ?: "None"}) has out-of-range term ids", index)
             return false
         }
-        var ok = graph.terms[p].kind == TermKind.IRI
-        if (graph.terms[s].kind == TermKind.LITERAL) ok = false
+        var ok = graph.storedTerms[p].kind == TermKind.IRI
+        if (graph.storedTerms[s].kind == TermKind.LITERAL) ok = false
         if (g != null) {
-            val kind = graph.terms[g].kind
+            val kind = graph.storedTerms[g].kind
             if (kind == TermKind.LITERAL || kind == TermKind.TRIPLE) ok = false
         }
         if (!ok) diag("PositionConstraint", "quad ($s,$p,$o,${g ?: "None"}) violates positions", index)
@@ -379,7 +380,7 @@ private class Folder(
      * object may be anything. A violating `"tt"` is diagnosed and dropped.
      */
     private fun checkTripleTermPositions(triple: Triple, termId: Int, index: Int): Boolean {
-        val ok = graph.terms[triple.p].kind == TermKind.IRI && graph.terms[triple.s].kind != TermKind.LITERAL
+        val ok = graph.storedTerms[triple.p].kind == TermKind.IRI && graph.storedTerms[triple.s].kind != TermKind.LITERAL
         if (!ok) {
             diag(
                 "PositionConstraint",
@@ -397,8 +398,8 @@ private class Folder(
      * inside detekt's parameter budget.
      */
     private fun checkReifierIsNode(rid: Int, index: Int): Boolean {
-        if (rid !in 0 until graph.terms.size) return true
-        val ridKind = graph.terms[rid].kind
+        if (rid !in 0 until graph.storedTerms.size) return true
+        val ridKind = graph.storedTerms[rid].kind
         if (ridKind != TermKind.LITERAL && ridKind != TermKind.TRIPLE) return true
         val noun = if (ridKind == TermKind.LITERAL) "literal" else "quoted triple"
         diag("PositionConstraint", "reifier row reifier $rid must be an IRI or blank node, not a $noun term", index)
@@ -406,30 +407,30 @@ private class Folder(
     }
 
     private fun checkReifierPositions(s: Int, p: Int, o: Int, g: Int?, index: Int): Boolean {
-        val n = graph.terms.size
+        val n = graph.storedTerms.size
         val inBounds = s in 0 until n && p in 0 until n && o in 0 until n && (g == null || g in 0 until n)
         if (!inBounds) {
             diag("PositionConstraint", "reifier row has out-of-range term ids", index)
             return false
         }
-        var ok = graph.terms[p].kind == TermKind.IRI
-        if (graph.terms[s].kind == TermKind.LITERAL) ok = false
+        var ok = graph.storedTerms[p].kind == TermKind.IRI
+        if (graph.storedTerms[s].kind == TermKind.LITERAL) ok = false
         if (g != null) {
-            val kind = graph.terms[g].kind
+            val kind = graph.storedTerms[g].kind
             if (kind == TermKind.LITERAL || kind == TermKind.TRIPLE) ok = false
         }
         if (!ok) diag("PositionConstraint", "reifier row violates term positions", index)
         return ok
     }
 
-    fun opaque(frame: CborMap, frameType: String, reason: String) {
+    fun opaque(frame: CborMap, frameType: CborText, reason: String) {
         val recipients = (frame.getTextKey("to") as? CborArray)?.value?.filterIsInstance<CborMap>().orEmpty()
-        graph.opaque +=
-            OpaqueNode(
-                id = frame.getTextKey("id").asBytes() ?: ByteArray(0),
+        graph.storedOpaque +=
+            StoredOpaque(
+                id = (frame.getTextKey("id") as? CborBytes)?.value ?: ByteString(byteArrayOf()),
                 frameType = frameType,
-                reason = reason,
-                sigStat = if (frame.getTextKey("sig") != null) "unverified" else "none",
+                reason = CborText(reason),
+                sigStat = CborText(if (frame.getTextKey("sig") != null) "unverified" else "none"),
                 pubMeta = frame.getTextKey("pub"),
                 recipients = recipients,
             )
@@ -459,7 +460,7 @@ private fun tripleFromWire(value: CborValue?): Triple? {
  * per-segment read), never twice over the same terms.
  */
 fun checkConflictingReifiers(graph: Graph) {
-    for ((termId, term) in graph.terms.withIndex()) {
+    for ((termId, term) in graph.storedTerms.withIndex()) {
         if (term.kind != TermKind.TRIPLE || term.triple != null) continue
         val rid = term.reifier ?: continue
         val bindings = graph.reifierTriples(rid)
@@ -576,7 +577,7 @@ private class SegmentFold(item: CborValue, private val indexOffset: Int) {
         if (storedHeaderId == null || !storedHeaderId.contentEquals(headerId(header))) {
             graph.diagnostics += Diagnostic("DamagedFrame", "header self-hash mismatch", indexOffset)
         }
-        if (header.getTextKey("gts").asText() != MAGIC || header.getTextKey("v").asInt() != VERSION) {
+        if (header.getTextKey("gts").knownText(MAGIC) == null || header.getTextKey("v").asInt() != VERSION) {
             graph.diagnostics +=
                 Diagnostic(
                     "DamagedFrame",
@@ -598,7 +599,7 @@ private class SegmentFold(item: CborValue, private val indexOffset: Int) {
         val computed = contentId(frame)
         if (storedId == null || !storedId.contentEquals(computed)) {
             folder.diag("DamagedFrame", "frame self-hash mismatch", absIndex)
-            folder.opaque(frame, frame.getTextKey("t").asText().orEmpty(), "damaged")
+            folder.opaque(frame, frame.getTextKey("t") as? CborText ?: CborText(""), "damaged")
             expectedPrev = storedId ?: computed
             frameIds += expectedPrev
             return
@@ -622,8 +623,8 @@ private class SegmentFold(item: CborValue, private val indexOffset: Int) {
     fun finish(): Graph {
         if (header == null || folder == null) return graph
         graph.segmentHeads += expectedPrev
-        graph.segmentMeta += graph.meta.toList()
-        graph.segmentProfiles += header.getTextKey("prof").asText() ?: "generic"
+        graph.snapshotMeta()
+        graph.profileTexts += header.getTextKey("prof") as? CborText ?: CborText("generic")
         graph.segmentStreamable += layoutCheck(graph, header, folder, frameIds, indexOffset)
         return graph
     }
@@ -636,7 +637,7 @@ private fun layoutCheck(
     frameIds: List<ByteArray>,
     indexOffset: Int,
 ): StreamableInfo {
-    val claimed = header.getTextKey("layout").asText() == "streamable"
+    val claimed = header.getTextKey("layout").knownText("streamable") != null
     val total = frameIds.size
     if (!claimed) return StreamableInfo(false, 0, 0)
     if (folder.indexRecords.isEmpty()) {
@@ -678,12 +679,12 @@ private fun isHeaderItem(item: CborValue): Boolean {
     return map.getTextKey("gts") != null && map.getTextKey("t") == null
 }
 
-private fun catalogFrom(header: CborMap): Map<Long, Codec> {
+private fun catalogFrom(header: CborMap): Map<Long, CborText> {
     val cat = header.getTextKey("cat") as? CborMap ?: return emptyMap()
     return cat.value.mapNotNull { (cid, entry) ->
         val n = cid.asInt()?.toLong() ?: return@mapNotNull null
         val map = entry as? CborMap ?: return@mapNotNull null
-        n to Codec(map.getTextKey("name").asText().orEmpty(), map.getTextKey("cls").asText() ?: "encode")
+        n to (map.getTextKey("name") as? CborText ?: CborText(""))
     }.toMap()
 }
 
@@ -691,9 +692,9 @@ private fun diagCodeFor(reason: String): String = if (reason == "missing-key") "
 
 private data class InternKey(
     val type: Int,
-    val a: String = "",
-    val b: String = "",
-    val c: String = "",
+    val a: CborText = CborText(""),
+    val b: CborText = CborText(""),
+    val c: CborText = CborText(""),
     val d: String = "",
     val segment: Int? = null,
     val reifier: Int? = null,
@@ -734,19 +735,19 @@ private class Unioner {
     fun mapTerm(segment: Graph, segmentIndex: Int, termId: Int): Int {
         val key = keyFor(segment, segmentIndex, termId)
         intern[key]?.let { return it }
-        val term = segment.terms[termId]
+        val term = segment.storedTerms[termId]
         val datatype = term.datatype?.let { mapTerm(segment, segmentIndex, it) }
         val reifier = term.reifier?.let { mapTerm(segment, segmentIndex, it) }
         val triple = term.triple?.let { mapTriple(segment, segmentIndex, it) }
-        // Computed after dt/rf/tt mapping so out.terms.size IS this term's id.
+        // Computed after dt/rf/tt mapping so out.storedTerms.size IS this term's id.
         val value =
             if (term.kind == TermKind.BNODE) {
-                if (term.value.isNotEmpty()) "s$segmentIndex.${term.value}" else "s$segmentIndex._anon${out.terms.size}"
+                if (term.spelling.length > 0) CborText(listOf("s$segmentIndex.") + term.spelling.pieces) else CborText("s$segmentIndex._anon${out.storedTerms.size}")
             } else {
-                term.value
+                term.spelling
             }
-        out.terms += Term(term.kind, value, datatype, term.lang, reifier, term.direction, triple)
-        val newId = out.terms.lastIndex
+        out.storedTerms += StoredTerm(term.kind, value, datatype, term.languageText, reifier, term.direction, triple)
+        val newId = out.storedTerms.lastIndex
         intern[key] = newId
         return newId
     }
@@ -759,13 +760,13 @@ private class Unioner {
         )
 
     private fun keyFor(segment: Graph, segmentIndex: Int, termId: Int): InternKey {
-        val term = segment.terms[termId]
+        val term = segment.storedTerms[termId]
         return when (term.kind) {
-            TermKind.IRI -> InternKey(0, term.value)
-            TermKind.LITERAL -> InternKey(1, term.value, segment.datatypeIri(term), term.lang.orEmpty(), term.direction.orEmpty())
+            TermKind.IRI -> InternKey(0, term.spelling)
+            TermKind.LITERAL -> InternKey(1, term.spelling, segment.datatypeText(term), term.languageText ?: CborText(""), term.direction.orEmpty())
             TermKind.BNODE ->
-                if (term.value.isNotEmpty()) {
-                    InternKey(2, term.value, segment = segmentIndex, bnodeLabeled = true)
+                if (term.spelling.length > 0) {
+                    InternKey(2, term.spelling, segment = segmentIndex, bnodeLabeled = true)
                 } else {
                     InternKey(2, segment = segmentIndex, bnodeTid = termId)
                 }
@@ -789,16 +790,16 @@ private class Unioner {
         }
     }
 
-    fun remapSuppression(segment: Graph, segmentIndex: Int, suppression: Suppression): Suppression {
-        val n = segment.terms.size
+    fun remapSuppression(segment: Graph, segmentIndex: Int, suppression: StoredSuppression): StoredSuppression {
+        val n = segment.storedTerms.size
         val targets =
             suppression.targets.map { target ->
                 val map = target as? CborMap ?: return@map target
-                val kind = map.getTextKey("kind").asText().orEmpty()
+                val kind = map.getTextKey("kind").knownText("frame", "blob", "term", "reifier", "quad")
                 if (kind == "frame" || kind == "blob") return@map target
                 CborMap(
                     map.value.map { (k, v) ->
-                        val key = k.asText().orEmpty()
+                        val key = k.knownText("id", "q")
                         val remapped =
                             when {
                                 (kind == "term" || kind == "reifier") && key == "id" -> {
@@ -819,7 +820,7 @@ private class Unioner {
                 )
             }
         val by = suppression.by?.takeIf { it < n }?.let { mapTerm(segment, segmentIndex, it) }
-        return Suppression(targets, suppression.reason, by)
+        return suppression.copy(targets = targets, by = by)
     }
 }
 
@@ -859,14 +860,14 @@ private fun unionSegments(segments: List<Graph>): Graph {
         }
         segment.blobs.forEach { unioner.out.setBlob(it.digest, it.contents) }
         segment.blobMeta.forEach { unioner.out.setBlobMeta(it.digest, it.meta) }
-        segment.meta.forEach { unioner.out.setMeta(it.key, it.value) }
+        segment.storedMeta.forEach { unioner.out.setMeta(it.key, it.value) }
         unioner.out.segmentMeta += segment.segmentMeta
-        segment.suppressions.forEach { unioner.out.suppressions += unioner.remapSuppression(segment, segmentIndex, it) }
-        unioner.out.opaque += segment.opaque
+        segment.storedSuppressions.forEach { unioner.out.storedSuppressions += unioner.remapSuppression(segment, segmentIndex, it) }
+        unioner.out.storedOpaque += segment.storedOpaque
         unioner.out.signatures += segment.signatures
         unioner.out.diagnostics += segment.diagnostics
         unioner.out.segmentHeads += segment.segmentHeads
-        unioner.out.segmentProfiles += segment.segmentProfiles
+        unioner.out.profileTexts += segment.profileTexts
         unioner.out.segmentStreamable += segment.segmentStreamable
     }
     return unioner.out

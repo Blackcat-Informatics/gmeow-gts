@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.EncodedBytes
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
 import java.math.BigInteger

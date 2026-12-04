@@ -144,6 +144,7 @@ class _Segment:
     opener: _Opener
     data: InitVar[bytes]
     budget: InitVar[PayloadBudget]
+    parity_recovery: InitVar[bool]
     head: bytes | None = field(init=False)
     predecessor: bytes | None = field(init=False)
     registry_version: int = field(init=False)
@@ -154,7 +155,9 @@ class _Segment:
     parity_refusals: list[ParityRefusal] = field(default_factory=list)
     pending: tuple[WireFrame, FrameLink] | None = None
 
-    def __post_init__(self, data: bytes, budget: PayloadBudget) -> None:
+    def __post_init__(
+        self, data: bytes, budget: PayloadBudget, parity_recovery: bool
+    ) -> None:
         opener = self.opener
         self.items = [Item(opener.kind, opener.item.offset, opener.item.end)]
         self.head = None
@@ -166,7 +169,9 @@ class _Segment:
                 self.registry_version = opener.value.header.registry_version
         self.predecessor = self.head
         self.parity = (
-            None if self.head is None else _ParityScanner(data, self.head, budget)
+            _ParityScanner(data, self.head, budget)
+            if parity_recovery and self.head is not None
+            else None
         )
 
     def _save_frame(self, frame: WireFrame) -> None:
@@ -532,6 +537,7 @@ def read_wire(
     decoded_bytes_per_read: int,
     first_and_second: bool = True,
     registry_version: int = 2,
+    parity_recovery: bool = True,
 ) -> WireRead:
     """Walk GTS v2 bytes and check openers, links, payloads and closing claims.
 
@@ -544,6 +550,9 @@ def read_wire(
     not read. Later or unknown generations are ``unsupported_generation`` either
     way. The wire observations are inputs to parity recovery, content folding and
     construction of the typed read result.
+
+    A forward read sets ``parity_recovery=False`` to check parity without
+    resuming at a parity frame or repairing a span (P7 3.7).
 
     ``registry_version`` is the registry version the reader declares. From
     version 3 it applies the nesting bound of P1 6.3a: the first item at depth
@@ -577,11 +586,13 @@ def read_wire(
     repairs: list[_Patch] = []
 
     def record_segment(complete: WireSegment) -> None:
-        parity, patches = check_parity(data, complete, budget)
+        parity, patches = check_parity(
+            data, complete, budget, allow_repair=parity_recovery
+        )
         segments.append(replace(complete, parity=parity))
         repairs.extend(patches)
 
-    segment = _Segment(opening.decision, data, budget)
+    segment = _Segment(opening.decision, data, budget, parity_recovery)
     if opening.refusal is not None:
         segment.refusals.append(opening.refusal)
     previous = segment.opener.item
@@ -656,7 +667,9 @@ def read_wire(
                     else:
                         end = failure.offset
                 record_segment(segment.finish(data, end, failure))
-                segment = _Segment(_scanned_opener(recovered), data, budget)
+                segment = _Segment(
+                    _scanned_opener(recovered), data, budget, parity_recovery
+                )
                 previous = segment.opener.item
                 continue
             if isinstance(recovered, ResyncRefusal):
@@ -674,7 +687,7 @@ def read_wire(
             break
         if opener is not None:
             record_segment(segment.finish(data, boundary.offset))
-            segment = _Segment(opener, data, budget)
+            segment = _Segment(opener, data, budget, parity_recovery)
         elif item is not None:
             segment.items.append(item)
             if frame is not None:

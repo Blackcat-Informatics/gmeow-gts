@@ -10,6 +10,7 @@ refusal, the resource and the stage, for every credit at a boundary of the ledge
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -41,6 +42,7 @@ from gts.v2.budget import (
 )
 from gts.v2.content import ContentCapacity, ContentRead, read_content
 from gts.v2.conversion import convert
+from gts.v2.framing import ItemFramingError, item_end
 from gts.v2.header import decode_header
 from gts.v2.read_result import ReadDeclaration, encode_read_result, read_result
 from gts.v2.sealed import (
@@ -368,6 +370,88 @@ def test_whole_read_labels_both_segments_and_the_file_before_signatures() -> Non
     ):
         capacity = ContentCapacity(labelling_units=credit, cryptographic_units=566)
         assert read_content(raw, capacity, held_keys=[_held_key()]) == refusal
+
+
+@pytest.mark.parametrize(
+    "part, case", list(_read_pairs("P7", ("stream-budget-fragmentation",)))
+)
+def test_forward_budget_retains_paid_handover_across_chunks(part, case) -> None:
+    raw = (_CORPUS / part / case["input_file"]).read_bytes()
+    capacity = ContentCapacity(**{**case["capacity"], "access": Access.FORWARD})
+    trusted, held = _keys(case)
+    declaration = ReadDeclaration(
+        readers={"second_only": 1, "first_and_second": 2}[case["read"]["readers"]],
+        registry_version=case["read"]["registry_version"],
+        trusted_keys=trusted,
+        held_keys=held,
+    )
+    expected = case["result"]
+    for chunk_size in expected["chunk_sizes"]:
+        source = bytearray()
+        offset = 0
+        observed = []
+        stopped = None
+        handed = []
+        work = []
+        for chunk_at in range(0, len(raw), chunk_size):
+            source.extend(raw[chunk_at : chunk_at + chunk_size])
+            while offset < len(source):
+                try:
+                    boundary = item_end(memoryview(source), offset)
+                except ItemFramingError as incomplete:
+                    assert incomplete.reason == "torn_tail"
+                    break
+                # Each stream point is the production read of the received prefix.
+                # Its ledger is cumulative from admission through that observation.
+                budget = WorkBudget(
+                    capacity.labelling_units, capacity.cryptographic_units, record=True
+                )
+                point = stream_point(
+                    bytes(source[:boundary]),
+                    boundary,
+                    end=False,
+                    capacity=capacity,
+                    declaration=declaration,
+                    budget=budget,
+                )
+                assert budget.ledger is not None
+                work.append(
+                    (
+                        boundary,
+                        budget.spent(LABELLING),
+                        budget.spent(CRYPTOGRAPHIC),
+                        [list(debit) for debit in budget.ledger],
+                    )
+                )
+                offset = boundary
+                if isinstance(point, BudgetRefusal):
+                    stopped = point.encode().hex()
+                    break
+                assert isinstance(point, StreamPoint)
+                encoded = cbor2.dumps(point.read_result, canonical=True)
+                handed = point.listing
+                observed.append(
+                    {
+                        "at": boundary,
+                        "end": point.end,
+                        "result_sha256": hashlib.sha256(encoded).hexdigest(),
+                        "listing": handed,
+                    }
+                )
+            if stopped is not None:
+                break
+        assert stopped == case.get("read_stopped")
+        assert observed == case["stream_points"]
+        assert handed == expected["retained_listing"]
+        assert work == [
+            (
+                event["at"],
+                event["labelling_spent"],
+                event["cryptographic_spent"],
+                event["debits"],
+            )
+            for event in expected["work_at_boundaries"]
+        ]
 
 
 def test_forward_checks_a_signed_keys_frame_before_the_next_sealed_opening() -> None:

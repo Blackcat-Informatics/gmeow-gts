@@ -54,7 +54,6 @@ type legacyValue struct {
 type legacyEntry struct{ key, value legacyValue }
 
 func legacyText(text string) legacyValue { return legacyValue{kind: lvText, data: []byte(text)} }
-func legacyUint(n uint64) legacyValue    { return legacyValue{kind: lvInt, mag: n} }
 
 // isText reports whether the value is the text string text.
 func (v legacyValue) isText(text string) bool { return v.kind == lvText && string(v.data) == text }
@@ -380,27 +379,6 @@ func boolBit(v bool) byte {
 		return 1
 	}
 	return 0
-}
-
-// mergeLegacyMaps applies the shallow merge of P9, comparing keys by their encoded bytes:
-// the last entry of a key stands and the keys are in ascending order of their encodings.
-func mergeLegacyMaps(maps []legacyValue) legacyValue {
-	byKey := make(map[string]legacyEntry)
-	for _, value := range maps {
-		for _, entry := range value.entries {
-			byKey[string(encodeLegacy(entry.key, floatKey))] = entry
-		}
-	}
-	keys := make([]string, 0, len(byKey))
-	for key := range byKey {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	out := legacyValue{kind: lvMap}
-	for _, key := range keys {
-		out.entries = append(out.entries, byKey[key])
-	}
-	return out
 }
 
 // sourceIDMatches judges the stored identifier of a first-generation item against both

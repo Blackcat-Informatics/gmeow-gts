@@ -42,6 +42,42 @@ data class Term(
     val triple: Triple? = null,
 )
 
+internal data class StoredTerm(
+    val kind: TermKind, val spelling: CborText, val datatype: Int?, val languageText: CborText?,
+    val reifier: Int?, val direction: String?, val triple: Triple?,
+) {
+    private var native: Term? = null
+
+    constructor(term: Term) : this(term.kind, CborText(term.value), term.datatype, term.lang?.let(::CborText), term.reifier, term.direction, term.triple) {
+        native = term
+    }
+
+    fun bounded(): Term = native ?: Term(kind, spelling.value, datatype, languageText?.value, reifier, direction, triple).also { native = it }
+}
+
+/** The mutable string-based API is a view of the fold's wide text storage. */
+private class ProjectedList<S, T>(private val items: MutableList<S>, val project: (S) -> T, val store: (T) -> S) : AbstractMutableList<T>() {
+    override val size: Int get() = items.size
+    override fun get(index: Int): T = project(items[index])
+
+    override fun add(index: Int, element: T) {
+        items.add(index, store(element))
+        modCount++
+    }
+
+    override fun set(index: Int, element: T): T = get(index).also { items[index] = store(element) }
+
+    override fun removeAt(index: Int): T = get(index).also {
+        items.removeAt(index)
+        modCount++
+    }
+
+    override fun clear() {
+        items.clear()
+        modCount++
+    }
+}
+
 data class Quad(
     val s: Int,
     val p: Int,
@@ -83,17 +119,53 @@ data class OpaqueNode(
     }
 }
 
+internal class StoredOpaque(
+    private val id: ByteString,
+    private val frameType: CborText,
+    val reason: CborText,
+    private val sigStat: CborText,
+    private val pubMeta: CborValue?,
+    private val recipients: List<CborValue> = emptyList(),
+) {
+    private var native: OpaqueNode? = null
+
+    constructor(node: OpaqueNode) : this(ByteString(node.id), CborText(node.frameType), CborText(node.reason), CborText(node.sigStat), node.pubMeta, node.recipients) {
+        native = node
+    }
+
+    fun bounded(): OpaqueNode = native ?: OpaqueNode(id.bytes, frameType.value, reason.value, sigStat.value, pubMeta, recipients).also { native = it }
+}
+
 data class Suppression(
     val targets: List<CborValue>,
     val reason: String,
     val by: Int? = null,
 )
 
-data class Diagnostic(
-    val code: String,
-    val detail: String,
-    val frameIndex: Int? = null,
-)
+internal data class StoredSuppression(val targets: List<CborValue>, val reason: CborText, val by: Int?) {
+    private var native: Suppression? = null
+
+    constructor(value: Suppression) : this(value.targets, CborText(value.reason), value.by) {
+        native = value
+    }
+
+    fun bounded(): Suppression = native ?: Suppression(targets, reason.value, by).also { native = it }
+}
+
+class Diagnostic internal constructor(val code: String, internal val detailText: CborText, val frameIndex: Int? = null) {
+    constructor(code: String, detail: String, frameIndex: Int? = null) : this(code, CborText(detail), frameIndex)
+
+    val detail: String get() = detailText.value
+    operator fun component1(): String = code
+    operator fun component2(): String = detail
+    operator fun component3(): Int? = frameIndex
+    fun copy(code: String = this.code, frameIndex: Int? = this.frameIndex): Diagnostic = Diagnostic(code, detailText, frameIndex)
+    fun copy(code: String = this.code, detail: String, frameIndex: Int? = this.frameIndex): Diagnostic = Diagnostic(code, detail, frameIndex)
+
+    override fun equals(other: Any?): Boolean = other is Diagnostic && code == other.code && detailText == other.detailText && frameIndex == other.frameIndex
+    override fun hashCode(): Int = (code.hashCode() * 31 + detailText.hashCode()) * 31 + frameIndex.hashCode()
+    override fun toString(): String = "Diagnostic(code=$code, detail=$detail, frameIndex=$frameIndex)"
+}
 
 class Signature internal constructor(
     val frameId: ByteArray,
@@ -150,6 +222,19 @@ data class StreamableInfo(
 
 data class MetaEntry(val key: String, val value: CborValue)
 
+internal class StoredMeta(val key: CborText, val value: CborValue) {
+    private var native: MetaEntry? = null
+
+    constructor(entry: MetaEntry) : this(CborText(entry.key), entry.value) {
+        native = entry
+    }
+
+    fun bounded(): MetaEntry = native ?: MetaEntry(key.value, value).also { native = it }
+}
+
+private fun metaEntries(entries: MutableList<StoredMeta>): MutableList<MetaEntry> =
+    ProjectedList(entries, StoredMeta::bounded, ::StoredMeta)
+
 /** A folded blob. Chunked inputs may exceed the capacity of one JVM byte array. */
 class BlobEntry internal constructor(val digest: String, internal val contents: ByteString) {
     constructor(digest: String, data: ByteArray) : this(digest, ByteString(data))
@@ -172,19 +257,24 @@ data class ReifierEntry(val rid: Int, val spo: Triple, val g: Int? = null)
 data class AnnotationEntry(val s: Int, val p: Int, val o: Int, val g: Int? = null)
 
 class Graph {
-    val terms: MutableList<Term> = mutableListOf()
+    internal val storedTerms = mutableListOf<StoredTerm>()
+    val terms: MutableList<Term> = ProjectedList(storedTerms, StoredTerm::bounded, ::StoredTerm)
     val quads: MutableList<Quad> = mutableListOf()
     val reifiers: MutableList<ReifierEntry> = mutableListOf()
     val annotations: MutableList<AnnotationEntry> = mutableListOf()
     val blobs: MutableList<BlobEntry> = mutableListOf()
     val blobMeta: MutableList<BlobMetaEntry> = mutableListOf()
-    val meta: MutableList<MetaEntry> = mutableListOf()
-    val suppressions: MutableList<Suppression> = mutableListOf()
-    val opaque: MutableList<OpaqueNode> = mutableListOf()
+    internal val storedMeta = mutableListOf<StoredMeta>()
+    val meta: MutableList<MetaEntry> = metaEntries(storedMeta)
+    internal val storedSuppressions = mutableListOf<StoredSuppression>()
+    val suppressions: MutableList<Suppression> = ProjectedList(storedSuppressions, StoredSuppression::bounded, ::StoredSuppression)
+    internal val storedOpaque = mutableListOf<StoredOpaque>()
+    val opaque: MutableList<OpaqueNode> = ProjectedList(storedOpaque, StoredOpaque::bounded, ::StoredOpaque)
     val signatures: MutableList<Signature> = mutableListOf()
     val diagnostics: MutableList<Diagnostic> = mutableListOf()
     val segmentHeads: MutableList<ByteArray> = mutableListOf()
-    val segmentProfiles: MutableList<String> = mutableListOf()
+    internal val profileTexts = mutableListOf<CborText>()
+    val segmentProfiles: MutableList<String> = ProjectedList(profileTexts, CborText::value, ::CborText)
     val segmentMeta: MutableList<List<MetaEntry>> = mutableListOf()
     val segmentStreamable: MutableList<StreamableInfo> = mutableListOf()
 
@@ -217,7 +307,7 @@ class Graph {
      * its components name strictly smaller term-ids (§7.2).
      */
     fun tripleOf(termId: Int): Triple? {
-        val term = terms.getOrNull(termId) ?: return null
+        val term = storedTerms.getOrNull(termId) ?: return null
         term.triple?.let { return it }
         val spo = term.reifier?.let { reifier(it) } ?: return null
         val seen = mutableSetOf<Int>()
@@ -229,7 +319,7 @@ class Graph {
     private fun resolutionReaches(from: Int, anchor: Int, seen: MutableSet<Int>): Boolean {
         if (from == anchor) return true
         if (!seen.add(from)) return false
-        val term = terms.getOrNull(from) ?: return false
+        val term = storedTerms.getOrNull(from) ?: return false
         if (term.kind != TermKind.TRIPLE) return false
         val spo = term.triple ?: term.reifier?.let { reifier(it) } ?: return false
         return listOf(spo.s, spo.p, spo.o).any { resolutionReaches(it, anchor, seen) }
@@ -246,13 +336,16 @@ class Graph {
         reifiers += ReifierEntry(rid, spo, g)
     }
 
-    fun setMeta(key: String, value: CborValue) {
-        val idx = meta.indexOfFirst { it.key == key }
-        if (idx >= 0) {
-            meta[idx] = MetaEntry(key, value)
-        } else {
-            meta += MetaEntry(key, value)
-        }
+    fun setMeta(key: String, value: CborValue) = setMeta(CborText(key), value)
+
+    internal fun setMeta(key: CborText, value: CborValue) {
+        val idx = storedMeta.indexOfFirst { it.key == key }
+        val entry = StoredMeta(key, value)
+        if (idx >= 0) storedMeta[idx] = entry else storedMeta.add(entry)
+    }
+
+    internal fun snapshotMeta() {
+        segmentMeta.add(metaEntries(storedMeta.toMutableList()))
     }
 
     fun setBlobMeta(digest: String, value: CborValue) {
@@ -275,15 +368,16 @@ class Graph {
         }
     }
 
-    fun datatypeIri(term: Term): String {
+    fun datatypeIri(term: Term): String = datatypeText(StoredTerm(term)).value
+
+    internal fun datatypeText(term: StoredTerm): CborText {
         term.datatype?.let { dt ->
-            terms.getOrNull(dt)?.value?.takeIf { it.isNotEmpty() }?.let { return it }
-            return XSD_STRING
+            return storedTerms.getOrNull(dt)?.spelling?.takeIf { it.length > 0 } ?: CborText(XSD_STRING)
         }
-        return if (!term.lang.isNullOrEmpty()) {
+        return CborText(if ((term.languageText?.length ?: 0L) > 0) {
             if (isLiteralDirection(term.direction)) RDF_DIR_LANG_STRING else RDF_LANG_STRING
         } else {
             XSD_STRING
-        }
+        })
     }
 }

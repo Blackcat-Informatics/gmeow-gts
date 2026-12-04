@@ -39,7 +39,12 @@ test("an unexplained shard is reported and the span is repaired around it", () =
 });
 
 test("a repaired copy is the input with the accepted repair written in place", () => {
-    const read = readWire(bytes("recover-no-signature.signature-00-3f.bin"));
+    const original = readFileSync(
+        new URL("recover-no-signature.signature-00-3f.bin", P5),
+    );
+    const input = Buffer.from(original);
+    const read = readWire(input);
+    assert.deepEqual(input, original);
     assert.deepEqual(
         read.repairedCopy,
         bytes("recover-no-signature.signature-00-3f.repaired.bin"),

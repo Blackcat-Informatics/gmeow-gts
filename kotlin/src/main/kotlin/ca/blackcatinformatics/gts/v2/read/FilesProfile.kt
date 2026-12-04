@@ -39,6 +39,7 @@ private class FilePathNode {
 /** PF-files §5 judges the default graph after visibility, once for the entire file. */
 internal fun filesChecks(fold: ContentFold, output: ProfileFindings) {
     val data = ProfileDataset(fold)
+    val kindNames = data.names(FILES_NS, fileKinds)
     val entries = data.members(FILES_NS + "Entry")
     val failed = Array(12) { HashSet<Int>() }
     fun objects(subject: Int, property: String) = data.objects(subject, FILES_NS + property)
@@ -63,7 +64,7 @@ internal fun filesChecks(fold: ContentFold, output: ProfileFindings) {
             leaf
         } else null
         if (!output.includes(4)) continue
-        val kind = objects(entry, "kind").singleOrNull()?.let(data::iri)?.takeIf { it.startsWith(FILES_NS) }?.removePrefix(FILES_NS)
+        val kind = objects(entry, "kind").singleOrNull()?.let(kindNames::get)
         if (node != null && kind == "Directory") node.directories++
         if (!output.includes(5)) continue
         if (kind !in fileKinds || (path?.isEmpty() == true && kind != "Directory")) {
@@ -118,9 +119,9 @@ private fun checkFileProperties(
             }
         }
     }
+    val propertyNames = data.names(FILES_NS, fileProperties)
     for (row in data.statements) {
-        val pred = data.iri(row.predicate)?.takeIf { it.startsWith(FILES_NS) }?.removePrefix(FILES_NS) ?: continue
-        if (pred !in fileProperties) continue
+        val pred = propertyNames[row.predicate] ?: continue
         val subject = row.subject
         if (pred in functionalProperties && objects(subject, pred).size != 1) failed[7].add(subject)
         if (!output.includes(8)) continue
@@ -150,7 +151,7 @@ private fun filePath(data: ProfileDataset, head: Int): List<Int>? {
     val path = ArrayList<Int>()
     val seen = HashSet<Int>()
     var node = head
-    while (data.iri(node) != RDF_NS + "nil") {
+    while (!data.matchesIri(node, RDF_NS + "nil")) {
         if (!data.isBlank(node) || data.incomingCount(node) != 1 || !seen.add(node)) return null
         path.add(data.objects(node, RDF_NS + "first").singleOrNull() ?: return null)
         node = data.objects(node, RDF_NS + "rest").singleOrNull() ?: return null
@@ -160,9 +161,9 @@ private fun filePath(data: ProfileDataset, head: Int): List<Int>? {
 
 private fun fileRange(data: ProfileDataset, property: String, obj: Int): Boolean =
     when (property) {
-        "path" -> data.isBlank(obj) || data.iri(obj) == RDF_NS + "nil"
-        "kind" -> data.iri(obj) in fileKinds.map { FILES_NS + it }
-        "permission" -> data.iri(obj) in permissions.map { FILES_NS + it }
+        "path" -> data.isBlank(obj) || data.matchesIri(obj, RDF_NS + "nil")
+        "kind" -> fileKinds.any { data.matchesIri(obj, FILES_NS + it) }
+        "permission" -> permissions.any { data.matchesIri(obj, FILES_NS + it) }
         "ownerId", "groupId", "deviceMajor", "deviceMinor" -> data.value(obj, 2) != null
         "modified" -> data.value(obj, 4) != null
         "hardLinkOf", "extendedAttribute", "archiveRecord" -> data.isNode(obj)

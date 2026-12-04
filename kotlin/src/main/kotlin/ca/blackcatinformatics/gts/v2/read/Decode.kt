@@ -4,9 +4,6 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.WireBytes
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
 
 /** Deterministic wire field decoding shared by the P1 records. */
 
@@ -124,30 +121,18 @@ class Decoder(
         return data.slice(body, offset)
     }
 
-    fun text() {
+    fun text() { textView() }
+
+    fun textValue(): String = textView().bytes.decodeToString()
+
+    internal fun textView(): ByteKey {
         val start = offset
         val size = head(3)
         if (size > (data.size - offset).toULong()) fail(WireReason.WRONG_LENGTH, offset)
         val body = data.slice(offset, offset + size.toLong())
-        if (!validUtf8(body, final = true)) fail(WireReason.WRONG_TYPE, start)
+        val checked = validatedText(body) ?: fail(WireReason.WRONG_TYPE, start)
         offset += size.toLong()
-    }
-
-    fun textValue(): String {
-        val start = offset
-        val size = head(3)
-        if (size > (data.size - offset).toULong()) fail(WireReason.WRONG_LENGTH, offset)
-        val body = data.copyOfRange(offset, offset + size.toLong())
-        offset += size.toLong()
-        return try {
-            Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(body))
-                .toString()
-        } catch (_: CharacterCodingException) {
-            fail(WireReason.WRONG_TYPE, start)
-        }
+        return checked
     }
 
     fun array(): ULong = head(4)

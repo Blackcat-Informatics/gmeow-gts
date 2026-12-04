@@ -13,7 +13,7 @@ import ca.blackcatinformatics.gts.asText
 import ca.blackcatinformatics.gts.diff
 import ca.blackcatinformatics.gts.digestStr
 import ca.blackcatinformatics.gts.emojihash
-import ca.blackcatinformatics.gts.foldSummaryJson
+import ca.blackcatinformatics.gts.foldSummaryBytes
 import ca.blackcatinformatics.gts.formatFingerprint
 import ca.blackcatinformatics.gts.fromNQuadsV2
 import ca.blackcatinformatics.gts.getTextKey
@@ -243,7 +243,9 @@ private fun cmdVerify(args: List<String>): Int {
         if (keys.isNotEmpty()) {
             verifySignatures(graph.signatures) { kid -> keys[kid] }
         }
-        println(foldSummaryJson(graph))
+        val report = foldSummaryBytes(graph)
+        report.forEachChunk(0, report.size, System.out::write)
+        println()
         if (keys.isNotEmpty()) {
             for (sig in graph.signatures) {
                 val kid = sig.kid.ifEmpty { "?" }

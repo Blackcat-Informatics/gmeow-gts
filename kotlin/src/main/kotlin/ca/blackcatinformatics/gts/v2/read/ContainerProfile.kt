@@ -22,21 +22,19 @@ internal fun containerChecks(read: ContentRead, output: ProfileFindings) {
 private class ContainerChecks(val data: ProfileDataset, val output: ProfileFindings) {
     private val exports = data.members(CONTAINER_NS + "Export")
     private val observations by lazy { data.members(CONTAINER_NS + "Observation") }
+    private val kindNames = data.names(CONTAINER_NS, kinds)
     private val failed = Array(18) { HashSet<Int>() }
 
     fun objects(subject: Int, property: String): List<Int> = data.objects(subject, CONTAINER_NS + property)
 
-    private fun kind(observation: Int): String? {
-        val iri = objects(observation, "kind").singleOrNull()?.let(data::iri) ?: return null
-        return iri.takeIf { it.startsWith(CONTAINER_NS) }?.removePrefix(CONTAINER_NS)?.takeIf { it in kinds }
-    }
+    private fun kind(observation: Int): String? = objects(observation, "kind").singleOrNull()?.let(kindNames::get)
 
     fun run(read: ContentRead) {
         val chain = if (output.includes(3)) chain() else null
         if (output.includes(3) && chain == null) output.report(3, count = maxOf(1, exports.size).toULong())
         for (x in exports) {
             if (data.bindings(x).singleOrNull()?.referent !is StateReference) failed[2].add(x)
-            if (output.includes(4) && (data.iri(x) == null || exportProperties.any { !validProperty(x, it) })) failed[4].add(x)
+            if (output.includes(4) && (!data.isIri(x) || exportProperties.any { !validProperty(x, it) })) failed[4].add(x)
         }
         if (output.includes(5)) checkObservations()
         if (output.includes(11) && chain != null && (4..6).all { failed[it].isEmpty() }) currentState(chain)
@@ -45,8 +43,9 @@ private class ContainerChecks(val data: ProfileDataset, val output: ProfileFindi
     }
 
     private fun checkObservations() {
+        val properties = data.names(CONTAINER_NS, exportProperties + observationProperties)
         for (row in data.statements) {
-            val pred = data.iri(row.predicate)?.takeIf { it.startsWith(CONTAINER_NS) }?.removePrefix(CONTAINER_NS)
+            val pred = properties[row.predicate]
             if ((pred in exportProperties && row.subject !in exports) || (pred in observationProperties && row.subject !in observations)) {
                 failed[5].add(row.subject)
             }
@@ -79,11 +78,11 @@ private class ContainerChecks(val data: ProfileDataset, val output: ProfileFindi
         if (property == "relationType" && !required && values.isNotEmpty()) return false
         return values.all {
             when (property) {
-                "export", "previousExport" -> it in exports && data.iri(it) != null
-                "root", "retrievedBy", "resource", "retrievedIri", "auxiliaryFor", "parent", "contains", "managedPredicate" -> data.iri(it) != null
+                "export", "previousExport" -> it in exports && data.isIri(it)
+                "root", "retrievedBy", "resource", "retrievedIri", "auxiliaryFor", "parent", "contains", "managedPredicate" -> data.isIri(it)
                 "exportedAt", "retrievedAt", "lastModified" -> data.value(it, 4) != null
                 "complete" -> data.value(it, 1) != null
-                "kind" -> data.iri(it)?.let { iri -> iri.startsWith(CONTAINER_NS) && iri.removePrefix(CONTAINER_NS) in kinds } == true
+                "kind" -> it in kindNames
                 "mediaType", "entityTag", "relationType" -> (data.octets(it)?.size ?: 0) > 0
                 "status" -> data.value(it, 2) != null
                 "graph" -> data.isNode(it)

@@ -86,7 +86,7 @@ private class RecordsDecoder(data: WireBytes, private val registry: ULong) {
                 1uL -> nodes.add(TermId(decoder.uint()))
                 2uL -> {
                     decoder.record(2)
-                    nodes.add(BlankPair(ByteString(decoder.bytes(DIGEST_SIZE)), ByteString(decoder.bytes())))
+                    nodes.add(BlankPair(ByteString(decoder.bytes(DIGEST_SIZE)), ByteString(decoder.byteView())))
                 }
                 else -> {
                     decoder.record(3)

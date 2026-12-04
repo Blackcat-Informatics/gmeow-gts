@@ -17,8 +17,6 @@ class TermNodeCollision : RuntimeException("distinct nested terms share an L1 so
 
 private fun datatypeOf(term: LanguageLiteral): String = RDF + (if (term.direction == null) "langString" else "dirLangString")
 
-private fun textLength(text: String): Long = text.toByteArray(Charsets.UTF_8).size.toLong()
-
 private fun TermPool.labelTerm(ref: Int): LabelTerm {
     val term = term(ref)
     require(term is LabelTerm) { "a term by reference is not labelled" }
@@ -28,11 +26,11 @@ private fun TermPool.labelTerm(ref: Int): LabelTerm {
 private fun leafWeight(term: LabelTerm): BigInteger =
     when (term) {
         is Blank -> 9.toBigInteger()
-        is Iri -> (9L + textLength(term.text)).toBigInteger()
-        is TypedLiteral -> term.lexical.size.toBigInteger() + (19L + textLength(term.datatype)).toBigInteger()
+        is Iri -> 9.toBigInteger() + term.octets.size.toBigInteger()
+        is TypedLiteral -> term.lexical.size.toBigInteger() + 19.toBigInteger() + term.datatypeIri.octets.size.toBigInteger()
         is LanguageLiteral -> {
-            val suffix = 27L + textLength(term.language) + datatypeOf(term).length + (if (term.direction != null) 1 else 0)
-            term.lexical.size.toBigInteger() + suffix.toBigInteger()
+            val suffix = 27L + datatypeOf(term).length + (if (term.direction != null) 1 else 0)
+            term.lexical.size.toBigInteger() + term.languageTag.size.toBigInteger() + suffix.toBigInteger()
         }
         is Triple -> throw AssertionError("triple weights depend on their components")
     }
@@ -52,7 +50,9 @@ class FoldTerms(private val pool: TermPool) {
     private val lowered = HashMap<Int, Int>()
     private val components = LinkedHashMap<Int, List<Int>>()
     private val termNodes = HashMap<Int, Int>()
-    val blankSources = HashMap<Int, ByteArray>()
+    internal val blankKeys = HashMap<Int, ByteKey>()
+    /** A bounded snapshot of the blank sources already lowered. */
+    val blankSources: HashMap<Int, ByteArray> get() = blankKeys.mapValuesTo(HashMap()) { it.value.bytes }
     val nodeSources = HashMap<Int, ByteArray>()
 
     /** Weighs one term and discovers its nested terms without encoding them. */
@@ -104,17 +104,17 @@ class FoldTerms(private val pool: TermPool) {
             val lowerTerm: Any =
                 when (term) {
                     is Blank -> {
-                        val source = CborOut.encode(listOf(term.segment, term.label))
-                        blankSources[ref] = source
+                        val source = ByteKey(CborOut.encodeView(listOf(term.segment, term.octets.view)))
+                        blankKeys[ref] = source
                         LabellingBlank(source)
                     }
-                    is Iri -> LabellingIri(term.text.toByteArray())
-                    is TypedLiteral -> LabellingLiteral(term.lexical, ByteKey(term.datatype.toByteArray()))
+                    is Iri -> LabellingIri(term.octets)
+                    is TypedLiteral -> LabellingLiteral(term.lexical, term.datatypeIri.octets)
                     is LanguageLiteral ->
                         LabellingLiteral(
                             term.lexical,
                             ByteKey(datatypeOf(term).toByteArray()),
-                            ByteKey(term.language.toByteArray()),
+                            term.languageTag,
                             directionOf(term.direction),
                         )
                     is Triple -> {
@@ -148,16 +148,20 @@ class FoldTerms(private val pool: TermPool) {
         val source =
             when (val term = pool.labelTerm(ref)) {
                 is Triple -> WireBytes.of(nodeSources.getValue(ref))
-                is Blank -> WireBytes.of(CborOut.encode(listOf(0, contextDigest(NESTED_CONTEXT, blankSources.getValue(ref)))))
-                is Iri -> WireBytes.of(CborOut.encode(CborOut.encode(listOf(1, term.text))))
-                is TypedLiteral -> literalSource(term.lexical, 1, term.datatype)
+                is Blank -> {
+                    val key = blankKeys.getValue(ref).view
+                    val digest = blake3Derive(NESTED_CONTEXT) { key.forEachChunk(0, key.size, it::update) }
+                    WireBytes.of(CborOut.encode(listOf(0, digest)))
+                }
+                is Iri -> CborOut.encodeView(CborOut.encodeView(listOf(1, Utf8Field(term.octets))))
+                is TypedLiteral -> literalSource(term.lexical, 1, term.datatypeIri.octets)
                 is LanguageLiteral -> {
                     val form = when (term.direction) {
                         null -> 2
                         Direction.LTR -> 3
                         Direction.RTL -> 4
                     }
-                    literalSource(term.lexical, form, term.language)
+                    literalSource(term.lexical, form, term.languageTag)
                 }
             }
         sources[ref] = source

@@ -83,7 +83,7 @@ GtsV2LabellingSearch >> plan: component fixed: fixed [
 	component lineCells do: [ :cell |
 		cell do: [ :index |
 			| nodes shape |
-			nodes := input lineNodes at: index.
+			nodes := input nodesOfLine: index.
 			units := units + (nodes count: [ :node | removed includes: node ]).
 			(nodes allSatisfy: [ :node | positions includesKey: node ]) ifTrue: [
 				shape := input freeShapeOf: index.
@@ -104,7 +104,7 @@ GtsV2LabellingSearch >> entriesOf: component fixed: fixed [
 	component lineCells do: [ :cell |
 		cell do: [ :index |
 			| nodes |
-			nodes := input lineNodes at: index.
+			nodes := input nodesOfLine: index.
 			units := units + (nodes count: [ :node | removed includes: node ]).
 			(nodes allSatisfy: [ :node | positions includesKey: node ]) ifTrue: [
 				entries add: { (nodes inject: 0 into: [ :most :node | most max: (positions at: node) ]).

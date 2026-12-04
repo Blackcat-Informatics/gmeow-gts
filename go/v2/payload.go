@@ -135,7 +135,6 @@ func (f *frameFields) checkStored() {
 
 type payloadBudget struct {
 	marks     *Limits
-	scope     *payloadBudget
 	capacity  ReadCapacity
 	total     uint64
 	exhausted bool

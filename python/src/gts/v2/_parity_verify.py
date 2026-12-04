@@ -136,7 +136,7 @@ def _passes(frame: "WireFrame | None") -> bool:
 
 
 def check_parity(
-    data: bytes, segment: "WireSegment", budget: PayloadBudget
+    data: bytes, segment: "WireSegment", budget: PayloadBudget, *, allow_repair: bool
 ) -> tuple[SegmentParity, list[_Patch]]:
     """Judge parity on the input and verify the candidate repairs separately."""
     findings: list[ParityFinding] = []
@@ -217,7 +217,9 @@ def check_parity(
                 )
                 if not failures.stale:
                     protected_end = max(protected_end, end)
-                    if failures.data != failures.unexplained or failures.parity_indices:
+                    if allow_repair and (
+                        failures.data != failures.unexplained or failures.parity_indices
+                    ):
                         repair = _solve_span(
                             checked,
                             failures,

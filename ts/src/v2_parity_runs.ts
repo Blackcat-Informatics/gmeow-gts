@@ -235,7 +235,7 @@ export function rejectedSpans(
     if (firstItem === undefined || lastItem === undefined) return rejected;
     if (repairs.every((repair) => repair.data.length === 0)) return rejected;
     const first = firstItem.offset;
-    const working = data.slice(first, lastItem.end);
+    const working = new Uint8Array(data.subarray(first, lastItem.end));
     const starts = segment.items.map((item) => item.offset - first);
     const touched = touchedItems(working, repairs, starts, first);
     const boundaries = new Set([...starts, working.length]);
