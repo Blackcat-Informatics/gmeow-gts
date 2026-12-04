@@ -3,7 +3,7 @@
 """Whole-input graph and blob content reading for GTS v2."""
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, cast
 
@@ -19,7 +19,7 @@ from .arrival import ArrivalCollector
 from .authentication import (
     AuthenticationFrame,
     SegmentAuthentication,
-    authenticate_segment,
+    SegmentAuthenticator,
 )
 from .blobs import (
     BlobContent,
@@ -33,6 +33,7 @@ from .blobs import (
     decode_blob_content,
 )
 from .budget import (
+    CANONICAL_CHECK,
     FOLD_LABELLING,
     OWN_FOLD_LABELLING,
     UINT_MAX,
@@ -566,6 +567,8 @@ def _judge_member_indexes(
     segment: WireSegment,
     opened: OpenedSegment,
     content: _SegmentContent,
+    *,
+    whole: bool,
 ) -> list[ContentFinding]:
     """Judge the layout, claims and runs of a segment's sealed member indexes (P8 8.3).
 
@@ -610,7 +613,7 @@ def _judge_member_indexes(
                 member_index=opened.members.get(position),
             )
         )
-    judgement = judge_member_indexes(views)
+    judgement = judge_member_indexes(views, check_claims=whole)
     found: list[ContentFinding] = []
     for position, reason in judgement.broken.items():
         content.opaque_positions.add(position)
@@ -643,6 +646,7 @@ def _read_segment_content(
     opened: OpenedSegment,
     reader_registry: int,
     forward: bool = False,
+    arrival: ArrivalCollector | None = None,
 ) -> _SegmentContent:
     opener = segment.opener.value
     assert not isinstance(opener, WireError) and opener.identifier is not None
@@ -785,6 +789,8 @@ def _read_segment_content(
                             index_digests[position] = index.content_digest
             continue
         if registry >= 2 and kind == _KEYS_FRAME:
+            if arrival is not None and not stopped and position in opened.layout_keys:
+                arrival.layout_keys.add((ordinal, position))
             if position in opened.applied_keys:
                 opaque_positions.discard(position)
             else:
@@ -1403,6 +1409,7 @@ def _canonical_levels(
     origins: Iterable[BlankOrigin],
     findings: Iterable[ContentFinding],
     encoded: bytes | None,
+    budget: WorkBudget,
 ) -> CanonicalResult:
     opener = wire.opener.value
     assert not isinstance(opener, WireError)
@@ -1496,6 +1503,7 @@ def _canonical_levels(
     elif labelled is None:
         labelling_reason = "labelling_refused"
     else:
+        budget.labelling(CANONICAL_CHECK).replay(labelled.debits)
         labelling = check_canonical_labelling(
             fold.terms,
             fold.lines.lines,
@@ -1549,7 +1557,7 @@ def _own_labelling(
     findings: list[ContentFinding],
     segment_findings_at: int,
     encoded: bytes | None,
-) -> tuple[LabellingReport | None, CanonicalResult]:
+) -> tuple[LabellingReport | None, Callable[[], CanonicalResult] | None]:
     wire_segment = wire.segments[ordinal]
     claimed = _claims_canonical(wire_segment)
     declarations = rebuilt.declarations
@@ -1564,7 +1572,7 @@ def _own_labelling(
     except FoldLabellingRefused as exc:
         findings.append(ContentFinding(ordinal, None, "labelling_refused", exc.reason))
         if not claimed:
-            return None, NOT_CLAIMED
+            return None, None
         admitted = False
     own_findings: list[ContentFinding] = []
     graph = _fold_graph(
@@ -1605,26 +1613,29 @@ def _own_labelling(
             )
         )
     if not claimed:
-        return report, NOT_CLAIMED
+        return report, None
     own_findings.extend(findings[segment_findings_at:])
     own_findings.extend(
         ContentFinding(ordinal, note.location.position, note.code, note.reason)
         for note in records.findings
     )
-    canonical = _canonical_levels(
-        wire_segment,
-        segment,
-        graph.with_records(blobs, records, declarations),
-        rebuilt,
-        labelled,
-        _blank_origins(segment, graph.dictionaries[ordinal]),
-        own_findings,
-        encoded,
-    )
-    if labelled is not None and canonical.labelling.state != "unchecked":
-        # The check ran L1 on the own fold; its debit is made in the closing phase.
-        budget.defer_canonical(labelled)
-    return report, canonical
+    fold = graph.with_records(blobs, records, declarations)
+    dictionary = graph.dictionaries[ordinal]
+
+    def check_canonical() -> CanonicalResult:
+        return _canonical_levels(
+            wire_segment,
+            segment,
+            fold,
+            rebuilt,
+            labelled,
+            _blank_origins(segment, dictionary),
+            own_findings,
+            encoded,
+            budget.budget,
+        )
+
+    return report, check_canonical
 
 
 def read_content(
@@ -1698,8 +1709,8 @@ def _read_content_raising(
     ``BudgetExhausted`` and an observed caller signal raises ``ReadCancelled``; the
     read then has no result. The signal is observed before every debit and at every
     stage boundary: before tag 9, between tag 9 and the first file byte, before the
-    authentication and the own-fold labelling of each segment, before the labelling
-    of the file fold, before the canonical checks and before the result is returned.
+    own-fold labelling of each segment, before the file-fold labelling, at the
+    signature and canonical steps of each closing segment, and before returning.
 
     ``sealing_input`` is the reader's own key input for sealed frames (P8 4.4). It is
     validated under the tag-9 schedule before the file is read, and raises
@@ -1784,7 +1795,14 @@ def _admit_read(
     verifier = SignatureVerifier(
         trusted_keys=trusted_keys, held_keys=held_keys, budget=budget
     )
-    sealing = validate_sealing_input(sealing_input or SealingInput(), budget)
+    if registry_version >= 2:
+        sealing = validate_sealing_input(sealing_input or SealingInput(), budget)
+    else:
+        if sealing_input is not None and (
+            sealing_input.segment_keys or sealing_input.recipient_keys
+        ):
+            raise ValueError("sealing_input requires registry version 2 or later")
+        sealing = ValidatedSealing()
     budget.boundary()
     return _AdmittedRead(
         capacity,
@@ -1811,9 +1829,10 @@ def _fold_content(
     failed_openings: dict[bytes, int] = {}
     if arrival is not None:
         arrival.segments = wire.segments
+        arrival.item_limit_reached = wire.item_limit_reached
     lineages = check_lineages(wire.segments)
     formed = FormedBudget(capacity.formed_bytes_per_read)
-    blob_read = BlobRead(capacity.rebuilt_bytes_per_read)
+    blob_read = BlobRead(capacity.rebuilt_bytes_per_read, whole=not forward)
     labelling_budget = FoldLabellingBudget(
         labelled_lines=capacity.labelled_lines,
         labelled_bytes_per_read=capacity.labelled_bytes_per_read,
@@ -1833,14 +1852,104 @@ def _fold_content(
     opaque_reasons: dict[tuple[int, int], OpaqueReason] = {}
     sealed_payloads: dict[tuple[int, int], PayloadCheck] = {}
     last_commits: dict[int, int] = {}
+    valid_by_segment: dict[int, set[int]] = {}
+    canonical_checks: dict[int, Callable[[], CanonicalResult]] = {}
+
+    def signature_observer(
+        ordinal: int, opener_id: bytes, registry: int
+    ) -> tuple[SegmentAuthenticator, Callable[[WireFrame], None]]:
+        segment = wire.segments[ordinal]
+        valid_commits = valid_by_segment[ordinal]
+        auth = SegmentAuthenticator(opener_id, verifier, budget)
+
+        def observe(frame: WireFrame) -> None:
+            if forward:
+                budget.boundary()
+            auth.observe(
+                AuthenticationFrame(
+                    frame.position,
+                    frame.frame_type,
+                    frame.link,
+                    _read_signatures(
+                        data, segment, frame, capacity.stored_bytes_per_frame, registry
+                    ),
+                    frame.transparent,
+                    frame.detached,
+                    frame.position in valid_commits,
+                )
+            )
+
+        return auth, observe
+
+    def close_segment(ordinal: int, auth: SegmentAuthenticator | None = None) -> None:
+        nonlocal unfolded, unopened, unauthenticated
+        segment = wire.segments[ordinal]
+        opener = segment.opener.value
+        if isinstance(opener, WireError) or opener.identifier is None:
+            authentication.append(
+                SegmentAuthentication((), frozenset(), 0, "unauthenticated")
+            )
+            return
+        segment_content = segments[ordinal]
+        last_commit = last_commits.get(ordinal, 0)
+        registry = min(opener.header.registry_version, registry_version)
+        if auth is None:
+            budget.boundary()
+            auth, observe = signature_observer(ordinal, opener.identifier, registry)
+            for frame in segment.frames:
+                observe(frame)
+        authenticity = auth.finish()
+        authentication.append(authenticity)
+        coverage_observations[ordinal] = SegmentCoverage(
+            len(segment_content.opaque_positions),
+            last_commit,
+            any(
+                position == last_commit
+                and any(result.authenticated for result in signatures)
+                for position, signatures in authenticity.signatures
+            ),
+        )
+        folded = {record.location.position for record in segment_content.records}
+        for frame in segment.frames:
+            if frame.frame_type == 7:
+                if frame.position not in folded:
+                    unfolded += 1
+                elif frame.position not in authenticity.authenticated_positions:
+                    unauthenticated += 1
+            elif (
+                registry >= 2
+                and frame.frame_type == _SEALED_FRAME
+                and frame.position in segment_content.opaque_positions
+            ):
+                # A sealed frame that the fold does not fold is not opened (P8 7.2).
+                unopened += 1
+        budget.boundary()
+        if check := canonical_checks.pop(ordinal, None):
+            canonical = check()
+            canonical_reports[ordinal] = canonical
+            if difference := canonical.first_difference:
+                findings.append(
+                    ContentFinding(
+                        ordinal,
+                        difference.position,
+                        "canonical_violated",
+                        difference.check,
+                    )
+                )
+
+    def close_file() -> ReadCoverage | None:
+        if not forward:
+            for ordinal in range(len(wire.segments)):
+                close_segment(ordinal)
+        return file_coverage(wire, coverage_observations)
+
     for ordinal, segment in enumerate(wire.segments):
         segment_findings_at = len(findings)
         opener = segment.opener.value
         if isinstance(opener, WireError) or opener.identifier is None:
             blob_segments.append(None)
-            authentication.append(
-                SegmentAuthentication((), frozenset(), 0, "unauthenticated")
-            )
+            if forward:
+                close_segment(ordinal)
             continue
         last_commit, candidates, valid_commits = _commits(
             segment,
@@ -1849,6 +1958,7 @@ def _fold_content(
             capacity.stored_bytes_per_frame,
             findings,
         )
+        valid_by_segment[ordinal] = valid_commits
         if last_commit:
             last_commits[ordinal] = last_commit
         findings.extend(
@@ -1863,8 +1973,18 @@ def _fold_content(
             )
             for note in segment.parity.findings
         )
+        forward_auth, on_frame = (
+            signature_observer(
+                ordinal,
+                opener.identifier,
+                min(opener.header.registry_version, registry_version),
+            )
+            if forward
+            else (None, None)
+        )
         opened = open_segment(
             segment,
+            after_frame=on_frame,
             budget=budget,
             sealing=sealing,
             failed_openings=failed_openings,
@@ -1900,59 +2020,17 @@ def _fold_content(
             opened,
             registry_version,
             forward=forward,
+            arrival=arrival,
         )
         findings.extend(
-            _judge_member_indexes(ordinal, segment, opened, segment_content)
+            _judge_member_indexes(
+                ordinal, segment, opened, segment_content, whole=not forward
+            )
         )
         opaque_reasons.update(
             ((ordinal, position), reason)
             for position, reason in segment_content.opaque_reasons.items()
         )
-        registry = min(opener.header.registry_version, registry_version)
-        budget.boundary()
-        authenticity = authenticate_segment(
-            opener.identifier,
-            (
-                AuthenticationFrame(
-                    frame.position,
-                    frame.frame_type,
-                    frame.link,
-                    _read_signatures(
-                        data, segment, frame, capacity.stored_bytes_per_frame, registry
-                    ),
-                    frame.transparent,
-                    frame.detached,
-                    frame.position in valid_commits,
-                )
-                for frame in segment.frames
-            ),
-            verifier,
-            budget,
-        )
-        authentication.append(authenticity)
-        coverage_observations[ordinal] = SegmentCoverage(
-            len(segment_content.opaque_positions),
-            last_commit,
-            any(
-                position == last_commit
-                and any(result.authenticated for result in signatures)
-                for position, signatures in authenticity.signatures
-            ),
-        )
-        folded = {record.location.position for record in segment_content.records}
-        for frame in segment.frames:
-            if frame.frame_type == 7:
-                if frame.position not in folded:
-                    unfolded += 1
-                elif frame.position not in authenticity.authenticated_positions:
-                    unauthenticated += 1
-            elif (
-                registry >= 2
-                and frame.frame_type == _SEALED_FRAME
-                and frame.position in segment_content.opaque_positions
-            ):
-                # A sealed frame that the fold does not fold is not opened (P8 7.2).
-                unopened += 1
         run_start = lineages[ordinal].run_start
         if run_start == ordinal:
             run_is_usable = True
@@ -1986,12 +2064,13 @@ def _fold_content(
             for note in rebuilt.findings
         )
         if forward:
+            close_segment(ordinal, forward_auth)
             # P7 3.7: no own labelling, no canonical check and no index statistics.
             if _claims_canonical(segment):
                 canonical_reports[ordinal] = ACCESS_NOT_CHECKED
         elif wire.item_limit_offset is None and not _depth_stopped(wire):
             budget.boundary()
-            report, canonical = _own_labelling(
+            report, check = _own_labelling(
                 wire,
                 ordinal,
                 segment_content,
@@ -2004,21 +2083,11 @@ def _fold_content(
                 data if holds_reference_encoder else None,
             )
             own_reports[ordinal] = report
-            canonical_reports[ordinal] = canonical
-            if canonical.first_difference is not None:
-                difference = canonical.first_difference
-                findings.append(
-                    ContentFinding(
-                        ordinal,
-                        difference.position,
-                        "canonical_violated",
-                        difference.check,
-                    )
-                )
+            if check is not None:
+                canonical_checks[ordinal] = check
         elif _claims_canonical(segment):
             canonical_reports[ordinal] = ITEM_LIMIT
 
-    coverage = file_coverage(wire, coverage_observations)
     if wire.opening.decision == "empty_input":
         # P1: an input of zero bytes gives the finding `empty_input`, with no subject.
         findings.append(ContentFinding(None, None, "empty_input"))
@@ -2082,9 +2151,8 @@ def _fold_content(
                 arrival=arrival,
             )
         budget.boundary()
-        labelling_budget.flush_canonical()
-        budget.boundary()
-        return ContentRead(
+        coverage = close_file()
+        result = ContentRead(
             wire,
             lineages,
             tuple(blob_segments),
@@ -2097,6 +2165,8 @@ def _fold_content(
             opaque_reasons=opaque_reasons,
             last_commits=last_commits,
         )
+        budget.boundary()
+        return result
 
     declarations = tuple(
         declaration
@@ -2202,9 +2272,8 @@ def _fold_content(
         else None
     )
     budget.boundary()
-    labelling_budget.flush_canonical()
-    budget.boundary()
-    return ContentRead(
+    coverage = close_file()
+    result = ContentRead(
         wire,
         lineages,
         tuple(blob_segments),
@@ -2220,3 +2289,5 @@ def _fold_content(
         last_commits=last_commits,
         sealed_payloads=sealed_payloads,
     )
+    budget.boundary()
+    return result

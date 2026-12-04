@@ -52,8 +52,6 @@ GtsV2ReadCorpus class >> decodeHeldKey: key [
 GtsV2ReadCorpus class >> run: aCase in: part [
 	"One case as { status. detail }: #pass, #fail with the path of the first difference, #skipped with the reason, or #error."
 	| input expected expectedBytes read capacity trusted held contentRead outcome stopped |
-	input := self inputOf: aCase in: part.
-	input isString ifTrue: [ ^ { #skipped. input } ].
 	(aCase includesKey: 'read_result') | (aCase includesKey: 'read_stopped')
 		ifFalse: [ ^ { #skipped. 'no read result' } ].
 	capacity := aCase at: 'capacity' ifAbsent: [ ^ { #skipped. 'no capacity' } ].
@@ -70,6 +68,8 @@ GtsV2ReadCorpus class >> run: aCase in: part [
 		(expected seventh first = 1) ifTrue: [ ^ { #skipped. 'first generation result' } ].
 		expected third isEmpty ifFalse: [ ^ { #skipped. 'holds profiles' } ].
 		expected fifth = #(1) ifFalse: [ ^ { #skipped. 'marks' } ] ].
+	input := self inputOf: aCase in: part.
+	input isString ifTrue: [ ^ { #skipped. input } ].
 	trusted := (read at: 'trusted_keys' ifAbsent: [ nil ])
 		ifNil: [ expected ifNil: [ #() ] ifNotNil: [ expected sixth first ] ]
 		ifNotNil: [ :keys | keys collect: [ :key | GtsHex decode: key ] ].

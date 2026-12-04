@@ -473,13 +473,13 @@
     "registry_version": 2
    },
    "note": "the keys frame decided at its arrival with the malformed_value of R4; its item of kind frame delivered at the boundary after it",
-   "read_result": "870102808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000002810182808087028192000019023d8101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810101030200008085f482020582020582020581018101828b010b19014d82021101810181018287038202183602582001010101010101010101010101010101010101010101010101010101010101010000f487038202183602582002020202020202020202020202020202020202020202020202020202020202020000f481018083871181018101820201810181018202028718298202183682028203028202018101810181018718298202183682028203028202018101810181018b0219015818e582021201810181018081018080808081018201000400",
+   "read_result": "870102808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000002810182808087028192000019023d8101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810103030200008085f482020582020582020581018101828b010b19014d82021101810181018082030280828707820208810182020182020b820219014d8101871181018101820201810181018202028b0219015818e58202120181018101808203028081870782020681018202028202190158820218e581018080810184020001000402",
    "stream_points": [
     {
      "at": 344,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "7ab8e08de9c72f2a3afb9c110ac502eabaaef37b8752e13480af483b1c492c3b",
+     "result_sha256": "396a6d3053d3c887fa30208506db9dcd23f307214e5fef1742735869ef808487",
      "file_findings": [],
      "segments": [
       {
@@ -509,22 +509,6 @@
            1,
            null,
            null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
-           null,
-           null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
-           null,
-           null
           ]
          ]
         }
@@ -548,7 +532,7 @@
      "at": 573,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "f9a4078879de8c95a9d8916287dc596607e48e4dd6bda213d4b2a6a11ee1afa2",
+     "result_sha256": "bf042e1642a6c68a45840105db3172444e9d1192d391ce5524e304490d19062c",
      "file_findings": [],
      "segments": [
       {
@@ -559,30 +543,23 @@
          "position": 1,
          "link": "linked",
          "fold": [
-          "folded"
+          "opaque",
+          "malformed"
          ],
          "findings": [
+          [
+           "malformed_value",
+           "unordered_or_repeated",
+           1,
+           null,
+           11,
+           333
+          ],
           [
            "uncommitted_tail",
            null,
            1,
            2,
-           null,
-           null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
-           null,
-           null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
            null,
            null
           ]
@@ -592,9 +569,19 @@
          "position": 2,
          "link": "linked",
          "fold": [
-          "folded"
+          "opaque",
+          "malformed"
          ],
-         "findings": []
+         "findings": [
+          [
+           "malformed_value",
+           "out_of_range",
+           2,
+           null,
+           344,
+           229
+          ]
+         ]
         }
        ]
       }
@@ -612,16 +599,6 @@
       ],
       [
        8,
-       0,
-       2,
-       0,
-       1,
-       [
-        1
-       ]
-      ],
-      [
-       6,
        0,
        2,
        0,
@@ -636,7 +613,7 @@
      "at": 573,
      "end": true,
      "tag": "second_generation",
-     "result_sha256": "f9a4078879de8c95a9d8916287dc596607e48e4dd6bda213d4b2a6a11ee1afa2",
+     "result_sha256": "bf042e1642a6c68a45840105db3172444e9d1192d391ce5524e304490d19062c",
      "file_findings": [],
      "segments": [
       {
@@ -647,30 +624,23 @@
          "position": 1,
          "link": "linked",
          "fold": [
-          "folded"
+          "opaque",
+          "malformed"
          ],
          "findings": [
+          [
+           "malformed_value",
+           "unordered_or_repeated",
+           1,
+           null,
+           11,
+           333
+          ],
           [
            "uncommitted_tail",
            null,
            1,
            2,
-           null,
-           null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
-           null,
-           null
-          ],
-          [
-           "signature_unverified",
-           "key_not_held",
-           1,
-           null,
            null,
            null
           ]
@@ -680,9 +650,19 @@
          "position": 2,
          "link": "linked",
          "fold": [
-          "folded"
+          "opaque",
+          "malformed"
          ],
-         "findings": []
+         "findings": [
+          [
+           "malformed_value",
+           "out_of_range",
+           2,
+           null,
+           344,
+           229
+          ]
+         ]
         }
        ]
       }
@@ -700,16 +680,6 @@
       ],
       [
        8,
-       0,
-       2,
-       0,
-       1,
-       [
-        1
-       ]
-      ],
-      [
-       6,
        0,
        2,
        0,
