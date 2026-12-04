@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 /** P1 item classification, offsets, and locators (sections 2.1, 2.2, 2.5 and 2.6). */
 
 private val LOCATOR_PREFIX = byteArrayOf(0x82.toByte(), 0x03, 0x1b)
@@ -55,24 +57,24 @@ enum class ClosingReason {
 
 /** A span of a segment: an item or a damaged region. */
 sealed interface Span {
-    val offset: Int
-    val end: Int
+    val offset: Long
+    val end: Long
 }
 
 /** One classified item. `tag` is the CBOR tag of an opaque item of an unknown kind, its item-kind subject (P2 `subject_kind` tag 5). */
 data class Item(
     val kind: ItemKind,
-    override val offset: Int,
-    override val end: Int,
+    override val offset: Long,
+    override val end: Long,
     val reason: ItemReason? = null,
     val tag: ULong? = null,
 ) : Span
 
-data class DamagedRegion(override val offset: Int, override val end: Int) : Span
+data class DamagedRegion(override val offset: Long, override val end: Long) : Span
 
 data class ClosingFinding(val position: Int, val reason: ClosingReason)
 
-private fun startsWith(data: ByteArray, prefix: ByteArray, offset: Int): Boolean {
+private fun startsWith(data: WireBytes, prefix: ByteArray, offset: Long): Boolean {
     if (offset < 0 || offset + prefix.size > data.size) return false
     return prefix.indices.all { data[offset + it] == prefix[it] }
 }
@@ -91,10 +93,10 @@ private fun shortestHeadSize(count: ULong?): Int {
  * with a reader of `registryVersion`. The file reader decides the first item and the outcome of each
  * opener separately.
  */
-fun classifyItem(data: ByteArray, offset: Int = 0, registryVersion: ULong = 1uL): Item =
+fun classifyItem(data: WireBytes, offset: Long = 0, registryVersion: ULong = 1uL): Item =
     classifyItemAt(data, offset, itemEnd(data, offset), registryVersion)
 
-fun classifyItemAt(data: ByteArray, offset: Int, end: Int, registryVersion: ULong): Item {
+fun classifyItemAt(data: WireBytes, offset: Long, end: Long, registryVersion: ULong): Item {
     val first = readHead(data, offset, offset)
     val count = first.argument
     val tagAt = first.end
@@ -105,7 +107,7 @@ fun classifyItemAt(data: ByteArray, offset: Int, end: Int, registryVersion: ULon
     if (tag == 1uL) return Item(ItemKind.HEADER, offset, end)
     if (tag == 5uL) return Item(ItemKind.RESYNC, offset, end)
 
-    if (tagAt - offset != shortestHeadSize(count) || second.end - tagAt != shortestHeadSize(tag)) {
+    if (tagAt - offset != shortestHeadSize(count).toLong() || second.end - tagAt != shortestHeadSize(tag).toLong()) {
         return Item(ItemKind.OPAQUE, offset, end, ItemReason.NOT_DETERMINISTIC)
     }
     if (tag == 2uL) {
@@ -131,13 +133,13 @@ fun encodeLocator(distance: ULong): ByteArray {
 }
 
 /** Returns an end-of-input index hint, to be confirmed by a forward walk, or null. */
-fun recognizeLocator(data: ByteArray): Int? {
+fun recognizeLocator(data: WireBytes): Long? {
     val offset = data.size - LOCATOR_SIZE
     if (offset < 0 || !startsWith(data, LOCATOR_PREFIX, offset)) return null
     var distance = 0uL
     for (index in offset + LOCATOR_PREFIX.size until data.size) distance = (distance shl 8) or data.octet(index).toULong()
     if (distance < 1uL || distance > offset.toULong()) return null
-    val indexAt = offset - distance.toInt()
+    val indexAt = offset - distance.toLong()
     if (!startsWith(data, INDEX_PREFIX, indexAt)) return null
     val end =
         try {
@@ -148,7 +150,7 @@ fun recognizeLocator(data: ByteArray): Int? {
     return if (end <= offset) indexAt else null
 }
 
-private fun offsetLengths(data: ByteArray, offset: Int): List<ULong> {
+private fun offsetLengths(data: WireBytes, offset: Long): List<ULong> {
     val decoder = Decoder(data, offset)
     decoder.record(2)
     decoder.uint(minimum = 4uL, maximum = 4uL)
@@ -161,7 +163,7 @@ private fun offsetLengths(data: ByteArray, offset: Int): List<ULong> {
     return lengths
 }
 
-private fun offsetsHold(data: ByteArray, items: List<Span>, position: Int): Boolean {
+private fun offsetsHold(data: WireBytes, items: List<Span>, position: Int): Boolean {
     var count = 0
     var holds = true
     for ((index, length) in offsetLengths(data, items[position].offset).withIndex()) {
@@ -171,7 +173,7 @@ private fun offsetsHold(data: ByteArray, items: List<Span>, position: Int): Bool
     return holds && count == position
 }
 
-private fun locatorDistance(data: ByteArray, item: Item): ULong {
+private fun locatorDistance(data: WireBytes, item: Item): ULong {
     val decoder = Decoder(data, item.offset)
     decoder.record(2)
     decoder.uint(minimum = 3uL, maximum = 3uL)
@@ -187,7 +189,7 @@ private fun locatorDistance(data: ByteArray, item: Item): ULong {
 }
 
 /** Checks the grammar of one closing item, raising the [WireError] of its first violation. */
-fun checkClosingGrammar(data: ByteArray, item: Item) {
+fun checkClosingGrammar(data: WireBytes, item: Item) {
     if (item.kind == ItemKind.OFFSETS) {
         offsetLengths(data, item.offset)
     } else if (item.kind == ItemKind.LOCATOR) {
@@ -200,11 +202,11 @@ fun checkClosingGrammar(data: ByteArray, item: Item) {
  * opener and includes opaque and transparent items. Use actual item boundaries so storage claims
  * cannot move the walk. The caller supplies a readable segment after framing and recovery.
  */
-fun checkClosingItems(data: ByteArray, items: List<Span>): List<ClosingFinding> {
+fun checkClosingItems(data: WireBytes, items: List<Span>): List<ClosingFinding> {
     val results = ArrayList<ClosingFinding>()
     var offsetsSeen = false
     var locatorSeen = false
-    var lastIndex: Int? = null
+    var lastIndex: Long? = null
     for ((position, item) in items.withIndex()) {
         val final = position == items.size - 1
         val kind = (item as? Item)?.kind
@@ -232,7 +234,7 @@ fun checkClosingItems(data: ByteArray, items: List<Span>): List<ClosingFinding> 
             }
             try {
                 val distance = locatorDistance(data, item)
-                if (distance == 0uL || lastIndex == null || distance > item.offset.toULong() || item.offset - distance.toInt() != lastIndex) {
+                if (distance == 0uL || lastIndex == null || distance > item.offset.toULong() || item.offset - distance.toLong() != lastIndex) {
                     results.add(ClosingFinding(position, ClosingReason.INDEX_LOCATOR))
                 }
             } catch (error: WireError) {

@@ -112,7 +112,7 @@ internal fun readBundle(outer: BundleNode, capacity: ContentCapacity, inputs: Re
         next = HashMap()
         for (name in level.keys.sortedWith(ordering)) {
             if (name in nodes) continue
-            val child = readOneFile(remaining, nestedInputs) { checkNotNull(level.getValue(name).bytes()) }
+            val child = readOneFile(remaining, nestedInputs) { checkNotNull(level.getValue(name).source()) }
             inputs.observeCancellation()
             if (child.read is TypedRead.Stopped) return child.read
             nodes[name] = child

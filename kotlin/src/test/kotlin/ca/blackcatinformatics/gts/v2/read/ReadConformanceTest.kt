@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -227,7 +228,7 @@ class ReadConformanceTest {
         if (fields.firstOrNull() != 2uL) return null // a first-generation result has no findings
         val findings = fields[2] as List<*>
         val failed = findings.map { it as List<*> }.firstOrNull { it[0] == 10uL } ?: return null
-        fun field(option: Any?) = ((option as List<*>)[1] as ULong).toInt()
+        fun field(option: Any?) = ((option as List<*>)[1] as ULong).toLong()
         return ReadFailure(field(failed[4]), field(failed[5]))
     }
 
@@ -349,7 +350,7 @@ class ReadConformanceTest {
         // A case that records `failed_read_result` records its `read_result` without the failed read.
         val declaredFailure =
             declared["read_failure"]?.jsonObject?.let {
-                ReadFailure(it.getValue("offset").jsonPrimitive.content.toInt(), it.getValue("length").jsonPrimitive.content.toInt())
+                ReadFailure(it.getValue("offset").jsonPrimitive.content.toLong(), it.getValue("length").jsonPrimitive.content.toLong())
             }
         var failure = if ("failed_read_result" in case) null else declaredFailure
         // The input `marks`: the limits of the read declaration, else those of element 4 of the recorded record (`[2, limits]`).
@@ -427,6 +428,38 @@ class ReadConformanceTest {
             }
         }
         return selected
+    }
+
+    @Test
+    fun nestedRecipeSpansFourGiBAndPreservesPhysicalOffsets() {
+        val capacity = ContentCapacity()
+        val inputs = ReadInputs(profiles = listOf(4uL to 5uL))
+        val header = CborOut.encode(listOf(1, 2, 2, 1, listOf(1), listOf(1), listOf(1)))
+        val outer = readOneFile(capacity, inputs) { WireBytes.of(header) }
+        // Two header items surround one unregistered, well-delimited item. Repeated units supply the
+        // byte string body without allocating a 4 GiB array. Its total including both headers is exactly Smax.
+        val total = 1L shl 32
+        val overhead = 2 * header.size + 7
+        val body = total - overhead
+        val prefix = byteArrayOf(0x82.toByte(), 6, 0x5a, (body ushr 24).toByte(), (body ushr 16).toByte(), (body ushr 8).toByte(), body.toByte())
+        val unit = ByteArray(1 shl 20)
+        val parts = buildList {
+            add(header); add(prefix)
+            repeat((body / unit.size).toInt()) { add(unit) }
+            add(unit.copyOf((body % unit.size).toInt())); add(header)
+        }
+        val name = BlobName(1uL, ByteString(ByteArray(32)))
+        val terms = BundleTerms(0, 5uL)
+        terms.sources[name] = BlobDeclaration(
+            BlobLocation(0, 1), name, total.toULong(), null, BlobState.COMPLETE, rebuilt = VerifiedRebuild(parts),
+        )
+        terms.children[name] = 1
+        val completed = assertIs<TypedRead.Completed>(readBundle(BundleNode(outer.read, outer.usage, terms), capacity, inputs))
+        val nested = completed.nestedResults.single()
+        val file = (Cbor(nested.result).array().first[6] as List<*>)
+        val segments = file[1] as List<*>
+        assertEquals(2, segments.size)
+        assertEquals((total - header.size).toULong(), (segments.last() as List<*>)[1])
     }
 
     @Test

@@ -4,16 +4,13 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 import ca.blackcatinformatics.gts.v2.RegistryVersions
 
 /** Confirm reconstructed bytes over disjoint runs of a segment (P5 section 7.2). */
 
 /** Replacement bytes for a run of the input starting at `offset`. */
-class ParityPatch(val offset: Int, val data: ByteArray) {
-    fun apply(target: ByteArray, base: Int = 0) {
-        data.copyInto(target, offset - base)
-    }
-}
+class ParityPatch(val offset: Long, val data: ByteArray)
 
 /** A candidate repair of one parity span: the data and parity patches it proposes. */
 data class SpanRepair(
@@ -24,7 +21,7 @@ data class SpanRepair(
     val parity: List<ParityPatch>,
 )
 
-private fun bisectRight(values: List<Int>, target: Int): Int {
+private fun bisectRight(values: List<Long>, target: Long): Int {
     var low = 0
     var high = values.size
     while (low < high) {
@@ -34,7 +31,7 @@ private fun bisectRight(values: List<Int>, target: Int): Int {
     return low
 }
 
-private fun bisectLeft(values: List<Int>, target: Int, from: Int): Int {
+private fun bisectLeft(values: List<Long>, target: Long, from: Int): Int {
     var low = from
     var high = values.size
     while (low < high) {
@@ -46,18 +43,18 @@ private fun bisectLeft(values: List<Int>, target: Int, from: Int): Int {
 
 /** The copies of the segment's input and of its repaired candidate, with the boundaries of the input items. */
 private class RunContext(
-    val source: ByteArray,
-    val working: ByteArray,
-    val boundaries: Set<Int>,
-    val openerEnd: Int,
+    val source: WireBytes,
+    val working: WireBytes,
+    val boundaries: Set<Long>,
+    val openerEnd: Long,
     val registry: RegistryVersions,
     val budget: PayloadBudget,
 )
 
-private class RunResult(val examinedEnd: Int, val holds: Boolean, val lastOrdinary: ByteArray?)
+private class RunResult(val examinedEnd: Long, val holds: Boolean, val lastOrdinary: ByteArray?)
 
 /** Walks repaired items to the next surviving input boundary. */
-private fun walkRun(start: Int, context: RunContext, firstPredecessor: ByteArray): RunResult {
+private fun walkRun(start: Long, context: RunContext, firstPredecessor: ByteArray): RunResult {
     val working = context.working
     var predecessor = firstPredecessor
     var cursor = start
@@ -69,8 +66,8 @@ private fun walkRun(start: Int, context: RunContext, firstPredecessor: ByteArray
             } catch (error: ItemFramingError) {
                 return RunResult(error.examinedEnd, false, null)
             }
-        if (cursor == 0) {
-            if (end != context.openerEnd || !working.copyOfRange(0, end).contentEquals(context.source.copyOfRange(0, end))) {
+        if (cursor == 0L) {
+            if (end != context.openerEnd || working.slice(0, end).compareTo(context.source.slice(0, end)) != 0) {
                 return RunResult(end, false, null)
             }
         } else {
@@ -97,7 +94,7 @@ private fun walkRun(start: Int, context: RunContext, firstPredecessor: ByteArray
 }
 
 /** Checks the candidate copy once and propagates any failed run to its dependants. */
-fun rejectedSpans(data: ByteArray, segment: WireSegment, repairs: List<SpanRepair>, budget: PayloadBudget, readerRegistry: ULong): Set<Int> {
+fun rejectedSpans(data: WireBytes, segment: WireSegment, repairs: List<SpanRepair>, budget: PayloadBudget, readerRegistry: ULong): Set<Int> {
     val rejected = HashSet<Int>()
     for (repair in repairs) {
         if (!repair.digestsHold) rejected.add(repair.position)
@@ -105,21 +102,20 @@ fun rejectedSpans(data: ByteArray, segment: WireSegment, repairs: List<SpanRepai
     if (repairs.none { it.data.isNotEmpty() }) return rejected
     val first = segment.items.first().offset
     val end = segment.items.last().end
-    val source = data.copyOfRange(first, end)
-    val working = source.copyOf()
+    val source = data.slice(first, end)
+    val edits = repairs.flatMap { repair -> (repair.data + repair.parity).map { (it.offset - first) to it.data } }
+    val working = source.patched(edits)
     val starts = segment.items.map { it.offset - first }
     val touched = HashMap<Int, MutableSet<Int>>()
     for (repair in repairs) {
         for (patch in repair.data) {
-            patch.apply(working, first)
             val itemIndex = bisectRight(starts, patch.offset - first) - 1
             check(patch.offset + patch.data.size <= segment.items[itemIndex].end)
             touched.getOrPut(itemIndex) { HashSet() }.add(repair.position)
         }
-        for (patch in repair.parity) patch.apply(working, first)
     }
 
-    val boundaries = HashSet<Int>(starts)
+    val boundaries = HashSet<Long>(starts)
     boundaries.add(working.size)
     val originalHeads = HashMap<Int, ByteString>()
     for (frame in segment.frames) {

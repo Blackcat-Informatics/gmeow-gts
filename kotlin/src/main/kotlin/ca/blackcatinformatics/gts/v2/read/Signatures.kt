@@ -183,7 +183,7 @@ class SignatureVerifier(
      */
     fun verify(signature: Signature, opener: ByteArray, effectiveFrame: ByteArray, budget: WorkBudget? = null): SignatureOutcome {
         val algorithm = signature.algorithm
-        val result = SignatureRecord(algorithm, signature.keyId.bytes, signature.value.bytes).verifyPreparedSignature(
+        val result = SignatureRecord(algorithm, signature.keyId.bytes, signature.value).verifyPreparedSignature(
             effectiveFrame, opener, signature.keyId in knownIds, consistent[algorithm to signature.keyId]?.bytes,
         ) { messageBytes ->
             budget?.debit(CRYPTOGRAPHIC, SIGNATURE_VERIFICATION, "signature", 64L + blocks(messageBytes.toLong()))

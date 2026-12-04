@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 import java.math.BigInteger
 
 /** The per-segment reading of whole-input content: commits, signatures and the frames the fold takes. */
@@ -43,7 +44,7 @@ fun commits(
     for (wireFrame in segment.frames) {
         val frame = wireFrame.envelope
         val position = wireFrame.position
-        if (frame is Frame && frame.frameType == COMMIT && frame.content.bytes.size.toULong() <= storedLimit) {
+        if (frame is Frame && frame.frameType == COMMIT && frame.content.view.size.toULong() <= storedLimit) {
             val decoder = Decoder(frame.content.bytes, 0)
             decoder.record(2)
             val count = decoder.uint()
@@ -76,19 +77,19 @@ fun commits(
 }
 
 /** The content bytes of a frame, from its envelope or, when the envelope failed, from the item bytes. */
-fun rawContent(data: ByteArray, segment: WireSegment, wireFrame: WireFrame): ByteArray {
+fun rawContent(data: WireBytes, segment: WireSegment, wireFrame: WireFrame): WireBytes {
     val envelope = wireFrame.envelope
-    if (envelope is Frame) return envelope.content.bytes
+    if (envelope is Frame) return envelope.content.view
     val starts = frameFieldOffsets(data, segment.items[wireFrame.position].offset)
-    return data.copyOfRange(starts[3], starts[4])
+    return data.slice(starts[3], starts[4])
 }
 
 /** The `critical` flag of a frame, read from the item bytes when its envelope failed; null when it is not a boolean pair. */
-fun rawCritical(data: ByteArray, segment: WireSegment, wireFrame: WireFrame): Boolean? {
+fun rawCritical(data: WireBytes, segment: WireSegment, wireFrame: WireFrame): Boolean? {
     val envelope = wireFrame.envelope
     if (envelope is Frame) return envelope.critical
     val starts = frameFieldOffsets(data, segment.items[wireFrame.position].offset)
-    if (starts[2] - starts[1] == 1 && starts[3] - starts[2] == 1 &&
+    if (starts[2] - starts[1] == 1L && starts[3] - starts[2] == 1L &&
         data.octet(starts[1]) in 0xF4..0xF5 && data.octet(starts[2]) in 0xF4..0xF5
     ) {
         return data.octet(starts[1]) == 0xF5
@@ -97,7 +98,7 @@ fun rawCritical(data: ByteArray, segment: WireSegment, wireFrame: WireFrame): Bo
 }
 
 /** The signatures of an ordinary frame that the stored-size capacity admits; P6 judges them even if another field is invalid. */
-fun readSignatures(data: ByteArray, segment: WireSegment, frame: WireFrame, storedLimit: ULong, readerRegistry: ULong): List<Signature>? {
+fun readSignatures(data: WireBytes, segment: WireSegment, frame: WireFrame, storedLimit: ULong, readerRegistry: ULong): List<Signature>? {
     if (frame.transparent || frame.link.effectiveIdentifier == null) return null
     val envelope = frame.envelope
     if (envelope is Frame) {
@@ -204,7 +205,7 @@ fun judgeSegmentMemberIndexes(ordinal: Int, segment: WireSegment, opened: Opened
 
 /** What a segment read needs: the input, the segment, its ordinal, the capacity, the shared findings and the reader's registry. */
 class SegmentScan(
-    val data: ByteArray,
+    val data: WireBytes,
     val segment: WireSegment,
     val ordinal: Int,
     val capacity: ContentCapacity,
@@ -278,7 +279,7 @@ private class SegmentReader(
         val stoppedOrdinary = stopped && !frame.transparent && kind != LAST_FRAME
         if (content.firstIneligible == null && (stoppedOrdinary || blocksStatePrefix(frame))) content.firstIneligible = position
         val decoded =
-            if (frame.envelope is Frame && frame.link.state != LinkState.BROKEN) frame.payload.decoded?.bytes else null
+            if (frame.envelope is Frame && frame.link.state != LinkState.BROKEN) frame.payload.decoded else null
         if (kind == LAST_FRAME) {
             parityFrame(position, decoded)
             return
@@ -293,7 +294,7 @@ private class SegmentReader(
             return
         }
         if (kind == INDEX_FRAME) {
-            indexFrame(frame, decoded)
+            indexFrame(frame, decoded?.bytes)
             return
         }
         if (registry >= 2uL && kind == KEYS_FRAME) {
@@ -310,13 +311,13 @@ private class SegmentReader(
         }
         if (stopped) return
         if (kind <= 5uL) {
-            graphFrame(frame, kind.toInt(), previousCutoff, decoded)
+            graphFrame(frame, kind.toInt(), previousCutoff, decoded?.bytes)
         } else if (frame.envelope is Frame && decoded != null) {
-            recordOrBlob(frame, kind, previousCutoff, decoded)
+            recordOrBlob(frame, kind, previousCutoff, decoded.bytes)
         }
     }
 
-    private fun parityFrame(position: Int, decoded: ByteArray?) {
+    private fun parityFrame(position: Int, decoded: ByteString?) {
         if (position !in segment.parity.futureGeometry) return
         content.opaquePositions.add(position)
         mark(position, OpaqueReason.UNKNOWN_FRAME_TYPE)
@@ -392,7 +393,7 @@ private class SegmentReader(
     private fun graphFrame(frame: WireFrame, kind: Int, previousCutoff: ULong, decoded: ByteArray?) {
         val position = frame.position
         val raw = rawContent(scan.data, segment, frame)
-        val graphFrame = graph.read(kind, if (raw.size.toULong() <= scan.storedLimit) raw else null, decoded)
+        val graphFrame = graph.read(kind, if (raw.size.toULong() <= scan.storedLimit) raw.toByteArray() else null, decoded)
         val error = graphFrame.error
         if (error != null) {
             stopped = recordContentError(error, ordinal, position, findings)

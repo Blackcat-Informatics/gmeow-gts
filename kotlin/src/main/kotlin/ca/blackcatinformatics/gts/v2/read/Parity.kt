@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 
 /** Parity frame eligibility for resumption (P5 sections 6.4 to 6.6 and 7.2). */
 
@@ -49,14 +50,14 @@ fun parityLayout(length: Int): ParityLayout {
 
 /** A parity frame that resumes the walk at `offset`: the covered span `[first, end)` and the anchor it names. */
 data class ParityCandidate(
-    val offset: Int,
+    val offset: Long,
     val first: ULong,
     val end: ULong,
     val anchor: ByteString,
     val frame: Frame,
 ) : RecoveryResult
 
-data class ParityRefusal(val offset: Int, val length: Int, val count: ULong) : RecoveryResult
+data class ParityRefusal(val offset: Long, val length: Long, val count: ULong) : RecoveryResult
 
 /** The content record of a parity frame: geometry, covered span, anchor and table digest. */
 class ParityContent(val geometry: ULong, val first: ULong, val end: ULong, val anchor: ByteArray, val tableDigest: ByteArray) {
@@ -78,10 +79,10 @@ fun readParityContent(decoder: Decoder): ParityContent {
 class TableClaim(val opener: ByteArray, val digest: ByteArray)
 
 /** Checks the table payload at `[payloadAt, payloadEnd)` of `data` against its layout and claimed digest. */
-fun validParityTable(data: ByteArray, payloadAt: Int, payloadEnd: Int, layout: ParityLayout, claim: TableClaim): Boolean {
+fun validParityTable(data: WireBytes, payloadAt: Long, payloadEnd: Long, layout: ParityLayout, claim: TableClaim): Boolean {
     val decoder = Decoder(data, payloadAt)
-    val firstList: Int
-    val lastList: Int
+    val firstList: Long
+    val lastList: Long
     try {
         decoder.record(3)
         firstList = decoder.offset
@@ -99,7 +100,7 @@ fun validParityTable(data: ByteArray, payloadAt: Int, payloadEnd: Int, layout: P
         blake3Derive("gts2 parity table") {
             it.update(byteArrayOf(0x83.toByte(), 0x58, 0x20), 0, 3)
             it.update(claim.opener, 0, claim.opener.size)
-            it.update(data, firstList, lastList - firstList)
+            data.forEachChunk(firstList, lastList, it::update)
         }
     return digest.contentEquals(claim.digest)
 }
@@ -111,7 +112,7 @@ class PriorSpans(val starts: Set<ULong>, val shortSpan: Boolean)
  * Tests a parity occurrence at its position in a damaged region. The caller supplies earlier parity
  * spans from the current segment and orders tests of both resumption kinds by byte offset.
  */
-fun checkParityCandidate(data: ByteArray, offset: Int, opener: ByteArray, budget: PayloadBudget, prior: PriorSpans): RecoveryResult? {
+fun checkParityCandidate(data: WireBytes, offset: Long, opener: ByteArray, budget: PayloadBudget, prior: PriorSpans): RecoveryResult? {
     require(offset in 0..data.size) { "candidate offset is outside the input" }
     if (budget.totalRefused || !matchesAt(data, PARITY_PATTERN, offset)) return null
     // These five bytes fix the array, item kind, frame type and both flags.
@@ -120,9 +121,9 @@ fun checkParityCandidate(data: ByteArray, offset: Int, opener: ByteArray, budget
     val layout: ParityLayout
     val length: ULong
     val digest: ByteArray
-    val identityEnd: Int
+    val identityEnd: Long
     val payload: ByteArray
-    val payloadEnd: Int
+    val payloadEnd: Long
     val identifier: ByteArray
     try {
         content = readParityContent(decoder)
@@ -156,12 +157,12 @@ fun checkParityCandidate(data: ByteArray, offset: Int, opener: ByteArray, budget
 }
 
 /** Tracks one segment's prior parity spans and interleaves recovery tests. */
-class ParityScanner(private val data: ByteArray, private val opener: ByteArray, private val budget: PayloadBudget) {
+class ParityScanner(private val data: WireBytes, private val opener: ByteArray, private val budget: PayloadBudget) {
     private val starts = HashSet<ULong>()
     private var short = false
 
     /** Records the span of a parity frame already read at `offset`; `envelope` is its [Frame] or [FrameError]. */
-    fun remember(offset: Int, envelope: Any, newer: Boolean) {
+    fun remember(offset: Long, envelope: Any, newer: Boolean) {
         val start = frameFieldOffsets(data, offset)[3]
         val content =
             try {
@@ -175,7 +176,7 @@ class ParityScanner(private val data: ByteArray, private val opener: ByteArray, 
     }
 
     /** Tests the resync and parity occurrences in `[start, end)` in byte order and returns the first result. */
-    fun scan(resync: ResyncScanner, start: Int, damaged: Int, end: Int): RecoveryResult? {
+    fun scan(resync: ResyncScanner, start: Long, damaged: Long, end: Long): RecoveryResult? {
         if (budget.totalRefused) return null
         // Neither marker contains an interior 8b, so the matches cannot overlap.
         var position = start

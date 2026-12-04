@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
 import java.io.ByteArrayOutputStream
 
 /** Judge parity frames, shard digests, and unprotected bytes (P5 sections 6.6 and 6.7). */
@@ -23,8 +24,8 @@ data class ParityFinding(
     val position: Int?,
     val reason: String? = null,
     val count: ULong? = null,
-    val offset: Int? = null,
-    val length: Int? = null,
+    val offset: Long? = null,
+    val length: Long? = null,
 ) : ParityJudgement
 
 data class SegmentParity(val findings: List<ParityFinding> = emptyList(), val futureGeometry: Set<Int> = emptySet())
@@ -55,7 +56,7 @@ private fun payloadFinding(frame: WireFrame, item: Item): ParityFinding {
     )
 }
 
-private fun bisectRight(values: List<Int>, target: Int): Int {
+private fun bisectRight(values: List<Long>, target: Long): Int {
     var low = 0
     var high = values.size
     while (low < high) {
@@ -65,7 +66,7 @@ private fun bisectRight(values: List<Int>, target: Int): Int {
     return low
 }
 
-private class ParityFrames(val data: ByteArray, val root: ByteArray, val registry: ULong) {
+private class ParityFrames(val data: WireBytes, val root: ByteArray, val registry: ULong) {
     val starts = HashSet<ULong>()
     var short = false
 
@@ -100,9 +101,10 @@ private class ParityFrames(val data: ByteArray, val root: ByteArray, val registr
         }
         if (frame.payload.state == PayloadState.UNCHECKED) return payloadFinding(frame, item)
         val layout = parityLayout(span.toInt())
-        val payload = envelope.storedPayload.bytes
-        if (!validParityTable(payload, 0, payload.size, layout, TableClaim(root, content.tableDigest))) return damaged
-        return ParitySpan(content.first, content.end, layout, payload)
+        val payload = envelope.storedPayload.view
+        if (payload.size != layout.payloadLength.toLong() ||
+            !validParityTable(payload, 0, payload.size, layout, TableClaim(root, content.tableDigest))) return damaged
+        return ParitySpan(content.first, content.end, layout, envelope.storedPayload.bytes)
     }
 }
 
@@ -115,19 +117,19 @@ private fun passes(frame: WireFrame?): Boolean {
 
 /** The stream of items a parity span covers: their stream starts, input offsets and lengths, and the failed ones. */
 private class CoveredStream {
-    val starts = ArrayList<Int>()
-    val offsets = ArrayList<Int>()
-    val lengths = ArrayList<Int>()
-    val failedStarts = ArrayList<Int>()
-    val failedEnds = ArrayList<Int>()
-    var end = 0
+    val starts = ArrayList<Long>()
+    val offsets = ArrayList<Long>()
+    val lengths = ArrayList<Long>()
+    val failedStarts = ArrayList<Long>()
+    val failedEnds = ArrayList<Long>()
+    var end = 0L
 }
 
 /** A judged span with its shard failures and the position and input offset of its parity frame. */
-private class SpanWork(val span: ParitySpan, val failures: ShardFailures, val covered: ByteArray, val position: Int, val parityOffset: Int)
+private class SpanWork(val span: ParitySpan, val failures: ShardFailures, val covered: ByteArray, val position: Int, val parityOffset: Long)
 
 /** Judges parity on the input and verifies the candidate repairs separately; a `forward` read repairs nothing (P7 3.7, R9). */
-fun checkParity(data: ByteArray, segment: WireSegment, budget: PayloadBudget, forward: Boolean = false, readerRegistry: ULong = DEFAULT_READER_REGISTRY): Pair<SegmentParity, List<ParityPatch>> {
+fun checkParity(data: WireBytes, segment: WireSegment, budget: PayloadBudget, forward: Boolean = false, readerRegistry: ULong = DEFAULT_READER_REGISTRY): Pair<SegmentParity, List<ParityPatch>> {
     val findings = ArrayList<ParityFinding>()
     val future = HashSet<Int>()
     if (segment.frames.none { it.frameType == PARITY }) return Pair(SegmentParity(), emptyList())
@@ -141,7 +143,7 @@ fun checkParity(data: ByteArray, segment: WireSegment, budget: PayloadBudget, fo
     val openerPasses = firstOrdinary != null && (firstOrdinary.link.state == LinkState.LINKED || firstOrdinary.link.state == LinkState.HEALED)
     val stream = CoveredStream()
     val repairs = ArrayList<SpanRepair>()
-    var protectedEnd = 0
+    var protectedEnd = 0L
     var judged = false
     for ((position, span) in segment.items.withIndex()) {
         val frame = frames[position]
@@ -176,14 +178,14 @@ fun checkParity(data: ByteArray, segment: WireSegment, budget: PayloadBudget, fo
                     findings.add(ParityFinding("parity_stale", position))
                     continue
                 }
-                val first = checked.first.toInt()
-                val end = spanEnd.toInt()
+                val first = checked.first.toLong()
+                val end = spanEnd.toLong()
                 val covered = ByteArrayOutputStream()
                 for (index in bisectRight(stream.starts, first) - 1 until bisectRight(stream.starts, end - 1)) {
                     val start = stream.starts[index]
                     val from = minOf(maxOf(first - start, 0), stream.lengths[index])
                     val to = minOf(end - start, stream.lengths[index])
-                    covered.write(data, stream.offsets[index] + from, maxOf(to - from, 0))
+                    if (to > from) data.forEachChunk(stream.offsets[index] + from, stream.offsets[index] + to, covered::write)
                 }
                 val coveredBytes = covered.toByteArray()
                 val failures = shardFindings(coveredBytes, checked, position, stream, findings)
@@ -249,7 +251,7 @@ private fun shardFindings(covered: ByteArray, span: ParitySpan, position: Int, s
     val parityDigests = ArrayList<ByteArray>()
     repeat(decoder.array().toInt()) { parityDigests.add(decoder.bytes(SHARD_DIGEST_SIZE)) }
     val parity = decoder.bytes()
-    val first = span.first.toInt()
+    val first = span.first.toLong()
     val failedData = HashSet<Int>()
     val unexplained = HashSet<Int>()
     for ((shardIndex, digest) in dataDigests.withIndex()) {
@@ -279,15 +281,15 @@ private fun shardFindings(covered: ByteArray, span: ParitySpan, position: Int, s
     return ShardFailures(dataDigests, parityDigests, parity, failedData, failedParity, unexplained)
 }
 
-private fun solveSpan(work: SpanWork, stream: CoveredStream, data: ByteArray): SpanRepair? {
+private fun solveSpan(work: SpanWork, stream: CoveredStream, data: WireBytes): SpanRepair? {
     val span = work.span
     val failures = work.failures
     val size = span.layout.shardLength
     val solved = solveShards(work.covered, failures.parity, size, failures.data, failures.parityIndices) ?: return null
     var digestsHold = true
     val patches = ArrayList<ParityPatch>()
-    val first = span.first.toInt()
-    val spanEnd = span.end.toInt()
+    val first = span.first.toLong()
+    val spanEnd = span.end.toLong()
     for ((index, shard) in solved.data) {
         digestsHold = (shardDigest(shard).contentEquals(failures.dataDigests[index])) && digestsHold
         if (index in failures.unexplained) continue
@@ -297,7 +299,7 @@ private fun solveSpan(work: SpanWork, stream: CoveredStream, data: ByteArray): S
             val partStart = stream.starts[part]
             val left = maxOf(start, partStart)
             val right = minOf(end, partStart + stream.lengths[part])
-            patches.add(ParityPatch(stream.offsets[part] + left - partStart, shard.copyOfRange(left - start, right - start)))
+            patches.add(ParityPatch(stream.offsets[part] + left - partStart, shard.copyOfRange((left - start).toInt(), (right - start).toInt())))
         }
     }
     val parityPatches = ArrayList<ParityPatch>()

@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 
 /** The typed file result of a read of a GTS v2 input (P7 1.1 and 1.2). */
 
@@ -37,7 +38,7 @@ data class FileResult(
 
 private val FRAMING_CODES = setOf("torn_tail", "undelimitable_input")
 
-private fun runsToEnd(findings: List<ContentFinding>, code: String, inputSize: Int): Boolean =
+private fun runsToEnd(findings: List<ContentFinding>, code: String, inputSize: Long): Boolean =
     findings.any {
         val offset = it.offset
         val length = it.length
@@ -45,7 +46,7 @@ private fun runsToEnd(findings: List<ContentFinding>, code: String, inputSize: I
     }
 
 /** Returns the first `end` of P7 1.2 that holds, for a file with no segment. */
-private fun noSegmentEnd(findings: List<ContentFinding>, inputSize: Int): FileEnd {
+private fun noSegmentEnd(findings: List<ContentFinding>, inputSize: Long): FileEnd {
     if (findings.any { it.code == "read_failed" || (it.code == "exceeds_capacity" && it.reason == "item_count") }) return FileEnd.NOT_READ
     if (runsToEnd(findings, "undelimitable_input", inputSize)) return FileEnd.UNDELIMITABLE
     if (runsToEnd(findings, "torn_tail", inputSize)) return FileEnd.TORN
@@ -64,7 +65,7 @@ private fun visibleOf(visibility: Visibility?): Visible =
  * Returns the P7 `file_result` of a read of `data` made with `capacity`. Throws
  * [IllegalStateException] for a first-generation file, which keeps its legacy result.
  */
-fun fileResult(read: ContentRead, data: ByteArray, capacity: ContentCapacity, profiles: List<Pair<ULong, ULong>> = emptyList(), boundary: () -> Unit = {}): FileResult {
+fun fileResult(read: ContentRead, data: WireBytes, capacity: ContentCapacity, profiles: List<Pair<ULong, ULong>> = emptyList(), boundary: () -> Unit = {}): FileResult {
     check(read.wire.opening.decision != Dispatch.FIRST_GENERATION) {
         "a first-generation file keeps its legacy result, which is not built here"
     }
@@ -73,7 +74,7 @@ fun fileResult(read: ContentRead, data: ByteArray, capacity: ContentCapacity, pr
         return FileResult(
             segments = emptyList(),
             // A first item that no segment opens: the charge of a scan candidate that the total refuses stands in the file's list.
-            findings = sortFindings(read.findings.map { findingRecord(it) } + listOfNotNull(read.wire.opening.refusal?.let { totalDecodedRecord(0, it.offset, RESYNC_MAX, it.count) })),
+            findings = sortFindings(read.findings.map { findingRecord(it) } + listOfNotNull(read.wire.opening.refusal?.let { totalDecodedRecord(0, it.offset, RESYNC_MAX.toLong(), it.count) })),
             contentDigest = null,
             visible = CompleteVisibility(0),
             end = noSegmentEnd(read.findings, data.size),

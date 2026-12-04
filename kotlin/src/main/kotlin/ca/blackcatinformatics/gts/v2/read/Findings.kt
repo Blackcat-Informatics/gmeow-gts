@@ -177,8 +177,8 @@ data class FindingRecord(
     val code: Int,
     val reason: Int?,
     val position: Int?,
-    val offset: Int?,
-    val length: Int?,
+    val offset: Long?,
+    val length: Long?,
     val count: ULong?,
     val subject: Pair<ULong, ULong>? = null,
     val step: Int = 0,
@@ -376,7 +376,7 @@ private val PAYLOAD_SIZE = setOf("stored_size", "decoded_size", "total_decoded")
 
 private fun spanRecord(code: String, reason: String?, position: Int, span: Span): FindingRecord = extentRecord(code, reason, position, span.offset, span.end)
 
-private fun extentRecord(code: String, reason: String?, position: Int, offset: Int, end: Int): FindingRecord =
+private fun extentRecord(code: String, reason: String?, position: Int, offset: Long, end: Long): FindingRecord =
     FindingRecord(
         FINDING_CODES.getValue(code),
         reason?.let { REASON_CODES.getValue(it) },
@@ -474,7 +474,7 @@ fun frameFindings(read: ContentRead, segment: Int, frame: WireFrame): List<Findi
     return sortFindings(found)
 }
 
-private data class FramingSpan(val code: Int, val offset: Int, val end: Int)
+private data class FramingSpan(val code: Int, val offset: Long, val end: Long)
 
 private fun wireText(reason: WireReason): String = reason.name.lowercase()
 
@@ -508,7 +508,7 @@ fun framingFindings(read: ContentRead): List<FindingRecord> {
 }
 
 /** The `exceeds_capacity` finding of the charge of a scan candidate that the total decoded length refuses (P2-82). */
-fun totalDecodedRecord(position: Int, offset: Int, length: Int, count: ULong): FindingRecord =
+fun totalDecodedRecord(position: Int, offset: Long, length: Long, count: ULong): FindingRecord =
     FindingRecord(
         FINDING_CODES.getValue("exceeds_capacity"),
         REASON_CODES.getValue("total_decoded"),
@@ -606,7 +606,7 @@ fun segmentFindings(read: ContentRead, segment: Int): List<FindingRecord> {
         // The refusal stands at the item that holds its offset, or at the next item when the offset
         // falls between items: the items that end by it come before.
         val position = wire.items.count { it.end <= refusal.offset }
-        found.add(totalDecodedRecord(position, refusal.offset, RESYNC_MAX, refusal.count))
+        found.add(totalDecodedRecord(position, refusal.offset, RESYNC_MAX.toLong(), refusal.count))
     }
     for (refusal in wire.parityRefusals) {
         // The refusal of a parity candidate stands at the position that the next item would have.

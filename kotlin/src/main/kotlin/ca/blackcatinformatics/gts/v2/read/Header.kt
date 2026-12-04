@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 
 /**
  * Read and write the GTS v2 header record (P1 sections 1, 2.4, 2.7 and 4). These functions operate
@@ -18,7 +19,7 @@ private const val LAST_PROFILE = 6uL
 private const val DIGEST_SIZE = 32
 
 /** A P1 header rejection reason and absolute byte offset; a truncated argument or string reports where it begins. */
-class HeaderError(reason: WireReason, offset: Int) : WireError(reason, offset)
+class HeaderError(reason: WireReason, offset: Long) : WireError(reason, offset)
 
 data class Lineage(val previousHead: ByteString, val ordinal: ULong)
 
@@ -30,7 +31,7 @@ data class Header(
     val lineage: Lineage? = null,
 )
 
-data class DecodedHeader(val header: Header, val nextOffset: Int, val identifier: ByteString?)
+data class DecodedHeader(val header: Header, val nextOffset: Long, val identifier: ByteString?)
 
 /** The registry code of an opener field: bounded by `last` for registry version 1, only by 1 for a newer registry. */
 fun openerRegistryCode(decoder: Decoder, registryVersion: ULong, last: ULong, reader: ULong): ULong =
@@ -53,7 +54,7 @@ private fun decodeOpenerFields(decoder: Decoder, reader: ULong): OpenerFields {
 fun decodeLineage(decoder: Decoder, digestSize: Int?): Lineage? =
     decoder.option {
         decoder.record(2)
-        val head = decoder.bytes(digestSize)
+        val head = decoder.byteView(digestSize)
         Lineage(ByteString(head), decoder.uint(minimum = 1uL))
     }
 
@@ -62,7 +63,10 @@ fun decodeLineage(decoder: Decoder, digestSize: Int?): Lineage? =
  * evaluated on the original bytes. A newer registry with an unknown hash returns a header whose
  * identifier is absent.
  */
-fun decodeHeader(data: ByteArray, offset: Int = 0, reader: ULong = DEFAULT_READER_REGISTRY): DecodedHeader {
+fun decodeHeader(data: ByteArray, offset: Int = 0, reader: ULong = DEFAULT_READER_REGISTRY): DecodedHeader =
+    decodeHeader(WireBytes.of(data), offset.toLong(), reader)
+
+fun decodeHeader(data: WireBytes, offset: Long = 0, reader: ULong = DEFAULT_READER_REGISTRY): DecodedHeader {
     require(offset in 0..data.size) { "header offset is outside the input" }
     val decoder = Decoder(data, offset, ::HeaderError)
     decoder.record(7)
@@ -76,7 +80,7 @@ fun decodeHeader(data: ByteArray, offset: Int = 0, reader: ULong = DEFAULT_READE
     var identifier: ByteString? = null
     if (hasHash) {
         val end = decoder.offset
-        identifier = ByteString(blake3Derive("gts2 header") { it.update(data, offset, end - offset) })
+        identifier = ByteString(blake3Derive("gts2 header") { data.forEachChunk(offset, end, it::update) })
     }
     return DecodedHeader(header, decoder.offset, identifier)
 }

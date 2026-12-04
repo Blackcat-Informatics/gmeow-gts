@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 import java.util.Arrays
 import org.bouncycastle.crypto.digests.Blake3Digest
 import org.bouncycastle.crypto.params.Blake3Parameters
@@ -25,7 +26,7 @@ private const val DIGEST_SIZE = 32
 private const val SIGNATURE_VALUE_CAP = 3373
 
 /** The first envelope field violation in wire order. */
-class FrameError(reason: WireReason, offset: Int) : WireError(reason, offset)
+class FrameError(reason: WireReason, offset: Long) : WireError(reason, offset)
 
 sealed interface Storage
 
@@ -42,7 +43,7 @@ data class PayloadFields(
     val payloadDigest: ByteString,
     val storage: Storage?,
     val storedPayload: ByteString,
-    val encodedSignaturesSize: Int,
+    val encodedSignaturesSize: Long,
 )
 
 data class Frame(
@@ -56,15 +57,15 @@ data class Frame(
     val storedPayload: ByteString,
     val identifier: ByteString,
     val signatures: List<Signature>,
-    val encodedSignaturesSize: Int,
+    val encodedSignaturesSize: Long,
     val identityFields: ByteString,
-    val nextOffset: Int,
+    val nextOffset: Long,
 ) {
     /** Hashes the predecessor and the original bytes of identity elements. */
-    fun computedIdentifier(predecessor: ByteArray): ByteArray = frameIdentifier(predecessor, identityFields.bytes)
+    fun computedIdentifier(predecessor: ByteArray): ByteArray = frameIdentifier(predecessor, identityFields.view)
 
     /** Checks a compressed frame's stored bytes when its storage tag is known. */
-    fun checkStorage(): Boolean? = storageMatches(storage, storedPayload.bytes)
+    fun checkStorage(): Boolean? = storageMatches(storage, storedPayload.view)
 
     /** Checks the length and digest of bytes already decoded by the caller. */
     fun checkDecodedPayload(decoded: ByteArray): Boolean =
@@ -84,29 +85,31 @@ fun blake3Derive(context: String, length: Int = DIGEST_SIZE, feed: (Blake3Digest
     return out.copyOf(length)
 }
 
-fun frameIdentifier(predecessor: ByteArray, fields: ByteArray): ByteArray {
+fun frameIdentifier(predecessor: ByteArray, fields: ByteArray): ByteArray = frameIdentifier(predecessor, WireBytes.of(fields))
+
+fun frameIdentifier(predecessor: ByteArray, fields: WireBytes): ByteArray {
     require(predecessor.size == DIGEST_SIZE) { "frame predecessor must be a 32-byte digest" }
     return blake3Derive("gts2 frame") {
         it.update(byteArrayOf(0x87.toByte(), 0x58, 0x20), 0, 3)
         it.update(predecessor, 0, predecessor.size)
-        it.update(fields, 0, fields.size)
+        fields.forEachChunk(0, fields.size, it::update)
     }
 }
 
 fun payloadDigest(decoded: ByteArray): ByteArray = blake3Derive("gts2 payload") { it.update(decoded, 0, decoded.size) }
 
-fun storedCheck(codec: ULong, payload: ByteArray): ByteArray = storedCheckChunks(codec, listOf(payload))
+fun storedCheck(codec: ULong, payload: ByteArray): ByteArray = storedCheckChunks(codec, sequenceOf(WireBytes.of(payload)))
 
-fun storedCheckChunks(codec: ULong, chunks: Iterable<ByteArray>): ByteArray {
+fun storedCheckChunks(codec: ULong, chunks: Sequence<WireBytes>): ByteArray {
     val prefix = CborOut.encode(listOf(codec))
     return blake3Derive("gts2 stored", 16) {
         it.update(prefix, 0, prefix.size)
-        for (chunk in chunks) it.update(chunk, 0, chunk.size)
+        for (chunk in chunks) chunk.forEachChunk(0, chunk.size, it::update)
     }
 }
 
-fun storageMatches(storage: Storage?, payload: ByteArray): Boolean? =
-    if (storage is CompressedStorage) storedCheck(storage.codec, payload).contentEquals(storage.check.bytes) else null
+fun storageMatches(storage: Storage?, payload: WireBytes): Boolean? =
+    if (storage is CompressedStorage) storedCheckChunks(storage.codec, sequenceOf(payload)).contentEquals(storage.check.bytes) else null
 
 /**
  * Reads a registry code of the header's version (P1 2.7). A code above [last] that the reader knows from a
@@ -156,7 +159,7 @@ private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
             else -> {
                 decoder.record(2)
                 val algorithm = decoder.uint()
-                decoder.bytes(if (algorithm == 1uL) DIGEST_SIZE else null)
+                decoder.byteView(if (algorithm == 1uL) DIGEST_SIZE else null)
             }
         }
     }
@@ -191,7 +194,7 @@ fun decodeStorage(decoder: Decoder, newer: Boolean): Storage? {
     val tag = registryCode(decoder, 2uL, newer)
     if (tag > 2uL) {
         closeItems(decoder, size - 1uL)
-        return UnknownStorage(tag, ByteString(decoder.data.copyOfRange(start, decoder.offset)))
+        return UnknownStorage(tag, ByteString(decoder.data.slice(start, decoder.offset)))
     }
     if (size != (if (tag == 1uL) 1uL else 3uL)) throw FrameError(WireReason.WRONG_LENGTH, start)
     if (tag == 1uL) return null
@@ -210,7 +213,7 @@ fun decodeSignatures(decoder: Decoder, newer: Boolean): List<Signature> {
         decoder.record(3)
         val algorithm = decoder.uint(minimum = 2uL, maximum = if (newer) ULong.MAX_VALUE else 2uL, reason = WireReason.UNREGISTERED_VALUE)
         val keyId = decoder.bytes(DIGEST_SIZE)
-        val value = decoder.bytes()
+        val value = decoder.byteView()
         // P6 section 1 keeps the original length head, then at most 3373 value octets.
         val keyEnd = decoder.offset - maxOf(0, value.size - SIGNATURE_VALUE_CAP)
         val orderKey = decoder.data.copyOfRange(start, keyEnd)
@@ -227,7 +230,7 @@ data class FrameIdentity(
     val critical: Boolean,
     val transparent: Boolean,
     val content: ByteString,
-    val decodedLengthOffset: Int,
+    val decodedLengthOffset: Long,
     val decodedLength: ULong,
     val digest: ByteString,
 )
@@ -249,7 +252,7 @@ fun decodeIdentity(decoder: Decoder, newer: Boolean?, known: ULong = READER_LAST
 
     offset = decoder.offset
     checkContent(decoder, frameType, known)
-    val content = decoder.data.copyOfRange(offset, decoder.offset)
+    val content = decoder.data.slice(offset, decoder.offset)
 
     val decodedLengthOffset = decoder.offset
     val decodedLength = decoder.uint()
@@ -262,27 +265,30 @@ fun decodeIdentity(decoder: Decoder, newer: Boolean?, known: ULong = READER_LAST
  * envelope parsing failed. The file reader owns recovery, payload decoding and capacity, signature
  * verification, and the interpretation of content after the link check.
  */
-fun decodeFrame(data: ByteArray, offset: Int = 0, registryVersion: ULong = 1uL): Frame {
+fun decodeFrame(data: ByteArray, offset: Int = 0, registryVersion: ULong = 1uL): Frame =
+    decodeFrame(WireBytes.of(data), offset.toLong(), registryVersion)
+
+fun decodeFrame(data: WireBytes, offset: Long = 0, registryVersion: ULong = 1uL): Frame {
     require(registryVersion >= 1uL) { "registry version must be positive" }
     itemEnd(data, offset)
     return decodeFrameAt(data, offset, registryVersion)
 }
 
-fun decodeFrameAt(data: ByteArray, offset: Int, registry: ULong, reader: ULong = DEFAULT_READER_REGISTRY): Frame {
+fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong = DEFAULT_READER_REGISTRY): Frame {
     val newer = registry > reader
     val decoder = Decoder(data, offset, ::FrameError)
     decoder.record(11)
     decoder.uint(minimum = 2uL, maximum = 2uL, reason = WireReason.UNREGISTERED_VALUE)
     val identityStart = decoder.offset
     val identity = decodeIdentity(decoder, newer, lastFrameType(reader), lastFrameType(registry))
-    val identityFields = data.copyOfRange(identityStart, decoder.offset)
+    val identityFields = data.slice(identityStart, decoder.offset)
 
     var mark = decoder.offset
     val storage = decodeStorage(decoder, newer)
     if (storage != null && (identity.frameType == PARITY || (storage is CompressedStorage && identity.decodedLength == 0uL))) {
         throw FrameError(WireReason.FORBIDDEN_COMBINATION, mark)
     }
-    val payload = decoder.bytes()
+    val payload = decoder.byteView()
     val identifier = decoder.bytes(DIGEST_SIZE)
     mark = decoder.offset
     val signatures = decodeSignatures(decoder, newer)
@@ -310,15 +316,15 @@ fun decodeFrameAt(data: ByteArray, offset: Int, registry: ULong, reader: ULong =
 }
 
 /** Finds the ten remaining fields of a frame and its exclusive end: eleven offsets. */
-fun frameFieldOffsets(data: ByteArray, offset: Int): List<Int> {
-    val starts = ArrayList<Int>()
+fun frameFieldOffsets(data: WireBytes, offset: Long): List<Long> {
+    val starts = ArrayList<Long>()
     starts.add(offset + 2)
     repeat(10) { starts.add(itemEnd(data, starts.last())) }
     return starts
 }
 
 /** Reads the payload inputs independently of earlier envelope errors; the second value is the stored check when known. */
-fun readPayloadFields(data: ByteArray, starts: List<Int>, newer: Boolean): Pair<PayloadFields?, Boolean?> {
+fun readPayloadFields(data: WireBytes, starts: List<Long>, newer: Boolean): Pair<PayloadFields?, Boolean?> {
     val decoded = Decoder(data, starts[4], ::FrameError)
     val stored = Decoder(data, starts[6], ::FrameError)
     val storage =
@@ -329,7 +335,7 @@ fun readPayloadFields(data: ByteArray, starts: List<Int>, newer: Boolean): Pair<
         }
     val payload =
         try {
-            stored.bytes()
+            stored.byteView()
         } catch (_: FrameError) {
             var storedMatches: Boolean? = null
             if (storage is CompressedStorage && data.octet(starts[7]) ushr 5 == 2) {
@@ -347,7 +353,7 @@ fun readPayloadFields(data: ByteArray, starts: List<Int>, newer: Boolean): Pair<
     }
     val fields =
         PayloadFields(
-            ByteString(data.copyOfRange(starts[3], starts[4])),
+            ByteString(data.slice(starts[3], starts[4])),
             length,
             ByteString(digest),
             storage,
@@ -389,6 +395,6 @@ fun encodeFrame(
     val encoded =
         byteArrayOf(0x8b.toByte(), 0x02) + fields + storage + CborOut.encode(stored ?: payload) + CborOut.encode(identifier) +
             byteArrayOf(0x80.toByte())
-    decodeFrame(encoded)
+    decodeFrame(WireBytes.of(encoded))
     return Pair(encoded, identifier)
 }

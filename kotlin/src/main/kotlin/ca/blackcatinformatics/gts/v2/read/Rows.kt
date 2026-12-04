@@ -269,7 +269,7 @@ fun decodeRows(frameType: Int, content: ByteArray, payload: ByteArray, options: 
         order = if (contentCode(record, 2uL, registryVersion) == 1uL) RowOrder.CANONICAL else RowOrder.UNORDERED
     }
     val count = record.uint(minimum = 1uL)
-    if (record.offset != content.size) throw ContentError(WireReason.WRONG_LENGTH, record.offset)
+    if (record.offset != record.data.size) throw ContentError(WireReason.WRONG_LENGTH, record.offset)
 
     val decoder = Decoder(payload, 0) { reason, offset -> ContentError(reason, offset) }
     decoder.record(PAYLOAD_SIZES.getValue(frameType))
@@ -287,7 +287,7 @@ fun decodeRows(frameType: Int, content: ByteArray, payload: ByteArray, options: 
     val predicatesAt = decoder.offset
     if (frameType == QUADS) predicates = readRuns(decoder) { decoder.uint() }
     val columns = ArrayList<List<ULong>>()
-    val columnOffsets = ArrayList<Int>()
+    val columnOffsets = ArrayList<Long>()
     for (index in 0 until (if (frameType == ANNOTATIONS) 4 else 2)) {
         columnOffsets.add(decoder.offset)
         columns.add(deltas(decoder, minimum = if (index == 3) 1uL else 0uL))

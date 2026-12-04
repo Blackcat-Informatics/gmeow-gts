@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2
 
+import ca.blackcatinformatics.gts.ByteString
+
 internal data class FrameEnvelope(
     val type: ULong?,
     val problem: String?,
@@ -29,7 +31,10 @@ internal data class FramePayload(
  * `key_id` of the public key and the signature value, each exactly as the frame carries it.
  * Empty when the list is malformed; the frame's problem reports that.
  */
-internal class SignatureRecord(val algorithm: ULong, val keyId: ByteArray, val value: ByteArray)
+internal class SignatureRecord(val algorithm: ULong, val keyId: ByteArray, val octets: ByteString) {
+    constructor(algorithm: ULong, keyId: ByteArray, value: ByteArray) : this(algorithm, keyId, ByteString(value))
+    val value: ByteArray get() = octets.bytes
+}
 
 internal data class FrameStorage(val tag: ULong, val codec: CborField? = null, val check: CborField? = null)
 

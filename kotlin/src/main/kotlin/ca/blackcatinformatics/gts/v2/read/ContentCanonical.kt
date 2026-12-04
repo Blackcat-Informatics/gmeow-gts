@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 /** The own-fold labelling and the canonical check of a segment that claims the canonical form (P7 4). */
 
 private val COUNTED_FINDINGS =
@@ -51,10 +53,10 @@ private fun structureDifference(
     val packs = HashMap<Int, List<PackMember>>()
     for ((position, blob) in inputs.content.blobs) if (blob is PackContent) packs[position] = blob.members
     val lengths = fold.blobs.entries.associate { it.name to it.length }
-    val verified = LinkedHashMap<BlobName, ByteArray>()
+    val verified = LinkedHashMap<BlobName, WireBytes>()
     for (item in rebuilt.declarations) {
         if (item.length != lengths.getValue(item.name)) continue
-        val body = item.bytes()
+        val body = item.source()
         if (body != null) verified[item.name] = body
     }
     val items =
@@ -82,7 +84,7 @@ fun canonicalLevels(
     inputs: CanonicalInputs,
     origins: Iterable<BlankOrigin>,
     findings: List<ContentFinding>,
-    encoded: ByteArray?,
+    encoded: WireBytes?,
 ): CanonicalResult {
     val wire = inputs.wire
     val content = inputs.content
@@ -137,7 +139,7 @@ fun canonicalLevels(
  * `exceeds_capacity`. A stored form that differs from its canonical bytes is the check state `failed`, which
  * `read_encoding` writes as `differs`.
  */
-fun storageState(segment: WireSegment, encoded: ByteArray?, refusedPayloads: Boolean): CheckState {
+fun storageState(segment: WireSegment, encoded: WireBytes?, refusedPayloads: Boolean): CheckState {
     if (refusedPayloads) return CheckState(CheckStatus.UNCHECKED, UncheckedReason.EXCEEDS_CAPACITY)
     if (encoded == null) return CheckState(CheckStatus.UNCHECKED, UncheckedReason.ENCODER_NOT_HELD)
     return CheckState(if (storageVerified(encoded, segment)) CheckStatus.VERIFIED else CheckStatus.FAILED)
@@ -151,7 +153,7 @@ class OwnSegment(val ordinal: Int, val content: SegmentContent, val rebuilt: Blo
  * levels. The size admission, the labelling debit (tag 3) and the closing-index claims are made in Python's order.
  * A deferred canonical check debits its labelling run in the closing phase.
  */
-fun ownLabelling(state: ReadState, own: OwnSegment, encoded: ByteArray?): Pair<LabellingReport?, CanonicalResult> {
+fun ownLabelling(state: ReadState, own: OwnSegment, encoded: WireBytes?): Pair<LabellingReport?, CanonicalResult> {
     val ordinal = own.ordinal
     val segment = own.content
     val findings = state.findings

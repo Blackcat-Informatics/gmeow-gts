@@ -58,8 +58,8 @@ data class ContentFinding(
     val code: String,
     val reason: String? = null,
     val count: ULong? = null,
-    val offset: Int? = null,
-    val length: Int? = null,
+    val offset: Long? = null,
+    val length: Long? = null,
     val step: Int? = null,
     val subject: Pair<ULong, ULong>? = null,
 )

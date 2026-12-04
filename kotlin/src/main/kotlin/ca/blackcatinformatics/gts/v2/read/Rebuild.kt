@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
 import org.bouncycastle.crypto.digests.Blake3Digest
 import org.bouncycastle.crypto.params.Blake3Parameters
 
@@ -38,7 +39,7 @@ fun contextDigest(context: String, data: ByteArray, length: Int = 32): ByteArray
 }
 
 /** The first content violation in a recipe or value declaration. */
-class EntryListError(reason: WireReason, offset: Int) : WireError(reason, offset)
+class EntryListError(reason: WireReason, offset: Long) : WireError(reason, offset)
 
 /** One entry of a recipe or value: the unit digest and its length. */
 class Entry(val digest: ByteArray, val length: ULong) {
@@ -64,7 +65,7 @@ fun decodeEntries(payload: ByteArray, kind: RebuildKind, entryCount: ULong, tota
         entries.add(Entry(cursor.bytes(32), cursor.uint()))
         done += 1uL
     }
-    if (cursor.offset != payload.size) throw EntryListError(WireReason.WRONG_LENGTH, cursor.offset)
+    if (cursor.offset != payload.size.toLong()) throw EntryListError(WireReason.WRONG_LENGTH, cursor.offset)
     if (length != entryCount) throw EntryListError(WireReason.INCONSISTENT_COUNTS, 0)
     if (entries.any { it.length == 0uL }) throw EntryListError(WireReason.OUT_OF_RANGE, 0)
     val actual = sumOrNull(entries.map { it.length }) ?: throw EntryListError(WireReason.OUT_OF_RANGE, 0)
@@ -74,6 +75,8 @@ fun decodeEntries(payload: ByteArray, kind: RebuildKind, entryCount: ULong, tota
 
 /** Returns the BLAKE3 name of the given unit, blob or value octets. */
 fun unitDigest(data: ByteArray): ByteArray = contextDigest(UNIT_CONTEXT, data)
+
+fun unitDigest(data: WireBytes): ByteArray = blake3Derive(UNIT_CONTEXT) { data.forEachChunk(0, data.size, it::update) }
 
 private class VerifiedUnit(val position: Int, val data: ByteArray)
 
@@ -110,16 +113,7 @@ sealed interface RebuildResult
 
 /** Verified octets held as references to their stored units. */
 class VerifiedRebuild(val parts: List<ByteArray>) : RebuildResult {
-    /** Materializes the concatenation for a caller that needs one byte string. */
-    fun toBytes(): ByteArray {
-        val out = ByteArray(parts.sumOf { it.size })
-        var at = 0
-        for (part in parts) {
-            part.copyInto(out, at)
-            at += part.size
-        }
-        return out
-    }
+    val source: WireBytes by lazy { WireBytes.of(parts) }
 }
 
 /** A failed rebuild; `laterUnitMissing` is not part of equality. */

@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 
 /** P1 frame link inputs and decisions after item framing (P1 sections 3.4 and 5.1 to 5.2). */
 
@@ -19,8 +20,8 @@ enum class LinkState {
 }
 
 data class FrameLinkFields(
-    val offset: Int,
-    val nextOffset: Int,
+    val offset: Long,
+    val nextOffset: Long,
     val transparent: Boolean,
     val identityFields: ByteString?,
     val storedIdentifier: ByteString?,
@@ -30,12 +31,12 @@ data class FrameLink(val state: LinkState, val computedIdentifier: ByteString?, 
 
 // P1 section 3.4 compares a 32-byte value even when its encoding is malformed. The item walk has
 // already checked the bounds and the chunk heads.
-private fun storedDigest(data: ByteArray, offset: Int): ByteString? {
+private fun storedDigest(data: WireBytes, offset: Long): ByteString? {
     if (data.octet(offset) ushr 5 != 2) return null
     val digest = java.io.ByteArrayOutputStream()
     for (chunk in byteStringChunks(data, offset)) {
         if (digest.size() + chunk.size > DIGEST_SIZE) return null
-        digest.write(chunk)
+        chunk.forEachChunk(0, chunk.size, digest::write)
     }
     return if (digest.size() == DIGEST_SIZE) ByteString(digest.toByteArray()) else null
 }
@@ -46,7 +47,7 @@ private fun storedDigest(data: ByteArray, offset: Int): ByteString? {
  * malformed fields leave the item a frame. The caller settles framing and recovery before using an
  * item as a witness.
  */
-fun inspectLinkItem(data: ByteArray, offset: Int = 0, known: ULong = READER_LAST_FRAME_TYPE): Pair<FrameLinkFields?, Int> {
+fun inspectLinkItem(data: WireBytes, offset: Long = 0, known: ULong = READER_LAST_FRAME_TYPE): Pair<FrameLinkFields?, Long> {
     require(offset in 0..data.size) { "item offset is outside the input" }
     if (!(offset + 1 < data.size && data.octet(offset) == 0x8b && data.octet(offset + 1) == 0x02)) {
         return Pair(null, itemEnd(data, offset))
@@ -60,7 +61,7 @@ fun inspectLinkItem(data: ByteArray, offset: Int = 0, known: ULong = READER_LAST
     return Pair(inspectFrameLink(data, offset, starts, known), starts.last())
 }
 
-private fun inspectFrameLink(data: ByteArray, offset: Int, starts: List<Int>, known: ULong): FrameLinkFields {
+private fun inspectFrameLink(data: WireBytes, offset: Long, starts: List<Long>, known: ULong): FrameLinkFields {
     // Elements one through six are exactly the identity field run.
     val identityStart = starts[0]
     val identityEnd = starts[6]
@@ -68,7 +69,7 @@ private fun inspectFrameLink(data: ByteArray, offset: Int, starts: List<Int>, kn
     val identity =
         try {
             decodeIdentity(decoder, null, known)
-            ByteString(data.copyOfRange(identityStart, identityEnd))
+            ByteString(data.slice(identityStart, identityEnd))
         } catch (_: FrameError) {
             // With value checks deferred, this is a type, length or encoding error.
             null
@@ -82,14 +83,14 @@ private fun inspectFrameLink(data: ByteArray, offset: Int, starts: List<Int>, kn
  * supplies no witness. The returned effective identifier advances the predecessor when present.
  */
 fun checkFrameLink(frame: FrameLinkFields, predecessor: ByteArray, witness: FrameLinkFields? = null): FrameLink {
-    val computed = frame.identityFields?.let { ByteString(frameIdentifier(predecessor, it.bytes)) }
+    val computed = frame.identityFields?.let { ByteString(frameIdentifier(predecessor, it.view)) }
     val stored = frame.storedIdentifier
     var state = LinkState.BROKEN
     if (computed != null && computed == stored) {
         state = LinkState.LINKED
     } else if (!frame.transparent && stored != null && computed != null && witness != null &&
         witness.offset == frame.nextOffset && witness.identityFields != null &&
-        ByteString(frameIdentifier(computed.bytes, witness.identityFields.bytes)) == witness.storedIdentifier
+        ByteString(frameIdentifier(computed.bytes, witness.identityFields.view)) == witness.storedIdentifier
     ) {
         state = LinkState.HEALED
     }

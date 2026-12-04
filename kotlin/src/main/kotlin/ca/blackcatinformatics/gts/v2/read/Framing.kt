@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 /** CBOR item boundaries and the first-item generation field (P1 sections 2.3 and 6). */
 
 enum class FramingReason { TORN_TAIL, UNDELIMITABLE_INPUT }
@@ -10,8 +12,8 @@ enum class FramingReason { TORN_TAIL, UNDELIMITABLE_INPUT }
 /** A framing failure with the offset of the first byte of the item. */
 class ItemFramingError(
     val reason: FramingReason,
-    val offset: Int,
-    val examinedEnd: Int = offset,
+    val offset: Long,
+    val examinedEnd: Long = offset,
 ) : RuntimeException("$reason at offset $offset")
 
 enum class GenerationGrammar { RECORD, FIRST_GENERATION }
@@ -19,9 +21,10 @@ enum class GenerationGrammar { RECORD, FIRST_GENERATION }
 data class GenerationField(val grammar: GenerationGrammar, val value: ULong)
 
 /** A CBOR head: the major type, the argument (null for the indefinite marker) and the offset after the head. */
-data class Head(val major: Int, val argument: ULong?, val end: Int)
+data class Head(val major: Int, val argument: ULong?, val end: Long)
 
 fun ByteArray.octet(offset: Int): Int = this[offset].toInt() and 0xff
+fun WireBytes.octet(offset: Long): Int = this[offset].toInt() and 0xff
 
 private const val MAP_VALUE = -1L
 private const val MAP_KEY = -2L
@@ -30,7 +33,7 @@ private const val BYTES = -4L
 private const val TEXT = -5L
 
 /** Reads a CBOR head without applying the deterministic GTS grammar. */
-fun readHead(data: ByteArray, offset: Int, itemStart: Int, limit: Int = data.size): Head {
+fun readHead(data: WireBytes, offset: Long, itemStart: Long, limit: Long = data.size): Head {
     if (offset == limit) throw ItemFramingError(FramingReason.TORN_TAIL, itemStart, offset)
     val first = data.octet(offset)
     val major = first ushr 5
@@ -55,7 +58,7 @@ fun readHead(data: ByteArray, offset: Int, itemStart: Int, limit: Int = data.siz
  * Walks one CBOR item at a known boundary and returns its exclusive end. The walk checks
  * well-formedness without decoding values; the field decoder checks UTF-8 and determinism.
  */
-fun itemEnd(data: ByteArray, start: Int = 0, limit: Int = data.size): Int {
+fun itemEnd(data: WireBytes, start: Long = 0, limit: Long = data.size): Long {
     require(start in 0..limit) { "item offset is outside the input" }
     var offset = start
     val parents = ArrayList<Long>()
@@ -90,7 +93,7 @@ fun itemEnd(data: ByteArray, start: Int = 0, limit: Int = data.size): Int {
                 if (argument > (limit - offset).toULong()) {
                     throw ItemFramingError(FramingReason.TORN_TAIL, start, offset)
                 }
-                offset += argument.toInt()
+                offset += argument.toLong()
             } else if ((major == 4 || major == 5) && argument != 0uL) {
                 // A count that exceeds the Long range can never be satisfied by the remaining bytes.
                 val children = if (major == 4) argument else argument.coerceAtMost(Long.MAX_VALUE.toULong() / 2uL) * 2uL
@@ -105,22 +108,23 @@ fun itemEnd(data: ByteArray, start: Int = 0, limit: Int = data.size): Int {
 }
 
 /** Yields the bytes of an already delimited byte string, chunk by chunk, as copies in chunk order. */
-fun byteStringChunks(data: ByteArray, offset: Int): List<ByteArray> {
+fun byteStringChunks(data: WireBytes, offset: Long): Sequence<WireBytes> = sequence {
     val head = readHead(data, offset, offset)
     val length = head.argument
-    if (length != null) return listOf(data.copyOfRange(head.end, head.end + length.toInt()))
-    val chunks = ArrayList<ByteArray>()
+    if (length != null) {
+        yield(data.slice(head.end, head.end + length.toLong()))
+        return@sequence
+    }
     var start = head.end
     while (data.octet(start) != 0xFF) {
         val chunk = readHead(data, start, offset)
-        val size = chunk.argument!!.toInt()
-        chunks.add(data.copyOfRange(chunk.end, chunk.end + size))
+        val size = checkNotNull(chunk.argument).toLong()
+        yield(data.slice(chunk.end, chunk.end + size))
         start = chunk.end + size
     }
-    return chunks
 }
 
-private fun isVersionKey(data: ByteArray, offset: Int): Boolean {
+private fun isVersionKey(data: WireBytes, offset: Long): Boolean {
     val head = readHead(data, offset, offset)
     if (head.major != 3) return false
     var body = head.end
@@ -143,12 +147,12 @@ private fun isVersionKey(data: ByteArray, offset: Int): Boolean {
  * Reads the generation field of a complete first item. Returns null when neither prefix grammar
  * applies; it neither recovers from a torn first item nor decides whether a generation is supported.
  */
-fun generationField(data: ByteArray): GenerationField? {
-    if (data.isEmpty()) return null
+fun generationField(data: WireBytes): GenerationField? {
+    if (data.size == 0L) return null
     return generationFieldOf(data, itemEnd(data))
 }
 
-private fun generationFieldOf(data: ByteArray, end: Int): GenerationField? {
+private fun generationFieldOf(data: WireBytes, end: Long): GenerationField? {
     var head = readHead(data, 0, 0)
     var major = head.major
     var count = head.argument
@@ -183,3 +187,7 @@ private fun generationFieldOf(data: ByteArray, end: Int): GenerationField? {
     }
     return null
 }
+
+/** A caller holding a single array has representable item boundaries. */
+fun itemEnd(data: ByteArray, start: Int = 0, limit: Int = data.size): Int =
+    Math.toIntExact(itemEnd(WireBytes.of(data), start.toLong(), limit.toLong()))

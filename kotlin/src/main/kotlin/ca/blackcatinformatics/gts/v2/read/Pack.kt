@@ -6,7 +6,7 @@ package ca.blackcatinformatics.gts.v2.read
 /** Decode a GTS v2 pack directory and its member bodies (P4 section 4). */
 
 /** The first content violation, relative to the start of the payload. */
-class PackError(reason: WireReason, offset: Int) : WireError(reason, offset)
+class PackError(reason: WireReason, offset: Long) : WireError(reason, offset)
 
 enum class MemberKind(val code: Int) {
     CHUNK(1),
@@ -67,7 +67,7 @@ fun decodePack(payload: ByteArray, memberCount: ULong, unitLength: ULong, regist
         done += 1uL
     }
     val bodies = cursor.bytes()
-    if (cursor.offset != payload.size) throw PackError(WireReason.WRONG_LENGTH, cursor.offset)
+    if (cursor.offset != payload.size.toLong()) throw PackError(WireReason.WRONG_LENGTH, cursor.offset)
     if (directory.size.toULong() != memberCount) throw PackError(WireReason.INCONSISTENT_COUNTS, 0)
     if (sumOrNull(directory.map { it.bodyLength }) != bodies.size.toULong()) throw PackError(WireReason.INCONSISTENT_COUNTS, 0)
     if (sumOrNull(directory.filter { it.kind.code <= MemberKind.BLOB.code }.map { it.bodyLength }) != unitLength) {

@@ -102,7 +102,7 @@ private class Proof(val fields: List<ULong>, val encoded: ByteArray)
 private fun decodeProof(data: ByteArray, uints: Int): Proof? {
     val decoder = Decoder(data, 0)
     val fields = ArrayList<ULong>()
-    val start: Int
+    val start: Long
     try {
         decoder.record(uints + 1)
         repeat(uints) { fields.add(decoder.uint()) }
@@ -116,8 +116,8 @@ private fun decodeProof(data: ByteArray, uints: Int): Proof? {
     } catch (_: WireError) {
         return null
     }
-    if (decoder.offset != data.size) return null
-    return Proof(fields, data.copyOfRange(start, data.size))
+    if (decoder.offset != decoder.data.size) return null
+    return Proof(fields, decoder.data.copyOfRange(start, decoder.data.size))
 }
 
 // Only a path whose count matches the proof's derived geometry arrives here.

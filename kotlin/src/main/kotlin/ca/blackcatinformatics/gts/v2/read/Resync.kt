@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 import java.util.Arrays
 
 /** Resync opener records for GTS v2 (P1 sections 2.4a and 2.4b). */
@@ -24,7 +25,7 @@ private val MARKER: ByteArray =
 val RESYNC_PATTERN: ByteArray = byteArrayOf(0x8b.toByte(), 0x05, 0x02, 0x50) + MARKER
 
 /** An opener grammar error and the stated offset, when already read. */
-class ResyncError(reason: WireReason, offset: Int) : WireError(reason, offset) {
+class ResyncError(reason: WireReason, offset: Long) : WireError(reason, offset) {
     var statedOffset: ULong? = null
 }
 
@@ -40,7 +41,7 @@ data class AdvisoryMark(val tag: ULong, val target: ByteTarget?, val encoded: By
 data class DecodedResync(
     val header: Header,
     val offset: ULong,
-    val nextOffset: Int,
+    val nextOffset: Long,
     val identifier: ByteString?,
     val storedIdentifier: ByteString,
     val past: ByteString?,
@@ -50,14 +51,14 @@ data class DecodedResync(
 ) : ResyncScan
 
 /** The first candidate refused by the read total, at its input offset. */
-data class ResyncRefusal(val offset: Int, val count: ULong) : ResyncScan
+data class ResyncRefusal(val offset: Long, val count: ULong) : ResyncScan
 
 /** The result of a resync scan: a candidate or a refusal. */
 sealed interface ResyncScan : RecoveryResult
 
 /** Whether the bytes are strict UTF-8; a truncated final sequence is accepted unless `final`. */
-private fun validUtf8(bytes: ByteArray, final: Boolean): Boolean {
-    var index = 0
+internal fun validUtf8(bytes: WireBytes, final: Boolean): Boolean {
+    var index = 0L
     while (index < bytes.size) {
         val lead = bytes.octet(index)
         var low = 0x80
@@ -98,11 +99,11 @@ private fun validUtf8(bytes: ByteArray, final: Boolean): Boolean {
 }
 
 /** Applies the byte limit at field boundaries without losing earlier errors (the decoder of P1 section 6.7). */
-class ResyncDecoder(val data: ByteArray, offset: Int) {
+class ResyncDecoder(val data: WireBytes, offset: Long) {
     private val inner = Decoder(data, offset) { reason, at -> ResyncError(reason, at) }
-    val limit: Int = offset + RESYNC_MAX
+    val limit: Long = offset + RESYNC_MAX
 
-    var offset: Int
+    var offset: Long
         get() = inner.offset
         set(value) {
             inner.offset = value
@@ -143,9 +144,9 @@ class ResyncDecoder(val data: ByteArray, offset: Int) {
 
     fun bytes(length: Int? = null): ByteArray {
         if (offset >= limit) throw ResyncError(WireReason.OUT_OF_RANGE, limit)
-        val result = inner.bytes(length)
+        val result = inner.byteView(length)
         if (offset > limit) throw ResyncError(WireReason.OUT_OF_RANGE, limit)
-        return result
+        return result.toByteArray()
     }
 
     fun text() {
@@ -153,14 +154,14 @@ class ResyncDecoder(val data: ByteArray, offset: Int) {
         val size = head(3)
         val body = offset
         val fits = body <= limit && size <= (limit - body).toULong()
-        val encoded: ByteArray
+        val encoded: WireBytes
         if (fits) {
             if (size > (data.size - body).toULong()) throw ResyncError(WireReason.WRONG_LENGTH, body)
             offset = body + size.toInt()
-            encoded = data.copyOfRange(body, offset)
+            encoded = data.slice(body, offset)
         } else {
             val from = minOf(body, data.size)
-            encoded = data.copyOfRange(from, maxOf(from, minOf(limit, data.size)))
+            encoded = data.slice(from, maxOf(from, minOf(limit, data.size)))
         }
         // A partial code point at the cap is not an earlier UTF-8 error.
         if (!validUtf8(encoded, fits)) throw ResyncError(WireReason.WRONG_TYPE, start)
@@ -287,11 +288,11 @@ private fun readMarks(decoder: ResyncDecoder, statedOffset: ULong): Pair<List<Ad
 }
 
 /** E(resync_body) consists of the array head and elements 0 through 9. */
-private fun computedIdentifier(data: ByteArray, from: Int, to: Int): ByteString =
+private fun computedIdentifier(data: WireBytes, from: Long, to: Long): ByteString =
     ByteString(
         blake3Derive(HEADER_CONTEXT) {
             it.update(byteArrayOf(0x8a.toByte()), 0, 1)
-            it.update(data, from, to - from)
+            data.forEachChunk(from, to, it::update)
         },
     )
 
@@ -327,12 +328,12 @@ private fun decodePrefix(decoder: ResyncDecoder, scan: Boolean = false, reader: 
     return Pair(Header(registry, algorithm, profile, lineage = lineage), decoder.uint())
 }
 
-private fun decodeTail(decoder: ResyncDecoder, offset: Int, header: Header, statedOffset: ULong): DecodedResync {
+private fun decodeTail(decoder: ResyncDecoder, offset: Long, header: Header, statedOffset: ULong): DecodedResync {
     val digestSize = if (header.hashAlgorithm == BLAKE3_256) DIGEST_SIZE else null
     val past: ByteArray?
     val marks: List<AdvisoryMark>
     val marksIgnored: Int
-    val bodyEnd: Int
+    val bodyEnd: Long
     val storedIdentifier: ByteArray
     try {
         past = decoder.option { decoder.bytes(digestSize) }
@@ -371,7 +372,7 @@ private fun decodeTail(decoder: ResyncDecoder, offset: Int, header: Header, stat
  * displaced or carry a different stored identifier; the recovery scan checks candidate acceptance
  * separately.
  */
-fun decodeResync(data: ByteArray, offset: Int = 0, reader: ULong = DEFAULT_READER_REGISTRY): DecodedResync {
+fun decodeResync(data: WireBytes, offset: Long = 0, reader: ULong = DEFAULT_READER_REGISTRY): DecodedResync {
     require(offset in 0..data.size) { "resync offset is outside the input" }
     val decoder = ResyncDecoder(data, offset)
     val (header, statedOffset) = decodePrefix(decoder, reader = reader)
@@ -379,7 +380,7 @@ fun decodeResync(data: ByteArray, offset: Int = 0, reader: ULong = DEFAULT_READE
 }
 
 /** Returns the first index in `[start, end)` where `pattern` matches fully inside `end`, or -1. */
-fun indexOfPattern(data: ByteArray, pattern: ByteArray, start: Int, end: Int): Int {
+fun indexOfPattern(data: WireBytes, pattern: ByteArray, start: Long, end: Long): Long {
     var position = maxOf(start, 0)
     val last = minOf(end, data.size) - pattern.size
     while (position <= last) {
@@ -390,7 +391,7 @@ fun indexOfPattern(data: ByteArray, pattern: ByteArray, start: Int, end: Int): I
 }
 
 /** Whether `pattern` occurs at `offset` within `data`. */
-fun matchesAt(data: ByteArray, pattern: ByteArray, offset: Int): Boolean {
+fun matchesAt(data: WireBytes, pattern: ByteArray, offset: Long): Boolean {
     if (offset < 0 || offset + pattern.size > data.size) return false
     for (index in pattern.indices) {
         if (data[offset + index] != pattern[index]) return false
@@ -399,15 +400,15 @@ fun matchesAt(data: ByteArray, pattern: ByteArray, offset: Int): Boolean {
 }
 
 /** Tests resync candidates in the reader's recovery runs (P1 section 6.7). */
-class ResyncScanner(private val data: ByteArray, private val budget: PayloadBudget) {
-    private var testedUntil = 0
-    private var lastStart = 0
+class ResyncScanner(private val data: WireBytes, private val budget: PayloadBudget) {
+    private var testedUntil = 0L
+    private var lastStart = 0L
 
     /**
      * Finds the first candidate starting in `[start, end)`, or a refusal. Supply runs in ascending order
      * of their starts. Runs may overlap and a candidate's final bytes may lie past the end of its run.
      */
-    fun scan(start: Int, end: Int): ResyncScan? {
+    fun scan(start: Long, end: Long): ResyncScan? {
         require(start >= lastStart && start <= end && end <= data.size) { "resync scan runs must start in order within the input" }
         lastStart = start
         if (budget.totalRefused) return null
@@ -416,7 +417,7 @@ class ResyncScanner(private val data: ByteArray, private val budget: PayloadBudg
         val searchEnd = minOf(data.size, end + RESYNC_PATTERN.size - 1)
         while (position < end) {
             position = indexOfPattern(data, RESYNC_PATTERN, position, searchEnd)
-            if (position == -1) break
+            if (position == -1L) break
             testedUntil = position + 1
             val prefix = ResyncDecoder(data, position)
             val header: Header
@@ -442,8 +443,8 @@ class ResyncScanner(private val data: ByteArray, private val budget: PayloadBudg
         return null
     }
 
-    private fun candidateTail(position: Int, tailAt: Int, header: Header): DecodedResync? {
-        val window = data.copyOfRange(position, minOf(data.size, position + RESYNC_MAX))
+    private fun candidateTail(position: Long, tailAt: Long, header: Header): DecodedResync? {
+        val window = data.slice(position, minOf(data.size, position + RESYNC_MAX))
         val decoder = ResyncDecoder(window, 0)
         decoder.offset = tailAt - position
         val candidate =

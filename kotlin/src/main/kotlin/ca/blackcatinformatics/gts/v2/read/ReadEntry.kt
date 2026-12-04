@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 /** The entry point of the GTS v2 reader: the typed `file_result` of one read, deterministically encoded. */
 
 /** What a read ended with: the encoded `read_stopped` of a refusal or a cancellation, or the encoded `file_result`. */
@@ -75,8 +77,8 @@ internal fun ReadInputs.observeCancellation() {
 internal fun <T> runRead(raw: ByteArray, capacity: ContentCapacity, inputs: ReadInputs, result: (TypedRead) -> T): T =
     try {
         val root = readOneFile(capacity, inputs) {
-            val end = inputs.readFailure?.offset
-            if (end != null && end < raw.size) raw.copyOf(end) else raw
+            val source = WireBytes.of(raw)
+            source.slice(0, minOf(source.size, inputs.readFailure?.offset ?: source.size))
         }
         inputs.observeCancellation()
         val read = readBundle(root, capacity, inputs)
@@ -88,7 +90,7 @@ internal fun <T> runRead(raw: ByteArray, capacity: ContentCapacity, inputs: Read
         result(TypedRead.Stopped(stop.encode()))
     }
 
-internal fun readOneFile(capacity: ContentCapacity, inputs: ReadInputs, open: () -> ByteArray): BundleNode {
+internal fun readOneFile(capacity: ContentCapacity, inputs: ReadInputs, open: () -> WireBytes): BundleNode {
     val budget = WorkBudget(capacity.labellingUnits, capacity.cryptographicUnits, inputs::cancelRequested)
     budget.boundary()
     require(!inputs.holdsReferenceEncoder || referenceEncoderAvailable()) {

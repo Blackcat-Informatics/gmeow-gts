@@ -103,7 +103,7 @@ internal fun SignatureRecord.verifyPreparedSignature(
     val keyLength = keyLengths[algorithm] ?: return outcome(SignatureStatus.UNVERIFIED, "unknown_signature_algorithm")
     if (!held) return outcome(SignatureStatus.UNVERIFIED, "key_not_held")
     val key = consistentKey ?: return outcome(SignatureStatus.INVALID, "key_mismatch")
-    if (key.size != keyLength || value.size != valueLengths.getValue(algorithm)) {
+    if (key.size != keyLength || octets.view.size != valueLengths.getValue(algorithm).toLong()) {
         return outcome(SignatureStatus.INVALID, "value_length")
     }
     beforePrimitive(DIGEST_LENGTH)

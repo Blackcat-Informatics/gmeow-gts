@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 
 /** Collect folded blobs, units and values (P4 sections 3 to 6). */
 
@@ -87,8 +88,8 @@ data class BlobDeclaration(
     val stored: ByteString? = null,
     val rebuilt: VerifiedRebuild? = null,
 ) {
-    /** Delivers the declaration's bytes when the unit or rebuild verified. */
-    fun bytes(): ByteArray? = rebuilt?.toBytes() ?: stored?.bytes
+    /** The verified blob or recipe as a seekable file. */
+    fun source(): WireBytes? = rebuilt?.source ?: stored?.view
 }
 
 enum class BlobFindingCode {

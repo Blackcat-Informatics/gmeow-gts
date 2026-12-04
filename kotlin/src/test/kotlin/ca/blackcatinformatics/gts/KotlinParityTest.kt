@@ -40,6 +40,25 @@ class KotlinParityTest {
     }
 
     @Test
+    fun firstGenerationSegmentContinuesBeyondTheSignedIntByteOffset() {
+        val minimal = vectors.resolve("01-minimal.gts").readBytes()
+        val headerEnd = iterItems(minimal).first[1].offset
+        val unit = ByteArray(1 shl 16)
+        val wide = WireBytes.of(buildList {
+            add(minimal.copyOf(headerEnd))
+            // A fully delimited non-map frame with 2^31 bytes, sharing the same unit.
+            add(byteArrayOf(0x5a, 0x80.toByte(), 0, 0, 0))
+            repeat(1 shl 15) { add(unit) }
+            add(minimal.copyOfRange(headerEnd, minimal.size))
+            add(byteArrayOf(0xff.toByte()))
+        })
+        val graph = read(wide)
+        assertEquals(toNQuads(read(minimal)), toNQuads(graph))
+        assertEquals(listOf("DamagedFrame", "TornAppendError"), graph.diagnostics.map { it.code })
+        assertEquals("torn at offset ${wide.size - 1}", graph.diagnostics.last().detail)
+    }
+
+    @Test
     fun fromNQuadsRoundTripsFoldedText() {
         val src = read(vectors.resolve("11-datatype-defaulting.gts").readBytes(), false)
         val nq = toNQuads(src)

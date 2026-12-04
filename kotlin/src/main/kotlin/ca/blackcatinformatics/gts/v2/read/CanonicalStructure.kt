@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 
 /** Compare the structure of a claimed segment with its own fold (P7 section 4.6). */
 
@@ -90,7 +91,7 @@ enum class StructureKind {
  */
 data class StructureItem(
     val kind: StructureKind,
-    val size: Int,
+    val size: Long,
     val frameType: ULong? = null,
     val envelope: Frame? = null,
     val decoded: ByteString? = null,
@@ -105,7 +106,7 @@ data class StructureFold(
     val records: RecordFold,
     val values: Set<Pair<Int, TypedValue>>,
     val blobs: BlobSet,
-    val verifiedBlobs: Map<BlobName, ByteArray>,
+    val verifiedBlobs: Map<BlobName, WireBytes>,
     val labellingSucceeded: Boolean,
 )
 
@@ -173,7 +174,7 @@ private fun indexMatches(actual: ByteArray, expected: ByteArray, labelled: Boole
 private class Comparison(val items: List<StructureItem>) {
     val packKinds: Map<Int, ULong> = packKinds(items)
     var position = 1
-    var pending: Int = items[0].size
+    var pending: Long = items[0].size
 
     fun kindAt(position: Int, item: StructureItem): ULong? = packKinds[position] ?: item.frameType
 
@@ -187,15 +188,15 @@ private class Comparison(val items: List<StructureItem>) {
         return item
     }
 
-    fun parityDue(size: Int, closing: Boolean): Int {
+    fun parityDue(size: Long, closing: Boolean): Int {
         val total = pending + size
         var spans = total / SPAN_LENGTH
         pending = total % SPAN_LENGTH
-        if (closing && pending != 0) {
+        if (closing && pending != 0L) {
             spans += 1
             pending = 0
         }
-        return spans
+        return Math.toIntExact(spans)
     }
 
     fun frame(kind: ULong, encoded: EncodedFrame, labelled: Boolean = false): ByteArray {
@@ -234,7 +235,7 @@ private fun firstWithIncompleteFold(comparison: Comparison, failed: Int): Struct
             spans -= 1
             continue
         }
-        if (frameKind == PARITY && item.kind == StructureKind.FRAME && previous == INDEX && comparison.pending != 0) {
+        if (frameKind == PARITY && item.kind == StructureKind.FRAME && previous == INDEX && comparison.pending != 0L) {
             // An append can preserve the short span after its earlier index.
             comparison.pending = 0
             continue

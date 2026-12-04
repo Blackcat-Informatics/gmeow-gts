@@ -17,7 +17,7 @@ data class TermId(val id: ULong) : LeafNode
 data class BlankPair(val frame: ByteString, val label: ByteString) : LeafNode
 
 /** A triple node; `offset` locates it for diagnostics and does not take part in equality. */
-class TripleLeaf(val offset: Int) : LeafNode {
+class TripleLeaf(val offset: Long) : LeafNode {
     override fun equals(other: Any?): Boolean = other is TripleLeaf
 
     override fun hashCode(): Int = 1
@@ -154,9 +154,9 @@ private class RecordsDecoder(data: ByteArray, private val registry: ULong) {
     }
 }
 
-private fun tripleWithoutPair(leaf: Leaf): Int? {
+private fun tripleWithoutPair(leaf: Leaf): Long? {
     val flags = ArrayList<Boolean>()
-    var invalid: Int? = null
+    var invalid: Long? = null
     for (part in leaf.asReversed()) {
         if (part is TripleLeaf) {
             val subject = flags.removeAt(flags.lastIndex)
@@ -176,7 +176,7 @@ private fun entryCount(content: ByteArray): ULong {
     val header = Decoder(content, 0, ::ContentError)
     header.record(1)
     val count = header.uint()
-    if (header.offset != content.size) throw ContentError(WireReason.WRONG_LENGTH, header.offset)
+    if (header.offset != header.data.size) throw ContentError(WireReason.WRONG_LENGTH, header.offset)
     return count
 }
 

@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
+
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -165,7 +167,7 @@ class FormedBudget(private val limit: ULong) {
     }
 }
 
-private fun contentError(reason: WireReason, offset: Int): WireError = ContentError(reason, offset)
+private fun contentError(reason: WireReason, offset: Long): WireError = ContentError(reason, offset)
 
 private fun readRuns(
     decoder: Decoder,
@@ -200,10 +202,10 @@ private fun readRuns(
 /** Reads the runs for ID reservation even when other frame fields fail; empty when they cannot be read. */
 fun reservedTermRuns(content: ByteArray, expectedBase: ULong, registryVersion: ULong = 1uL): List<Pair<ULong, ULong>> {
     try {
-        val head = readHead(content, 0, 0)
+        val head = readHead(WireBytes.of(content), 0, 0)
         val count = head.argument
         if (head.major != 4 || (count != null && count < 2uL)) return emptyList()
-        val runsAt = itemEnd(content, head.end)
+        val runsAt = itemEnd(WireBytes.of(content), head.end)
         val decoder = Decoder(content, runsAt, ::contentError)
         return readRuns(decoder, expectedBase, registryVersion, reserve = true)
     } catch (_: ContentError) {
@@ -232,7 +234,7 @@ private fun <T> readArray(decoder: Decoder, read: () -> T): List<T> {
 }
 
 private class FrontCoding(val prefixes: List<ULong>, val lengths: List<ULong>, val suffixes: ByteArray) {
-    fun expand(restart: ULong, offset: Int): List<ByteArray> {
+    fun expand(restart: ULong, offset: Long): List<ByteArray> {
         if (sumOrNull(lengths) != suffixes.size.toULong()) throw ContentError(WireReason.INCONSISTENT_COUNTS, offset)
         var previous = ByteArray(0)
         var start = 0
@@ -281,7 +283,7 @@ private class Forms(val forms: List<ULong>, val datatypes: List<ULong>, val inde
 
 private class Block(
     val kind: Int,
-    val offset: Int,
+    val offset: Long,
     val counts: List<Int>,
     val make: (List<ByteArray>, List<String>) -> List<WireTerm>,
     val front: FrontCoding? = null,
@@ -405,7 +407,7 @@ fun decodeTerms(
     val runs = readRuns(record, expectedBase, registryVersion)
     val canonical = contentCode(record, 2uL, registryVersion) == 1uL
     val restart = record.uint(minimum = 1uL)
-    if (record.offset != content.size) throw ContentError(WireReason.WRONG_LENGTH, record.offset)
+    if (record.offset != record.data.size) throw ContentError(WireReason.WRONG_LENGTH, record.offset)
 
     val decoder = Decoder(payload, 0, ::contentError)
     decoder.record(2)
@@ -413,7 +415,7 @@ fun decodeTerms(
     val blocks = readArray(decoder) { readBlock(decoder, registryVersion) }
     val languagesAt = decoder.offset
     val languages = readArray(decoder) { decoder.textValue() }
-    if (decoder.offset != payload.size) throw ContentError(WireReason.WRONG_LENGTH, decoder.offset)
+    if (decoder.offset != decoder.data.size) throw ContentError(WireReason.WRONG_LENGTH, decoder.offset)
     if (blocks.size.toULong() != runs.size.toULong()) throw ContentError(WireReason.INCONSISTENT_COUNTS, blocksAt)
     for ((block, run) in blocks.zip(runs)) block.checkCounts(run.second)
     for ((block, run) in blocks.zip(runs)) {

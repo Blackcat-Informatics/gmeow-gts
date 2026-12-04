@@ -4,7 +4,6 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
-
 /** The fold of the graph frames of one or more segments, with the values and record scope it needs. */
 
 /** The rebuilt-value reader of a read and the bytes it has already delivered. */
@@ -85,7 +84,7 @@ private fun valuesAt(
         if (selected.refused) refused.add(value)
         val rebuilt = selected.rebuilt
         if (rebuilt != null) {
-            values[value] = source.cache.getOrPut(value) { rebuilt.toBytes() }
+            values[value] = source.cache.getOrPut(value) { rebuilt.source.toByteArray() }
         } else if (selected.declared) {
             values[value] = null
         }

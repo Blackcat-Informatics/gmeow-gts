@@ -4,12 +4,14 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
-import com.github.luben.zstd.Zstd
-import com.github.luben.zstd.ZstdException
+import ca.blackcatinformatics.gts.WireBytes
+import ca.blackcatinformatics.gts.WireInputStream
+import com.github.luben.zstd.ZstdInputStream
+import java.io.IOException
 
 /** The first oversized stored element, in the order of P7 and PF-dist. */
 internal fun PayloadFields.oversizedElement(ceiling: ULong): ULong? =
-    listOf(storedPayload.bytes.size, content.bytes.size, encodedSignaturesSize)
+    listOf(storedPayload.view.size, content.view.size, encodedSignaturesSize)
         .firstOrNull { it.toULong() > ceiling }?.toULong()
 
 /** Capacity accounting and payload checks for GTS v2 (P1 sections 3.5, 5.3 and 5.4). */
@@ -88,10 +90,10 @@ class PayloadBudget(
         return checked.state == PayloadState.VERIFIED || (frame.storage is CompressedStorage && checked.state == PayloadState.UNCHECKED)
     }
 
-    fun checkInvalidEnvelope(data: ByteArray, starts: List<Int>, newer: Boolean, scope: PayloadBudget? = null): PayloadCheck {
+    fun checkInvalidEnvelope(data: WireBytes, starts: List<Long>, newer: Boolean, scope: PayloadBudget? = null): PayloadCheck {
         val (fields, stored) = readPayloadFields(data, starts, newer)
         if (fields == null) return PayloadCheck(PayloadState.DAMAGED, stored)
-        val result = checkFields(fields, storageMatches(fields.storage, fields.storedPayload.bytes), scope = scope)
+        val result = checkFields(fields, storageMatches(fields.storage, fields.storedPayload.view), scope = scope)
         if (result.reason == PayloadReason.CODEC_CONSTRAINT) return PayloadCheck(result.state, result.storedMatches)
         return result
     }
@@ -121,66 +123,51 @@ class PayloadBudget(
         val length = frame.decodedLength
         admit(frame, stored)?.let { return it }
         scope?.admit(frame, stored)?.let { return it }
-        if (whole != null && whole.frameType == 18uL) {
-            // The decoded length of a sealed frame, taken over its ciphertext, enters the total like any frame's (P1 5.4, THE TOTAL).
-            val sealed = whole.storedPayload.bytes
-            if (whole.decodedLength != sealed.size.toULong()) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.DECODED_LENGTH)
-            if (!payloadDigest(sealed).contentEquals(whole.payloadDigest.bytes)) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.PAYLOAD_DIGEST)
-            return PayloadCheck(PayloadState.VERIFIED, stored, decoded = whole.storedPayload)
-        }
-
-        val payload = frame.storedPayload.bytes
+        val payload = frame.storedPayload.view
         val storage = frame.storage
-        val decoded: ByteArray
-        if (storage is UnknownStorage) {
-            return PayloadCheck(PayloadState.UNCHECKED, stored, PayloadReason.UNKNOWN_CODEC, codec = storage.tag)
-        }
-        if (storage is CompressedStorage) {
-            if (storage.codec != ZSTD_CODEC) {
-                return PayloadCheck(PayloadState.UNCHECKED, stored, PayloadReason.UNKNOWN_CODEC, codec = storage.codec)
-            }
+        val decoded = if (storage == null || whole?.frameType == 18uL) {
+            if (payload.size.toULong() != length) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.DECODED_LENGTH)
+            frame.storedPayload
+        } else {
+            if (storage is UnknownStorage) return PayloadCheck(PayloadState.UNCHECKED, stored, PayloadReason.UNKNOWN_CODEC, codec = storage.tag)
+            require(storage is CompressedStorage)
+            if (storage.codec != ZSTD_CODEC) return PayloadCheck(PayloadState.UNCHECKED, stored, PayloadReason.UNKNOWN_CODEC, codec = storage.codec)
             if (length == 0uL) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.CODEC_CONSTRAINT)
             val header = zstdHeader(length)
-            if (payload.size < header.size || !payload.copyOf(header.size).contentEquals(header)) {
+            if (payload.size < header.size || !payload.copyOfRange(0, header.size.toLong()).contentEquals(header)) {
                 return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.CODEC_CONSTRAINT)
             }
-            decoded = decompressExactly(payload, header.size, length) ?: return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.DECODE_FAILED)
-        } else {
-            decoded = payload
-            if (decoded.size.toULong() != length) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.DECODED_LENGTH)
+            decompressExactly(payload, header.size, length) ?: return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.DECODE_FAILED)
         }
-
-        if (!payloadDigest(decoded).contentEquals(frame.payloadDigest.bytes)) {
-            return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.PAYLOAD_DIGEST)
-        }
-        return PayloadCheck(PayloadState.VERIFIED, stored, decoded = ByteString(decoded))
+        val digest = blake3Derive("gts2 payload") { decoded.view.forEachChunk(0, decoded.view.size, it::update) }
+        if (!digest.contentEquals(frame.payloadDigest.bytes)) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.PAYLOAD_DIGEST)
+        return PayloadCheck(PayloadState.VERIFIED, stored, decoded = decoded)
     }
 }
 
-private const val MAX_ARRAY = Int.MAX_VALUE - 8
-
-/**
- * Decodes exactly one zstd frame that spans all of `payload` into `length` bytes, or returns null.
- * The matched header fixes the content size and window. A decoder failure, trailing input or a
- * decoded size other than `length` fail; a length that cannot be held in memory fails as an
- * allocation failure does.
- */
-private fun decompressExactly(payload: ByteArray, headerSize: Int, length: ULong): ByteArray? {
-    if (length > MAX_ARRAY.toULong() || !singleFrame(payload, headerSize)) return null
+/** Decode a single frame into bounded chunks and verify the exact admitted output length, including EOF. */
+private fun decompressExactly(payload: WireBytes, headerSize: Int, length: ULong): ByteString? {
+    if (!singleFrame(payload, headerSize)) return null
     return try {
-        val decoded = ByteArray(length.toInt())
-        val written = Zstd.decompressByteArray(decoded, 0, decoded.size, payload, 0, payload.size)
-        if (Zstd.isError(written) || written != decoded.size.toLong()) null else decoded
-    } catch (_: ZstdException) {
-        null
-    } catch (_: OutOfMemoryError) {
+        ZstdInputStream(WireInputStream(payload)).use { input ->
+            val parts = ArrayList<ByteArray>()
+            var left = length
+            while (left != 0uL) {
+                val block = input.readNBytes(minOf(left, 65536uL).toInt())
+                if (block.isEmpty()) return null
+                parts.add(block)
+                left -= block.size.toULong()
+            }
+            if (input.read() == -1) ByteString(WireBytes.of(parts)) else null
+        }
+    } catch (_: IOException) {
         null
     }
 }
 
 /** Delimits one block stream (no content checksum) that ends exactly at the end of `payload`. */
-private fun singleFrame(payload: ByteArray, firstBlock: Int): Boolean {
-    var offset = firstBlock
+private fun singleFrame(payload: WireBytes, firstBlock: Int): Boolean {
+    var offset = firstBlock.toLong()
     while (payload.size - offset >= 3) {
         val header = payload.octet(offset) or (payload.octet(offset + 1) shl 8) or (payload.octet(offset + 2) shl 16)
         val kind = (header ushr 1) and 3

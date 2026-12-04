@@ -87,7 +87,7 @@ fun checkIndexPayload(payload: ByteArray, registryVersion: ULong = 1uL, afterSto
         }
     }
 
-    val directory = payload.copyOfRange(directoryAt, reader.offset)
+    val directory = reader.data.copyOfRange(directoryAt, reader.offset)
     val statisticsAt = reader.offset
     reader.record(4)
     reader.uint()
@@ -99,7 +99,7 @@ fun checkIndexPayload(payload: ByteArray, registryVersion: ULong = 1uL, afterSto
         reader.uint()
     }
 
-    val statistics = payload.copyOfRange(statisticsAt, reader.offset)
+    val statistics = reader.data.copyOfRange(statisticsAt, reader.offset)
     val root = reader.bytes(DIGEST_SIZE)
     val digest = reader.option { reader.bytes(DIGEST_SIZE) }
     val membersAt = reader.offset
@@ -110,7 +110,7 @@ fun checkIndexPayload(payload: ByteArray, registryVersion: ULong = 1uL, afterSto
         reader.uint()
         reader.uint()
     }
-    if (reader.offset != payload.size) throw ContentError(WireReason.WRONG_LENGTH, reader.offset)
+    if (reader.offset != reader.data.size) throw ContentError(WireReason.WRONG_LENGTH, reader.offset)
     return IndexPayload(
         runs,
         ByteString(directory),
@@ -118,7 +118,7 @@ fun checkIndexPayload(payload: ByteArray, registryVersion: ULong = 1uL, afterSto
         ByteString(statistics),
         ByteString(root),
         digest?.let { ByteString(it) },
-        ByteString(payload.copyOfRange(membersAt, payload.size)),
+        ByteString(reader.data.copyOfRange(membersAt, reader.data.size)),
         memberCount,
     )
 }

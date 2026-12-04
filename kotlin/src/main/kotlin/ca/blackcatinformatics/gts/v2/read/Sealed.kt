@@ -235,8 +235,8 @@ data class SealedFinding(
     val code: String,
     val reason: String? = null,
     val count: ULong? = null,
-    val offset: Int? = null,
-    val length: Int? = null,
+    val offset: Long? = null,
+    val length: Long? = null,
     val subject: Pair<ULong, ULong>? = null,
 )
 
@@ -777,7 +777,7 @@ private class SealedOpening(
     val payloads = LinkedHashMap<Int, PayloadCheck>()
 
     /** Returns the offset and the length of the item at `position`. */
-    fun span(position: Int): Pair<Int, Int> {
+    fun span(position: Int): Pair<Long, Long> {
         val item = items[position]
         return Pair(item.offset, item.end - item.offset)
     }
@@ -903,11 +903,11 @@ private fun openSealed(frame: WireFrame, ordinal: Int, state: SealedOpening): Se
     if (!(isUint(keyIndex) && isUint(claimed) && sv is SealedCvBytes)) return malformed(frame, state, "wrong_type") // P8-19
     if (sv.value.size != DIGEST) return malformed(frame, state, "wrong_length") // P8-19, the bytes32 sv
     if (envelope.storage != null) return malformed(frame, state, "forbidden_combination") // P8-19: stored plain
-    val ciphertext = envelope.storedPayload.bytes
+    val ciphertextSize = envelope.storedPayload.view.size
     val index = (keyIndex as SealedCvInt).value
     if (index >= BigInteger.valueOf(state.table.size.toLong())) return malformed(frame, state, "out_of_range") // P8-20
     if ((claimed as SealedCvInt).value != BigInteger.valueOf(ordinal.toLong())) return malformed(frame, state, "sealed_ordinal") // P8-21
-    if (ciphertext.size < MIN_SEALED_PAYLOAD || ciphertext.size > MAX_SEALED_PAYLOAD) return malformed(frame, state, "out_of_range") // P8-22
+    if (ciphertextSize < MIN_SEALED_PAYLOAD || ciphertextSize > MAX_SEALED_PAYLOAD) return malformed(frame, state, "out_of_range") // P8-22
     val segmentKey = resolveEntry(state, index.toInt()) ?: return SealedOutcome(SealedReason.MISSING_KEY) // P8 9.4
     if ((state.read.failedOpenings[ByteString(segmentKey)] ?: 0) >= MAX_FAILED_OPENINGS) { // P8-37
         state.find(frame.position, "exceeds_capacity", "failed_openings", MAX_FAILED_OPENINGS.toULong())
@@ -916,8 +916,8 @@ private fun openSealed(frame: WireFrame, ordinal: Int, state: SealedOpening): Se
     val entry = state.table[index.toInt()]
     val (aeadKey, commitKey) = deriveSealKeys(segmentKey)
     val associated = CborOut.encode(listOf(state.header.bytes, entry.keyId.bytes, entry.context.bytes, index.toLong(), claimed.value.toLong()))
-    state.read.budget.debit(CRYPTOGRAPHIC, SEALED_OPENING, "sealed_opening", primitiveCharge(OPENING_CHARGE, ciphertext.size.toLong()))
-    val plain = openGcmSiv(aeadKey, sv.value.copyOf(SIV_NONCE), ciphertext, associated)
+    state.read.budget.debit(CRYPTOGRAPHIC, SEALED_OPENING, "sealed_opening", primitiveCharge(OPENING_CHARGE, ciphertextSize))
+    val plain = openGcmSiv(aeadKey, sv.value.copyOf(SIV_NONCE), envelope.storedPayload.bytes, associated)
     if (plain == null) {
         countFailedOpening(state, segmentKey)
         state.find(frame.position, "seal_failed", "aead")

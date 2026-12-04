@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 
 /** Whole-input item walk for the GTS v2 reader (P7 sections 3.1 and 3.2). */
 
@@ -40,7 +41,7 @@ enum class Dispatch : Decision {
     }
 }
 
-data class Boundary(val offset: Int, val end: Int, val failure: FramingReason? = null)
+data class Boundary(val offset: Long, val end: Long, val failure: FramingReason? = null)
 
 /**
  * The first item of a segment and what decoding it gave. `value` is a [DecodedHeader], a
@@ -94,7 +95,7 @@ data class WireFrame(
 /** Items of a segment and the results of the wire-level checks. */
 data class WireSegment(
     val opener: Opener,
-    val endOffset: Int,
+    val endOffset: Long,
     val head: ByteString?,
     val items: List<Span>,
     val frames: List<WireFrame>,
@@ -109,7 +110,7 @@ data class WireSegment(
  * A read of the input that failed: the `offset` and the `length` of the bytes asked for (P1 6.4). The bytes before
  * `offset` are the bytes read.
  */
-data class ReadFailure(val offset: Int, val length: Int) {
+data class ReadFailure(val offset: Long, val length: Long) {
     init {
         require(offset >= 0 && length >= 0) { "a failed read has a non-negative offset and length" }
     }
@@ -124,7 +125,7 @@ data class WireRead(
     val opening: Opening,
     val payloadBudget: PayloadBudget,
     val segments: List<WireSegment> = emptyList(),
-    val itemLimitOffset: Int? = null,
+    val itemLimitOffset: Long? = null,
     val repairedCopy: ByteString? = null,
     val readerRegistry: ULong = DEFAULT_READER_REGISTRY,
     val readFailure: ReadFailure? = null,
@@ -156,7 +157,7 @@ data class WireLimits(
 private fun scopeBudget(opener: Opener, marks: MarkLimits?): PayloadBudget? =
     if (marks != null && scopeMarked(opener)) PayloadBudget(marks.storedBytesPerFrame, marks.decodedBytesPerFrame, marks.decodedBytesPerRead) else null
 
-private class OpenSegment(val opener: Opener, data: ByteArray, budget: PayloadBudget, marks: MarkLimits?) {
+private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBudget, marks: MarkLimits?) {
     val scope: PayloadBudget? = scopeBudget(opener, marks)
     var head: ByteString? = null
     var predecessor: ByteString?
@@ -232,7 +233,7 @@ private class OpenSegment(val opener: Opener, data: ByteArray, budget: PayloadBu
         saveFrame(frame)
     }
 
-    fun finish(data: ByteArray, end: Int, failure: Boundary? = null): WireSegment {
+    fun finish(data: WireBytes, end: Long, failure: Boundary? = null): WireSegment {
         val closing = if (head == null) emptyList() else checkClosingItems(data, items)
         return WireSegment(
             opener,
@@ -249,16 +250,16 @@ private class OpenSegment(val opener: Opener, data: ByteArray, budget: PayloadBu
 }
 
 /** Delimits and counts items, holding look-ahead without judging it. */
-private class ItemWalk(private val input: ByteArray, private val itemLimit: ULong, val failed: Boolean) {
+private class ItemWalk(private val input: WireBytes, private val itemLimit: ULong, val failed: Boolean) {
     var count = 0uL
         private set
-    private var offset = 0
+    private var offset = 0L
     private val held = ArrayDeque<Boundary>()
 
-    val stoppedAt: Int?
+    val stoppedAt: Long?
         get() = if (count == itemLimit && offset < input.size) offset else null
 
-    private fun delimit(end: Int): Boundary? {
+    private fun delimit(end: Long): Boundary? {
         val start = offset
         if (start >= end || count == itemLimit) return null
         var failure: FramingReason? = null
@@ -296,7 +297,7 @@ private class ItemWalk(private val input: ByteArray, private val itemLimit: ULon
      * bytes of an item and tests a candidate only where it keeps every item from the candidate to the lost item
      * whole (P7 3.7, FIELDS BY ACCESS; P7 3.8, KEPT PREFIXES).
      */
-    fun recover(scanner: ResyncScanner, start: Int, failed: Boundary, parity: ParityScanner? = null, kept: Long? = null): RecoveryResult? {
+    fun recover(scanner: ResyncScanner, start: Long, failed: Boundary, parity: ParityScanner? = null, kept: Long? = null): RecoveryResult? {
         if (failed.failure == null) {
             val after = peek()
             if (after != null) {
@@ -327,7 +328,7 @@ private class ItemWalk(private val input: ByteArray, private val itemLimit: ULon
         return result
     }
 
-    private fun keptRun(start: Int, failed: Boundary, kept: Long?): Pair<Int, Int> {
+    private fun keptRun(start: Long, failed: Boundary, kept: Long?): Pair<Long, Long> {
         if (kept == null || failed.failure == FramingReason.UNDELIMITABLE_INPUT) return start to failed.end
         // The lost item, and the complete item before it where the run covers it, are kept whole or not tested.
         if (failed.end - failed.offset > kept) return failed.end to failed.end
@@ -335,14 +336,14 @@ private class ItemWalk(private val input: ByteArray, private val itemLimit: ULon
         return (if (start < failed.offset && before > kept) failed.offset else start) to failed.end
     }
 
-    private fun resume(end: Int, slots: Int) {
+    private fun resume(end: Long, slots: Int) {
         count += slots.toULong()
         held.clear()
         offset = end
     }
 }
 
-private fun walkedOpener(data: ByteArray, item: Boundary, kind: OpenerKind, reader: ULong): Opener {
+private fun walkedOpener(data: WireBytes, item: Boundary, kind: OpenerKind, reader: ULong): Opener {
     val value: Any =
         try {
             if (kind == OpenerKind.HEADER) decodeHeader(data, item.offset, reader) else decodeResync(data, item.offset, reader)
@@ -353,9 +354,9 @@ private fun walkedOpener(data: ByteArray, item: Boundary, kind: OpenerKind, read
 }
 
 private fun scannedOpener(recovered: DecodedResync): Opener =
-    Opener(OpenerKind.RESYNC, Boundary(recovered.offset.toInt(), recovered.nextOffset), recovered, scanned = true)
+    Opener(OpenerKind.RESYNC, Boundary(recovered.offset.toLong(), recovered.nextOffset), recovered, scanned = true)
 
-private fun damageBefore(data: ByteArray, start: Int, end: Int): Boundary? {
+private fun damageBefore(data: WireBytes, start: Long, end: Long): Boundary? {
     if (start < end) {
         try {
             itemEnd(data, start, end)
@@ -369,8 +370,8 @@ private fun damageBefore(data: ByteArray, start: Int, end: Int): Boundary? {
 // The first-item findings whose subject is the whole first item (P2 codes 2, 8 and 9).
 private val RETAINED_FIRST_ITEM_DECISIONS = setOf(Dispatch.NOT_THIS_FORMAT, Dispatch.TORN_TAIL, Dispatch.UNDELIMITABLE_INPUT)
 
-private fun openInput(data: ByteArray, walk: ItemWalk, scanner: ResyncScanner, firstAndSecond: Boolean, reader: ULong): Opening {
-    if (data.isEmpty()) return Opening(if (walk.failed) Dispatch.READ_FAILED else Dispatch.EMPTY_INPUT)
+private fun openInput(data: WireBytes, walk: ItemWalk, scanner: ResyncScanner, firstAndSecond: Boolean, reader: ULong): Opening {
+    if (data.size == 0L) return Opening(if (walk.failed) Dispatch.READ_FAILED else Dispatch.EMPTY_INPUT)
     val first = walk.take() ?: return Opening(if (walk.stoppedAt == null) Dispatch.READ_FAILED else Dispatch.ITEM_COUNT)
 
     val decision: Decision
@@ -406,13 +407,13 @@ private fun openInput(data: ByteArray, walk: ItemWalk, scanner: ResyncScanner, f
         )
     }
 
-    return Opening(scannedOpener(recovered), damageBefore(data, 0, recovered.offset.toInt()))
+    return Opening(scannedOpener(recovered), damageBefore(data, 0, recovered.offset.toLong()))
 }
 
 /** Reads the envelope, link and payload of a frame item of the current segment. */
-private class FrameReader(val data: ByteArray, val walk: ItemWalk, val budget: PayloadBudget, val readerRegistry: ULong) {
+private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: PayloadBudget, val readerRegistry: ULong) {
     private val known = lastFrameType(readerRegistry)
-    fun read(segment: OpenSegment, offset: Int, predecessor: ByteArray): Pair<WireFrame, FrameLink> {
+    fun read(segment: OpenSegment, offset: Long, predecessor: ByteArray): Pair<WireFrame, FrameLink> {
         val starts = frameFieldOffsets(data, offset)
         val fields = checkNotNull(inspectLinkItem(data, offset, known).first)
         val withoutWitness = checkFrameLink(fields, predecessor)
@@ -461,7 +462,7 @@ private val FRAME_PREFIX = byteArrayOf(0x8b.toByte(), 0x02)
  * (P1-73). A walk that the item limit stops first meets no failed read (P1 6.6).
  */
 fun readWire(
-    data: ByteArray,
+    data: WireBytes,
     limits: WireLimits,
     firstAndSecond: Boolean = true,
     readerRegistry: ULong = DEFAULT_READER_REGISTRY,
@@ -538,8 +539,8 @@ fun readWire(
             val recovered = walk.recover(scanner, start, boundary, if (forward) null else segment.parity, if (forward) keptBytes else null)
             if (recovered is DecodedResync) {
                 segment.settleWitness(kept = false)
-                val failure = damageBefore(data, boundary.offset, recovered.offset.toInt())
-                var end = recovered.offset.toInt()
+                val failure = damageBefore(data, boundary.offset, recovered.offset.toLong())
+                var end = recovered.offset.toLong()
                 if (failure != null) {
                     if (failure.failure == FramingReason.UNDELIMITABLE_INPUT) {
                         segment.items.add(DamagedRegion(failure.offset, failure.end))
@@ -584,9 +585,7 @@ fun readWire(
     }
     var repaired: ByteString? = null
     if (repairs.isNotEmpty() && failure == null) {
-        val output = data.copyOf()
-        for (patch in repairs) patch.apply(output)
-        repaired = ByteString(output)
+        repaired = ByteString(data.patched(repairs.map { it.offset to it.data }))
     }
     return WireRead(opening, budget, segments, walk.stoppedAt, repaired, readerRegistry, failure.takeIf { walk.stoppedAt == null }, walk.count)
 }

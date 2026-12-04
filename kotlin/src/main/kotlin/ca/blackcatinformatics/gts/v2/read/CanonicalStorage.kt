@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
 import java.io.ByteArrayOutputStream
 
 /** Storage level of a claimed segment: stored and canonical bytes (P7 section 4.4). */
@@ -21,7 +22,7 @@ private val NO_SIGNATURES = byteArrayOf(0x80.toByte())
  * empty one, as steps 10 to 12 of P7 4.3 write them. A frame whose payload is not verified has no
  * decoded payload to encode, so the level does not verify. The caller holds the reference encoder.
  */
-fun storageVerified(data: ByteArray, segment: WireSegment): Boolean {
+fun storageVerified(data: WireBytes, segment: WireSegment): Boolean {
     val items = segment.items
     if (items.isEmpty() || items.any { it !is Item }) return false
     val header = items[0] as Item
@@ -53,12 +54,9 @@ fun storageVerified(data: ByteArray, segment: WireSegment): Boolean {
     val index = placed.indexPosition ?: return false
     val offsets = encodeOffsets(placed.items.map { it.size.toULong() })
     val locator = encodeLocator((placed.items.drop(index).sumOf { it.size.toLong() } + offsets.size).toULong())
-    val canonical = ByteArrayOutputStream()
-    for (item in placed.items) canonical.write(item)
-    canonical.write(offsets)
-    canonical.write(locator)
     val last = items.last()
-    return last is Item && data.copyOfRange(header.offset, last.end).contentEquals(canonical.toByteArray())
+    val canonical = WireBytes.of(placed.items + listOf(offsets, locator))
+    return last is Item && data.slice(header.offset, last.end).compareTo(canonical) == 0
 }
 
 /** Encodes one frame with the storage choice of P7 4.2 for its decoded payload. */

@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 import java.io.ByteArrayOutputStream
 
 /** Canonical value packs, blob packs, and external declarations of P4. */
@@ -21,7 +22,7 @@ private class ChunkUnit(val digest: ByteString, val body: ByteArray)
 
 private class PlannedBlob(val entry: BlobEntry, val units: List<ChunkUnit>, val media: List<Media>)
 
-private fun unitsOf(data: ByteArray): List<ChunkUnit> = chunks(data).map { ChunkUnit(ByteString(unitDigest(it)), it) }.toList()
+private fun unitsOf(data: WireBytes): List<ChunkUnit> = chunks(data).map { ChunkUnit(ByteString(unitDigest(it)), it) }.toList()
 
 private fun entriesOf(units: List<ChunkUnit>): ByteArray = CborOut.encode(units.map { listOf(it.digest.bytes, it.body.size) })
 
@@ -54,7 +55,7 @@ private fun valueMembers(values: List<Pair<ByteArray, ByteArray>>): Sequence<Pac
     sequence {
         val emitted = HashSet<ByteString>()
         for ((digest, data) in values) {
-            val units = unitsOf(data)
+            val units = unitsOf(WireBytes.of(data))
             for (unit in units) {
                 if (emitted.add(unit.digest)) yield(PackEntry(MemberKind.CHUNK, listOf(unit.digest.bytes), unit.body))
             }
@@ -90,7 +91,7 @@ private fun blobMembers(blobs: List<PlannedBlob>): Sequence<PackEntry> =
         }
     }
 
-private fun planBlobs(blobs: BlobSet, verified: Map<BlobName, ByteArray>): List<PlannedBlob> {
+private fun planBlobs(blobs: BlobSet, verified: Map<BlobName, WireBytes>): List<PlannedBlob> {
     val plans = ArrayList<PlannedBlob>()
     val entries = blobs.entries.sortedWith { left, right -> compareByteArrays(blobKey(left.name), blobKey(right.name)) }
     for (entry in entries) {
@@ -104,7 +105,7 @@ private fun planBlobs(blobs: BlobSet, verified: Map<BlobName, ByteArray>): List<
             require(data.size.toULong() == entry.length && BlobName(1uL, ByteString(unitDigest(data))) == entry.name) {
                 "present blob bytes do not match its length and digest"
             }
-            units = unitsOf(data).ifEmpty { listOf(ChunkUnit(entry.name.digest, data)) }
+            units = unitsOf(data).ifEmpty { listOf(ChunkUnit(entry.name.digest, byteArrayOf())) }
         }
         plans.add(PlannedBlob(entry, units, media))
     }
@@ -134,10 +135,10 @@ private fun blobFramesOf(plans: List<PlannedBlob>): Sequence<EncodedFrame> =
     }
 
 /** Yields the packs and external frames of the canonical blob region. */
-fun canonicalBlobFrames(blobs: BlobSet, verified: Map<BlobName, ByteArray>): Sequence<EncodedFrame> = blobFramesOf(planBlobs(blobs, verified))
+fun canonicalBlobFrames(blobs: BlobSet, verified: Map<BlobName, WireBytes>): Sequence<EncodedFrame> = blobFramesOf(planBlobs(blobs, verified))
 
 /** Yields the canonical value region, blob region, and external frames. */
-fun canonicalBinaryFrames(valueOctets: Iterable<ByteArray>, blobs: BlobSet, verified: Map<BlobName, ByteArray>): Sequence<EncodedFrame> =
+fun canonicalBinaryFrames(valueOctets: Iterable<ByteArray>, blobs: BlobSet, verified: Map<BlobName, WireBytes>): Sequence<EncodedFrame> =
     sequence {
         val valueFrames = canonicalValueFrames(valueOctets)
         val blobFrames = canonicalBlobFrames(blobs, verified)

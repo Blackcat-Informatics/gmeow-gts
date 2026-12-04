@@ -4,12 +4,13 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 
 /** Whole-input graph and blob content reading for GTS v2. */
 
 /** Reads the admitted file with the keys and work budget of this read. */
 internal fun readContent(
-    data: ByteArray,
+    data: WireBytes,
     capacity: ContentCapacity,
     options: ReadInputs,
     setup: ReadSetup,
@@ -35,7 +36,7 @@ private fun differenceCheck(difference: Difference): String =
     }
 
 private class ContentReader(
-    private val data: ByteArray,
+    private val data: WireBytes,
     private val capacity: ContentCapacity,
     private val options: ReadInputs,
     setup: ReadSetup,

@@ -85,7 +85,7 @@ private class Folder(
         val d = frame.getTextKey("d")
         val x = frame.getTextKey("x")
         if (x is CborArray && x.value.isNotEmpty()) {
-            val bytes = d.asBytes()
+            val bytes = (d as? CborBytes)?.value?.view
                 ?: return PayloadResult(
                     null,
                     PayloadError(false, "", "transformed frame 'd' must be a byte string", true),
@@ -100,7 +100,7 @@ private class Folder(
                 } catch (err: Exception) {
                     return PayloadResult(null, PayloadError(false, "", err.message.orEmpty(), true))
                 }
-            if (isBlob) return PayloadResult(bytes(decoded))
+            if (isBlob) return PayloadResult(CborBytes(ByteString(decoded)))
             return try {
                 PayloadResult(decode(decoded))
             } catch (err: RuntimeException) {
@@ -269,8 +269,8 @@ private class Folder(
     }
 
     private fun hBlob(payload: CborBytes?, frame: CborMap, index: Int) {
-        val data = payload?.value?.bytes ?: return
-        val digest = digestStr(data)
+        val data = payload?.value ?: return
+        val digest = digestStr(data.view)
         (frame.getTextKey("pub") as? CborMap)?.let { graph.setBlobMeta(digest, it) }
         graph.setBlob(digest, data)
         blobEvents += BlobEvent(index, digest, digest in described)
@@ -474,32 +474,27 @@ fun checkConflictingReifiers(graph: Graph) {
     }
 }
 
-fun read(data: ByteArray, allowSegments: Boolean = true, expectedHead: ByteArray? = null): Graph {
-    val (items, torn) = iterItems(data)
-    if (items.isEmpty()) {
-        return Graph().also { it.diagnostics += Diagnostic("EmptyFile", "no CBOR items", 0) }
-    }
-    val bounds = items.indices.filter { isHeaderItem(items[it].item) }
-    if (bounds.isEmpty() || bounds.first() != 0) {
-        return Graph().also { it.diagnostics += Diagnostic("DamagedFrame", "first item is not a header", 0) }
-    }
-    if (bounds.size > 1 && !allowSegments) {
-        return readSegment(items.subList(0, bounds[1]), 0).also {
+fun read(data: ByteArray, allowSegments: Boolean = true, expectedHead: ByteArray? = null): Graph =
+    readGraph(WireBytes.of(data), allowSegments, expectedHead, copyBytes = true)
+
+/** The source owns its byte chunks for the lifetime of the fold. */
+internal fun read(data: WireBytes): Graph = readGraph(data, allowSegments = true, expectedHead = null, copyBytes = false)
+
+private fun readGraph(data: WireBytes, allowSegments: Boolean, expectedHead: ByteArray?, copyBytes: Boolean): Graph {
+    val scan = scanSegments(data, allowSegments, copyBytes)
+    scan.fatal?.let { fatal -> return Graph().also { it.diagnostics += fatal } }
+    val folded = scan.segments
+    if (scan.nextSegment != null) {
+        val boundary = scan.nextSegment
+        return folded.single().also {
             checkConflictingReifiers(it)
-            it.diagnostics +=
-                Diagnostic(
-                    "SegmentBoundary",
-                    "segment boundary at item ${bounds[1]} but reader is in pre-segment mode; remainder of file NOT folded",
-                    bounds[1],
-                )
+            it.diagnostics += Diagnostic(
+                "SegmentBoundary",
+                "segment boundary at item $boundary but reader is in pre-segment mode; remainder of file NOT folded",
+                boundary,
+            )
         }
     }
-    val folded =
-        bounds.indices.map { i ->
-            val a = bounds[i]
-            val b = if (i + 1 < bounds.size) bounds[i + 1] else items.size
-            readSegment(items.subList(a, b), a)
-        }
     val out = if (folded.size == 1) folded.single() else unionSegments(folded)
     // §7.3: a reifier binding many triples is legal, so the surviving conflict shape is only
     // decidable once the whole fold (union included) is complete — a legacy triple term may
@@ -511,62 +506,93 @@ fun read(data: ByteArray, allowSegments: Boolean = true, expectedHead: ByteArray
             out.diagnostics += Diagnostic("TruncatedLog", "observed head does not match expected head")
         }
     }
-    if (torn >= 0) out.diagnostics += Diagnostic("TornAppendError", "torn at offset $torn")
+    if (scan.torn >= 0) out.diagnostics += Diagnostic("TornAppendError", "torn at offset ${scan.torn}")
     return out
 }
 
 fun readFileSegments(data: ByteArray): FileSegments {
-    val (items, torn) = iterItems(data)
-    if (items.isEmpty()) {
-        return FileSegments(emptyList(), torn, Diagnostic("EmptyFile", "no CBOR items", 0))
-    }
-    val bounds = items.indices.filter { isHeaderItem(items[it].item) }
-    if (bounds.isEmpty() || bounds.first() != 0) {
-        return FileSegments(emptyList(), torn, Diagnostic("DamagedFrame", "first item is not a header", 0))
-    }
-    val folded =
-        bounds.indices.map { i ->
-            val a = bounds[i]
-            val b = if (i + 1 < bounds.size) bounds[i + 1] else items.size
-            readSegment(items.subList(a, b), a)
-        }
+    val scan = scanSegments(WireBytes.of(data), allowSegments = true, copyBytes = true)
+    val folded = scan.segments
     // Per-segment view (§14.1): each segment is handed to the consumer on its own, so the §7.3
     // conflict check runs once per segment rather than once on a union.
     folded.forEach(::checkConflictingReifiers)
-    return FileSegments(folded, torn)
+    return FileSegments(folded, scan.torn.toInt(), scan.fatal)
 }
 
-private fun readSegment(items: List<CborItem>, indexOffset: Int): Graph {
-    val graph = Graph()
-    val header =
-        try {
-            unwrapHeader(items[0].item)
-        } catch (err: RuntimeException) {
-            graph.diagnostics += Diagnostic("DamagedFrame", "invalid header: ${err.message}", indexOffset)
-            return graph
+private class SegmentScan(
+    val segments: List<Graph>,
+    val torn: Long,
+    val fatal: Diagnostic?,
+    val nextSegment: Int?,
+)
+
+private fun scanSegments(data: WireBytes, allowSegments: Boolean, copyBytes: Boolean): SegmentScan {
+    val folded = mutableListOf<Graph>()
+    var segment: SegmentFold? = null
+    var fatal: Diagnostic? = null
+    var nextSegment: Int? = null
+    var index = 0
+    val torn = visitItems(data, copyBytes) { _, item ->
+        if (fatal != null) return@visitItems true
+        if (isHeaderItem(item)) {
+            segment?.let { folded += it.finish() }
+            if (folded.isNotEmpty() && !allowSegments) {
+                segment = null
+                nextSegment = index
+                return@visitItems false
+            }
+            segment = SegmentFold(item, index)
+        } else if (segment == null) {
+            fatal = Diagnostic("DamagedFrame", "first item is not a header", 0)
+        } else {
+            segment?.append(item, index)
         }
-    val storedHeaderId = header.getTextKey("id").asBytes()
-    if (storedHeaderId == null || !storedHeaderId.contentEquals(headerId(header))) {
-        graph.diagnostics += Diagnostic("DamagedFrame", "header self-hash mismatch", indexOffset)
+        index++
+        true
     }
-    if (header.getTextKey("gts").asText() != MAGIC || header.getTextKey("v").asInt() != VERSION) {
-        graph.diagnostics +=
-            Diagnostic(
-                "DamagedFrame",
-                "unsupported header magic/version ${header.getTextKey("gts")}/${header.getTextKey("v")}",
-                indexOffset,
-            )
+    segment?.let { folded += it.finish() }
+    if (index == 0) fatal = Diagnostic("EmptyFile", "no CBOR items", 0)
+    return SegmentScan(folded, torn, fatal, nextSegment)
+}
+
+private class SegmentFold(item: CborValue, private val indexOffset: Int) {
+    private val graph = Graph()
+    private val header = try {
+        unwrapHeader(item)
+    } catch (err: CborDecodeException) {
+        graph.diagnostics += Diagnostic("DamagedFrame", "invalid header: ${err.message}", indexOffset)
+        null
     }
-    var expectedPrev = storedHeaderId ?: ByteArray(0)
-    val folder = Folder(graph, catalogFrom(header))
-    val frameIds = mutableListOf<ByteArray>()
-    for (idx in 1 until items.size) {
-        val absIndex = idx + indexOffset
-        val frame = items[idx].item as? CborMap
+    private val folder = header?.let { Folder(graph, catalogFrom(it)) }
+    private var expectedPrev = header?.getTextKey("id").asBytes() ?: ByteArray(0)
+    private val frameIds = mutableListOf<ByteArray>()
+
+    init {
+        if (header != null) checkHeader(header)
+    }
+
+    private fun checkHeader(header: CborMap) {
+        val storedHeaderId = header.getTextKey("id").asBytes()
+        if (storedHeaderId == null || !storedHeaderId.contentEquals(headerId(header))) {
+            graph.diagnostics += Diagnostic("DamagedFrame", "header self-hash mismatch", indexOffset)
+        }
+        if (header.getTextKey("gts").asText() != MAGIC || header.getTextKey("v").asInt() != VERSION) {
+            graph.diagnostics +=
+                Diagnostic(
+                    "DamagedFrame",
+                    "unsupported header magic/version ${header.getTextKey("gts")}/${header.getTextKey("v")}",
+                    indexOffset,
+                )
+        }
+    }
+
+    fun append(item: CborValue, absIndex: Int) {
+        val folder = folder ?: return
+        val frame = item as? CborMap
         if (frame == null) {
             folder.diag("DamagedFrame", "frame is not a map", absIndex)
             frameIds += ByteArray(0)
-            continue
+            return
         }
         val storedId = frame.getTextKey("id").asBytes()
         val computed = contentId(frame)
@@ -575,7 +601,7 @@ private fun readSegment(items: List<CborItem>, indexOffset: Int): Graph {
             folder.opaque(frame, frame.getTextKey("t").asText().orEmpty(), "damaged")
             expectedPrev = storedId ?: computed
             frameIds += expectedPrev
-            continue
+            return
         }
         val prev = frame.getTextKey("prev").asBytes()
         if (prev == null || !prev.contentEquals(expectedPrev)) folder.diag("BrokenChain", "prev does not match", absIndex)
@@ -587,16 +613,20 @@ private fun readSegment(items: List<CborItem>, indexOffset: Int): Graph {
                     frameId = computed,
                     kid = "",
                     status = if (sig is CborBytes) "unverified" else "invalid",
-                    cose = sig.asBytes(),
+                    envelope = (sig as? CborBytes)?.value,
                 )
         }
         folder.foldFrame(frame, absIndex)
     }
-    graph.segmentHeads += expectedPrev
-    graph.segmentMeta += graph.meta.toList()
-    graph.segmentProfiles += header.getTextKey("prof").asText() ?: "generic"
-    graph.segmentStreamable += layoutCheck(graph, header, folder, frameIds, indexOffset)
-    return graph
+
+    fun finish(): Graph {
+        if (header == null || folder == null) return graph
+        graph.segmentHeads += expectedPrev
+        graph.segmentMeta += graph.meta.toList()
+        graph.segmentProfiles += header.getTextKey("prof").asText() ?: "generic"
+        graph.segmentStreamable += layoutCheck(graph, header, folder, frameIds, indexOffset)
+        return graph
+    }
 }
 
 private fun layoutCheck(
@@ -827,7 +857,7 @@ private fun unionSegments(segments: List<Graph>): Graph {
                     annotation.g?.let { unioner.mapTerm(segment, segmentIndex, it) },
                 )
         }
-        segment.blobs.forEach { unioner.out.setBlob(it.digest, it.data) }
+        segment.blobs.forEach { unioner.out.setBlob(it.digest, it.contents) }
         segment.blobMeta.forEach { unioner.out.setBlobMeta(it.digest, it.meta) }
         segment.meta.forEach { unioner.out.setMeta(it.key, it.value) }
         unioner.out.segmentMeta += segment.segmentMeta

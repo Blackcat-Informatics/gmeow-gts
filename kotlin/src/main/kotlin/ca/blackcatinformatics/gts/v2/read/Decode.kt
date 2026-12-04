@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -23,32 +24,26 @@ enum class WireReason {
 }
 
 /** A malformed wire field and its position. Subclasses name the part that found it. */
-open class WireError(val reason: WireReason, val offset: Int) : RuntimeException("$reason at offset $offset")
+open class WireError(val reason: WireReason, val offset: Long) : RuntimeException("$reason at offset $offset")
 
 /** A malformed value in a content record or decoded payload. */
-class ContentError(reason: WireReason, offset: Int) : WireError(reason, offset)
+class ContentError(reason: WireReason, offset: Long) : WireError(reason, offset)
 
 /** A content code that a reader of registry version 1 does not hold. */
-class UnknownContentCode(val code: ULong, val offset: Int) : RuntimeException("unknown content code $code at offset $offset")
+class UnknownContentCode(val code: ULong, val offset: Long) : RuntimeException("unknown content code $code at offset $offset")
 
 /**
  * A cursor over the deterministic GTS grammar, with checks in byte order. `error` builds the
  * exception of the part that owns the record (a [WireError] or a subclass).
  */
 class Decoder(
-    val data: ByteArray,
-    var offset: Int,
-    private val failure: (WireReason, Int) -> WireError = ::WireError,
+    val data: WireBytes,
+    var offset: Long,
+    private val failure: (WireReason, Long) -> WireError = ::WireError,
 ) {
-    fun fail(reason: WireReason, at: Int): Nothing = throw failure(reason, at)
+    constructor(data: ByteArray, offset: Long, failure: (WireReason, Long) -> WireError = ::WireError) : this(WireBytes.of(data), offset, failure)
 
-    private fun take(size: Int): ByteArray {
-        val start = offset
-        val end = start.toLong() + size
-        if (size < 0 || end > data.size) fail(WireReason.WRONG_LENGTH, start)
-        offset = end.toInt()
-        return data.copyOfRange(start, offset)
-    }
+    fun fail(reason: WireReason, at: Long): Nothing = throw failure(reason, at)
 
     /** Reads a head of `majorType` and returns its argument, checking determinism in byte order. */
     fun head(majorType: Int): ULong {
@@ -114,7 +109,9 @@ class Decoder(
     }
 
     /** Reads a byte string (of `length` bytes when given) and returns a copy of its body. */
-    fun bytes(length: Int? = null): ByteArray {
+    fun bytes(length: Int? = null): ByteArray = byteView(length).toByteArray()
+
+    fun byteView(length: Int? = null): WireBytes {
         val start = offset
         val size = head(2)
         if (length != null && size != length.toULong()) fail(WireReason.WRONG_LENGTH, start)
@@ -123,19 +120,25 @@ class Decoder(
             offset = data.size
             fail(WireReason.WRONG_LENGTH, body)
         }
-        offset = body + size.toInt()
-        return data.copyOfRange(body, offset)
+        offset = body + size.toLong()
+        return data.slice(body, offset)
     }
 
     fun text() {
-        textValue()
+        val start = offset
+        val size = head(3)
+        if (size > (data.size - offset).toULong()) fail(WireReason.WRONG_LENGTH, offset)
+        val body = data.slice(offset, offset + size.toLong())
+        if (!validUtf8(body, final = true)) fail(WireReason.WRONG_TYPE, start)
+        offset += size.toLong()
     }
 
     fun textValue(): String {
         val start = offset
         val size = head(3)
         if (size > (data.size - offset).toULong()) fail(WireReason.WRONG_LENGTH, offset)
-        val body = take(size.toInt())
+        val body = data.copyOfRange(offset, offset + size.toLong())
+        offset += size.toLong()
         return try {
             Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
@@ -156,7 +159,7 @@ class Decoder(
             val major = if (offset < data.size) data.octet(offset) ushr 5 else 0
             pending -= 1uL
             when (major) {
-                2 -> bytes()
+                2 -> byteView()
                 3 -> text()
                 4 -> pending += array()
                 7 -> boolean()

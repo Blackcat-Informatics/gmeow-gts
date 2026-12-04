@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 
 /** Typed opener, segment and frame records of the GTS v2 read result (P7 1.1). */
 
@@ -56,8 +57,8 @@ data class ResyncOpener(val reached: Reached, val displaced: Boolean, val past: 
 /** The opener fields of a P7 `segment_result`; null stands for `absent`. */
 data class SegmentResult(
     val ordinal: Int,
-    val offset: Int,
-    val length: Int,
+    val offset: Long,
+    val length: Long,
     val opener: ResultOpener,
     val headerIdentifier: ByteString?,
     val registryVersion: ULong?,
@@ -83,11 +84,11 @@ fun openerOutcome(segment: WireSegment): OpenerOutcome {
 /** The bytes hashed for past checks, kept apart from every total of the read. */
 class PastCount(private val limit: ULong, val forward: Boolean = false) {
     private var total = 0L
-    private val reach = HashMap<Int, Int>()
+    private val reach = HashMap<Long, Long>()
     private var exhausted = false
 
     /** Charges the range `[start, place)`; returns false once the limit is passed. */
-    fun admit(start: Int, place: Int): Boolean {
+    fun admit(start: Long, place: Long): Boolean {
         if (exhausted) return false
         val charge = (place - maxOf(reach[start] ?: start, start)).toLong()
         val next = total + charge
@@ -108,7 +109,7 @@ private fun statedOffset(segment: WireSegment): ULong? =
         else -> null
     }
 
-private fun pastCheck(segment: WireSegment, outcome: OpenerOutcome, data: ByteArray, count: PastCount): PastCheck {
+private fun pastCheck(segment: WireSegment, outcome: OpenerOutcome, data: WireBytes, count: PastCount): PastCheck {
     val value = segment.opener.value
     if (outcome == OpenerOutcome.UNREADABLE || value !is DecodedResync) return PastCheck.ABSENT
     val past = value.past ?: return PastCheck.ABSENT
@@ -116,12 +117,12 @@ private fun pastCheck(segment: WireSegment, outcome: OpenerOutcome, data: ByteAr
     if (outcome == OpenerOutcome.LINKS_UNAVAILABLE || place.toULong() < value.offset) return PastCheck.NOT_CHECKED
     // A forward read holds one running hash from the first byte, so it checks only an item at its stated offset (P7 3.7).
     if (count.forward && place.toULong() != value.offset) return PastCheck.NOT_CHECKED
-    val start = (place.toULong() - value.offset).toInt()
+    val start = (place.toULong() - value.offset).toLong()
     if (!count.admit(start, place)) return PastCheck.NOT_CHECKED
-    return if (unitDigest(data.copyOfRange(start, place)).contentEquals(past.bytes)) PastCheck.MATCHES else PastCheck.DIFFERS
+    return if (unitDigest(data.slice(start, place)).contentEquals(past.bytes)) PastCheck.MATCHES else PastCheck.DIFFERS
 }
 
-private fun resultOpener(segment: WireSegment, outcome: OpenerOutcome, data: ByteArray, count: PastCount): ResultOpener {
+private fun resultOpener(segment: WireSegment, outcome: OpenerOutcome, data: WireBytes, count: PastCount): ResultOpener {
     if (segment.opener.kind == OpenerKind.HEADER) return HeaderOpener
     val value = segment.opener.value
     val displaced: Boolean
@@ -195,7 +196,7 @@ private fun anchoredFrames(segment: WireSegment): Int {
 }
 
 /** Returns the opener fields of each segment of a read of `data`, in file order. */
-fun segmentResults(read: ContentRead, data: ByteArray, capacity: ContentCapacity): List<SegmentResult> {
+fun segmentResults(read: ContentRead, data: WireBytes, capacity: ContentCapacity): List<SegmentResult> {
     val count = PastCount(capacity.decodedBytesPerRead, capacity.forward)
     val results = ArrayList<SegmentResult>()
     for ((ordinal, segment) in read.wire.segments.withIndex()) {
@@ -255,8 +256,8 @@ enum class StoredCheck {
 /** A P7 `frame_result`; null stands for `absent`. */
 data class FrameResult(
     val position: Int,
-    val offset: Int,
-    val length: Int,
+    val offset: Long,
+    val length: Long,
     val frameType: ULong?,
     val link: LinkState,
     val payload: TypedPayloadState,
