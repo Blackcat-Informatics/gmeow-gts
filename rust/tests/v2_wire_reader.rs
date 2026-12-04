@@ -10,12 +10,13 @@ use gmeow_gts::v2::read_result::parity_findings;
 use gmeow_gts::{
     v2::{
         reader::{
-            read_wire, read_wire_with_keys, read_wire_with_work, ClosingFinding, CommitCheck,
-            Dispatch, FramingFailure, FramingReason, IndexOutcome, IndexWireClaims, ItemKind,
-            Judgement, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
-            ReadCapacity, ReadStop, ResyncRefusal, SignatureStage, UncommittedTail, WireWorkStop,
+            read_wire, read_wire_with_keys, read_wire_with_trust, read_wire_with_work,
+            Authenticity, ClosingFinding, CommitCheck, Dispatch, FramingFailure, FramingReason,
+            IndexOutcome, IndexWireClaims, ItemKind, Judgement, LinkState, Opener, PayloadDamage,
+            PayloadRefusal, PayloadState, ReadCapacity, ReadStop, ResyncRefusal, SignatureStage,
+            UncommittedTail, WireWorkStop,
         },
-        signature::{HeldKey, HeldKeys, SignatureReason, SignatureStatus},
+        signature::{HeldKey, HeldKeys, SignatureReason, SignatureResult, SignatureStatus},
         writer::SegmentWriter,
         Header, HeaderError, MalformedReason,
     },
@@ -873,16 +874,15 @@ fn bytes(value: &Value) -> &[u8] {
     value.as_bytes().expect("corpus bytes")
 }
 
-/// One signature outcome as a vector records it: status, reason, algorithm code and `key_id`.
-type Outcome = (SignatureStatus, Option<SignatureReason>, u64, Vec<u8>);
-
 /// A signature vector case: its input, the held keys of its recorded read and the recorded
 /// outcomes of each signed frame, keyed by the byte offset of the frame.
 struct SignatureCase {
     input_file: String,
     input: Vec<u8>,
     held: Vec<HeldKey>,
-    expected: Vec<(usize, Vec<Outcome>)>,
+    trusted: Vec<[u8; 32]>,
+    expected: Vec<(usize, Vec<SignatureResult>)>,
+    authenticity: Vec<(Authenticity, u64)>,
 }
 
 fn recorded_status(code: u64) -> SignatureStatus {
@@ -910,11 +910,28 @@ fn recorded_reason(code: u64) -> SignatureReason {
     }
 }
 
+fn recorded_signature(value: &Value) -> SignatureResult {
+    let result = items(value);
+    SignatureResult {
+        status: recorded_status(uint(&result[0])),
+        reason: items(&result[1])
+            .get(1)
+            .map(|code| recorded_reason(uint(code))),
+        algorithm: uint(&result[2]),
+        key_id: bytes(&result[3]).try_into().expect("key identifier"),
+        coverage_first: uint(&result[4]),
+        coverage_end: uint(&result[5]),
+        authenticated: result[6].as_bool().expect("authenticated"),
+    }
+}
+
 /// Read the cases of a P6 vector: the held keys come from the `inputs` of the recorded read and
 /// the expected outcomes from the frame records of its second-generation file.
 fn signature_cases(name: &str) -> Vec<SignatureCase> {
+    let (part, name) = name.split_once('/').unwrap_or(("P6", name));
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vectors/v2/P6")
+        .join("../vectors/v2")
+        .join(part)
         .join(format!("{name}.json"));
     let description: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).expect("read vector description"))
@@ -930,6 +947,14 @@ fn signature_cases(name: &str) -> Vec<SignatureCase> {
             )
             .expect("recorded read is CBOR");
             let record = items(&recorded);
+            let trusted = items(&items(&record[5])[0])
+                .iter()
+                .map(|id| {
+                    bytes(id)
+                        .try_into()
+                        .expect("32-byte trusted key identifier")
+                })
+                .collect();
             let held = items(&items(&record[5])[1])
                 .iter()
                 .map(|key| {
@@ -941,26 +966,27 @@ fn signature_cases(name: &str) -> Vec<SignatureCase> {
                     }
                 })
                 .collect();
-            let expected = items(&items(&record[6])[1])
+            let segments = items(&items(&record[6])[1]);
+            let authenticity = segments
+                .iter()
+                .map(|segment| {
+                    let fields = items(segment);
+                    let state = match uint(&fields[9]) {
+                        1 => Authenticity::Authenticated,
+                        2 => Authenticity::PartlyAuthenticated,
+                        3 => Authenticity::Unauthenticated,
+                        code => panic!("unexpected authenticity code {code}"),
+                    };
+                    (state, uint(&fields[12]))
+                })
+                .collect();
+            let expected = segments
                 .iter()
                 .flat_map(|segment| items(&items(segment)[16]))
                 .filter(|frame| !items(&items(frame)[7]).is_empty())
                 .map(|frame| {
                     let frame = items(frame);
-                    let outcomes = items(&frame[7])
-                        .iter()
-                        .map(|result| {
-                            let result = items(result);
-                            (
-                                recorded_status(uint(&result[0])),
-                                items(&result[1])
-                                    .get(1)
-                                    .map(|code| recorded_reason(uint(code))),
-                                uint(&result[2]),
-                                bytes(&result[3]).to_vec(),
-                            )
-                        })
-                        .collect();
+                    let outcomes = items(&frame[7]).iter().map(recorded_signature).collect();
                     (
                         usize::try_from(uint(&frame[1])).expect("frame offset"),
                         outcomes,
@@ -968,18 +994,36 @@ fn signature_cases(name: &str) -> Vec<SignatureCase> {
                 })
                 .collect();
             SignatureCase {
-                input: vector_in("P6", &input_file),
+                input: vector_in(part, &input_file),
                 input_file,
                 held,
+                trusted,
                 expected,
+                authenticity,
             }
         })
         .collect()
 }
 
+fn read_signature_case<'a>(
+    case: &'a SignatureCase,
+    held: &[HeldKey],
+) -> gmeow_gts::v2::reader::WireRead<'a> {
+    read_wire_with_trust(
+        &case.input,
+        ReadCapacity::default(),
+        &case.trusted,
+        held,
+        u64::MAX,
+        None,
+    )
+    .expect("the recorded wire read completes")
+}
+
 /// The outcomes the reader gives, keyed by frame offset, for the frames that have any.
-fn read_outcomes(input: &[u8], held: Vec<HeldKey>) -> Vec<(usize, Vec<Outcome>)> {
-    let read = read_wire_with_keys(input, ReadCapacity::default(), &HeldKeys::new(held));
+fn signature_outcomes(
+    read: &gmeow_gts::v2::reader::WireRead<'_>,
+) -> Vec<(usize, Vec<SignatureResult>)> {
     read.segments
         .iter()
         .flat_map(|segment| {
@@ -988,19 +1032,10 @@ fn read_outcomes(input: &[u8], held: Vec<HeldKey>) -> Vec<(usize, Vec<Outcome>)>
                 .iter()
                 .filter(|frame| !frame.signatures.is_empty())
                 .map(|frame| {
-                    let outcomes = frame
-                        .signatures
-                        .iter()
-                        .map(|result| {
-                            (
-                                result.status,
-                                result.reason,
-                                result.algorithm,
-                                result.key_id.to_vec(),
-                            )
-                        })
-                        .collect();
-                    (segment.items[frame.position].offset, outcomes)
+                    (
+                        segment.items[frame.position].offset,
+                        frame.signatures.clone(),
+                    )
                 })
         })
         .collect()
@@ -1015,7 +1050,7 @@ fn assert_signature_vectors(names: &[&str]) {
                 case.input_file
             );
             assert_eq!(
-                read_outcomes(&case.input, case.held),
+                signature_outcomes(&read_signature_case(&case, &case.held)),
                 case.expected,
                 "{}",
                 case.input_file
@@ -1029,6 +1064,49 @@ fn assert_signature_vectors(names: &[&str]) {
 #[test]
 fn honest_composite_signatures_are_valid() {
     assert_signature_vectors(&["sig-record-valid", "composite-honest", "composite-hedged"]);
+}
+
+/// P6 section 7 authenticates counted frames through valid signatures and valid commits,
+/// including across a broken or detached link only when a signed commit covers the prefix.
+#[test]
+fn wire_authenticity_matches_signed_and_unsigned_prefixes() {
+    for name in [
+        "auth-commit-valid",
+        "auth-commit-bad-root",
+        "auth-commit-bad-count",
+        "auth-commit-malformed",
+        "auth-non-commit",
+        "auth-broken-middle",
+        "auth-empty-segment-index",
+        "auth-two-commits-two-signers",
+        "auth-transparent-never",
+        "auth-untrusted",
+        "cov-healed",
+        "cov-break-before",
+        "cov-broken-signed-frame",
+        "sig-commit-after-detached-frame",
+        "sig-two-after-detached-frame",
+        "P7/read__authenticity__index-excluded",
+        "P7/read__authenticity__partly",
+        "P7/read__authenticity__none",
+        "P7/read__inputs__sets",
+    ] {
+        for case in signature_cases(name) {
+            let read = read_signature_case(&case, &case.held);
+            let actual: Vec<_> = read
+                .segments
+                .iter()
+                .map(|segment| (segment.authenticity, segment.authenticated_frames))
+                .collect();
+            assert_eq!(actual, case.authenticity, "{name}");
+            assert_eq!(signature_outcomes(&read), case.expected, "{name}");
+            // The valid commit covers the linked frames on both sides of the broken third
+            // frame. The later index is outside the signed prefix.
+            if name == "auth-broken-middle" {
+                assert_eq!(read.segments[0].authenticated_positions, [1, 2, 4]);
+            }
+        }
+    }
 }
 
 /// The credit pays for every offered entry, one identifier per distinct key and each
@@ -1063,6 +1141,26 @@ fn wire_signature_credit_uses_raw_offers_and_stops_before_verification() {
             Err(WireWorkStop::CryptographicBudget(
                 SignatureStage::Verification
             ))
+        );
+    }
+    for (trusted, exact) in [(vec![key.key_id], 640), (vec![key.key_id; 2], 658)] {
+        let run = |credit| {
+            read_wire_with_trust(&case.input, capacity, &trusted, &case.held, credit, None)
+        };
+        let complete = run(exact).expect("exact trusted and held credit");
+        assert_eq!(
+            complete.segments[0].authenticity,
+            Authenticity::Authenticated
+        );
+        assert_eq!(
+            run(exact - 1),
+            Err(WireWorkStop::CryptographicBudget(
+                SignatureStage::Verification
+            ))
+        );
+        assert_eq!(
+            run(exact - 69),
+            Err(WireWorkStop::CryptographicBudget(SignatureStage::KeyInput))
         );
     }
     assert_eq!(
@@ -1211,7 +1309,7 @@ fn held_keys_are_a_set_whatever_order_or_repetition_the_caller_gives() {
             let mut scrambled: Vec<HeldKey> = case.held.iter().rev().cloned().collect();
             scrambled.extend(case.held.iter().cloned());
             assert_eq!(
-                read_outcomes(&case.input, scrambled),
+                signature_outcomes(&read_signature_case(&case, &scrambled)),
                 case.expected,
                 "{}",
                 case.input_file
@@ -1246,7 +1344,7 @@ fn frames_without_a_subject_or_in_grammar_carry_no_signature_result() {
         for case in signature_cases(name) {
             assert!(case.expected.is_empty(), "{}", case.input_file);
             assert_eq!(
-                read_outcomes(&case.input, case.held),
+                signature_outcomes(&read_signature_case(&case, &case.held)),
                 [],
                 "{}",
                 case.input_file
@@ -1323,19 +1421,19 @@ fn a_composite_with_only_one_component_key_held_is_refused() {
         public_key: mldsa_half.to_vec(),
     };
     for held in [only_ed25519, only_mldsa] {
-        let outcomes = read_outcomes(&case.input, vec![held]);
+        let outcomes = signature_outcomes(&read_signature_case(&case, &[held]));
         let composite_outcomes: Vec<_> = outcomes
             .iter()
             .flat_map(|(_, outcomes)| outcomes.iter())
-            .filter(|outcome| outcome.2 == 2)
+            .filter(|outcome| outcome.algorithm == 2)
             .collect();
         assert!(
             !composite_outcomes.is_empty(),
             "the composite signature has a result"
         );
         for outcome in composite_outcomes {
-            assert_eq!(outcome.0, SignatureStatus::Unverified);
-            assert_eq!(outcome.1, Some(SignatureReason::KeyNotHeld));
+            assert_eq!(outcome.status, SignatureStatus::Unverified);
+            assert_eq!(outcome.reason, Some(SignatureReason::KeyNotHeld));
         }
     }
 }
