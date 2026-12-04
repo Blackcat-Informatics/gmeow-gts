@@ -19,7 +19,9 @@ GtsV2LabellingTwinClasses >> representative: node [
 	| current next |
 	current := node.
 	[ next := parent at: current ifAbsent: [ nil ].
-	next notNil ] whileTrue: [ current := next ].
+	next notNil ] whileTrue: [
+		parent at: next ifPresent: [ :grand | parent at: current put: grand ].
+		current := next ].
 	^ current
 ]
 

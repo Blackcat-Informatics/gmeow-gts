@@ -227,3 +227,47 @@ GtsV2LabellingTest >> testContentDigestsOfTheFoldsAreAsRecorded [
 			outcome third outcomeOfFileOrNil ifNotNil: [ :file |
 				self assert: file digestOption = recorded seventh fourth description: name, ' file' ] ] ]
 ]
+
+{ #category : #tests }
+GtsV2LabellingTest >> testEmptyInputHasNoLabellingObservation [
+	| input budget meter result |
+	input := GtsV2LabellingInput terms: #() lines: #().
+	budget := GtsV2WorkBudget labelling: 0 cryptographic: 0.
+	budget cancelledWhen: [ true ].
+	meter := GtsV2LabellingMeter budget: budget stage: 3.
+	result := GtsV2Labelling label: input meter: meter.
+	self assert: result positions isEmpty.
+	self assert: (GtsHex encode: result digest) equals: 'bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e'.
+	self assert: meter entries isEmpty
+]
+
+{ #category : #tests }
+GtsV2LabellingTest >> testRankSplitAndStartPrecedeSharedOccurrences [
+	| terms lines expected |
+	terms := { { #iri. #[112] }. { #blank. #[97] }. { #blank. #[98] }. { #triple. 2. 1. 3 } }.
+	lines := { { 16r40. #(4 1 4). nil. nil. nil } }.
+	expected := #( #('source_id_rank' 4) #('split_input' 3) ).
+	#(0 4 7) doWithIndex: [ :credit :index |
+		| input meter |
+		input := GtsV2ObservedLabellingInput terms: terms lines: lines.
+		meter := GtsV2LabellingMeter budget: (GtsV2WorkBudget labelling: credit cryptographic: 0) stage: 3.
+		self should: [ GtsV2Labelling label: input meter: meter ] raise: GtsV2BudgetExhausted.
+		self assert: meter entries asArray equals: (expected first: index - 1).
+		self assert: input operations equals: (#(rank split) first: index - 1) asSet ]
+]
+
+{ #category : #tests }
+GtsV2LabellingTest >> testLaterComponentWaitsForItsOwnStart [
+	| terms lines input meter |
+	terms := { { #iri. #[112] }. { #blank. #[97] }. { #blank. #[98] } }.
+	lines := { { 16r40. #(3 1 3). nil. nil. nil }. { 16r40. #(2 1 2) asOrderedCollection. nil. nil. nil } }.
+	input := GtsV2ObservedLabellingInput terms: terms lines: lines.
+	meter := GtsV2LabellingMeter budget: (GtsV2WorkBudget labelling: 32 cryptographic: 0) stage: 3.
+	self should: [ GtsV2Labelling label: input meter: meter ] raise: GtsV2BudgetExhausted.
+	self assert: meter total equals: 32.
+	self assert: input operations equals: { #rank. #split. lines second } asSet.
+	meter := GtsV2LabellingMeter budget: GtsV2WorkBudget unlimited stage: 3.
+	self assert: (GtsHex encode: (GtsV2Labelling label: input meter: meter) digest)
+		equals: '68f7ecd1e3ea0b7a6808df2c7fdafe6dc8fe2632424958397a6256eb79939e9d'.
+	self assert: (meter entries select: [ :entry | entry first = 'start' ]) asArray equals: #( #('start' 3) #('start' 3) )
+]

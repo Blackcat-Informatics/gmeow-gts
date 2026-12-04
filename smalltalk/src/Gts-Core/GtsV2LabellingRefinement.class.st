@@ -25,7 +25,7 @@ GtsV2LabellingRefinement >> incidencesOf: lines fixed: fixed [
 	byNode := Dictionary new.
 	byLine := Dictionary new.
 	lines do: [ :line |
-		(input lineNodes at: line) ifNotEmpty: [
+		(input nodesOfLine: line) ifNotEmpty: [
 			byLine at: line put: (input incidencesOf: line fixed: fixed) ] ].
 	byLine keysAndValuesDo: [ :line :labels |
 		labels keysAndValuesDo: [ :node :label | (byNode at: node ifAbsentPut: [ Dictionary new ]) at: line put: label ] ].

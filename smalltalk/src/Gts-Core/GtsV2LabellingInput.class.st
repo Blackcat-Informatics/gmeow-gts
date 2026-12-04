@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2LabellingInput,
 	#superclass : #Object,
-	#instVars : [ 'terms', 'sizes', 'lines', 'nodeSources', 'constants', 'blanks', 'shapes', 'lineNodes' ],
+	#instVars : [ 'terms', 'sizes', 'lines', 'sourceNames', 'nodeSources', 'sourceRanks', 'constants', 'blanks', 'shapes', 'lineNodes' ],
 	#category : #'Gts-Core'
 }
 
@@ -52,8 +52,9 @@ GtsV2LabellingInput >> setTerms: termArray lines: lineArray [
 	totalLength > self class maxUint ifTrue: [ widths add: 'length' ].
 	#( 'occurrences' 'length' 'count' ) do: [ :width |
 		(widths includes: width) ifTrue: [ (GtsV2LabellingRefused kind: 'width' reason: width) signal ] ].
-	self rankNodes.
-	self compileLines.
+	constants := Array new: lines size.
+	blanks := Array new: lines size withAll: #().
+	lineNodes := Array new: lines size withAll: #().
 	^ self
 ]
 
@@ -97,41 +98,92 @@ GtsV2LabellingInput >> shapeOf: line [
 ]
 
 { #category : #private }
-GtsV2LabellingInput >> collectBlanks: ref into: aSet [
-	| term |
-	(sizes at: ref) second = 0 ifTrue: [ ^ self ].
-	term := terms at: ref.
-	term first = #blank ifTrue: [ aSet add: term second ].
-	term first = #triple ifTrue: [ term allButFirst do: [ :child | self collectBlanks: child into: aSet ] ]
+GtsV2LabellingInput >> visitBlankTermsOf: line descendingWhen: visit [
+	"Traverse blank-bearing term references. The visitor answers whether to descend into the children of a newly visited triple."
+	| pending |
+	pending := OrderedCollection withAll: line second.
+	line third ifNotNil: [ :graph | pending add: graph ].
+	[ pending isEmpty ] whileFalse: [
+		| ref term |
+		ref := pending removeLast.
+		(sizes at: ref) second > 0 ifTrue: [
+			term := terms at: ref.
+			((visit value: ref value: term) and: [ term first = #triple ]) ifTrue: [
+				pending add: term second; add: term third; add: term fourth ] ] ]
 ]
 
 { #category : #private }
-GtsV2LabellingInput >> rankNodes [
-	| sources |
-	sources := Set new.
-	lines do: [ :line |
-		line second do: [ :ref | self collectBlanks: ref into: sources ].
-		line third ifNotNil: [ :graph | self collectBlanks: graph into: sources ] ].
-	nodeSources := GtsV2LabellingOrder sorted: sources
+GtsV2LabellingInput >> sourceNames [
+	"Distinct reachable sources before their ranks are assigned."
+	^ sourceNames ifNil: [
+		| names seen |
+		names := Set new.
+		seen := Set new.
+		self blankLinesDo: [ :index |
+			self visitBlankTermsOf: (lines at: index) descendingWhen: [ :ref :term |
+				(seen includes: ref) ifTrue: [ false ] ifFalse: [
+					seen add: ref.
+					term first = #blank ifTrue: [ names add: term second ].
+					true ] ] ].
+		sourceNames := names ]
 ]
 
 { #category : #private }
-GtsV2LabellingInput >> compileLines [
-	"Ground lines have no incidence or refinement mask. Encode them after the final sequence debit."
-	| ranks |
-	ranks := Dictionary new.
-	nodeSources doWithIndex: [ :source :rank | ranks at: source put: rank ].
-	constants := Array new: lines size.
-	blanks := Array new: lines size withAll: #().
-	lineNodes := Array new: lines size withAll: #().
-	lines doWithIndex: [ :line :index |
-		(shapes at: index) second > 0 ifTrue: [
-			| pieces nodes |
-			pieces := self encodeLine: line ranks: ranks.
-			nodes := pieces select: [ :piece | piece isInteger ].
-			constants at: index put: pieces.
-			blanks at: index put: nodes.
-			lineNodes at: index put: nodes asSet ] ]
+GtsV2LabellingInput >> blankLinesDo: aBlock [
+	shapes doWithIndex: [ :shape :index | shape second > 0 ifTrue: [ aBlock value: index ] ]
+]
+
+{ #category : #private }
+GtsV2LabellingInput >> rankAndSplitWith: meter [
+	| names |
+	names := self sourceNames.
+	meter debit: 'source_id_rank' units: (GtsV2WorkBudget rounds: names size)
+		* (names inject: 0 into: [ :sum :source | sum + 1 + (GtsV2WorkBudget blocks: source size) ]).
+	self nodeSources.
+	meter debit: 'split_input' units: names size + (shapes count: [ :shape | shape second > 0 ]).
+	^ self topComponents
+]
+
+{ #category : #private }
+GtsV2LabellingInput >> topComponents [
+	"Join lines that reach the same blank-bearing term. Each term's children are visited once, regardless of its logical occurrence count."
+	| classes owners sourceOwners groups components |
+	self nodeSources isEmpty ifTrue: [ ^ #() ].
+	classes := GtsV2LabellingTwinClasses new.
+	owners := Dictionary new.
+	sourceOwners := Dictionary new.
+	self blankLinesDo: [ :index |
+		self visitBlankTermsOf: (lines at: index) descendingWhen: [ :ref :term |
+			(owners at: ref ifAbsent: [ nil ])
+				ifNotNil: [ :owner | classes join: index with: owner. false ]
+				ifNil: [
+					owners at: ref put: index.
+					term first = #blank ifTrue: [
+						classes join: index with: (sourceOwners at: term second ifAbsentPut: [ index ]) ].
+					true ] ] ].
+	groups := Dictionary new.
+	components := OrderedCollection new.
+	self nodeSources doWithIndex: [ :name :rank |
+		| root group |
+		root := classes representative: (sourceOwners at: name).
+		group := groups at: root ifAbsentPut: [ components add: { Set new. Set new } ].
+		group first add: rank ].
+	self blankLinesDo: [ :index | (groups at: (classes representative: index)) second add: index ].
+	^ components
+]
+
+{ #category : #private }
+GtsV2LabellingInput >> compileLine: index [
+	| pieces nodes |
+	((constants at: index) notNil or: [ (shapes at: index) second = 0 ]) ifTrue: [ ^ self ].
+	sourceRanks ifNil: [
+		sourceRanks := Dictionary new.
+		self nodeSources doWithIndex: [ :source :rank | sourceRanks at: source put: rank ] ].
+	pieces := self encodeLine: (lines at: index) ranks: sourceRanks.
+	nodes := pieces select: [ :piece | piece isInteger ].
+	constants at: index put: pieces.
+	blanks at: index put: nodes.
+	lineNodes at: index put: nodes asSet
 ]
 
 { #category : #private }
@@ -198,13 +250,20 @@ GtsV2LabellingInput >> size [
 { #category : #accessing }
 GtsV2LabellingInput >> nodeSources [
 	"The source identifiers of the blank nodes in byte order; a node is its 1-based index here."
-	^ nodeSources
+	^ nodeSources ifNil: [ nodeSources := GtsV2LabellingOrder sorted: self sourceNames ]
 ]
 
 { #category : #accessing }
 GtsV2LabellingInput >> lineNodes [
 	"The set of nodes of each line, by line index."
+	self blankLinesDo: [ :index | self compileLine: index ].
 	^ lineNodes
+]
+
+{ #category : #accessing }
+GtsV2LabellingInput >> nodesOfLine: index [
+	self compileLine: index.
+	^ lineNodes at: index
 ]
 
 { #category : #accessing }
@@ -217,6 +276,7 @@ GtsV2LabellingInput >> freeShapeOf: index [
 GtsV2LabellingInput >> incidencesOf: index fixed: fixed [
 	"The numbers of the free occurrences of each node of a line, in slot and term order."
 	| labels number |
+	self compileLine: index.
 	labels := Dictionary new.
 	number := 0.
 	(blanks at: index) do: [ :node |
@@ -240,6 +300,7 @@ GtsV2LabellingInput >> maskOf: index fixed: fixed overlay: overlay [
 GtsV2LabellingInput >> piecesOf: index fixed: fixed overlay: overlay [
 	"Replace each blank rank with the bytes of its free or fixed leaf."
 	| pieces |
+	self compileLine: index.
 	pieces := constants at: index.
 	pieces ifNil: [ ^ self encodeLine: (lines at: index) ranks: nil ].
 	^ pieces collect: [ :piece |

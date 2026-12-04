@@ -15,21 +15,19 @@ GtsV2Labelling class >> label: anInput meter: aMeter [
 
 { #category : #running }
 GtsV2Labelling >> runOn: input meter: meter [
-	| lineNodes nodes refinement incidences passes completed certificates order identity lines sequencePositions copies |
-	lineNodes := input lineNodes.
-	nodes := Set new.
-	lineNodes do: [ :held | nodes addAll: held ].
-	meter debit: 'source_id_rank' units: (GtsV2WorkBudget rounds: nodes size)
-		* (nodes inject: 0 into: [ :sum :node | sum + 1 + (GtsV2WorkBudget blocks: (input nodeSources at: node) size) ]).
-	meter debit: 'split_input' units: nodes size + (lineNodes count: [ :held | held isEmpty not ]).
+	| refinement passes completed certificates order lines |
+	input size = 0 ifTrue: [
+		positions := Dictionary new.
+		digest := input sequenceDigestOf: positions.
+		^ self ].
 	refinement := GtsV2LabellingRefinement on: input.
-	incidences := refinement incidencesOf: (1 to: input size) fixed: Dictionary new.
-	"Pass 1: the search-free pass. The start is debited once for each component."
+	"The search-free pass pays each component's start before expanding its blank occurrences."
 	passes := OrderedCollection new.
-	(refinement componentsOfByNode: incidences first byLine: incidences second) do: [ :pair |
-		| fresh partition search |
+	(input rankAndSplitWith: meter) do: [ :pair |
+		| fresh partition search incidences |
 		meter debit: 'start' units: (pair second inject: 0 into: [ :sum :line |
 			sum + 1 + (GtsV2WorkBudget blocks: (input freeShapeOf: line) first) ]).
+		incidences := refinement incidencesOf: pair second fixed: Dictionary new.
 		fresh := GtsV2LabellingTee on: meter.
 		partition := refinement refineComponentNodes: pair first lines: pair second
 			byNode: incidences first byLine: incidences second meter: fresh.
