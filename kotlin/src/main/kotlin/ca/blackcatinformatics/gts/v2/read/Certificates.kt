@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import java.math.BigInteger
 import org.bouncycastle.crypto.digests.Blake3Digest
 import org.bouncycastle.crypto.params.Blake3Parameters
 
@@ -46,7 +47,7 @@ data class Call(
     val fixUnits: Long,
     val targetSize: Int = 0,
     val attaining: Int = 0,
-    val weight: Long = 0,
+    val weight: BigInteger = BigInteger.ZERO,
 ) {
     override fun equals(other: Any?): Boolean = this === other
 
@@ -174,8 +175,8 @@ fun <R> driveCalls(component: RefinedComponent, visit: (RefinedComponent) -> Cal
 }
 
 /** The sizes of one fixing (L1 8.1 (c), (d) and 8.6 items 5 and 6). */
-class Plan(val fixUnits: Long, val entryLengths: List<Long>, val remainder: Long) {
-    val entryUnits: Long get() = entryLengths.sumOf { 1 + (it + 7) / 8 }
+class Plan(val fixUnits: Long, val entryLengths: List<BigInteger>, val remainder: Long) {
+    val entryUnits: BigInteger get() = entryLengths.sumOf(::itemUnits)
 }
 
 fun singletons(component: RefinedComponent): List<ByteKey> = component.nodeCells.filter { it.size == 1 }.map { it.first() }
@@ -339,14 +340,14 @@ class Search(val source: LabellingInput, val lineNodes: List<Set<ByteKey>>, val 
     fun plan(component: RefinedComponent, fixed: List<ByteKey>): Plan {
         val removed = fixed.toHashSet()
         var units = fixed.size.toLong()
-        val lengths = ArrayList<Long>()
+        val lengths = ArrayList<BigInteger>()
         for (cell in component.lineCells) {
             for (index in cell) {
                 val nodes = lineNodes[index]
                 units += nodes.count { it in removed }
                 if (nodes.all { it in positions || it in removed }) {
-                    val (length, occurrences) = source.freeShape(index)
-                    lengths.add(length + 8 * occurrences)
+                    val shape = source.exactShape(index)
+                    lengths.add(shape.length + shape.occurrences.shiftLeft(3))
                     units += 1
                 }
             }

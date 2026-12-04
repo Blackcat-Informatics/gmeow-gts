@@ -108,7 +108,7 @@ class ComponentWalk(val search: Search, val budget: WalkBudget, val meter: Meter
             val firstTarget = if (vertex == target[0]) target else emptyList()
             val request = FixRequest(child, singletons(child), smallest, child.refinementUnits, firstTarget)
             val result = fix(frame, request, best?.call) ?: continue
-            meter?.debit("search_witnesses", BigInteger.valueOf(witnesses.size.toLong()) * itemUnits(BigInteger.valueOf(result.call.weight)))
+            meter?.debit("search_witnesses", BigInteger.valueOf(witnesses.size.toLong()) * itemUnits(result.call.weight))
             val previous = witnesses.firstOrNull { compareCertificates(it, result.call) == 0 }
             if (previous != null) {
                 meter?.debit("map_check", lineUnits(search, component))
@@ -157,7 +157,7 @@ class ComponentWalk(val search: Search, val budget: WalkBudget, val meter: Meter
             for (child in remainder) nested.add(nestedResult(frame, child))
             val exchanges = completeChildren(search, meter, component, nested) { it.call }
             val children = nested.map { it.call }
-            val weight = meter?.let { debitCertificate(it, entries, children) } ?: 0L
+            val weight = meter?.let { debitCertificate(it, entries, children) } ?: BigInteger.ZERO
             val call =
                 Call(
                     fixed,

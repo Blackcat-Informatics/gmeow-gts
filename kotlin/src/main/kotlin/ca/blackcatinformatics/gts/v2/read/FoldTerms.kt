@@ -3,6 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import java.math.BigInteger
+
 /** Measure and lower the interned terms handed to L1 by a P3 fold. */
 
 private const val RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -41,7 +43,7 @@ private fun directionOf(direction: Direction?): LiteralDirection? =
 
 /** Tracks only terms reached from the RDF lines and named record slots. */
 class FoldTerms(private val pool: TermPool) {
-    private val weights = LinkedHashMap<Int, Long>()
+    private val weights = LinkedHashMap<Int, BigInteger>()
     private val nested = LinkedHashSet<Int>()
     private val sources = HashMap<Int, ByteArray>()
     private val lowered = HashMap<Int, Int>()
@@ -51,7 +53,7 @@ class FoldTerms(private val pool: TermPool) {
     val nodeSources = HashMap<Int, ByteArray>()
 
     /** Weighs one term and discovers its nested terms without encoding them. */
-    fun weight(ref: Int): Long {
+    fun weight(ref: Int): BigInteger {
         val pending = arrayListOf(ref)
         while (pending.isNotEmpty()) {
             val current = pending.last()
@@ -61,7 +63,7 @@ class FoldTerms(private val pool: TermPool) {
             }
             val term = pool.labelTerm(current)
             if (term !is Triple) {
-                weights[current] = leafWeight(term)
+                weights[current] = leafWeight(term).toBigInteger()
                 pending.removeAt(pending.lastIndex)
                 continue
             }
@@ -71,11 +73,11 @@ class FoldTerms(private val pool: TermPool) {
                 pending.addAll(unmeasured)
                 continue
             }
-            var weight = 1L
+            var weight = BigInteger.ONE
             for (child in children) {
                 if (pool.term(child) is Triple) {
                     nested.add(child)
-                    weight += 9
+                    weight += BigInteger.valueOf(9)
                 } else {
                     weight += weights.getValue(child)
                 }
@@ -87,7 +89,7 @@ class FoldTerms(private val pool: TermPool) {
     }
 
     /** The fixed term node and record framing replace the triple tag. */
-    val nestedWeight: Long get() = nested.sumOf { 36 + weights.getValue(it) }
+    val nestedWeight: BigInteger get() = nested.sumOf { BigInteger.valueOf(36) + weights.getValue(it) }
 
     /** Constructs the lowered terms after admitting the fold's weight. Throws [TermNodeCollision]. */
     fun lower(): LabellingTerms {

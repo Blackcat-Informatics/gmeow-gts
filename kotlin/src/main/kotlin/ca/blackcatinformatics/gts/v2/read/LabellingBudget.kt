@@ -30,7 +30,7 @@ private class FreePass(
 fun labelBudgeted(source: LabellingInput, meter: LabellingMeter, limit: ULong = ULong.MAX_VALUE): LabellingResult {
     if (source.size == 0) return label(source)
     val nodes = source.blankRefs.keys
-    meter.debit("source_id_rank", sortCharge(nodes.asSequence().map { it.bytes.size.toLong() }.asIterable()))
+    meter.debit("source_id_rank", sortCharge(nodes.asSequence().map { it.bytes.size.toBigInteger() }.asIterable()))
     val ranks = source.ranks
     meter.debit("split_input", ranks.size.toLong() + source.lines.indices.count { source.exactShape(it).blank })
     val lineNodes = MutableList<Set<ByteKey>>(source.size) { emptySet() }
