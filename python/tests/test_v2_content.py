@@ -14,6 +14,7 @@ import zstandard
 from gts.v2 import typed_file
 from gts.v2._content import ContentError
 from gts.v2._zstd import reference_encoder_available
+from gts.v2.access import Access
 from gts.v2.content import ContentCapacity, read_content
 from gts.v2.dictionary import Blank
 from gts.v2.frame import (
@@ -1156,3 +1157,21 @@ def test_structural_locator_names_a_closing_index_only_at_registry_three() -> No
     items = segment.items
     assert check_closing_items(raw, items, 3) == []
     assert [f.reason for f in check_closing_items(raw, items, 2)] == ["index_locator"]
+
+
+@pytest.mark.parametrize("access", [Access.WHOLE, Access.FORWARD])
+def test_structural_index_reads_as_its_index_under_whole_and_forward(
+    access: Access,
+) -> None:
+    # P5-18c and P5-19: the segment closed by a structural index gives the findings and
+    # the content digest of the same segment closed by an index.
+    folder = _VECTORS / "P7"
+    reads = {}
+    for closing in ("index", "structural"):
+        raw = (folder / f"idx-structural-index.{closing}.bin").read_bytes()
+        result = read_content(raw, ContentCapacity(access=access), registry_version=3)
+        reads[closing] = (
+            [(f.code, f.reason) for f in result.findings],
+            result.fold.content_digest,
+        )
+    assert reads["structural"] == reads["index"]
