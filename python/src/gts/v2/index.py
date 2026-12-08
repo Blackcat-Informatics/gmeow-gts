@@ -37,7 +37,7 @@ class IndexPayload:
 
 
 # Frame types that registry versions 2 and 3 add (P8 3.1, P2 9b).
-_FRAME_TYPE_INTRODUCED = {17: 2, 18: 2, 19: 3, 20: 3}
+_FRAME_TYPE_INTRODUCED = {17: 2, 18: 2, 19: 3, 20: 3, 21: 3}
 
 
 def check_index_payload(

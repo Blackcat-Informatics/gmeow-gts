@@ -153,10 +153,10 @@ def _registry_code(
     return code
 
 
-def _content(decoder: _Decoder, frame_type: int) -> None:
+def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:
     # P1 §3.2 checks the shape here and leaves values to the part that owns
-    # the type.
-    if frame_type == _STRUCTURAL_INDEX:
+    # the type. A reader that does not know the type leaves its content opaque.
+    if frame_type == _STRUCTURAL_INDEX and known is not None and known >= frame_type:
         decoder.record(2)
         decoder.uint()
         decoder.bytes(32)
@@ -286,18 +286,27 @@ def _identity(
     check_flags = newer is not None and frame_type <= min(
         known or _LAST_FRAME_TYPE, _REGISTRY_2_LAST_FRAME_TYPE
     )
+    # P5 4.1a: a structural index is neither critical nor transparent.
+    structural = (
+        newer is not None
+        and frame_type == _STRUCTURAL_INDEX
+        and known is not None
+        and known >= frame_type
+    )
 
     offset = decoder.offset
     critical = decoder.boolean()
-    if check_flags and critical != (frame_type < _COMMIT or frame_type == _SEALED):
+    if (check_flags or structural) and critical != (
+        frame_type < _COMMIT or frame_type == _SEALED
+    ):
         raise FrameError("forbidden_combination", offset)
     offset = decoder.offset
     transparent = decoder.boolean()
-    if check_flags and transparent != (frame_type == _PARITY):
+    if (check_flags or structural) and transparent != (frame_type == _PARITY):
         raise FrameError("forbidden_combination", offset)
 
     offset = decoder.offset
-    _content(decoder, frame_type)
+    _content(decoder, frame_type, known)
     content = memoryview(decoder.data)[offset : decoder.offset]
 
     decoded_length_offset = decoder.offset
