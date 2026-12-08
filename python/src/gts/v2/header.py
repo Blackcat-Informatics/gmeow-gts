@@ -14,6 +14,9 @@ from blake3 import blake3
 from ._decode import WireError, _Decoder
 
 _REGISTRY_VERSION = 1
+# Registry version 3 adds the structural closing index (P2 9b, P5 4.1a). A writer
+# declares it only for a segment that holds such a frame (P2-15).
+_STRUCTURAL_REGISTRY_VERSION = 3
 _BLAKE3_256 = 1
 _CANONICAL_FORM = 1
 _LAST_PROFILE = 7
@@ -106,11 +109,11 @@ def decode_header(data: bytes, offset: int = 0) -> DecodedHeader:
 def _encode_opener_fields(
     header: Header,
 ) -> tuple[int, int, list[object], list[object]]:
-    if (
-        type(header.registry_version) is not int
-        or header.registry_version != _REGISTRY_VERSION
+    if type(header.registry_version) is not int or header.registry_version not in (
+        _REGISTRY_VERSION,
+        _STRUCTURAL_REGISTRY_VERSION,
     ):
-        raise ValueError("only registry version 1 can be written")
+        raise ValueError("only registry versions 1 and 3 can be written")
     if type(header.hash_algorithm) is not int or header.hash_algorithm != _BLAKE3_256:
         raise ValueError("only BLAKE3-256 can be written")
     if header.profile is not None and (

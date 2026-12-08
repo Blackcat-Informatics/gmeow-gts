@@ -54,3 +54,15 @@ The frame is an accelerator under `sparse` access and an ordinary claim under th
 - **Declared "not computed" state in the existing `index`.** Declined, as stated above.
 - **A structural index outside the file.** Rejected: an orphan or a live segment has no locator to it.
 - **Adding `content_digest` as a later step at close.** Rejected: that is the fold and the labelling that the proposal asks to avoid.
+
+## Engine plan
+
+Every v2 engine (`rust`, `python`, `typescript`, `go`, `kotlin` and `smalltalk`) implements the reader rules of `P5` 4.1a under registry version `3`:
+
+- it decodes a `structural_index` payload and checks its four claims by the rules of `P5` 4.3 for the same claims of an `index`;
+- it reports `malformed_value` for a payload that carries `statistics` or `content_digest`, and takes neither from the frame;
+- under registry version `2` it reads the frame as an opaque non-critical frame, as `P2-58` states.
+
+The writing of a `structural_index` (`P5-18a`) is optional for every engine. The Python reference writer implements it first, because the regenerated corpus is the cross-engine evidence for the payload. An engine that writes a `structural_index` adds its case to the conformance run of `CONTRIBUTING.md`; an engine that only reads runs the same cases against the committed vectors.
+
+The change lands with its vectors. Until they are committed, no engine claims conformance to the frame.

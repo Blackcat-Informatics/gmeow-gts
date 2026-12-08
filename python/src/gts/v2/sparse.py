@@ -414,6 +414,7 @@ def read_before(holder: Holder, p: int, x: int) -> bytes:
 
 
 _TYPE_INDEX = 15
+_TYPE_STRUCTURAL_INDEX = 21
 _PARITY_TYPE = 16
 _TYPE_CHUNK = 8
 _TYPE_BLOB = 9
@@ -428,6 +429,29 @@ _LAST_REGISTRY_1_TYPE = 16
 # The span of a parity frame (P5, "The stream and the spans").
 _SPAN = 4194304
 _LAST_REGISTRY_2_TYPE = 18
+
+
+@dataclass(frozen=True, slots=True)
+class _IndexFields:
+    """The positions of a closing index payload that a sparse read reads (P5 4.1, 4.1a).
+
+    `length` is the number of fields of the payload's record. A structural index has
+    no `statistics` and no `content_digest`, so a sparse read takes neither from it.
+    """
+
+    length: int
+    type_runs: int
+    directory: int
+    members: int
+
+
+_INDEX_FIELDS = _IndexFields(length=6, type_runs=0, directory=1, members=5)
+_STRUCTURAL_FIELDS = _IndexFields(length=4, type_runs=0, directory=1, members=3)
+
+
+def _index_fields(frame_type: int) -> _IndexFields:
+    """Return the field positions of the payload of the closing index `frame_type`."""
+    return _STRUCTURAL_FIELDS if frame_type == _TYPE_STRUCTURAL_INDEX else _INDEX_FIELDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -634,8 +658,9 @@ class _Reader:
         index_frame = _decode_frame(
             peek(h, q, frame_end - q), self.registry, "index_item"
         )
-        if index_frame.frame_type != _TYPE_INDEX:
+        if not self._is_closing_index(index_frame.frame_type):
             raise RangeStop("index_item")
+        fields = _index_fields(index_frame.frame_type)
         starts = walk_after_index(h, frame_end, limit)
         if not starts:
             raise RangeStop("index_item")
@@ -654,6 +679,13 @@ class _Reader:
             raise RangeStop("offsets")
         # HEADER.
         self.values[0] = self._check_header(read_header(h, layout.h, lengths[0]))
+        if (
+            index_frame.frame_type == _TYPE_STRUCTURAL_INDEX
+            and self.segment_registry < 3
+        ):
+            # The segment's values are judged against its header's version (P1 2.7);
+            # a structural index is a closing index only from version 3.
+            raise RangeStop("index_item")
         self.read_items.add(0)
         self.scope = Scope(header_offset=layout.h, index_offset=q)
         # QUERY.
@@ -667,18 +699,22 @@ class _Reader:
         if index_frame.computed_identifier(before) != index_frame.identifier:
             raise RangeStop("identifier")
         payload = self._index_payload(index_frame)
-        value = self._index_value(payload)
-        runs = [(kind, count) for kind, count in value[0]]
+        value = self._index_value(payload, fields)
+        runs = [(kind, count) for kind, count in value[fields.type_runs]]
         if self.registry < 2 and any(kind > _LAST_REGISTRY_1_TYPE for kind, _ in runs):
             # A reader of version 1 does not hold these types: check 4 fails (P7 3.9).
             raise RangeStop("payload")
         try:
-            check_index_payload(payload, registry_version=self.registry)
+            check_index_payload(
+                payload,
+                registry_version=self.registry,
+                structural=index_frame.frame_type == _TYPE_STRUCTURAL_INDEX,
+            )
         except WireError as error:
             raise RangeStop("index_claims") from error
         frame_count = sum(count for _, count in runs)
         self.scope.frame_count = frame_count
-        self._claims(value)
+        self._claims(value, fields)
         if any(kind in _KEYS_AND_SEALED for kind, _ in runs):
             raise RangeStop("sealed")
         # PLACE.
@@ -688,16 +724,23 @@ class _Reader:
         self.lengths = lengths
         self.covered = list(zip(items, types, strict=True))
         if self.query.target[0] == "unit":
-            return self._unit_answer(value)
-        return self._graph_answer(value)
+            return self._unit_answer(value, fields)
+        return self._graph_answer(value, fields)
 
-    def _unit_answer(self, value: list[Any]) -> Answer:
+    def _is_closing_index(self, frame_type: int) -> bool:
+        """Return whether a frame of `frame_type` is a closing index the read can use
+        (P5 4.1, 4.1a: `structural_index` is one from registry version 3)."""
+        if frame_type == _TYPE_STRUCTURAL_INDEX:
+            return self.registry >= 3
+        return frame_type == _TYPE_INDEX
+
+    def _unit_answer(self, value: list[Any], fields: _IndexFields) -> Answer:
         """Return the units of the digest asked for (P7 3.9, the target `unit`)."""
         target = self.query.target[1]
         frame_count = len(self.covered)
         # FRAMES OF THE TARGET: the pack entries that name the digest are claims to
         # check first.
-        named = [entry for entry in value[5] if entry[0] == target]
+        named = [entry for entry in value[fields.members] if entry[0] == target]
         for _, position, _ in named:
             if position >= frame_count or self.covered[position][1] != _TYPE_PACK:
                 raise RangeStop("index_claims")
@@ -759,7 +802,7 @@ class _Reader:
         """Return the frame type that the covered item `j` is judged to hold."""
         return next(kind for item, kind in self.covered if item == j)
 
-    def _graph_answer(self, value: list[Any]) -> Answer:
+    def _graph_answer(self, value: list[Any], fields: _IndexFields) -> Answer:
         """Run DICTIONARY, FRAMES OF THE TARGET and FETCH for the target `graph` (P7
         3.9)."""
         pool = TermPool()
@@ -781,7 +824,7 @@ class _Reader:
         target_id = None if target is None else pool.lookup(Iri(str(target)))
         # FRAMES OF THE TARGET: the ranges of the entries kept (P5, "The index frame").
         kept: list[_Range] = []
-        for name, ranges in value[1]:
+        for name, ranges in value[fields.directory]:
             if name == [1]:
                 keeps = target is None
             else:
@@ -1057,27 +1100,28 @@ class _Reader:
         header = opener.header
         if header.registry_version > self.registry or opener.identifier is None:
             raise RangeStop("header")
+        self.segment_registry = min(header.registry_version, self.registry)
         return opener.identifier
 
-    def _index_value(self, payload: bytes) -> list[Any]:
+    def _index_value(self, payload: bytes, fields: _IndexFields) -> list[Any]:
         """Return the index payload as its record, read ahead of its claims check."""
         try:
             value = cbor2.loads(payload)
         except (ValueError, cbor2.CBORDecodeError) as error:
             raise RangeStop("index_claims") from error
-        if not isinstance(value, list) or len(value) != 6:
+        if not isinstance(value, list) or len(value) != fields.length:
             raise RangeStop("index_claims")
         return value
 
-    def _claims(self, value: list[Any]) -> None:
+    def _claims(self, value: list[Any], fields: _IndexFields) -> None:
         """Check the structural claims of the index (P5, "The index frame"; THE INDEX
         VERIFIED)."""
-        runs = value[0]
+        runs = value[fields.type_runs]
         for position, (kind, count) in enumerate(runs):
             if count < 1 or (position and runs[position - 1][0] == kind):
                 raise RangeStop("index_claims")
         last_graph: tuple[int, Any] | None = None
-        for name, ranges in value[1]:
+        for name, ranges in value[fields.directory]:
             key = (0, 0) if name == [1] else (1, name[1])
             if last_graph is not None and key <= last_graph:
                 raise RangeStop("index_claims")
@@ -1089,7 +1133,7 @@ class _Reader:
                 if last_range is not None and (first, row) <= last_range:
                     raise RangeStop("index_claims")
                 last_range = (first, row)
-        members = [tuple(member) for member in value[5]]
+        members = [tuple(member) for member in value[fields.members]]
         if len(set(members)) != len(members):
             raise RangeStop("index_claims")
 

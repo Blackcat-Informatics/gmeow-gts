@@ -13,6 +13,8 @@ from .framing import ItemFramingError, _head, item_end
 
 _LOCATOR_PREFIX = b"\x82\x03\x1b"
 _INDEX_PREFIX = b"\x8b\x02\x0f"
+# A structural index (P5 4.1a) is a closing index too: its frame has type 21.
+_STRUCTURAL_INDEX_PREFIX = b"\x8b\x02\x15"
 _LOCATOR_SIZE = 11
 _UINT_MAX = (1 << 64) - 1
 
@@ -177,7 +179,7 @@ def _check_closing_grammar(data: bytes, item: Item) -> None:
 
 
 def check_closing_items(
-    data: bytes, items: Sequence[Item | DamagedRegion]
+    data: bytes, items: Sequence[Item | DamagedRegion], registry_version: int
 ) -> list[ClosingFinding]:
     """Check closing items against one segment's observed item sequence.
 
@@ -189,9 +191,15 @@ def check_closing_items(
     offsets_seen = False
     locator_seen = False
     last_index = None
+    # A structural index is a closing index only at registry version 3 (P5 4.1a).
+    index_prefixes = (
+        (_INDEX_PREFIX, _STRUCTURAL_INDEX_PREFIX)
+        if registry_version >= 3
+        else (_INDEX_PREFIX,)
+    )
     for position, item in enumerate(items):
         final = position == len(items) - 1
-        if item.kind == "frame" and data.startswith(_INDEX_PREFIX, item.offset):
+        if item.kind == "frame" and data.startswith(index_prefixes, item.offset):
             last_index = item.offset
         elif item.kind == "offsets":
             followed_only_by_locator = (

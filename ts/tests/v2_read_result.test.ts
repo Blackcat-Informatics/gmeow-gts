@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 import assert from "node:assert/strict";
+import cbor from "cbor";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import {
@@ -17,6 +18,14 @@ import {
 const P7 = new URL("../../../vectors/v2/P7/", import.meta.url);
 const hex = (value: string): Uint8Array =>
     Uint8Array.from(Buffer.from(value, "hex"));
+// The registry versions this engine implements. P7-10 compares two readers only when
+// their claims hold the same `registry_version`; a recorded read of another version is
+// refused, never decoded by guess.
+const IMPLEMENTED_REGISTRIES = new Set([1, 2]);
+const registryOf = (bytes: Uint8Array): number => {
+    const [record] = cbor.decodeAllSync(bytes) as [unknown[]];
+    return Number(record[1]);
+};
 
 const recorded = readdirSync(P7, { recursive: true })
     .map(String)
@@ -34,11 +43,29 @@ const recorded = readdirSync(P7, { recursive: true })
             }));
     });
 
-test("every recorded read_result decodes and encodes back to its own bytes", () => {
-    assert.ok(recorded.length > 0, "the corpus holds recorded read_results");
-    for (const { name, bytes } of recorded) {
+test("every recorded read_result of an implemented registry decodes and encodes back to its own bytes", () => {
+    const implemented = recorded.filter(({ bytes }) =>
+        IMPLEMENTED_REGISTRIES.has(registryOf(bytes)),
+    );
+    assert.ok(implemented.length > 0, "the corpus holds recorded read_results");
+    for (const { name, bytes } of implemented) {
         const result = decodeReadResult(bytes);
         assert.deepEqual(encodeReadResult(result), bytes, name);
+    }
+});
+
+test("a recorded read_result of a registry this engine does not implement is refused", () => {
+    const others = recorded.filter(
+        ({ bytes }) => !IMPLEMENTED_REGISTRIES.has(registryOf(bytes)),
+    );
+    assert.ok(others.length > 0, "the corpus holds a read of another registry");
+    for (const { name, bytes } of others) {
+        const version = registryOf(bytes);
+        assert.throws(
+            () => decodeReadResult(bytes),
+            new RegExp(`registry version ${version} is not implemented`),
+            name,
+        );
     }
 });
 

@@ -14,6 +14,7 @@ import zstandard
 from gts.v2 import typed_file
 from gts.v2._content import ContentError
 from gts.v2._zstd import reference_encoder_available
+from gts.v2.access import Access
 from gts.v2.content import ContentCapacity, read_content
 from gts.v2.dictionary import Blank
 from gts.v2.frame import (
@@ -27,7 +28,7 @@ from gts.v2.frame import (
 from gts.v2.header import Header, Lineage, decode_header
 from gts.v2.index import check_index_payload
 from gts.v2.index_claims import IndexStatistics
-from gts.v2.items import encode_locator, encode_offsets
+from gts.v2.items import check_closing_items, encode_locator, encode_offsets
 from gts.v2.parity_write import _place_parity
 from gts.v2.range import RangeAccumulator
 from gts.v2.read_encoding import encode_file
@@ -296,7 +297,12 @@ def test_a_signature_on_a_frame_other_than_the_commit_makes_storage_differ() -> 
             signed = True
         items.append(stored)
     assert signed
-    placed, index = _place_parity(items, segment.opener.value.identifier, closing)
+    placed, index = _place_parity(
+        items,
+        segment.opener.value.identifier,
+        closing,
+        segment.opener.value.header.registry_version,
+    )
     offsets = encode_offsets([len(item) for item in placed])
     locator = encode_locator(sum(map(len, placed[index:])) + len(offsets))
     rewritten = b"".join([*placed, offsets, locator])
@@ -1094,3 +1100,78 @@ def test_hidden_blob_declarations_remain_in_the_raw_blob_set() -> None:
     assert result.fold is not None
     assert result.fold.blobs.entries and result.fold.blob_declarations
     assert not result.fold.visible_dataset.blob_declarations
+
+
+def _structural_segment(*, runs_extra: bool = False, count: int = 2) -> bytes:
+    writer = SegmentWriter(Header(registry_version=3), collect_index=True)
+    writer.append(*encode_rows([QuadRow(1, 4, 2)]))
+    writer.commit()
+    if runs_extra:
+        # A claim of a frame type the prefix does not hold.
+        writer._index_claims.type_runs.append((4, 1))
+    if count == 2 and not runs_extra:
+        writer.append_structural_index()
+    else:
+        payload = writer._index_claims.structural_payload(b"\x01" * 32)
+        writer.append(21, [count, writer.head], payload)
+    return writer.to_bytes(offsets=True, locator=True)
+
+
+def test_structural_index_with_true_claims_fails_no_check() -> None:
+    result = read_content(_structural_segment(), registry_version=3)
+    assert not [f for f in result.findings if f.code == "index_claim_failed"]
+
+
+def test_structural_index_with_false_claims_fails_each_one() -> None:
+    result = read_content(_structural_segment(count=7), registry_version=3)
+    reasons = {f.reason for f in result.findings if f.code == "index_claim_failed"}
+    assert reasons == {"index_head", "index_root"}
+    extra = read_content(_structural_segment(runs_extra=True), registry_version=3)
+    assert {f.reason for f in extra.findings if f.code == "index_claim_failed"} >= {
+        "index_directory"
+    }
+
+
+def test_structural_index_carrying_statistics_is_malformed() -> None:
+    writer = SegmentWriter(Header(registry_version=3), collect_index=True)
+    writer.commit()
+    root = RangeAccumulator(writer.head).root().digest
+    payload = cbor2.dumps([[[14, 1]], [], [0, 0, 0, []], root, []])
+    writer.append(21, [1, writer.head], payload)
+    result = read_content(writer.to_bytes(), registry_version=3)
+    assert any(f.code == "malformed_value" for f in result.findings)
+
+
+def test_structural_locator_names_a_closing_index_only_at_registry_three() -> None:
+    # P5 4.1a and P5-20: the locator of a segment closed by a structural index is
+    # checked at registry version 3; a reader of version 2 does not know the frame.
+    vectors = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P5"
+    raw = (vectors / "structural-index-claims-hold.bin").read_bytes()
+    segment = read_wire(
+        raw,
+        items_per_read=ContentCapacity().items_per_read,
+        stored_bytes_per_frame=ContentCapacity().stored_bytes_per_frame,
+        decoded_bytes_per_frame=ContentCapacity().decoded_bytes_per_frame,
+        decoded_bytes_per_read=ContentCapacity().decoded_bytes_per_read,
+    ).segments[0]
+    items = segment.items
+    assert check_closing_items(raw, items, 3) == []
+    assert [f.reason for f in check_closing_items(raw, items, 2)] == ["index_locator"]
+
+
+@pytest.mark.parametrize("access", [Access.WHOLE, Access.FORWARD])
+def test_structural_index_reads_as_its_index_under_whole_and_forward(
+    access: Access,
+) -> None:
+    # P5-18c and P5-19: the segment closed by a structural index gives the findings and
+    # the content digest of the same segment closed by an index.
+    folder = _VECTORS / "P7"
+    reads = {}
+    for closing in ("index", "structural"):
+        raw = (folder / f"idx-structural-index.{closing}.bin").read_bytes()
+        result = read_content(raw, ContentCapacity(access=access), registry_version=3)
+        reads[closing] = (
+            [(f.code, f.reason) for f in result.findings],
+            result.fold.content_digest,
+        )
+    assert reads["structural"] == reads["index"]

@@ -19,6 +19,8 @@ by the part. They add no cipher, key derivation or wrap suite.
 first byte of that item, so the state a forward reader keeps is bounded independently of the input, and a refusal in a decoded
 payload refuses only its frame.
 
+[P2](../docs/v2/P2.md) §9b assigns registry version `3` the frame type `structural_index` (`21`), a non-critical closing index. It states the type runs, graph directory, range root and pack members of a segment, and it states no `statistics` and no `content_digest`, so writing it needs neither a fold nor a labelling run. [P5](../docs/v2/P5.md) §4.1a states its payload and its rules. A reader that declares registry version `2` meets the frame as an opaque non-critical frame.
+
 A forward reader skips the recovery scan when deciding a complete lost item requires more than one kept-prefix length
 of subsequent input. This bounds the bytes needed for replay. A whole reader can reread the file. [P1 §6.7](../docs/v2/P1.md) · [P7 §3.8](../docs/v2/P7.md)
 

@@ -20,7 +20,7 @@ A torn tail is not the case this GIP answers. The restart rules of `P1` (the res
 1. `P1-86` gains a second permitted case. A writer MAY append the closing items of a segment that it did not write in one continuous use of the file, when all of the following hold:
    - the writer has read the segment with access `whole` to its end, and the read verifies every claim the writer states;
    - the segment has no closing item after its last frame;
-   - when the read ends in an incomplete item, that item is completed first by the filler of `P1-108`, under the rules stated there, and the closing items follow the filler;
+   - the read ends at an item boundary; a read that ends in an incomplete item is not a case of this GIP (see Summary);
    - the writer appends the closing items in the order of CLOSING A SEGMENT, each computed from the state of its read, with no frame, no `commit` and no parity frame of a span the read did not complete;
    - the writer appends them in one append call at the offset where its read ended, and does not append when the file is longer than its read.
 2. The closing items of such a segment are claims exactly as the closing items of any segment are. A reader judges them by the rules that already govern them. No reader outcome changes, and no reader learns who wrote a closing item.
@@ -42,7 +42,6 @@ A later proposal may reopen the wide form with the reader evidence that the decl
 - Corpus: the new vectors are added under the P1 vectors. Existing expected results are unchanged, and unaffected bytes reproduce exactly.
 - Vectors to add:
   - an orphan closed by a later writer, read with access `whole` and `forward`;
-  - an orphan whose last item is torn, completed by the filler and then closed;
   - an orphan whose file grows between the read and the append, for which the writer appends nothing;
   - an attempted frame after a non-writer's closing items, which a conforming writer does not produce and a reader reads as the ordinary frame order.
 - Engines: every v2 engine reads the new vectors. A purrdf writer that restarts and walks an orphan implements the closing rule above; it is the only engine that must write it.

@@ -4,13 +4,45 @@
 
 from ._zstd import reference_compressor
 from .frame import _COMMIT, _PARITY, _check_depth, _encode_frame
+from .framing import ItemFramingError, item_end
 from .header import Header, decode_header, encode_header
 from .index_claims import IndexStatistics, _IndexClaims
 from .items import encode_locator, encode_offsets
 from .parity_write import _place_parity
 from .range import RangeAccumulator
+from .resync import RESYNC_MAX
 
 _INDEX = 15
+_STRUCTURAL_INDEX = 21
+_ZERO_BYTE = b"\x00"
+
+
+def filler(data: bytes, start: int) -> bytes | None:
+    """Return the filler that completes the incomplete item of `data` at `start`.
+
+    The filler is the shortest run of the byte `00` whose addition makes the walk of
+    the item (P1 section 6) end exactly at the end of the run, with no malformation
+    (P1-108). The walk is deterministic, so the first completion point is the run's
+    length. A complete item returns `b""`. The function returns None when the walk
+    meets malformation, when no run of at most `RESYNC_MAX` bytes completes the item
+    (the tears that no filler completes, P1 section 6), and when `start` is 0: the
+    first item of a file takes no filler.
+    """
+    if start == 0:
+        return None
+    try:
+        item_end(data, start)
+    except ItemFramingError as error:
+        if error.reason != "torn_tail":
+            return None
+    else:
+        return b""
+    padded = bytes(data) + _ZERO_BYTE * RESYNC_MAX
+    try:
+        end = item_end(padded, start)
+    except ItemFramingError:
+        return None
+    return padded[len(data) : end]
 
 
 class SegmentWriter:
@@ -29,7 +61,9 @@ class SegmentWriter:
         collect_index: bool = False,
         compress: bool = False,
     ) -> None:
-        encoded = encode_header(Header() if header is None else header)
+        header = Header() if header is None else header
+        self._registry_version = header.registry_version
+        encoded = encode_header(header)
         identifier = decode_header(encoded).identifier
         if identifier is None:
             raise ValueError("segment writer requires a supported hash algorithm")
@@ -48,14 +82,19 @@ class SegmentWriter:
 
     def _append(self, frame_type: int, content: list[object], payload: bytes) -> bytes:
         encoded, identifier = _encode_frame(
-            self._head, frame_type, content, payload, compressor=self._compressor
+            self._head,
+            frame_type,
+            content,
+            payload,
+            compressor=self._compressor,
+            registry_version=self._registry_version,
         )
         if frame_type != _PARITY:
             if self._index_claims is not None:
                 self._index_claims.add(frame_type, content, payload)
             self._range.append(identifier)
             self._head = identifier
-        if frame_type == _INDEX:
+        if frame_type in (_INDEX, _STRUCTURAL_INDEX):
             self._last_index = len(self._items)
         self._items.append(encoded)
         return identifier
@@ -82,6 +121,16 @@ class SegmentWriter:
         payload = self._index_claims.payload(statistics, root.digest, content_digest)
         return self._append(_INDEX, [root.count - 1, self._head], payload)
 
+    def append_structural_index(self) -> bytes:
+        """Append a registry version 3 structural index for this prefix (P5 4.1a)."""
+        if self._registry_version != 3:
+            raise ValueError("a structural index needs a registry version 3 header")
+        if self._index_claims is None:
+            raise ValueError("set collect_index when constructing the segment writer")
+        root = self._range.root()
+        payload = self._index_claims.structural_payload(root.digest)
+        return self._append(_STRUCTURAL_INDEX, [root.count - 1, self._head], payload)
+
     def to_bytes(
         self, *, offsets: bool = False, locator: bool = False, parity: bool = False
     ) -> bytes:
@@ -93,7 +142,9 @@ class SegmentWriter:
         if locator and self._last_index is None:
             raise ValueError("a locator requires an index frame")
         items, index = (
-            _place_parity(self._items, self._opener, self._last_index)
+            _place_parity(
+                self._items, self._opener, self._last_index, self._registry_version
+            )
             if parity
             else (self._items, self._last_index)
         )

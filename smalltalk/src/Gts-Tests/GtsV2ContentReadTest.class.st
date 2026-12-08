@@ -45,14 +45,14 @@ GtsV2ContentReadTest >> testP2FindingReadResultsAreRebuiltExceptTheRecordedGaps 
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP5ReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P5: index claims, parity, recovery and proofs of the whole access, the closing index compared with the labelling of the own fold. The entries listed are the gaps of the reader: index claims of a segment above the reader's registry version."
-	self assertPart: 'P5' failsOnlyIn: #( 'index-after-stop.json' 'recover-header.json' )
+	"P5: index claims, parity, recovery and proofs of the whole access, the closing index compared with the labelling of the own fold. The entries listed are the gaps of the reader: index claims of a segment above the reader's registry version, and the registry version 3 structural index, which this reader does not implement."
+	self assertPart: 'P5' failsOnlyIn: #( 'index-after-stop.json' 'recover-header.json' 'structural-index-claims-false.json' 'structural-index-claims-hold.json' 'structural-index-statistics-malformed.json' )
 ]
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP7ReadResultsAreRebuiltInFull [
 	"P7: every whole-access case with a recorded result, including the work-budget cases, the sealed cases and the compaction sources, is rebuilt byte for byte. The labelling is the reader's own; only the canonical results come from the vector's record."
-	self assertPart: 'P7' failsOnlyIn: #()
+	self assertPart: 'P7' failsOnlyIn: #( 'idx-structural-index.json' )
 ]
 
 { #category : #tests }

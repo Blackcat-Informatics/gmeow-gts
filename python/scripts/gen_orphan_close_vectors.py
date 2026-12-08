@@ -33,6 +33,7 @@ import cbor2
 from gts.v2.content import ContentCapacity, _read_content_raising
 from gts.v2.index_claims import IndexStatistics
 from gts.v2.read_encoding import encode_file
+from gts.v2.rebuild import unit_digest
 from gts.v2.rows import QuadRow, encode_rows
 from gts.v2.terms import IriTerm, encode_terms
 from gts.v2.typed_file import file_result
@@ -41,7 +42,7 @@ from gts.v2.writer import SegmentWriter
 CORPUS = Path(__file__).resolve().parents[2] / "vectors" / "v2"
 P1 = CORPUS / "P1"
 SECTION = "P1-86a"
-_NAMES = ("orphan-closed-by-later-writer",)
+_NAMES = ("orphan-closed-by-later-writer", "frame-after-closing-items")
 _COUNTS = {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
@@ -146,6 +147,41 @@ def closed_entry() -> tuple[dict, dict[str, bytes]]:
     return entry, files
 
 
+def attempted_entry() -> tuple[dict, dict[str, bytes]]:
+    """A frame written after a non-writer's closing items.
+
+    A conforming writer never writes this: after closing items it appends no frame to
+    the segment (P1-86a). The frame is the one a writer continuing the orphan would
+    write, so the file holds the closed segment followed by that frame. The reader's
+    result records how the frame is read in the ordinary frame order.
+    """
+    writer = _quads()
+    writer.commit()
+    orphan = writer.to_bytes()
+    _closing(writer, IndexStatistics(3, 0, 0))
+    closed = writer.to_bytes(offsets=True, locator=True)
+    continuing = _quads()
+    continuing.commit()
+    unit = bytes(32)
+    continuing.append(8, [unit_digest(unit)], unit)
+    frame = continuing.to_bytes()[len(orphan) :]
+    name = _NAMES[1]
+    attempted = closed + frame
+    files = {f"{name}.attempted.bin": attempted}
+    entry = {
+        "name": name,
+        "section": SECTION,
+        "status": "built and matches",
+        "note": (
+            "a segment closed by a later writer, then one ordinary frame; "
+            "no conforming writer appends a frame after closing items "
+            "(P1-86a). The reader reads the frame in the ordinary frame order."
+        ),
+        "cases": [_case("attempted", f"{name}.attempted.bin", attempted)],
+    }
+    return entry, files
+
+
 def _dump(document: dict) -> str:
     return json.dumps(document, indent=1, ensure_ascii=False) + "\n"
 
@@ -153,7 +189,7 @@ def _dump(document: dict) -> str:
 def build() -> tuple[dict[Path, bytes], list[str]]:
     out: dict[Path, bytes] = {}
     rows: list[str] = []
-    for factory in (closed_entry,):
+    for factory in (closed_entry, attempted_entry):
         entry, files = factory()
         for name, raw in files.items():
             out[P1 / name] = raw

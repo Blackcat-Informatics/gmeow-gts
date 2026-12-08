@@ -74,7 +74,13 @@ from .fold_labelling import (
     RefusalReason,
     folded_size,
 )
-from .frame import Frame, FrameError, Signature, _frame_field_offsets
+from .frame import (
+    Frame,
+    FrameError,
+    Signature,
+    _frame_field_offsets,
+    _is_index_accelerator,
+)
 from .framing import NESTING_LIMIT
 from .graph import GraphContent, GraphFold, GraphFrame
 from .index import ClosingIndex, IndexPayload, check_index_payload, check_prefix_claims
@@ -137,6 +143,7 @@ from .terms import (
 )
 
 _LAST_FRAME = 16
+_STRUCTURAL_FRAME = 21
 # The frame types of registry version 2 that the sealed frames of P8 introduce.
 _KEYS_FRAME = 17
 _SEALED_FRAME = 18
@@ -437,6 +444,7 @@ def _commits(
     opener: bytes,
     stored_limit: int,
     findings: list[ContentFinding],
+    registry: int,
 ) -> tuple[int, list[tuple[int, bytes]], set[int]]:
     history = RangeAccumulator(opener)
     last_commit = 0
@@ -483,7 +491,10 @@ def _commits(
         identifier = wire_frame.link.effective_identifier
         if identifier is not None:
             history.append(identifier)
-            if position != last_commit and wire_frame.frame_type != 15:
+            # An index is an accelerator, and from registry version 3 so is a
+            # structural index (P5 4.1, 4.1a); neither belongs to the uncommitted tail.
+            accelerator = _is_index_accelerator(wire_frame.frame_type, registry)
+            if position != last_commit and not accelerator:
                 if not tail_count:
                     tail_start = position
                 tail_count += 1
@@ -832,7 +843,7 @@ def _read_segment_content(
             if decoded is not None and not stopped:
                 opaque_positions.remove(position)
             continue
-        if kind == 15:
+        if kind == 15 or (kind == _STRUCTURAL_FRAME and registry >= 3):
             if sealed_segment:
                 findings.append(
                     ContentFinding(
@@ -852,7 +863,10 @@ def _read_segment_content(
                 try:
                     try:
                         index = check_index_payload(
-                            decoded, registry_version=registry, after_stop=stopped
+                            decoded,
+                            registry_version=registry,
+                            after_stop=stopped,
+                            structural=kind == _STRUCTURAL_FRAME,
                         )
                     except UnknownContentCode as unknown:
                         judgement = judge(unknown)
@@ -2550,6 +2564,9 @@ def _fold_file(
                     frame.transparent,
                     frame.detached,
                     frame.position in valid_commits,
+                    _is_index_accelerator(
+                        frame.frame_type, min(segment_version, registry_version)
+                    ),
                 ),
                 checked,
             )
@@ -2669,7 +2686,12 @@ def _fold_file(
             segment: WireSegment, notes: list[ContentFinding]
         ) -> tuple[int, list[tuple[int, bytes]], set[int]]:
             commits = _commits(
-                segment, ordinal, opener_id, capacity.stored_bytes_per_frame, notes
+                segment,
+                ordinal,
+                opener_id,
+                capacity.stored_bytes_per_frame,
+                notes,
+                min(opener.header.registry_version, registry_version),
             )
             notes.extend(
                 ContentFinding(

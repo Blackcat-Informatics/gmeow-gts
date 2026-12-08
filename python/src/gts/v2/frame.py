@@ -23,7 +23,8 @@ _LAST_FRAME_TYPE = 16
 # The last frame type of registry version 2 (P8 3.1), which this reader implements.
 _SEALED = 18
 _REGISTRY_2_LAST_FRAME_TYPE = _SEALED
-_REGISTRY_3_LAST_FRAME_TYPE = 20
+_REGISTRY_3_LAST_FRAME_TYPE = 21
+_STRUCTURAL_INDEX = 21
 _CHUNK = 8
 _EXTERNAL = 12
 _COMMIT = 14
@@ -152,9 +153,24 @@ def _registry_code(
     return code
 
 
-def _content(decoder: _Decoder, frame_type: int) -> None:
+def _is_index_accelerator(frame_type: int | None, registry_version: int) -> bool:
+    """Return whether a frame is an index accelerator at a registry version (P5 4.1a).
+
+    An `index` frame is one at every version. A `structural_index` frame is one only at
+    registry version 3 or later; a reader of an earlier version does not know the type.
+    `registry_version` is the version the segment is read at (P1 2.7).
+    """
+    return frame_type == 15 or (registry_version >= 3 and frame_type == 21)
+
+
+def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:
     # P1 §3.2 checks the shape here and leaves values to the part that owns
-    # the type.
+    # the type. A reader that does not know the type leaves its content opaque.
+    if frame_type == _STRUCTURAL_INDEX and known is not None and known >= frame_type:
+        decoder.record(2)
+        decoder.uint()
+        decoder.bytes(32)
+        return
     if not 1 <= frame_type <= _LAST_FRAME_TYPE:
         decoder.closed_item()
         return
@@ -280,18 +296,27 @@ def _identity(
     check_flags = newer is not None and frame_type <= min(
         known or _LAST_FRAME_TYPE, _REGISTRY_2_LAST_FRAME_TYPE
     )
+    # P5 4.1a: a structural index is neither critical nor transparent.
+    structural = (
+        newer is not None
+        and frame_type == _STRUCTURAL_INDEX
+        and known is not None
+        and known >= frame_type
+    )
 
     offset = decoder.offset
     critical = decoder.boolean()
-    if check_flags and critical != (frame_type < _COMMIT or frame_type == _SEALED):
+    if (check_flags or structural) and critical != (
+        frame_type < _COMMIT or frame_type == _SEALED
+    ):
         raise FrameError("forbidden_combination", offset)
     offset = decoder.offset
     transparent = decoder.boolean()
-    if check_flags and transparent != (frame_type == _PARITY):
+    if (check_flags or structural) and transparent != (frame_type == _PARITY):
         raise FrameError("forbidden_combination", offset)
 
     offset = decoder.offset
-    _content(decoder, frame_type)
+    _content(decoder, frame_type, known)
     content = memoryview(decoder.data)[offset : decoder.offset]
 
     decoded_length_offset = decoder.offset
@@ -473,9 +498,13 @@ def _encode_frame(
     payload: bytes,
     *,
     compressor: ZstdCompressor | None = None,
+    registry_version: int = 1,
 ) -> tuple[bytes, bytes]:
-    if type(frame_type) is not int or not 1 <= frame_type <= _LAST_FRAME_TYPE:
-        raise ValueError("frame type must be assigned in registry version 1")
+    if (
+        type(frame_type) is not int
+        or not 1 <= frame_type <= _REGISTRY_3_LAST_FRAME_TYPE
+    ):
+        raise ValueError("frame type must be assigned in registry version 3")
     if not isinstance(payload, bytes):
         raise TypeError("frame payload must be bytes")
 
@@ -509,5 +538,5 @@ def _encode_frame(
         + cbor2.dumps(identifier)
         + b"\x80"
     )
-    decode_frame(encoded)
+    decode_frame(encoded, registry_version=registry_version)
     return encoded, identifier
