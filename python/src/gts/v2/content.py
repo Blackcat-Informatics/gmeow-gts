@@ -431,6 +431,7 @@ def _commits(
     opener: bytes,
     stored_limit: int,
     findings: list[ContentFinding],
+    registry: int,
 ) -> tuple[int, list[tuple[int, bytes]], set[int]]:
     history = RangeAccumulator(opener)
     last_commit = 0
@@ -477,7 +478,12 @@ def _commits(
         identifier = wire_frame.link.effective_identifier
         if identifier is not None:
             history.append(identifier)
-            if position != last_commit and wire_frame.frame_type != 15:
+            # An index is an accelerator, and from registry version 3 so is a
+            # structural index (P5 4.1, 4.1a); neither belongs to the uncommitted tail.
+            accelerator = wire_frame.frame_type == 15 or (
+                registry >= 3 and wire_frame.frame_type == _STRUCTURAL_FRAME
+            )
+            if position != last_commit and not accelerator:
                 if not tail_count:
                     tail_start = position
                 tail_count += 1
@@ -2611,7 +2617,12 @@ def _fold_file(
             segment: WireSegment, notes: list[ContentFinding]
         ) -> tuple[int, list[tuple[int, bytes]], set[int]]:
             commits = _commits(
-                segment, ordinal, opener_id, capacity.stored_bytes_per_frame, notes
+                segment,
+                ordinal,
+                opener_id,
+                capacity.stored_bytes_per_frame,
+                notes,
+                min(opener.header.registry_version, registry_version),
             )
             notes.extend(
                 ContentFinding(
