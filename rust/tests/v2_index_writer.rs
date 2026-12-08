@@ -279,6 +279,42 @@ fn a_finished_structural_segment_reads_without_a_finding() {
     ));
 }
 
+/// INVARIANT: a segment may hold a later closing index that covers an earlier structural index,
+/// and the reader of registry version 3 counts that index's frame type in its type runs, so both
+/// closing indexes are checked with every claim true (P5-20, P5 4.3).
+#[test]
+fn a_structural_index_that_covers_an_earlier_closing_index_verifies() {
+    let reference = vector("P5/structural-index-claims-hold.bin");
+    let header = decode_header(&reference, 0).expect("published header");
+    let read = read_wire(&reference, REGISTRY_THREE);
+    let mut writer = SegmentWriter::new(header.header).expect("write header");
+    for frame in &read.segments[0].frames {
+        let expected = frame.envelope.as_ref().expect("reference envelope");
+        let PayloadState::Verified(decoded) = &frame.payload.state else {
+            panic!("unverified payload");
+        };
+        match expected.frame_type {
+            14 => writer.commit().unwrap(),
+            21 => writer.append_structural_index().unwrap(),
+            other => writer.append(other, expected.content, decoded).unwrap(),
+        };
+    }
+    writer.append_structural_index().unwrap();
+    let finished = writer.finish_indexed().expect("close the segment");
+    let read = read_wire(&finished, REGISTRY_THREE);
+    let segment = &read.segments[0];
+    assert_eq!(segment.closing_findings, [] as [ClosingFinding; 0]);
+    let checked = IndexOutcome::Checked(IndexWireClaims {
+        head_matches: true,
+        root_matches: true,
+        type_runs_match: true,
+    });
+    assert!(matches!(
+        segment.indexes.as_slice(),
+        [first, second] if first.outcome == checked && second.outcome == checked
+    ));
+}
+
 /// INVARIANT: the structural index belongs to registry version 3, so a writer whose header
 /// declares version 1 refuses it, by either path, and is left unchanged (P2-15).
 #[test]

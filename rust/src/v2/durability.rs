@@ -231,7 +231,7 @@ pub(super) fn check_prefixes(
         .rposition(|frame| index_bytes(frame, known).is_some());
     // The same range covers both kinds of claim. Frames after them need no leaf.
     let last_claim = last_commit.max(last_index);
-    let mut prefix = last_index.map(|_| IndexPrefix::new(registry, *opener));
+    let mut prefix = last_index.map(|_| IndexPrefix::new(registry, known, *opener));
     let mut range = Range::new(opener);
     for (index, frame) in frames.iter().enumerate() {
         let position = frame.position;

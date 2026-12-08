@@ -4,7 +4,7 @@
 //! Index grammar and the claims the wire reader can check (P5 §§4.1, 4.1a, 4.3).
 
 use super::{
-    frame::{is_closing_index, INDEX, PARITY},
+    frame::{is_closing_index, INDEX, PARITY, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
     payload::PayloadState,
     range::{decode_claim, Digest, Range},
     reader::{LinkState, WireFrame},
@@ -105,6 +105,7 @@ fn payload_claims<'a>(
     registry: &Registry,
     runs: &[(Option<u64>, u64)],
     structural: bool,
+    top_type: u64,
 ) -> Result<(bool, &'a Digest), PayloadError> {
     let mut cursor = Decoder::new(payload, 0);
     cursor.record(if structural { 4 } else { 6 })?;
@@ -112,7 +113,7 @@ fn payload_claims<'a>(
     let mut runs_match = count == runs.len() as u64;
     for index in 0..count {
         cursor.record(2)?;
-        let frame_type = registry.code(&mut cursor, PARITY)?;
+        let frame_type = registry.code(&mut cursor, top_type)?;
         let run = cursor.uint()?;
         runs_match &= usize::try_from(index)
             .ok()
@@ -193,16 +194,25 @@ pub(super) fn index_bytes<'a, 'b>(
 
 pub(super) struct IndexPrefix {
     registry: Registry,
+    /// The highest frame type that the reader holds for the segment; a type run may name it.
+    top_type: u64,
     head: Digest,
     runs: Vec<(Option<u64>, u64)>,
 }
 
 impl IndexPrefix {
-    pub(super) fn new(registry_version: u64, opener: Digest) -> Self {
+    /// Build the prefix of a segment declared at `registry_version` and read at `known`, the
+    /// registry version the reader holds for it (P1 2.7).
+    pub(super) fn new(registry_version: u64, known: u64, opener: Digest) -> Self {
         Self {
             registry: Registry {
                 newer: registry_version > REGISTRY_VERSION,
                 stopped: false,
+            },
+            top_type: if known >= STRUCTURAL_REGISTRY_VERSION {
+                STRUCTURAL_INDEX
+            } else {
+                PARITY
             },
             head: opener,
             runs: Vec::new(),
@@ -220,7 +230,13 @@ impl IndexPrefix {
     ) -> Result<Option<IndexCheck>, HeaderError> {
         let (count, head) = decode_claim(index.content)?;
         let readable = &index.payload[..index.refused_at.unwrap_or(index.payload.len())];
-        let claims = payload_claims(readable, &self.registry, &self.runs, index.structural);
+        let claims = payload_claims(
+            readable,
+            &self.registry,
+            &self.runs,
+            index.structural,
+            self.top_type,
+        );
         let outcome = match (claims, index.refused_at) {
             (Ok((type_runs_match, root)), None) => IndexOutcome::Checked(IndexWireClaims {
                 head_matches: count == range.ordinary_count() && *head == self.head,
