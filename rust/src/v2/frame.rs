@@ -170,6 +170,18 @@ pub(super) fn payload_digest(decoded: &[u8]) -> [u8; 32] {
     blake3::derive_key("gts2 payload", decoded)
 }
 
+/// The last frame type that registry version `version` registers: `parity` (16) at version 1,
+/// `sealed` (18) at version 2 and `structural_index` (21) from version 3 (P8 3.1, P2-8). A reader
+/// judges every frame type code of a segment, in a frame envelope, a type run or a directory
+/// range, against this bound at the registry version it holds for the segment (P2-57).
+pub(super) const fn last_frame_type(version: u64) -> u64 {
+    match version {
+        0..=1 => PARITY,
+        2 => 18,
+        _ => STRUCTURAL_INDEX,
+    }
+}
+
 /// Whether a reader of `reader` reading a segment of `segment` holds the `structural_index`
 /// frame type: it holds the type at the lower of the two registry versions (P1 2.7).
 pub(super) const fn holds_structural_index(segment: u64, reader: u64) -> bool {

@@ -6,7 +6,7 @@
 //! the grammar of one decoded payload.
 
 use super::{
-    frame::{holds_structural_index, STRUCTURAL_INDEX},
+    frame::{holds_structural_index, last_frame_type, STRUCTURAL_INDEX},
     HeaderError, MalformedReason,
 };
 
@@ -19,8 +19,6 @@ const RECIPE: u64 = 10;
 const VALUE: u64 = 11;
 const PACK: u64 = 13;
 const INDEX: u64 = 15;
-/// The last registered frame type.
-const LAST_FRAME_TYPE: u64 = 16;
 const OLDEST_SECOND: i128 = -62_135_596_800;
 const LATEST_SECOND: i128 = 253_402_300_799;
 const MAX_NANOSECOND: u64 = 999_999_999;
@@ -410,9 +408,13 @@ impl RecordWalk<'_> {
         Ok(())
     }
 
-    /// A frame type code, which is registered up to the last frame type.
+    /// A frame type code, which is registered up to the last frame type of the registry version
+    /// that the reader holds for the segment (P2-57).
     fn frame_type(&mut self) -> Result<u64, WalkStop> {
-        self.code_since(LAST_FRAME_TYPE, frame_type_since)
+        self.code_since(
+            last_frame_type(self.registry.min(self.reader)),
+            frame_type_since,
+        )
     }
 
     /// An optional field: an array of one field with the code 1, or of two with the code 2 and

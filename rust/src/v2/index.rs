@@ -4,11 +4,11 @@
 //! Index grammar and the claims the wire reader can check (P5 §§4.1, 4.1a, 4.3).
 
 use super::{
-    frame::{is_closing_index, INDEX, PARITY, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
+    frame::{is_closing_index, last_frame_type, INDEX},
     payload::PayloadState,
     range::{decode_claim, Digest, Range},
     reader::{LinkState, WireFrame},
-    Decoder, HeaderError, MalformedReason, REGISTRY_VERSION,
+    Decoder, HeaderError, MalformedReason,
 };
 
 /// The outcome of checking one index frame.
@@ -105,7 +105,7 @@ fn payload_claims<'a>(
     registry: &Registry,
     runs: &[(Option<u64>, u64)],
     structural: bool,
-    top_type: u64,
+    last_type: u64,
 ) -> Result<(bool, &'a Digest), PayloadError> {
     let mut cursor = Decoder::new(payload, 0);
     cursor.record(if structural { 4 } else { 6 })?;
@@ -113,7 +113,7 @@ fn payload_claims<'a>(
     let mut runs_match = count == runs.len() as u64;
     for index in 0..count {
         cursor.record(2)?;
-        let frame_type = registry.code(&mut cursor, top_type)?;
+        let frame_type = registry.code(&mut cursor, last_type)?;
         let run = cursor.uint()?;
         runs_match &= usize::try_from(index)
             .ok()
@@ -125,7 +125,7 @@ fn payload_claims<'a>(
         registry.graph_name(&mut cursor)?;
         for _ in 0..cursor.head(4)? {
             cursor.record(4)?;
-            registry.code(&mut cursor, PARITY)?;
+            registry.code(&mut cursor, last_type)?;
             for _ in 0..3 {
                 cursor.uint()?;
             }
@@ -194,8 +194,8 @@ pub(super) fn index_bytes<'a, 'b>(
 
 pub(super) struct IndexPrefix {
     registry: Registry,
-    /// The highest frame type that the reader holds for the segment; a type run may name it.
-    top_type: u64,
+    /// The last frame type that the reader holds for the segment, in a type run or a range.
+    last_type: u64,
     head: Digest,
     runs: Vec<(Option<u64>, u64)>,
 }
@@ -206,14 +206,10 @@ impl IndexPrefix {
     pub(super) fn new(registry_version: u64, known: u64, opener: Digest) -> Self {
         Self {
             registry: Registry {
-                newer: registry_version > REGISTRY_VERSION,
+                newer: registry_version > known,
                 stopped: false,
             },
-            top_type: if known >= STRUCTURAL_REGISTRY_VERSION {
-                STRUCTURAL_INDEX
-            } else {
-                PARITY
-            },
+            last_type: last_frame_type(known),
             head: opener,
             runs: Vec::new(),
         }
@@ -235,7 +231,7 @@ impl IndexPrefix {
             &self.registry,
             &self.runs,
             index.structural,
-            self.top_type,
+            self.last_type,
         );
         let outcome = match (claims, index.refused_at) {
             (Ok((type_runs_match, root)), None) => IndexOutcome::Checked(IndexWireClaims {
@@ -267,5 +263,79 @@ impl IndexPrefix {
                 _ => self.runs.push((frame.frame_type, 1)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::{frame::STRUCTURAL_INDEX, typed_judge::typed_failure};
+
+    /// A structural index payload with one type run of `run_type` and one directory range of
+    /// `range_type`, whose range root has `root_length` bytes.
+    fn payload(run_type: u8, range_type: u8, root_length: usize) -> Vec<u8> {
+        let mut bytes = vec![0x84, 0x81, 0x82, run_type, 0x01];
+        bytes.extend([
+            0x81, 0x82, 0x81, 0x01, 0x81, 0x84, range_type, 0x00, 0x00, 0x00,
+        ]);
+        bytes.extend([0x58, u8::try_from(root_length).unwrap()]);
+        bytes.extend(vec![0; root_length]);
+        bytes.push(0x80);
+        bytes
+    }
+
+    fn claims(bytes: &[u8], segment: u64, known: u64) -> Result<(), MalformedReason> {
+        let registry = Registry {
+            newer: segment > known,
+            stopped: false,
+        };
+        match payload_claims(bytes, &registry, &[], true, last_frame_type(known)) {
+            Ok(_) => Ok(()),
+            Err(PayloadError::Malformed(error)) => Err(error.reason),
+            Err(PayloadError::Unknown { .. }) => panic!("a code of a newer segment"),
+        }
+    }
+
+    /// INVARIANT: a reader judges every frame type code of a segment, in a type run and in a
+    /// directory range alike, against the last type of the registry version it holds for the
+    /// segment (P2-57): 16 at version 1, 18 at version 2, 21 at version 3.
+    #[test]
+    fn the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges() {
+        for (known, last) in [(1, 16), (2, 18), (3, 21)] {
+            for code in [16, 17, 18, 19, 20, 21, 22] {
+                let expected = if code <= last {
+                    Ok(())
+                } else {
+                    Err(MalformedReason::UnregisteredValue)
+                };
+                assert_eq!(
+                    claims(&payload(code, 16, 32), known, known),
+                    expected,
+                    "a type run of code {code} at version {known}"
+                );
+                assert_eq!(
+                    claims(&payload(16, code, 32), known, known),
+                    expected,
+                    "a directory range of code {code} at version {known}"
+                );
+            }
+        }
+    }
+
+    /// INVARIANT: the typed judge and the index checker bound the frame types alike: a type run
+    /// of code 21 in a version 3 segment read by a version 3 reader reaches the range root, whose
+    /// length is the first failure (`wrong_length` at the root).
+    #[test]
+    fn the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run() {
+        let short = payload(21, 21, 31);
+        let failure = typed_failure(STRUCTURAL_INDEX, &short, None, short.len(), 3, 3)
+            .expect("a failure at the range root");
+        assert_eq!(failure.reason, MalformedReason::WrongLength);
+        assert_eq!(failure.offset, 15);
+        assert_eq!(
+            claims(&short, 3, 3),
+            Err(MalformedReason::WrongLength),
+            "the index checker reports the same reason"
+        );
     }
 }
