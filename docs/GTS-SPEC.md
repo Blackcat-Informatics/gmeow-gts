@@ -55,6 +55,7 @@ The specification consists of the following eighteen normative documents.
 | [PF-bundle](v2/PF-bundle.md) | Profile `bundle` |
 | [PF-files](v2/PF-files.md) | Profile `files` |
 | [PF-container](v2/PF-container.md) | Profile `container` |
+| [PF-rollset](v2/PF-rollset.md) | Profile `rollset` |
 | [L1](v2/L1.md) | Canonical labelling of blank nodes, cited by `P3` |
 
 A profile adds checks to a core file, and sometimes a vocabulary and constants. It is not a second format, and it is not a
