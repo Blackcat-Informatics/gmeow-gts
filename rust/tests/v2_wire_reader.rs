@@ -440,35 +440,60 @@ fn a_commit_needs_a_link_even_when_both_claims_hold() {
     );
 }
 
+/// INVARIANT: each claim of a checked index is compared on its own at the index (P5 4.3): a false
+/// `graph_directory` or a false `pack_members` is reported by its own field, and no true claim is
+/// reported as false.
 #[test]
 fn index_wire_claims_are_checked_independently_at_each_index() {
-    for (name, head_matches, root_matches, type_runs_match) in [
-        ("index-each-claim.head.bin", false, true, true),
-        ("index-each-claim.range_root.bin", true, false, true),
-        ("index-each-claim.type_runs.bin", true, true, false),
+    let claims = |head_matches, root_matches, type_runs_match, directory, members| {
+        IndexOutcome::Checked(IndexWireClaims {
+            head_matches,
+            root_matches,
+            type_runs_match,
+            graph_directory_matches: Some(directory),
+            pack_members_match: Some(members),
+        })
+    };
+    for (name, expected) in [
+        (
+            "index-each-claim.head.bin",
+            claims(false, true, true, true, true),
+        ),
+        (
+            "index-each-claim.range_root.bin",
+            claims(true, false, true, true, true),
+        ),
+        (
+            "index-each-claim.type_runs.bin",
+            claims(true, true, false, true, true),
+        ),
+        (
+            "index-each-claim.graph_directory.bin",
+            claims(true, true, true, false, true),
+        ),
+        (
+            "index-each-claim.pack_members.bin",
+            claims(true, true, true, true, false),
+        ),
         (
             "index-not-last.structural-claim-false.bin",
-            false,
-            true,
-            true,
+            claims(false, true, true, true, true),
         ),
-        ("index-nonterminal-claims.bin", true, true, true),
-        ("index-not-last.digest-claims-false.bin", true, true, true),
+        (
+            "index-nonterminal-claims.bin",
+            claims(true, true, true, true, true),
+        ),
+        (
+            "index-not-last.digest-claims-false.bin",
+            claims(true, true, true, true, true),
+        ),
     ] {
         let data = vector_in("P5", name);
         let read = read_wire(&data, ReadCapacity::default());
         let [index] = read.segments[0].indexes.as_slice() else {
             panic!("{name}: expected one checked index");
         };
-        assert_eq!(
-            index.outcome,
-            IndexOutcome::Checked(IndexWireClaims {
-                head_matches,
-                root_matches,
-                type_runs_match
-            }),
-            "{name}",
-        );
+        assert_eq!(index.outcome, expected, "{name}");
     }
 }
 
@@ -522,7 +547,9 @@ fn a_structural_index_is_checked_by_the_claims_of_an_index() {
             IndexOutcome::Checked(IndexWireClaims {
                 head_matches,
                 root_matches,
-                type_runs_match
+                type_runs_match,
+                graph_directory_matches: Some(true),
+                pack_members_match: Some(true),
             }),
             "{name}",
         );
@@ -644,6 +671,8 @@ fn covering_a_frame_without_a_type_rejects_the_type_runs() {
                 head_matches: true,
                 root_matches: true,
                 type_runs_match: false,
+                graph_directory_matches: Some(true),
+                pack_members_match: Some(true),
             }),
             "{name}",
         );
@@ -669,6 +698,8 @@ fn an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix() {
                 head_matches: true,
                 root_matches: true,
                 type_runs_match,
+                graph_directory_matches: Some(true),
+                pack_members_match: Some(true),
             }),
             "{name}",
         );
@@ -2261,4 +2292,36 @@ fn assert_payload_state(
         }
         None => assert_eq!(observed.payload.typed_failure, None, "{label}"),
     }
+}
+
+/// INVARIANT: a claim that reads the payloads of covered frames is compared only when every covered
+/// frame of the kinds it reads has a verified payload; otherwise the claim is unverified and answers
+/// nothing (P5 4.3, VERIFICATION IS PER CLAIM), while the claims that read no payload stay compared.
+#[test]
+fn a_directory_claim_over_a_damaged_covered_frame_is_unverified() {
+    let name = "index-each-claim.graph_directory.bin";
+    let mut data = vector_in("P5", name);
+    let read = read_wire(&data, ReadCapacity::default());
+    let frame = read.segments[0]
+        .frames
+        .iter()
+        .find(|frame| frame.frame_type == Some(2))
+        .expect("a covered quads frame");
+    let stored = frame.envelope.as_ref().expect("an envelope").stored_payload;
+    let last = stored.as_ptr() as usize - data.as_ptr() as usize + stored.len() - 1;
+    data[last] ^= 0xff;
+    let read = read_wire(&data, ReadCapacity::default());
+    let [index] = read.segments[0].indexes.as_slice() else {
+        panic!("{name}: expected one checked index");
+    };
+    assert_eq!(
+        index.outcome,
+        IndexOutcome::Checked(IndexWireClaims {
+            head_matches: true,
+            root_matches: true,
+            type_runs_match: true,
+            graph_directory_matches: None,
+            pack_members_match: Some(true),
+        })
+    );
 }

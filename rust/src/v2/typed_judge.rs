@@ -99,7 +99,7 @@ struct RecordWalk<'a> {
 }
 
 /// Registry versions for `keys`, `sealed`, `snapshot` and `certification` (P2).
-const fn frame_type_since(code: u64) -> u64 {
+pub(super) const fn frame_type_since(code: u64) -> u64 {
     match code {
         17 | 18 => 2,
         19..=21 => 3,
@@ -113,7 +113,11 @@ const fn frame_type_since(code: u64) -> u64 {
 /// and neither does a code that the segment's own version registers and the grammar does not read
 /// (`None`). Otherwise the code is `forbidden_combination` when a later version that the reader
 /// implements registers it, and `unregistered_value` when none does.
-const fn unknown_code(segment: u64, reader: u64, introduced: u64) -> Option<MalformedReason> {
+pub(super) const fn unknown_code(
+    segment: u64,
+    reader: u64,
+    introduced: u64,
+) -> Option<MalformedReason> {
     if segment > reader || (introduced != 0 && introduced <= segment) {
         None
     } else if introduced != 0 && introduced <= reader {

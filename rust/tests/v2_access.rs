@@ -206,8 +206,9 @@ fn sparse_vectors() -> Vec<String> {
 
 /// The cases whose answers the read by range does not give as recorded, by `<vector>#<label>`,
 /// grouped by the parts of the answer that differ. The read by range does not judge a registry
-/// version 3 structural closing index yet: it answers those cases differently from the recording. The check fails on a case that is not
-/// listed, on a listed case whose difference changes and on a listed case that now matches.
+/// version 3 structural closing index yet: it answers those cases differently from the recording.
+/// The check fails on a case that is not listed, on a listed case whose difference changes and on
+/// a listed case that now matches.
 const DIVERGING: &[(&str, &[&str])] = &[
     (
         "differs in answer, ranges, charged",

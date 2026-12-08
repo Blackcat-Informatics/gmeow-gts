@@ -1,17 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use super::{checked_sum, require_end, GraphRange, IndexPrefix};
-use crate::v2::{frame::Frame, Decoder, HeaderError, MalformedReason};
+use super::{checked_sum, require_end, CoveredClaims, GraphRange};
+use crate::v2::{Decoder, HeaderError, MalformedReason};
 
 const QUADS: u64 = 2;
 const EMPTY_GRAPHS: u64 = 5;
 
-impl IndexPrefix {
-    pub(super) fn add_rows(&mut self, frame: &Frame<'_>) -> Result<(), HeaderError> {
-        let mut content = Decoder::new(frame.content, 0);
-        let mut cursor = Decoder::new(frame.stored_payload, 0);
-        let frame_type = frame.frame_type;
+impl CoveredClaims {
+    pub(super) fn add_rows(
+        &mut self,
+        frame_type: u64,
+        content: &[u8],
+        payload: &[u8],
+    ) -> Result<(), HeaderError> {
+        let mut content = Decoder::new(content, 0);
+        let mut cursor = Decoder::new(payload, 0);
         if frame_type == EMPTY_GRAPHS {
             content.record(1)?;
             let count = content.positive()?;

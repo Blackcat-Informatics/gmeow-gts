@@ -274,6 +274,8 @@ fn a_finished_structural_segment_reads_without_a_finding() {
             head_matches: true,
             root_matches: true,
             type_runs_match: true,
+                graph_directory_matches: Some(true),
+                pack_members_match: Some(true),
         })
     ));
 }
@@ -307,6 +309,8 @@ fn a_structural_index_that_covers_an_earlier_closing_index_verifies() {
         head_matches: true,
         root_matches: true,
         type_runs_match: true,
+        graph_directory_matches: Some(true),
+        pack_members_match: Some(true),
     });
     assert!(matches!(
         segment.indexes.as_slice(),

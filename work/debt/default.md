@@ -1821,8 +1821,6 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::a_walked_resync_reports_the_byte_cap_where_it_is_reached
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::an_index_with_bad_payload_grammar_is_not_compared
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::charges_scan_candidates_after_place_and_before_tail_grammar
@@ -1833,13 +1831,9 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::composite_post_quantum_half_is_ml_dsa_verify_with_the_label_context
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_wire_reader::covering_a_frame_without_a_type_rejects_the_type_runs
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::frames_without_a_subject_or_in_grammar_carry_no_signature_result
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::held_keys_are_a_set_whatever_order_or_repetition_the_caller_gives
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::items_held_before_the_scan_decision_count_toward_the_limit
   - kind: coverage-test-unbound
@@ -3343,8 +3337,6 @@ lines:
     orphans: 17
   - item: gmeow_gts::test_crate::v2_wire_reader::a_walked_resync_reports_the_byte_cap_where_it_is_reached
     orphans: 18
-  - item: gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix
-    orphans: 24
   - item: gmeow_gts::test_crate::v2_wire_reader::an_index_with_bad_payload_grammar_is_not_compared
     orphans: 30
   - item: gmeow_gts::test_crate::v2_wire_reader::bare_resync
@@ -3357,14 +3349,10 @@ lines:
     orphans: 46
   - item: gmeow_gts::test_crate::v2_wire_reader::composite_post_quantum_half_is_ml_dsa_verify_with_the_label_context
     orphans: 15
-  - item: gmeow_gts::test_crate::v2_wire_reader::covering_a_frame_without_a_type_rejects_the_type_runs
-    orphans: 23
   - item: gmeow_gts::test_crate::v2_wire_reader::frames_without_a_subject_or_in_grammar_carry_no_signature_result
     orphans: 34
   - item: gmeow_gts::test_crate::v2_wire_reader::held_keys_are_a_set_whatever_order_or_repetition_the_caller_gives
     orphans: 21
-  - item: gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index
-    orphans: 31
   - item: gmeow_gts::test_crate::v2_wire_reader::items_held_before_the_scan_decision_count_toward_the_limit
     orphans: 19
   - item: gmeow_gts::test_crate::v2_wire_reader::locator_claim_names_the_last_well_typed_index_frame_type

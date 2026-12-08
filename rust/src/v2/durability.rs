@@ -213,14 +213,15 @@ fn commit_content<'a>(frame: &WireFrame<'a>, stored_limit: u64) -> Option<&'a [u
 }
 
 /// Check the commits and index frames of a segment declared at `registry` and read at the
-/// registry version `known` that the reader holds for it.
+/// registry version `reader` that the reader implements, which holds the lower of the two for it.
 pub(super) fn check_prefixes(
     opener: &Digest,
     frames: &[WireFrame<'_>],
     stored_limit: u64,
     registry: u64,
-    known: u64,
+    reader: u64,
 ) -> Result<(CommitReport, Vec<IndexCheck>), CommitReadError> {
+    let known = registry.min(reader);
     let mut report = CommitReport::default();
     let mut indexes = Vec::new();
     let last_commit = frames
@@ -231,7 +232,7 @@ pub(super) fn check_prefixes(
         .rposition(|frame| index_bytes(frame, known).is_some());
     // The same range covers both kinds of claim. Frames after them need no leaf.
     let last_claim = last_commit.max(last_index);
-    let mut prefix = last_index.map(|_| IndexPrefix::new(registry, known, *opener));
+    let mut prefix = last_index.map(|_| IndexPrefix::new(registry, reader, *opener));
     let mut range = Range::new(opener);
     for (index, frame) in frames.iter().enumerate() {
         let position = frame.position;

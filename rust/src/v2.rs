@@ -21,6 +21,7 @@ pub mod frame;
 mod framing;
 mod import;
 mod index;
+mod index_claims;
 pub mod labelling;
 mod parity;
 mod parity_repair;

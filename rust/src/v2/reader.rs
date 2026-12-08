@@ -427,7 +427,13 @@ impl<'a> WireSegment<'a> {
             let known = registry.min(capacity.registry_version);
             self.closing_findings = check_closing(data, &self.items, &self.frames, known);
             verifier.boundary()?;
-            match check_prefixes(&identifier, &self.frames, stored_limit, registry, known) {
+            match check_prefixes(
+                &identifier,
+                &self.frames,
+                stored_limit,
+                registry,
+                capacity.registry_version,
+            ) {
                 Ok((commits, indexes)) => {
                     self.commits = Ok(commits);
                     self.indexes = indexes;

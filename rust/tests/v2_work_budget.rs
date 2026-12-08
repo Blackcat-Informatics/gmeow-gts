@@ -461,12 +461,11 @@ fn check_vectors(names: &[String], known: Known) {
 /// The cases of each check that the check does not compare, by `<vector>#<label>`, grouped by the
 /// wording of the outcome (see [`Known::outcomes`]).
 ///
-/// `P7/left-out-sealed` is read at the registry version of the harness (2) and differs from the
+/// `P7/left-out-sealed` is read at the registry version of its recorded claim (1) and differs from the
 /// recording in the integrity and findings of its segment: the reader decides its sealed frame as
 /// not opened because malformed (a malformed-value finding, integrity damaged) where the recording
 /// decides a sealed frame it cannot open, integrity intact. That is a disagreement of the engine
-/// with the recording, not of the harness: reading the case at the registry version of its
-/// recorded claim (1) gives the same difference.
+/// with the recording, not of the harness.
 const LABELLING_OUTCOMES: &[(&str, &[&str])] = &[
     (
         "the read result of a fold that is not formed is not decided yet",

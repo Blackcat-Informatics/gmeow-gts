@@ -3,19 +3,17 @@
 
 //! Form the P5 index from the written frames and the labelled fold.
 
-mod rows;
-
-use std::{collections::BTreeMap, error::Error, fmt, mem};
+use std::{error::Error, fmt};
 
 use ciborium::value::Value;
 
 use super::{Digest, SegmentWriteError, SegmentWriter};
 use crate::{
     v2::{
-        attachments::{decode_pack, BLOB, PACK},
         decode_header,
         frame::{decode_written_frame, Frame, FrameError, Storage, STRUCTURAL_INDEX},
-        Decoder, HeaderError, MalformedReason,
+        index_claims::{digest, integers, record, CoveredClaims},
+        HeaderError,
     },
     wire,
 };
@@ -106,7 +104,7 @@ impl SegmentWriter {
     /// frame is stored compressed, or when the index envelope cannot be written.
     pub fn append_index(&mut self, fold: IndexFold) -> Result<Digest, IndexWriteError> {
         let prefix = self.indexed_prefix()?;
-        let content = record([Value::from(prefix.count), digest(self.head)]);
+        let content = record([Value::from(prefix.0.count), digest(self.head)]);
         let payload = prefix.payload(fold, self.range.root());
         self.append_frame(INDEX, &wire::encode(&content), &wire::encode(&payload))
             .map_err(IndexWriteError::Append)
@@ -127,7 +125,7 @@ impl SegmentWriter {
     /// envelope cannot be written.
     pub fn append_structural_index(&mut self) -> Result<Digest, IndexWriteError> {
         let prefix = self.indexed_prefix()?;
-        let content = record([Value::from(prefix.count), digest(self.head)]);
+        let content = record([Value::from(prefix.0.count), digest(self.head)]);
         let payload = prefix.structural_payload(self.range.root());
         self.append_frame(
             STRUCTURAL_INDEX,
@@ -152,13 +150,13 @@ impl SegmentWriter {
             }
             if !matches!(frame.storage, Storage::Plain) {
                 return Err(IndexWriteError::CompressedFrame {
-                    position: prefix.count,
+                    position: prefix.0.count,
                 });
             }
             prefix
                 .add(&frame)
                 .map_err(|error| IndexWriteError::FrameFields {
-                    position: prefix.count,
+                    position: prefix.0.count,
                     error,
                 })?;
         }
@@ -166,113 +164,28 @@ impl SegmentWriter {
     }
 }
 
-#[derive(Default)]
-struct IndexPrefix {
-    count: u64,
-    types: Vec<(u64, u64)>,
-    graphs: BTreeMap<Option<u64>, Vec<GraphRange>>,
-    last_range: [Option<(Option<u64>, usize)>; 4],
-    predicates: BTreeMap<u64, u64>,
-    members: Vec<(Digest, u64, u64)>,
-}
-
-struct GraphRange {
-    frame_type: u64,
-    first_frame: u64,
-    first_row: u64,
-    rows: u64,
-}
-
-fn record<const N: usize>(fields: [Value; N]) -> Value {
-    Value::Array(Vec::from(fields))
-}
-
-fn integers<const N: usize>(fields: [u64; N]) -> Value {
-    record(fields.map(Value::from))
-}
-
-fn digest(bytes: Digest) -> Value {
-    Value::Bytes(bytes.to_vec())
-}
-
 impl IndexPrefix {
     fn add(&mut self, frame: &Frame<'_>) -> Result<(), HeaderError> {
-        match frame.frame_type {
-            2..=5 => self.add_rows(frame)?,
-            PACK => self.add_pack(frame)?,
-            _ => {}
-        }
-        if let Some((_, run)) = self
-            .types
-            .last_mut()
-            .filter(|(code, _)| *code == frame.frame_type)
-        {
-            *run += 1;
-        } else {
-            self.types.push((frame.frame_type, 1));
-        }
-        self.count += 1;
-        Ok(())
-    }
-
-    fn type_runs(&mut self) -> Value {
-        Value::Array(
-            mem::take(&mut self.types)
-                .into_iter()
-                .map(|(code, run)| integers([code, run]))
-                .collect(),
-        )
-    }
-
-    fn graph_directory(&mut self) -> Value {
-        Value::Array(
-            mem::take(&mut self.graphs)
-                .into_iter()
-                .map(|(graph, ranges)| {
-                    let name = graph.map_or_else(|| integers([1]), |id| integers([2, id]));
-                    let ranges = ranges.into_iter().map(|range| {
-                        integers([
-                            range.frame_type,
-                            range.first_frame,
-                            range.first_row,
-                            range.rows,
-                        ])
-                    });
-                    record([name, Value::Array(ranges.collect())])
-                })
-                .collect(),
-        )
-    }
-
-    fn pack_members(&mut self) -> Value {
-        let mut members = mem::take(&mut self.members);
-        members.sort_unstable();
-        Value::Array(
-            members
-                .into_iter()
-                .map(|(unit, position, index)| {
-                    record([digest(unit), Value::from(position), Value::from(index)])
-                })
-                .collect(),
-        )
+        self.0
+            .add(frame.frame_type, frame.content, frame.stored_payload)
     }
 
     /// The payload of a structural index: the four claims that need no fold (P5 4.1a).
-    fn structural_payload(mut self, root: Digest) -> Value {
+    fn structural_payload(self, root: Digest) -> Value {
         record([
-            self.type_runs(),
-            self.graph_directory(),
+            self.0.type_runs(),
+            self.0.graph_directory(),
             digest(root),
-            self.pack_members(),
+            self.0.pack_members(),
         ])
     }
 
-    fn payload(mut self, fold: IndexFold, root: Digest) -> Value {
-        let types = self.type_runs();
-        let directory = self.graph_directory();
-        let predicates = mem::take(&mut self.predicates)
-            .into_iter()
-            .map(|(id, rows)| integers([id, rows]));
+    fn payload(self, fold: IndexFold, root: Digest) -> Value {
+        let predicates = self
+            .0
+            .predicates
+            .iter()
+            .map(|(&id, &rows)| integers([id, rows]));
         let statistics = record([
             Value::from(fold.lines),
             Value::from(fold.records),
@@ -284,38 +197,15 @@ impl IndexPrefix {
             |bytes| record([Value::from(2), digest(bytes)]),
         );
         record([
-            types,
-            directory,
+            self.0.type_runs(),
+            self.0.graph_directory(),
             statistics,
             digest(root),
             content_digest,
-            self.pack_members(),
+            self.0.pack_members(),
         ])
     }
-
-    fn add_pack(&mut self, frame: &Frame<'_>) -> Result<(), HeaderError> {
-        for (index, member) in decode_pack(frame.content, frame.stored_payload)?
-            .into_iter()
-            .enumerate()
-        {
-            if member.kind <= BLOB {
-                self.members
-                    .push((member.reference.digest, self.count, index as u64));
-            }
-        }
-        Ok(())
-    }
 }
 
-fn checked_sum(cursor: &Decoder<'_>, sum: u64, value: u64) -> Result<u64, HeaderError> {
-    sum.checked_add(value)
-        .ok_or_else(|| cursor.error(MalformedReason::OutOfRange))
-}
-
-fn require_end(cursor: &Decoder<'_>) -> Result<(), HeaderError> {
-    if cursor.offset == cursor.bytes.len() {
-        Ok(())
-    } else {
-        Err(cursor.error(MalformedReason::WrongLength))
-    }
-}
+#[derive(Default)]
+struct IndexPrefix(CoveredClaims);

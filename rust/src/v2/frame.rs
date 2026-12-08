@@ -172,8 +172,9 @@ pub(super) fn payload_digest(decoded: &[u8]) -> [u8; 32] {
 
 /// The last frame type that registry version `version` registers: `parity` (16) at version 1,
 /// `sealed` (18) at version 2 and `structural_index` (21) from version 3 (P8 3.1, P2-8). A reader
-/// judges every frame type code of a segment, in a frame envelope, a type run or a directory
-/// range, against this bound at the registry version it holds for the segment (P2-57).
+/// judges the frame type codes of a type run and of a directory range of an index payload against
+/// this bound at the registry version it holds for the segment (P2-57). The frame envelope has its
+/// own bound.
 pub(super) const fn last_frame_type(version: u64) -> u64 {
     match version {
         0..=1 => PARITY,

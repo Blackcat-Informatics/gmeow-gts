@@ -4,12 +4,16 @@
 //! Index grammar and the claims the wire reader can check (P5 §§4.1, 4.1a, 4.3).
 
 use super::{
+    attachments::PACK,
     frame::{is_closing_index, last_frame_type, INDEX},
+    index_claims::CoveredClaims,
     payload::PayloadState,
     range::{decode_claim, Digest, Range},
     reader::{LinkState, WireFrame},
+    typed_judge::{frame_type_since, unknown_code},
     Decoder, HeaderError, MalformedReason,
 };
+use crate::wire;
 
 /// The outcome of checking one index frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +47,21 @@ pub struct IndexWireClaims {
     pub root_matches: bool,
     /// Whether the type runs of the index match the frames they cover.
     pub type_runs_match: bool,
+    /// Whether the `graph_directory` of the index equals the directory that the frames it covers
+    /// give (P5 4.1 and 4.3), which is the claim `index_directory` for a disagreement. It is `None`
+    /// when the claim is unverified: a covered frame of the kinds that the claim reads
+    /// (`quads`, `reifier_bindings`, `annotations`, `empty_graphs`) has no verified payload that
+    /// reads, so the claim answers nothing.
+    pub graph_directory_matches: Option<bool>,
+    /// Whether the `pack_members` of the index equal the members of the covered `pack` frames (P5
+    /// 4.1 and 4.3), which is the claim `index_members` for a disagreement. It is `None` when a
+    /// covered `pack` frame has no verified payload that reads, so the claim answers nothing.
+    pub pack_members_match: Option<bool>,
+}
+
+/// The enumerations other than the frame types are registered in no later version.
+fn no_registration(_: u64) -> u64 {
+    0
 }
 
 enum PayloadError {
@@ -59,13 +78,30 @@ impl From<HeaderError> for PayloadError {
 struct Registry {
     newer: bool,
     stopped: bool,
+    /// The registry version that the segment declares.
+    segment: u64,
+    /// The registry version that the reader implements.
+    reader: u64,
 }
 
 impl Registry {
-    fn code(&self, cursor: &mut Decoder<'_>, last: u64) -> Result<u64, PayloadError> {
-        let error = cursor.error(MalformedReason::UnregisteredValue);
+    /// A code of an enumeration whose last code at the version held is `last`. `since` gives the
+    /// registry version that introduces a code above it, or 0 when none does: a code that a later
+    /// version the reader implements registers is `forbidden_combination`, and one that no version
+    /// registers is `unregistered_value` (P2-57).
+    fn code(
+        &self,
+        cursor: &mut Decoder<'_>,
+        last: u64,
+        since: fn(u64) -> u64,
+    ) -> Result<u64, PayloadError> {
+        let mut error = cursor.error(MalformedReason::UnregisteredValue);
         let code = cursor.uint()?;
         if code == 0 || (code > last && !self.newer) {
+            if code > last {
+                error.reason = unknown_code(self.segment, self.reader, since(code))
+                    .unwrap_or(MalformedReason::UnregisteredValue);
+            }
             return Err(error.into());
         }
         if code > last && !self.stopped {
@@ -82,7 +118,7 @@ impl Registry {
         if fields == 0 {
             return Err(error.into());
         }
-        match self.code(cursor, 2)? {
+        match self.code(cursor, 2, no_registration)? {
             tag @ 1..=2 if tag != fields => return Err(error.into()),
             1 => {}
             2 => {
@@ -106,31 +142,33 @@ fn payload_claims<'a>(
     runs: &[(Option<u64>, u64)],
     structural: bool,
     last_type: u64,
-) -> Result<(bool, &'a Digest), PayloadError> {
+) -> Result<PayloadClaims<'a>, PayloadError> {
     let mut cursor = Decoder::new(payload, 0);
     cursor.record(if structural { 4 } else { 6 })?;
     let count = cursor.head(4)?;
     let mut runs_match = count == runs.len() as u64;
     for index in 0..count {
         cursor.record(2)?;
-        let frame_type = registry.code(&mut cursor, last_type)?;
+        let frame_type = registry.code(&mut cursor, last_type, frame_type_since)?;
         let run = cursor.uint()?;
         runs_match &= usize::try_from(index)
             .ok()
             .and_then(|index| runs.get(index))
             == Some(&(Some(frame_type), run));
     }
+    let directory_start = cursor.offset;
     for _ in 0..cursor.head(4)? {
         cursor.record(2)?;
         registry.graph_name(&mut cursor)?;
         for _ in 0..cursor.head(4)? {
             cursor.record(4)?;
-            registry.code(&mut cursor, last_type)?;
+            registry.code(&mut cursor, last_type, frame_type_since)?;
             for _ in 0..3 {
                 cursor.uint()?;
             }
         }
     }
+    let directory = directory_start..cursor.offset;
     if !structural {
         cursor.record(4)?;
         for _ in 0..3 {
@@ -146,6 +184,7 @@ fn payload_claims<'a>(
     if !structural {
         cursor.option(Decoder::fixed::<32>)?;
     }
+    let members_start = cursor.offset;
     for _ in 0..cursor.head(4)? {
         cursor.record(3)?;
         cursor.fixed::<32>()?;
@@ -155,7 +194,21 @@ fn payload_claims<'a>(
     if cursor.offset != payload.len() {
         return Err(cursor.error(MalformedReason::WrongLength).into());
     }
-    Ok((runs_match, root))
+    Ok(PayloadClaims {
+        runs_match,
+        root,
+        directory,
+        members: members_start..cursor.offset,
+    })
+}
+
+/// What the grammar reads of an index payload: the outcome of its type runs, its range root and
+/// the byte ranges of its `graph_directory` and `pack_members` claims.
+struct PayloadClaims<'a> {
+    runs_match: bool,
+    root: &'a Digest,
+    directory: std::ops::Range<usize>,
+    members: std::ops::Range<usize>,
 }
 
 /// The payload of an index frame that the grammar can read: the decoded bytes and, for a payload
@@ -198,20 +251,33 @@ pub(super) struct IndexPrefix {
     last_type: u64,
     head: Digest,
     runs: Vec<(Option<u64>, u64)>,
+    /// The `graph_directory` and `pack_members` that the covered frames give (P5 4.1).
+    claims: CoveredClaims,
+    /// Whether every covered frame of the kinds that `graph_directory` reads has a payload that
+    /// reads, so that the claim is compared (P5 4.3).
+    directory_readable: bool,
+    /// Whether every covered `pack` frame has a payload that reads.
+    members_readable: bool,
 }
 
 impl IndexPrefix {
-    /// Build the prefix of a segment declared at `registry_version` and read at `known`, the
-    /// registry version the reader holds for it (P1 2.7).
-    pub(super) fn new(registry_version: u64, known: u64, opener: Digest) -> Self {
+    /// Build the prefix of a segment declared at `registry_version` and read by a reader that
+    /// implements `reader`, which holds the lower of the two for it (P1 2.7).
+    pub(super) fn new(registry_version: u64, reader: u64, opener: Digest) -> Self {
+        let known = registry_version.min(reader);
         Self {
             registry: Registry {
                 newer: registry_version > known,
                 stopped: false,
+                segment: registry_version,
+                reader,
             },
             last_type: last_frame_type(known),
             head: opener,
             runs: Vec::new(),
+            claims: CoveredClaims::default(),
+            directory_readable: true,
+            members_readable: true,
         }
     }
 
@@ -234,10 +300,18 @@ impl IndexPrefix {
             self.last_type,
         );
         let outcome = match (claims, index.refused_at) {
-            (Ok((type_runs_match, root)), None) => IndexOutcome::Checked(IndexWireClaims {
+            (Ok(read), None) => IndexOutcome::Checked(IndexWireClaims {
                 head_matches: count == range.ordinary_count() && *head == self.head,
-                root_matches: *root == range.root(),
-                type_runs_match,
+                root_matches: *read.root == range.root(),
+                type_runs_match: read.runs_match,
+                graph_directory_matches: self.directory_readable.then(|| {
+                    index.payload[read.directory.clone()]
+                        == wire::encode(&self.claims.graph_directory())[..]
+                }),
+                pack_members_match: self.members_readable.then(|| {
+                    index.payload[read.members.clone()]
+                        == wire::encode(&self.claims.pack_members())[..]
+                }),
             }),
             (Err(PayloadError::Malformed(error)), refused)
                 if refused.is_none_or(|refused| error.offset < refused) =>
@@ -254,6 +328,29 @@ impl IndexPrefix {
         Ok(Some(IndexCheck { position, outcome }))
     }
 
+    /// Add a covered frame to the claims, and stop comparing a claim that the frame leaves
+    /// unreadable (P5 4.3).
+    fn cover(&mut self, frame: &WireFrame<'_>) {
+        let readable = match (&frame.frame_type, &frame.envelope, &frame.payload.state) {
+            (Some(kind), Ok(envelope), PayloadState::Verified(payload)) => {
+                self.claims.add(*kind, envelope.content, payload).is_ok()
+            }
+            (None, ..) => {
+                self.claims.skip();
+                return;
+            }
+            _ => false,
+        };
+        if !readable {
+            self.claims.skip();
+            match frame.frame_type {
+                Some(2..=5) => self.directory_readable = false,
+                Some(PACK) => self.members_readable = false,
+                _ => {}
+            }
+        }
+    }
+
     pub(super) fn observe(&mut self, frame: &WireFrame<'_>) {
         self.registry.stopped |= frame.unknown_type_stops_fold;
         if let Some(identifier) = frame.link.effective_identifier {
@@ -262,6 +359,7 @@ impl IndexPrefix {
                 Some((kind, length)) if *kind == frame.frame_type => *length += 1,
                 _ => self.runs.push((frame.frame_type, 1)),
             }
+            self.cover(frame);
         }
     }
 }
@@ -269,7 +367,10 @@ impl IndexPrefix {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::v2::{frame::STRUCTURAL_INDEX, typed_judge::typed_failure};
+    use crate::v2::{
+        frame::{INDEX, STRUCTURAL_INDEX},
+        typed_judge::typed_failure,
+    };
 
     /// A structural index payload with one type run of `run_type` and one directory range of
     /// `range_type`, whose range root has `root_length` bytes.
@@ -284,12 +385,29 @@ mod tests {
         bytes
     }
 
-    fn claims(bytes: &[u8], segment: u64, known: u64) -> Result<(), MalformedReason> {
+    /// An index payload with one type run of `run_type` and a range root of 32 bytes.
+    fn index_payload(run_type: u8) -> Vec<u8> {
+        let mut bytes = vec![0x86, 0x81, 0x82, run_type, 0x01, 0x80, 0x84, 0, 0, 0, 0x80];
+        bytes.extend([0x58, 0x20]);
+        bytes.extend([0; 32]);
+        bytes.extend([0x81, 0x01, 0x80]);
+        bytes
+    }
+
+    fn claims(
+        bytes: &[u8],
+        segment: u64,
+        reader: u64,
+        structural: bool,
+    ) -> Result<(), MalformedReason> {
+        let known = segment.min(reader);
         let registry = Registry {
             newer: segment > known,
             stopped: false,
+            segment,
+            reader,
         };
-        match payload_claims(bytes, &registry, &[], true, last_frame_type(known)) {
+        match payload_claims(bytes, &registry, &[], structural, last_frame_type(known)) {
             Ok(_) => Ok(()),
             Err(PayloadError::Malformed(error)) => Err(error.reason),
             Err(PayloadError::Unknown { .. }) => panic!("a code of a newer segment"),
@@ -309,12 +427,12 @@ mod tests {
                     Err(MalformedReason::UnregisteredValue)
                 };
                 assert_eq!(
-                    claims(&payload(code, 16, 32), known, known),
+                    claims(&payload(code, 16, 32), known, known, true),
                     expected,
                     "a type run of code {code} at version {known}"
                 );
                 assert_eq!(
-                    claims(&payload(16, code, 32), known, known),
+                    claims(&payload(16, code, 32), known, known, true),
                     expected,
                     "a directory range of code {code} at version {known}"
                 );
@@ -333,9 +451,35 @@ mod tests {
         assert_eq!(failure.reason, MalformedReason::WrongLength);
         assert_eq!(failure.offset, 15);
         assert_eq!(
-            claims(&short, 3, 3),
+            claims(&short, 3, 3, true),
             Err(MalformedReason::WrongLength),
             "the index checker reports the same reason"
         );
+    }
+
+    /// INVARIANT: a frame type that a later registry version registers and the reader implements
+    /// is `forbidden_combination` in a segment of an earlier version, and one that no version
+    /// registers is `unregistered_value` (P2-57); the index checker and the typed judge give the
+    /// same reason for the same bytes.
+    #[test]
+    fn a_frame_type_of_a_later_version_is_forbidden_by_both_checkers() {
+        for (segment, reader, code, reason) in [
+            (2, 3, 21, MalformedReason::ForbiddenCombination),
+            (1, 2, 17, MalformedReason::ForbiddenCombination),
+            (1, 3, 18, MalformedReason::ForbiddenCombination),
+            (2, 3, 22, MalformedReason::UnregisteredValue),
+            (3, 3, 22, MalformedReason::UnregisteredValue),
+        ] {
+            let bytes = index_payload(code);
+            assert_eq!(
+                claims(&bytes, segment, reader, false),
+                Err(reason),
+                "the index checker, segment {segment}, reader {reader}, code {code}"
+            );
+            let judged = typed_failure(INDEX, &bytes, None, bytes.len(), segment, reader)
+                .expect("a typed failure");
+            assert_eq!(judged.reason, reason, "the typed judge, code {code}");
+            assert_eq!(judged.offset, 3, "the offset of the code {code}");
+        }
     }
 }
