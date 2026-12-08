@@ -23,6 +23,7 @@ bindings:
     - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index
     - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_unknown_below_registry_version_3
     - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_with_statistics_is_malformed
+    - gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version_or_is_a_named_gap
     - gmeow_gts::v2::index::tests::the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges
     - gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run
   examples:
@@ -75,6 +76,8 @@ A first-generation header gives the first-generation dispatch and an empty segme
 <!-- raf:tested-by gmeow_gts::test_crate::v2_index_writer::a_structural_index_that_covers_an_earlier_closing_index_verifies -->
 - A segment writer below registry version 3 refuses to write the structural index frame type.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_index_writer::a_version_1_writer_refuses_a_structural_index -->
+- The engine decides the wire-level claims of the four structural index vectors of P5 at the registry version that each recording claims. It does not decide their recorded `read_result` yet, because the encoder of the read result gives no result for a segment that has a closing index; the cases `structural-index-claims-hold#holds`, `structural-index-claims-false#head`, `#type-runs` and `#range-root`, `structural-index-statistics-malformed#malformed` and `structural-index-unread-by-version-2#version-2` are named as undecided, and a case that becomes decided leaves the list. The read by range does not judge a structural closing index yet: the cases `structural-default`, `structural-named`, `structural-absent`, `structural-unit`, `structural-unit-absent` and `structural-v1-header` of `idx-structural-index` are named as differing from their recordings.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version_or_is_a_named_gap -->
 
 ## Explanation
 
@@ -98,6 +101,7 @@ Four tests cover the contract. One reads published vectors of the first generati
 | `gmeow_gts::test_crate::v2_wire_reader::dispatches_by_the_typed_generation_field` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version_or_is_a_named_gap` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::index::tests::the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::reader::read_wire` | doctest | [Usage](#usage) |

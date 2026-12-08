@@ -114,6 +114,14 @@ fn sealing_inputs(case: &Value) -> (Vec<SegmentKey>, Vec<RecipientKey>) {
     (segment_keys, recipient_keys)
 }
 
+/// The registry version that a case reads at: the one its recorded `read_result` claims, and 2
+/// for a case that records no result.
+fn read_version(case: &Value) -> u64 {
+    case["read_result"].as_str().map_or(2, |recorded| {
+        recorded_claim(&bytes(recorded)).registry_version
+    })
+}
+
 fn capacity(case: &Value, access: ReadAccess) -> ReadCapacity {
     ReadCapacity {
         access,
@@ -121,7 +129,7 @@ fn capacity(case: &Value, access: ReadAccess) -> ReadCapacity {
         decoded_bytes_per_frame: declared(case, "decoded_bytes_per_frame"),
         decoded_bytes_per_read: declared(case, "decoded_bytes_per_read"),
         items_per_read: declared(case, "items_per_read"),
-        registry_version: 2,
+        registry_version: read_version(case),
         labelling_units: declared(case, "labelling_units"),
         labelled_lines: declared(case, "labelled_lines"),
         labelled_bytes_per_read: declared(case, "labelled_bytes_per_read"),
@@ -225,7 +233,7 @@ fn read_case(
                 )),
             }
         }
-        Err(error) => panic!("{name}: the case reads at registry version 2: {error}"),
+        Err(error) => panic!("{name}: the case reads at its recorded registry version: {error}"),
     };
     check_sealed_outcomes(name, case, &read);
     let result = match case["read_result"].as_str() {
@@ -611,6 +619,43 @@ fn a_signal_observed_at_a_failed_debit_reports_cancelled_and_not_budget() {
 #[test]
 fn a_one_quad_read_stops_at_the_labelling_debit_the_credit_cannot_cover() {
     check_vectors(&["P7/read__budget__one-quad".to_owned()], Known::default());
+}
+
+/// The cases of the structural index vectors of P5, read at the registry version that each
+/// recording claims. The encoder of the read result gives no result for a segment that has a
+/// closing index, so none of them is compared by `read_result`; the wire-level claims of each are
+/// decided by the tests of the wire reader.
+const STRUCTURAL_INDEX_OUTCOMES: &[(&str, &[&str])] = &[(
+    "the read result of a segment with findings is not decided yet",
+    &[
+        "P5/structural-index-claims-false#head",
+        "P5/structural-index-claims-false#range-root",
+        "P5/structural-index-claims-false#type-runs",
+        "P5/structural-index-claims-hold#holds",
+        "P5/structural-index-statistics-malformed#malformed",
+        "P5/structural-index-unread-by-version-2#version-2",
+    ],
+)];
+
+/// INVARIANT: each case of the four structural index vectors of P5 is read at the registry version
+/// that its recording claims (P5 4.1a, P2-57), and the cases whose `read_result` the engine does
+/// not decide yet are exactly the ones named above, so a case that becomes decided must leave the
+/// list and be compared byte for byte.
+#[test]
+fn every_structural_index_vector_reads_at_its_recorded_version_or_is_a_named_gap() {
+    let names: Vec<String> = vector_names("P5", "structural-index-");
+    assert_eq!(
+        names.len(),
+        4,
+        "the four structural index vectors: {names:?}"
+    );
+    check_vectors(
+        &names,
+        Known {
+            outcomes: STRUCTURAL_INDEX_OUTCOMES,
+            ..Known::default()
+        },
+    );
 }
 
 /// INVARIANT: every labelling vector of P3 (its guaranteed, limit, size, weight and lowering
