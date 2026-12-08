@@ -5,11 +5,13 @@
 An orphan is a segment whose last frame has no closing item after it, written by a
 writer that is gone. A later writer MAY append the closing items of the orphan when its
 complete read with access `whole` verifies every claim they state. This script writes
-the entries `orphan-closed-by-later-writer` and
-`orphan-grew-after-read` of `vectors/v2/P1`, adds their rows to `INDEX.md` and their
-digests to `SHA256SUMS`. The closing items are computed by the segment writer from the
-state it held as it wrote the frames; the typed `read_result` of every file is the
-output of the Python reader, and `--check` compares the recorded files with it.
+the entry `orphan-closed-by-later-writer` of `vectors/v2/P1`, adds its row to
+`INDEX.md` and its digests to `SHA256SUMS`. The rule that a writer appends nothing when
+the file is longer than its read is a check inside the writer, which no file and no read
+result can show, so it has no entry here. The closing items are computed by the segment
+writer from the state it held as it wrote the frames; the typed `read_result` of every
+file is the output of the Python reader, and `--check` compares the recorded files with
+it.
 
 Usage, from `python/`:
 
@@ -39,7 +41,7 @@ from gts.v2.writer import SegmentWriter
 CORPUS = Path(__file__).resolve().parents[2] / "vectors" / "v2"
 P1 = CORPUS / "P1"
 SECTION = "P1-86a"
-_NAMES = ("orphan-closed-by-later-writer", "orphan-grew-after-read")
+_NAMES = ("orphan-closed-by-later-writer",)
 _COUNTS = {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
@@ -126,40 +128,6 @@ def closed_entry() -> tuple[dict, dict[str, bytes]]:
     return entry, files
 
 
-def grew_entry() -> tuple[dict, dict[str, bytes]]:
-    writer = _quads()
-    writer.commit()
-    read_state = writer.to_bytes()
-    writer.append(*encode_rows([QuadRow(3, 4, 1, 7)]))
-    grown = writer.to_bytes()
-    assert grown.startswith(read_state)
-    name = _NAMES[1]
-    files = {f"{name}.read.bin": read_state, f"{name}.grown.bin": grown}
-    entry = {
-        "name": name,
-        "section": SECTION,
-        "status": "built and matches",
-        "note": (
-            "a writer read the segment H T Q Q C, and another writer then appended a "
-            "frame Q to it, so the file is longer than the read: the writer MUST "
-            "append no closing item (P1-86a); the case `read` is the file that the "
-            "writer read, and the case `grown` is the file that stands at the "
-            "append, whose closing items the writer does not append, with "
-            "`closing_items_appended` false"
-        ),
-        "cases": [
-            _case("read", f"{name}.read.bin", read_state),
-            _case(
-                "grown",
-                f"{name}.grown.bin",
-                grown,
-                closing_items_appended=False,
-            ),
-        ],
-    }
-    return entry, files
-
-
 def _dump(document: dict) -> str:
     return json.dumps(document, indent=1, ensure_ascii=False) + "\n"
 
@@ -167,7 +135,7 @@ def _dump(document: dict) -> str:
 def build() -> tuple[dict[Path, bytes], list[str]]:
     out: dict[Path, bytes] = {}
     rows: list[str] = []
-    for factory in (closed_entry, grew_entry):
+    for factory in (closed_entry,):
         entry, files = factory()
         for name, raw in files.items():
             out[P1 / name] = raw
