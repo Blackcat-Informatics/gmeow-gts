@@ -72,7 +72,9 @@ def test_sparse_read_matches_recorded_case(path: Path, case: dict) -> None:
     assert cbor2.dumps(record) == bytes.fromhex(case["answer"])
 
 
-@pytest.mark.parametrize("target", ["default", "named", "absent"])
+@pytest.mark.parametrize(
+    "target", ["default", "named", "absent", "unit", "unit-absent"]
+)
 def test_structural_index_answers_as_its_index_under_sparse(target: str) -> None:
     # P5-18c and P7 3.9: a sparse read of a segment closed by a structural index gives
     # the answer of the same segment closed by an index. The answer echoes the query,

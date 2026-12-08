@@ -183,8 +183,12 @@ def _v1_header_structural() -> bytes:
 
     The encoder refuses frame type 21 under a version 1 header (P2 9b), so the file is
     the version 3 segment with only its opener replaced; both openers have one length.
-    A reader at registry version 3 takes the segment's effective registry from its
-    header (P1 2.7) and must refuse the index under sparse access (P7 3.9, HEADER).
+    A reader at registry version 3 judges the segment's values against its header's
+    version (P1 2.7) and must refuse the index under sparse access (P7 3.9, HEADER).
+
+    Replacing the opener changes the header digest, so the first frame no longer links
+    to it. The file serves only the sparse case, which stops at HEADER before any link
+    is judged; a whole or forward read of it reports the broken link.
     """
     raw = _segment("structural")
     opener_v3 = encode_header(Header(registry_version=_REGISTRY_VERSION))
@@ -213,7 +217,16 @@ def build() -> tuple[dict[Path, bytes], list[str]]:
             )
     _answers_agree(cases)
     v1 = _v1_header_structural()
-    cases.append(_sparse_case("structural-v1-header", V1_BIN, v1, "graph", "urn:7"))
+    cases.append(
+        {
+            **_sparse_case("structural-v1-header", V1_BIN, v1, "graph", "urn:7"),
+            "note": (
+                "the structural segment with only its opener replaced by one of "
+                "registry version 1: the first frame no longer links to the opener, "
+                "so the file is a sparse case only"
+            ),
+        }
+    )
     entry = {
         "name": NAME,
         "section": 'P7, "Reading by range"; P5-18c',

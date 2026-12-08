@@ -55,9 +55,12 @@ test("every recorded read_result of an implemented registry decodes and encodes 
 });
 
 test("a recorded read_result of a registry this engine does not implement is refused", () => {
-    for (const { name, bytes } of recorded) {
+    const others = recorded.filter(
+        ({ bytes }) => !IMPLEMENTED_REGISTRIES.has(registryOf(bytes)),
+    );
+    assert.ok(others.length > 0, "the corpus holds a read of another registry");
+    for (const { name, bytes } of others) {
         const version = registryOf(bytes);
-        if (IMPLEMENTED_REGISTRIES.has(version)) continue;
         assert.throws(
             () => decodeReadResult(bytes),
             new RegExp(`registry version ${version} is not implemented`),
