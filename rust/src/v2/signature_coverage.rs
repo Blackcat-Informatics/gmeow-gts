@@ -4,13 +4,14 @@
 //! Ordinary signature coverage and frame authentication under the final links (P6 section 7).
 
 use super::{
-    frame::{COMMIT, INDEX},
+    frame::{is_closing_index, COMMIT},
     reader::{LinkState, WireSegment},
     signature::SignatureStatus,
     signature_work::WireVerifier,
 };
 
-/// The P6 authenticity of a segment's ordinary frames other than index frames.
+/// The P6 authenticity of a segment's ordinary frames other than index frames and, from registry
+/// version 3, structural index frames.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Authenticity {
     /// Every counted frame is authenticated and at least one exists.
@@ -22,7 +23,10 @@ pub enum Authenticity {
 }
 
 impl WireSegment<'_> {
-    pub(super) fn finish_authentication(&mut self, verifier: &WireVerifier<'_, '_>) {
+    /// Decide the authentication of the ordinary frames of the segment for a reader that holds
+    /// the registry version `reader`.
+    pub(super) fn finish_authentication(&mut self, verifier: &WireVerifier<'_, '_>, reader: u64) {
+        let known = self.opener.state().0.min(reader);
         let mut valid_commits = self
             .commits
             .as_ref()
@@ -89,7 +93,7 @@ impl WireSegment<'_> {
             if authenticated {
                 self.authenticated_positions.push(frame.position);
             }
-            if frame.frame_type != Some(INDEX) {
+            if !is_closing_index(frame.frame_type, known) {
                 counted += 1;
                 self.authenticated_frames += u64::from(authenticated);
             }

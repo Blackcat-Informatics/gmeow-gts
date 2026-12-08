@@ -5,7 +5,7 @@
 
 mod rows;
 
-use std::{collections::BTreeMap, error::Error, fmt};
+use std::{collections::BTreeMap, error::Error, fmt, mem};
 
 use ciborium::value::Value;
 
@@ -14,8 +14,8 @@ use crate::{
     v2::{
         attachments::{decode_pack, BLOB, PACK},
         decode_header,
-        frame::{decode_frame, Frame, FrameError, Storage},
-        Decoder, HeaderError, MalformedReason, REGISTRY_VERSION,
+        frame::{decode_written_frame, Frame, FrameError, Storage, STRUCTURAL_INDEX},
+        Decoder, HeaderError, MalformedReason,
     },
     wire,
 };
@@ -105,12 +105,46 @@ impl SegmentWriter {
     /// segment cannot be decoded, when a frame's fields are malformed, when a
     /// frame is stored compressed, or when the index envelope cannot be written.
     pub fn append_index(&mut self, fold: IndexFold) -> Result<Digest, IndexWriteError> {
+        let prefix = self.indexed_prefix()?;
+        let content = record([Value::from(prefix.count), digest(self.head)]);
+        let payload = prefix.payload(fold, self.range.root());
+        self.append_frame(INDEX, &wire::encode(&content), &wire::encode(&payload))
+            .map_err(IndexWriteError::Append)
+    }
+
+    /// Append the structural index of the segment's existing ordinary frames (P5 4.1a).
+    ///
+    /// A structural index states the claims `type_runs`, `graph_directory`, `range_root` and
+    /// `pack_members` that the encoded segment gives, and no `statistics` and no
+    /// `content_digest`, so the writer needs no fold. The segment must declare registry
+    /// version 3. This method leaves the segment unchanged if it cannot construct the index.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexWriteError`] when the segment's header declares an earlier registry
+    /// version, when the header or an ordinary frame of the segment cannot be decoded, when a
+    /// frame's fields are malformed, when a frame is stored compressed, or when the index
+    /// envelope cannot be written.
+    pub fn append_structural_index(&mut self) -> Result<Digest, IndexWriteError> {
+        let prefix = self.indexed_prefix()?;
+        let content = record([Value::from(prefix.count), digest(self.head)]);
+        let payload = prefix.structural_payload(self.range.root());
+        self.append_frame(
+            STRUCTURAL_INDEX,
+            &wire::encode(&content),
+            &wire::encode(&payload),
+        )
+        .map_err(IndexWriteError::Append)
+    }
+
+    /// The claims of the ordinary frames written so far.
+    fn indexed_prefix(&self) -> Result<IndexPrefix, IndexWriteError> {
         let mut prefix = IndexPrefix::default();
         let mut offset = decode_header(&self.bytes, 0)
             .map_err(IndexWriteError::Opener)?
             .next_offset;
         while offset < self.bytes.len() {
-            let frame = decode_frame(&self.bytes, offset, REGISTRY_VERSION)
+            let frame = decode_written_frame(&self.bytes, offset, self.registry_version)
                 .map_err(IndexWriteError::Envelope)?;
             offset = frame.next_offset;
             if frame.transparent {
@@ -128,10 +162,7 @@ impl SegmentWriter {
                     error,
                 })?;
         }
-        let content = record([Value::from(prefix.count), digest(self.head)]);
-        let payload = prefix.payload(fold, self.range.root());
-        self.append_frame(INDEX, &wire::encode(&content), &wire::encode(&payload))
-            .map_err(IndexWriteError::Append)
+        Ok(prefix)
     }
 }
 
@@ -184,25 +215,62 @@ impl IndexPrefix {
         Ok(())
     }
 
+    fn type_runs(&mut self) -> Value {
+        Value::Array(
+            mem::take(&mut self.types)
+                .into_iter()
+                .map(|(code, run)| integers([code, run]))
+                .collect(),
+        )
+    }
+
+    fn graph_directory(&mut self) -> Value {
+        Value::Array(
+            mem::take(&mut self.graphs)
+                .into_iter()
+                .map(|(graph, ranges)| {
+                    let name = graph.map_or_else(|| integers([1]), |id| integers([2, id]));
+                    let ranges = ranges.into_iter().map(|range| {
+                        integers([
+                            range.frame_type,
+                            range.first_frame,
+                            range.first_row,
+                            range.rows,
+                        ])
+                    });
+                    record([name, Value::Array(ranges.collect())])
+                })
+                .collect(),
+        )
+    }
+
+    fn pack_members(&mut self) -> Value {
+        let mut members = mem::take(&mut self.members);
+        members.sort_unstable();
+        Value::Array(
+            members
+                .into_iter()
+                .map(|(unit, position, index)| {
+                    record([digest(unit), Value::from(position), Value::from(index)])
+                })
+                .collect(),
+        )
+    }
+
+    /// The payload of a structural index: the four claims that need no fold (P5 4.1a).
+    fn structural_payload(mut self, root: Digest) -> Value {
+        record([
+            self.type_runs(),
+            self.graph_directory(),
+            digest(root),
+            self.pack_members(),
+        ])
+    }
+
     fn payload(mut self, fold: IndexFold, root: Digest) -> Value {
-        let types = self
-            .types
-            .into_iter()
-            .map(|(code, run)| integers([code, run]));
-        let directory = self.graphs.into_iter().map(|(graph, ranges)| {
-            let name = graph.map_or_else(|| integers([1]), |id| integers([2, id]));
-            let ranges = ranges.into_iter().map(|range| {
-                integers([
-                    range.frame_type,
-                    range.first_frame,
-                    range.first_row,
-                    range.rows,
-                ])
-            });
-            record([name, Value::Array(ranges.collect())])
-        });
-        let predicates = self
-            .predicates
+        let types = self.type_runs();
+        let directory = self.graph_directory();
+        let predicates = mem::take(&mut self.predicates)
             .into_iter()
             .map(|(id, rows)| integers([id, rows]));
         let statistics = record([
@@ -215,17 +283,13 @@ impl IndexPrefix {
             || integers([1]),
             |bytes| record([Value::from(2), digest(bytes)]),
         );
-        self.members.sort_unstable();
-        let members = self.members.into_iter().map(|(unit, position, index)| {
-            record([digest(unit), Value::from(position), Value::from(index)])
-        });
         record([
-            Value::Array(types.collect()),
-            Value::Array(directory.collect()),
+            types,
+            directory,
             statistics,
             digest(root),
             content_digest,
-            Value::Array(members.collect()),
+            self.pack_members(),
         ])
     }
 

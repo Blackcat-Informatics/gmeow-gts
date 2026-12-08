@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Index grammar and the claims the wire reader can check (P5 §§4.1, 4.3).
+//! Index grammar and the claims the wire reader can check (P5 §§4.1, 4.1a, 4.3).
 
 use super::{
-    frame::{INDEX, PARITY},
+    frame::{is_closing_index, INDEX, PARITY},
     payload::PayloadState,
     range::{decode_claim, Digest, Range},
     reader::{LinkState, WireFrame},
@@ -98,13 +98,16 @@ impl Registry {
     }
 }
 
+/// Read the payload of an index, or of a structural index, which has no `statistics` and no
+/// `content_digest` field (P5 4.1a), and give the outcome of its type runs and its range root.
 fn payload_claims<'a>(
     payload: &'a [u8],
     registry: &Registry,
     runs: &[(Option<u64>, u64)],
+    structural: bool,
 ) -> Result<(bool, &'a Digest), PayloadError> {
     let mut cursor = Decoder::new(payload, 0);
-    cursor.record(6)?;
+    cursor.record(if structural { 4 } else { 6 })?;
     let count = cursor.head(4)?;
     let mut runs_match = count == runs.len() as u64;
     for index in 0..count {
@@ -127,17 +130,21 @@ fn payload_claims<'a>(
             }
         }
     }
-    cursor.record(4)?;
-    for _ in 0..3 {
-        cursor.uint()?;
-    }
-    for _ in 0..cursor.head(4)? {
-        cursor.record(2)?;
-        cursor.uint()?;
-        cursor.uint()?;
+    if !structural {
+        cursor.record(4)?;
+        for _ in 0..3 {
+            cursor.uint()?;
+        }
+        for _ in 0..cursor.head(4)? {
+            cursor.record(2)?;
+            cursor.uint()?;
+            cursor.uint()?;
+        }
     }
     let root = cursor.fixed::<32>()?;
-    cursor.option(Decoder::fixed::<32>)?;
+    if !structural {
+        cursor.option(Decoder::fixed::<32>)?;
+    }
     for _ in 0..cursor.head(4)? {
         cursor.record(3)?;
         cursor.fixed::<32>()?;
@@ -156,11 +163,19 @@ pub(super) struct IndexBytes<'a, 'b> {
     pub(super) content: &'a [u8],
     pub(super) payload: &'b [u8],
     pub(super) refused_at: Option<usize>,
+    /// Whether the frame is a `structural_index`, whose payload has four fields.
+    structural: bool,
 }
 
-pub(super) fn index_bytes<'a, 'b>(frame: &'b WireFrame<'a>) -> Option<IndexBytes<'a, 'b>> {
+/// The payload of `frame` when it is an index frame at the registry version `known` that the
+/// reader holds for its segment, with a link that is not broken.
+pub(super) fn index_bytes<'a, 'b>(
+    frame: &'b WireFrame<'a>,
+    known: u64,
+) -> Option<IndexBytes<'a, 'b>> {
     let envelope = frame.envelope.as_ref().ok()?;
-    if envelope.frame_type != INDEX || frame.link.state == LinkState::Broken {
+    if !is_closing_index(Some(envelope.frame_type), known) || frame.link.state == LinkState::Broken
+    {
         return None;
     }
     let (payload, refused_at) = match &frame.payload.state {
@@ -172,6 +187,7 @@ pub(super) fn index_bytes<'a, 'b>(frame: &'b WireFrame<'a>) -> Option<IndexBytes
         content: envelope.content,
         payload,
         refused_at,
+        structural: envelope.frame_type != INDEX,
     })
 }
 
@@ -204,7 +220,7 @@ impl IndexPrefix {
     ) -> Result<Option<IndexCheck>, HeaderError> {
         let (count, head) = decode_claim(index.content)?;
         let readable = &index.payload[..index.refused_at.unwrap_or(index.payload.len())];
-        let claims = payload_claims(readable, &self.registry, &self.runs);
+        let claims = payload_claims(readable, &self.registry, &self.runs, index.structural);
         let outcome = match (claims, index.refused_at) {
             (Ok((type_runs_match, root)), None) => IndexOutcome::Checked(IndexWireClaims {
                 head_matches: count == range.ordinary_count() && *head == self.head,

@@ -9,8 +9,10 @@ use ciborium::Value;
 use gmeow_gts::v2::{
     decode_header,
     frame::decode_frame,
-    reader::{read_wire, PayloadState, ReadCapacity},
-    writer::{Blob, IndexFold, IndexWriteError, SegmentWriter},
+    reader::{
+        read_wire, ClosingFinding, IndexOutcome, IndexWireClaims, PayloadState, ReadCapacity,
+    },
+    writer::{Blob, IndexFold, IndexWriteError, SegmentWriteError, SegmentWriter},
     Header, MalformedReason,
 };
 use structured_zstd::decoding::StreamingDecoder;
@@ -185,4 +187,115 @@ fn transparent_frames_are_absent_from_index_claims() {
         protected.append_index(fold).unwrap(),
         unprotected.append_index(fold).unwrap()
     );
+}
+
+const REGISTRY_THREE: ReadCapacity = ReadCapacity {
+    stored_bytes_per_frame: 1 << 26,
+    decoded_bytes_per_frame: 1 << 26,
+    decoded_bytes_per_read: 1 << 36,
+    items_per_read: 1 << 26,
+    registry_version: 3,
+};
+
+/// INVARIANT: a version 3 writer derives the claims of a structural index (P5-18a) and of an
+/// index from the encoded segment alone, so replaying a published segment frame by frame
+/// reproduces each closing index, content and payload, with its identifier.
+#[test]
+fn closing_indexes_of_a_version_3_segment_match_the_published_frames() {
+    for name in [
+        "P5/structural-index-claims-hold.bin",
+        "P7/idx-structural-index.structural.bin",
+        "P7/idx-structural-index.index.bin",
+    ] {
+        let reference = vector(name);
+        let header = decode_header(&reference, 0).expect("published header");
+        assert_eq!(header.header.registry_version, 3, "{name}");
+        let read = read_wire(&reference, REGISTRY_THREE);
+        let mut writer = SegmentWriter::new(header.header).expect("write header");
+        let mut closings = 0;
+
+        for frame in &read.segments[0].frames {
+            let expected = frame.envelope.as_ref().expect("reference envelope");
+            if expected.transparent {
+                continue;
+            }
+            let PayloadState::Verified(decoded) = &frame.payload.state else {
+                panic!("unverified payload in {name}");
+            };
+            let offset = writer.as_bytes().len();
+            let identifier = match expected.frame_type {
+                14 => writer.commit().unwrap(),
+                15 => writer
+                    .append_index(fold_from_published_index(decoded))
+                    .unwrap_or_else(|error| panic!("{name}: {error}")),
+                21 => writer
+                    .append_structural_index()
+                    .unwrap_or_else(|error| panic!("{name}: {error}")),
+                other => writer.append(other, expected.content, decoded).unwrap(),
+            };
+            if matches!(expected.frame_type, 15 | 21) {
+                let actual = decode_frame(writer.as_bytes(), offset, 3).unwrap();
+                assert_eq!(actual.content, expected.content, "{name}");
+                assert_eq!(actual.stored_payload, decoded.as_ref(), "{name}");
+                closings += 1;
+            }
+            assert_eq!(&identifier, expected.identifier, "{name}");
+        }
+        assert_eq!(closings, 1, "{name}");
+    }
+}
+
+/// INVARIANT: a segment closed by a structural index and finished with parity, offsets and a
+/// locator reads with every claim true and a locator that names the structural index.
+#[test]
+fn a_finished_structural_segment_reads_without_a_finding() {
+    let reference = vector("P5/structural-index-claims-hold.bin");
+    let header = decode_header(&reference, 0).expect("published header");
+    let read = read_wire(&reference, REGISTRY_THREE);
+    let mut writer = SegmentWriter::new(header.header).expect("write header");
+    for frame in &read.segments[0].frames {
+        let expected = frame.envelope.as_ref().expect("reference envelope");
+        let PayloadState::Verified(decoded) = &frame.payload.state else {
+            panic!("unverified payload");
+        };
+        match expected.frame_type {
+            14 => writer.commit().unwrap(),
+            21 => writer.append_structural_index().unwrap(),
+            other => writer.append(other, expected.content, decoded).unwrap(),
+        };
+    }
+    let finished = writer.finish_indexed().expect("close the segment");
+    let read = read_wire(&finished, REGISTRY_THREE);
+    let segment = &read.segments[0];
+    assert_eq!(segment.closing_findings, [] as [ClosingFinding; 0]);
+    assert_eq!(segment.parity_findings, []);
+    assert!(matches!(
+        segment.indexes.as_slice(),
+        [check] if check.outcome == IndexOutcome::Checked(IndexWireClaims {
+            head_matches: true,
+            root_matches: true,
+            type_runs_match: true,
+        })
+    ));
+}
+
+/// INVARIANT: the structural index belongs to registry version 3, so a writer whose header
+/// declares version 1 refuses it, by either path, and is left unchanged (P2-15).
+#[test]
+fn a_version_1_writer_refuses_a_structural_index() {
+    let mut writer = SegmentWriter::new(Header::default()).unwrap();
+    writer.commit().unwrap();
+    let len = writer.as_bytes().len();
+    let head = *writer.head();
+    assert_eq!(
+        writer.append_structural_index(),
+        Err(IndexWriteError::Append(
+            SegmentWriteError::RegistryVersion { required: 3 }
+        ))
+    );
+    assert_eq!(
+        writer.append(21, &[0x82, 1, 0x58, 0x20], &[]),
+        Err(SegmentWriteError::RegistryVersion { required: 3 })
+    );
+    assert_eq!((writer.as_bytes().len(), *writer.head()), (len, head));
 }

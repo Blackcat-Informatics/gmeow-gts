@@ -12,7 +12,10 @@ use ciborium::value::Value;
 
 use super::{
     encode_header,
-    frame::{encode_plain_frame_with_identifier, FrameError, COMMIT, PARITY},
+    frame::{
+        encode_plain_frame_with_identifier, FrameError, COMMIT, PARITY, STRUCTURAL_INDEX,
+        STRUCTURAL_REGISTRY_VERSION,
+    },
     framing::{nesting_refusal, CBOR_PAYLOAD_TYPES, NESTING_LIMIT},
     range::{Digest, Range, RangeFull},
     Header, HeaderWriteError, HEADER_CONTEXT,
@@ -33,6 +36,11 @@ pub enum SegmentWriteError {
     /// An item of the content record or of a CBOR payload stands deeper than the nesting bound
     /// (P1 6.3a).
     NestingDepth,
+    /// The frame type needs a later registry version than the segment's header declares.
+    RegistryVersion {
+        /// The registry version that holds the frame type.
+        required: u64,
+    },
     /// The segment has too many frames to address.
     RangeFull,
 }
@@ -43,6 +51,12 @@ impl fmt::Display for SegmentWriteError {
             Self::Frame(error) => error.fmt(formatter),
             Self::CommitRequired => formatter.write_str("use commit to append a commit frame"),
             Self::NestingDepth => formatter.write_str("an item nests deeper than 1024"),
+            Self::RegistryVersion { required } => {
+                write!(
+                    formatter,
+                    "the frame type needs a header of registry version {required}"
+                )
+            }
             Self::RangeFull => formatter.write_str("segment range leaf count exceeds uint64"),
         }
     }
@@ -52,7 +66,10 @@ impl Error for SegmentWriteError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Frame(error) => Some(error),
-            Self::CommitRequired | Self::NestingDepth | Self::RangeFull => None,
+            Self::CommitRequired
+            | Self::NestingDepth
+            | Self::RegistryVersion { .. }
+            | Self::RangeFull => None,
         }
     }
 }
@@ -65,6 +82,7 @@ impl Error for SegmentWriteError {
 pub struct SegmentWriter {
     bytes: Vec<u8>,
     header_len: usize,
+    registry_version: u64,
     opener: Digest,
     head: Digest,
     range: Range,
@@ -81,6 +99,7 @@ impl SegmentWriter {
         let head = blake3::derive_key(HEADER_CONTEXT, &bytes);
         Ok(Self {
             header_len: bytes.len(),
+            registry_version: header.registry_version,
             bytes,
             opener: head,
             head,
@@ -146,6 +165,11 @@ impl SegmentWriter {
         content: &[u8],
         payload: &[u8],
     ) -> Result<Digest, SegmentWriteError> {
+        if frame_type == STRUCTURAL_INDEX && self.registry_version < STRUCTURAL_REGISTRY_VERSION {
+            return Err(SegmentWriteError::RegistryVersion {
+                required: STRUCTURAL_REGISTRY_VERSION,
+            });
+        }
         // The content record stands at depth 2 of the envelope; a CBOR payload is a root.
         if nesting_refusal(content, NESTING_LIMIT - 1).is_some()
             || (CBOR_PAYLOAD_TYPES.contains(&frame_type)

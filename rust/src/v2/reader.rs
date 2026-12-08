@@ -389,9 +389,10 @@ impl<'a> WireSegment<'a> {
         let stored_limit = capacity.stored_bytes_per_frame;
         let (registry, identifier) = self.opener.state();
         if let Some(identifier) = identifier {
-            self.closing_findings = check_closing(data, &self.items, &self.frames);
+            let known = registry.min(capacity.registry_version);
+            self.closing_findings = check_closing(data, &self.items, &self.frames, known);
             verifier.boundary()?;
-            match check_prefixes(&identifier, &self.frames, stored_limit, registry) {
+            match check_prefixes(&identifier, &self.frames, stored_limit, registry, known) {
                 Ok((commits, indexes)) => {
                     self.commits = Ok(commits);
                     self.indexes = indexes;
@@ -739,7 +740,7 @@ impl<'a> LinkFields<'a> {
         Self {
             transparent: data[offsets[2]] == 0xf5,
             identity: decoder
-                .frame_identity(None)
+                .frame_identity(None, false)
                 .ok()
                 .map(|fields| fields.encoded),
             stored: stored_identifier(data, offsets[8]),
@@ -1289,7 +1290,7 @@ pub fn read_wire_with_trust<'a>(
         verifier.boundary()?;
         if let Some(identifier) = segment.opener.state().1 {
             segment.verify_signatures(data, &identifier, capacity, &mut verifier)?;
-            segment.finish_authentication(&verifier);
+            segment.finish_authentication(&verifier, capacity.registry_version);
         }
     }
     verifier.boundary()?;

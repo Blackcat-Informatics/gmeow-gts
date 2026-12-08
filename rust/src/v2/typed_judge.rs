@@ -5,7 +5,10 @@
 //! "Shallow findings"). The walks read no state of the file and change nothing: they are judges of
 //! the grammar of one decoded payload.
 
-use super::{HeaderError, MalformedReason};
+use super::{
+    frame::{holds_structural_index, STRUCTURAL_INDEX},
+    HeaderError, MalformedReason,
+};
 
 const BINDINGS: u64 = 6;
 const SUPPRESSION: u64 = 7;
@@ -70,7 +73,8 @@ pub(super) fn typed_failure(
         ROWS..=EMPTY_GRAPHS => walk.rows(frame_type),
         RECIPE | VALUE => walk.entries(),
         PACK => walk.pack(),
-        INDEX => walk.index(),
+        INDEX => walk.index(false),
+        STRUCTURAL_INDEX if holds_structural_index(registry, reader) => walk.index(true),
         _ => return None,
     };
     match walked {
@@ -100,7 +104,7 @@ struct RecordWalk<'a> {
 const fn frame_type_since(code: u64) -> u64 {
     match code {
         17 | 18 => 2,
-        19 | 20 => 3,
+        19..=21 => 3,
         _ => 0,
     }
 }
@@ -653,9 +657,10 @@ impl RecordWalk<'_> {
         self.byte_string(None)
     }
 
-    /// The payload of an index frame (P5 section 4).
-    fn index(&mut self) -> Result<(), WalkStop> {
-        self.record(6)?;
+    /// The payload of an index frame (P5 section 4), or of a structural index, which states no
+    /// `statistics` and no `content_digest` (P5 4.1a).
+    fn index(&mut self, structural: bool) -> Result<(), WalkStop> {
+        self.record(if structural { 4 } else { 6 })?;
         self.each(|walk| {
             walk.record(2)?;
             walk.frame_type()?;
@@ -673,17 +678,21 @@ impl RecordWalk<'_> {
                 Ok(())
             })
         })?;
-        self.record(4)?;
-        for _ in 0..3 {
-            self.uint()?;
+        if !structural {
+            self.record(4)?;
+            for _ in 0..3 {
+                self.uint()?;
+            }
+            self.each(|walk| {
+                walk.record(2)?;
+                walk.uint()?;
+                walk.uint().map(|_| ())
+            })?;
         }
-        self.each(|walk| {
-            walk.record(2)?;
-            walk.uint()?;
-            walk.uint().map(|_| ())
-        })?;
         self.byte_string(Some(32))?;
-        self.optional(|walk| walk.byte_string(Some(32)))?;
+        if !structural {
+            self.optional(|walk| walk.byte_string(Some(32)))?;
+        }
         self.each(|walk| {
             walk.record(3)?;
             walk.byte_string(Some(32))?;

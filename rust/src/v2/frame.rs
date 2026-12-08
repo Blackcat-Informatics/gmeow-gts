@@ -16,6 +16,10 @@ const EXTERNAL: u64 = 12;
 pub(super) const COMMIT: u64 = 14;
 pub(super) const INDEX: u64 = 15;
 pub(super) const PARITY: u64 = 16;
+/// The registry version 3 closing index that claims no fold (P5 4.1a).
+pub(super) const STRUCTURAL_INDEX: u64 = 21;
+/// The registry version that adds the `structural_index` frame type (P2 section 9b).
+pub(super) const STRUCTURAL_REGISTRY_VERSION: u64 = 3;
 const DIGEST_HEAD: [u8; 2] = [0x58, 0x20];
 /// The `storage` element `[stored_plain]`.
 const PLAIN_STORAGE: [u8; 2] = [0x81, 0x01];
@@ -166,6 +170,23 @@ pub(super) fn payload_digest(decoded: &[u8]) -> [u8; 32] {
     blake3::derive_key("gts2 payload", decoded)
 }
 
+/// Whether a reader of `reader` reading a segment of `segment` holds the `structural_index`
+/// frame type: it holds the type at the lower of the two registry versions (P1 2.7).
+pub(super) const fn holds_structural_index(segment: u64, reader: u64) -> bool {
+    segment >= STRUCTURAL_REGISTRY_VERSION && reader >= STRUCTURAL_REGISTRY_VERSION
+}
+
+/// Whether a frame of `frame_type` is a closing index frame at the registry version `known` that
+/// the reader holds for the segment: an `index`, or from registry version 3 a `structural_index`
+/// (P5 4.1a). Such a frame is an accelerator, so no tail, count or coverage includes it.
+pub(super) const fn is_closing_index(frame_type: Option<u64>, known: u64) -> bool {
+    match frame_type {
+        Some(INDEX) => true,
+        Some(STRUCTURAL_INDEX) => known >= STRUCTURAL_REGISTRY_VERSION,
+        _ => false,
+    }
+}
+
 fn valid_decoded_length(frame_type: u64, length: u64) -> bool {
     match frame_type {
         COMMIT | EXTERNAL => length == 0,
@@ -278,6 +299,11 @@ impl<'a> Decoder<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The content record of a `structural_index`: that of an `index` (P5 4.1a).
+    pub(super) fn structural_index_content(&mut self) -> Result<(), HeaderError> {
+        self.frame_content(INDEX)
     }
 
     pub(super) fn frame_content(&mut self, frame_type: u64) -> Result<(), HeaderError> {
@@ -397,16 +423,21 @@ impl<'a> Decoder<'a> {
         Ok(signatures)
     }
 
+    /// Read the identity fields of a frame. `structural` states that the reader holds the
+    /// `structural_index` frame type for the segment, so that the type has its own flags and
+    /// content record; otherwise the type is unknown and its content stays opaque.
     pub(super) fn frame_identity(
         &mut self,
         newer: Option<bool>,
+        structural: bool,
     ) -> Result<Identity<'a>, HeaderError> {
         let start = self.offset;
         let frame_type = match newer {
             Some(newer) => self.registry_code(PARITY, newer)?,
             None => self.uint()?,
         };
-        let check_flags = newer.is_some() && frame_type <= PARITY;
+        let structural = structural && frame_type == STRUCTURAL_INDEX;
+        let check_flags = newer.is_some() && (frame_type <= PARITY || structural);
         let error = self.error(MalformedReason::ForbiddenCombination);
         let critical = self.boolean()?;
         if check_flags && critical != (frame_type < COMMIT) {
@@ -418,7 +449,11 @@ impl<'a> Decoder<'a> {
             return Err(error);
         }
         let content_start = self.offset;
-        self.frame_content(frame_type)?;
+        if structural {
+            self.structural_index_content()?;
+        } else {
+            self.frame_content(frame_type)?;
+        }
         let content = &self.bytes[content_start..self.offset];
         let length_offset = self.offset;
         let decoded_length = self.uint()?;
@@ -463,6 +498,16 @@ pub fn decode_frame(
     registry_version: u64,
 ) -> Result<Frame<'_>, FrameError> {
     decode_frame_for_reader(data, offset, registry_version, REGISTRY_VERSION)
+}
+
+/// Decode a frame that a writer holds in a segment of `registry_version`, which the writer
+/// reads at that version.
+pub(super) fn decode_written_frame(
+    data: &[u8],
+    offset: usize,
+    registry_version: u64,
+) -> Result<Frame<'_>, FrameError> {
+    decode_frame_for_reader(data, offset, registry_version, registry_version)
 }
 
 pub(super) fn decode_frame_for_reader(
@@ -532,7 +577,10 @@ fn decode_envelope(
         decoded_length,
         payload_digest,
         encoded: identity_fields,
-    } = decoder.frame_identity(Some(newer))?;
+    } = decoder.frame_identity(
+        Some(newer),
+        holds_structural_index(registry_version, reader_version),
+    )?;
 
     let error = decoder.error(MalformedReason::ForbiddenCombination);
     if parity_only && (frame_type != PARITY || !decoder.starts_with(&PLAIN_STORAGE)) {
@@ -572,10 +620,11 @@ fn decode_envelope(
     ))
 }
 
-/// Write a registry 1 frame with plain storage and no signatures.
+/// Write a frame with plain storage and no signatures.
 ///
 /// Supply the deterministic encoding of the content record and decoded bytes
-/// that satisfy the rules of the selected frame type.
+/// that satisfy the rules of the selected frame type. The frame types are those
+/// of registry version 1 and the `structural_index` of registry version 3.
 ///
 /// # Errors
 ///
@@ -603,7 +652,7 @@ pub(super) fn encode_plain_frame_with_identifier(
     payload: &[u8],
 ) -> Result<(Vec<u8>, [u8; 32]), FrameError> {
     let mut encoded = vec![0x8b, 0x02];
-    if !(1..=PARITY).contains(&frame_type) {
+    if !(1..=PARITY).contains(&frame_type) && frame_type != STRUCTURAL_INDEX {
         return Err(FrameError {
             reason: MalformedReason::UnregisteredValue,
             offset: encoded.len(),
@@ -614,12 +663,15 @@ pub(super) fn encode_plain_frame_with_identifier(
     encoded.push(if frame_type == PARITY { 0xf5 } else { 0xf4 });
     let offset = encoded.len();
     let mut decoder = Decoder::new(content, 0);
-    decoder
-        .frame_content(frame_type)
-        .map_err(|error| FrameError {
-            reason: error.reason,
-            offset: offset + error.offset,
-        })?;
+    if frame_type == STRUCTURAL_INDEX {
+        decoder.structural_index_content()
+    } else {
+        decoder.frame_content(frame_type)
+    }
+    .map_err(|error| FrameError {
+        reason: error.reason,
+        offset: offset + error.offset,
+    })?;
     if decoder.offset != content.len() {
         return Err(FrameError {
             reason: MalformedReason::WrongLength,
