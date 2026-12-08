@@ -153,13 +153,14 @@ def _registry_code(
     return code
 
 
-def _is_index_accelerator(frame_type: int | None, envelope: object) -> bool:
-    """Return whether a frame is an index accelerator (P5 4.1, 4.1a).
+def _is_index_accelerator(frame_type: int | None, registry_version: int) -> bool:
+    """Return whether a frame is an index accelerator at a registry version (P5 4.1a).
 
-    An `index` frame is one. A `structural_index` frame is one only when this reader
-    decoded its envelope, which happens only at registry version 3 or later.
+    An `index` frame is one at every version. A `structural_index` frame is one only at
+    registry version 3 or later; a reader of an earlier version does not know the type.
+    `registry_version` is the version the segment is read at (P1 2.7).
     """
-    return frame_type == 15 or (frame_type == 21 and isinstance(envelope, Frame))
+    return frame_type == 15 or (registry_version >= 3 and frame_type == 21)
 
 
 def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:

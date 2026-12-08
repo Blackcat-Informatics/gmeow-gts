@@ -486,9 +486,7 @@ def _commits(
             history.append(identifier)
             # An index is an accelerator, and from registry version 3 so is a
             # structural index (P5 4.1, 4.1a); neither belongs to the uncommitted tail.
-            accelerator = _is_index_accelerator(
-                wire_frame.frame_type, wire_frame.envelope
-            )
+            accelerator = _is_index_accelerator(wire_frame.frame_type, registry)
             if position != last_commit and not accelerator:
                 if not tail_count:
                     tail_start = position
@@ -2505,7 +2503,9 @@ def _fold_file(
                     frame.transparent,
                     frame.detached,
                     frame.position in valid_commits,
-                    _is_index_accelerator(frame.frame_type, frame.envelope),
+                    _is_index_accelerator(
+                        frame.frame_type, min(segment_version, registry_version)
+                    ),
                 ),
                 checked,
             )

@@ -14,6 +14,7 @@ from blake3 import blake3
 from .content import ContentCapacity, ContentRead, _read_content_raising
 from .frame import _is_index_accelerator
 from .read_encoding import encode_file
+from .reader import _segment_registry
 from .signatures import HeldKey
 from .typed_file import file_result
 
@@ -425,7 +426,9 @@ def _counted_positions(read: ContentRead) -> tuple[tuple[int, ...], ...]:
         for frame in segment.frames:
             if frame.transparent or frame.link.effective_identifier is None:
                 continue
-            if not _is_index_accelerator(frame.frame_type, frame.envelope):
+            if not _is_index_accelerator(
+                frame.frame_type, _segment_registry(segment, read.wire.reader_registry)
+            ):
                 counted.append(ordinary_position)
             ordinary_position += 1
         result.append(tuple(counted))

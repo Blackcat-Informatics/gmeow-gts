@@ -147,6 +147,14 @@ def _read_signatures(
         return ()
 
 
+def _segment_registry(segment: WireSegment, reader_registry: int) -> int:
+    """Return the version a segment is read at: the lower of the opener and reader."""
+    opener = segment.opener.value
+    if isinstance(opener, WireError):
+        return reader_registry
+    return min(opener.header.registry_version, reader_registry)
+
+
 @dataclass(frozen=True, slots=True)
 class WireSegment:
     """Items of a segment and the results of the wire-level checks."""
@@ -422,10 +430,22 @@ class _Segment:
         self._save_frame(frame)
 
     def finish(
-        self, data: bytes, end: int, failure: _Boundary | None = None
+        self,
+        data: bytes,
+        end: int,
+        registry_version: int,
+        failure: _Boundary | None = None,
     ) -> WireSegment:
+        opened = self.opener.value
+        registry = (
+            registry_version
+            if isinstance(opened, WireError)
+            else min(opened.header.registry_version, registry_version)
+        )
         closing = (
-            () if self.head is None else tuple(check_closing_items(data, self.items))
+            ()
+            if self.head is None
+            else tuple(check_closing_items(data, self.items, registry))
         )
         return WireSegment(
             self.opener,
@@ -1139,7 +1159,7 @@ def _read_segments(
         if boundary.failure == "nesting_depth":
             # P1 6.3a stop rule: no scan, no later item; a pending frame has no witness.
             segment.settle_witness(kept=False)
-            record_segment(segment.finish(data, previous.end))
+            record_segment(segment.finish(data, previous.end, registry_version))
             depth_refusal = boundary.end
             break
         item = None
@@ -1310,7 +1330,7 @@ def _read_segments(
                         segment.items.append(DamagedRegion(failure.offset, failure.end))
                     else:
                         end = failure.offset
-                record_segment(segment.finish(data, end, failure))
+                record_segment(segment.finish(data, end, registry_version, failure))
                 segment = _Segment(
                     _scanned_opener(recovered), data, budget, parity_recovery
                 )
@@ -1327,10 +1347,12 @@ def _read_segments(
 
         segment.settle_witness(kept=True)
         if boundary.failure is not None:
-            record_segment(segment.finish(data, boundary.offset, boundary))
+            record_segment(
+                segment.finish(data, boundary.offset, registry_version, boundary)
+            )
             break
         if opener is not None:
-            record_segment(segment.finish(data, boundary.offset))
+            record_segment(segment.finish(data, boundary.offset, registry_version))
             segment = _Segment(opener, data, budget, parity_recovery)
         elif item is not None:
             segment.items.append(item)
@@ -1340,7 +1362,7 @@ def _read_segments(
         previous = boundary
     else:
         segment.settle_witness(kept=True)
-        record_segment(segment.finish(data, previous.end))
+        record_segment(segment.finish(data, previous.end, registry_version))
     if cursors is not None:
         cursors.before(cursors.ends[-1] + 1, budget)
     repaired = None

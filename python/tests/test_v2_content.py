@@ -27,7 +27,7 @@ from gts.v2.frame import (
 from gts.v2.header import Header, Lineage, decode_header
 from gts.v2.index import check_index_payload
 from gts.v2.index_claims import IndexStatistics
-from gts.v2.items import encode_locator, encode_offsets
+from gts.v2.items import check_closing_items, encode_locator, encode_offsets
 from gts.v2.parity_write import _place_parity
 from gts.v2.range import RangeAccumulator
 from gts.v2.read_encoding import encode_file
@@ -296,7 +296,12 @@ def test_a_signature_on_a_frame_other_than_the_commit_makes_storage_differ() -> 
             signed = True
         items.append(stored)
     assert signed
-    placed, index = _place_parity(items, segment.opener.value.identifier, closing)
+    placed, index = _place_parity(
+        items,
+        segment.opener.value.identifier,
+        closing,
+        segment.opener.value.header.registry_version,
+    )
     offsets = encode_offsets([len(item) for item in placed])
     locator = encode_locator(sum(map(len, placed[index:])) + len(offsets))
     rewritten = b"".join([*placed, offsets, locator])
@@ -1134,3 +1139,20 @@ def test_structural_index_carrying_statistics_is_malformed() -> None:
     writer.append(21, [1, writer.head], payload)
     result = read_content(writer.to_bytes(), registry_version=3)
     assert any(f.code == "malformed_value" for f in result.findings)
+
+
+def test_structural_locator_names_a_closing_index_only_at_registry_three() -> None:
+    # P5 4.1a and P5-20: the locator of a segment closed by a structural index is
+    # checked at registry version 3; a reader of version 2 does not know the frame.
+    vectors = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P5"
+    raw = (vectors / "structural-index-claims-hold.bin").read_bytes()
+    segment = read_wire(
+        raw,
+        items_per_read=ContentCapacity().items_per_read,
+        stored_bytes_per_frame=ContentCapacity().stored_bytes_per_frame,
+        decoded_bytes_per_frame=ContentCapacity().decoded_bytes_per_frame,
+        decoded_bytes_per_read=ContentCapacity().decoded_bytes_per_read,
+    ).segments[0]
+    items = segment.items
+    assert check_closing_items(raw, items, 3) == []
+    assert [f.reason for f in check_closing_items(raw, items, 2)] == ["index_locator"]
