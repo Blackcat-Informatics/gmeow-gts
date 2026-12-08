@@ -23,6 +23,7 @@ class AuthenticationFrame:
     transparent: bool = False
     detached: bool = False
     valid_commit: bool = False
+    accelerator: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +132,7 @@ class SegmentAuthenticator:
             )
             if authenticated:
                 authenticated_positions.add(frame.position)
-            if frame.frame_type != 15:
+            if not frame.accelerator:
                 counted += 1
                 authenticated_frames += authenticated
         authenticity: Authenticity = "unauthenticated"

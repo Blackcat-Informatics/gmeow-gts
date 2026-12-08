@@ -72,7 +72,13 @@ from .fold_labelling import (
     RefusalReason,
     folded_size,
 )
-from .frame import Frame, FrameError, Signature, _frame_field_offsets
+from .frame import (
+    Frame,
+    FrameError,
+    Signature,
+    _frame_field_offsets,
+    _is_index_accelerator,
+)
 from .framing import NESTING_LIMIT
 from .graph import GraphContent, GraphFold, GraphFrame
 from .index import ClosingIndex, IndexPayload, check_index_payload, check_prefix_claims
@@ -480,8 +486,8 @@ def _commits(
             history.append(identifier)
             # An index is an accelerator, and from registry version 3 so is a
             # structural index (P5 4.1, 4.1a); neither belongs to the uncommitted tail.
-            accelerator = wire_frame.frame_type == 15 or (
-                registry >= 3 and wire_frame.frame_type == _STRUCTURAL_FRAME
+            accelerator = _is_index_accelerator(
+                wire_frame.frame_type, wire_frame.envelope
             )
             if position != last_commit and not accelerator:
                 if not tail_count:
@@ -2499,6 +2505,7 @@ def _fold_file(
                     frame.transparent,
                     frame.detached,
                     frame.position in valid_commits,
+                    _is_index_accelerator(frame.frame_type, frame.envelope),
                 ),
                 checked,
             )
