@@ -114,9 +114,9 @@ A case states every further input of its read or judgement:
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is. There are 6,341 such files.
+A file of at most 1 MiB stands here as it is. There are 6,351 such files.
 
-Another 57 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
+Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
 [PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.
 
 The release archive supplies 31 files totaling 875,159,317 bytes. [ABSENT.md](ABSENT.md) lists their sizes,
