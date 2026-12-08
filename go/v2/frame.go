@@ -35,18 +35,21 @@ const (
 // Frame holds envelope observations and the independent link and payload checks.
 // A nil StoredMatches means the stored check was unavailable or did not apply.
 type Frame struct {
-	Findings      []Finding
-	Type          uint64 // The typed uint value, or zero if the field is ill typed.
-	Critical      bool
-	Transparent   bool
-	Content       []byte
-	DecodedLength uint64
-	StoredID      *Digest
-	ComputedID    *Digest
-	EffectiveID   *Digest
-	Link          Link
-	StoredMatches *bool
-	Payload       Payload
+	typeKnown, flagsKnown bool
+	codecSubject          uint64
+	wireKeyIndex          *uint64
+	Findings              []Finding
+	Type                  uint64 // The typed uint value, or zero if the field is ill typed.
+	Critical              bool
+	Transparent           bool
+	Content               []byte
+	DecodedLength         uint64
+	StoredID              *Digest
+	ComputedID            *Digest
+	EffectiveID           *Digest
+	Link                  Link
+	StoredMatches         *bool
+	Payload               Payload
 	// Signatures holds the result of each signature of the frame, in envelope
 	// order. It is empty when the frame is transparent, has no effective
 	// identifier, or its signatures element is outside the grammar or the capacity.
@@ -83,80 +86,118 @@ type PayloadFailure struct {
 
 type frameFields struct {
 	Frame
-	identity       []byte
-	storage        storage
-	payloadDigest  []byte
-	storedPayload  []byte
-	encodedPayload []byte
-	signaturesSize int
+	streamingIDs                            []computedID
+	identity                                []byte
+	storage                                 storage
+	payloadDigest                           []byte
+	storedPayload                           []byte
+	encodedPayload                          []byte
+	contentSize, storedSize, signaturesSize uint64
 	// signaturesTyped is true when the signatures element is inside the grammar.
 	signaturesTyped bool
 	payloadTyped    bool
 	framingFailed   bool
 }
 
-func decodeFrame(item []byte, newer bool, signatureLimit uint64) frameFields {
-	var f frameFields
-	values := itemValues{remaining: item[2:]}
-	var fields [10][]byte
-	for i := range fields {
-		fields[i] = values.next()
-	}
+type identityReasons struct {
+	kind, critical, transparent, content, length, digest Reason
+}
 
-	var typeReason, criticalReason, transparentReason, lengthReason Reason
-	f.Type, typeReason = uintValue(fields[0])
-	if typeReason != "" {
+// readIdentity consumes the six fields in the P1 frame identifier preimage.
+// Later registry and envelope rules do not change whether that preimage exists.
+func (f *frameFields) readIdentity(v *itemValues) identityReasons {
+	start := v.remaining
+	var r identityReasons
+	f.Type, r.kind = uintValue(v.next())
+	if r.kind != "" {
 		f.Type = 0
 	}
-	f.Critical, criticalReason = boolValue(fields[1])
-	f.Transparent, transparentReason = boolValue(fields[2])
-	f.Content = fields[3]
-	contentReason := checkContent(f.Type, f.Content)
-	f.DecodedLength, lengthReason = uintValue(fields[4])
-	f.payloadDigest, _ = byteValue(fields[5], 32)
-	digestReason := checkDigest(fields[5])
-
-	if firstReason(typeReason, criticalReason, transparentReason, contentReason, lengthReason, digestReason) == "" {
-		f.identity = item[2 : len(item)-len(fields[6])-len(fields[7])-len(fields[8])-len(fields[9])]
+	f.Critical, r.critical = boolValue(v.next())
+	f.Transparent, r.transparent = boolValue(v.next())
+	f.typeKnown, f.flagsKnown = r.kind == "", r.critical == "" && r.transparent == ""
+	f.Content = v.next()
+	f.contentSize = uint64(len(f.Content))
+	r.content = checkContent(f.Type, f.Content)
+	f.DecodedLength, r.length = uintValue(v.next())
+	f.payloadDigest, r.digest = byteValue(v.next(), 32)
+	if firstReason(r.kind, r.critical, r.transparent, r.content, r.length, r.digest) == "" {
+		f.identity = start[:len(start)-len(v.remaining)]
 	}
-	if typeReason == "" && (f.Type == 0 || (!newer && f.Type > parityType)) {
-		typeReason = UnregisteredValue
+	return r
+}
+
+func decodeFrame(item []byte, segment, reader, signatureLimit uint64) frameFields {
+	var f frameFields
+	v := itemValues{remaining: item[2:]}
+	r := f.readIdentity(&v)
+	var storageReason, payloadReason Reason
+	f.storage, storageReason = decodeStorage(v.next(), segment > 1)
+	f.storedPlain = storageReason == "" && f.storage.tag == 1
+	f.encodedPayload = v.next()
+	f.storedPayload, payloadReason = byteValue(f.encodedPayload, -1)
+	f.storedSize = uint64(len(f.storedPayload))
+	identifier := v.next()
+	f.StoredID = storedID(identifier)
+	signatures := v.remaining
+	f.signaturesSize = uint64(len(signatures))
+	list := signatureList{newer: segment > 1}
+	f.records = list.decode(signatures, !f.Transparent && f.signaturesSize <= signatureLimit)
+	f.completeEnvelope(segment, reader, signatures[0] != 0x80, list.sawUnassigned, frameReasons{
+		r.kind, r.critical, r.transparent, r.content, r.length,
+		r.digest, storageReason, payloadReason, checkDigest(identifier), list.verdict(),
+	})
+	return f
+}
+
+type frameReasons struct {
+	kind, critical, transparent, content, length, digest, storage, payload, id, signatures Reason
+}
+
+func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sawUnassigned bool, r frameReasons) {
+	newer := segment > 1
+	f.codecSubject = f.storage.codec
+	if f.storage.tag > 2 {
+		f.codecSubject = f.storage.tag
+	}
+	if r.kind == "" && (f.Type == 0 || (!newer && f.Type > parityType)) {
+		r.kind = UnregisteredValue
 	}
 	if f.Type > 0 && f.Type <= parityType {
-		if criticalReason == "" && f.Critical != (f.Type < commitType) {
-			criticalReason = ForbiddenCombination
+		if r.critical == "" && f.Critical != (f.Type < commitType) {
+			r.critical = ForbiddenCombination
 		}
-		if transparentReason == "" && f.Transparent != (f.Type == parityType) {
-			transparentReason = ForbiddenCombination
+		if r.transparent == "" && f.Transparent != (f.Type == parityType) {
+			r.transparent = ForbiddenCombination
 		}
 	}
-	var storageReason, payloadReason Reason
-	f.storage, storageReason = decodeStorage(fields[6], newer)
-	f.storedPlain = storageReason == "" && f.storage.tag == 1
-	f.encodedPayload = fields[7]
-	f.storedPayload, payloadReason = byteValue(fields[7], -1)
-	f.payloadTyped = firstReason(lengthReason, digestReason, storageReason, payloadReason) == ""
-	if storageReason == "" && ((f.storage.tag == 2 && f.DecodedLength == 0 && lengthReason == "") ||
+	f.payloadTyped = firstReason(r.length, r.digest, r.storage, r.payload) == ""
+	if r.storage == "" && ((f.storage.tag == 2 && f.DecodedLength == 0 && r.length == "") ||
 		(f.Type == parityType && f.storage.tag != 1)) {
-		storageReason = ForbiddenCombination
+		r.storage = ForbiddenCombination
 	}
-
-	f.StoredID = storedID(fields[8])
-	identifierReason := checkDigest(fields[8])
-	f.signaturesSize = len(fields[9])
-	records, signatureReason := decodeSignatures(fields[9], newer, !f.Transparent && uint64(f.signaturesSize) <= signatureLimit)
-	f.records = records
-	f.signaturesTyped = signatureReason == ""
-	if signatureReason == "" && f.Type == parityType && fields[9][0] != 0x80 {
-		signatureReason = ForbiddenCombination
+	f.signaturesTyped = r.signatures == ""
+	if r.signatures == "" && f.Type == parityType && hasSignatures {
+		r.signatures = ForbiddenCombination
 	}
-	f.Malformed = firstReason(typeReason, criticalReason, transparentReason, contentReason, lengthReason,
-		digestReason, storageReason, payloadReason, identifierReason, signatureReason)
-	f.framingFailed = f.Malformed != ""
+	tailReason := firstReason(r.content, r.length, r.digest, r.storage, r.payload, r.id)
+	f.framingFailed = firstReason(r.kind, r.critical, r.transparent, tailReason, r.signatures) != ""
+	if segment <= reader && sawUnassigned {
+		r.signatures = UnregisteredValue
+		f.signaturesTyped = false
+		f.records = nil
+	}
+	if newer && reader >= 2 && (f.Type == keysType || f.Type == sealedType) {
+		if r.critical == "" && f.Critical != (f.Type == sealedType) {
+			r.critical = ForbiddenCombination
+		}
+		if r.transparent == "" && f.Transparent {
+			r.transparent = ForbiddenCombination
+		}
+	}
+	f.Malformed = firstReason(r.kind, r.critical, r.transparent, tailReason, r.signatures)
 	if f.Malformed == "" {
 		f.Malformed = checkPayloadLength(f.Type, f.DecodedLength)
 	}
-	return f
 }
 
 func checkPayloadLength(frameType, length uint64) Reason {
@@ -212,6 +253,11 @@ func byteChunks(item []byte) func(func([]byte) bool) {
 }
 
 func (f *frameFields) computeID(pred Digest) *Digest {
+	for i := range f.streamingIDs {
+		if f.streamingIDs[i].predecessor == pred {
+			return &f.streamingIDs[i].id
+		}
+	}
 	if f.identity == nil {
 		return nil
 	}
@@ -245,60 +291,28 @@ func (f *frameFields) checkLink(pred Digest, witness *frameFields) {
 	}
 }
 
+// tryHealing tests a complete immediate successor against the pending frame's
+// computed identifier. P1 §5.2 permits a witness with later envelope violations.
+func (f *frameFields) tryHealing(item []byte) {
+	if len(item) < 2 || item[0] != 0x8b || item[1] != 2 {
+		return
+	}
+	v := itemValues{remaining: item[2:]}
+	var witness frameFields
+	witness.readIdentity(&v)
+	if witness.identity == nil {
+		return
+	}
+	v.next() // storage
+	v.next() // stored payload
+	id := storedID(v.next())
+	if id != nil && frameID(*f.ComputedID, witness.identity) == *id {
+		f.Link, f.EffectiveID = Healed, f.ComputedID
+	}
+}
+
 func checkContent(frameType uint64, item []byte) Reason {
-	switch frameType {
-	case 1:
-		return checkRecord(item, checkUint, checkRuns, checkUint, checkUint)
-	case 2, 3, 4, 13:
-		return checkRecord(item, checkUint, checkUint)
-	case 5, 6, 7:
-		return checkRecord(item, checkUint)
-	case 8:
-		return checkRecord(item, checkDigest)
-	case 9:
-		return checkRecord(item, checkDigest, checkTextOption)
-	case 10:
-		return checkRecord(item, checkDigest, checkUint, checkTextOption, checkUint)
-	case 11:
-		return checkRecord(item, checkDigest, checkUint, checkUint)
-	case 12:
-		return checkRecord(item, checkQualifiedName, checkUint, checkTextOption)
-	case commitType, 15:
-		return checkRecord(item, checkUint, checkDigest)
-	case parityType:
-		return checkRecord(item, checkUint, checkUint, checkUint, checkDigest, checkDigest)
-	default:
-		return grammar(item)
-	}
-}
-
-func checkRuns(item []byte) Reason {
-	h, reason := typedHead(item, 4)
-	if reason != "" {
-		return reason
-	}
-	values := itemValues{remaining: item[h.end:]}
-	for len(values.remaining) != 0 {
-		if reason := checkRecord(values.next(), checkUint, checkUint); reason != "" {
-			return reason
-		}
-	}
-	return ""
-}
-
-func checkQualifiedName(item []byte) Reason {
-	fields, reason := array(item, 2)
-	if reason != "" {
-		return reason
-	}
-	code, reason := uintValue(fields.next())
-	if reason != "" {
-		return reason
-	}
-	length := -1
-	if code == 1 {
-		length = 32
-	}
-	_, reason = byteValue(fields.next(), length)
-	return reason
+	shape := shapeOf(frameType)
+	shape.feed(item)
+	return shape.verdict()
 }

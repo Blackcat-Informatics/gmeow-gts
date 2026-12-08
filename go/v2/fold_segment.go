@@ -64,28 +64,13 @@ type segmentContent struct {
 	registry        uint64
 	// foldedRecords are the positions of the record frames that the fold applies.
 	foldedRecords map[int]struct{}
-	graphFold     *graphContent
 }
 
 // frameAt is the item at a position with the frame that the fold reads there: the
 // frame of the item, or the inner frame of an opened sealed frame (P8 section 6.7).
 type frameAt struct {
 	position int
-	item     Item
 	frame    *Frame
-	// inner is true when frame is the inner frame of an opened sealed frame.
-	inner bool
-}
-
-// kind is the frame type of the envelope, when element 1 is a uint; that of an inner
-// frame is its own.
-func (b *resultBuild) kindOf(f frameAt) (uint64, bool) {
-	if f.inner {
-		return f.frame.Type, true
-	}
-	values := itemValues{remaining: b.wire.data[f.item.Offset:f.item.End][2:]}
-	value, reason := uintValue(values.next())
-	return value, reason == ""
 }
 
 // envelopeHolds reports whether the envelope of the frame passes its grammar: the
@@ -96,18 +81,6 @@ func envelopeHolds(f *Frame) bool { return f.Malformed == "" || f.Malformed == C
 func payloadRefused(f *Frame) bool {
 	return f.Payload.State == Unchecked &&
 		(f.Payload.Reason == StoredSize || f.Payload.Reason == DecodedSize || f.Payload.Reason == TotalDecoded || f.Payload.Reason == NestingDepth)
-}
-
-// rawCritical is the critical flag of a frame whose envelope is judged from its
-// bytes: present only when both flags are one-byte booleans.
-func (b *resultBuild) rawCritical(item Item) (critical, ok bool) {
-	values := itemValues{remaining: b.wire.data[item.Offset:item.End][2:]}
-	values.next()
-	first, second := values.next(), values.next()
-	if len(first) == 1 && len(second) == 1 && (first[0] == 0xf4 || first[0] == 0xf5) && (second[0] == 0xf4 || second[0] == 0xf5) {
-		return first[0] == 0xf5, true
-	}
-	return false, false
 }
 
 // blocksStatePrefix reports whether a frame ends the prefix of a segment that can name
@@ -152,17 +125,29 @@ func (b *resultBuild) recordContentError(failure *contentFailure, ordinal, posit
 	return false
 }
 
-// segmentFrames lists the frames of a readable segment in position order, as the wire
-// walk read them.
-func (b *resultBuild) segmentFrames(ordinal int) []frameAt {
-	s := b.wire.Segments[ordinal]
-	var out []frameAt
-	for position, item := range s.Items {
-		if item.Frame != nil {
-			out = append(out, frameAt{position: position, item: item, frame: item.Frame})
-		}
+// segmentFold holds the R11/R12 state that one decided frame passes to the next.
+type segmentFold struct {
+	build                *resultBuild
+	segment              *Segment
+	ordinal              int
+	lastCommit, docDoubt int
+	graph                *graphContent
+	out                  *segmentContent
+	findings             *[]contentFinding
+	opened               *sealedOpening
+	table                *segmentKeyTable
+	counted              uint64
+	hiddenBefore         idBound
+	stopped              bool
+	stoppedAt            int
+	sealedSegment        bool
+}
+
+func newSegmentContent(registry uint64) *segmentContent {
+	return &segmentContent{
+		firstIneligible: -1, opaque: make(map[int]struct{}), reasons: make(map[int]OpaqueReason),
+		registry: registry, foldedRecords: make(map[int]struct{}),
 	}
-	return out
 }
 
 // readSegmentContent folds the frames of segment ordinal in item order. lastCommit is
@@ -170,12 +155,8 @@ func (b *resultBuild) segmentFrames(ordinal int) []frameAt {
 func (b *resultBuild) readSegmentContent(ordinal int, formed *formedBudget, lastCommit int, findings *[]contentFinding) (*segmentContent, error) {
 	s := &b.wire.Segments[ordinal]
 	registry := s.Opener.Registry
-	storedLimit := b.capacity.StoredBytesPerFrame
 	graph := newGraphContent(formed, registry)
-	out := &segmentContent{
-		firstIneligible: -1, opaque: make(map[int]struct{}), reasons: make(map[int]OpaqueReason),
-		registry: registry, foldedRecords: make(map[int]struct{}), graphFold: graph,
-	}
+	out := newSegmentContent(registry)
 	docDoubt := len(s.Items)
 	for position, item := range s.Items {
 		if item.Kind == OpaqueItem || item.Kind == DamagedRegion {
@@ -183,13 +164,8 @@ func (b *resultBuild) readSegmentContent(ordinal int, formed *formedBudget, last
 			break
 		}
 	}
-	applies := make(map[int]reasonSet)
-	stopped, hiddenBefore := false, idBound{}
-	stoppedAt := -1
 	opened := newSealedOpening()
 	s.opening = opened
-	table := s.keyTable(b.registry)
-	var counted uint64
 	// P8-28: a segment that holds a keys or sealed frame has no index frame. The header's
 	// canonical is then a finding at position 0; each index frame is a malformed_value of
 	// forbidden_combination and is opaque with malformed.
@@ -197,262 +173,270 @@ func (b *resultBuild) readSegmentContent(ordinal int, formed *formedBudget, last
 	if sealedSegment && s.Opener.Canonical != 0 {
 		*findings = append(*findings, b.frameFinding(ordinal, 0, FindingMalformedValue, ReasonForbiddenCombination))
 	}
-	// The keys and sealed frame types are codes of registry version 2: a reader of an older
-	// version does not know them (P2 section 7).
-	sealedKnown := registry >= 2 && b.registry >= 2
-	for _, wireFrame := range b.segmentFrames(ordinal) {
-		if !b.work.boundary() {
-			return nil, b.work.stopped
-		}
-		frameOrdinal := counted
-		wire := wireFrame.frame
-		if !wire.Transparent && wire.EffectiveID != nil {
-			counted++
-		}
-		if sealedKnown && !stopped {
-			switch wire.Type {
-			case keysType:
-				previous := len(table.entries)
-				table.apply(*s, wireFrame.position)
-				opened.applied[wireFrame.position] = len(table.entries) > previous
-				for _, issue := range wire.RecipientIssues {
-					s.reportSealed(wireFrame.position, Finding{Code: FindingMalformedValue, Reason: reasonCode(issue.Reason)}, true)
-				}
-			case sealedType:
-				outcome := s.openFrame(wireFrame.position, frameOrdinal, table, b.keys.sealing, b.payloads, b.failedOpenings, b.work)
-				if b.work.stopped != nil {
-					return nil, b.work.stopped
-				}
-				opened.record(s, wireFrame.position, outcome)
-			}
-		}
-		// An opened sealed frame is folded as its inner frame at its position (P8 section 6.7).
-		listed := wireFrame
-		if inner := opened.inner[wireFrame.position]; inner != nil {
-			listed.frame, listed.inner = inner, true
-		}
-		position, f := listed.position, listed.frame
-		kind, hasKind := b.kindOf(listed)
-		holds := envelopeHolds(f)
-		if !holds {
-			set := applies[position]
-			set.add(OpaqueMalformed)
-			applies[position] = set
-		}
-		note := func(reason OpaqueReason) {
-			set := applies[position]
-			set.add(reason)
-			applies[position] = set
-		}
-		previousCutoff := hiddenBefore
-		if f.Link == Broken && !f.Transparent {
-			hiddenBefore = graph.next
-		}
-		stoppedOrdinary := stopped && !f.Transparent && kind != lastRegisteredFrame
-		if out.firstIneligible < 0 && (stoppedOrdinary || blocksStatePrefix(f, kind)) {
-			out.firstIneligible = position
-		}
-		decoded, hasDecoded := f.Payload.Decoded, holds && f.Link != Broken && f.Payload.State == Verified
-		if hasKind && kind == lastRegisteredFrame {
-			if b.futureGeometry(ordinal, position) {
-				out.opaque[position] = struct{}{}
-				note(OpaqueUnknownFrameType)
-				if !stopped && decoded != nil && hasDecoded {
-					*findings = append(*findings, b.unknownFrameType(ordinal, position))
-				}
-			}
-			continue
-		}
-		out.opaque[position] = struct{}{}
-		if !hasKind || kind == 0 {
-			note(OpaqueMalformed)
-			continue
-		}
-		switch {
-		case kind == commitType:
-			if hasDecoded && !stopped {
-				delete(out.opaque, position)
-			}
-			continue
-		case kind == indexType && sealedSegment:
-			*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, ReasonForbiddenCombination))
-			note(OpaqueMalformed)
-			continue
-		case kind == indexType:
-			b.indexFrame(ordinal, position, decoded, hasDecoded, registry, stopped, out, note, findings)
-			continue
-		case sealedKnown && kind == keysType:
-			if opened.applied[position] {
-				delete(out.opaque, position)
-			} else {
-				note(OpaqueMalformed)
-			}
-			continue
-		case sealedKnown && kind == sealedType:
-			// A sealed frame that did not open stays opaque (P8 sections 7.2 and 3.6). An
-			// admitted member index gives the fold nothing; its layout is judged after the
-			// fold (P8 section 8.3), which keeps it opaque when it is refused.
-			if member, resolved := opened.members[position]; resolved && member != nil {
-				delete(out.opaque, position)
-			}
-			if reason, refused := opened.reasons[position]; refused {
-				note(reason)
-				if reason == OpaqueUnsupportedCritical && !stopped {
-					stopped = true
-					stoppedAt = position
-				}
-			}
-			continue
-		case (kind == 19 || kind == 20) && min(registry, b.registry) >= 3:
-			if hasDecoded && !stopped {
-				if reason := checkExtensionFrame(f, kind); reason != "" {
-					note(OpaqueMalformed)
-					*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(reason)))
-				} else {
-					delete(out.opaque, position)
-				}
-			}
-			continue
-		case kind > lastRegisteredFrame:
-			critical, known := f.Critical, holds
-			if !holds {
-				critical, known = b.rawCritical(listed.item)
-			}
-			switch {
-			case registry > 1 && known && critical:
-				*findings = append(*findings, b.frameFinding(ordinal, position, FindingUnsupportedCritical, 0))
-				note(OpaqueUnsupportedCritical)
-				stopped = true
-				if stoppedAt < 0 {
-					stoppedAt = position
-				}
-			default:
-				note(OpaqueUnknownFrameType)
-				if registry > 1 && known && !critical {
-					*findings = append(*findings, b.unknownFrameType(ordinal, position))
-				}
-			}
-			continue
-		case stopped:
-			continue
-		}
-		if kind <= 5 {
-			var content []byte
-			if uint64(len(f.Content)) <= storedLimit {
-				content = f.Content
-			}
-			graphFrame := graph.read(kind, content, decoded, hasDecoded)
-			if graphFrame.failure != nil {
-				stopped = b.recordContentError(graphFrame.failure, ordinal, position, findings)
-				note(graphFrame.failure.opaqueReason())
-				if stopped && stoppedAt < 0 {
-					stoppedAt = position
-				}
-				if out.firstIneligible < 0 && !f.Transparent {
-					out.firstIneligible = position
-				}
-			}
-			if graphFrame.terms != nil || graphFrame.rows != nil {
-				delete(out.opaque, position)
-			}
-			if graphFrame.rows != nil && graphFrame.rows.holds != nil && !*graphFrame.rows.holds {
-				*findings = append(*findings, b.frameFinding(ordinal, position, FindingDeclaredOrderViolated, 0))
-			}
-			cutoff := idBound{}
-			if position >= lastCommit {
-				cutoff = previousCutoff
-			}
-			out.graph = append(out.graph, graphAt{position, graphFrame, position >= docDoubt, cutoff})
-			continue
-		}
-		if !holds || !hasDecoded {
-			continue
-		}
-		if kind == 6 || kind == 7 {
-			entries, failure := decodeRecords(f.Content, decoded, registry, kind == 7)
-			if failure == nil {
-				cutoff := idBound{}
-				if position >= lastCommit {
-					cutoff = previousCutoff
-				}
-				out.records = append(out.records, recordFrame{
-					location: recordLocation{ordinal, position}, entries: entries,
-					termLimit: graph.next, hiddenBefore: cutoff, inDoubt: position >= docDoubt,
-				})
-				delete(out.opaque, position)
-				out.foldedRecords[position] = struct{}{}
-				if kind == suppressType {
-					s.foldedSuppressItems = append(s.foldedSuppressItems, position)
-				}
-				continue
-			}
-			stopped = b.recordContentError(failure, ordinal, position, findings)
-			note(failure.opaqueReason())
-			if stopped && stoppedAt < 0 {
-				stoppedAt = position
-			}
-			if out.firstIneligible < 0 && !f.Transparent {
-				out.firstIneligible = position
-			}
-			continue
-		}
-		content, failure := decodeBlobContent(kind, f.Content, decoded, f.DecodedLength, registry)
-		if failure != nil {
-			stopped = b.recordContentError(failure, ordinal, position, findings)
-			note(failure.opaqueReason())
-			if stopped && stoppedAt < 0 {
-				stoppedAt = position
-			}
-			if out.firstIneligible < 0 && !f.Transparent {
-				out.firstIneligible = position
-			}
-			continue
-		}
-		out.blobs = append(out.blobs, blobFrameAt{position, content})
-		delete(out.opaque, position)
+	r := segmentFold{
+		build: b, segment: s, ordinal: ordinal, lastCommit: lastCommit, docDoubt: docDoubt,
+		graph: graph, out: out, findings: findings, opened: opened, table: s.keyTable(b.registry), stoppedAt: -1, sealedSegment: sealedSegment,
 	}
-	positions := make([]int, 0, len(out.opaque))
-	for position := range out.opaque {
-		positions = append(positions, position)
-	}
-	slices.Sort(positions)
-	for _, listed := range b.segmentFrames(ordinal) {
-		position := listed.position
-		if _, opaque := out.opaque[position]; !opaque {
+	for position, item := range s.Items {
+		if item.Frame == nil {
 			continue
 		}
-		f := listed.frame
-		found := applies[position]
-		if f.Link == Broken && !f.Transparent {
-			found.add(OpaqueChainBreak)
+		if err := r.accept(frameAt{position: position, frame: item.Frame}); err != nil {
+			return nil, err
 		}
-		if stoppedAt >= 0 && position > stoppedAt {
-			found.add(OpaqueStopped)
-		}
-		switch {
-		case f.Payload.State == Damaged:
-			found.add(OpaqueDamaged)
-			if f.Payload.Reason == CodecConstraint && f.Type != lastRegisteredFrame {
-				found.add(OpaqueMalformed)
-			}
-		case f.Payload.Reason == UnknownCodec:
-			found.add(OpaqueUnknownCodec)
-		case payloadRefused(f):
-			found.add(OpaqueExceedsCapacity)
-		}
-		reason, ok := OpaqueReason(0), false
-		for _, candidate := range opaquePrecedence {
-			if found&(1<<candidate) != 0 {
-				reason, ok = candidate, true
-				break
-			}
-		}
-		if !ok {
-			return nil, fmt.Errorf("gts v2: opaque frame at position %d of segment %d has no P2 reason", position, ordinal)
-		}
-		out.reasons[position] = reason
 	}
 	return out, nil
+}
+
+func (r *segmentFold) accept(wireFrame frameAt) error {
+	b, s := r.build, r.segment
+	if !b.work.boundary() {
+		return b.work.stopped
+	}
+	frameOrdinal := r.counted
+	wire := wireFrame.frame
+	if !wire.Transparent && wire.EffectiveID != nil {
+		r.counted++
+	}
+	if r.sealedSegment && !r.stopped {
+		switch wire.Type {
+		case keysType:
+			previous := len(r.table.entries)
+			r.table.apply(*s, wireFrame.position)
+			r.opened.applied[wireFrame.position] = len(r.table.entries) > previous
+			for _, issue := range wire.RecipientIssues {
+				s.reportSealed(wireFrame.position, Finding{Code: FindingMalformedValue, Reason: reasonCode(issue.Reason)}, true)
+			}
+		case sealedType:
+			outcome := s.openFrame(wireFrame.position, frameOrdinal, r.table, b.keys.sealing, b.payloads, b.failedOpenings, b.work)
+			if b.work.stopped != nil {
+				return b.work.stopped
+			}
+			r.opened.record(s, wireFrame.position, outcome)
+		}
+	}
+	return r.foldDecided(wireFrame)
+}
+
+func (r *segmentFold) foldDecided(wireFrame frameAt) error {
+	listed := wireFrame
+	if inner := r.opened.inner[listed.position]; inner != nil {
+		listed.frame = inner
+	}
+	var reasons reasonSet
+	r.foldFrame(listed, &reasons)
+	if _, opaque := r.out.opaque[listed.position]; !opaque {
+		return nil
+	}
+	return r.finishOpaque(wireFrame, reasons)
+}
+
+func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
+	b, s, out, graph, opened := r.build, r.segment, r.out, r.graph, r.opened
+	ordinal, findings, registry := r.ordinal, r.findings, s.Opener.Registry
+	position, f := listed.position, listed.frame
+	kind, hasKind := f.Type, f.typeKnown
+	holds := envelopeHolds(f)
+	if !holds {
+		reasons.add(OpaqueMalformed)
+	}
+	note := reasons.add
+	previousCutoff := r.hiddenBefore
+	if f.Link == Broken && !f.Transparent {
+		r.hiddenBefore = graph.next
+	}
+	stoppedOrdinary := r.stopped && !f.Transparent && kind != lastRegisteredFrame
+	if out.firstIneligible < 0 && (stoppedOrdinary || blocksStatePrefix(f, kind)) {
+		out.firstIneligible = position
+	}
+	decoded, hasDecoded := f.Payload.Decoded, holds && f.Link != Broken && f.Payload.State == Verified
+	if hasKind && kind == lastRegisteredFrame {
+		if futureGeometry(f, registry, b.registry) {
+			out.opaque[position] = struct{}{}
+			note(OpaqueUnknownFrameType)
+			if !r.stopped && decoded != nil && hasDecoded {
+				*findings = append(*findings, b.unknownFrameType(ordinal, position))
+			}
+		}
+		return
+	}
+	out.opaque[position] = struct{}{}
+	if !hasKind || kind == 0 {
+		note(OpaqueMalformed)
+		return
+	}
+	switch {
+	case kind == commitType:
+		if hasDecoded && !r.stopped {
+			delete(out.opaque, position)
+		}
+		return
+	case kind == indexType && r.sealedSegment:
+		*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, ReasonForbiddenCombination))
+		note(OpaqueMalformed)
+		return
+	case kind == indexType:
+		b.indexFrame(ordinal, position, decoded, hasDecoded, registry, r.stopped, out, note, findings)
+		return
+	case (registry >= 2 && b.registry >= 2) && kind == keysType:
+		if opened.applied[position] {
+			delete(out.opaque, position)
+		} else {
+			note(OpaqueMalformed)
+		}
+		return
+	case (registry >= 2 && b.registry >= 2) && kind == sealedType:
+		// A sealed frame that did not open stays opaque (P8 sections 7.2 and 3.6). An
+		// admitted member index gives the fold nothing; its layout is judged after the
+		// fold (P8 section 8.3), which keeps it opaque when it is refused.
+		if member, resolved := opened.members[position]; resolved && member != nil {
+			delete(out.opaque, position)
+		}
+		if reason, refused := opened.reasons[position]; refused {
+			note(reason)
+			if reason == OpaqueUnsupportedCritical && !r.stopped {
+				r.stopped = true
+				r.stoppedAt = position
+			}
+		}
+		return
+	case (kind == 19 || kind == 20) && min(registry, b.registry) >= 3:
+		if hasDecoded && !r.stopped {
+			if reason := checkExtensionFrame(f, kind); reason != "" {
+				note(OpaqueMalformed)
+				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(reason)))
+			} else {
+				delete(out.opaque, position)
+			}
+		}
+		return
+	case kind > lastRegisteredFrame:
+		critical, known := f.Critical, f.flagsKnown
+		switch {
+		case registry > 1 && known && critical:
+			*findings = append(*findings, b.frameFinding(ordinal, position, FindingUnsupportedCritical, 0))
+			note(OpaqueUnsupportedCritical)
+			r.stopped = true
+			if r.stoppedAt < 0 {
+				r.stoppedAt = position
+			}
+		default:
+			note(OpaqueUnknownFrameType)
+			if registry > 1 && known && !critical {
+				*findings = append(*findings, b.unknownFrameType(ordinal, position))
+			}
+		}
+		return
+	case r.stopped:
+		return
+	}
+	if kind <= 5 {
+		var content []byte
+		if f.contentWithinCapacity {
+			content = f.Content
+		}
+		graphFrame := graph.read(kind, content, decoded, hasDecoded)
+		if graphFrame.failure != nil {
+			r.stopped = b.recordContentError(graphFrame.failure, ordinal, position, findings)
+			note(graphFrame.failure.opaqueReason())
+			if r.stopped && r.stoppedAt < 0 {
+				r.stoppedAt = position
+			}
+			if out.firstIneligible < 0 && !f.Transparent {
+				out.firstIneligible = position
+			}
+		}
+		if graphFrame.terms != nil || graphFrame.rows != nil {
+			delete(out.opaque, position)
+		}
+		if graphFrame.rows != nil && graphFrame.rows.holds != nil && !*graphFrame.rows.holds {
+			*findings = append(*findings, b.frameFinding(ordinal, position, FindingDeclaredOrderViolated, 0))
+		}
+		cutoff := idBound{}
+		if position >= r.lastCommit {
+			cutoff = previousCutoff
+		}
+		out.graph = append(out.graph, graphAt{position, graphFrame, position >= r.docDoubt, cutoff})
+		return
+	}
+	if !holds || !hasDecoded {
+		return
+	}
+	if kind == 6 || kind == 7 {
+		entries, failure := decodeRecords(f.Content, decoded, registry, kind == 7)
+		if failure == nil {
+			cutoff := idBound{}
+			if position >= r.lastCommit {
+				cutoff = previousCutoff
+			}
+			out.records = append(out.records, recordFrame{
+				location: recordLocation{ordinal, position}, entries: entries,
+				termLimit: graph.next, hiddenBefore: cutoff, inDoubt: position >= r.docDoubt,
+			})
+			delete(out.opaque, position)
+			out.foldedRecords[position] = struct{}{}
+			if kind == suppressType {
+				s.foldedSuppressItems = append(s.foldedSuppressItems, position)
+			}
+			return
+		}
+		r.stopped = b.recordContentError(failure, ordinal, position, findings)
+		note(failure.opaqueReason())
+		if r.stopped && r.stoppedAt < 0 {
+			r.stoppedAt = position
+		}
+		if out.firstIneligible < 0 && !f.Transparent {
+			out.firstIneligible = position
+		}
+		return
+	}
+	content, failure := decodeBlobContent(kind, f.Content, decoded, f.DecodedLength, registry)
+	if failure != nil {
+		r.stopped = b.recordContentError(failure, ordinal, position, findings)
+		note(failure.opaqueReason())
+		if r.stopped && r.stoppedAt < 0 {
+			r.stoppedAt = position
+		}
+		if out.firstIneligible < 0 && !f.Transparent {
+			out.firstIneligible = position
+		}
+		return
+	}
+	out.blobs = append(out.blobs, blobFrameAt{position, content})
+	delete(out.opaque, position)
+}
+
+func (r *segmentFold) finishOpaque(listed frameAt, found reasonSet) error {
+	position, f := listed.position, listed.frame
+	if f.Link == Broken && !f.Transparent {
+		found.add(OpaqueChainBreak)
+	}
+	if r.stoppedAt >= 0 && position > r.stoppedAt {
+		found.add(OpaqueStopped)
+	}
+	switch {
+	case f.Payload.State == Damaged:
+		found.add(OpaqueDamaged)
+		if f.Payload.Reason == CodecConstraint && f.Type != lastRegisteredFrame {
+			found.add(OpaqueMalformed)
+		}
+	case f.Payload.Reason == UnknownCodec:
+		found.add(OpaqueUnknownCodec)
+	case payloadRefused(f):
+		found.add(OpaqueExceedsCapacity)
+	}
+	reason, ok := OpaqueReason(0), false
+	for _, candidate := range opaquePrecedence {
+		if found&(1<<candidate) != 0 {
+			reason, ok = candidate, true
+			break
+		}
+	}
+	if !ok {
+		return fmt.Errorf("gts v2: opaque frame at position %d of segment %d has no P2 reason", position, r.ordinal)
+	}
+	r.out.reasons[position] = reason
+	return nil
 }
 
 // unknownFrameType is the finding of a frame type that the registry of the reader

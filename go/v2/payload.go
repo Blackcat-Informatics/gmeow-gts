@@ -78,6 +78,17 @@ type storage struct {
 }
 
 func decodeStorage(item []byte, newer bool) (storage, Reason) {
+	s, reason := storagePrefix(item, newer)
+	if reason == "" && s.tag > 2 {
+		reason = grammar(item)
+	}
+	return s, reason
+}
+
+// storagePrefix judges the fixed fields of storage. Their longest valid
+// encoding fits within the bounded field prefix. An unrecognized storage tag
+// in a newer registry also requires checking the grammar of the full record.
+func storagePrefix(item []byte, newer bool) (storage, Reason) {
 	var s storage
 	h, reason := typedHead(item, 4)
 	if reason != "" {
@@ -86,36 +97,43 @@ func decodeStorage(item []byte, newer bool) (storage, Reason) {
 	if h.value == 0 {
 		return s, WrongLength
 	}
-	fields := itemValues{remaining: item[h.end:]}
-	s.tag, reason = uintValue(fields.next())
+	next := item[h.end:]
+	tag, reason := typedHead(next, 0)
 	if reason != "" {
 		return s, reason
 	}
+	s.tag = tag.value
 	switch {
 	case s.tag == 0 || (!newer && s.tag > 2):
 		return s, UnregisteredValue
 	case s.tag == 1 && h.value != 1, s.tag == 2 && h.value != 3:
 		return s, WrongLength
-	case s.tag == 1:
+	case s.tag != 2:
 		return s, ""
-	case s.tag > 2:
-		return s, grammar(item)
 	}
-
-	s.encodedCodec = fields.next()
-	s.codec, reason = uintValue(s.encodedCodec)
+	next = next[tag.end:]
+	codec, reason := typedHead(next, 0)
 	if reason != "" {
 		return s, reason
 	}
+	s.codec, s.encodedCodec = codec.value, next[:codec.end]
 	if s.codec == 0 || (!newer && s.codec != 1) {
 		return s, UnregisteredValue
 	}
-	s.check, reason = byteValue(fields.next(), 16)
-	return s, reason
+	next = next[codec.end:]
+	check, reason := typedHead(next, 2)
+	if reason != "" {
+		return s, reason
+	}
+	if check.value != 16 {
+		return s, WrongLength
+	}
+	s.check = next[check.end : check.end+16]
+	return s, ""
 }
 
 func (f *frameFields) checkStored() {
-	if f.storage.check == nil {
+	if f.storage.check == nil || f.encodedPayload == nil {
 		return
 	}
 	h, _ := readHead(f.encodedPayload, 0)
@@ -142,9 +160,9 @@ type payloadBudget struct {
 
 func (b *payloadBudget) admit(f *frameFields) (Reason, uint64) {
 	if !b.exhausted {
-		for _, length := range [...]int{len(f.storedPayload), len(f.Content), f.signaturesSize} {
-			if uint64(length) > b.capacity.StoredBytesPerFrame {
-				return StoredSize, uint64(length)
+		for _, length := range [...]uint64{f.storedSize, f.contentSize, f.signaturesSize} {
+			if length > b.capacity.StoredBytesPerFrame {
+				return StoredSize, length
 			}
 		}
 		if f.DecodedLength > b.capacity.DecodedBytesPerFrame {

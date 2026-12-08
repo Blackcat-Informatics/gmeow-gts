@@ -42,7 +42,11 @@ func (b *resultBuild) sealedFindings(index, position int) []stepFinding {
 	for at, finding := range frame.Findings {
 		out[at] = stepFinding{finding, sealedFindingStep}
 	}
-	if resolution := frame.KeyResolution; resolution != nil {
+	return keyResolutionFindings(out, position, frame.KeyResolution)
+}
+
+func keyResolutionFindings(out []stepFinding, position int, resolution *KeyResolution) []stepFinding {
+	if resolution != nil {
 		note := func(f Finding) {
 			f.Position = uintPointer(uint64(position))
 			out = append(out, stepFinding{f, sealedFindingStep})

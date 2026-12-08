@@ -6,84 +6,149 @@ package v2
 import "bytes"
 
 type keyUses struct {
-	first int
-	count uint64
+	missing bool
+	first   int
+	count   uint64
 }
 
 type segmentKeyTable struct {
-	newer   bool
-	entries []keyEntry
-	byID    map[[32]byte]uint64
-	uses    map[uint64]keyUses
+	projection *forwardJournal
+	newer      bool
+	entries    []keyEntry
+	byID       map[[32]byte]uint64
+	uses       map[uint64]keyUses
+}
+
+func newSegmentKeyTable(newer bool) *segmentKeyTable {
+	return &segmentKeyTable{newer: newer, byID: make(map[[32]byte]uint64), uses: make(map[uint64]keyUses)}
 }
 
 func (s Segment) keyTable(reader uint64) *segmentKeyTable {
-	table := &segmentKeyTable{newer: s.Opener.Registry > reader, byID: make(map[[32]byte]uint64), uses: make(map[uint64]keyUses)}
+	table := newSegmentKeyTable(s.Opener.Registry > reader)
 	for i, item := range s.Items {
-		if index, ok := sealedKeyIndex(item); ok {
-			use := table.uses[index]
-			if use.count == 0 {
-				use.first = i
-			}
-			use.count++
-			table.uses[index] = use
-		}
+		table.observeUse(item, i)
 	}
 	return table
+}
+
+func (table *segmentKeyTable) observeUse(item Item, position int) {
+	index, ok := sealedKeyIndex(item)
+	if !ok {
+		return
+	}
+	use := table.uses[index]
+	if use.count == 0 {
+		use.first = position
+	}
+	use.count++
+	table.setUse(index, use)
+}
+
+func (table *segmentKeyTable) setUse(index uint64, use keyUses) {
+	if table.projection != nil {
+		saveMapEntry(table.projection, table.uses, index)
+	}
+	table.uses[index] = use
 }
 
 // apply judges the frame under P8 sections 4.2 and 4.3. Only a structurally
 // valid applied frame contributes a key or per-wrapper observations.
 func (table *segmentKeyTable) apply(s Segment, i int) {
+	next := i + 1
+	for next < len(s.Items) && s.Items[next].Frame != nil && s.Items[next].Frame.Transparent {
+		next++
+	}
 	frame := s.Items[i].Frame
-	if frame.Critical || frame.Transparent || frame.Malformed != "" || !frame.storedPlain ||
+	if reason := table.install(frame, next, table.declaration(frame)); reason != "" {
+		s.reportSealed(i, Finding{Code: FindingMalformedValue, Reason: reasonCode(reason)}, true)
+	}
+}
+
+type keyDeclaration struct {
+	reason   Reason
+	key      keyEntry
+	wrappers []recipientEntry
+}
+
+// declaration checks P8-59 in order up to the following item's layout.
+// An unjudged frame supplies no declaration. A rejected one keeps the reason.
+func (table *segmentKeyTable) declaration(frame *Frame) *keyDeclaration {
+	if frame.Critical || frame.Transparent || frame.Malformed != "" ||
 		(frame.Link != Linked && frame.Link != Healed) || frame.Payload.State != Verified {
-		return
+		return nil
 	}
-	counts, reason := array(frame.Content, 2)
-	if reason != "" {
-		return
+	d := &keyDeclaration{}
+	if !frame.storedPlain {
+		d.reason = ForbiddenCombination
+		return d
 	}
-	entryCount, first := uintValue(counts.next())
-	recipientCount, second := uintValue(counts.next())
-	if first != "" || second != "" || entryCount+recipientCount < 1 || entryCount+recipientCount < entryCount {
-		return
+	counts := rdfCursor{data: frame.Content}
+	counts.record(2)
+	entryCount, recipientCount := counts.uint(), counts.uint()
+	counts.check(entryCount != 0 || recipientCount != 0, OutOfRange)
+	if d.reason = counts.end(); d.reason != "" {
+		return d
 	}
-	decoded := frame.Payload.Decoded
-	if end, reason := itemEnd(decoded, 0); reason != "" || end != len(decoded) {
-		return
+	c := newFoldCursor(frame.Payload.Decoded)
+	c.record(2)
+	registryCode := func(last uint64) uint64 {
+		n := c.uint()
+		c.check(n != 0 && (table.newer || n <= last), UnregisteredValue)
+		return n
 	}
-	payload, reason := array(decoded, 2)
-	if reason != "" {
-		return
+	entries := c.list()
+	var longContext bool
+	for i := uint64(0); i < entries && c.reason == ""; i++ {
+		c.record(3)
+		copy(d.key.id[:], c.bytesOf(32))
+		d.key.cipher = registryCode(sealingCipher)
+		d.key.context = c.body(2)
+		longContext = longContext || len(d.key.context) > maxKeyContext
 	}
-	entries, recipients := payload.next(), payload.next()
-	entryHead, first := typedHead(entries, 4)
-	recipientHead, second := typedHead(recipients, 4)
-	if first != "" || second != "" || entryHead.value != entryCount || recipientHead.value != recipientCount {
-		return
-	}
-	// The layout of P8-58 and P8-61: exactly one key entry.
-	if entryCount != 1 {
-		return
-	}
-	entryList := itemValues{remaining: entries[entryHead.end:]}
-	entry, ok := table.keyEntryOf(entryList.next())
-	if !ok {
-		return
-	}
-	list := itemValues{remaining: recipients[recipientHead.end:]}
-	var wrappers []recipientEntry
-	for range recipientCount {
-		row, ok := table.recipientEntry(list.next())
-		if !ok {
-			return
+	recipients := c.list()
+	for i := uint64(0); i < recipients && c.reason == ""; i++ {
+		var row recipientEntry
+		c.record(5)
+		row.suite = registryCode(XWingSuite)
+		copy(row.id[:], c.bytesOf(32))
+		copy(row.target[:], c.bytesOf(32))
+		row.encapsulation, row.wrapped = c.body(2), c.body(2)
+		if entries == 1 && entryCount == 1 && recipientCount == recipients {
+			d.wrappers = append(d.wrappers, row)
 		}
-		wrappers = append(wrappers, row)
 	}
+	if d.reason = c.end(); d.reason != "" {
+		return d
+	}
+	if entries != entryCount || recipients != recipientCount {
+		d.reason = inconsistentCounts
+		return d
+	}
+	_, repeated := table.byID[d.key.id]
+	switch {
+	case longContext:
+		d.reason = WrongLength
+	case repeated || entries != 1:
+		d.reason = UnorderedOrRepeated
+	}
+	return d
+}
+
+func (table *segmentKeyTable) install(frame *Frame, next int, declaration *keyDeclaration) Reason {
+	if declaration == nil {
+		return ""
+	}
+	if declaration.reason != "" {
+		return declaration.reason
+	}
+	entry, wrappers := declaration.key, declaration.wrappers
 	n := uint64(len(table.entries))
-	if _, exists := table.byID[entry.id]; exists || !table.layoutHolds(s, i, n) {
-		return
+	use, seen := table.uses[n]
+	if !seen || use.first != next {
+		return UnorderedOrRepeated
+	}
+	if table.projection != nil {
+		saveMapEntry(table.projection, table.byID, entry.id)
 	}
 	table.byID[entry.id] = n
 	for index, wrapper := range wrappers {
@@ -110,23 +175,7 @@ func (table *segmentKeyTable) apply(s Segment, i int) {
 		entry.recipients = append(entry.recipients, wrapper)
 	}
 	table.entries = append(table.entries, entry)
-}
-
-func (table *segmentKeyTable) keyEntryOf(item []byte) (keyEntry, bool) {
-	fields, reason := array(item, 3)
-	if reason != "" {
-		return keyEntry{}, false
-	}
-	id, first := byteValue(fields.next(), 32)
-	cipher, second := uintValue(fields.next())
-	context, third := byteValue(fields.next(), -1)
-	if first != "" || second != "" || third != "" || len(context) > maxKeyContext ||
-		(cipher == 0 || !table.newer && cipher != sealingCipher) {
-		return keyEntry{}, false
-	}
-	entry := keyEntry{cipher: cipher, context: context}
-	copy(entry.id[:], id)
-	return entry, true
+	return ""
 }
 
 type recipientEntry struct {
@@ -140,33 +189,4 @@ func (r recipientEntry) compare(other recipientEntry) int {
 		return order
 	}
 	return bytes.Compare(r.target[:], other.target[:])
-}
-
-func (table *segmentKeyTable) recipientEntry(item []byte) (recipientEntry, bool) {
-	var row recipientEntry
-	fields, reason := array(item, 5)
-	if reason != "" {
-		return row, false
-	}
-	suite, first := uintValue(fields.next())
-	id, second := byteValue(fields.next(), 32)
-	target, third := byteValue(fields.next(), 32)
-	enc, fourth := byteValue(fields.next(), -1)
-	wrapped, fifth := byteValue(fields.next(), -1)
-	if firstReason(first, second, third, fourth, fifth) != "" || suite == 0 || !table.newer && suite != XWingSuite {
-		return row, false
-	}
-	return recipientEntry{suite, [32]byte(id), [32]byte(target), enc, wrapped}, true
-}
-
-// layoutHolds judges P8-61 for the keys frame at index i whose entry takes key
-// index n: the next item that is not a transparent frame is a sealed frame with
-// key_index n, and no earlier sealed frame has it.
-func (table *segmentKeyTable) layoutHolds(s Segment, i int, n uint64) bool {
-	next := i + 1
-	for next < len(s.Items) && s.Items[next].Frame != nil && s.Items[next].Frame.Transparent {
-		next++
-	}
-	use, exists := table.uses[n]
-	return exists && use.first == next
 }
