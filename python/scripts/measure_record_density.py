@@ -25,6 +25,7 @@ import io
 import random
 import sys
 from time import perf_counter_ns
+from typing import cast
 
 import cbor2
 import zstandard
@@ -94,14 +95,14 @@ def short_records(seed: int, count: int) -> list[bytes]:
     return out
 
 
-def pack_frame(members: list[_Member]) -> tuple[bytes, bytes, list[object]]:
+def pack_frame(members: list[_Member]) -> tuple[bytes, bytes, list[int]]:
     """Return (stored bytes, decoded payload, content) of one pack frame."""
     _, content, payload = _pack(members)
     stored = compressed_payload(payload, LEVEL_PARAMS)
-    return (payload if stored is None else stored), payload, content
+    return (payload if stored is None else stored), payload, cast(list[int], content)
 
 
-def stored_size(stored: bytes, content: list[object]) -> int:
+def stored_size(stored: bytes, content: list[int]) -> int:
     return len(stored) + len(cbor2.dumps(content))
 
 
@@ -252,7 +253,8 @@ def gate_b(records: list[bytes], train: list[bytes]) -> tuple[dict, dict[int, by
     whole = LEVEL_PARAMS.compress(b"".join(records))
     dicts = {}
     for dsize in DICT_SIZES:
-        data = zstandard.train_dictionary(dsize, train, level=12)
+        samples: list[bytes | bytearray | memoryview] = [*train]
+        data = zstandard.train_dictionary(dsize, samples, level=12)
         dicts[dsize] = data.as_bytes()
         comp = ZstdCompressor(level=12, dict_data=data)
         decomp = ZstdDecompressor(dict_data=data)
