@@ -38,6 +38,7 @@ import {
     type HeldKey,
     type SignatureResult,
 } from "./v2_signature.js";
+import type { WorkBudget } from "./v2_budget.js";
 import { fieldOffsets, inspectLink, malformedPayload } from "./v2_inspect.js";
 import {
     EarlierParity,
@@ -460,7 +461,7 @@ function signatureRecords(
  * Verifies each signature of each eligible frame against the opener's identifier `h0` (P6
  * section 6.2). A frame is eligible when it is ordinary, has an effective identifier, has a
  * `signatures` element in grammar and that element is within `storedLimit`; its other fields
- * do not matter.
+ * do not matter. Each verification is charged to `workBudget` before it runs, when one is given.
  */
 function verifySignatures(
     segment: WireSegment,
@@ -469,6 +470,7 @@ function verifySignatures(
     storedLimit: bigint,
     keys: readonly HeldKey[],
     newer: boolean,
+    workBudget: WorkBudget | undefined,
 ): void {
     for (const frame of segment.frames) {
         const identifier = frame.transparent
@@ -483,7 +485,35 @@ function verifySignatures(
         );
         if (found === undefined || BigInt(found.size) > storedLimit) continue;
         frame.signatures = found.records.map((record) =>
-            verifySignature(record, h0, identifier, keys),
+            verifySignature(record, h0, identifier, keys, workBudget),
+        );
+    }
+}
+
+/**
+ * The closing pass of the signatures (P7 section 3.5, `R20`): verifies the signatures of every
+ * segment in file order, after the wire phase of the whole input, so that the charged
+ * verifications are debited in the order of the closing phase (P7 section 2.2, THE EVENT
+ * SEQUENCE). A segment with no identifier has no verification.
+ */
+function verifyClosingSignatures(
+    segments: readonly WireSegment[],
+    data: Uint8Array,
+    capacity: ReadCapacity,
+    keys: readonly HeldKey[],
+    workBudget: WorkBudget | undefined,
+): void {
+    for (const segment of segments) {
+        const { registryVersion, identifier } = headerOf(segment.opener);
+        if (identifier === undefined) continue;
+        verifySignatures(
+            segment,
+            data,
+            identifier,
+            capacity.storedBytesPerFrame,
+            keys,
+            registryVersion > REGISTRY_VERSION,
+            workBudget,
         );
     }
 }
@@ -492,19 +522,10 @@ function finish(
     segment: WireSegment,
     data: Uint8Array,
     capacity: ReadCapacity,
-    keys: readonly HeldKey[],
     budget: PayloadBudget,
 ): void {
     const { registryVersion, identifier } = headerOf(segment.opener);
     if (identifier === undefined) return;
-    verifySignatures(
-        segment,
-        data,
-        identifier,
-        capacity.storedBytesPerFrame,
-        keys,
-        registryVersion > REGISTRY_VERSION,
-    );
     const items: ClosingItem[] = segment.items.map((item) => ({
         kind:
             item.kind === "offsets" || item.kind === "locator"
@@ -698,15 +719,18 @@ function recoverLostItem(
 }
 
 /**
- * Reads the segments of `data` in order. Each frame is linked to the identifier before it,
- * its payload is checked against `capacity`, and the closing items are checked when a segment
- * ends. A lost item is recovered at the next accepted resync item, which begins a segment;
- * otherwise the read stops at the first item it cannot yet read, with that item's offset.
+ * The wire phase of `data` (P7 sections 3.1 and 3.2, and the closing items of 3.5), without the
+ * signature verifications of `R20`. Each frame is linked to the identifier before it, its payload
+ * is checked against `capacity`, and the closing items are checked when a segment ends. A lost
+ * item is recovered at the next accepted resync item, which begins a segment; otherwise the read
+ * stops at the first item it cannot yet read, with that item's offset.
+ *
+ * Follow it with `verifyWireSignatures` on the same input, after any step that the signature
+ * verifications must follow (P7 section 2.2, THE EVENT SEQUENCE).
  */
-export function readWire(
+export function readWireStructure(
     data: Uint8Array,
     capacity: ReadCapacity = DEFAULT_CAPACITY,
-    keys: readonly HeldKey[] = [],
 ): WireRead {
     const result: WireRead = {
         segments: [],
@@ -843,7 +867,7 @@ export function readWire(
                 data,
             );
             if (recovered?.kind === "accepted") {
-                finish(segment, data, capacity, keys, budget);
+                finish(segment, data, capacity, budget);
                 result.segments.push(segment);
                 segment = recoveredSegment(recovered.offset, recovered);
                 continue;
@@ -867,7 +891,7 @@ export function readWire(
                 break;
             }
             segment.endOffset = next.offset;
-            finish(segment, data, capacity, keys, budget);
+            finish(segment, data, capacity, budget);
             result.segments.push(segment);
             segment = emptySegment(begun);
             segment.items.push({
@@ -897,8 +921,46 @@ export function readWire(
         walk.limitOffset === undefined
             ? undefined
             : { kind: "item_limit", offset: walk.limitOffset };
-    finish(segment, data, capacity, keys, budget);
+    finish(segment, data, capacity, budget);
     result.segments.push(segment);
     result.repairedCopy = repairedCopy(data, result.segments);
+    return result;
+}
+
+/**
+ * The signature verifications of `R20` for every segment of `wire`, in file order (P7 section
+ * 3.5). Each verification is charged to `workBudget` before it runs, when one is given, and
+ * stores its result in its frame.
+ *
+ * @throws BudgetExhausted when a debit of `workBudget` fails, and ReadCancelled when its signal is
+ *   observed; the read then has no result.
+ */
+export function verifyWireSignatures(
+    wire: WireRead,
+    data: Uint8Array,
+    capacity: ReadCapacity,
+    keys: readonly HeldKey[],
+    workBudget?: WorkBudget,
+): void {
+    verifyClosingSignatures(wire.segments, data, capacity, keys, workBudget);
+}
+
+/**
+ * Reads the segments of `data` in order: `readWireStructure`, then the signature verifications
+ * of `R20` for every segment in file order (P7 section 3.5). When `workBudget` is given, each
+ * charged verification is debited from its cryptographic credit at that point, before it runs
+ * (P7 section 2.2).
+ *
+ * @throws BudgetExhausted when a debit of `workBudget` fails, and ReadCancelled when its signal is
+ *   observed; the read then has no result.
+ */
+export function readWire(
+    data: Uint8Array,
+    capacity: ReadCapacity = DEFAULT_CAPACITY,
+    keys: readonly HeldKey[] = [],
+    workBudget?: WorkBudget,
+): WireRead {
+    const result = readWireStructure(data, capacity);
+    verifyWireSignatures(result, data, capacity, keys, workBudget);
     return result;
 }

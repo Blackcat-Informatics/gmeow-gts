@@ -28,7 +28,7 @@ import cbor2
 
 from gts.v2 import read_content
 from gts.v2.compaction import Written
-from gts.v2.content import ContentFold
+from gts.v2.content import ContentFold, ContentRead
 from gts.v2.dictionary import Blank, Iri, LanguageLiteral, Term, Triple, TypedLiteral
 from gts.v2.frame import Frame
 from gts.v2.header import Header
@@ -313,6 +313,7 @@ def build_source(
         )
     writer.commit()
     read = read_content(writer.to_bytes())
+    assert isinstance(read, ContentRead)
     if read.findings:
         raise ValueError(f"the written source has findings: {read.findings}")
     outcome = read.compact().outcome
@@ -336,6 +337,7 @@ class Source:
 def read_source(data: bytes) -> Source:
     """Read the state that the last commit names and project it (P3 10a)."""
     read = read_content(data)
+    assert isinstance(read, ContentRead)
     if read.findings or read.fold is None or len(read.wire.segments) != 1:
         raise ValueError("the source must be one segment read with no finding")
     if read.visibility is None or not read.visibility.complete:

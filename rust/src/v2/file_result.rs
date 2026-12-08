@@ -1,0 +1,893 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The P7 `read_result` of a complete read with the access `whole` or `forward`, encoded
+//! deterministically (P7 section 1.1). A forward read is the result of the stream point whose end
+//! is declared at the end of the input (P7 3.7, FIELDS BY ACCESS).
+//!
+//! The encoder judges the reads whose every field this reader decides: second-generation files of
+//! readable header segments whose frames are linked, verified and folded or not content, with no
+//! signature, no closing item, no parity or index frame and no canonical claim, whose last frame is
+//! a valid commit. A read outside that shape has fields that this reader does not yet decide, so
+//! the encoder refuses it with a typed [`ResultError`] and never encodes a guess.
+
+use std::fmt;
+
+use super::{
+    fold::{FoldOutcome, FoldRefusal},
+    read_result::head,
+    reader::{
+        Dispatch, ItemKind, LinkState, Opener, PayloadState, ReadCapacity, UncommittedTail,
+        WireFrame, WireItem, WireRead, WireSegment,
+    },
+    sealing::{InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
+    signature::{KeyInputs, SignatureStatus},
+    Header,
+};
+
+/// The code of the `access` value `whole` (P2, enumerations of the typed result).
+const ACCESS_WHOLE: u64 = 1;
+/// The code of the `access` value `forward`.
+const ACCESS_FORWARD: u64 = 2;
+/// The code of the profile `stream` (P2, the profile table).
+const PROFILE_STREAM: u64 = 3;
+/// The code of the finding `profile_not_checked` (P2, section 6.1).
+const PROFILE_NOT_CHECKED: u64 = 48;
+/// The code of the frame type `commit`.
+const COMMIT: u64 = 14;
+/// The frame types that the fold reads as content: terms (1) and rows (2 to 5).
+const CONTENT_TYPES: std::ops::RangeInclusive<u64> = 1..=5;
+/// The code of the finding `labelling_refused` (P2, section 6.1).
+const LABELLING_REFUSED: u64 = 26;
+/// The code of the finding `lineage_begins` (P2, section 6.1).
+const LINEAGE_BEGINS: u64 = 42;
+/// The codes of the findings `malformed_value`, `damaged_frame`, `uncommitted_tail` and
+/// `seal_failed` (P2, section 6.1, and P8 3.4).
+const MALFORMED_VALUE: u64 = 7;
+const DAMAGED_FRAME: u64 = 13;
+const UNCOMMITTED_TAIL: u64 = 17;
+const SEAL_FAILED: u64 = 52;
+
+/// The implementation claim that a result states (P7 section 5): the fields of the result that the
+/// reader reports about itself. Two readers are compared under equal claims (P7-10).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Claim {
+    /// The `readers_claim` code: `1` for `second_only`, `2` for `first_and_second`.
+    pub readers: u64,
+    /// The registry version that the reader implements in full.
+    pub registry_version: u64,
+    /// The profiles that the reader implements, each with the number of its checks that it runs,
+    /// in ascending order of profile and without repeats.
+    pub profiles: Vec<(u64, u64)>,
+}
+
+/// How a read obtains its bytes, which selects the steps it runs (P7 3.7) and is the `access` of the
+/// capacity that its result records.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReadAccess {
+    /// Every step of P7 3.1 to 3.6 runs.
+    Whole,
+    /// The steps of the table STEPS BY ACCESS for `forward` run: no fold is formed and no
+    /// `content_digest` is given.
+    Forward,
+}
+
+impl ReadAccess {
+    fn code(self) -> u64 {
+        match self {
+            Self::Whole => ACCESS_WHOLE,
+            Self::Forward => ACCESS_FORWARD,
+        }
+    }
+}
+
+/// The capacity of a read as the result records it: the limits that the reader enforces and the two
+/// limits of the rebuilt and formed lengths, which the caller declares.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResultCapacity {
+    /// The limits that the reader enforces.
+    pub read: ReadCapacity,
+    /// The largest total rebuilt length of one read, in bytes.
+    pub rebuilt_bytes_per_read: u64,
+    /// The largest total formed length of one read, in bytes.
+    pub formed_bytes_per_read: u64,
+}
+
+/// A read that the encoder does not judge.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ResultError {
+    /// The read holds a feature whose fields this reader does not yet decide.
+    Unsupported(&'static str),
+    /// A count does not fit in 64 bits.
+    OutOfRange(std::num::TryFromIntError),
+}
+
+impl fmt::Display for ResultError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported(feature) => {
+                write!(formatter, "the read result of {feature} is not decided yet")
+            }
+            Self::OutOfRange(_) => write!(formatter, "a count of the read does not fit in 64 bits"),
+        }
+    }
+}
+
+impl std::error::Error for ResultError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unsupported(_) => None,
+            Self::OutOfRange(source) => Some(source),
+        }
+    }
+}
+
+/// The deterministic CBOR that the encoder writes: definite arrays, shortest-form integers and
+/// byte strings.
+#[derive(Default)]
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn uint(&mut self, value: u64) {
+        head(0, value, &mut self.0);
+    }
+
+    fn array(&mut self, length: usize) -> Result<(), ResultError> {
+        head(4, count(length)?, &mut self.0);
+        Ok(())
+    }
+
+    fn bytes(&mut self, value: &[u8]) -> Result<(), ResultError> {
+        head(2, count(value.len())?, &mut self.0);
+        self.0.extend_from_slice(value);
+        Ok(())
+    }
+
+    fn boolean(&mut self, value: bool) {
+        self.0.push(if value { 0xf5 } else { 0xf4 });
+    }
+
+    /// An absent option, `[1]`.
+    fn absent(&mut self) {
+        self.0.extend([0x81, 0x01]);
+    }
+
+    /// A present option, `[2, value]`, whose value the caller writes next.
+    fn present(&mut self) {
+        self.0.extend([0x82, 0x02]);
+    }
+
+    fn option_uint(&mut self, value: Option<u64>) {
+        match value {
+            None => self.absent(),
+            Some(value) => {
+                self.present();
+                self.uint(value);
+            }
+        }
+    }
+
+    fn option_digest(&mut self, digest: Option<&[u8; 32]>) -> Result<(), ResultError> {
+        match digest {
+            None => self.absent(),
+            Some(digest) => {
+                self.present();
+                self.bytes(digest)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn raw(&mut self, encoded: &[u8]) {
+        self.0.extend_from_slice(encoded);
+    }
+}
+
+fn count(value: usize) -> Result<u64, ResultError> {
+    u64::try_from(value).map_err(ResultError::OutOfRange)
+}
+
+/// The code of the refusal reason of a labelled set that was refused (P2, section 6.1).
+fn refusal_reason(refusal: FoldRefusal) -> u64 {
+    match refusal {
+        FoldRefusal::Size => 85,
+        FoldRefusal::Weight => 91,
+        FoldRefusal::TermNode => 92,
+        FoldRefusal::Width => 32,
+    }
+}
+
+/// The content digest of a fold (P3, the content digest) as an option: the digest of its canonical
+/// line sequence when a whole read labelled the fold, else absent. A forward read labels nothing
+/// (P7 3.7, R15 and R18), so its digest is absent.
+fn content_digest(
+    writer: &mut Writer,
+    access: ReadAccess,
+    fold: &FoldOutcome,
+) -> Result<(), ResultError> {
+    match (fold, access) {
+        (FoldOutcome::NotFormed(_), _) => {
+            Err(ResultError::Unsupported("a fold that is not formed"))
+        }
+        (_, ReadAccess::Forward) => {
+            writer.absent();
+            Ok(())
+        }
+        (FoldOutcome::Labelled(labelling), ReadAccess::Whole) => {
+            writer.option_digest(Some(&labelling.digest))
+        }
+        (FoldOutcome::Refused(_), ReadAccess::Whole) => writer.option_digest(None),
+    }
+}
+
+/// One finding record with a code, an optional reason and no subject, position, offset, length or
+/// count, as the findings of the opener and of the fold are (P7 1.1 and 1.4).
+fn bare_finding(code: u64, reason: Option<u64>) -> Result<Vec<u8>, ResultError> {
+    let mut writer = Writer::default();
+    writer.array(7)?;
+    writer.uint(code);
+    writer.option_uint(reason);
+    for _ in 0..5 {
+        writer.absent();
+    }
+    Ok(writer.0)
+}
+
+/// The finding `profile_not_checked` for the declared profile `profile`: its subject is
+/// `[4, profile, absent]` and no other field is present (P2-47).
+fn profile_not_checked(profile: u64) -> Result<Vec<u8>, ResultError> {
+    let mut writer = Writer::default();
+    writer.array(7)?;
+    writer.uint(PROFILE_NOT_CHECKED);
+    writer.absent();
+    writer.present();
+    writer.array(3)?;
+    writer.uint(4);
+    writer.uint(profile);
+    writer.absent();
+    for _ in 0..4 {
+        writer.absent();
+    }
+    Ok(writer.0)
+}
+
+/// The finding that a fold adds to its list: `labelling_refused` with the reason of a refused
+/// labelled set (P3, P7 1.4).
+fn fold_finding(access: ReadAccess, fold: &FoldOutcome) -> Result<Option<Vec<u8>>, ResultError> {
+    match (fold, access) {
+        (FoldOutcome::NotFormed(_), _) => {
+            Err(ResultError::Unsupported("a fold that is not formed"))
+        }
+        (_, ReadAccess::Forward) | (FoldOutcome::Labelled(_), ReadAccess::Whole) => Ok(None),
+        (FoldOutcome::Refused(refusal), ReadAccess::Whole) => {
+            bare_finding(LABELLING_REFUSED, Some(refusal_reason(*refusal))).map(Some)
+        }
+    }
+}
+
+/// Write a list of finding records.
+fn findings(writer: &mut Writer, records: &[Vec<u8>]) -> Result<(), ResultError> {
+    writer.array(records.len())?;
+    for record in records {
+        writer.raw(record);
+    }
+    Ok(())
+}
+
+/// The lineage finding of a segment after the first (P1-24): `lineage_begins` when its `lineage` is
+/// absent. A present lineage that agrees with the previous segment (its head and, after a segment
+/// with a lineage, its ordinal one more) gives none.
+fn lineage_finding(
+    header: &Header<'_>,
+    previous: Option<&WireSegment<'_>>,
+) -> Result<Option<Vec<u8>>, ResultError> {
+    let Some(previous) = previous else {
+        return match header.lineage {
+            None => Ok(None),
+            Some(_) => Err(ResultError::Unsupported("a lineage in the first segment")),
+        };
+    };
+    let Some(lineage) = header.lineage else {
+        return bare_finding(LINEAGE_BEGINS, None).map(Some);
+    };
+    let Opener::Header(Ok(before)) = &previous.opener else {
+        return Err(ResultError::Unsupported(
+            "a lineage after an unreadable opener",
+        ));
+    };
+    let head_agrees = previous
+        .head
+        .is_some_and(|head| head.as_slice() == lineage.previous_head);
+    let ordinal_agrees = before
+        .header
+        .lineage
+        .is_none_or(|earlier| lineage.ordinal == earlier.ordinal + 1);
+    if head_agrees && ordinal_agrees {
+        Ok(None)
+    } else {
+        Err(ResultError::Unsupported(
+            "a lineage that the previous segment contradicts",
+        ))
+    }
+}
+
+fn capacity(
+    writer: &mut Writer,
+    capacity: &ResultCapacity,
+    access: ReadAccess,
+) -> Result<(), ResultError> {
+    let read = &capacity.read;
+    writer.array(11)?;
+    for value in [
+        read.stored_bytes_per_frame,
+        read.decoded_bytes_per_frame,
+        read.labelling_units,
+        read.cryptographic_units,
+        read.labelled_lines,
+        read.decoded_bytes_per_read,
+        read.items_per_read,
+        capacity.rebuilt_bytes_per_read,
+        capacity.formed_bytes_per_read,
+        read.labelled_bytes_per_read,
+        access.code(),
+    ] {
+        writer.uint(value);
+    }
+    Ok(())
+}
+
+/// The two key lists of the inputs as the sets they are: each without repeats, in ascending
+/// bytewise order of its deterministic encoding (P7-38).
+fn inputs(writer: &mut Writer, keys: &KeyInputs<'_>) -> Result<(), ResultError> {
+    let mut trusted: Vec<Vec<u8>> = keys
+        .trusted_keys
+        .iter()
+        .map(|key| {
+            let mut one = Writer::default();
+            one.bytes(key)?;
+            Ok(one.0)
+        })
+        .collect::<Result<_, ResultError>>()?;
+    trusted.sort();
+    trusted.dedup();
+    let mut held: Vec<Vec<u8>> = keys
+        .held_keys
+        .iter()
+        .map(|key| {
+            let mut one = Writer::default();
+            one.array(3)?;
+            one.bytes(&key.key_id)?;
+            one.uint(key.algorithm);
+            one.bytes(&key.public_key)?;
+            Ok(one.0)
+        })
+        .collect::<Result<_, ResultError>>()?;
+    held.sort();
+    held.dedup();
+    writer.array(2)?;
+    for list in [trusted, held] {
+        writer.array(list.len())?;
+        for element in list {
+            writer.raw(&element);
+        }
+    }
+    Ok(())
+}
+
+/// The fold state of a frame (P7 1.3, FOLD).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FoldState {
+    /// The frame contributes to the fold.
+    Folded,
+    /// The frame is no content: a commit.
+    NotContent,
+    /// The frame is not folded, with the code of its opaque reason (P2).
+    Opaque(u64),
+}
+
+/// The opaque reasons that a `keys` or sealed frame gets (P2 and P8 3.6).
+const OPAQUE_DAMAGED: u64 = 1;
+const OPAQUE_MALFORMED: u64 = 2;
+const OPAQUE_EXCEEDS_CAPACITY: u64 = 7;
+const OPAQUE_UNKNOWN_CODEC: u64 = 8;
+const OPAQUE_MISSING_KEY: u64 = 9;
+/// The inner frame types of a sealed frame that the fold state of this encoder decides: terms (1),
+/// rows (2 to 5) and packs (13).
+const PACK: u64 = 13;
+
+impl FoldState {
+    fn write(self, writer: &mut Writer) -> Result<(), ResultError> {
+        match self {
+            Self::Folded => {
+                writer.array(1)?;
+                writer.uint(1);
+            }
+            Self::NotContent => {
+                writer.array(1)?;
+                writer.uint(2);
+            }
+            Self::Opaque(reason) => {
+                writer.array(2)?;
+                writer.uint(3);
+                writer.uint(reason);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The fold state of an opened sealed frame, whose inner frame the fold reads as a clear frame of
+/// its type (P8 6.7).
+fn opened_fold(inner: &InnerFrame) -> Result<FoldState, ResultError> {
+    if inner.unfolded.is_some() {
+        return Ok(FoldState::Opaque(OPAQUE_MALFORMED));
+    }
+    match inner.frame_type {
+        None => Ok(FoldState::Folded),
+        Some(kind) if CONTENT_TYPES.contains(&kind) || kind == PACK => Ok(FoldState::Folded),
+        Some(_) => Err(ResultError::Unsupported(
+            "a sealed frame whose inner frame is a rule outside terms, rows and packs",
+        )),
+    }
+}
+
+/// The fold state of a frame (P7 1.3), or the error of a frame that the encoder does not judge.
+fn fold_state(frame: &WireFrame<'_>) -> Result<FoldState, ResultError> {
+    match (frame.frame_type, &frame.sealed) {
+        (Some(COMMIT), None) => Ok(FoldState::NotContent),
+        (Some(code), None) if CONTENT_TYPES.contains(&code) => Ok(FoldState::Folded),
+        (Some(KEYS), Some(SealedOutcome::KeysApplied { .. })) => Ok(FoldState::Folded),
+        (Some(KEYS), Some(SealedOutcome::KeysRefused)) => Ok(FoldState::Opaque(OPAQUE_MALFORMED)),
+        (Some(SEALED), Some(SealedOutcome::Opened(inner))) => opened_fold(inner),
+        (Some(SEALED), Some(SealedOutcome::NotOpened(reason))) => {
+            Ok(FoldState::Opaque(match reason {
+                NotOpened::Malformed | NotOpened::MalformedPayload => OPAQUE_MALFORMED,
+                NotOpened::Damaged => OPAQUE_DAMAGED,
+                NotOpened::MissingKey => OPAQUE_MISSING_KEY,
+                NotOpened::ExceedsCapacity | NotOpened::PayloadCapacity => OPAQUE_EXCEEDS_CAPACITY,
+                NotOpened::UnknownCodec => OPAQUE_UNKNOWN_CODEC,
+            }))
+        }
+        (Some(KEYS | SEALED), _) => Err(ResultError::Unsupported(
+            "a keys or sealed frame whose outcome is not decided",
+        )),
+        _ => Err(ResultError::Unsupported(
+            "a frame type outside terms and rows",
+        )),
+    }
+}
+
+/// The `unchecked_reason` `access` (P2).
+const UNCHECKED_ACCESS: u64 = 6;
+/// The `unchecked_reason` `exceeds_capacity` (P2).
+const UNCHECKED_EXCEEDS_CAPACITY: u64 = 2;
+
+/// The state of a payload that the encoder judges, as its tag and the reason of an unchecked one:
+/// verified (1), damaged (2) for a sealed frame that the cipher, the commitment or its inner
+/// payload refused (P8 7.2 steps 6, 7 and 9), or unchecked (3) for an inner payload above the
+/// capacity of the read.
+fn payload_state(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultError> {
+    let check = &frame.payload;
+    match (&check.state, check.stored_matches) {
+        (PayloadState::Verified(_), None | Some(true)) => Ok(match frame.sealed {
+            Some(SealedOutcome::NotOpened(NotOpened::Damaged | NotOpened::MalformedPayload)) => {
+                (2, None)
+            }
+            Some(SealedOutcome::NotOpened(NotOpened::PayloadCapacity)) => {
+                (3, Some(UNCHECKED_EXCEEDS_CAPACITY))
+            }
+            _ => (1, None),
+        }),
+        (PayloadState::Verified(_), Some(false)) => {
+            Err(ResultError::Unsupported("a stored check that mismatches"))
+        }
+        (PayloadState::Damaged(_), _) => Err(ResultError::Unsupported("a damaged payload")),
+        (PayloadState::Unchecked(_), _) => Err(ResultError::Unsupported("an unchecked payload")),
+    }
+}
+
+/// One finding record with its position, and the offset and length of its item when it states
+/// them (P7 1.1).
+fn positioned_finding(finding: &SealedFinding, item: &WireItem) -> Result<Vec<u8>, ResultError> {
+    let mut writer = Writer::default();
+    writer.array(7)?;
+    writer.uint(finding.code);
+    writer.option_uint(finding.reason);
+    writer.absent();
+    writer.option_uint(Some(count(finding.position)?));
+    if finding.item {
+        writer.option_uint(Some(count(item.offset)?));
+        writer.option_uint(Some(count(item.end - item.offset)?));
+    } else {
+        writer.absent();
+        writer.absent();
+    }
+    writer.option_uint(finding.count);
+    Ok(writer.0)
+}
+
+/// The findings of one frame in the order of P7 1.4: by the step that produced them, then by their
+/// encoding. A frame has one position, so no other key is needed.
+fn frame_findings(
+    segment: &WireSegment<'_>,
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    tail: Option<UncommittedTail>,
+) -> Result<Vec<Vec<u8>>, ResultError> {
+    let mut found: Vec<(u8, Vec<u8>)> = Vec::new();
+    for finding in segment
+        .sealed_findings
+        .iter()
+        .filter(|finding| finding.position == frame.position)
+    {
+        found.push((finding.step, positioned_finding(finding, item)?));
+    }
+    if let Some(tail) = tail.filter(|tail| tail.position == frame.position) {
+        let finding = SealedFinding {
+            count: Some(tail.count),
+            ..SealedFinding::at_position(frame.position, UNCOMMITTED_TAIL).at_step(13)
+        };
+        found.push((finding.step, positioned_finding(&finding, item)?));
+    }
+    found.sort();
+    Ok(found.into_iter().map(|(_, record)| record).collect())
+}
+
+/// The `signature_result` records of a frame at ordinary position `ordinal` (P6 6.1 and 7): the
+/// signatures that verify under a key that the reader does not trust, which cover the unbroken run
+/// of the frame and authenticate nothing.
+fn signature_results(
+    writer: &mut Writer,
+    frame: &WireFrame<'_>,
+    ordinal: u64,
+    trusted: &[[u8; 32]],
+) -> Result<(), ResultError> {
+    writer.array(frame.signatures.len())?;
+    for result in &frame.signatures {
+        if result.status != SignatureStatus::Valid || trusted.contains(&result.key_id) {
+            return Err(ResultError::Unsupported(
+                "a signature that is not valid or that authenticates",
+            ));
+        }
+        writer.array(7)?;
+        writer.uint(1); // status: valid
+        writer.absent();
+        writer.uint(result.algorithm);
+        writer.bytes(&result.key_id)?;
+        writer.uint(0); // coverage_first: every earlier frame is linked and attached
+        writer.uint(ordinal + 1);
+        writer.boolean(false);
+    }
+    Ok(())
+}
+
+/// What a frame needs of its place in the segment: its ordinary position, the uncommitted tail
+/// that its position begins, and the keys that the reader trusts.
+#[derive(Clone, Copy)]
+struct Place<'k> {
+    ordinal: u64,
+    tail: Option<UncommittedTail>,
+    trusted: &'k [[u8; 32]],
+}
+
+/// One `frame_result` of an ordinary frame (P7 1.1), and its fold state.
+fn frame(
+    writer: &mut Writer,
+    segment: &WireSegment<'_>,
+    frame: &WireFrame<'_>,
+    place: Place<'_>,
+) -> Result<FoldState, ResultError> {
+    let Place {
+        ordinal,
+        tail,
+        trusted,
+    } = place;
+    let Some(item) = segment.items.get(frame.position) else {
+        return Err(ResultError::Unsupported("a frame without an item"));
+    };
+    if item.kind != ItemKind::Frame || frame.envelope.is_err() {
+        return Err(ResultError::Unsupported("a malformed frame"));
+    }
+    let Some(frame_type) = frame.frame_type else {
+        return Err(ResultError::Unsupported("a frame without a type"));
+    };
+    if frame.link.state != LinkState::Linked
+        || frame.detached
+        || frame.transparent
+        || frame.unknown_type_stops_fold
+        || frame.judgement.is_some()
+    {
+        return Err(ResultError::Unsupported("a frame that is not plain"));
+    }
+    let fold = fold_state(frame)?;
+    let payload = payload_state(frame)?;
+    let findings = frame_findings(segment, frame, item, tail)?;
+    writer.array(11)?;
+    writer.uint(count(frame.position)?);
+    writer.uint(count(item.offset)?);
+    writer.uint(count(item.end - item.offset)?);
+    writer.option_uint(Some(frame_type));
+    writer.uint(1); // link: linked
+    writer.array(1 + usize::from(payload.1.is_some()))?; // payload: verified, damaged, unchecked
+    writer.uint(payload.0);
+    if let Some(reason) = payload.1 {
+        writer.uint(reason);
+    }
+    writer.option_uint(frame.payload.stored_matches.map(|_| 1)); // stored: matches
+    signature_results(writer, frame, ordinal, trusted)?;
+    fold.write(writer)?;
+    writer.array(0)?; // rebuilds
+    self::findings(writer, &findings)?;
+    Ok(fold)
+}
+
+/// The frames of a segment, in item order, after the check of its shape.
+fn plain_frames<'s, 'a>(segment: &'s WireSegment<'a>) -> Result<&'s [WireFrame<'a>], ResultError> {
+    if segment.framing_failure.is_some()
+        || segment.resync_refusal.is_some()
+        || segment.parity_refusal.is_some()
+        || !segment.resumptions.is_empty()
+        || !segment.closing_grammar.is_empty()
+        || !segment.closing_findings.is_empty()
+        || !segment.parity_findings.is_empty()
+        || !segment.indexes.is_empty()
+    {
+        return Err(ResultError::Unsupported("a segment with findings"));
+    }
+    if segment
+        .items
+        .iter()
+        .skip(1)
+        .any(|item| item.kind != ItemKind::Frame)
+    {
+        return Err(ResultError::Unsupported("an item that is not a frame"));
+    }
+    if let Some(finding) = segment.sealing_gap {
+        return Err(ResultError::Unsupported(finding));
+    }
+    Ok(&segment.frames)
+}
+
+/// What a segment adds to the counts of the file: the frames that are not folded, and the sealed
+/// frames among them (P7 1.2, `left_out`, and 1.3, VISIBILITY).
+#[derive(Clone, Copy, Debug, Default)]
+struct Unfolded {
+    frames: u64,
+    sealed: u64,
+}
+
+/// The integrity of a segment (P7 1.3): `damaged` when a frame carries `malformed_value`,
+/// `damaged_frame` or `seal_failed`, `intact` otherwise.
+fn integrity(segment: &WireSegment<'_>) -> u64 {
+    let damaged = segment
+        .sealed_findings
+        .iter()
+        .any(|finding| matches!(finding.code, MALFORMED_VALUE | DAMAGED_FRAME | SEAL_FAILED));
+    let unchecked = segment.frames.iter().any(|frame| {
+        matches!(
+            frame.sealed,
+            Some(SealedOutcome::NotOpened(NotOpened::PayloadCapacity))
+        )
+    });
+    if damaged {
+        3
+    } else if unchecked {
+        2
+    } else {
+        1
+    }
+}
+
+/// One `segment_result` of a plain segment (P7 1.1).
+fn segment(
+    writer: &mut Writer,
+    access: ReadAccess,
+    claim: &Claim,
+    ordinal: usize,
+    previous: Option<&WireSegment<'_>>,
+    segment: &WireSegment<'_>,
+    trusted: &[[u8; 32]],
+) -> Result<Unfolded, ResultError> {
+    let Opener::Header(Ok(decoded)) = &segment.opener else {
+        return Err(ResultError::Unsupported(
+            "an opener that is not a readable header",
+        ));
+    };
+    let Some(identifier) = decoded.identifier else {
+        return Err(ResultError::Unsupported("a header without an identifier"));
+    };
+    let header = &decoded.header;
+    if header.canonical.is_some() && access == ReadAccess::Whole {
+        return Err(ResultError::Unsupported(
+            "a header that claims the canonical form",
+        ));
+    }
+    let mut segment_findings: Vec<Vec<u8>> =
+        lineage_finding(header, previous)?.into_iter().collect();
+    if let Some(profile) = header.profile {
+        if access == ReadAccess::Whole {
+            return Err(ResultError::Unsupported("a header that declares a profile"));
+        }
+        if profile == PROFILE_STREAM && claim.profiles.iter().any(|&(held, _)| held == profile) {
+            return Err(ResultError::Unsupported("the checks of the profile stream"));
+        }
+        segment_findings.push(profile_not_checked(profile)?);
+    }
+    let frames = plain_frames(segment)?;
+    let Ok(commits) = &segment.commits else {
+        return Err(ResultError::Unsupported(
+            "a segment whose commits cannot be read",
+        ));
+    };
+    if !commits.checks.iter().all(|check| check.valid) {
+        return Err(ResultError::Unsupported("a commit that does not hold"));
+    }
+    let Some(fold) = &segment.fold else {
+        return Err(ResultError::Unsupported("a segment without a fold"));
+    };
+    let offset = segment.items.first().map_or(0, |item| item.offset);
+    writer.array(18)?;
+    writer.uint(count(ordinal)?);
+    writer.uint(count(offset)?);
+    writer.uint(count(segment.end_offset - offset)?);
+    writer.array(1)?; // opener: a header
+    writer.uint(1);
+    writer.option_digest(Some(&identifier))?;
+    writer.option_uint(Some(header.registry_version));
+    writer.option_uint(Some(header.hash_algorithm));
+    writer.option_uint(header.profile);
+    writer.uint(integrity(segment));
+    writer.uint(3); // authenticity: unauthenticated
+    writer.uint(count(frames.len())?); // anchored frames
+    writer.uint(commits.committed_frames); // committed frames
+    writer.uint(0); // authenticated frames
+    writer.array(0)?; // transparent frames
+    writer.array(5)?; // canonical
+    if header.canonical.is_some() {
+        // A claim that no forward read checks: `unchecked` with the reason `access` (P7 3.7, R22).
+        writer.boolean(true);
+        for _ in 0..3 {
+            writer.array(2)?;
+            writer.uint(2);
+            writer.uint(UNCHECKED_ACCESS);
+        }
+        writer.absent();
+    } else {
+        writer.boolean(false);
+        for _ in 0..3 {
+            writer.array(2)?;
+            writer.uint(2);
+            writer.uint(5);
+        }
+        writer.absent();
+    }
+    content_digest(writer, access, fold)?;
+    writer.array(frames.len())?;
+    let mut unfolded = Unfolded::default();
+    for (ordinary, item) in frames.iter().enumerate() {
+        let place = Place {
+            ordinal: count(ordinary)?,
+            tail: commits.uncommitted_tail,
+            trusted,
+        };
+        let state = self::frame(writer, segment, item, place)?;
+        if matches!(state, FoldState::Opaque(_)) {
+            unfolded.frames += 1;
+            unfolded.sealed += u64::from(item.frame_type == Some(SEALED));
+        }
+    }
+    segment_findings.extend(fold_finding(access, fold)?);
+    findings(writer, &segment_findings)?;
+    Ok(unfolded)
+}
+
+/// The `end` of a file (P7 1.2) of the last segment `segment`: `no_commit` when it holds no valid
+/// commit, `after_commit` when ordinary frames follow the last one and `at_valid_commit` otherwise.
+fn file_end(segment: &WireSegment<'_>) -> Result<u64, ResultError> {
+    let Ok(commits) = &segment.commits else {
+        return Err(ResultError::Unsupported(
+            "a segment whose commits cannot be read",
+        ));
+    };
+    Ok(if commits.last_valid_position.is_none() {
+        4
+    } else if commits.uncommitted_tail.is_some() {
+        3
+    } else {
+        2
+    })
+}
+
+/// The `read_result` of the read `read` with the access `access` of the bytes that `inputs` and
+/// `capacity` describe, encoded deterministically (P7 1.1 and P7-1). For `forward` it is the result
+/// of the stream point whose end is declared at the end of the input.
+///
+/// # Errors
+///
+/// Returns [`ResultError::Unsupported`] for a read whose fields this reader does not yet decide,
+/// and [`ResultError::OutOfRange`] when a count does not fit in 64 bits.
+pub fn encode_read_result(
+    read: &WireRead<'_>,
+    claim: &Claim,
+    capacity_record: &ResultCapacity,
+    keys: &KeyInputs<'_>,
+    access: ReadAccess,
+) -> Result<Vec<u8>, ResultError> {
+    if read.sealing_refused.is_some() {
+        return Err(ResultError::Unsupported(
+            "a sealing input that is refused, which is no read result",
+        ));
+    }
+    if read.read_stopped.is_some() {
+        return Err(ResultError::Unsupported(
+            "a read that ended with read_stopped",
+        ));
+    }
+    if read.dispatch != Some(Dispatch::SecondGeneration) {
+        return Err(ResultError::Unsupported("a file of another generation"));
+    }
+    if read.stop.is_some() || read.prefix_failure.is_some() || read.resync_refusal.is_some() {
+        return Err(ResultError::Unsupported(
+            "a read that stopped before its end",
+        ));
+    }
+    if read.segments.is_empty() {
+        return Err(ResultError::Unsupported("a file without a segment"));
+    }
+    let Some(file_fold) = &read.file_fold else {
+        return Err(ResultError::Unsupported(
+            "a read without a fold of the file",
+        ));
+    };
+    let mut writer = Writer::default();
+    writer.array(7)?;
+    writer.uint(claim.readers);
+    writer.uint(claim.registry_version);
+    writer.array(claim.profiles.len())?;
+    for &(profile, checks) in &claim.profiles {
+        writer.array(2)?;
+        writer.uint(profile);
+        writer.uint(checks);
+    }
+    capacity(&mut writer, capacity_record, access)?;
+    writer.absent(); // marks
+    inputs(&mut writer, keys)?;
+    writer.array(7)?; // file_result, second generation
+    writer.uint(2);
+    writer.array(read.segments.len())?;
+    let mut unfolded = Unfolded::default();
+    for (ordinal, item) in read.segments.iter().enumerate() {
+        let previous = ordinal
+            .checked_sub(1)
+            .and_then(|index| read.segments.get(index));
+        let counts = segment(
+            &mut writer,
+            access,
+            claim,
+            ordinal,
+            previous,
+            item,
+            keys.trusted_keys,
+        )?;
+        unfolded.frames += counts.frames;
+        unfolded.sealed += counts.sealed;
+    }
+    let file_findings: Vec<Vec<u8>> = fold_finding(access, file_fold)?.into_iter().collect();
+    findings(&mut writer, &file_findings)?;
+    content_digest(&mut writer, access, file_fold)?;
+    if unfolded.sealed == 0 {
+        writer.array(2)?; // visible: complete, no unauthenticated suppress frame
+        writer.uint(1);
+        writer.uint(0);
+    } else {
+        writer.array(4)?; // visible: incomplete, the sealed frames that are not opened
+        writer.uint(2);
+        writer.uint(0);
+        writer.uint(unfolded.sealed);
+        writer.uint(0);
+    }
+    let last = read.segments.last().map(file_end).transpose()?;
+    writer.uint(last.unwrap_or(4)); // end
+    writer.uint(unfolded.frames); // left out
+    Ok(writer.0)
+}

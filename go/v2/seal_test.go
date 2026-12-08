@@ -6,6 +6,7 @@ package v2
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,10 +101,9 @@ func TestSealedSuppressNeedsItsKey(t *testing.T) {
 	for i := range key {
 		key[i], other[i] = byte(i), byte(i+1)
 	}
-	result := ReadWire(data, DefaultReadCapacity())
 	count := func(sealing SealingInput) uint64 {
 		t.Helper()
-		findings, err := result.CheckEvidence(nil, sealing)
+		findings, err := ReadWith(data, DefaultReadCapacity(), ReadInputs{Sealing: sealing}).CheckEvidence()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +124,9 @@ func TestSealedSuppressNeedsItsKey(t *testing.T) {
 		t.Errorf("with a wrong key: %d, want 0", got)
 	}
 	duplicated := SealingInput{SegmentKeys: []SegmentKey{{KeyID: id, Key: key}, {KeyID: id, Key: key}}}
-	if _, err := result.CheckEvidence(nil, duplicated); err == nil {
-		t.Error("a duplicate segment key was accepted")
+	var refused *SealingInputRefused
+	_, err = ReadWith(data, DefaultReadCapacity(), ReadInputs{Sealing: duplicated}).CheckEvidence()
+	if !errors.As(err, &refused) || refused.Reason != "duplicate_segment_key" || refused.Index != 1 {
+		t.Errorf("a duplicate segment key gave %v", err)
 	}
 }

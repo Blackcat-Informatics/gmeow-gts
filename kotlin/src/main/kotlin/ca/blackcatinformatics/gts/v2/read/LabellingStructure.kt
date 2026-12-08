@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+package ca.blackcatinformatics.gts.v2.read
+
+import java.math.BigInteger
+
+/** Input dimensions and search-free diagnostics for L1 labelling. */
+
+private val UINT_MAX_BIG: BigInteger = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
+
+/** Returns the unsigned 64-bit value of a non-negative exact count, saturating at `2^64 - 1`. */
+fun saturate(value: BigInteger): ULong = if (value > UINT_MAX_BIG) ULong.MAX_VALUE else value.toLong().toULong()
+
+/** Returns `left + right` saturated at `2^64 - 1`. */
+fun saturatingAdd(left: ULong, right: ULong): ULong {
+    val sum = left + right
+    return if (sum < left) ULong.MAX_VALUE else sum
+}
+
+/** Where a search-free run met a failed twin test. */
+data class Failure(val pathPosition: Int, val tiedCell: Int, val componentNodes: Long, val componentLines: Long) :
+    Comparable<Failure> {
+    override fun compareTo(other: Failure): Int {
+        var order = pathPosition.compareTo(other.pathPosition)
+        if (order == 0) order = tiedCell.compareTo(other.tiedCell)
+        if (order == 0) order = componentNodes.compareTo(other.componentNodes)
+        if (order == 0) order = componentLines.compareTo(other.componentLines)
+        return order
+    }
+}
+
+data class Diagnostic(val failure: Failure, val componentSource: ByteKey, val cellSource: ByteKey) : Comparable<Diagnostic> {
+    override fun compareTo(other: Diagnostic): Int {
+        var order = failure.compareTo(other.failure)
+        if (order == 0) order = componentSource.compareTo(other.componentSource)
+        if (order == 0) order = cellSource.compareTo(other.cellSource)
+        return order
+    }
+}
+
+data class ComponentDimensions(
+    val blankNodes: Long,
+    val lines: Long,
+    val labelElements: Long,
+    val incidences: Long,
+    val lineBytes: Long,
+    val singledOut: Long,
+    val largestCell: Long?,
+    val allowance: ULong,
+) {
+    val unsettled: Long get() = blankNodes - singledOut
+    val vertices: Long get() = blankNodes + lines
+    val forest: Boolean get() = incidences == vertices - 1
+}
+
+/** Measures a top component and computes its allowance before search. */
+fun measureComponent(source: LabellingInput, partition: RefinedComponent, lineNodes: List<Set<ByteKey>>): ComponentDimensions {
+    val nodes = partition.nodeCells.sumOf { it.size.toLong() }
+    val lines = partition.lineCells.sumOf { it.size.toLong() }
+    val singledOut = partition.nodeCells.count { it.size == 1 }.toLong()
+    val largestCell = partition.nodeCells.filter { it.size > 1 }.maxOfOrNull { it.size.toLong() }
+    var length = 0L
+    var occurrences = 0L
+    var incidences = 0L
+    var weightedCharge = 0L
+    for (cell in partition.lineCells) {
+        for (index in cell) {
+            val (size, count) = source.freeShape(index)
+            val degree = lineNodes[index].size.toLong()
+            length += size
+            occurrences += count
+            incidences += degree
+            weightedCharge += degree * (1 + (size + 7) / 8)
+        }
+    }
+    val vertices = nodes + lines
+    val bits = (64 - java.lang.Long.numberOfLeadingZeros(vertices)).toLong()
+    val allowance =
+        BigInteger.valueOf(2L * partition.startUnits)
+            .add(BigInteger.valueOf(occurrences))
+            .add(BigInteger.valueOf(2L).multiply(BigInteger.valueOf(occurrences)).multiply(BigInteger.valueOf(bits)))
+            .add(BigInteger.valueOf(incidences))
+            .add(BigInteger.valueOf(vertices).multiply(BigInteger.valueOf(bits)))
+            .add(BigInteger.valueOf(4L).multiply(BigInteger.valueOf(weightedCharge)))
+    return ComponentDimensions(nodes, lines, occurrences, incidences, length, singledOut, largestCell, saturate(allowance))
+}
+
+class PreparedInput(
+    val source: LabellingInput,
+    val lineNodes: List<Set<ByteKey>>,
+    val components: List<Pair<RefinedComponent, ComponentDimensions>>,
+    val splitUnits: Long,
+    val allowance: ULong,
+)
+
+/** Returns the input allowance `min(2^64 - 1, split + sum of the component allowances)`. */
+fun inputAllowance(split: Long, dimensions: List<ComponentDimensions>): ULong {
+    var total = split.toULong()
+    for (shape in dimensions) total = saturatingAdd(total, shape.allowance)
+    return total
+}
+
+/** Returns the size of the input split: the vertices of all components but the largest. */
+fun splitUnits(dimensions: List<ComponentDimensions>): Long {
+    val sizes = dimensions.map { it.vertices }
+    return sizes.sum() - (sizes.maxOrNull() ?: 0L)
+}
+
+/** Discovers the top components and computes the input allowance before search. */
+fun prepareInput(source: LabellingInput): PreparedInput {
+    val lineNodes = (0 until source.size).map { LinkedHashSet(source.incidences(it, emptyMap<ByteKey, Int>()).keys) as Set<ByteKey> }
+    val measured = refineTopComponents(source).map { it to measureComponent(source, it, lineNodes) }
+    val dimensions = measured.map { it.second }
+    val split = splitUnits(dimensions)
+    return PreparedInput(source, lineNodes, measured, split, inputAllowance(split, dimensions))
+}

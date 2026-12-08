@@ -178,7 +178,7 @@ def read_result(
             holds_reference_encoder=holds_reference_encoder,
             budget=budget,
             sealing_input=sealing_input,
-            reader_registry=declaration.registry_version,
+            registry_version=declaration.registry_version,
             arrival=arrival,
         )
     except BudgetExhausted as exhausted:

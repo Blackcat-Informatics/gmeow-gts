@@ -13,19 +13,39 @@ import (
 	"github.com/zeebo/blake3"
 )
 
-// ReadCapacity bounds verification over one ReadWire call.
+// ReadCapacity bounds verification over one ReadWire call. LabellingUnits and
+// CryptographicUnits are the two credits of the work budget (P7 section 2.2); the
+// zero value of a credit is a credit of zero, not an absent one. This reader runs
+// no L1 labelling, so LabellingUnits is carried and never debited.
+//
+// The fields after CryptographicUnits complete the eleven fields of the capacity
+// record of P7 section 1.1. The wire walk applies the first six; the others are the
+// limits of the content reader and are carried into the result. A zero Access is
+// AccessWhole.
 type ReadCapacity struct {
 	StoredBytesPerFrame  uint64
 	DecodedBytesPerFrame uint64
 	DecodedBytesPerRead  uint64
 	ItemsPerRead         uint64
+	LabellingUnits       uint64
+	CryptographicUnits   uint64
+
+	LabelledLines        uint64
+	RebuiltBytesPerRead  uint64
+	FormedBytesPerRead   uint64
+	LabelledBytesPerRead uint64
+	Access               Access
 }
 
-// DefaultReadCapacity returns the P7 registry 1 capacity for these wire checks.
+// DefaultReadCapacity returns the P7 registry 1 capacity for these wire checks,
+// with both credits at 2^64 - 1.
 func DefaultReadCapacity() ReadCapacity {
 	return ReadCapacity{
 		StoredBytesPerFrame: 1 << 26, DecodedBytesPerFrame: 1 << 26,
 		DecodedBytesPerRead: 1 << 36, ItemsPerRead: 1 << 26,
+		LabellingUnits: unlimitedCredit, CryptographicUnits: unlimitedCredit,
+		LabelledLines: 1 << 26, RebuiltBytesPerRead: 1 << 37, FormedBytesPerRead: 1 << 37,
+		LabelledBytesPerRead: 1 << 37, Access: AccessWhole,
 	}
 }
 
@@ -112,9 +132,16 @@ func (f *frameFields) checkStored() {
 }
 
 type payloadBudget struct {
-	capacity  ReadCapacity
+	capacity ReadCapacity
+	// reader is the registry version the reader implements in full.
+	reader    uint64
 	total     uint64
 	exhausted bool
+	// marks are the reader's limits for hostile marks (P7 section 2.1); nil honours
+	// none. scope is the budget of the limits over the frames of the scope that the
+	// segment being walked opens, nil when no applicable hostile mark targets it.
+	marks *Limits
+	scope *payloadBudget
 }
 
 func (b *payloadBudget) admit(f *frameFields) (Reason, uint64) {
@@ -128,8 +155,16 @@ func (b *payloadBudget) admit(f *frameFields) (Reason, uint64) {
 			return DecodedSize, f.DecodedLength
 		}
 	}
-
 	return b.charge(f.DecodedLength)
+}
+
+// sealedContainer reports whether the frame is a sealed frame of a reader that holds the
+// type, whose envelope is in the grammar: its container payload is its stored bytes, with
+// no codec run (P8 section 7.2, step 1). Its declared decoded length is charged to the
+// total of the read like that of any frame, and the inner payload is charged again when
+// the frame opens (step 9).
+func (f *frameFields) sealedContainer(reader uint64) bool {
+	return f.Type == sealedType && reader >= 2 && f.Malformed == ""
 }
 
 func (b *payloadBudget) charge(length uint64) (Reason, uint64) {
@@ -154,9 +189,20 @@ func (b *payloadBudget) check(f *frameFields) Payload {
 	if reason, count := b.admit(f); reason != "" {
 		return Payload{State: Unchecked, Reason: reason, Count: count}
 	}
+	// An honoured hostile mark judges the frame after the capacity step, with the
+	// totals of the limits kept over the frames of its scope alone (P7 section 2.1).
+	if b.scope != nil {
+		if reason, count := b.scope.admit(f); reason != "" {
+			return Payload{State: Unchecked, Reason: reason, Count: count}
+		}
+	}
 
 	decoded := f.storedPayload
 	switch {
+	case f.sealedContainer(b.reader):
+		if uint64(len(decoded)) != f.DecodedLength {
+			return Payload{State: Damaged, Reason: DecodedLength}
+		}
 	case f.storage.tag == 1:
 		if uint64(len(decoded)) != f.DecodedLength {
 			return Payload{State: Damaged, Reason: DecodedLength}

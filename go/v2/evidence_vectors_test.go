@@ -28,6 +28,8 @@ type evidenceVectorCase struct {
 		DecodedBytesPerFrame uint64 `json:"decoded_bytes_per_frame"`
 		DecodedBytesPerRead  uint64 `json:"decoded_bytes_per_read"`
 		ItemsPerRead         uint64 `json:"items_per_read"`
+		LabellingUnits       uint64 `json:"labelling_units"`
+		CryptographicUnits   uint64 `json:"cryptographic_units"`
 	} `json:"capacity"`
 	ReadResult string `json:"read_result"`
 	Read       struct {
@@ -36,7 +38,11 @@ type evidenceVectorCase struct {
 				KeyID      string `json:"key_id"`
 				SegmentKey string `json:"segment_key"`
 			} `json:"segment_keys"`
-			RecipientKeys []json.RawMessage `json:"recipient_keys"`
+			RecipientKeys []struct {
+				Suite          uint64 `json:"suite"`
+				RecipientKeyID string `json:"recipient_key_id"`
+				Seed           string `json:"seed"`
+			} `json:"recipient_keys"`
 		} `json:"sealing_input"`
 	} `json:"read"`
 }
@@ -60,8 +66,7 @@ func decodeKey(t *testing.T, text string, into []byte) {
 	copy(into, decoded)
 }
 
-// sealingInput decodes the sealing_input that a case reads with. A recipient key
-// is refused: Go opens sealed frames with segment keys only.
+// sealingInput decodes the sealing_input that a case reads with.
 func (c evidenceVectorCase) sealingInput(t *testing.T) SealingInput {
 	t.Helper()
 	var input SealingInput
@@ -69,8 +74,11 @@ func (c evidenceVectorCase) sealingInput(t *testing.T) SealingInput {
 	if given == nil {
 		return input
 	}
-	if len(given.RecipientKeys) != 0 {
-		t.Fatalf("case holds %d recipient keys, which the Go reader does not support", len(given.RecipientKeys))
+	for _, entry := range given.RecipientKeys {
+		key := RecipientKey{Suite: entry.Suite}
+		decodeKey(t, entry.RecipientKeyID, key.RecipientKeyID[:])
+		decodeKey(t, entry.Seed, key.Seed[:])
+		input.RecipientKeys = append(input.RecipientKeys, key)
 	}
 	for _, entry := range given.SegmentKeys {
 		var key SegmentKey
@@ -272,9 +280,11 @@ func TestEvidenceVectorsMatchTheGoChecks(t *testing.T) {
 				capacity := ReadCapacity{
 					StoredBytesPerFrame: c.Capacity.StoredBytesPerFrame, DecodedBytesPerFrame: c.Capacity.DecodedBytesPerFrame,
 					DecodedBytesPerRead: c.Capacity.DecodedBytesPerRead, ItemsPerRead: c.Capacity.ItemsPerRead,
+					LabellingUnits: c.Capacity.LabellingUnits, CryptographicUnits: c.Capacity.CryptographicUnits,
 				}
 				trusted, held := readInputs(t, c.ReadResult)
-				findings, err := ReadWire(data, capacity, held...).CheckEvidence(trusted, c.sealingInput(t))
+				inputs := ReadInputs{TrustedKeys: trusted, HeldKeys: held, Sealing: c.sealingInput(t)}
+				findings, err := ReadWith(data, capacity, inputs).CheckEvidence()
 				if err != nil {
 					t.Fatal(err)
 				}

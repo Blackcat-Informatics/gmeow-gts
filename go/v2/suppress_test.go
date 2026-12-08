@@ -54,7 +54,12 @@ func TestUnknownSuppressValueStopsTheFold(t *testing.T) {
 	unknown := [2][]byte{contentOf(2), payloadOf(entryTerm, entryUnknown)}
 	valid := [2][]byte{contentOf(1), payloadOf(entryTerm)}
 	folded := func(segment Segment) []int {
-		return segment.foldedSuppress(SealingInput{}, DefaultReadCapacity(), map[[32]byte]int{})
+		capacity := DefaultReadCapacity()
+		got, _, stop := segment.foldedSuppress(readKeys{}, capacity, map[[32]byte]int{}, newWorkBudget(capacity, nil), &payloadBudget{capacity: capacity})
+		if stop != nil {
+			t.Fatal(stop)
+		}
+		return got
 	}
 	if got := folded(suppressSegment(3, unknown, valid)); len(got) != 0 {
 		t.Errorf("above registry 2: folded %v, want none after the stop", got)

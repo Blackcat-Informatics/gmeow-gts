@@ -7,6 +7,13 @@ import * as ed from "@noble/ed25519";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { sha512 } from "@noble/hashes/sha2.js";
 import { contextHash } from "./v2_integrity.js";
+import {
+    PRIMITIVE,
+    STAGE,
+    primitiveCharge,
+    type PrimitiveConstant,
+    type WorkBudget,
+} from "./v2_budget.js";
 
 export const ED25519_ALGORITHM = 1n;
 export const COMPOSITE_ALGORITHM = 2n;
@@ -232,17 +239,27 @@ export function compositeStrict(
     return holds ? undefined : "composite_post_quantum_failed";
 }
 
+/** The length in bytes of the `message` that P6 section 2 signs: the 32-byte subject hash. */
+const MESSAGE_LENGTH = 32n;
+
 /**
  * Run `Verify(signature, frame)` of P6 section 6.2 for one signature.
  *
  * `keys` are the held keys of the verifier. The outcome is that of the first
  * step that gives one.
+ *
+ * When `workBudget` is given, the verification is charged at its stage 5 of P7 section 2.2
+ * (the cryptographic credit) once the algorithm, held-key, key-consistency and length steps
+ * pass, and before the signature is checked. The four uncharged reasons debit nothing.
+ *
+ * @throws BudgetExhausted when the cryptographic credit cannot cover the charge (P7 2.2).
  */
 export function verifySignature(
     record: SignatureRecord,
     h0: Uint8Array,
     frameIdentifier: Uint8Array,
     keys: readonly HeldKey[],
+    workBudget?: WorkBudget,
 ): SignatureResult {
     const result = (
         status: SignatureStatus,
@@ -255,12 +272,15 @@ export function verifySignature(
     });
     let keyLength: number;
     let valueLength: number;
+    let constant: PrimitiveConstant;
     if (record.algorithm === ED25519_ALGORITHM) {
         keyLength = ED25519_KEY_LENGTH;
         valueLength = ED25519_VALUE_LENGTH;
+        constant = PRIMITIVE.ed25519Verification;
     } else if (record.algorithm === COMPOSITE_ALGORITHM) {
         keyLength = COMPOSITE_KEY_LENGTH;
         valueLength = COMPOSITE_VALUE_LENGTH;
+        constant = PRIMITIVE.mldsa65Ed25519Verification;
     } else {
         return result("unverified", "unknown_signature_algorithm");
     }
@@ -281,6 +301,11 @@ export function verifySignature(
     ) {
         return result("invalid", "value_length");
     }
+    workBudget?.debit(
+        "cryptographic",
+        STAGE.signatureVerification,
+        primitiveCharge(constant, MESSAGE_LENGTH),
+    );
     const message = signatureSubject(record, h0, frameIdentifier);
     const reason =
         record.algorithm === ED25519_ALGORITHM

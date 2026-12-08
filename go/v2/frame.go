@@ -57,6 +57,20 @@ type Frame struct {
 	// signed is true when Signatures was computed, so that an empty Signatures
 	// is a frame with no signature and not a frame whose signatures were not read.
 	signed bool
+	// Findings are the findings that the opening of the keys and sealed frames of the
+	// segment attached to this frame, ordered by code: those of P8 section 3.4, the
+	// malformed_value of a keys frame or a sealed frame, and the findings of the inner
+	// payload and of the failed-openings capacity of 7.2. All stand at step 11 of the
+	// procedure of P7 section 3.
+	Findings []Finding
+	// records are the decoded signature records, kept until the signature
+	// verification of the read, which is debited as it runs (P7 section 2.2);
+	// signable says the read verifies them.
+	records  []SignatureRecord
+	signable bool
+	// detached is true for an ordinary frame whose predecessor is not the frame
+	// before it: reading resumed at a parity frame whose anchor is an earlier frame.
+	detached bool
 	// storedPlain is true when the storage field is well formed and stored_plain.
 	storedPlain bool
 	// Malformed is the first envelope field violation or codec constraint.
@@ -72,14 +86,18 @@ type frameFields struct {
 	storedPayload  []byte
 	encodedPayload []byte
 	signaturesSize int
-	records        []SignatureRecord
 	// signaturesTyped is true when the signatures element is inside the grammar.
 	signaturesTyped bool
 	payloadTyped    bool
 	framingFailed   bool
 }
 
-func decodeFrame(item []byte, newer bool) frameFields {
+// implementedRegistry is the registry version this engine implements in full.
+const implementedRegistry = 2
+
+// decodeFrame reads the envelope of a frame of a segment whose header registry version
+// is above 1 when newer is set, for a reader that implements registry version reader.
+func decodeFrame(item []byte, newer bool, reader uint64) frameFields {
 	var f frameFields
 	values := itemValues{remaining: item[2:]}
 	var fields [10][]byte
@@ -95,7 +113,7 @@ func decodeFrame(item []byte, newer bool) frameFields {
 	f.Critical, criticalReason = boolValue(fields[1])
 	f.Transparent, transparentReason = boolValue(fields[2])
 	f.Content = fields[3]
-	contentReason := checkContent(f.Type, f.Content)
+	contentReason := checkContent(f.Type, f.Content, reader)
 	f.DecodedLength, lengthReason = uintValue(fields[4])
 	f.payloadDigest, _ = byteValue(fields[5], 32)
 	digestReason := checkDigest(fields[5])
@@ -105,6 +123,11 @@ func decodeFrame(item []byte, newer bool) frameFields {
 	}
 	if typeReason == "" && (f.Type == 0 || (!newer && f.Type > parityType)) {
 		typeReason = UnregisteredValue
+		// A type of registry version 2 in a segment of version 1 is a value the
+		// reader knows from a later version (P2 section 7, case (a)).
+		if reader >= 2 && f.Type <= sealedType && f.Type > 0 {
+			typeReason = ForbiddenCombination
+		}
 	}
 	if f.Type > 0 && f.Type <= parityType {
 		if criticalReason == "" && f.Critical != (f.Type < commitType) {
@@ -229,7 +252,7 @@ func (f *frameFields) checkLink(pred Digest, witness *frameFields) {
 	}
 }
 
-func checkContent(frameType uint64, item []byte) Reason {
+func checkContent(frameType uint64, item []byte, reader uint64) Reason {
 	switch frameType {
 	case 1:
 		return checkRecord(item, checkUint, checkRuns, checkUint, checkUint)
@@ -251,6 +274,16 @@ func checkContent(frameType uint64, item []byte) Reason {
 		return checkRecord(item, checkUint, checkDigest)
 	case parityType:
 		return checkRecord(item, checkUint, checkUint, checkUint, checkDigest, checkDigest)
+	case keysType:
+		if reader >= 2 {
+			return checkRecord(item, checkUint, checkUint)
+		}
+		return grammar(item)
+	case sealedType:
+		if reader >= 2 {
+			return checkRecord(item, checkUint, checkUint, checkDigest)
+		}
+		return grammar(item)
 	default:
 		return grammar(item)
 	}

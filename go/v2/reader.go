@@ -91,6 +91,29 @@ type Segment struct {
 	Scanned       bool
 	FramingGap    *FramingGap
 	ResyncRefusal *ResyncRefusal
+	// folded is the item index of every folded suppress frame of the segment,
+	// clear or opened from a sealed frame, set when the read completes.
+	folded []int
+	// opening is what the opening of the segment gives to the content fold: the inner
+	// frames of the sealed frames that opened, the applied keys frames and the opaque
+	// reason of each sealed frame that did not open.
+	opening *sealedOpening
+	// pred is the predecessor of the next frame when it is not Head: the anchor of the
+	// parity frame at which reading resumed. A frame whose predecessor is not Head is
+	// detached.
+	pred *Digest
+	// parity tests the parity frames at which reading resumes; parityNotes are the
+	// findings of the parity of the finished segment and parityFuture the positions of
+	// its parity frames of a geometry that this reader does not know.
+	parity       *parityScanner
+	parityNotes  []stepFinding
+	parityFuture map[int]bool
+	// parityRefusals are the parity candidates that the total decoded length refused.
+	parityRefusals []parityRefusal
+	// scope is the budget of the limits of an honoured hostile mark of the scope that
+	// the opener opens (P7 section 2.1); scoped is set once it was decided.
+	scope  *payloadBudget
+	scoped bool
 }
 
 // FramingGap identifies the bytes between a framing failure and a recovered opener.
@@ -110,34 +133,168 @@ type WireResult struct {
 	StopOffset    int
 	PrefixGap     *FramingGap
 	ResyncRefusal *ResyncRefusal
+	// Stopped is set when a failed debit of the work budget or the caller's
+	// signal ended the read (P7 section 2.2). No other field then holds a claim
+	// of the read.
+	Stopped *ReadStopped
+	// Refused is set when the sealing input is not valid (P8 section 4.4); the
+	// read ended before it read the file. No other field then holds a claim.
+	Refused *SealingInputRefused
+	// Failed is set when the inputs cannot be honoured: ErrReferenceEncoderUnavailable
+	// when HoldsReferenceEncoder is true in a build that does not hold the reference
+	// encoder. The read ended before it read the file. No other field then holds a claim.
+	Failed error
+	// Spent is what the read debited from each credit, also when it stopped.
+	Spent WorkSpent
 	// capacity is the capacity the read ran with; later judgements of inner
 	// payloads use it.
 	capacity ReadCapacity
+	// payloads is the decoded total of the read as the wire walk left it; the inner
+	// payloads of the opened sealed frames are charged to it (P8 section 7.2, step 9).
+	payloads *payloadBudget
+	// trusted is the canonical set of the trusted key identifiers of the read.
+	trusted []Digest
+	// data is the input read, kept so that the result of the read can state the
+	// offsets, lengths and past checks that the items do not hold.
+	data []byte
+	// work is the work budget of the read as the wire read left it; BuildReadResult
+	// goes on debiting the labelling credit from it (the credits are per read).
+	work *workBudget
+}
+
+// err is the error that a method of a result that did not complete returns, or
+// nil for a completed read.
+func (result WireResult) err() error {
+	switch {
+	case result.Stopped != nil:
+		return result.Stopped
+	case result.Refused != nil:
+		return result.Refused
+	}
+	return result.Failed
 }
 
 // WireInspection holds wire observations without retaining decoded payloads.
 type WireInspection WireResult
 
-// ReadWire walks a byte input, scanning for valid resync openers when framing
-// fails. It checks frame links, stored and decoded payloads, and offsets and
-// locator claims. The input buffer must remain unchanged while the result is
-// in use because encoded content and plain payloads borrow slices of it.
-//
-// ReadWire reports a first generation input for the legacy reader to process.
-// Content folding, signature verification, and parity recovery belong to
-// layers above this function.
+// ReadWire reads with the held keys it is given and no other key input; it is
+// ReadWith for a caller that trusts no key, holds no sealing key and observes no
+// signal. See ReadWith.
 func ReadWire(data []byte, capacity ReadCapacity, keys ...HeldKey) WireResult {
-	return readWire(data, capacity, true, keys)
+	return ReadWith(data, capacity, ReadInputs{HeldKeys: keys})
+}
+
+// ReadWith walks a byte input, scanning for valid resync openers when framing
+// fails. It checks frame links, stored and decoded payloads, and offsets and
+// locator claims, opens the sealed frames that the sealing input holds a key for,
+// and verifies signatures with the held keys. The input buffer must remain
+// unchanged while the result is in use because encoded content and plain payloads
+// borrow slices of it.
+//
+// The read keeps the work budget of P7 section 2.2: it debits the cryptographic
+// credit of capacity for the key inputs (tag 9, before a byte of the file is read),
+// for each opening of a sealed frame (tag 2) and for each signature it verifies
+// (tag 5), each before the operation starts. A debit that the credit cannot cover,
+// or the caller's signal observed at an observation point, ends the read: the
+// result then has only Stopped (and Spent), no segment and no claim. A sealing
+// input that repeats a segment key ends it with only Refused. Inputs that state
+// HoldsReferenceEncoder in a build that does not hold the encoder end it, before
+// anything is debited, with only Failed (ErrReferenceEncoderUnavailable). Every method of a
+// result that stopped or refused returns that error.
+//
+// ReadWith reports a first generation input for the legacy reader to process.
+// Content folding and parity recovery belong to layers above this function.
+func ReadWith(data []byte, capacity ReadCapacity, inputs ReadInputs) WireResult {
+	return readWire(data, capacity, true, inputs)
 }
 
 // InspectWire performs the same wire checks as ReadWire and releases each
 // decoded payload after verification. Its result carries the payload statuses
-// and encoded frame content, which borrows the input buffer.
+// and encoded frame content, which borrows the input buffer. It opens no sealed
+// frame, since it keeps no payload to open.
 func InspectWire(data []byte, capacity ReadCapacity, keys ...HeldKey) WireInspection {
-	return WireInspection(readWire(data, capacity, false, keys))
+	return WireInspection(readWire(data, capacity, false, ReadInputs{HeldKeys: keys}))
 }
 
-func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []HeldKey) WireResult {
+func readWire(data []byte, capacity ReadCapacity, retainPayload bool, inputs ReadInputs) WireResult {
+	if err := inputs.checkEncoder(); err != nil {
+		return WireResult{Failed: err}
+	}
+	work := newWorkBudget(capacity, inputs.Cancelled)
+	if stop := work.boundary(); stop != nil {
+		return WireResult{Stopped: stop}
+	}
+	keys, stop, refused := work.takeKeyInputs(inputs)
+	if stop != nil {
+		return WireResult{Stopped: stop, Spent: work.spent()}
+	}
+	if refused != nil {
+		return WireResult{Refused: refused, Spent: work.spent()}
+	}
+	if stop := work.boundary(); stop != nil {
+		return WireResult{Stopped: stop, Spent: work.spent()}
+	}
+	keys.keepsNoPayload = !retainPayload
+	result := walkWire(data, capacity, retainPayload, keys.registry, inputs.Marks)
+	result.data = data
+	if stop := result.complete(work, keys); stop != nil {
+		return WireResult{Stopped: stop, Spent: work.spent()}
+	}
+	result.trusted = keys.trusted
+	result.work = work
+	result.Spent = work.spent()
+	return result
+}
+
+// complete runs the stages of the read that spend the cryptographic credit after
+// the wire walk, in the event sequence of the whole access (P7 section 2.2): the
+// openings of sealed frames of every segment in file order, then the signature
+// verifications of every segment in file order, each frame in ascending position.
+func (result *WireResult) complete(work *workBudget, keys readKeys) *ReadStopped {
+	failed := make(map[[32]byte]int)
+	for index := range result.Segments {
+		if stop := work.boundary(); stop != nil {
+			return stop
+		}
+		folded, opening, stop := result.Segments[index].foldedSuppress(keys, result.capacity, failed, work, result.payloads)
+		if stop != nil {
+			return stop
+		}
+		result.Segments[index].folded, result.Segments[index].opening = folded, opening
+	}
+	for index := range result.Segments {
+		if stop := work.boundary(); stop != nil {
+			return stop
+		}
+		if stop := result.Segments[index].verifySignatures(keys.held, work); stop != nil {
+			return stop
+		}
+	}
+	return work.boundary()
+}
+
+// verifySignatures verifies the signatures of every frame of the segment that a
+// read verifies, in ascending position, debiting each at tag 5.
+func (s *Segment) verifySignatures(held heldKeys, work *workBudget) *ReadStopped {
+	for index := range s.Items {
+		frame := s.Items[index].Frame
+		if frame == nil || !frame.signable {
+			continue
+		}
+		results := make([]SignatureResult, 0, len(frame.records))
+		for _, record := range frame.records {
+			result, stop := held.verify(record, *s.Opener.ID, *frame.EffectiveID, work)
+			if stop != nil {
+				return stop
+			}
+			results = append(results, result)
+		}
+		frame.Signatures, frame.signed = results, true
+	}
+	return nil
+}
+
+func walkWire(data []byte, capacity ReadCapacity, retainPayload bool, reader uint64, marks *Limits) WireResult {
 	result := WireResult{capacity: capacity}
 	if len(data) == 0 {
 		result.Dispatch = Empty
@@ -146,31 +303,39 @@ func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []Hel
 
 	walk := itemWalk{data: data, limit: capacity.ItemsPerRead}
 	scanner := resyncScanner{data: data}
-	budget := payloadBudget{capacity: capacity}
+	budget := payloadBudget{capacity: capacity, reader: reader, marks: marks}
+	result.payloads = &budget
 	segment := result.firstSegment(&walk, &scanner, &budget)
 	if segment == nil {
 		return result
 	}
 	for current, ok := walk.take(); ok; current, ok = walk.take() {
-		item, next, failed := segment.inspect(&walk, current, &budget, retainPayload, keys)
+		item, next, failed := segment.inspect(&walk, current, &budget, retainPayload)
 		if failed {
 			last := &segment.Items[len(segment.Items)-1]
 			start := last.Offset + 1
 			if last.Frame != nil && last.Frame.Link == Healed {
 				start = current.offset
 			}
-			recovered, refusal := walk.recover(&scanner, start, current, &budget)
-			if refusal != nil {
+			found := walk.recover(&scanner, segment.parity, start, current, &budget)
+			if refusal := found.refusal; refusal != nil {
 				refusal.Position = len(segment.Items)
 				if refusal.Offset < current.offset {
 					refusal.Position--
 				}
 				segment.ResyncRefusal = refusal
 			}
-			if recovered != nil {
-				segment.endAtResync(data, current.offset, recovered.Items[0].Offset)
-				result.addSegment(data, segment)
-				segment = recovered
+			if found.resync != nil {
+				segment.endAtResync(data, current.offset, found.resync.Items[0].Offset)
+				result.addSegment(data, segment, &budget)
+				segment = found.resync
+				continue
+			}
+			if found.parityRefusal != nil {
+				segment.parityRefusals = append(segment.parityRefusals, *found.parityRefusal)
+			}
+			if found.parity != nil {
+				segment.resumeAtParity(current.offset, found.parity)
 				continue
 			}
 		}
@@ -179,7 +344,7 @@ func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []Hel
 			break
 		}
 		if next != nil {
-			result.addSegment(data, segment)
+			result.addSegment(data, segment, &budget)
 			segment = next
 			continue
 		}
@@ -188,7 +353,7 @@ func readWire(data []byte, capacity ReadCapacity, retainPayload bool, keys []Hel
 	if result.Stop == "" && walk.offset < len(data) {
 		result.Stop, result.StopOffset = ItemLimit, walk.offset
 	}
-	result.addSegment(data, segment)
+	result.addSegment(data, segment, &budget)
 	return result
 }
 
@@ -213,7 +378,8 @@ func (result *WireResult) firstSegment(walk *itemWalk, scanner *resyncScanner, b
 		return nil
 	}
 
-	recovered, refusal := walk.recover(scanner, 0, first, budget)
+	found := walk.recover(scanner, nil, 0, first, budget)
+	recovered, refusal := found.resync, found.refusal
 	if recovered != nil {
 		result.Dispatch, result.Grammar, result.Generation = SecondGeneration, RecordGrammar, 2
 		result.Stop = ""
@@ -228,15 +394,20 @@ func (result *WireResult) firstSegment(walk *itemWalk, scanner *resyncScanner, b
 	return segment
 }
 
-func (result *WireResult) addSegment(data []byte, s *Segment) {
+func (result *WireResult) addSegment(data []byte, s *Segment, budget *payloadBudget) {
 	s.checkClosing(data)
+	s.checkParity(data, budget)
 	result.Segments = append(result.Segments, *s)
 }
 
 func openSegment(data []byte, item Item) *Segment {
 	opener, reason := readOpener(data[item.Offset:item.End], item.Offset, item.Kind == ResyncItem)
 	item.Reason = reason
-	return &Segment{Opener: opener, Head: opener.ID, End: item.End, Items: []Item{item}}
+	segment := &Segment{Opener: opener, Head: opener.ID, End: item.End, Items: []Item{item}}
+	if opener.ID != nil {
+		segment.parity = newParityScanner(data, *opener.ID)
+	}
+	return segment
 }
 
 func (result *WireResult) dispatch(item []byte) bool {
@@ -291,7 +462,7 @@ func classifyItem(body []byte, newer bool) Item {
 	return item
 }
 
-func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudget, retainPayload bool, keys []HeldKey) (Item, *Segment, bool) {
+func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudget, retainPayload bool) (Item, *Segment, bool) {
 	if current.reason != "" {
 		return Item{}, nil, true
 	}
@@ -310,25 +481,31 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 	}
 	switch item.Kind {
 	case FrameItem:
-		fields := decodeFrame(body, newer)
-		fields.checkLink(*s.Head, nil)
+		fields := decodeFrame(body, newer, budget.reader)
+		predecessor := *s.Head
+		if s.pred != nil {
+			predecessor = *s.pred
+		}
+		fields.detached = !fields.Transparent && predecessor != *s.Head
+		fields.checkLink(predecessor, nil)
 		if !fields.Transparent && fields.Link == Broken && fields.ComputedID != nil && fields.StoredID != nil {
 			if next, ok := walk.peek(); ok && next.reason == "" {
 				witness := walk.data[next.offset:next.end]
 				if len(witness) >= 2 && witness[0] == 0x8b && witness[1] == 2 {
-					f := decodeFrame(witness, newer)
-					fields.checkLink(*s.Head, &f)
+					f := decodeFrame(witness, newer, budget.reader)
+					fields.checkLink(predecessor, &f)
 				}
 			}
 		}
+		budget.scope = s.hostileScope(budget)
 		fields.Payload = budget.check(&fields)
+		budget.scope = nil
 		if !retainPayload {
 			fields.Payload.Decoded = nil
 		}
 		fields.contentWithinCapacity = uint64(len(fields.Content)) <= budget.capacity.StoredBytesPerFrame
 		if !fields.Transparent && fields.EffectiveID != nil && uint64(fields.signaturesSize) <= budget.capacity.StoredBytesPerFrame {
-			fields.Signatures = verifyFrame(fields.records, *s.Opener.ID, *fields.EffectiveID, keys)
-			fields.signed = fields.signaturesTyped
+			fields.signable = fields.signaturesTyped
 		}
 		item.Frame = &fields.Frame
 		failed = fields.framingFailed || fields.Link == Broken
@@ -346,15 +523,38 @@ func (s *Segment) appendItem(item Item) {
 	s.End = item.End
 	s.Items = append(s.Items, item)
 	if item.Frame != nil && item.Frame.EffectiveID != nil {
-		s.Head = item.Frame.EffectiveID
+		s.Head, s.pred = item.Frame.EffectiveID, nil
+	}
+	if item.Frame != nil && item.Frame.Type == parityType && item.Frame.Link != Broken && s.parity != nil {
+		s.parity.remember(item.Frame, s.Opener.Registry > 1)
 	}
 }
 
-func (s *Segment) endAtResync(data []byte, failedAt, resumedAt int) {
+// demoteHealed drops the witness of a healed last frame: the item that followed it is
+// not kept, so the link of the frame stands without it.
+func (s *Segment) demoteHealed() {
 	if previous := s.Items[len(s.Items)-1].Frame; previous != nil && previous.Link == Healed {
 		previous.Link, previous.EffectiveID = Broken, previous.StoredID
-		s.Head = previous.StoredID
+		s.Head, s.pred = previous.StoredID, nil
 	}
+}
+
+// resumeAtParity continues the segment at a parity frame after a damaged region that
+// starts at failedAt (P5 section 7.2): the damaged region and the parity frame are
+// items of the segment, and the frames after them follow the anchor of the parity frame.
+func (s *Segment) resumeAtParity(failedAt int, candidate *parityCandidate) {
+	s.demoteHealed()
+	s.Items = append(s.Items, Item{Kind: DamagedRegion, Offset: failedAt, End: candidate.offset})
+	anchor := candidate.anchor
+	s.pred = &anchor
+	frame := candidate.frame
+	s.Items = append(s.Items, Item{Kind: FrameItem, Offset: candidate.offset, End: candidate.end, Frame: &frame})
+	s.End = candidate.end
+	s.parity.remember(&frame, s.Opener.Registry > 1)
+}
+
+func (s *Segment) endAtResync(data []byte, failedAt, resumedAt int) {
+	s.demoteHealed()
 	s.End = resumedAt
 	s.FramingGap = gapBefore(data, failedAt, resumedAt)
 	if s.FramingGap == nil {

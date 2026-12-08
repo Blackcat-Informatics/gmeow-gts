@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import gen_native_snapshot_vectors as native
 from _snapshot_frames import AUTHORITY, HEADER, REGISTRY, opener, snapshot_frame
-from gts.v2.content import read_content
+from gts.v2.content import ContentRead, read_content
 from gts.v2.frame import Frame, decode_frame, encode_plain_frame
 from gts.v2.header import Header, Lineage
 from gts.v2.range import RangeAccumulator
@@ -151,12 +151,14 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
         "available_from": base["manifest_offset"],
     }
     read = read_content(source)
+    assert isinstance(read, ContentRead)
     head = read.wire.segments[-1].head
     assert head is not None
     appended = SegmentWriter(Header(lineage=Lineage(head, 1)))
     later = appended.commit()
     after = appended.to_bytes()
     joined = read_content(source + after)
+    assert isinstance(joined, ContentRead)
     assert not joined.findings
     assert [
         frame.link.effective_identifier

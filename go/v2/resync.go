@@ -47,7 +47,8 @@ func (s *resyncScanner) scan(start, end int, budget *payloadBudget) (*Segment, *
 			s.scannedEnd = at
 			return &Segment{
 				Opener: opener, Head: opener.ID, End: offset + size, Scanned: true,
-				Items: []Item{{Kind: ResyncItem, Offset: offset, End: offset + size}},
+				Items:  []Item{{Kind: ResyncItem, Offset: offset, End: offset + size}},
+				parity: newParityScanner(s.data, *opener.ID),
 			}, nil
 		}
 	}
@@ -107,7 +108,19 @@ func (w *itemWalk) peek() (boundary, bool) {
 	return w.held[0], true
 }
 
-func (w *itemWalk) recover(s *resyncScanner, start int, failed boundary, budget *payloadBudget) (*Segment, *ResyncRefusal) {
+// recovery is what the recovery from a failed item found: a resync opener or a parity
+// frame at which reading resumes, or the refusal of a candidate by the budget.
+type recovery struct {
+	resync        *Segment
+	refusal       *ResyncRefusal
+	parity        *parityCandidate
+	parityRefusal *parityRefusal
+}
+
+// recover tests the run of the failed item for the places at which reading resumes: the
+// resync openers and, for an item that failed framing in a segment with a parity
+// scanner, the parity frames, in the order of their offsets.
+func (w *itemWalk) recover(s *resyncScanner, parity *parityScanner, start int, failed boundary, budget *payloadBudget) recovery {
 	if failed.reason == "" {
 		w.peek()
 		limit := failed.end + min(len(w.data)-failed.end, resyncMax)
@@ -116,15 +129,45 @@ func (w *itemWalk) recover(s *resyncScanner, start int, failed boundary, budget 
 		}
 	}
 	if w.count == w.limit {
-		return nil, nil
+		return recovery{}
 	}
-	segment, refusal := s.scan(start, failed.end, budget)
-	if segment != nil {
+	if budget.capacity.Access == AccessForward {
+		// A forward read keeps the first stored_bytes_per_frame + resync_max bytes of an
+		// item and tests a candidate only where it keeps every byte from the candidate to
+		// the end of the lost item and the resync_max bytes after it (P7 section 3.8,
+		// THE MEMORY OF A FORWARD READER).
+		kept := budget.capacity.StoredBytesPerFrame + resyncMax
+		if uint64(failed.end-failed.offset) > kept {
+			return recovery{}
+		}
+		if start < failed.offset && uint64(failed.offset-(start-1)) > kept {
+			start = failed.offset
+		}
+	}
+	// Resumption at parity adds a damaged region if the walk saw an incomplete item.
+	slots := uint64(1)
+	if failed.reason == TornTail {
+		slots = 2
+	}
+	var found recovery
+	// A read with the access forward does not resume at a parity frame (P7 section 3.7,
+	// STEPS BY ACCESS, R2).
+	if failed.reason != "" && parity != nil && w.limit-w.count >= slots && budget.capacity.Access != AccessForward {
+		found.resync, found.refusal, found.parity, found.parityRefusal = parity.scan(s, budget, start, failed.offset, failed.end)
+	} else {
+		found.resync, found.refusal = s.scan(start, failed.end, budget)
+	}
+	switch {
+	case found.resync != nil:
 		w.count++
-		w.offset = segment.End
+		w.offset = found.resync.End
+		w.held = w.held[:0]
+	case found.parity != nil:
+		w.count += slots
+		w.offset = found.parity.end
 		w.held = w.held[:0]
 	}
-	return segment, refusal
+	return found
 }
 
 func resyncClaimsPlace(prefix []byte, offset int) bool {

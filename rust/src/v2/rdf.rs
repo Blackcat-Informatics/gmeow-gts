@@ -9,6 +9,9 @@ mod rows;
 mod terms;
 mod values;
 
+pub(super) use rows::{delta_column, expand_runs, run_values};
+pub(super) use terms::{decode_terms, LiteralShape, TermsFault, WireTerm};
+
 pub use nquads::NQuadsExportError;
 
 use std::{
@@ -23,9 +26,10 @@ use super::{
     frame::{FrameError, COMMIT, PARITY},
     reader::{
         Dispatch, ItemKind, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
-        ReadStop, WireRead,
+        ReadStop, WireRead, WireSegment,
     },
-    HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION,
+    sealing::{SealedOutcome, KEYS, SEALED},
+    HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION, SEALED_REGISTRY,
 };
 use crate::model::{Quad, Triple3};
 
@@ -81,6 +85,49 @@ pub struct RdfProjection {
     terms: Vec<Term>,
     quads: BTreeSet<Quad>,
     empty_graphs: BTreeSet<usize>,
+    fold_rows: Vec<FoldRow>,
+    fold_counts: FoldCounts,
+}
+
+/// A row of a graph frame over the term indices of its projection, with the fields that the
+/// labelled set of a fold keeps (P3 section 5.1): the multiplicity of an annotation.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum FoldRow {
+    /// A `quad` row.
+    Quad {
+        subject: usize,
+        predicate: usize,
+        object: usize,
+        graph: Option<usize>,
+    },
+    /// A `reifier-binding` row.
+    ReifierBinding {
+        reifier: usize,
+        triple: usize,
+        graph: Option<usize>,
+    },
+    /// An `annotation` row standing for `count` identical rows.
+    Annotation {
+        count: u64,
+        reifier: usize,
+        predicate: usize,
+        object: usize,
+        graph: Option<usize>,
+    },
+    /// An `empty-graph` row.
+    EmptyGraph { graph: usize },
+}
+
+/// The counts that the size rule of a labelled set charges for the folded frames (P3, the folded
+/// size).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct FoldCounts {
+    /// The rows of the folded row frames, each row counted once whatever its multiplicity.
+    pub(crate) rows: u64,
+    /// The value-backed literal references of the folded term frames.
+    pub(crate) value_terms: u64,
+    /// The triple terms whose object is itself a triple term of the same segment.
+    pub(crate) nested_objects: u64,
 }
 
 impl RdfProjection {
@@ -100,6 +147,16 @@ impl RdfProjection {
     #[must_use]
     pub fn empty_graphs(&self) -> &BTreeSet<usize> {
         &self.empty_graphs
+    }
+
+    /// The rows of the projected row frames, in frame order, with their multiplicities.
+    pub(crate) fn fold_rows(&self) -> &[FoldRow] {
+        &self.fold_rows
+    }
+
+    /// The counts of the folded frames that the size rule charges.
+    pub(crate) fn fold_counts(&self) -> FoldCounts {
+        self.fold_counts
     }
 }
 
@@ -279,69 +336,102 @@ impl WireRead<'_> {
         if let Some(stop) = self.stop {
             return Err(ProjectionError::Framing(stop));
         }
-        let mut projector = Projector::default();
-        let mut rebuild = rebuild::Rebuild::new(value_text_bytes);
-        for (segment, wire) in self.segments.iter().enumerate() {
-            let Opener::Header(Ok(opener)) = wire.opener else {
-                return Err(ProjectionError::Opener { segment });
+        project_segments(self.segments.iter().enumerate(), value_text_bytes)
+    }
+}
+
+/// Project the given segments, each with its ordinal in the file, into one projection.
+///
+/// The projection of a whole file and the projection of one fold read the frames with this one
+/// function, so that they decode the same bytes the same way (P3 section 10a).
+///
+/// # Errors
+///
+/// Returns [`ProjectionError`] when a segment's opener is not a registry version `1` opener with
+/// an identifier, or when a segment's item or frame cannot be projected.
+pub(crate) fn project_segments<'w>(
+    segments: impl IntoIterator<Item = (usize, &'w WireSegment<'w>)>,
+    value_text_bytes: u64,
+) -> Result<RdfProjection, ProjectionError> {
+    let mut projector = Projector::default();
+    let mut rebuild = rebuild::Rebuild::new(value_text_bytes);
+    for (segment, wire) in segments {
+        let Opener::Header(Ok(opener)) = wire.opener else {
+            return Err(ProjectionError::Opener { segment });
+        };
+        if opener.identifier.is_none()
+            || !(REGISTRY_VERSION..=SEALED_REGISTRY).contains(&opener.header.registry_version)
+        {
+            return Err(ProjectionError::Opener { segment });
+        }
+        if let Some(item) = wire.items.iter().find(|item| {
+            !matches!(
+                item.kind,
+                ItemKind::Header | ItemKind::Frame | ItemKind::Locator | ItemKind::Offsets
+            )
+        }) {
+            return Err(ProjectionError::Item {
+                segment,
+                offset: item.offset,
+                kind: item.kind,
+            });
+        }
+        let mut dictionary = terms::Dictionary::default();
+        rebuild.start_segment();
+        for observed in &wire.frames {
+            let at = |issue| ProjectionError::Frame {
+                segment,
+                position: observed.position,
+                issue,
             };
-            if opener.identifier.is_none() || opener.header.registry_version != REGISTRY_VERSION {
-                return Err(ProjectionError::Opener { segment });
+            let frame = observed
+                .envelope
+                .as_ref()
+                .map_err(|error| at(FrameIssue::Envelope(*error)))?;
+            if observed.link.state != LinkState::Linked {
+                return Err(at(FrameIssue::Link(observed.link.state)));
             }
-            if let Some(item) = wire.items.iter().find(|item| {
-                !matches!(
-                    item.kind,
-                    ItemKind::Header | ItemKind::Frame | ItemKind::Locator | ItemKind::Offsets
-                )
-            }) {
-                return Err(ProjectionError::Item {
-                    segment,
-                    offset: item.offset,
-                    kind: item.kind,
-                });
+            if observed.payload.stored_matches == Some(false) {
+                return Err(at(FrameIssue::StoredCheck));
             }
-            let mut dictionary = terms::Dictionary::default();
-            rebuild.start_segment();
-            for observed in &wire.frames {
-                let at = |issue| ProjectionError::Frame {
-                    segment,
-                    position: observed.position,
-                    issue,
-                };
-                let frame = observed
-                    .envelope
-                    .as_ref()
-                    .map_err(|error| at(FrameIssue::Envelope(*error)))?;
-                if observed.link.state != LinkState::Linked {
-                    return Err(at(FrameIssue::Link(observed.link.state)));
+            let bytes = match &observed.payload.state {
+                PayloadState::Verified(bytes) => bytes,
+                PayloadState::Damaged(reason) => {
+                    return Err(at(FrameIssue::DamagedPayload(*reason)))
                 }
-                if observed.payload.stored_matches == Some(false) {
-                    return Err(at(FrameIssue::StoredCheck));
+                PayloadState::Unchecked(reason) => {
+                    return Err(at(FrameIssue::UncheckedPayload(*reason)))
                 }
-                let bytes = match &observed.payload.state {
-                    PayloadState::Verified(bytes) => bytes,
-                    PayloadState::Damaged(reason) => {
-                        return Err(at(FrameIssue::DamagedPayload(*reason)))
+            };
+            // An opened sealed frame is folded as the clear frame of its inner type (P8 6.7); a
+            // sealed frame that is not opened is opaque and the fold goes on (P8-38).
+            let (kind, content, payload) = match &observed.sealed {
+                Some(SealedOutcome::Opened(inner)) => match inner.frame_type {
+                    // A sealed member index gives the fold nothing (P8 6.7), and an inner frame
+                    // that a rule of step 10 leaves unfolded is not folded.
+                    Some(kind) if inner.unfolded.is_none() => {
+                        (kind, inner.content.as_slice(), inner.payload.as_slice())
                     }
-                    PayloadState::Unchecked(reason) => {
-                        return Err(at(FrameIssue::UncheckedPayload(*reason)))
-                    }
-                };
-                match frame.frame_type {
-                    1 => projector
-                        .read_terms(&mut dictionary, segment, frame.content, bytes, &mut rebuild)
-                        .map_err(at)?,
-                    2..=5 => projector
-                        .read_rows(&dictionary, frame.frame_type, frame.content, bytes)
-                        .map_err(|error| at(error.into()))?,
-                    CHUNK | BLOB | RECIPE | VALUE | PACK => rebuild
-                        .frame(frame.frame_type, frame.content, bytes)
-                        .map_err(|error| at(error.into()))?,
-                    6 | 12 | COMMIT | 15 | PARITY => {}
-                    kind => return Err(at(FrameIssue::UnsupportedFrameType(kind))),
-                }
+                    _ => continue,
+                },
+                _ => (frame.frame_type, frame.content, bytes.as_ref()),
+            };
+            match kind {
+                1 => projector
+                    .read_terms(&mut dictionary, segment, content, payload, &mut rebuild)
+                    .map_err(at)?,
+                2..=5 => projector
+                    .read_rows(&dictionary, kind, content, payload)
+                    .map_err(|error| at(error.into()))?,
+                CHUNK | BLOB | RECIPE | VALUE | PACK => rebuild
+                    .frame(kind, content, payload)
+                    .map_err(|error| at(error.into()))?,
+                6 | 12 | COMMIT | 15 | PARITY | KEYS | SEALED => {}
+                kind => return Err(at(FrameIssue::UnsupportedFrameType(kind))),
             }
         }
-        Ok(projector.finish())
+        projector.projection.fold_counts.value_terms += dictionary.value_terms();
+        projector.projection.fold_counts.nested_objects += dictionary.nested_objects();
     }
+    Ok(projector.finish())
 }

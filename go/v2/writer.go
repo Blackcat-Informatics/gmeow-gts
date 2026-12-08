@@ -119,7 +119,7 @@ func checkFrame(frameType uint64, content, payload []byte) error {
 	if reason := grammar(content); reason != "" {
 		return fmt.Errorf("frame type %d content: %s", frameType, reason)
 	}
-	if reason := checkContent(frameType, content); reason != "" {
+	if reason := checkContent(frameType, content, implementedRegistry); reason != "" {
 		return fmt.Errorf("frame type %d content: %s", frameType, reason)
 	}
 	if reason := checkPayloadLength(frameType, uint64(len(payload))); reason != "" {

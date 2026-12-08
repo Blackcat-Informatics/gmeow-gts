@@ -13,7 +13,7 @@ use super::{
     Decoder, HeaderError,
 };
 
-/// The byte and item limits that bound one read.
+/// The byte, item and work limits that bound one read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReadCapacity {
     /// The largest stored payload accepted for one frame, in bytes.
@@ -24,6 +24,14 @@ pub struct ReadCapacity {
     pub decoded_bytes_per_read: u64,
     /// The largest number of items accepted for one read.
     pub items_per_read: u64,
+    /// The labelling credit of the work budget (P7 section 2.2): each L1 run of a fold debits it.
+    pub labelling_units: u64,
+    /// The cryptographic credit of the work budget (P7 section 2.2).
+    pub cryptographic_units: u64,
+    /// The largest number of labelled lines of one fold or of the labelled set of a file (P3).
+    pub labelled_lines: u64,
+    /// The largest total weight of the labelled lines of one read, in bytes (P3).
+    pub labelled_bytes_per_read: u64,
 }
 
 impl Default for ReadCapacity {
@@ -33,6 +41,10 @@ impl Default for ReadCapacity {
             decoded_bytes_per_frame: 1 << 26,
             decoded_bytes_per_read: 1 << 36,
             items_per_read: 1 << 26,
+            labelling_units: u64::MAX,
+            cryptographic_units: u64::MAX,
+            labelled_lines: 1 << 26,
+            labelled_bytes_per_read: 1 << 37,
         }
     }
 }
@@ -92,6 +104,15 @@ pub(super) struct PayloadFields<'a> {
     digest: &'a [u8; 32],
     content_size: usize,
     signatures_size: usize,
+}
+
+impl PayloadFields<'_> {
+    /// Check the stored bytes as the payload, whatever the `storage` field holds: the payload
+    /// check of a sealed frame decodes nothing (P8 7.2 step 1).
+    pub(super) fn stored_plain(mut self) -> Self {
+        self.storage = Storage::Plain;
+        self
+    }
 }
 
 impl<'a> From<&Frame<'a>> for PayloadFields<'a> {
@@ -269,6 +290,37 @@ fn check_payload<'a>(fields: &PayloadFields<'a>) -> PayloadState<'a> {
     } else {
         PayloadState::Damaged(PayloadDigest)
     }
+}
+
+/// The stored-check bytes of a storage that has none: the inner payload of a sealed record has no
+/// stored check, because the cipher authenticates every byte (P8 6.6).
+const NO_STORED_CHECK: [u8; 16] = [0; 16];
+
+/// The payload check of the inner payload of a sealed record (P8 7.2 step 9, P1 5.4 steps 3 to 7):
+/// `stored` is decoded by `codec`, or taken as the decoded payload when `codec` is `None`, and the
+/// decoded length and the payload digest are checked. Steps 1 and 2 of that check, the size limits,
+/// are the caller's.
+pub(super) fn check_inner<'a>(
+    codec: Option<u64>,
+    stored: &'a [u8],
+    decoded_length: u64,
+    digest: &'a [u8; 32],
+) -> PayloadState<'a> {
+    let storage = match codec {
+        None => Storage::Plain,
+        Some(codec) => Storage::Compressed {
+            codec,
+            stored_check: &NO_STORED_CHECK,
+        },
+    };
+    check_payload(&PayloadFields {
+        storage,
+        stored,
+        decoded_length,
+        digest,
+        content_size: 0,
+        signatures_size: 0,
+    })
 }
 
 fn zstd_header(size: u64) -> Vec<u8> {

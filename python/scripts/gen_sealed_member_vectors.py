@@ -701,13 +701,16 @@ def build(name: str) -> tuple[bytes, dict[str, Any], Seg]:
 
 
 P8 = Path(__file__).resolve().parents[2] / "vectors/v2/P8"
-# The empty fold: a segment whose frames are keys frames and sealed packs and indexes
-# folds to nothing, as in vectors/v2/P8/p8-members.
+# The digest of the empty labelled set (L1, "THE EMPTY INPUT"): a segment whose frames
+# are keys frames and sealed packs and indexes, and whose members carry no declaration,
+# folds to no line.
 EMPTY_FOLD = bytes.fromhex(
-    "287a5238decb71db5af2923d8c6e75845afe186c8827f88afd3ab3645df5c381"
+    "bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e"
 )
-WHOLE_CAPACITY = [67108864, 67108864, 0, 67108864, 68719476736, 67108864]
-WHOLE_CAPACITY += [137438953472] * 3 + [1]
+# The eleven-field capacity of P7 (2.2), with unlimited labelling and crypto credits.
+UINT_MAX = (1 << 64) - 1
+WHOLE_CAPACITY = [67108864, 67108864, UINT_MAX, UINT_MAX, 67108864, 68719476736]
+WHOLE_CAPACITY += [67108864] + [137438953472] * 3 + [1]
 
 
 def corpus_result(seg: Seg, broken_ordinal: int) -> bytes:
@@ -775,7 +778,8 @@ def corpus_entry(
         "capacity": {
             "stored_bytes_per_frame": 67108864,
             "decoded_bytes_per_frame": 67108864,
-            "labelling_units": 0,
+            "labelling_units": UINT_MAX,
+            "cryptographic_units": UINT_MAX,
             "labelled_lines": 67108864,
             "decoded_bytes_per_read": 68719476736,
             "items_per_read": 67108864,

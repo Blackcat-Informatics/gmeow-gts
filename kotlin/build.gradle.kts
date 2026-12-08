@@ -19,7 +19,7 @@ application {
 }
 
 dependencies {
-    implementation("com.github.luben:zstd-jni:1.6.0-1")
+    implementation("com.github.luben:zstd-jni:1.5.7-6")
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation("org.bouncycastle:bcpg-jdk18on:1.87")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
@@ -29,6 +29,12 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // The read conformance test holds the large capacity inputs of the corpus in memory.
+    maxHeapSize = "12g"
+    // The read conformance test runs one part of the corpus when given -DreadConformancePart=P3.
+    for (name in listOf("readConformancePart", "readConformanceManifest", "readConformanceDump", "readConformanceAbsent")) {
+        System.getProperty(name)?.let { systemProperty(name, it) }
+    }
 }
 
 detekt {

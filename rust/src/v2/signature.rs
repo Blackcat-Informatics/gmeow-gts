@@ -8,7 +8,11 @@ use ed25519_dalek::{Signature as Ed25519Signature, VerifyingKey};
 use ml_dsa::{EncodedVerifyingKey, MlDsa65, Signature as MlDsaSignature};
 use sha2::{Digest, Sha512};
 
+use super::budget::{
+    ordering_charge, primitive_charge, scan_charge, ReadStopped, Resource, Stage, WorkBudget,
+};
 use super::frame::Signature;
+use super::sealing::SealingInput;
 use crate::wire;
 
 const ED25519: u64 = 1;
@@ -103,10 +107,26 @@ impl HeldKey {
         ]))
     }
 
-    fn is_consistent_with(&self, signature: &Signature<'_>) -> bool {
-        self.algorithm == signature.algorithm
-            && Self::identifier(self.algorithm, &self.public_key) == *signature.key_id
+    /// The length of `E(held_key)`, computed from the typed fields without encoding the entry.
+    fn entry_length(&self) -> usize {
+        1 + bytes_length(self.key_id.len())
+            + head_length(self.algorithm)
+            + bytes_length(self.public_key.len())
     }
+}
+
+/// The caller's typed key inputs of P6 section 3.3, as offered (P7 section 2.2).
+///
+/// The lists are not assumed bounded, sorted, deduplicated or valid. The reader debits the scan and
+/// the ordering of each list before it canonicalizes it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KeyInputs<'k> {
+    /// The identifiers of the trusted keys, in caller order and with any repetition.
+    pub trusted_keys: &'k [[u8; 32]],
+    /// The held verification keys, in caller order and with any repetition.
+    pub held_keys: &'k [HeldKey],
+    /// The reader's key input for sealing (`P8`, 4.4), in caller order and with any repetition.
+    pub sealing: SealingInput<'k>,
 }
 
 /// The held keys of a verifier, as the set of P6 section 3.3.
@@ -114,28 +134,102 @@ impl HeldKey {
 /// The set holds each key once, in ascending bytewise order of `E(held_key)`,
 /// whatever order and repetition the caller gives (P6-13). Two keys with one
 /// `key_id` and different bytes are two keys.
+///
+/// Each key records whether its `key_id` is the identifier of its algorithm and public key. That is
+/// computed once, when the key is charged at the key-input schedule, and never again.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HeldKeys {
     keys: Vec<HeldKey>,
+    consistent: Vec<bool>,
 }
 
 impl HeldKeys {
-    /// Form the set of `keys`: sorted by `E(held_key)` and without repeats.
-    #[must_use]
-    pub fn new(keys: impl IntoIterator<Item = HeldKey>) -> Self {
-        let mut keyed: Vec<(Vec<u8>, HeldKey)> =
-            keys.into_iter().map(|key| (key.encoding(), key)).collect();
+    /// Canonicalize the caller's key inputs under the key-input schedule of P7 section 2.2.
+    ///
+    /// The trusted identifiers and the held keys are scanned entry by entry, the held keys are
+    /// ordered, and each canonical held key of a performed algorithm is debited its identifier before
+    /// that identifier is computed. No entry is inspected before its scan debit.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`ReadStopped`] of the first debit that fails, or of an observed signal.
+    pub(super) fn schedule(
+        inputs: &KeyInputs<'_>,
+        work: &mut WorkBudget<'_>,
+    ) -> Result<Self, ReadStopped> {
+        work.boundary()?;
+        scan(inputs.trusted_keys, |_| TRUSTED_ENTRY_LENGTH, work)?;
+        scan(inputs.held_keys, HeldKey::entry_length, work)?;
+        let mut keyed: Vec<(Vec<u8>, &HeldKey)> = inputs
+            .held_keys
+            .iter()
+            .map(|key| (key.encoding(), key))
+            .collect();
         keyed.sort_by(|left, right| left.0.cmp(&right.0));
         keyed.dedup_by(|left, right| left.0 == right.0);
-        Self {
-            keys: keyed.into_iter().map(|(_, key)| key).collect(),
+        let mut keys = Vec::with_capacity(keyed.len());
+        let mut consistent = Vec::with_capacity(keyed.len());
+        for (_, key) in keyed {
+            let identified = match identifier_constant(key.algorithm) {
+                Some((base, per_block)) => {
+                    let charge = primitive_charge(base, per_block, key.public_key.len());
+                    work.debit(Resource::Cryptographic, Stage::KeyInputValidation, charge)?;
+                    HeldKey::identifier(key.algorithm, &key.public_key) == key.key_id
+                }
+                None => false,
+            };
+            keys.push(key.clone());
+            consistent.push(identified);
         }
+        Ok(Self { keys, consistent })
     }
+}
 
-    /// The keys in ascending bytewise order of `E(held_key)`.
-    #[must_use]
-    pub fn as_slice(&self) -> &[HeldKey] {
-        &self.keys
+/// Debit the scan of each entry of a caller list in caller order, then the ordering of the list
+/// (P7 section 2.2). The ordering is debited after the last scan and before the list is ordered.
+pub(super) fn scan<T>(
+    entries: &[T],
+    length: impl Fn(&T) -> usize,
+    work: &mut WorkBudget<'_>,
+) -> Result<(), ReadStopped> {
+    let mut total = 0_u128;
+    for entry in entries {
+        let charge = scan_charge(length(entry));
+        work.debit(Resource::Cryptographic, Stage::KeyInputValidation, charge)?;
+        total = total.saturating_add(charge);
+    }
+    work.debit(
+        Resource::Cryptographic,
+        Stage::KeyInputValidation,
+        ordering_charge(entries.len(), total),
+    )
+}
+
+/// The encoded length of a trusted identifier: a two-byte head and 32 bytes.
+const TRUSTED_ENTRY_LENGTH: usize = 2 + 32;
+
+/// The length of the deterministic CBOR head that carries `argument` (RFC 8949, section 3).
+pub(super) fn head_length(argument: u64) -> usize {
+    match argument {
+        0..=23 => 1,
+        24..=0xff => 2,
+        0x100..=0xffff => 3,
+        0x1_0000..=0xffff_ffff => 5,
+        _ => 9,
+    }
+}
+
+/// The encoded length of a byte string of `length` bytes.
+pub(super) fn bytes_length(length: usize) -> usize {
+    head_length(u64::try_from(length).unwrap_or(u64::MAX)) + length
+}
+
+/// `(base, per_block)` of the identifier of a held key of `algorithm` (P7 section 2.2, tag 9).
+fn identifier_constant(algorithm: u64) -> Option<(u128, u128)> {
+    match algorithm {
+        ED25519 => Some((8, 1)),
+        COMPOSITE => Some((64, 1)),
+        _ => None,
     }
 }
 
@@ -209,35 +303,51 @@ impl SignatureResult {
 ///
 /// `h0` is the identifier of the opener of the segment that holds the frame
 /// and `frame_identifier` the effective identifier of the frame. The outcome
-/// is that of the first step that gives one.
+/// is that of the first step that gives one. The verification is debited to the
+/// cryptographic credit at step 6, after the algorithm, key, consistency and length
+/// steps pass and before the signature is checked (P7 section 2.2).
+///
+/// # Errors
+///
+/// Returns the [`ReadStopped`] of the debit of step 6 when it fails or a signal is observed.
 pub(super) fn verify_signature(
     signature: &Signature<'_>,
     h0: &[u8; 32],
     frame_identifier: &[u8; 32],
     keys: &HeldKeys,
-) -> SignatureResult {
+    work: &mut WorkBudget<'_>,
+) -> Result<SignatureResult, ReadStopped> {
     use SignatureReason::{KeyMismatch, KeyNotHeld, UnknownSignatureAlgorithm, ValueLength};
     use SignatureStatus::{Invalid, Unverified};
     let failure = |status, reason| SignatureResult::of(signature, Some((status, reason)));
-    let (key_length, value_length) = match signature.algorithm {
-        ED25519 => (ED25519_KEY_LENGTH, ED25519_VALUE_LENGTH),
-        COMPOSITE => (COMPOSITE_KEY_LENGTH, COMPOSITE_VALUE_LENGTH),
-        _ => return failure(Unverified, UnknownSignatureAlgorithm),
+    let (key_length, value_length, (base, per_block)) = match signature.algorithm {
+        ED25519 => (ED25519_KEY_LENGTH, ED25519_VALUE_LENGTH, (16, 1)),
+        COMPOSITE => (COMPOSITE_KEY_LENGTH, COMPOSITE_VALUE_LENGTH, (64, 1)),
+        _ => return Ok(failure(Unverified, UnknownSignatureAlgorithm)),
     };
     let mut filed = keys
-        .as_slice()
+        .keys
         .iter()
-        .filter(|key| key.key_id == *signature.key_id)
+        .zip(&keys.consistent)
+        .filter(|(key, _)| key.key_id == *signature.key_id)
         .peekable();
     if filed.peek().is_none() {
-        return failure(Unverified, KeyNotHeld);
+        return Ok(failure(Unverified, KeyNotHeld));
     }
-    let Some(key) = filed.find(|key| key.is_consistent_with(signature)) else {
-        return failure(Invalid, KeyMismatch);
+    let Some((key, _)) =
+        filed.find(|(key, identified)| **identified && key.algorithm == signature.algorithm)
+    else {
+        return Ok(failure(Invalid, KeyMismatch));
     };
     if key.public_key.len() != key_length || signature.value.len() != value_length {
-        return failure(Invalid, ValueLength);
+        return Ok(failure(Invalid, ValueLength));
     }
+    let charge = primitive_charge(base, per_block, SIGNATURE_MESSAGE_LENGTH);
+    work.debit(
+        Resource::Cryptographic,
+        Stage::SignatureVerification,
+        charge,
+    )?;
     let message = subject_message(signature, h0, frame_identifier);
     let reason = if signature.algorithm == ED25519 {
         match (key.public_key.first_chunk(), signature.value.first_chunk()) {
@@ -247,8 +357,14 @@ pub(super) fn verify_signature(
     } else {
         composite_strict(&key.public_key, &message, signature.value)
     };
-    SignatureResult::of(signature, reason.map(|reason| (Invalid, reason)))
+    Ok(SignatureResult::of(
+        signature,
+        reason.map(|reason| (Invalid, reason)),
+    ))
 }
+
+/// The length of the message that every signature verifies: a 32-byte digest.
+const SIGNATURE_MESSAGE_LENGTH: usize = 32;
 
 /// `H_ctx(signature_subject, E(subject))` of P6 section 2.
 fn subject_message(

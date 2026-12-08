@@ -10,11 +10,16 @@ use ciborium::value::Value;
 use crate::wire;
 
 mod attachments;
+pub mod budget;
+pub mod convert;
 mod durability;
+pub mod file_result;
+pub mod fold;
 pub mod frame;
 mod framing;
 mod import;
 mod index;
+pub mod labelling;
 mod parity;
 mod parity_repair;
 mod parity_runs;
@@ -25,12 +30,16 @@ pub mod rdf;
 pub mod read_result;
 pub mod reader;
 mod resync;
+pub mod sealing;
 pub mod signature;
+pub mod sparse;
 pub mod writer;
 
 pub use import::{from_nquads, ImportError};
 
 const REGISTRY_VERSION: u64 = 1;
+/// The registry version of sealed frames (P8): a segment of it holds `keys` and `sealed` frames.
+const SEALED_REGISTRY: u64 = 2;
 const BLAKE3_256: u64 = 1;
 const CANONICAL_FORM: u64 = 1;
 const LAST_PROFILE: u64 = 6;

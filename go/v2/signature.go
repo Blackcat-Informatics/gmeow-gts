@@ -219,62 +219,66 @@ func compositeStrict(publicKey, message, value []byte) SignatureReason {
 // VerifySignature runs `Verify(signature, frame)` of P6 section 6.2 for one
 // signature. `h0` is the segment's opener identifier, `frame` the frame's
 // identifier, and `keys` the keys the verifier holds. The outcome is that of the
-// first step that gives one.
+// first step that gives one. It is the unmetered primitive: a read verifies
+// through the work budget of P7 section 2.2.
 func VerifySignature(record SignatureRecord, h0, frame Digest, keys []HeldKey) SignatureResult {
-	result := func(status SignatureStatus, reason SignatureReason) SignatureResult {
-		return SignatureResult{Status: status, Reason: reason, Algorithm: record.Algorithm, KeyID: record.KeyID}
+	held := heldKeys{known: make(map[Digest]bool, len(keys)), consistent: make(map[consistentKey][]byte, len(keys))}
+	for _, key := range keys {
+		held.known[key.KeyID] = true
+		if KeyIdentifier(key.Algorithm, key.PublicKey) == key.KeyID {
+			identity := consistentKey{key.Algorithm, key.KeyID}
+			if _, present := held.consistent[identity]; !present {
+				held.consistent[identity] = key.PublicKey
+			}
+		}
+	}
+	result, _ := held.verify(record, h0, frame, nil)
+	return result
+}
+
+// verify is the procedure of P6 section 6.2 over the cached identifier test of the
+// held keys. With a work budget, the verification is debited to the cryptographic
+// credit at step 6, after the algorithm, key-held, key-consistent and length steps
+// pass and before the signature is checked; a failed debit returns the stop and no
+// result. A signature that does not reach step 6 debits nothing.
+func (held heldKeys) verify(record SignatureRecord, h0, frame Digest, work *workBudget) (SignatureResult, *ReadStopped) {
+	result := func(status SignatureStatus, reason SignatureReason) (SignatureResult, *ReadStopped) {
+		return SignatureResult{Status: status, Reason: reason, Algorithm: record.Algorithm, KeyID: record.KeyID}, nil
 	}
 	var keyLength, valueLength int
+	var charge uint64
 	switch record.Algorithm {
 	case Ed25519Algorithm:
-		keyLength, valueLength = ed25519KeyLength, ed25519ValueLength
+		keyLength, valueLength, charge = ed25519KeyLength, ed25519ValueLength, signatureChargeEd25519
 	case CompositeAlgorithm:
-		keyLength, valueLength = compositeKeyLength, compositeValueLength
+		keyLength, valueLength, charge = compositeKeyLength, compositeValueLength, signatureChargeComposite
 	default:
 		return result(SignatureUnverified, ReasonUnknownAlgorithm)
 	}
-	filed := false
-	var key *HeldKey
-	for index := range keys {
-		candidate := &keys[index]
-		if candidate.KeyID != record.KeyID {
-			continue
-		}
-		filed = true
-		if candidate.Algorithm == record.Algorithm &&
-			KeyIdentifier(candidate.Algorithm, candidate.PublicKey) == record.KeyID {
-			key = candidate
-			break
-		}
-	}
-	if !filed {
+	if !held.known[record.KeyID] {
 		return result(SignatureUnverified, ReasonKeyNotHeld)
 	}
-	if key == nil {
+	publicKey, consistent := held.consistent[consistentKey{record.Algorithm, record.KeyID}]
+	if !consistent {
 		return result(SignatureInvalid, ReasonKeyMismatch)
 	}
-	if len(key.PublicKey) != keyLength || len(record.Value) != valueLength {
+	if len(publicKey) != keyLength || len(record.Value) != valueLength {
 		return result(SignatureInvalid, ReasonValueLength)
 	}
 	message := SignedMessage(record, h0, frame)
+	if work != nil {
+		if stop := work.debitCryptographic(StageSignature, primitiveCharge(charge, uint64(len(message)))); stop != nil {
+			return SignatureResult{}, stop
+		}
+	}
 	var reason SignatureReason
 	if record.Algorithm == Ed25519Algorithm {
-		reason = ed25519Strict(key.PublicKey, message[:], record.Value)
+		reason = ed25519Strict(publicKey, message[:], record.Value)
 	} else {
-		reason = compositeStrict(key.PublicKey, message[:], record.Value)
+		reason = compositeStrict(publicKey, message[:], record.Value)
 	}
 	if reason != "" {
 		return result(SignatureInvalid, reason)
 	}
 	return result(SignatureValid, "")
-}
-
-// verifyFrame gives the result of each signature record of a frame, in envelope
-// order, with the opener identifier `h0` and the frame identifier `frame`.
-func verifyFrame(records []SignatureRecord, h0, frame Digest, keys []HeldKey) []SignatureResult {
-	results := make([]SignatureResult, 0, len(records))
-	for _, record := range records {
-		results = append(results, VerifySignature(record, h0, frame, keys))
-	}
-	return results
 }

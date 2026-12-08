@@ -638,9 +638,10 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
   covers every debit reads. Two signers verified over two commits are debited `20` for each of four verifications, and the
   read ends at the first verification that the remaining credit cannot cover.
 - Rule: `P7`, "The work budget", THE CALLER KEY-INPUT SCHEDULE and the worked example of a duplicate held key.
-- Corpus: `P7/read/budget/signature` and `P7/read/budget/signatures-repeated` are the cases. A sealed frame, whose unwrap and
-  opening are debited at the tags `1` and `2`, has no case: the worked example of `P7`, "The work budget", states its debits,
-  no engine of the repository implements the debits of the tags `1` and `2`, and the Python engine opens no sealed frame.
+- Corpus: `P7/read/budget/signature` and `P7/read/budget/signatures-repeated` are the cases. `P7/read/budget/sealed-example`
+  is the worked example of `P7`, "The work budget": the sealed frames of the `P8` wrap vector, read with the held Ed25519 key
+  and the recipient seed, are debited `38` at the tag `1`, `22` at the tag `2`, `40` at the tag `5` and `100` at the tag `9`,
+  and each credit ends the read at the first debit that its running sum exceeds.
 
 ### FX-111 A conversion that the labelling credit cannot cover
 

@@ -44,7 +44,7 @@ import cbor2
 
 from gen_p6_read_results import _CAPACITY_ORDER, _capacity
 from gts.v2._zstd import reference_encoder_available
-from gts.v2.content import read_content
+from gts.v2.content import ContentRead, read_content
 from gts.v2.read_encoding import encode_file
 from gts.v2.signatures import HeldKey
 from gts.v2.typed_file import file_result
@@ -136,6 +136,7 @@ def rebuild(folder: Path, label: str, case: dict) -> str:
         first_and_second=readers == 2,
         holds_reference_encoder=holds,
     )
+    assert isinstance(read, ContentRead)
     file = encode_file(file_result(read, raw, _capacity(case)))
     rebuilt = [
         readers,

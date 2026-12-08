@@ -6,8 +6,10 @@
 use std::collections::VecDeque;
 
 use super::{
+    budget::{ReadStopped, WorkBudget},
     decode_header,
     durability::{check_closing, check_closing_grammar, check_prefixes},
+    fold::{self, FoldOutcome},
     frame::{
         check_type_length, decode_frame_envelope, frame_identifier, Frame, FrameError, Signature,
         PARITY,
@@ -15,9 +17,13 @@ use super::{
     framing::{byte_chunks, generation, item_end, read_head, Generation},
     parity::{self, Verdict},
     parity_repair,
-    payload::{malformed_payload, PayloadBudget},
+    payload::{malformed_payload, PayloadBudget, PayloadFields},
     resync::{decode_resync, Candidate, ResyncScanner, RESYNC_MAX},
-    signature::{verify_signature, HeldKeys, SignatureResult},
+    sealing::{
+        open::{open_segment, Opening, KEYS, SEALED},
+        validate, InputStop, SealedFinding, SealedOutcome, SealingRefusal, ValidatedSealing,
+    },
+    signature::{verify_signature, HeldKeys, KeyInputs, SignatureResult},
     DecodedHeader, Decoder, HeaderError, MalformedReason, REGISTRY_VERSION,
 };
 
@@ -166,6 +172,9 @@ pub struct WireFrame<'a> {
     /// element exceeds the stored-bytes capacity, and a frame in a segment whose opener has no
     /// identifier. A frame whose envelope is malformed in another field keeps its results.
     pub signatures: Vec<SignatureResult>,
+    /// What the opening decided about a `keys` or `sealed` frame (P8 4.3 and 7.2): `None` for any
+    /// other frame, for a frame whose link is broken and before the opening has run.
+    pub sealed: Option<SealedOutcome>,
 }
 
 /// A segment of the input as read from the wire.
@@ -212,6 +221,16 @@ pub struct WireSegment<'a> {
     pub parity_findings: Vec<ParityFinding>,
     /// The byte patches of the accepted repairs, which the repaired copy writes (P5 7.1).
     pub parity_patches: Vec<Patch>,
+    /// The labelling of the own fold of the segment, or why the fold was refused or not formed (P7
+    /// R15). It is `None` for a segment whose opener has no identifier, which has no own fold.
+    pub fold: Option<FoldOutcome>,
+    /// The findings of P8 3.4, 7.2 and 8 that the opening of the segment produced, in the order
+    /// that it produced them: the findings of its key table, of its sealed frames, of its packs and
+    /// of its member indexes.
+    pub sealed_findings: Vec<SealedFinding>,
+    /// The first feature of the opening of the segment that the result encoder does not decide
+    /// yet, if one was met.
+    pub sealing_gap: Option<&'static str>,
 }
 
 /// A resync item or a parity candidate that the total decoded length refused.
@@ -229,10 +248,22 @@ pub struct ResyncRefusal {
 }
 
 /// The wire-level read of a whole input.
+///
+/// When `read_stopped` is set, the read ended at a failed debit or at the caller's signal (P7
+/// section 2.2). It then has no segments, no repaired copy and no other result: the read returns its
+/// `read_stopped` in place of its result.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WireRead<'a> {
     /// Generation dispatch after checking for a resync opener in the first item.
     pub dispatch: Option<Dispatch>,
+    /// The work-budget stop that ended the read in place of its result, if one did.
+    pub read_stopped: Option<ReadStopped>,
+    /// The outcome `sealing_input_refused` (P8 4.4): the sealing input is not valid, and the read
+    /// returns it in place of its result. Like `read_stopped`, it leaves no segment.
+    pub sealing_refused: Option<SealingRefusal>,
+    /// The labelling of the labelled set of the file, or why it was refused or not formed (P7 R18).
+    /// It is `None` when no fold was formed, as for a read with no GTS segment.
+    pub file_fold: Option<FoldOutcome>,
     /// The segments of the input, in file order.
     pub segments: Vec<WireSegment<'a>>,
     /// The reason reading stopped before the end of the input, if it did.
@@ -319,6 +350,9 @@ fn segment_at(opener: Opener<'_>, item: WireItem, scanned: bool) -> WireSegment<
         indexes: Vec::new(),
         parity_findings: Vec::new(),
         parity_patches: Vec::new(),
+        fold: None,
+        sealed_findings: Vec::new(),
+        sealing_gap: None,
     }
 }
 
@@ -354,18 +388,27 @@ impl<'a> WireSegment<'a> {
         );
     }
 
+    /// Finish the segment as [`Self::finish`] does and add it to `result`.
+    fn push_finished(
+        self,
+        result: &mut WireRead<'a>,
+        data: &'a [u8],
+        capacity: ReadCapacity,
+        budget: &mut PayloadBudget,
+    ) {
+        result.segments.push(self.finish(data, capacity, budget));
+    }
+
     /// Check the claims of a finished segment and verify the signatures of its frames.
     fn finish(
         mut self,
         data: &'a [u8],
         capacity: ReadCapacity,
-        keys: &HeldKeys,
         budget: &mut PayloadBudget,
     ) -> Self {
         let stored_limit = capacity.stored_bytes_per_frame;
         let (registry, identifier) = self.opener.state();
         if let Some(identifier) = identifier {
-            self.verify_signatures(data, &identifier, stored_limit, keys);
             self.closing_findings = check_closing(data, &self.items, &self.frames);
             match check_prefixes(&identifier, &self.frames, stored_limit, registry) {
                 Ok((commits, indexes)) => {
@@ -385,14 +428,20 @@ impl<'a> WireSegment<'a> {
     ///
     /// A frame is eligible when it is ordinary, has an effective identifier, has a `signatures`
     /// field in grammar and has that element within `stored_limit`. Its other fields do not
-    /// matter: a frame whose envelope is malformed elsewhere has signature results too.
+    /// matter: a frame whose envelope is malformed elsewhere has signature results too. Each
+    /// verification is debited in the order of the frames and their signatures (P7 section 2.2).
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`ReadStopped`] of the first verification whose debit fails or is cancelled.
     fn verify_signatures(
         &mut self,
         data: &'a [u8],
         h0: &[u8; 32],
         stored_limit: u64,
         keys: &HeldKeys,
-    ) {
+        work: &mut WorkBudget<'_>,
+    ) -> Result<(), ReadStopped> {
         let newer = self.opener.state().0 > REGISTRY_VERSION;
         for frame in &mut self.frames {
             let Some(identifier) = frame
@@ -410,10 +459,11 @@ impl<'a> WireSegment<'a> {
             if u64::try_from(size).is_ok_and(|size| size <= stored_limit) {
                 frame.signatures = records
                     .iter()
-                    .map(|signature| verify_signature(signature, h0, &identifier, keys))
-                    .collect();
+                    .map(|signature| verify_signature(signature, h0, &identifier, keys, work))
+                    .collect::<Result<Vec<SignatureResult>, ReadStopped>>()?;
             }
         }
+        Ok(())
     }
 }
 
@@ -707,6 +757,24 @@ fn judge_parity(
     }
 }
 
+/// The payload check of a frame whose envelope decodes. A sealed frame compares its stored bytes
+/// whatever `storage` holds (P8 7.2 step 1), and the stored check still runs on a
+/// `stored_compressed` one (P1-64).
+fn frame_payload<'a>(
+    frame: &Frame<'a>,
+    registry: u64,
+    budget: &mut PayloadBudget,
+) -> PayloadCheck<'a> {
+    if registry >= 2 && frame.frame_type == SEALED {
+        budget.check(
+            &PayloadFields::from(frame).stored_plain(),
+            frame.check_storage(),
+        )
+    } else {
+        budget.check(&frame.into(), frame.check_storage())
+    }
+}
+
 fn read_frame<'a>(
     data: &'a [u8],
     item: WireItem,
@@ -762,7 +830,7 @@ fn read_frame<'a>(
         fields.stored.or(computed)
     };
     let payload = if let Ok((frame, _)) = &envelope {
-        budget.check(&frame.into(), frame.check_storage())
+        frame_payload(frame, registry, budget)
     } else {
         let offsets = offsets.ok_or(FramingReason::UndelimitableInput)?;
         let (stored_matches, input) =
@@ -775,13 +843,7 @@ fn read_frame<'a>(
             },
         }
     };
-    let unknown_type_stops_fold = registry > REGISTRY_VERSION
-        && frame_type.is_some_and(|kind| kind > PARITY)
-        && match &envelope {
-            Ok((frame, _)) => frame.critical,
-            Err(_) => offsets
-                .is_some_and(|raw| data[raw[1]] == 0xf5 && matches!(data[raw[2]], 0xf4 | 0xf5)),
-        };
+    let unknown_type_stops_fold = stops_fold(data, registry, frame_type, &envelope, offsets);
     let judgement = judge_parity(
         frame_type,
         segment,
@@ -811,9 +873,29 @@ fn read_frame<'a>(
                     .anchor
                     .is_some_and(|anchor| Some(anchor) != segment.head),
             signatures: Vec::new(),
+            sealed: None,
         },
         malformed_grammar || state == LinkState::Broken,
     ))
+}
+
+/// Whether a frame of a type that the reader does not know stops the fold: a critical frame of a
+/// registry above the first (P5 6.6). The `keys` and `sealed` frames of registry 2 are known.
+fn stops_fold(
+    data: &[u8],
+    registry: u64,
+    frame_type: Option<u64>,
+    envelope: &Result<(Frame<'_>, usize), FrameError>,
+    offsets: Option<[usize; 11]>,
+) -> bool {
+    registry > REGISTRY_VERSION
+        && frame_type
+            .is_some_and(|kind| kind > PARITY && !(registry >= 2 && [KEYS, SEALED].contains(&kind)))
+        && match envelope {
+            Ok((frame, _)) => frame.critical,
+            Err(_) => offsets
+                .is_some_and(|raw| data[raw[1]] == 0xf5 && matches!(data[raw[2]], 0xf4 | 0xf5)),
+        }
 }
 
 fn damage_before(data: &[u8], start: usize, end: usize) -> Option<FramingFailure> {
@@ -1119,28 +1201,68 @@ fn recover_lost_item<'a>(
 /// `resync_refusal`. `stop` is set only when no candidate resumes the read.
 #[must_use]
 pub fn read_wire(data: &[u8], capacity: ReadCapacity) -> WireRead<'_> {
-    read_wire_with_keys(data, capacity, &HeldKeys::default())
+    read_wire_with_keys(data, capacity, &KeyInputs::default(), None)
 }
 
 /// Read whole-input wire observations as [`read_wire`] does, verifying signatures.
 ///
 /// Each signature of each eligible frame gets its outcome in [`WireFrame::signatures`],
-/// judged against `keys` by the procedure of P6 section 6.2. A frame with no effective
-/// identifier, a transparent frame and a frame of a segment whose opener has no identifier
-/// have no results.
+/// judged against the keys of `inputs` by the procedure of P6 section 6.2. A frame with no
+/// effective identifier, a transparent frame and a frame of a segment whose opener has no
+/// identifier have no results.
+///
+/// The work budget of `capacity` (P7 section 2.2) is debited for the key inputs, before any byte
+/// is read, and for each signature verification. The caller's `signal`, when given, is observed at
+/// each debit and stage boundary. A read that ends at a failed debit or at the signal returns a
+/// [`WireRead`] whose `read_stopped` is set and nothing else.
 #[must_use]
 pub fn read_wire_with_keys<'a>(
     data: &'a [u8],
     capacity: ReadCapacity,
-    keys: &HeldKeys,
+    inputs: &KeyInputs<'_>,
+    signal: Option<&dyn Fn() -> bool>,
 ) -> WireRead<'a> {
+    let mut work = WorkBudget::new(
+        capacity.labelling_units,
+        capacity.cryptographic_units,
+        signal,
+    );
+    let schedule = HeldKeys::schedule(inputs, &mut work)
+        .map_err(InputStop::Stopped)
+        .and_then(|keys| validate(&inputs.sealing, &mut work).map(|sealing| (keys, sealing)));
+    match schedule {
+        Ok((keys, sealing)) => read_budgeted(data, capacity, &keys, &sealing, &mut work)
+            .unwrap_or_else(|stop| WireRead {
+                read_stopped: Some(stop),
+                ..WireRead::default()
+            }),
+        Err(InputStop::Stopped(stop)) => WireRead {
+            read_stopped: Some(stop),
+            ..WireRead::default()
+        },
+        Err(InputStop::Refused(refusal)) => WireRead {
+            sealing_refused: Some(refusal),
+            ..WireRead::default()
+        },
+    }
+}
+
+/// The whole-input read of [`read_wire_with_keys`] after its key-input schedule, up to its
+/// work-budget stop.
+fn read_budgeted<'a>(
+    data: &'a [u8],
+    capacity: ReadCapacity,
+    keys: &HeldKeys,
+    sealing: &ValidatedSealing,
+    work: &mut WorkBudget<'_>,
+) -> Result<WireRead<'a>, ReadStopped> {
     let mut result = WireRead::default();
     let mut walk = ItemWalk::new(data, capacity.items_per_read);
     let mut scanner = ResyncScanner::new(data);
     let mut budget = PayloadBudget::new(capacity);
     let Some(mut segment) = first_segment(data, &mut walk, &mut scanner, &mut budget, &mut result)
     else {
-        return result;
+        return Ok(result);
     };
     while let Some(boundary) = walk.take() {
         let (mut item, classified) =
@@ -1172,9 +1294,7 @@ pub fn read_wire_with_keys<'a>(
                 data,
             ) {
                 Ok(Some(Candidate::Accepted { offset, value })) => {
-                    result
-                        .segments
-                        .push(segment.finish(data, capacity, keys, &mut budget));
+                    segment.push_finished(&mut result, data, capacity, &mut budget);
                     segment = recovered_segment(offset, value);
                     continue;
                 }
@@ -1202,9 +1322,7 @@ pub fn read_wire_with_keys<'a>(
         }
         if let Some(next) = begins {
             segment.end_offset = item.offset;
-            result
-                .segments
-                .push(segment.finish(data, capacity, keys, &mut budget));
+            segment.push_finished(&mut result, data, capacity, &mut budget);
             segment = next;
             continue;
         }
@@ -1226,9 +1344,65 @@ pub fn read_wire_with_keys<'a>(
         segment.items.push(item);
     }
     result.stop = result.stop.or_else(|| walk.item_limit());
-    result
-        .segments
-        .push(segment.finish(data, capacity, keys, &mut budget));
+    segment.push_finished(&mut result, data, capacity, &mut budget);
+    open_and_label(
+        &mut result,
+        data,
+        capacity,
+        keys,
+        sealing,
+        work,
+        &mut budget,
+    )?;
+    Ok(result)
+}
+
+/// The phases that follow the wire phase of a read. The sealing phase opens the sealed frames of
+/// each segment in file order (P8 7.2). The content phase labels each own fold in file order and
+/// the fold phase labels the file (P7 3.3 and 3.4); the closing phase then verifies the signatures
+/// of each segment in file order (P7 R20), so that a stop comes at the first debit in that order.
+fn open_and_label<'a>(
+    result: &mut WireRead<'a>,
+    data: &'a [u8],
+    capacity: ReadCapacity,
+    keys: &HeldKeys,
+    sealing: &ValidatedSealing,
+    work: &mut WorkBudget<'_>,
+    budget: &mut PayloadBudget,
+) -> Result<(), ReadStopped> {
     result.repaired_copy = repaired_copy(data, &result.segments);
-    result
+    let mut opening = Opening {
+        sealing,
+        work: &mut *work,
+        payload_budget: budget,
+        decoded_bytes_per_frame: capacity.decoded_bytes_per_frame,
+        failed: std::collections::HashMap::new(),
+    };
+    for segment in &mut result.segments {
+        open_segment(&mut opening, segment)?;
+    }
+    fold::label_folds(result, capacity, work)?;
+    verify_closing_signatures(result, data, capacity, keys, work)
+}
+
+/// Verify the signatures of each segment in file order, the closing phase of a read (P7 R20).
+fn verify_closing_signatures<'a>(
+    result: &mut WireRead<'a>,
+    data: &'a [u8],
+    capacity: ReadCapacity,
+    keys: &HeldKeys,
+    work: &mut WorkBudget<'_>,
+) -> Result<(), ReadStopped> {
+    for segment in &mut result.segments {
+        if let Some(identifier) = segment.opener.state().1 {
+            segment.verify_signatures(
+                data,
+                &identifier,
+                capacity.stored_bytes_per_frame,
+                keys,
+                work,
+            )?;
+        }
+    }
+    Ok(())
 }

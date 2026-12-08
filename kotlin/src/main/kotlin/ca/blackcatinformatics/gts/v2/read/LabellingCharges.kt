@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+package ca.blackcatinformatics.gts.v2.read
+
+/** The labelling debits that the walk and the search-free pass share (L1 8.6). */
+
+const val CERTIFICATE_FIXED_SIZE = 24L
+const val ENTRY_FIXED_SIZE = 8L
+
+/** Returns the start charges of the lines of a call (L1 8.1 (a)): one map check. */
+fun lineUnits(search: Search, component: RefinedComponent): Long =
+    component.lineCells.sumOf { cell -> cell.sumOf { index -> 1 + blocks(search.source.freeShape(index).first) } }
+
+/**
+ * Debits the FIX-SUM and the entry sort of a fixing (L1 8.6 item 5).
+ *
+ * Returns the size of the free remainder for the debit of item 6, which the caller makes only when
+ * it goes on to discover the nested components. The call must stand between `search.position(fixed)`
+ * and `search.unposition(fixed)`.
+ */
+fun debitFixing(search: Search, meter: Meter, component: RefinedComponent, fixed: List<ByteKey>): Long {
+    val plan = search.plan(component, fixed)
+    meter.debit("fix_sum", plan.fixUnits + plan.entryUnits)
+    meter.debit("sort_entries", sortCharge(plan.entryLengths.map { ENTRY_FIXED_SIZE + it }))
+    return plan.remainder
+}
+
+/**
+ * Debits the completion of a call or of a child; returns its certificate size.
+ *
+ * The sort of the nested certificates (item 9), the check of each exchange map of consecutive equal
+ * nested certificates (item 11) and the certificate itself (item 8). The certificate size is the
+ * logical size of L1 8.6.
+ */
+fun debitCompletion(search: Search, meter: Meter, component: RefinedComponent, entries: List<CertificateEntry>, nested: List<Call>): Long {
+    if (nested.size >= 2) {
+        meter.debit("sort_children", sortCharge(nested.map { ENTRY_FIXED_SIZE + it.weight }))
+        val ordered = nested.sortedWith(::compareNested)
+        val equal = ordered.zipWithNext().count { (left, right) -> compareCertificates(left, right) == 0 }
+        if (equal != 0) meter.debit("map_check", equal * lineUnits(search, component))
+    }
+    val weight =
+        CERTIFICATE_FIXED_SIZE +
+            entries.sumOf { ENTRY_FIXED_SIZE + it.encoded.size } +
+            nested.sumOf { it.weight }
+    meter.debit("certificate", 1 + blocks(weight))
+    return weight
+}
+
+/**
+ * The search-free pass of one top component, debited event by event.
+ *
+ * A rule 3 call tests its target cell against the smallest source identifier until the first failure,
+ * which it records and does not descend into. A call whose nested call did not complete does not
+ * complete either.
+ */
+class SearchFreePass(private val search: Search, private val dimensions: ComponentDimensions, private val meter: Meter) {
+    val failures: MutableList<Diagnostic> = ArrayList()
+
+    fun run(): List<Diagnostic> {
+        driveCalls(search.top) { component -> CallFrame<Call?> { frame -> call(frame, component) } }
+        return ArrayList(failures)
+    }
+
+    private suspend fun SequenceScope<RefinedComponent>.call(frame: CallFrame<Call?>, start: RefinedComponent): Call? {
+        var component = start
+        val smallest = smallestSource(component)
+        var refinementUnits = 0L
+        var fixed = singletons(component)
+        if (fixed.isEmpty()) {
+            val target = component.nodeCells[0].sorted()
+            if (!tests(target)) {
+                val failure = Failure(search.positions.size, target.size, dimensions.blankNodes, dimensions.lines)
+                failures.add(Diagnostic(failure, smallestSource(search.top), target[0]))
+                return null
+            }
+            component = individualize(search.source, component, search.positions, target[0], meter)
+            refinementUnits = component.refinementUnits
+            fixed = singletons(component)
+        }
+        search.position(fixed)
+        try {
+            val remainder = debitFixing(search, meter, component, fixed)
+            val (entries, fixUnits) = search.entries(component, fixed)
+            if (remainder != 0L) meter.debit("split_remainder", remainder)
+            val (remaining, _) = search.nest(component)
+            val nested = ArrayList<Call>()
+            var complete = true
+            for (child in remaining) {
+                val result = nestedResult(frame, child)
+                if (result == null) complete = false else nested.add(result)
+            }
+            if (!complete) return null
+            val weight = debitCompletion(search, meter, component, entries, nested)
+            nested.sortWith(::compareNested)
+            return Call(fixed, entries, nested, smallest, refinementUnits, fixUnits, weight = weight)
+        } finally {
+            search.unposition(fixed)
+        }
+    }
+
+    /** Tests the smallest member against the others; debits each test first. */
+    private fun tests(target: List<ByteKey>): Boolean {
+        val index = search.permutationIndex()
+        val first = target[0]
+        for (vertex in target.drop(1)) {
+            if (search.twinClasses.representative(first) == search.twinClasses.representative(vertex)) continue
+            meter.debit("twin_test", index.charge(first, vertex))
+            val (passes, _) = index.test(first, vertex)
+            if (!passes) return false
+            search.twinClasses.join(first, vertex)
+        }
+        return true
+    }
+}

@@ -55,6 +55,14 @@ type container struct {
 // itemEnd walks heads iteratively. Map counts track pairs to avoid doubling a
 // count that may use the entire uint64 range.
 func itemEnd(data []byte, offset int) (int, Reason) {
+	end, _, reason := itemEndExamined(data, offset)
+	return end, reason
+}
+
+// itemEndExamined is itemEnd that also states, for a failure, the offset up to which
+// the walk examined the input: the end of the head or byte it refused, or the end of
+// the input for a cut item.
+func itemEndExamined(data []byte, offset int) (end, examined int, reason Reason) {
 	open := []container{{count: 1}}
 	for len(open) != 0 {
 		parent := &open[len(open)-1]
@@ -63,12 +71,12 @@ func itemEnd(data []byte, offset int) (int, Reason) {
 			continue
 		}
 		if offset == len(data) {
-			return 0, TornTail
+			return 0, offset, TornTail
 		}
 		first := data[offset]
 		if first == 0xff {
 			if !parent.indefinite || parent.needsValue {
-				return 0, UndelimitableInput
+				return 0, offset + 1, UndelimitableInput
 			}
 			open = open[:len(open)-1]
 			offset++
@@ -76,11 +84,18 @@ func itemEnd(data []byte, offset int) (int, Reason) {
 		}
 		if parent.indefinite && (parent.major == 2 || parent.major == 3) &&
 			(first>>5 != parent.major || first&31 == 31) {
-			return 0, UndelimitableInput
+			return 0, offset + 1, UndelimitableInput
 		}
 		h, reason := readHead(data, offset)
 		if reason != "" {
-			return 0, reason
+			examined := offset + 1
+			switch {
+			case reason == TornTail:
+				examined = len(data)
+			case first&31 >= 24 && first&31 <= 27:
+				examined += 1 << (first&31 - 24)
+			}
+			return 0, examined, reason
 		}
 		offset = h.end
 		if parent.major == 5 {
@@ -94,7 +109,7 @@ func itemEnd(data []byte, offset int) (int, Reason) {
 			open = append(open, container{major: h.major, indefinite: true})
 		case h.major == 2 || h.major == 3:
 			if h.value > uint64(len(data)-offset) {
-				return 0, TornTail
+				return 0, offset, TornTail
 			}
 			offset += int(h.value)
 		case h.major == 4 || h.major == 5:
@@ -103,7 +118,7 @@ func itemEnd(data []byte, offset int) (int, Reason) {
 			open = append(open, container{count: 1})
 		}
 	}
-	return offset, ""
+	return offset, 0, ""
 }
 
 // versionKey compares the decoded text with "v" without concatenating chunks.

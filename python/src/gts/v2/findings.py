@@ -177,6 +177,7 @@ REASON_CODES = {
     "failed_openings": 96,
     "aead": 97,
     "commitment": 98,
+    "nesting_depth": 100,
 }
 
 
@@ -252,6 +253,7 @@ _CAPACITY_STEPS = {
     "total_decoded": 7,
     "total_rebuilt": 14,
     "total_formed": 11,
+    "nesting_depth": 7,
 }
 
 
@@ -376,10 +378,13 @@ def finding_record(
             if finding.subject is not None
             else _subject(read, finding.segment, finding)
         ),
+        # A refusal in the wire framing is found by framing (R2).
         step=(
-            _step(finding.code, finding.reason)
-            if finding.step is None
-            else finding.step
+            finding.step
+            if finding.step is not None
+            else 2
+            if finding.reason == "nesting_depth" and finding.segment is None
+            else _step(finding.code, finding.reason)
         ),
     )
 
@@ -388,7 +393,7 @@ _PAYLOAD_DAMAGE = frozenset(("decode_failed", "decoded_length", "payload_digest"
 
 
 # The payload checks that a size limit refuses; each is an `exceeds_capacity` reason.
-_PAYLOAD_SIZE = ("stored_size", "decoded_size", "total_decoded")
+_PAYLOAD_SIZE = ("stored_size", "decoded_size", "total_decoded", "nesting_depth")
 
 
 def frame_findings(

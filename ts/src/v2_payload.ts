@@ -98,7 +98,7 @@ function startsWith(data: Uint8Array, prefix: Uint8Array): boolean {
 }
 
 /** The decoded bytes of a frame's payload, or the reason it does not hold (P1 section 5.4). */
-function checkPayload(frame: PayloadFields): PayloadState {
+export function checkPayload(frame: PayloadFields): PayloadState {
     const stored = frame.storedPayload;
     const length = frame.decodedLength;
     let decoded: Uint8Array;

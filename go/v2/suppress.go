@@ -289,56 +289,45 @@ func (s Segment) unknownCriticalStop(frame *Frame) bool {
 	return frame.Malformed == "" && frame.Critical && frame.Type > sealedType && s.Opener.Registry > 2
 }
 
-// foldedSuppress returns the item index of every folded suppress frame of the
-// segment, clear or the inner frame of an opened sealed frame, in item order.
-// A clear suppress frame is folded when its link holds, its payload is verified,
-// the frame and its content pass P3-46, and the fold has not stopped. Sealed
-// frames open only in a segment of registry version 2 or above. failed counts
-// the failed openings of a segment key across the read.
-func (s Segment) foldedSuppress(sealing SealingInput, capacity ReadCapacity, failed map[[32]byte]int) []int {
+// foldedSuppress opens the segment (openSegment) and returns the item index of every
+// folded suppress frame of the segment, clear or the inner frame of an opened sealed
+// frame, in item order, with the opening. A clear suppress frame is folded when its
+// link holds, its payload is verified, the frame and its content pass P3-46, and the
+// fold has not stopped. Sealed frames open only for a reader of registry version 2 or
+// above. failed counts the failed openings of a segment key across the read. Each
+// opening of a sealed frame is debited from work at tag 2 before it runs; a stop of the
+// budget ends the fold.
+func (s *Segment) foldedSuppress(keys readKeys, capacity ReadCapacity, failed map[[32]byte]int, work *workBudget, payloads *payloadBudget) ([]int, *sealedOpening, *ReadStopped) {
+	opening, stop := s.openSegment(keys, capacity, failed, work, payloads)
+	if stop != nil {
+		return nil, nil, stop
+	}
 	if s.Opener.ID == nil || !s.openerReadable() {
-		return nil
+		return nil, opening, nil
 	}
 	var folded []int
-	var table []keyEntry
-	var ordinal uint64
 	stopped := false
 	for i, item := range s.Items {
 		frame := item.Frame
-		if frame == nil {
+		if frame == nil || stopped {
 			continue
 		}
-		if !stopped {
-			switch {
-			case frame.Type == suppressType:
-				if frame.Malformed == "" && (frame.Link == Linked || frame.Link == Healed) &&
-					frame.Payload.State == Verified {
-					switch s.judgeSuppress(frame.Content, frame.Payload.Decoded) {
-					case suppressFolds:
-						folded = append(folded, i)
-					case suppressUnknownValue:
-						stopped = true
-					}
-				}
-			case s.Opener.Registry < 2:
-			case frame.Type == keysType:
-				if entry, ok := s.keysEntry(i, table); ok {
-					table = append(table, entry)
-				}
-			case frame.Type == sealedType:
-				opened, stops := s.openSuppress(i, ordinal, table, sealing, capacity, failed)
-				if opened {
-					folded = append(folded, i)
-				}
-				stopped = stopped || stops
+		candidate := frame
+		if inner := opening.inner[i]; inner != nil {
+			candidate = inner
+		}
+		if candidate.Type == suppressType && candidate.Malformed == "" &&
+			(candidate.Link == Linked || candidate.Link == Healed) && candidate.Payload.State == Verified {
+			switch s.judgeSuppress(candidate.Content, candidate.Payload.Decoded) {
+			case suppressFolds:
+				folded = append(folded, i)
+			case suppressUnknownValue:
+				stopped = true
 			}
-			stopped = stopped || s.unknownCriticalStop(frame)
 		}
-		if !frame.Transparent && frame.EffectiveID != nil {
-			ordinal++
-		}
+		stopped = stopped || s.unknownCriticalStop(frame)
 	}
-	return folded
+	return folded, opening, nil
 }
 
 // authenticatedFrames returns, for each item of the segment, whether it is an
@@ -385,11 +374,10 @@ func (s Segment) authenticatedFrames(trusted []Digest, valid map[int]bool) []boo
 // suppress frame is authenticated when it is an authenticated frame of its
 // segment, and an inner suppress frame exactly when the sealed frame that
 // carries it is.
-func (r WireResult) unauthenticatedSuppress(trusted []Digest, sealing SealingInput) uint64 {
-	failed := make(map[[32]byte]int)
+func (r WireResult) unauthenticatedSuppress() uint64 {
 	var count uint64
 	for _, segment := range r.Segments {
-		folded := segment.foldedSuppress(sealing, r.capacity, failed)
+		folded := segment.folded
 		if len(folded) == 0 {
 			continue
 		}
@@ -397,7 +385,7 @@ func (r WireResult) unauthenticatedSuppress(trusted []Digest, sealing SealingInp
 		for _, item := range segment.CheckCommits().ValidCommits {
 			valid[item] = true
 		}
-		authenticated := segment.authenticatedFrames(trusted, valid)
+		authenticated := segment.authenticatedFrames(r.trusted, valid)
 		for _, item := range folded {
 			if !authenticated[item] {
 				count++

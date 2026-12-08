@@ -66,23 +66,25 @@ type EvidenceFinding struct {
 // that count, at the last segment whose opener is readable and declares the
 // profile; a file with no such segment has none.
 //
-// Checks 4, 5 and 6 read the signature results that ReadWire computed with the
-// held keys it was given; trusted holds the key identifiers the reader trusts,
-// and a signature authenticates only when its key identifier is among them.
-// The reader keeps no retirement table, so no algorithm is treated as retired.
+// Checks 4, 5 and 6 read the signature results that the read computed with its
+// held keys; a signature authenticates only when its key identifier is among the
+// read's trusted keys (ReadInputs.TrustedKeys). The reader keeps no retirement
+// table, so no algorithm is treated as retired.
 //
-// Check 7 opens sealed frames with sealing (P8 section 7.2) at the capacity of
-// the read, and stops the fold of a segment of a registry version above 2 at a
-// critical frame of an unknown type, at a suppress frame, clear or inner, whose
-// first violation in byte order is an unknown tag, and at an opened sealed frame
-// of an unknown inner type (P2-59, P2-62, P8-33); later frames of the segment
-// add nothing. The limits: the total decoded length of inner payloads is not
-// charged against the read; recipient keys are not supported (see SealingInput);
-// and an unknown value in the content record of a frame of another type does not
-// stop the fold. It returns an error, and no findings, when sealing is not
-// valid.
-func (r WireResult) CheckEvidence(trusted []Digest, sealing SealingInput) ([]EvidenceFinding, error) {
-	if err := sealing.Validate(); err != nil {
+// Check 7 uses the sealed frames that the read opened with its sealing input (P8
+// section 7.2), each debited at tag 2 under the work budget. It stops the fold of
+// a segment of a registry version above 2 at a critical frame of an unknown type,
+// at a suppress frame, clear or inner, whose first violation in byte order is an
+// unknown tag, and at an opened sealed frame of an unknown inner type (P2-59,
+// P2-62, P8-33); later frames of the segment add nothing. The limits: the total
+// decoded length of inner payloads is not charged against the read; recipient
+// keys are not supported (see SealingInput); and an unknown value in the content
+// record of a frame of another type does not stop the fold. It returns the error
+// of the read, and no findings, when the read stopped on its work budget or the
+// caller's signal (*ReadStopped) or refused its sealing input
+// (*SealingInputRefused).
+func (r WireResult) CheckEvidence() ([]EvidenceFinding, error) {
+	if err := r.err(); err != nil {
 		return nil, err
 	}
 	var findings []EvidenceFinding
@@ -97,10 +99,10 @@ func (r WireResult) CheckEvidence(trusted []Digest, sealing SealingInput) ([]Evi
 		if index > 0 && !r.Lineage(index).Checked {
 			findings = append(findings, EvidenceFinding{Segment: index, Check: EvidenceLineage})
 		}
-		findings = append(findings, segment.checkEvidence(index, trusted)...)
+		findings = append(findings, segment.checkEvidence(index, r.trusted)...)
 	}
 	if last >= 0 {
-		if count := r.unauthenticatedSuppress(trusted, sealing); count > 0 {
+		if count := r.unauthenticatedSuppress(); count > 0 {
 			findings = append(findings, EvidenceFinding{Segment: last, Check: EvidenceSuppressUnauthenticated, Count: &count})
 		}
 	}
@@ -120,28 +122,9 @@ func (s Segment) checkEvidence(index int, trusted []Digest) []EvidenceFinding {
 		valid[item] = true
 	}
 	var findings []EvidenceFinding
-	var run uint64
-	var overAt int
-	endInterval := func() {
-		if run > EvidenceCommitCadence {
-			findings = append(findings, evidenceFinding(index, EvidenceCommitInterval, uint64(overAt), run))
-		}
-		run = 0
+	for _, over := range s.overlongIntervals(valid, EvidenceCommitCadence) {
+		findings = append(findings, evidenceFinding(index, EvidenceCommitInterval, over.position, over.count))
 	}
-	for i, item := range s.Items {
-		if item.Frame == nil || item.Frame.EffectiveID == nil {
-			continue
-		}
-		if valid[i] {
-			endInterval()
-			continue
-		}
-		run++
-		if run == EvidenceCommitCadence+1 {
-			overAt = i
-		}
-	}
-	endInterval()
 	if summary.TailFrames > 0 {
 		first := 0
 		if n := len(summary.ValidCommits); n > 0 {

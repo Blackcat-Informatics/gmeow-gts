@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, cast
 
-from ._content import UnknownContentCode
+from ._content import ContentError, UnknownContentCode, judged
 from ._decode import WireError, _Decoder
 from ._fold_record_lines import record_bodies
 from ._labelling_result import ComponentStatistics, InputStatistics
@@ -66,6 +66,7 @@ from .fold_labelling import (
     folded_size,
 )
 from .frame import Frame, FrameError, Signature, _frame_field_offsets, _signatures
+from .framing import NESTING_LIMIT
 from .graph import GraphContent, GraphFold, GraphFrame
 from .index import ClosingIndex, IndexPayload, check_index_payload, check_prefix_claims
 from .index_claims import IndexStatistics
@@ -655,6 +656,14 @@ def _read_segment_content(
     # (P1 2.7). A header above the reader's registry is case (b).
     later = opener.header.registry_version > reader_registry
     registry = min(opener.header.registry_version, reader_registry)
+
+    def judge[E](error: E) -> E | ContentError | UnknownContentCode:
+        # An unknown code of a segment the reader implements is malformed (P1 2.7);
+        # the header's version is judged, not the lower version the segment is read at.
+        if isinstance(error, UnknownContentCode):
+            return judged(error, opener.header.registry_version, reader_registry)
+        return error
+
     graph = GraphContent(formed, registry_version=registry)
     graph_frames: list[_GraphAt] = []
     blob_frames: list[tuple[int, BlobContent]] = []
@@ -747,9 +756,15 @@ def _read_segment_content(
                 index_digests[position] = None
             if decoded is not None:
                 try:
-                    index = check_index_payload(
-                        decoded, registry_version=registry, after_stop=stopped
-                    )
+                    try:
+                        index = check_index_payload(
+                            decoded, registry_version=registry, after_stop=stopped
+                        )
+                    except UnknownContentCode as unknown:
+                        judgement = judge(unknown)
+                        if judgement is unknown:
+                            raise
+                        raise judgement from None
                 except WireError as error:
                     _record_content_error(error, ordinal, position, findings)
                     applies.setdefault(position, set()).add(_error_reason(error))
@@ -823,12 +838,11 @@ def _read_segment_content(
                 kind, content if len(content) <= stored_limit else None, decoded
             )
             if graph_frame.error is not None:
+                graph_error = judge(graph_frame.error)
                 stopped = _record_content_error(
-                    graph_frame.error, ordinal, position, findings
+                    graph_error, ordinal, position, findings
                 )
-                applies.setdefault(position, set()).add(
-                    _error_reason(graph_frame.error)
-                )
+                applies.setdefault(position, set()).add(_error_reason(graph_error))
                 if stopped and stopped_at is None:
                     stopped_at = position
                 if first_ineligible is None and not frame.transparent:
@@ -873,9 +887,12 @@ def _read_segment_content(
                 blob_content = decode_blob_content(
                     frame.envelope, decoded, registry_version=registry
                 )
-            except (WireError, UnknownContentCode) as error:
-                stopped = _record_content_error(error, ordinal, position, findings)
-                applies.setdefault(position, set()).add(_error_reason(error))
+            except (WireError, UnknownContentCode) as raised:
+                content_error = judge(raised)
+                stopped = _record_content_error(
+                    content_error, ordinal, position, findings
+                )
+                applies.setdefault(position, set()).add(_error_reason(content_error))
                 if stopped and stopped_at is None:
                     stopped_at = position
                 if first_ineligible is None and not frame.transparent:
@@ -1329,11 +1346,24 @@ def _claims_canonical(segment: WireSegment) -> bool:
     )
 
 
+def _depth_stopped(wire: WireRead) -> bool:
+    """Whether a refusal of the wire framing ended the read (P1 6.3a)."""
+    return wire.depth_refusal is not None or wire.opening.decision == "nesting_depth"
+
+
+def _depth_finding(offset: int) -> ContentFinding:
+    """The terminal finding of a refusal in the wire framing: one byte, count 1025."""
+    return ContentFinding(
+        None, None, "exceeds_capacity", "nesting_depth", NESTING_LIMIT + 1, offset, 1
+    )
+
+
 def _payload_refused(frame: WireFrame) -> bool:
     return frame.payload.state == "unchecked" and frame.payload.reason in (
         "stored_size",
         "decoded_size",
         "total_decoded",
+        "nesting_depth",
     )
 
 
@@ -1613,7 +1643,7 @@ def read_content(
     holds_reference_encoder: bool = False,
     budget: WorkBudget | None = None,
     sealing_input: SealingInput | None = None,
-    reader_registry: int = 2,
+    registry_version: int = 2,
 ) -> ContentRead | BudgetRefusal | Cancelled:
     """Read wire bytes and fold the supported graph and blob content.
 
@@ -1632,7 +1662,7 @@ def read_content(
             holds_reference_encoder=holds_reference_encoder,
             budget=budget,
             sealing_input=sealing_input,
-            reader_registry=reader_registry,
+            registry_version=registry_version,
         )
     except BudgetExhausted as exhausted:
         return exhausted.refusal
@@ -1650,15 +1680,16 @@ def _read_content_raising(
     holds_reference_encoder: bool = False,
     budget: WorkBudget | None = None,
     sealing_input: SealingInput | None = None,
-    reader_registry: int = 2,
+    registry_version: int = 2,
     arrival: ArrivalCollector | None = None,
 ) -> ContentRead:
     """Read wire bytes and fold the supported graph and blob content.
 
-    `reader_registry` is the registry version the reader implements (P1 2.7): the
+    `registry_version` is the registry version the reader implements (P1 2.7): the
     content is interpreted at that version, whatever the header of a segment declares.
     A header above it is case (b): its values above the reader's version are judged
-    as unknown values (P1 3.3) and no sealed frame is opened.
+    as unknown values (P1 3.3) and no sealed frame is opened. From version 3 the
+    reader applies the nesting bound of P1 6.3a (see `read_wire`).
 
     Raise `BudgetExhausted` at a failed debit and `ReadCancelled` at an observed signal.
     The callers inside the engine that propagate those exceptions use this function;
@@ -1724,7 +1755,7 @@ def _read_content_raising(
         decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
         decoded_bytes_per_read=capacity.decoded_bytes_per_read,
         first_and_second=first_and_second,
-        _reader_registry=reader_registry,
+        registry_version=registry_version,
     )
     if arrival is not None:
         arrival.segments = wire.segments
@@ -1787,7 +1818,7 @@ def _read_content_raising(
             failed_openings=failed_openings,
             payload_budget=wire.payload_budget,
             decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
-            _reader_registry=reader_registry,
+            _reader_registry=registry_version,
         )
         findings.extend(
             ContentFinding(
@@ -1815,7 +1846,7 @@ def _read_content_raising(
             last_commit,
             findings,
             opened,
-            reader_registry,
+            registry_version,
             forward=forward,
         )
         findings.extend(
@@ -1825,7 +1856,7 @@ def _read_content_raising(
             ((ordinal, position), reason)
             for position, reason in segment_content.opaque_reasons.items()
         )
-        registry = min(opener.header.registry_version, reader_registry)
+        registry = min(opener.header.registry_version, registry_version)
         budget.boundary()
         authenticity = authenticate_segment(
             opener.identifier,
@@ -1906,7 +1937,7 @@ def _read_content_raising(
             # P7 3.7: no own labelling, no canonical check and no index statistics.
             if _claims_canonical(segment):
                 canonical_reports[ordinal] = ACCESS_NOT_CHECKED
-        elif wire.item_limit_offset is None:
+        elif wire.item_limit_offset is None and not _depth_stopped(wire):
             budget.boundary()
             report, canonical = _own_labelling(
                 wire,
@@ -1961,8 +1992,18 @@ def _read_content_raising(
                 len(data) - limit,
             )
         )
+    if wire.opening.decision == "nesting_depth":
+        # P1 6.3a form 1: the first item of the input is refused for its depth.
+        assert wire.opening.first_item is not None
+        findings.append(_depth_finding(wire.opening.first_item.end))
+    elif wire.depth_refusal is not None:
+        findings.append(_depth_finding(wire.depth_refusal))
     first_item = wire.opening.first_item
-    if first_item is not None and isinstance(wire.opening.decision, str):
+    if (
+        first_item is not None
+        and isinstance(wire.opening.decision, str)
+        and wire.opening.decision != "nesting_depth"
+    ):
         # P2 `not_this_format` and `unsupported_generation`: the first item is the
         # finding's subject, at offset 0 with its byte length.
         findings.append(
@@ -1974,7 +2015,7 @@ def _read_content_raising(
                 length=first_item.end - first_item.offset,
             )
         )
-    if not wire.segments or wire.item_limit_offset is not None:
+    if not wire.segments or wire.item_limit_offset is not None or _depth_stopped(wire):
         budget.boundary()
         labelling_budget.flush_canonical()
         budget.boundary()

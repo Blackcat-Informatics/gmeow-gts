@@ -147,7 +147,7 @@ def rebuild(folder: Path, case: dict) -> str:
         trusted_keys=trusted,
         held_keys=[HeldKey(*key) for key in held],
         first_and_second=readers == 2,
-        reader_registry=registry_version,
+        registry_version=registry_version,
     )
     assert isinstance(read, ContentRead)
     file = encode_file(file_result(read, raw, capacity))

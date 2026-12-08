@@ -15,7 +15,7 @@ use gmeow_gts::{
             PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, ReadStop, ResyncRefusal,
             UncommittedTail,
         },
-        signature::{HeldKey, HeldKeys, SignatureReason, SignatureStatus},
+        signature::{HeldKey, KeyInputs, SignatureReason, SignatureStatus},
         writer::SegmentWriter,
         Header, MalformedReason,
     },
@@ -979,7 +979,12 @@ fn signature_cases(name: &str) -> Vec<SignatureCase> {
 
 /// The outcomes the reader gives, keyed by frame offset, for the frames that have any.
 fn read_outcomes(input: &[u8], held: Vec<HeldKey>) -> Vec<(usize, Vec<Outcome>)> {
-    let read = read_wire_with_keys(input, ReadCapacity::default(), &HeldKeys::new(held));
+    let keys = KeyInputs {
+        trusted_keys: &[],
+        held_keys: &held,
+        ..KeyInputs::default()
+    };
+    let read = read_wire_with_keys(input, ReadCapacity::default(), &keys, None);
     read.segments
         .iter()
         .flat_map(|segment| {
