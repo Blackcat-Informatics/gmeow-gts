@@ -33,6 +33,7 @@ class IndexPayload:
     content_digest: bytes | None
     pack_members: memoryview
     pack_member_count: int
+    structural: bool = False
 
 
 # Frame types that registry versions 2 and 3 add (P8 3.1, P2 9b).
@@ -40,9 +41,17 @@ _FRAME_TYPE_INTRODUCED = {17: 2, 18: 2, 19: 3, 20: 3}
 
 
 def check_index_payload(
-    payload: bytes | memoryview, *, registry_version: int = 1, after_stop: bool = False
+    payload: bytes | memoryview,
+    *,
+    registry_version: int = 1,
+    after_stop: bool = False,
+    structural: bool = False,
 ) -> IndexPayload:
-    """Check the index payload grammar and retain its prefix and digest claims."""
+    """Check the index payload grammar and retain its prefix and digest claims.
+
+    A structural index (P5 4.1a) states no statistics and no content digest, so its
+    payload has four fields and a payload that carries either is malformed.
+    """
     view = memoryview(payload)
     reader = _Decoder(view, 0, ContentError)
 
@@ -56,7 +65,7 @@ def check_index_payload(
             last = _REGISTRY_3_LAST_FRAME_TYPE
         return content_code(reader, last, registry_version, _FRAME_TYPE_INTRODUCED)
 
-    reader.record(6)
+    reader.record(4 if structural else 6)
     runs = []
     for _ in range(reader.array()):
         reader.record(2)
@@ -88,19 +97,22 @@ def check_index_payload(
             reader.uint()
 
     directory = view[directory_at : reader.offset]
-    statistics_at = reader.offset
-    reader.record(4)
-    reader.uint()
-    reader.uint()
-    reader.uint()
-    for _ in range(reader.array()):
-        reader.record(2)
+    statistics = view[reader.offset : reader.offset]
+    digest = None
+    if not structural:
+        statistics_at = reader.offset
+        reader.record(4)
         reader.uint()
         reader.uint()
-
-    statistics = view[statistics_at : reader.offset]
+        reader.uint()
+        for _ in range(reader.array()):
+            reader.record(2)
+            reader.uint()
+            reader.uint()
+        statistics = view[statistics_at : reader.offset]
     root = bytes(reader.bytes(32))
-    digest = reader.option(lambda: bytes(reader.bytes(32)))
+    if not structural:
+        digest = reader.option(lambda: bytes(reader.bytes(32)))
     members_at = reader.offset
     member_count = reader.array()
     for _ in range(member_count):
@@ -119,6 +131,7 @@ def check_index_payload(
         digest,
         view[members_at:],
         member_count,
+        structural,
     )
 
 
@@ -199,7 +212,7 @@ def check_prefix_claims(
                 or payload.pack_members != cbor2.dumps(claims.pack_members())
             ):
                 findings.append((position, "index_members"))
-            if position == last and fold_available:
+            if position == last and fold_available and not payload.structural:
                 closing = ClosingIndex(position, payload, directory_failed)
             if position == last_index:
                 break

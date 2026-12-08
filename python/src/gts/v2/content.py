@@ -135,6 +135,7 @@ from .terms import (
 )
 
 _LAST_FRAME = 16
+_STRUCTURAL_FRAME = 21
 # The frame types of registry version 2 that the sealed frames of P8 introduce.
 _KEYS_FRAME = 17
 _SEALED_FRAME = 18
@@ -825,7 +826,7 @@ def _read_segment_content(
             if decoded is not None and not stopped:
                 opaque_positions.remove(position)
             continue
-        if kind == 15:
+        if kind == 15 or (kind == _STRUCTURAL_FRAME and registry >= 3):
             if sealed_segment:
                 findings.append(
                     ContentFinding(
@@ -845,7 +846,10 @@ def _read_segment_content(
                 try:
                     try:
                         index = check_index_payload(
-                            decoded, registry_version=registry, after_stop=stopped
+                            decoded,
+                            registry_version=registry,
+                            after_stop=stopped,
+                            structural=kind == _STRUCTURAL_FRAME,
                         )
                     except UnknownContentCode as unknown:
                         judgement = judge(unknown)
