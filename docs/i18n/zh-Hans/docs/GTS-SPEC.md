@@ -39,4 +39,4 @@ P7 的读取容量记录有十一个字段，分别记录规范标记和密码�
 - [P11 — 精确字节认证与存档证据续期](../../../v2/P11.md)
 - [L1 — 空白节点的规范标记](../../../v2/L1.md)
 
-配置文件 · [dist](../../../v2/PF-dist.md) · [evidence](../../../v2/PF-evidence.md) · [stream](../../../v2/PF-stream.md) · [bundle](../../../v2/PF-bundle.md) · [files](../../../v2/PF-files.md) · [container](../../../v2/PF-container.md)
+配置文件 · [dist](../../../v2/PF-dist.md) · [evidence](../../../v2/PF-evidence.md) · [stream](../../../v2/PF-stream.md) · [bundle](../../../v2/PF-bundle.md) · [files](../../../v2/PF-files.md) · [container](../../../v2/PF-container.md) · [rollset](../../../v2/PF-rollset.md)

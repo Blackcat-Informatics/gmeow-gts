@@ -4,7 +4,7 @@ This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPE
 
 ## What it holds
 
-One directory for each part that has vectors (`P1` to `P11`) and one for each of the six profile documents. The vectors of the
+One directory for each part that has vectors (`P1` to `P11`) and one for each of the seven profile documents. The vectors of the
 labelling text `L1` stand in `P3`. Each directory has an `INDEX.md` that lists its entries.
 
 To enumerate the entries, read every path ending in `.json` in `SHA256SUMS`, expanding any packed file as described below.
@@ -59,6 +59,9 @@ A case states every further input of its read or judgement:
 - `dataset`: the input to IMPORT, in plain values. A projection case can use the imported fold directly.
 - `nested_results`: in an entry of the bundle profile, the hexadecimal of the list of the records `[name, depth,
   read_result]` of the nested reads; `nested` and `children` state the same reads and the nested files in plain values.
+- `holder`: in an entry of the rollset profile, the input and the expected outcome of the holder procedure of
+  `docs/v2/PF-rollset.md`, section 4, one record for each entry of the catalogue: its `ordinal`, the `member_file` that stands
+  for it (`null` when none stands) and the `outcome` (`complete`, `missing`, `replaced` or `rewritten`).
 - `signing_rnd`: the random input with which a signature of the input was made, where it is not the deterministic one.
 - `label`: the name of the case within its entry, the part of its file names between the name of the entry and `.bin`; empty
   when the entry has one case.
@@ -107,11 +110,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,393 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,439 files.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is. There are 6,305 such files.
+A file of at most 1 MiB stands here as it is. There are 6,351 such files.
 
 Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
 [PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.

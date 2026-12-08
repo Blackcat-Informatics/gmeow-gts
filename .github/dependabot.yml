@@ -58,6 +58,13 @@ updates:
       - "dependencies"
       - "python"
     open-pull-requests-limit: 5
+    # P7 section 4.4 fixes the reference encoder as libzstd 1.5.7. zstandard 0.25 bundles
+    # it and 0.26 bundles libzstd 1.6.0, so a later zstandard changes the bytes of the
+    # storage-verification vectors. Moving the reference encoder is a format change made
+    # through the proposal process, together with this rule.
+    ignore:
+      - dependency-name: "zstandard"
+        versions: [">=0.26"]
     groups:
       python:
         patterns:
@@ -104,6 +111,13 @@ updates:
       - "dependencies"
       - "kotlin"
     open-pull-requests-limit: 5
+    # The referenceZstd configuration holds the reference encoder of P7 section 4.4,
+    # libzstd 1.5.7, as zstd-jni 1.5.7-N. Dependabot cannot tell that configuration from
+    # the decoding dependency of the same name, so this rule holds both, and the decoding
+    # copy is updated by hand while the reference encoder stays at libzstd 1.5.7.
+    ignore:
+      - dependency-name: "com.github.luben:zstd-jni"
+        versions: [">=1.5.8"]
     groups:
       kotlin:
         patterns:

@@ -24,4 +24,4 @@ GTS 将 RDF 数据集及其二进制附件保存在一个可追加写入的文�
 - [P10 — 可查询快照](../../v2/P10.md)
 - [L1 — 空白节点的规范标记](../../v2/L1.md)
 
-配置文件 · [dist](../../v2/PF-dist.md) · [evidence](../../v2/PF-evidence.md) · [stream](../../v2/PF-stream.md) · [bundle](../../v2/PF-bundle.md) · [files](../../v2/PF-files.md) · [container](../../v2/PF-container.md)
+配置文件 · [dist](../../v2/PF-dist.md) · [evidence](../../v2/PF-evidence.md) · [stream](../../v2/PF-stream.md) · [bundle](../../v2/PF-bundle.md) · [files](../../v2/PF-files.md) · [container](../../v2/PF-container.md) · [rollset](../../v2/PF-rollset.md)

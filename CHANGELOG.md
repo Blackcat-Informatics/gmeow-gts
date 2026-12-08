@@ -18,6 +18,8 @@ Package release numbers below identify the software being released.
 
 ### Added
 
+- The profile table of P2 gains the value `7`, `rollset`, defined by `PF-rollset`: a catalogue of rolled segment files with six
+  checks over its own rows and a holder procedure for agreement with each member. No registry version and no frame changes.
 - P2 registry version `3` assigns the frame type `structural_index` (`21`), a non-critical closing index whose payload states the
   type runs, graph directory, range root and pack members of a segment without a fold. It states neither `statistics` nor
   `content_digest`. P5 section 4.1a defines its payload and rules, and a locator may name it.

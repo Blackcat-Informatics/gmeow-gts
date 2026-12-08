@@ -342,6 +342,12 @@ struct WrittenKey {
 pub(super) struct Dictionary {
     entries: Vec<Definition>,
     written: HashMap<WrittenKey, usize>,
+    /// The wire identifiers of the triple terms of the segment.
+    triple_ids: HashSet<u64>,
+    /// The object identifier of each triple term of the segment, in definition order.
+    triple_objects: Vec<u64>,
+    /// The terms of the runs of kind `literal_value` and `literal_value_ref` of the segment.
+    value_terms: u64,
 }
 
 impl Dictionary {
@@ -357,8 +363,32 @@ impl Dictionary {
     fn push_key(&mut self, key: WrittenKey) {
         let next = self.written.len();
         let rdf = key.rdf;
+        // The runs of kind `literal_value` (6) and `literal_value_ref` (7) count toward the size of
+        // a fold (P3, THE SIZE OF THE LABELLED SET); a `literal_ref` (5) run does not.
+        if matches!(key.kind, 6 | 7) {
+            self.value_terms += 1;
+        }
         let written = *self.written.entry(key).or_insert(next);
         self.entries.push(Definition { rdf, written });
+    }
+
+    /// Record the next wire identifier as a triple term whose object is `object`.
+    fn note_triple(&mut self, object: u64) {
+        self.triple_ids.insert(self.entries.len() as u64);
+        self.triple_objects.push(object);
+    }
+
+    /// The terms of the runs of kind `literal_value` and `literal_value_ref` of the segment.
+    pub(super) fn value_terms(&self) -> u64 {
+        self.value_terms
+    }
+
+    /// The triple terms of the segment whose object is itself a triple term of the segment.
+    pub(super) fn nested_objects(&self) -> u64 {
+        self.triple_objects
+            .iter()
+            .filter(|object| self.triple_ids.contains(object))
+            .count() as u64
     }
 
     fn get(&self, id: u64) -> Option<Definition> {
@@ -494,6 +524,7 @@ impl Projector {
                     for ((subject, predicate), object) in
                         subjects.into_iter().zip(predicates).zip(objects)
                     {
+                        dictionary.note_triple(object);
                         let triple = (
                             self.node(dictionary, subject, cursor)?,
                             self.iri(dictionary, predicate, cursor)?,
@@ -616,4 +647,205 @@ impl Projector {
             Err(cursor.error(ForbiddenCombination))
         }
     }
+}
+
+/// The shape of a literal term of the wire: its datatype id or its language tag and direction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::v2) enum LiteralShape {
+    /// A literal of the datatype that the term with the id names.
+    Typed(u64),
+    /// A literal with a language tag and, when the form states one, a direction.
+    Language(Arc<str>, Option<Direction>),
+}
+
+/// A term as the wire of a `terms` frame states it, before the rules of P3 judge it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::v2) enum WireTerm {
+    /// An `iri` term with the octets of its text.
+    Iri(Vec<u8>),
+    /// A `literal` term with the octets of its lexical form.
+    Literal(Vec<u8>, LiteralShape),
+    /// A `blank` term with the octets of its label.
+    Blank(Vec<u8>),
+    /// A `triple` term over three term ids.
+    Triple([u64; 3]),
+    /// A `literal_value` term: its lexical form and its datatype.
+    Inline(Arc<str>, &'static str),
+    /// A `literal_ref` term: the digest and the length of its value, and its form.
+    LiteralRef([u8; 32], u64, LiteralShape),
+    /// A `literal_value_ref` term: the digest and the length of its value.
+    ValueRef([u8; 32], u64),
+}
+
+/// Why a `terms` frame is not decoded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::v2) enum TermsFault {
+    /// The content or the payload of the frame is malformed.
+    Malformed,
+    /// The text the frame forms is above the capacity for the read.
+    Formed,
+}
+
+impl From<HeaderError> for TermsFault {
+    fn from(_: HeaderError) -> Self {
+        Self::Malformed
+    }
+}
+
+impl From<FrameIssue> for TermsFault {
+    fn from(_: FrameIssue) -> Self {
+        Self::Malformed
+    }
+}
+
+impl LiteralColumns {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion error carries no detail, so the typed error replaces it"
+    )]
+    fn shapes(self, languages: &Languages) -> Result<Vec<LiteralShape>, TermsFault> {
+        literal_forms(self)
+            .map(|form| match form.ok_or(TermsFault::Malformed)? {
+                LiteralForm::Typed(id) => Ok(LiteralShape::Typed(id)),
+                LiteralForm::Language(id, direction) => {
+                    let index = usize::try_from(id).map_err(|_| TermsFault::Malformed)?;
+                    let text = languages.entries.get(index).ok_or(TermsFault::Malformed)?;
+                    Ok(LiteralShape::Language(Arc::clone(text), direction))
+                }
+            })
+            .collect()
+    }
+}
+
+/// Decode the `terms` frame with the `content` record and the decoded payload `bytes`, whose
+/// `id_base` must be `expected_base`, without judging any term (P3, "The `terms` frame"). The
+/// bytes that the frame forms are added to `formed`, which must stay within `limit`.
+///
+/// # Errors
+///
+/// Returns [`TermsFault::Malformed`] when the frame is not as P3 states, and
+/// [`TermsFault::Formed`] when the formed text is above `limit`.
+pub(in crate::v2) fn decode_terms(
+    content: &[u8],
+    bytes: &[u8],
+    expected_base: u64,
+    formed: &mut u64,
+    limit: u64,
+) -> Result<Vec<WireTerm>, TermsFault> {
+    let mut fields = Decoder::new(content, 0);
+    fields.record(4)?;
+    if fields.uint()? != expected_base {
+        return Err(TermsFault::Malformed);
+    }
+    let runs = fields.list(|cursor| {
+        cursor.record(2)?;
+        Ok((cursor.code(7)?, cursor.positive()?))
+    })?;
+    if runs.is_empty() || runs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(TermsFault::Malformed);
+    }
+    fields.code(2)?;
+    let restart = fields.positive()?;
+    fields.end()?;
+
+    let mut cursor = Decoder::new(bytes, 0);
+    cursor.record(2)?;
+    let count = cursor.head(4)?;
+    let mut blocks = (0..count)
+        .map(|_| Block::read(&mut cursor))
+        .collect::<Result<Vec<_>, _>>()?;
+    let languages = Languages::read(&mut cursor)?;
+    cursor.end()?;
+    if blocks.len() != runs.len()
+        || blocks
+            .iter()
+            .zip(&runs)
+            .any(|((_, block), &(_, count))| !block.count_matches(count))
+        || blocks
+            .iter()
+            .zip(&runs)
+            .any(|((tag, _), (kind, _))| tag != kind)
+    {
+        return Err(TermsFault::Malformed);
+    }
+    *formed = blocks
+        .iter()
+        .flat_map(|(_, block)| block.prefixes())
+        .try_fold(*formed, |total, &prefix| {
+            total.checked_add(prefix).filter(|&next| next <= limit)
+        })
+        .ok_or(TermsFault::Formed)?;
+    for (_, block) in &mut blocks {
+        if let Block::Iri(texts) | Block::Literal(texts, _) = block {
+            texts.form(restart)?;
+        }
+    }
+    languages.check(&blocks, &cursor)?;
+    let mut terms = Vec::new();
+    for (_, block) in blocks {
+        wire_block(block, &languages, &mut terms)?;
+    }
+    Ok(terms)
+}
+
+/// The terms of one decoded block, in frame order.
+fn wire_block(
+    block: Block<'_>,
+    languages: &Languages,
+    terms: &mut Vec<WireTerm>,
+) -> Result<(), TermsFault> {
+    match block {
+        Block::Iri(texts) => terms.extend(
+            texts
+                .formed
+                .into_iter()
+                .map(|(_, text)| WireTerm::Iri(text)),
+        ),
+        Block::Literal(texts, columns) => {
+            let shapes = columns.shapes(languages)?;
+            terms.extend(
+                texts
+                    .formed
+                    .into_iter()
+                    .zip(shapes)
+                    .map(|((_, text), shape)| WireTerm::Literal(text, shape)),
+            );
+        }
+        Block::Blank(labels) => terms.extend(
+            labels
+                .into_iter()
+                .map(|label| WireTerm::Blank(label.to_vec())),
+        ),
+        Block::Triple([subjects, predicates, objects]) => {
+            for ((subject, predicate), object) in subjects.into_iter().zip(predicates).zip(objects)
+            {
+                terms.push(WireTerm::Triple([subject, predicate, object]));
+            }
+        }
+        Block::Inline(values) => {
+            for value in values.project() {
+                let (lexical, datatype) = value?;
+                terms.push(WireTerm::Inline(lexical, datatype));
+            }
+        }
+        Block::Reference(columns) => {
+            let shapes = columns
+                .forms
+                .map(|forms| forms.shapes(languages))
+                .transpose()?;
+            for (index, (digest, length)) in
+                columns.digests.into_iter().zip(columns.lengths).enumerate()
+            {
+                terms.push(match &shapes {
+                    Some(shapes) => WireTerm::LiteralRef(
+                        digest,
+                        length,
+                        shapes.get(index).cloned().ok_or(TermsFault::Malformed)?,
+                    ),
+                    None => WireTerm::ValueRef(digest, length),
+                });
+            }
+        }
+    }
+    Ok(())
 }
