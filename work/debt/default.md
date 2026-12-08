@@ -3279,18 +3279,12 @@ lines:
     orphans: 11
   - item: gmeow_gts::test_crate::v2_index_writer::cannot_index_a_row_payload_with_inconsistent_counts
     orphans: 16
-  - item: gmeow_gts::test_crate::v2_index_writer::count
-    orphans: 3
   - item: gmeow_gts::test_crate::v2_index_writer::counts_written_predicates_when_the_fold_has_no_digest
     orphans: 23
-  - item: gmeow_gts::test_crate::v2_index_writer::fold_from_published_index
-    orphans: 16
   - item: gmeow_gts::test_crate::v2_index_writer::indexes_match_published_rows_and_pack_directories
     orphans: 37
   - item: gmeow_gts::test_crate::v2_index_writer::transparent_frames_are_absent_from_index_claims
     orphans: 29
-  - item: gmeow_gts::test_crate::v2_index_writer::vector
-    orphans: 6
   - item: gmeow_gts::test_crate::v2_index_writer::writes_the_complete_canonical_empty_blob_vector
     orphans: 34
   - item: gmeow_gts::test_crate::v2_rdf_projection::ROUND_TRIP

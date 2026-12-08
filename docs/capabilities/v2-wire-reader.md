@@ -10,11 +10,21 @@ bindings:
   code:
     - gmeow_gts::v2::reader::read_wire
     - gmeow_gts::v2::reader::Dispatch
+    - gmeow_gts::v2::writer::SegmentWriter::append_structural_index
   tests:
     - gmeow_gts::test_crate::v2_wire_reader::dispatches_by_the_typed_generation_field
     - gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails
     - gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
     - gmeow_gts::test_crate::v2_frame::the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound
+    - gmeow_gts::test_crate::v2_index_writer::closing_indexes_of_a_version_3_segment_match_the_published_frames
+    - gmeow_gts::test_crate::v2_index_writer::a_finished_structural_segment_reads_without_a_finding
+    - gmeow_gts::test_crate::v2_index_writer::a_structural_index_that_covers_an_earlier_closing_index_verifies
+    - gmeow_gts::test_crate::v2_index_writer::a_version_1_writer_refuses_a_structural_index
+    - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index
+    - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_unknown_below_registry_version_3
+    - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_with_statistics_is_malformed
+    - gmeow_gts::v2::index::tests::the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges
+    - gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run
   examples:
     - gmeow_gts::v2::reader::read_wire
 depends: []
@@ -47,6 +57,24 @@ A first-generation header gives the first-generation dispatch and an empty segme
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads -->
 - The segment writer refuses to write an item deeper than the bound, so that it never writes what a reader of registry version 3 refuses, and a refusal writes nothing.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_frame::the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound -->
+- From registry version 3 a closing index frame is an `index` or a `structural_index` (P5 4.1a). A reader that holds version 3 for the segment reads the payload of a structural index as four fields and checks its type runs, its range root and its head against the frames it covers by the claims of an index.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index -->
+- A structural index states no statistics and no content digest, so a payload that carries either is malformed.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_structural_index_with_statistics_is_malformed -->
+- A reader that holds a registry version below 3 for the segment meets the structural index frame type as an unknown code.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_unknown_below_registry_version_3 -->
+- A reader judges every frame type code of a segment, in a type run and in a directory range alike, against the last frame type of the registry version it holds for the segment: 16, 18 or 21.
+<!-- raf:tested-by gmeow_gts::v2::index::tests::the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges -->
+- The index checker and the typed payload judge share that bound, so a payload that the typed judge finds malformed at a field is malformed at the same field in the index checker.
+<!-- raf:tested-by gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run -->
+- A segment writer of registry version 3 derives the claims of a structural index from the encoded segment alone, so that the index it writes equals the published frame.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_index_writer::closing_indexes_of_a_version_3_segment_match_the_published_frames -->
+- A finished structural segment reads without a finding.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_index_writer::a_finished_structural_segment_reads_without_a_finding -->
+- A structural index that covers an earlier closing index verifies.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_index_writer::a_structural_index_that_covers_an_earlier_closing_index_verifies -->
+- A segment writer below registry version 3 refuses to write the structural index frame type.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_index_writer::a_version_1_writer_refuses_a_structural_index -->
 
 ## Explanation
 
@@ -60,8 +88,17 @@ Four tests cover the contract. One reads published vectors of the first generati
 | Item | Kind | Section |
 | --- | --- | --- |
 | `gmeow_gts::test_crate::v2_frame::the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_index_writer::a_finished_structural_segment_reads_without_a_finding` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_index_writer::a_structural_index_that_covers_an_earlier_closing_index_verifies` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_index_writer::a_version_1_writer_refuses_a_structural_index` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_index_writer::closing_indexes_of_a_version_3_segment_match_the_published_frames` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_unknown_below_registry_version_3` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_with_statistics_is_malformed` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::dispatches_by_the_typed_generation_field` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::index::tests::the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::reader::read_wire` | doctest | [Usage](#usage) |
 <!-- raf:generated:end -->
