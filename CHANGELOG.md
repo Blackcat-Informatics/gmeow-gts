@@ -18,6 +18,8 @@ Package release numbers below identify the software being released.
 
 ### Added
 
+- The profile table of P2 gains the value `7`, `rollset`, defined by `PF-rollset`: a catalogue of rolled segment files with six
+  checks over its own rows and a holder procedure for agreement with each member. No registry version and no frame changes.
 - L1, P7 and P9 define the complete work budget for generation 2 reads: a labelling credit and a cryptographic credit, abstract
   charges fixed by the text, a typed refusal `budget` or `cancelled` in place of a result, and a converter that debits the
   labelling credit. The capacity record gains `cryptographic_units`, and the corpus capacity records carry it. The Python and
