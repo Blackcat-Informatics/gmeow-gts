@@ -243,7 +243,10 @@ pub struct WireSegment<'a> {
     /// The byte patches of the accepted repairs, which the repaired copy writes (P5 7.1).
     pub parity_patches: Vec<Patch>,
     /// The labelling of the own fold of the segment, or why the fold was refused or not formed (P7
-    /// R15). It is `None` for a segment whose opener has no identifier, which has no own fold.
+    /// R15). It is `None` for a segment whose opener has no identifier, which has no own fold, for
+    /// every segment of a forward read, which labels nothing, and for every segment read by
+    /// [`read_wire`], [`read_wire_with_keys`], [`read_wire_with_work`] and [`read_wire_with_trust`],
+    /// which run no labelling. Only [`read_wire_with_inputs`] sets it.
     pub fold: Option<FoldOutcome>,
     /// The findings of P8 3.4, 7.2 and 8 that the opening of the segment produced, in the order
     /// that it produced them: the findings of its key table, of its sealed frames, of its packs and
@@ -277,7 +280,10 @@ pub struct WireRead<'a> {
     /// returns it in place of its result. It leaves no segment.
     pub sealing_refused: Option<SealingRefusal>,
     /// The labelling of the labelled set of the file, or why it was refused or not formed (P7 R18).
-    /// It is `None` when no fold was formed, as for a read with no GTS segment.
+    /// It is `None` when no fold was formed: for a read with no GTS segment, for every forward
+    /// read, and for every read through [`read_wire`], [`read_wire_with_keys`],
+    /// [`read_wire_with_work`] and [`read_wire_with_trust`], which run no labelling. Only
+    /// [`read_wire_with_inputs`] sets it.
     pub file_fold: Option<FoldOutcome>,
     /// The segments of the input, in file order.
     pub segments: Vec<WireSegment<'a>>,
@@ -1447,8 +1453,9 @@ impl std::error::Error for ReadInputError {
 /// debits then follow the access of `capacity`. A whole read runs the content phase segment by
 /// segment (the opening of its sealed frames, P8 7.2, then its own fold, R15), the fold of the file
 /// (R18), and the signatures of each segment in file order (R20). A forward read runs no labelling
-/// and decides the frames of each segment in order: for each frame its opening and its signature
-/// verifications (P7 3.8).
+/// and decides the frames of each segment in order: at each boundary the openings, then the
+/// signature verifications in frame order, the changed subject of a healed frame before the first
+/// subject of the frame that heals it (P7 3.8).
 ///
 /// The other reading functions are wire-level: they run the same phases without the labelling, so
 /// they leave [`WireSegment::fold`] and [`WireRead::file_fold`] unset.
@@ -1596,9 +1603,13 @@ fn whole_phases<'a>(
 }
 
 /// The phases of a forward read after the wire phase: no labelling (P7 2.2 and 3.7), and for each
-/// segment in file order and each frame in position order the opening of the frame and the
-/// verification of its signatures (P7 3.8). A frame whose link healed is first verified on its
-/// stored identifier, then opened, then verified on its computed identifier.
+/// segment in file order the decision of its frames in position order (P7 3.8).
+///
+/// At the boundary of a frame the openings of the boundary come first (R11), then its signature
+/// verifications in frame order (R20). A frame whose link healed is first verified on its stored
+/// identifier, after its own opening. Its verification on the computed identifier is taken at the
+/// boundary of the next item, which heals it: after the opening of the frame at that boundary, if
+/// it is a frame, and before the first verification of that frame.
 fn forward_phases<'a>(
     result: &mut WireRead<'a>,
     data: &'a [u8],
@@ -1611,17 +1622,35 @@ fn forward_phases<'a>(
         verifier.boundary()?;
         let h0 = segment.opener.state().1;
         let mut open = SegmentOpening::begin(segment);
+        // The healed frame whose verification on the computed identifier waits for the next item.
+        let mut healing: Option<usize> = None;
         for at in 0..segment.frames.len() {
-            if let Some(h0) = &h0 {
-                segment.verify_frame(data, h0, capacity, verifier, at, Subject::Stored)?;
+            let adjacent = healing.is_some_and(|earlier| {
+                segment.frames[earlier].position + 1 == segment.frames[at].position
+            });
+            if !adjacent {
+                if let (Some(h0), Some(earlier)) = (&h0, healing.take()) {
+                    segment.verify_frame(data, h0, capacity, verifier, earlier, Subject::Final)?;
+                }
             }
             if let Some(open) = &mut open {
                 let mut opening = opening(verifier, budget, &mut failed, capacity);
                 open.frame(&mut opening, segment, at)?;
             }
             if let Some(h0) = &h0 {
-                segment.verify_frame(data, h0, capacity, verifier, at, Subject::Final)?;
+                if let Some(earlier) = healing.take() {
+                    segment.verify_frame(data, h0, capacity, verifier, earlier, Subject::Final)?;
+                }
+                if segment.frames[at].link.state == LinkState::Healed {
+                    segment.verify_frame(data, h0, capacity, verifier, at, Subject::Stored)?;
+                    healing = Some(at);
+                } else {
+                    segment.verify_frame(data, h0, capacity, verifier, at, Subject::Final)?;
+                }
             }
+        }
+        if let (Some(h0), Some(earlier)) = (&h0, healing) {
+            segment.verify_frame(data, h0, capacity, verifier, earlier, Subject::Final)?;
         }
         if let Some(open) = open {
             open.finish(segment);

@@ -81,8 +81,8 @@ struct Tally {
 
 /// The conversions whose recorded stop is decided after step 1 of P9 section 6, by the labelling of
 /// `M(SF)` (step 2) or by the read of the canonical result (step 4), which this engine does not
-/// hold. A conversion that is listed must still fail, so that a repaired gap is removed from the
-/// list.
+/// hold. The check names the conversion only: a listed conversion must still fail, but the check
+/// does not compare how it fails, so that a repaired gap is removed from the list.
 const KNOWN_FAILING: &[&str] = &[
     // The recorded rebuilt-length refusal of the result read (P9-42, step 4).
     "convert__capacity-rebuilt:#0",

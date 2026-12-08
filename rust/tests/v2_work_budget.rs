@@ -21,7 +21,7 @@ use std::{
 use gmeow_gts::v2::{
     budget::ReadStopped,
     file_result::{encode_read_result, Claim, ReadAccess, ResultCapacity, ResultError},
-    reader::{read_wire_with_inputs, ReadCapacity, ReadInputError},
+    reader::{read_wire_with_inputs, Opener, ReadCapacity, ReadInputError},
     sealing::{RecipientKey, SealingInput, SegmentKey},
     signature::{HeldKey, KeyInputs},
 };
@@ -499,6 +499,13 @@ fn check_vectors(names: &[String], known: Known) {
 
 /// The cases of each check that the check does not compare, by `<vector>#<label>`, grouped by the
 /// wording of the outcome (see [`Known::outcomes`]).
+///
+/// `P7/left-out-sealed` is read at the registry version of the harness (2) and differs from the
+/// recording in the integrity and findings of its segment: the reader decides its sealed frame as
+/// not opened because malformed (a malformed-value finding, integrity damaged) where the recording
+/// decides a sealed frame it cannot open, integrity intact. That is a disagreement of the engine
+/// with the recording, not of the harness: reading the case at the registry version of its
+/// recorded claim (1) gives the same difference.
 const LABELLING_OUTCOMES: &[(&str, &[&str])] = &[
     (
         "the read result of a fold that is not formed is not decided yet",
@@ -1032,4 +1039,140 @@ fn every_p9_read_vector_reads_as_recorded_or_is_a_named_gap() {
             ..Known::default()
         },
     );
+}
+
+/// The unsigned integer that a CBOR head at the start of `bytes` gives, and the length of the head.
+fn head(bytes: &[u8]) -> (usize, usize) {
+    match bytes[0] & 0x1f {
+        small @ 0..=23 => (usize::from(small), 1),
+        24 => (usize::from(bytes[1]), 2),
+        25 => (usize::from(u16::from_be_bytes([bytes[1], bytes[2]])), 3),
+        other => panic!("a head of additional information {other} is outside these frames"),
+    }
+}
+
+/// The offsets in a plain frame item, of the layout that the segment writer produces, of the end of
+/// the fields that its identifier covers and of the identifier.
+fn frame_offsets(item: &[u8]) -> (usize, usize) {
+    assert_eq!(&item[..2], &[0x8b, 0x02], "a plain frame item");
+    let mut cursor = std::io::Cursor::new(&item[5..]);
+    let _: ciborium::value::Value =
+        ciborium::from_reader(&mut cursor).expect("the content record is CBOR");
+    let content_end = 5 + usize::try_from(cursor.position()).expect("a position in memory");
+    let (length, width) = head(&item[content_end..]);
+    // The payload digest, the stored-form marker, the payload head and the payload.
+    let marker = content_end + width + 2 + 32;
+    assert_eq!(&item[marker..marker + 2], &[0x81, 0x01], "plain storage");
+    let (stored, stored_width) = head(&item[marker + 2..]);
+    assert_eq!(
+        stored, length,
+        "a plain payload is as long as its decoded form"
+    );
+    let payload_end = marker + 2 + stored_width + length;
+    (marker, payload_end + 2)
+}
+
+/// The frame item `item` linked after the frame `predecessor`, its identifier, and its signatures
+/// element in place of the one it holds. The identifier does not cover the signatures.
+fn rechained(item: &[u8], predecessor: &[u8; 32], signatures: &[u8]) -> (Vec<u8>, [u8; 32]) {
+    let (fields_end, identifier_at) = frame_offsets(item);
+    let mut hash = blake3::Hasher::new_derive_key("gts2 frame");
+    hash.update(&[0x87, 0x58, 0x20]);
+    hash.update(predecessor);
+    hash.update(&item[2..fields_end]);
+    let identifier: [u8; 32] = *hash.finalize().as_bytes();
+    let mut linked = item[..identifier_at].to_vec();
+    linked.extend_from_slice(&identifier);
+    linked.extend_from_slice(signatures);
+    (linked, identifier)
+}
+
+/// The read of `bytes` with the access `forward` at the cryptographic credit `credit`: the stop of
+/// the read, if it stopped.
+fn healed_before_sealed(credit: u64, bytes: &[u8], case: &Value) -> Option<ReadStopped> {
+    let (trusted, held) = key_inputs(case);
+    let (segment_keys, recipient_keys) = sealing_inputs(case);
+    let inputs = KeyInputs {
+        trusted_keys: &trusted,
+        held_keys: &held,
+        sealing: SealingInput {
+            segment_keys: &segment_keys,
+            recipient_keys: &recipient_keys,
+        },
+    };
+    let capacity = ReadCapacity {
+        access: ReadAccess::Forward,
+        registry_version: 2,
+        ..ReadCapacity::default()
+    };
+    match read_wire_with_inputs(bytes, capacity, &inputs, credit, None) {
+        Ok(_) => None,
+        Err(ReadInputError::Stopped(stop)) => Some(stop.read_stopped()),
+        Err(error) => panic!("the read stops only at a debit: {error}"),
+    }
+}
+
+/// INVARIANT: at a boundary that requires checks for two frames, a forward read performs the
+/// openings first and then the signature verifications in frame order, so a healed frame is
+/// verified on its computed identifier after the opening of the frame that heals it (P7 3.8 and
+/// P7-134). The input is the keys frame and the sealed pack of the worked example, re-chained, with
+/// the signatures of one of its signed frames on the keys frame and the identifier of the keys frame
+/// damaged so that the sealed pack heals it.
+#[test]
+fn a_healed_frame_is_verified_after_the_opening_of_the_frame_that_heals_it() {
+    let document = corpus("P7/read__budget__sealed-example");
+    let case = document["cases"]
+        .as_array()
+        .expect("the cases of the vector")
+        .iter()
+        .find(|case| case["label"] == "credit-840")
+        .expect("the full-credit case");
+    let raw = fs::read(vector_path("P7/read__budget__sealed-example.bin")).expect("the example");
+    let read = gmeow_gts::v2::reader::read_wire(&raw, ReadCapacity::default());
+    let segment = &read.segments[0];
+    let item = |position: usize| &raw[segment.items[position].offset..segment.items[position].end];
+    let Opener::Header(Ok(header)) = &segment.opener else {
+        panic!("the example opens with a header");
+    };
+    let header_id = header.identifier.expect("the header has an identifier");
+    let signed = item(3);
+    let (_, identifier_at) = frame_offsets(signed);
+    let signatures = signed[identifier_at + 32..].to_vec();
+    assert_ne!(signatures, [0x80], "the third frame is signed");
+    // The keys frame carries the signatures of the third frame, and the sealed pack follows it.
+    assert_eq!(segment.items[0].offset, 0, "the header opens the file");
+    let mut bytes = item(0).to_vec();
+    let (keys, keys_id) = rechained(item(1), &header_id, &signatures);
+    // Damage the stored identifier of the keys frame, which the link of the sealed pack heals.
+    let (_, keys_identifier_at) = frame_offsets(item(1));
+    let damaged = bytes.len() + keys_identifier_at;
+    bytes.extend_from_slice(&keys);
+    let (sealed, _) = rechained(item(2), &keys_id, &[0x80]);
+    bytes.extend_from_slice(&sealed);
+    bytes[damaged] ^= 1;
+
+    // The cryptographic credit at which the read completes.
+    let (mut low, mut high) = (0_u64, 4096_u64);
+    assert!(healed_before_sealed(high, &bytes, case).is_none());
+    while low + 1 < high {
+        let middle = u64::midpoint(low, high);
+        if healed_before_sealed(middle, &bytes, case).is_none() {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    let total = high;
+    let stopped = |credit| {
+        healed_before_sealed(credit, &bytes, case)
+            .expect("a credit below the total stops")
+            .encode()
+    };
+    // The debits are the key inputs (644), the verification of the keys frame on its stored
+    // identifier (68), the key resolution (tag 1, 38) and the opening (tag 2, 22) of the sealed
+    // pack, and last the verification of the keys frame on its computed identifier (68).
+    assert_eq!(stopped(total - 1), [0x83, 1, 1, 5]);
+    assert_eq!(stopped(total - 68), [0x83, 1, 1, 5]);
+    assert_eq!(stopped(total - 69), [0x83, 1, 1, 2]);
+    assert_eq!(total, 840);
 }

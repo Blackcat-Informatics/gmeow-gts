@@ -50,8 +50,9 @@ pub struct ReadCapacity {
     /// The access of the read.
     pub access: ReadAccess,
     /// The labelling credit of the work budget (P7 section 2.2): each L1 run of a fold of a whole
-    /// read debits it. A forward read runs no labelling and debits nothing from it. The
-    /// cryptographic credit is an argument of the reading function.
+    /// read debits it, and only `read_wire_with_inputs` runs the labelling and charges it. The
+    /// wire-level readers and a forward read debit nothing from it.
+    /// The cryptographic credit is an argument of the reading function.
     pub labelling_units: u64,
     /// The largest number of labelled lines of one fold or of the labelled set of a file (P3).
     pub labelled_lines: u64,
