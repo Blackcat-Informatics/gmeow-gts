@@ -1,4 +1,4 @@
-2275fed11c4b174a4072cc22b806cf86e997909be55b5e2a4d5fdd02af132d44  P1/INDEX.md
+7d49ff28195be6bca81a242115fdbf98cd5495df2d3ffc35547b90ca9c501405  P1/INDEX.md
 906659532300af15539ba21689b53f940b3a87966fc17d24eca95973bce4137b  P1/append-after-canonical.appended.bin
 51ff1e3024f2c24488091cce55b07475905758428f45f54353e20fded84a03e9  P1/append-after-canonical.canonical.bin
 cc4ad3e0a90f95772f824ddcf6bafde782dc91d9bddc6a13d1020e23ce97ab42  P1/append-after-canonical.json
@@ -568,6 +568,12 @@ e753c64a59cbc46f08172053d39c98cf29dfd340bbf382c1faa6b1ed2599ef36  P1/opaque-leav
 b027a56c8795b8e56078398b37a5415800e3464cf8f5ba080c0cc022ae79bdf9  P1/opener-option-tag-first.json
 b1832493d40fd3fd43246541227223e6b3e8bb51788502e8c08729f73d3d9e5a  P1/opener-option-tag-first.lineage-tag-then-long-head.bin
 43118bb52616c8f0da4916cf6a95e8f68d915cfa12387a02cbf122f60fdaa8a0  P1/opener-option-tag-first.lineage-tag-zero-then-null.bin
+8fe5bef5dfa2314c0e65aabc1e38f2fe77ea73658b525760a083a524002107ec  P1/orphan-closed-by-later-writer.closed.bin
+dffc24c7924b2578b8e31536879a9c34756634e1d075844e2dd33383b654e522  P1/orphan-closed-by-later-writer.json
+0feec040df7fd125bd35f5b993f21046cadf28088bdfd579d6948b1318ad369b  P1/orphan-closed-by-later-writer.orphan.bin
+0b205810b551b0adc897709ad1abea129a1c9b154bd225ef3da304abb7bf3319  P1/orphan-grew-after-read.grown.bin
+b3ad28c06a0d3edcc22ffe205c69234e21edc6c9adc62c20772542c475334a13  P1/orphan-grew-after-read.json
+0feec040df7fd125bd35f5b993f21046cadf28088bdfd579d6948b1318ad369b  P1/orphan-grew-after-read.read.bin
 c5d54c47a555f8371d91677de6c6c1ca90821ae1f839993ccbb1a2b5ffa0d4f4  P1/parity-capacity-and-flag.bin
 4faa697fa4c89d2510a78a2bbc6008becb06a583f01fc88011b91875c7f668c9  P1/parity-capacity-and-flag.json
 789f4439d337cd08859145730bb37ab6786f27a3c4741834fc607f0cf58024da  P1/parity-capacity.bin
