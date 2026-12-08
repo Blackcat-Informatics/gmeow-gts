@@ -196,6 +196,30 @@ pub(super) fn rounds(items: usize) -> u128 {
     }
 }
 
+/// `ceil(n / 8)`, the number of blocks of an `n`-byte length.
+#[must_use]
+pub(super) fn blocks(length: usize) -> u128 {
+    u128::try_from(length).unwrap_or(u128::MAX).div_ceil(8)
+}
+
+/// The scan charge `1 + ceil(k / 8)` of one caller entry whose deterministic encoding is `k` bytes.
+#[must_use]
+pub(super) fn scan_charge(entry_length: usize) -> u128 {
+    1 + blocks(entry_length)
+}
+
+/// The ordering charge `R(m) * Sigma` of `count` entries whose scan charges sum to `total`.
+#[must_use]
+pub(super) fn ordering_charge(count: usize, total: u128) -> u128 {
+    rounds(count).saturating_mul(total)
+}
+
+/// The primitive charge `base + per_block * ceil(n / 8)` of one cryptographic operation (P7 2.2).
+#[must_use]
+pub(super) fn primitive_charge(base: u128, per_block: u128, length: usize) -> u128 {
+    base.saturating_add(per_block.saturating_mul(blocks(length)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Stage, WorkBudget};

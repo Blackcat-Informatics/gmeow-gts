@@ -1,0 +1,197 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The labelling input of the P3 folds and their labelling debits (P3 sections 5 and 6.4, P7
+//! sections 3.3 and 3.4).
+//!
+//! The own fold of a segment (stage tag `3`, P7 `R15`) and the labelled set of the file (stage tag
+//! `4`, P7 `R18`) are formed from the rows and terms of their folded frames. They are lowered to
+//! the typed L1 input of [`crate::v2::labelling`] and labelled under the labelling credit of the
+//! read. Each fold passes its refusals in the order of the reference engine: size, weight, term
+//! node and width. A refused fold is not labelled and debits nothing.
+//!
+//! The fold reads terms and row frames. A segment with a frame of another content type has no
+//! fold yet, and its outcome is [`FoldOutcome::NotFormed`].
+
+mod budget;
+mod lines;
+mod terms;
+
+use crate::v2::{
+    budget::{LabellingStage, ReadStopped, WorkBudget},
+    labelling::{label_metered, Input, Labelling, LabellingError, LabellingRefusal, WidthQuantity},
+    rdf::{project_segments, FrameIssue, ProjectionError, RdfProjection},
+    reader::{Dispatch, ReadCapacity, WireRead, WireSegment},
+    DEFAULT_VALUE_TEXT_LIMIT,
+};
+
+use budget::FoldBudget;
+
+/// The frame types that the fold reads: the terms (1), the rows (2 to 5), and the commit, index and
+/// parity frames, which the fold does not read.
+const FOLDED_FRAME_TYPES: [u64; 10] = [1, 2, 3, 4, 5, 14, 15, 16, 17, 18];
+
+/// The reason a fold's labelled set is refused (P3, the refusals of the labelled set). A refused
+/// fold is not labelled and debits no labelling charge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FoldRefusal {
+    /// The folded size, counted before the union of the resolved lines, is above the limit on
+    /// labelled lines (`refusal_size`).
+    Size,
+    /// The total weight of the labelled lines of the read is above its limit (`refusal_weight`).
+    /// Once refused, every later fold of the read is refused the same way.
+    Weight,
+    /// Two distinct nested terms would receive one source identifier (`refusal_term_node`).
+    TermNode,
+    /// A quantity of the labelled set does not fit in 64 bits (`refusal_width`).
+    Width,
+}
+
+/// The outcome of the labelling of one fold (P7 R15 for an own fold, R18 for the file).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FoldOutcome {
+    /// The fold was labelled, and its labelling debited the labelling credit.
+    Labelled(Box<Labelling>),
+    /// The fold was refused before it was labelled, and debited nothing.
+    Refused(FoldRefusal),
+    /// The fold has content that this reader does not fold yet, so the fold was not formed and
+    /// debited nothing.
+    NotFormed(ProjectionError),
+}
+
+/// Label the own folds of the segments in file order and then the labelled set of the file (P7
+/// R15 and R18), debiting the labelling credit of `work`. The result of each fold is stored on its
+/// segment, and the result of the file on `read`.
+///
+/// Every segment with a readable opener has an own fold, and a segment without one has none. A
+/// read that stopped on a framing failure forms no fold, since its content is not final (P7
+/// 3.1).
+///
+/// # Errors
+///
+/// Returns the [`ReadStopped`] of the first debit that the labelling credit cannot cover, or of the
+/// caller's signal when it is observed.
+pub(crate) fn label_folds(
+    read: &mut WireRead<'_>,
+    capacity: ReadCapacity,
+    work: &mut WorkBudget<'_>,
+) -> Result<(), ReadStopped> {
+    if read.dispatch != Some(Dispatch::SecondGeneration) {
+        return Ok(());
+    }
+    let framing = read.stop;
+    let mut budget = FoldBudget::new(capacity.labelled_lines, capacity.labelled_bytes_per_read);
+    for ordinal in 0..read.segments.len() {
+        if read.segments[ordinal].opener.state().1.is_none() {
+            continue;
+        }
+        let outcome = match framing {
+            Some(stop) => FoldOutcome::NotFormed(ProjectionError::Framing(stop)),
+            None => label_own(&read.segments, ordinal, &mut budget, work)?,
+        };
+        read.segments[ordinal].fold = Some(outcome);
+    }
+    let file = match framing {
+        Some(stop) => FoldOutcome::NotFormed(ProjectionError::Framing(stop)),
+        None => label_file(&read.segments, &mut budget, work)?,
+    };
+    read.file_fold = Some(file);
+    Ok(())
+}
+
+/// The own fold of the segment at `ordinal`, labelled at stage `3` (P7 R15).
+fn label_own(
+    segments: &[WireSegment<'_>],
+    ordinal: usize,
+    budget: &mut FoldBudget,
+    work: &mut WorkBudget<'_>,
+) -> Result<FoldOutcome, ReadStopped> {
+    let projection = match fold_projection([(ordinal, &segments[ordinal])]) {
+        Ok(projection) => projection,
+        Err(error) => return Ok(FoldOutcome::NotFormed(error)),
+    };
+    budget.label(&projection, work, LabellingStage::OwnFold)
+}
+
+/// The labelled set of the file, the folds of every readable segment together, labelled at stage
+/// `4` (P7 R18).
+fn label_file(
+    segments: &[WireSegment<'_>],
+    budget: &mut FoldBudget,
+    work: &mut WorkBudget<'_>,
+) -> Result<FoldOutcome, ReadStopped> {
+    let readable = segments
+        .iter()
+        .enumerate()
+        .filter(|(_, segment)| segment.opener.state().1.is_some());
+    let projection = match fold_projection(readable) {
+        Ok(projection) => projection,
+        Err(error) => return Ok(FoldOutcome::NotFormed(error)),
+    };
+    budget.label(&projection, work, LabellingStage::FileFold)
+}
+
+/// Project the segments of one fold after the check of its frame types. A frame of a type that the
+/// fold does not read is reported before any segment is projected.
+fn fold_projection<'w>(
+    segments: impl IntoIterator<Item = (usize, &'w WireSegment<'w>)>,
+) -> Result<RdfProjection, ProjectionError> {
+    let segments: Vec<(usize, &'w WireSegment<'w>)> = segments.into_iter().collect();
+    for &(segment, wire) in &segments {
+        for frame in &wire.frames {
+            let Ok(envelope) = &frame.envelope else {
+                continue;
+            };
+            if !FOLDED_FRAME_TYPES.contains(&envelope.frame_type) {
+                return Err(ProjectionError::Frame {
+                    segment,
+                    position: frame.position,
+                    issue: FrameIssue::UnsupportedFrameType(envelope.frame_type),
+                });
+            }
+        }
+    }
+    project_segments(segments, DEFAULT_VALUE_TEXT_LIMIT)
+}
+
+/// Label the input of one fold under `stage`. A width refusal of the input is the fold's refusal
+/// `Width`. Any other refusal of a well-formed fold, and any refusal of a metered run, is an
+/// invariant of the fold's construction and fails loudly.
+pub(super) fn label_input(
+    input: Result<Input, LabellingRefusal>,
+    work: &mut WorkBudget<'_>,
+    stage: LabellingStage,
+) -> Result<Result<Labelling, FoldRefusal>, ReadStopped> {
+    let input = match input {
+        Ok(input) => input,
+        Err(LabellingRefusal::Width(
+            WidthQuantity::Incidences
+            | WidthQuantity::Occurrences
+            | WidthQuantity::Length
+            | WidthQuantity::Count
+            | WidthQuantity::Units,
+        )) => return Ok(Err(FoldRefusal::Width)),
+        Err(LabellingRefusal::Input(_) | LabellingRefusal::Graph { .. }) => {
+            invariant("the fold lowers to a well-formed L1 input")
+        }
+        Err(LabellingRefusal::Limit(_)) => invariant("a metered run has no limit"),
+    };
+    match label_metered(&input, work, stage, u64::MAX) {
+        Ok(labelling) => Ok(Ok(labelling)),
+        Err(LabellingError::Stopped(stopped)) => Err(stopped),
+        Err(LabellingError::Refused(_)) => {
+            invariant("a metered run without a limit is not refused")
+        }
+        Err(LabellingError::Invariant(message)) => invariant(message),
+    }
+}
+
+/// Stop with the broken invariant named by `message`. A labelling that reaches a state the
+/// algorithm rules out has no result to return, so the read fails loudly rather than stopping.
+#[expect(
+    clippy::panic,
+    reason = "INVARIANT: the labelling reaches only the states its algorithm allows; a broken one is an engine bug that must not become a stop"
+)]
+fn invariant(message: &'static str) -> ! {
+    panic!("labelling invariant broken: {message}")
+}

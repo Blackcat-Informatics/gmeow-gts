@@ -10,6 +10,7 @@ use sha2::{Digest, Sha512};
 
 use super::{
     frame::Signature,
+    sealing::SealingInput,
     signature_work::{WireVerifier, WireWorkStop},
 };
 use crate::wire;
@@ -105,6 +106,20 @@ impl HeldKey {
             .then_with(|| self.public_key.len().cmp(&other.public_key.len()))
             .then_with(|| self.public_key.cmp(&other.public_key))
     }
+}
+
+/// The caller's typed key inputs of P6 section 3.3 and P8 section 4.4, as offered (P7 section 2.2).
+///
+/// The lists are not assumed bounded, sorted, deduplicated or valid. The reader debits the scan and
+/// the ordering of each list before it canonicalizes it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KeyInputs<'k> {
+    /// The identifiers of the trusted keys, in caller order and with any repetition.
+    pub trusted_keys: &'k [[u8; 32]],
+    /// The held verification keys, in caller order and with any repetition.
+    pub held_keys: &'k [HeldKey],
+    /// The reader's key input for sealing (`P8`, 4.4), in caller order and with any repetition.
+    pub sealing: SealingInput<'k>,
 }
 
 /// The held keys of a verifier, as the set of P6 section 3.3.
