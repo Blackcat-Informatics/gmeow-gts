@@ -679,6 +679,13 @@ class _Reader:
             raise RangeStop("offsets")
         # HEADER.
         self.values[0] = self._check_header(read_header(h, layout.h, lengths[0]))
+        if (
+            index_frame.frame_type == _TYPE_STRUCTURAL_INDEX
+            and self.segment_registry < 3
+        ):
+            # The segment's effective registry is the lower of its header's and the
+            # reader's (P1 2.7); a structural index is a closing index only from 3.
+            raise RangeStop("index_item")
         self.read_items.add(0)
         self.scope = Scope(header_offset=layout.h, index_offset=q)
         # QUERY.
@@ -1093,6 +1100,7 @@ class _Reader:
         header = opener.header
         if header.registry_version > self.registry or opener.identifier is None:
             raise RangeStop("header")
+        self.segment_registry = min(header.registry_version, self.registry)
         return opener.identifier
 
     def _index_value(self, payload: bytes, fields: _IndexFields) -> list[Any]:
