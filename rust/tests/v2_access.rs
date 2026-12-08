@@ -6,11 +6,9 @@
 
 mod common;
 
-use std::{
-    fmt::Write as _,
-    fs,
-    path::{Path, PathBuf},
-};
+use common::{bytes, corpus, declared, has_json_extension, hex, vector_path};
+
+use std::{fmt::Write as _, fs};
 
 use gmeow_gts::v2::{
     file_result::ResultCapacity,
@@ -18,48 +16,6 @@ use gmeow_gts::v2::{
     sparse::{read_by_range, ItemValue, Query, QueryTarget, RecordedBytes},
 };
 use serde_json::Value;
-
-fn vector_path(relative: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vectors/v2")
-        .join(relative)
-}
-
-fn corpus(name: &str) -> Value {
-    let path = vector_path(&format!("{name}.json"));
-    let text = fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    serde_json::from_str(&text).expect("the vector is JSON")
-}
-
-fn bytes(hex: &str) -> Vec<u8> {
-    hex.as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let digits = std::str::from_utf8(pair).expect("hex digits are ASCII");
-            u8::from_str_radix(digits, 16).expect("a hex byte")
-        })
-        .collect()
-}
-
-fn has_json_extension(file: &str) -> bool {
-    Path::new(file)
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        write!(text, "{byte:02x}").expect("a String accepts text");
-        text
-    })
-}
-
-fn declared(case: &Value, key: &str) -> u64 {
-    case["capacity"][key]
-        .as_u64()
-        .unwrap_or_else(|| panic!("the case declares {key}"))
-}
 
 fn capacity(case: &Value) -> ResultCapacity {
     ResultCapacity {

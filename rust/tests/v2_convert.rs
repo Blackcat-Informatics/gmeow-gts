@@ -12,30 +12,12 @@
 
 mod common;
 
-use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
+use common::{bytes, corpus, declared, has_json_extension, hex, vector_path};
+
+use std::{collections::BTreeMap, fmt::Write as _, fs};
 
 use gmeow_gts::v2::convert::{convert, Conversion, ConvertCapacity, ConvertError};
 use serde_json::Value;
-
-fn vector_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../vectors/v2/P9")
-}
-
-fn bytes(hex: &str) -> Vec<u8> {
-    hex.as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            u8::from_str_radix(std::str::from_utf8(pair).expect("hex digits are ASCII"), 16)
-                .expect("a hex byte")
-        })
-        .collect()
-}
-
-fn declared(case: &Value, key: &str) -> u64 {
-    case["capacity"][key]
-        .as_u64()
-        .unwrap_or_else(|| panic!("the case declares {key}"))
-}
 
 fn case_capacity(case: &Value) -> ConvertCapacity {
     ConvertCapacity {
@@ -194,11 +176,12 @@ const NOT_DECIDED: &[(&str, &[&str])] = &[
 
 /// The result of one conversion of a case against its recording.
 fn judge(vector: &str, case: &Value, at: usize, recorded: &Value) -> Result<String, String> {
-    let source = if let Some(hex) = recorded["source"]["hex"].as_str() {
-        bytes(hex)
+    let source = if let Some(digits) = recorded["source"]["hex"].as_str() {
+        bytes(digits)
     } else {
         let file = case["input_file"].as_str().expect("an input file");
-        common::input_bytes(&vector_dir().join(file)).expect("the input file of the case")
+        common::input_bytes(&vector_path(&format!("P9/{file}")))
+            .expect("the input file of the case")
     };
     let capacity = device_capacity(vector, at, case_capacity(case));
     let outcome = convert(|| source.clone(), &capacity);
@@ -230,12 +213,15 @@ fn judge(vector: &str, case: &Value, at: usize, recorded: &Value) -> Result<Stri
         Err(error @ (ConvertError::NotPorted(_) | ConvertError::UnsupportedZstdDictionary)) => {
             Ok(error.to_string())
         }
-        Err(error) => Err(format!("ended in {error}")),
+        Err(error) => Err(format!(
+            "ended in {error}, the source begins {}",
+            hex(&source[..source.len().min(16)])
+        )),
     }
 }
 
 fn tally_group(prefix: &str) -> BTreeMap<String, Tally> {
-    let mut files: Vec<String> = fs::read_dir(vector_dir())
+    let mut files: Vec<String> = fs::read_dir(vector_path("P9"))
         .expect("the P9 vector directory")
         .map(|entry| {
             entry
@@ -244,19 +230,13 @@ fn tally_group(prefix: &str) -> BTreeMap<String, Tally> {
                 .to_string_lossy()
                 .into_owned()
         })
-        .filter(|name| {
-            name.starts_with(prefix)
-                && Path::new(name)
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-        })
+        .filter(|name| name.starts_with(prefix) && has_json_extension(name))
         .collect();
     files.sort();
     let mut tallies = BTreeMap::new();
     for file in files {
         let vector = file.trim_end_matches(".json").to_owned();
-        let text = fs::read_to_string(vector_dir().join(&file)).expect("a vector file");
-        let document: Value = serde_json::from_str(&text).expect("a vector is JSON");
+        let document = corpus(&format!("P9/{vector}"));
         let mut tally = Tally::default();
         for case in document["cases"].as_array().expect("the cases") {
             let Some(conversions) = case["result"]["conversions"].as_array() else {

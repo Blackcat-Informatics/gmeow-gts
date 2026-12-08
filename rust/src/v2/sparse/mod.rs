@@ -88,6 +88,31 @@ type Step<T> = Result<T, Fault>;
 /// `registry` is the registry version of the reader and `capacity` holds the limits of the read; the
 /// answer records its access as `sparse`. A read that `source` fails, a refusal by a capacity and a
 /// check that fails end the read with the outcome `unknown` and the reason of that failure.
+///
+/// ```
+/// use gmeow_gts::v2::{
+///     file_result::ResultCapacity,
+///     reader::ReadCapacity,
+///     sparse::{read_by_range, AnswerOutcome, Query, QueryTarget, RecordedBytes},
+/// };
+///
+/// let capacity = ResultCapacity {
+///     read: ReadCapacity::default(),
+///     cryptographic_units: u64::MAX,
+///     rebuilt_bytes_per_read: 1 << 37,
+///     formed_bytes_per_read: 1 << 37,
+/// };
+/// let query = Query {
+///     segment_end: 0,
+///     target: QueryTarget::Graph(None),
+///     suppression: false,
+/// };
+/// // An empty source has no locator, so the read ends as unknown without charging a byte.
+/// let mut source = RecordedBytes::new(&[], None);
+/// let (answer, charged) = read_by_range(&mut source, &capacity, 2, &query);
+/// assert_eq!(answer.outcome, AnswerOutcome::Unknown);
+/// assert_eq!(charged, 0);
+/// ```
 pub fn read_by_range(
     source: &mut dyn RangeSource,
     capacity: &ResultCapacity,

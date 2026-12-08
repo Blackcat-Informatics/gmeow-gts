@@ -1395,14 +1395,7 @@ pub fn read_wire_with_trust<'a>(
         held_keys,
         ..KeyInputs::default()
     };
-    read_admitted(
-        data,
-        capacity,
-        &inputs,
-        cryptographic_units,
-        cancelled,
-        Labelling::Skipped,
-    )
+    read_admitted::<Unlabelled>(data, capacity, &inputs, cryptographic_units, cancelled)
 }
 
 /// Why a read with typed key inputs could not run.
@@ -1416,6 +1409,21 @@ pub enum ReadInputError {
     },
     /// A debit failed or the caller's signal was observed.
     Stopped(WireWorkStop),
+    /// The labelling reached a state that its algorithm rules out. The read has no result, and the
+    /// failure is an engine defect, not a stop of the work budget.
+    Labelling {
+        /// The invariant that broke.
+        invariant: &'static str,
+    },
+}
+
+impl From<fold::FoldFailure> for ReadInputError {
+    fn from(failure: fold::FoldFailure) -> Self {
+        match failure {
+            fold::FoldFailure::Stopped(stopped) => Self::Stopped(stopped.into()),
+            fold::FoldFailure::Invariant(invariant) => Self::Labelling { invariant },
+        }
+    }
 }
 
 impl From<WireWorkStop> for ReadInputError {
@@ -1433,6 +1441,7 @@ impl std::fmt::Display for ReadInputError {
                  which has none"
             ),
             Self::Stopped(stop) => stop.fmt(f),
+            Self::Labelling { invariant } => write!(f, "labelling invariant broken: {invariant}"),
         }
     }
 }
@@ -1441,7 +1450,7 @@ impl std::error::Error for ReadInputError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Stopped(stop) => Some(stop),
-            Self::SealingInputBelowRegistry { .. } => None,
+            Self::SealingInputBelowRegistry { .. } | Self::Labelling { .. } => None,
         }
     }
 }
@@ -1463,6 +1472,28 @@ impl std::error::Error for ReadInputError {
 /// A sealing input that is not valid (P8 4.4) is returned as [`WireRead::sealing_refused`] and
 /// leaves no segment.
 ///
+/// ```
+/// use gmeow_gts::v2::{
+///     reader::{read_wire_with_inputs, ReadCapacity},
+///     signature::KeyInputs,
+///     writer::SegmentWriter,
+///     Header,
+/// };
+///
+/// let mut writer = SegmentWriter::new(Header::default())?;
+/// writer.commit()?;
+/// let bytes = writer.into_bytes();
+/// let read = read_wire_with_inputs(
+///     &bytes,
+///     ReadCapacity::default(),
+///     &KeyInputs::default(),
+///     u64::MAX,
+///     None,
+/// )?;
+/// assert_eq!(read.segments.len(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
 /// # Errors
 ///
 /// Returns [`ReadInputError::SealingInputBelowRegistry`] when `inputs` holds a sealing key and
@@ -1482,32 +1513,96 @@ pub fn read_wire_with_inputs<'a>(
             registry_version: capacity.registry_version,
         });
     }
-    Ok(read_admitted(
-        data,
-        capacity,
-        inputs,
-        cryptographic_units,
-        cancelled,
-        Labelling::Run,
-    )?)
+    read_admitted::<fold::Folds>(data, capacity, inputs, cryptographic_units, cancelled)
 }
 
-/// Whether a whole read runs the labelling phases (P7 R15 and R18). The wire-level readers observe
-/// frames, signatures and sealed frames and leave the folds to [`read_wire_with_inputs`].
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Labelling {
-    Run,
-    Skipped,
+/// The labelling phases of a whole read (P7 R15 and R18). The wire-level readers observe frames,
+/// signatures and sealed frames and run none ([`Unlabelled`]); [`read_wire_with_inputs`] runs the
+/// folds ([`fold::Folds`]).
+trait Labelling {
+    /// Why a phase ends without its outcome.
+    type Failure: From<WireWorkStop>;
+
+    /// The phases of `read`, once its wire phase is done.
+    fn begin(read: &WireRead<'_>, capacity: ReadCapacity) -> Self;
+
+    /// The own fold of the segment at `ordinal` (R15).
+    fn own(
+        &mut self,
+        read: &mut WireRead<'_>,
+        ordinal: usize,
+        work: &mut crate::v2::budget::WorkBudget<'_>,
+    ) -> Result<(), Self::Failure>;
+
+    /// The fold of the file (R18).
+    fn file(
+        &mut self,
+        read: &mut WireRead<'_>,
+        work: &mut crate::v2::budget::WorkBudget<'_>,
+    ) -> Result<(), Self::Failure>;
 }
 
-fn read_admitted<'a>(
+/// No labelling: the wire-level readers leave [`WireSegment::fold`] and [`WireRead::file_fold`]
+/// unset, and have no failure beyond a stop of the work budget.
+struct Unlabelled;
+
+impl Labelling for Unlabelled {
+    type Failure = WireWorkStop;
+
+    fn begin(_read: &WireRead<'_>, _capacity: ReadCapacity) -> Self {
+        Self
+    }
+
+    fn own(
+        &mut self,
+        _read: &mut WireRead<'_>,
+        _ordinal: usize,
+        _work: &mut crate::v2::budget::WorkBudget<'_>,
+    ) -> Result<(), WireWorkStop> {
+        Ok(())
+    }
+
+    fn file(
+        &mut self,
+        _read: &mut WireRead<'_>,
+        _work: &mut crate::v2::budget::WorkBudget<'_>,
+    ) -> Result<(), WireWorkStop> {
+        Ok(())
+    }
+}
+
+impl Labelling for fold::Folds {
+    type Failure = ReadInputError;
+
+    fn begin(read: &WireRead<'_>, capacity: ReadCapacity) -> Self {
+        Self::new(read, capacity)
+    }
+
+    fn own(
+        &mut self,
+        read: &mut WireRead<'_>,
+        ordinal: usize,
+        work: &mut crate::v2::budget::WorkBudget<'_>,
+    ) -> Result<(), ReadInputError> {
+        Ok(Self::own(self, read, ordinal, work)?)
+    }
+
+    fn file(
+        &mut self,
+        read: &mut WireRead<'_>,
+        work: &mut crate::v2::budget::WorkBudget<'_>,
+    ) -> Result<(), ReadInputError> {
+        Ok(Self::file(self, read, work)?)
+    }
+}
+
+fn read_admitted<'a, L: Labelling>(
     data: &'a [u8],
     capacity: ReadCapacity,
     inputs: &KeyInputs<'_>,
     cryptographic_units: u64,
     cancelled: Option<&dyn Fn() -> bool>,
-    labelling: Labelling,
-) -> Result<WireRead<'a>, WireWorkStop> {
+) -> Result<WireRead<'a>, L::Failure> {
     let mut verifier = match WireVerifier::admit(
         inputs,
         capacity.labelling_units,
@@ -1528,6 +1623,7 @@ fn read_admitted<'a>(
     verifier.boundary()?;
     match capacity.access {
         ReadAccess::Whole => {
+            let labelling = L::begin(&result, capacity);
             whole_phases(
                 &mut result,
                 data,
@@ -1570,28 +1666,23 @@ fn opening<'r, 'w>(
 /// The phases of a whole read after the wire phase, in the order of P7 section 3: the content phase
 /// of each segment in file order (the opening of its sealed frames, then its own fold), the fold of
 /// the file, and the closing phase of each segment in file order (its signatures).
-fn whole_phases<'a>(
+fn whole_phases<'a, L: Labelling>(
     result: &mut WireRead<'a>,
     data: &'a [u8],
     capacity: ReadCapacity,
     verifier: &mut WireVerifier<'_, '_>,
     budget: &mut PayloadBudget,
-    labelling: Labelling,
-) -> Result<(), WireWorkStop> {
+    mut folds: L,
+) -> Result<(), L::Failure> {
     let mut failed = FailedOpenings::new();
-    let mut folds = fold::Folds::new(result, capacity);
     for ordinal in 0..result.segments.len() {
         let mut opening = opening(verifier, budget, &mut failed, capacity);
-        open_segment(&mut opening, &mut result.segments[ordinal])?;
-        if labelling == Labelling::Run {
-            let (_, work) = verifier.sealing_and_work();
-            folds.own(result, ordinal, work)?;
-        }
-    }
-    if labelling == Labelling::Run {
+        open_segment(&mut opening, &mut result.segments[ordinal]).map_err(WireWorkStop::from)?;
         let (_, work) = verifier.sealing_and_work();
-        folds.file(result, work)?;
+        folds.own(result, ordinal, work)?;
     }
+    let (_, work) = verifier.sealing_and_work();
+    folds.file(result, work)?;
     for segment in &mut result.segments {
         verifier.boundary()?;
         if let Some(identifier) = segment.opener.state().1 {

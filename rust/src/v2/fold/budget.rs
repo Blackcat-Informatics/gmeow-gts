@@ -5,16 +5,16 @@
 //! its refusals, in the order of the reference engine's `label_fold`).
 
 use crate::v2::{
-    budget::{LabellingStage, ReadStopped, WorkBudget},
+    budget::{LabellingStage, WorkBudget},
     labelling::{Input, Line},
     rdf::RdfProjection,
 };
 
 use super::{
-    invariant, label_input,
+    label_input,
     lines::LineSet,
     terms::{LowerFailure, Measure},
-    FoldOutcome, FoldRefusal,
+    FoldFailure, FoldOutcome, FoldRefusal,
 };
 
 /// The size and weight limits that the folds of one read share (P3 section 6.4). The weight of
@@ -48,14 +48,15 @@ impl FoldBudget {
     ///
     /// # Errors
     ///
-    /// Returns the [`ReadStopped`] of the first labelling debit that the credit cannot cover, or of
-    /// the caller's signal when it is observed at one.
+    /// Returns the [`FoldFailure::Stopped`] of the first labelling debit that the credit cannot
+    /// cover, or of the caller's signal when it is observed at one, and [`FoldFailure::Invariant`]
+    /// when the fold reaches a state its construction rules out.
     pub(super) fn label(
         &mut self,
         projection: &RdfProjection,
         work: &mut WorkBudget<'_>,
         stage: LabellingStage,
-    ) -> Result<FoldOutcome, ReadStopped> {
+    ) -> Result<FoldOutcome, FoldFailure> {
         let counts = projection.fold_counts();
         let size = u128::from(counts.rows)
             + u128::from(counts.value_terms)
@@ -72,10 +73,10 @@ impl FoldBudget {
         let mut measure = Measure::default();
         for (_, references) in &parts {
             for &reference in references {
-                or_invariant(measure.reach(terms, reference));
+                measure.reach(terms, reference)?;
             }
         }
-        let weight = or_invariant(line_weight(&measure, &parts));
+        let weight = line_weight(&measure, &parts)?;
         if self.used_weight.saturating_add(weight) > u128::from(self.labelled_bytes_per_read) {
             self.weight_refused = true;
             return Ok(FoldOutcome::Refused(FoldRefusal::Weight));
@@ -86,12 +87,12 @@ impl FoldBudget {
         let lowered = match measure.lower(terms, &mut pool) {
             Ok(lowered) => lowered,
             Err(LowerFailure::TermNode) => return Ok(FoldOutcome::Refused(FoldRefusal::TermNode)),
-            Err(LowerFailure::Invariant(message)) => invariant(message),
+            Err(LowerFailure::Invariant(message)) => return Err(FoldFailure::Invariant(message)),
         };
         if lines.width_refused {
             return Ok(FoldOutcome::Refused(FoldRefusal::Width));
         }
-        let input_lines = or_invariant(input_lines(&lines, &lowered));
+        let input_lines = input_lines(&lines, &lowered)?;
         let input = Input::new(pool, &input_lines);
         Ok(match label_input(input, work, stage)? {
             Ok(labelling) => FoldOutcome::Labelled(Box::new(labelling)),
@@ -100,13 +101,13 @@ impl FoldBudget {
     }
 }
 
-/// The value of a step that the fold's own construction cannot fail: a failure is an invariant
-/// violation of the fold, which is a loud failure.
-fn or_invariant<T>(result: Result<T, LowerFailure>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(LowerFailure::Invariant(message)) => invariant(message),
-        Err(LowerFailure::TermNode) => invariant("a term node collides only while lowering"),
+/// A step of the fold's own construction that fails is an invariant violation of the fold.
+impl From<LowerFailure> for FoldFailure {
+    fn from(failure: LowerFailure) -> Self {
+        match failure {
+            LowerFailure::Invariant(message) => Self::Invariant(message),
+            LowerFailure::TermNode => Self::Invariant("a term node collides only while lowering"),
+        }
     }
 }
 

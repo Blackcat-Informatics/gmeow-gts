@@ -13,6 +13,7 @@ use ciborium::value::Value;
 use hkdf::Hkdf;
 use sha2::Sha256;
 
+use super::crypto::expand_block;
 use super::xwing::{self, CIPHERTEXT_LENGTH, ENCAPSULATION_SEED_LENGTH, PUBLIC_KEY_LENGTH};
 use crate::wire;
 
@@ -89,37 +90,33 @@ pub fn wrap_info(
 }
 
 /// `LabeledExtract(salt, label, ikm)` of RFC 9180 section 4.
-fn labeled_extract(salt: &[u8], label: &[u8], ikm: &[u8]) -> (Vec<u8>, Hkdf<Sha256>) {
+fn labeled_extract(salt: &[u8], label: &[u8], ikm: &[u8]) -> [u8; 32] {
     let labeled: Vec<u8> = [VERSION, &SUITE_ID, label, ikm].concat();
-    let (prk, hkdf) = Hkdf::<Sha256>::extract(Some(salt), &labeled);
-    (prk.to_vec(), hkdf)
+    let (prk, _) = Hkdf::<Sha256>::extract(Some(salt), &labeled);
+    prk.into()
 }
 
-/// `LabeledExpand(prk, label, info, length)` of RFC 9180 section 4.
-#[expect(
-    clippy::expect_used,
-    reason = "INVARIANT: the lengths asked for are 12 and 32 bytes, below the 255 blocks that HKDF can expand"
-)]
-fn labeled_expand(hkdf: &Hkdf<Sha256>, label: &[u8], info: &[u8], output: &mut [u8]) {
-    let length = u16::try_from(output.len())
-        .unwrap_or(u16::MAX)
-        .to_be_bytes();
-    hkdf.expand_multi_info(&[&length, VERSION, &SUITE_ID, label, info], output)
-        .expect("INVARIANT: 12 and 32 bytes are below the HKDF limit");
+/// `LabeledExpand(prk, label, info, N)` of RFC 9180 section 4, for an output of `N` bytes. An
+/// output of at most 32 bytes is the first block of the expansion, so no length exceeds what HKDF
+/// can expand.
+fn labeled_expand<const N: usize>(prk: &[u8; 32], label: &[u8], info: &[u8]) -> [u8; N] {
+    const { assert!(N <= 32, "an output of one HKDF block") };
+    let length = u16::try_from(N).unwrap_or(u16::MAX).to_be_bytes();
+    let block = expand_block(prk, &[&length, VERSION, &SUITE_ID, label, info, &[]]);
+    std::array::from_fn(|at| block[at])
 }
 
 /// The key schedule of HPKE base mode with empty `psk` and `psk_id` (RFC 9180 section 5.1).
 #[must_use]
 pub fn key_schedule(shared_secret: &[u8; 32], info: &[u8]) -> Schedule {
-    let (psk_id_hash, _) = labeled_extract(&[], b"psk_id_hash", &[]);
-    let (info_hash, _) = labeled_extract(&[], b"info_hash", info);
+    let psk_id_hash = labeled_extract(&[], b"psk_id_hash", &[]);
+    let info_hash = labeled_extract(&[], b"info_hash", info);
     let context: Vec<u8> = [&[0_u8][..], &psk_id_hash, &info_hash].concat();
-    let (_, secret) = labeled_extract(shared_secret, b"secret", &[]);
-    let mut key = [0; 32];
-    let mut base_nonce = [0; 12];
-    labeled_expand(&secret, b"key", &context, &mut key);
-    labeled_expand(&secret, b"base_nonce", &context, &mut base_nonce);
-    Schedule { key, base_nonce }
+    let secret = labeled_extract(shared_secret, b"secret", &[]);
+    Schedule {
+        key: labeled_expand(&secret, b"key", &context),
+        base_nonce: labeled_expand(&secret, b"base_nonce", &context),
+    }
 }
 
 fn aead(schedule: &Schedule) -> (Aes256Gcm, aes_gcm::aead::Nonce<Aes256Gcm>) {

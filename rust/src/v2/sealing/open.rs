@@ -28,7 +28,7 @@ use super::{
     },
     crypto::{associated_data, OpenFailure, SealKeys, AES256_GCM_SIV},
     hpke::{unwrap, wrap_info, HPKE_BASE_XWING, WRAPPED_LENGTH},
-    inner::{first_item, judge, InnerDetail, InnerFrame, InnerLimits, InnerStop},
+    inner::{first_item, judge, uint, InnerDetail, InnerFrame, InnerLimits, InnerStop},
     input::ValidatedSealing,
     members,
     xwing::CIPHERTEXT_LENGTH,
@@ -141,13 +141,6 @@ pub(in crate::v2) struct Opening<'r, 'w> {
 
 /// The segment key of a key entry, resolved once for the read (P8 9.4).
 type Resolution = Option<[u8; 32]>;
-
-fn uint(value: &Value) -> Option<u64> {
-    match value {
-        Value::Integer(integer) => u64::try_from(*integer).ok(),
-        _ => None,
-    }
-}
 
 /// The elements of a deterministic array that fills `bytes` whole, or the reason that P1 gives.
 fn whole_array(bytes: &[u8]) -> Result<Vec<Value>, u64> {

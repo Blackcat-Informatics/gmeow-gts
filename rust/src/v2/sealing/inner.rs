@@ -155,7 +155,7 @@ pub(super) fn first_item(bytes: &[u8]) -> Result<(Value, usize), u64> {
     }
 }
 
-fn uint(value: &Value) -> Option<u64> {
+pub(super) fn uint(value: &Value) -> Option<u64> {
     match value {
         Value::Integer(integer) => u64::try_from(*integer).ok(),
         _ => None,

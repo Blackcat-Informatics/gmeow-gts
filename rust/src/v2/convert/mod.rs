@@ -122,6 +122,29 @@ pub enum Conversion {
 
 /// Read the source twice and judge its items in source order.
 ///
+/// ```
+/// use gmeow_gts::v2::convert::{convert, Conversion, ConvertCapacity};
+///
+/// let capacity = ConvertCapacity {
+///     stored_bytes_per_frame: 1 << 26,
+///     decoded_bytes_per_frame: 1 << 26,
+///     labelling_units: u64::MAX,
+///     cryptographic_units: u64::MAX,
+///     labelled_lines: 1 << 26,
+///     decoded_bytes_per_read: 1 << 36,
+///     items_per_read: 1 << 26,
+///     rebuilt_bytes_per_read: 1 << 37,
+///     formed_bytes_per_read: 1 << 37,
+///     labelled_bytes_per_read: 1 << 37,
+/// };
+/// // A source of one byte is no first-generation file, so its first item stops the conversion.
+/// let Ok(Conversion::Stopped(stop)) = convert(|| vec![0x1c], &capacity) else {
+///     return Err("the source stops at its first item".into());
+/// };
+/// assert_eq!(stop.offset, 0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
 /// # Errors
 ///
 /// Returns [`ConvertError::NotPorted`] for a source that no item stops, and the other

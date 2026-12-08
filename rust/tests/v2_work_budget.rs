@@ -11,12 +11,9 @@
 
 mod common;
 
-use std::{
-    cell::Cell,
-    fmt::Write as _,
-    fs,
-    path::{Path, PathBuf},
-};
+use common::{bytes, corpus, declared, has_json_extension, hex, vector_path};
+
+use std::{cell::Cell, fmt::Write as _, fs};
 
 use gmeow_gts::v2::{
     budget::ReadStopped,
@@ -26,20 +23,6 @@ use gmeow_gts::v2::{
     signature::{HeldKey, KeyInputs},
 };
 use serde_json::Value;
-
-fn vector_path(relative: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vectors/v2")
-        .join(relative)
-}
-
-/// The vector document `name`, given as `<directory>/<file>` without its `.json` suffix.
-fn corpus(name: &str) -> Value {
-    let path = vector_path(&format!("{name}.json"));
-    let text = fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    serde_json::from_str(&text).expect("the budget vector is JSON")
-}
 
 /// The names, as `<directory>/<file>`, of the JSON vectors of `directory` whose file names start
 /// with `prefix`, in name order.
@@ -59,29 +42,6 @@ fn vector_names(directory: &str, prefix: &str) -> Vec<String> {
         .collect();
     names.sort();
     names
-}
-
-fn has_json_extension(file: &str) -> bool {
-    Path::new(file)
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-}
-
-fn bytes(hex: &str) -> Vec<u8> {
-    hex.as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let digits = std::str::from_utf8(pair).expect("hex digits are ASCII");
-            u8::from_str_radix(digits, 16).expect("a hex byte")
-        })
-        .collect()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        write!(text, "{byte:02x}").expect("a String accepts text");
-        text
-    })
 }
 
 fn identifier(hex: &Value) -> [u8; 32] {
@@ -152,13 +112,6 @@ fn sealing_inputs(case: &Value) -> (Vec<SegmentKey>, Vec<RecipientKey>) {
         })
         .collect();
     (segment_keys, recipient_keys)
-}
-
-/// A credit or limit that a case declares in its `capacity` object.
-fn declared(case: &Value, key: &str) -> u64 {
-    case["capacity"][key]
-        .as_u64()
-        .unwrap_or_else(|| panic!("the case declares {key}"))
 }
 
 fn capacity(case: &Value, access: ReadAccess) -> ReadCapacity {

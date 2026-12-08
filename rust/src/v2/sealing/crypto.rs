@@ -53,12 +53,26 @@ impl SealKeys {
     /// Derive `K_aead` and `K_commit` from the segment key `segment_key` for the cipher
     /// `aes256_gcm_siv` (P8 5): HKDF-SHA-256 with the salt `0^32` and the `info` `E([cipher,
     /// purpose])`.
+    ///
+    /// ```
+    /// use gmeow_gts::v2::sealing::SealKeys;
+    ///
+    /// let keys = SealKeys::derive(&[7; 32]);
+    /// let (synthetic_value, ciphertext) = keys.seal(b"place", b"payload")?;
+    /// assert_eq!(
+    ///     keys.open(b"place", &synthetic_value, &ciphertext).as_deref(),
+    ///     Ok(&b"payload"[..])
+    /// );
+    /// assert!(keys.open(b"another place", &synthetic_value, &ciphertext).is_err());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn derive(segment_key: &[u8; 32]) -> Self {
-        let schedule = Hkdf::<Sha256>::new(Some(&[0; 32]), segment_key);
+        let (prk, _) = Hkdf::<Sha256>::extract(Some(&[0; 32]), segment_key);
+        let prk: [u8; 32] = prk.into();
         Self {
-            aead: expand(&schedule, PURPOSE_AEAD),
-            commit: expand(&schedule, PURPOSE_COMMIT),
+            aead: expand(&prk, PURPOSE_AEAD),
+            commit: expand(&prk, PURPOSE_COMMIT),
         }
     }
 
@@ -154,28 +168,32 @@ impl std::fmt::Display for SealRefused {
 impl std::error::Error for SealRefused {}
 
 /// `HKDF-Expand(PRK, E([cipher, purpose]), 32)` of the key schedule (P8 5).
-#[expect(
-    clippy::expect_used,
-    reason = "INVARIANT: an output of 32 bytes is below the 255 blocks that HKDF can expand"
-)]
-fn expand(schedule: &Hkdf<Sha256>, purpose: u64) -> [u8; 32] {
+fn expand(prk: &[u8; 32], purpose: u64) -> [u8; 32] {
     let info = wire::encode(&Value::Array(vec![
         Value::from(AES256_GCM_SIV),
         Value::from(purpose),
     ]));
-    let mut key = [0; 32];
-    schedule
-        .expand(&info, &mut key)
-        .expect("INVARIANT: 32 bytes is below the HKDF limit of 255 blocks");
-    key
+    expand_block(prk, &[&info])
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "INVARIANT: HMAC accepts a key of any length, and this one has exactly 32 bytes (P8-4)"
-)]
+/// The HMAC-SHA-256 of a key of 32 bytes. HMAC pads a key shorter than its block with zeros, so the
+/// key stands in a block of 64 bytes, which the type of the block accepts without a length check.
 fn commit_mac(key: &[u8; 32]) -> Hmac<Sha256> {
-    Hmac::<Sha256>::new_from_slice(key).expect("INVARIANT: HMAC accepts a key of any length")
+    let mut block = [0_u8; 64];
+    block[..32].copy_from_slice(key);
+    Hmac::<Sha256>::new(&block.into())
+}
+
+/// `HKDF-Expand(prk, info, 32)` of RFC 5869: the first block of the expansion, which is the
+/// whole output of 32 bytes, so that no length can exceed the 255 blocks that HKDF allows. `info`
+/// is the concatenation of `parts`.
+pub(super) fn expand_block(prk: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
+    let mut mac = commit_mac(prk);
+    for part in parts {
+        mac.update(part);
+    }
+    mac.update(&[1]);
+    mac.finalize().into_bytes().into()
 }
 
 fn cipher(key: &[u8; 32]) -> Aes256GcmSiv {

@@ -27,6 +27,22 @@ use crate::v2::{
 
 use budget::FoldBudget;
 
+/// Why a labelling phase ended without its outcome.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FoldFailure {
+    /// The labelling credit or the caller's signal stopped the read.
+    Stopped(ReadStopped),
+    /// The labelling reached a state that its algorithm rules out. The message names the broken
+    /// invariant. The read has no result to return and does not stop as if on a budget.
+    Invariant(&'static str),
+}
+
+impl From<ReadStopped> for FoldFailure {
+    fn from(stopped: ReadStopped) -> Self {
+        Self::Stopped(stopped)
+    }
+}
+
 /// The frame types that the fold reads: the terms (1), the rows (2 to 5), and the commit, index and
 /// parity frames, which the fold does not read.
 const FOLDED_FRAME_TYPES: [u64; 10] = [1, 2, 3, 4, 5, 14, 15, 16, 17, 18];
@@ -89,13 +105,14 @@ impl Folds {
     /// # Errors
     ///
     /// Returns the [`ReadStopped`] of the first debit that the labelling credit cannot cover, or of
-    /// the caller's signal when it is observed.
+    /// the caller's signal when it is observed, and the broken invariant of a labelling that
+    /// reaches a state its algorithm rules out.
     pub(crate) fn own(
         &mut self,
         read: &mut WireRead<'_>,
         ordinal: usize,
         work: &mut WorkBudget<'_>,
-    ) -> Result<(), ReadStopped> {
+    ) -> Result<(), FoldFailure> {
         if !self.active || read.segments[ordinal].opener.state().1.is_none() {
             return Ok(());
         }
@@ -112,12 +129,13 @@ impl Folds {
     /// # Errors
     ///
     /// Returns the [`ReadStopped`] of the first debit that the labelling credit cannot cover, or of
-    /// the caller's signal when it is observed.
+    /// the caller's signal when it is observed, and the broken invariant of a labelling that
+    /// reaches a state its algorithm rules out.
     pub(crate) fn file(
         &mut self,
         read: &mut WireRead<'_>,
         work: &mut WorkBudget<'_>,
-    ) -> Result<(), ReadStopped> {
+    ) -> Result<(), FoldFailure> {
         if !self.active {
             return Ok(());
         }
@@ -152,7 +170,7 @@ fn label_own(
     ordinal: usize,
     budget: &mut FoldBudget,
     work: &mut WorkBudget<'_>,
-) -> Result<FoldOutcome, ReadStopped> {
+) -> Result<FoldOutcome, FoldFailure> {
     let projection = match fold_projection([(ordinal, &segments[ordinal])]) {
         Ok(projection) => projection,
         Err(error) => return Ok(FoldOutcome::NotFormed(error)),
@@ -166,7 +184,7 @@ fn label_file(
     segments: &[WireSegment<'_>],
     budget: &mut FoldBudget,
     work: &mut WorkBudget<'_>,
-) -> Result<FoldOutcome, ReadStopped> {
+) -> Result<FoldOutcome, FoldFailure> {
     let readable = segments
         .iter()
         .enumerate()
@@ -203,12 +221,12 @@ fn fold_projection<'w>(
 
 /// Label the input of one fold under `stage`. A width refusal of the input is the fold's refusal
 /// `Width`. Any other refusal of a well-formed fold, and any refusal of a metered run, is an
-/// invariant of the fold's construction and fails loudly.
+/// invariant of the fold's construction and is returned as [`FoldFailure::Invariant`].
 pub(super) fn label_input(
     input: Result<Input, LabellingRefusal>,
     work: &mut WorkBudget<'_>,
     stage: LabellingStage,
-) -> Result<Result<Labelling, FoldRefusal>, ReadStopped> {
+) -> Result<Result<Labelling, FoldRefusal>, FoldFailure> {
     let input = match input {
         Ok(input) => input,
         Err(LabellingRefusal::Width(
@@ -219,26 +237,20 @@ pub(super) fn label_input(
             | WidthQuantity::Units,
         )) => return Ok(Err(FoldRefusal::Width)),
         Err(LabellingRefusal::Input(_) | LabellingRefusal::Graph { .. }) => {
-            invariant("the fold lowers to a well-formed L1 input")
+            return Err(FoldFailure::Invariant(
+                "the fold lowers to a well-formed L1 input",
+            ))
         }
-        Err(LabellingRefusal::Limit(_)) => invariant("a metered run has no limit"),
+        Err(LabellingRefusal::Limit(_)) => {
+            return Err(FoldFailure::Invariant("a metered run has no limit"))
+        }
     };
     match label_metered(&input, work, stage, u64::MAX) {
         Ok(labelling) => Ok(Ok(labelling)),
-        Err(LabellingError::Stopped(stopped)) => Err(stopped),
-        Err(LabellingError::Refused(_)) => {
-            invariant("a metered run without a limit is not refused")
-        }
-        Err(LabellingError::Invariant(message)) => invariant(message),
+        Err(LabellingError::Stopped(stopped)) => Err(FoldFailure::Stopped(stopped)),
+        Err(LabellingError::Refused(_)) => Err(FoldFailure::Invariant(
+            "a metered run without a limit is not refused",
+        )),
+        Err(LabellingError::Invariant(message)) => Err(FoldFailure::Invariant(message)),
     }
-}
-
-/// Stop with the broken invariant named by `message`. A labelling that reaches a state the
-/// algorithm rules out has no result to return, so the read fails loudly rather than stopping.
-#[expect(
-    clippy::panic,
-    reason = "INVARIANT: the labelling reaches only the states its algorithm allows; a broken one is an engine bug that must not become a stop"
-)]
-fn invariant(message: &'static str) -> ! {
-    panic!("labelling invariant broken: {message}")
 }
