@@ -45,7 +45,7 @@ from gts.v2.read_result import (
     _admit_declaration,
     read_result,
 )
-from gts.v2.rollset import entries, member_outcome
+from gts.v2.rollset import catalogue_algorithm, entries, member_outcome
 from gts.v2.rows import QuadRow, encode_rows
 from gts.v2.terms import (
     IriTerm,
@@ -438,6 +438,7 @@ def _holder_entry(
     files = {f"{name}.member-{k}.bin": raw for k, raw in members.items()}
     files |= {f"{name}.member-{k}.rewritten.bin": raw for k, raw in rewritten.items()}
     files[f"{name}.foreign.bin"] = foreign
+    files[f"{name}.not-gts.bin"] = b"not a GTS file\n"
     stand = {k: f"{name}.member-{k}.bin" for k in members}
     rewrite = {k: f"{name}.member-{k}.rewritten.bin" for k in members}
     plans: list[tuple[str, str, dict[int, str | None], dict[int, str]]] = [
@@ -462,6 +463,13 @@ def _holder_entry(
             {1: "replaced", 2: "replaced", 3: "replaced"},
         ),
         (
+            "not-a-file",
+            "a file that is not a GTS file stands for entry 2 and has no bound "
+            "identity, so the entry is replaced, and the others are judged as they are",
+            {**stand, 2: f"{name}.not-gts.bin"},
+            {1: "complete", 2: "replaced", 3: "complete"},
+        ),
+        (
             "rewritten",
             "the member of entry 1 (content) is rewritten to canonical form: its "
             "content digest is the entry's and its bytes are not",
@@ -470,7 +478,8 @@ def _holder_entry(
         ),
     ]
     raw_catalogue = _graph(base, Header(registry_version=1, profile=ROLLSET_PROFILE))
-    table = entries(_read(raw_catalogue, _IMPLEMENTS))
+    parsed = _read(raw_catalogue, _IMPLEMENTS)
+    table, algorithm = entries(parsed), catalogue_algorithm(parsed)
     cases = []
     for label, note, standing, outcomes in plans:
         record = []
@@ -478,7 +487,11 @@ def _holder_entry(
             file = standing[entry.ordinal]
             raw = None if file is None else files.get(file, None)
             got = member_outcome(
-                entry, raw, _CAPACITY, registry_version=_REGISTRY_VERSION
+                entry,
+                raw,
+                _CAPACITY,
+                hash_algorithm=algorithm,
+                registry_version=_REGISTRY_VERSION,
             )
             if got != outcomes[entry.ordinal]:
                 raise SystemExit(
@@ -505,7 +518,7 @@ def _holder_entry(
             "holder procedure of PF-rollset 4 for each entry (a holder outcome, not a "
             "finding of a reader): the bound identity is the content digest for "
             "entry 1, the head for entry 2 and the digest of the whole bytes for "
-            "entry 3, each computed with blake3_256 of the header of the member",
+            "entry 3, each computed with blake3_256 of the header of the catalogue",
             cases,
         ),
         files,

@@ -4,7 +4,7 @@ This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPE
 
 ## What it holds
 
-One directory for each part that has vectors (`P1` to `P11`) and one for each of the six profile documents. The vectors of the
+One directory for each part that has vectors (`P1` to `P11`) and one for each of the seven profile documents. The vectors of the
 labelling text `L1` stand in `P3`. Each directory has an `INDEX.md` that lists its entries.
 
 To enumerate the entries, read every path ending in `.json` in `SHA256SUMS`, expanding any packed file as described below.

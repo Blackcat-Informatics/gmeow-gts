@@ -10,6 +10,6 @@
 | `rollset-check-5-content-digest` | built and matches | the passing catalogue with one change: member 1 binds content and states no contentDigest; exactly the finding of check 5 with count 1 (PF-rollset 3) |
 | `rollset-check-6-order-type` | built and matches | the passing catalogue with one change: orderMin of member 2 is an integer, not a time; exactly the finding of check 6 with count 1 (PF-rollset 3) |
 | `rollset-hidden-statement` | built and matches | the passing catalogue with a second head for member 2: when a suppress frame hides that statement the checks do not judge it and there is no finding, and without the frame the member fails check 2 (PF-rollset 3, the visible dataset) |
-| `rollset-holder` | built and matches | the member files of the catalogue of rollset-pass and the outcome of the holder procedure of PF-rollset 4 for each entry (a holder outcome, not a finding of a reader): the bound identity is the content digest for entry 1, the head for entry 2 and the digest of the whole bytes for entry 3, each computed with blake3_256 of the header of the member |
+| `rollset-holder` | built and matches | the member files of the catalogue of rollset-pass and the outcome of the holder procedure of PF-rollset 4 for each entry (a holder outcome, not a finding of a reader): the bound identity is the content digest for entry 1, the head for entry 2 and the digest of the whole bytes for entry 3, each computed with blake3_256 of the header of the catalogue |
 
 Totals: built and matches: 9; derived from the text: 0 (9 entries).

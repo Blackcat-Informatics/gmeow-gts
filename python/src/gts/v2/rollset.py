@@ -3,19 +3,24 @@
 """The holder procedure of PF-rollset section 4: member agreement.
 
 No reader runs this procedure and it adds no finding. A holder reads a catalogue that
-passes the six checks, takes its entries, and judges each member file against its
-entry.
+passes the six checks, takes its entries and the digest algorithm of its first segment,
+and judges each member file against its entry.
 """
 
 from dataclasses import dataclass
+from typing import Literal
 
 from blake3 import blake3
 
 from ._rollset_profile import ROLLSET_CHECKS, _Catalogue, violations
+from .access import Access
+from .budget import BudgetExhausted, ReadCancelled, WorkBudget
 from .content import ContentCapacity, ContentRead, _read_content_raising
 
 _BLAKE3_256 = 1
 _UINT, _OCTETS = 2, 5
+
+type Outcome = Literal["complete", "missing", "replaced", "rewritten"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +32,19 @@ class Entry:
     head: bytes
     file_digest: bytes
     content_digest: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
+class NoOutcome:
+    """A read that ended for the holder's own resources: it judges no file.
+
+    The holder reads the file again with more resources. `reason` is `budget` or
+    `cancelled` (P7 2.2), `capacity` when a count of the capacity refused or held a
+    part of the read, and `content_digest_absent` when an entry that binds `content`
+    meets a fold whose content digest is `absent`.
+    """
+
+    reason: Literal["budget", "cancelled", "capacity", "content_digest_absent"]
 
 
 def entries(read: ContentRead) -> tuple[Entry, ...]:
@@ -43,10 +61,8 @@ def entries(read: ContentRead) -> tuple[Entry, ...]:
     graph = _Catalogue(fold)
     found = []
     for member in graph.nodes_of("Member"):
-        ordinal, head = (
-            graph.one(member, "ordinal", _UINT),
-            graph.one(member, "head", _OCTETS),
-        )
+        ordinal = graph.one(member, "ordinal", _UINT)
+        head = graph.one(member, "head", _OCTETS)
         file_digest = graph.one(member, "fileDigest", _OCTETS)
         binds = graph.binds(member)
         assert isinstance(ordinal, int) and binds is not None
@@ -64,21 +80,31 @@ def entries(read: ContentRead) -> tuple[Entry, ...]:
     return tuple(sorted(found, key=lambda entry: entry.ordinal))
 
 
-def _identities(
-    member: bytes, capacity: ContentCapacity, registry_version: int
-) -> tuple[bytes, bytes | None, bytes]:
-    """Return the file digest, the content digest and the head of the last segment."""
-    read = _read_content_raising(
-        member, capacity, first_and_second=False, registry_version=registry_version
+def catalogue_algorithm(read: ContentRead) -> int:
+    """Return the `hash_algorithm` of the header of the catalogue's first segment.
+
+    Every digest of an entry is made with it (PF-rollset 2). Raise `ValueError` when
+    the catalogue has no readable first header.
+    """
+    header = _algorithm_of(read, 0)
+    if header is None:
+        raise ValueError("the catalogue has no readable first segment header")
+    return header
+
+
+def _algorithm_of(read: ContentRead, ordinal: int) -> int | None:
+    opener = read.wire.segments[ordinal].opener.value
+    found = getattr(opener, "header", None)
+    return None if found is None else found.hash_algorithm
+
+
+def _capacity_held(read: ContentRead) -> bool:
+    """Whether a count of the capacity refused or held a part of the read."""
+    return any(
+        finding.code == "exceeds_capacity"
+        or (finding.code == "labelling_refused" and finding.reason == "refusal_size")
+        for finding in read.findings
     )
-    opener = read.wire.segments[0].opener.value if read.wire.segments else None
-    header = getattr(opener, "header", None)
-    if header is None or header.hash_algorithm != _BLAKE3_256:
-        raise ValueError("the member has no segment of a supported hash algorithm")
-    head = read.wire.segments[-1].head
-    assert head is not None
-    digest = None if read.fold is None else read.fold.content_digest
-    return blake3(member).digest(), digest, head
 
 
 def member_outcome(
@@ -86,20 +112,55 @@ def member_outcome(
     member: bytes | None,
     capacity: ContentCapacity,
     *,
+    hash_algorithm: int,
     registry_version: int = 2,
-) -> str:
-    """Return `complete`, `missing`, `replaced` or `rewritten` for one entry.
+    budget: WorkBudget | None = None,
+) -> Outcome | NoOutcome:
+    """Return the outcome of one entry, or `NoOutcome` when the read gives none.
 
     `member` is the whole bytes of the file that stands for the entry, or `None` when
-    no file stands for it. An entry that binds `content` and whose member keeps the
-    content digest but not the whole bytes is `rewritten`; an entry that binds `head`
-    or `bytes` is never `rewritten`.
+    no file stands for it. The file is read with the access `whole`, and every digest
+    is made with `hash_algorithm`, that of the catalogue (PF-rollset 2 and 4). A file
+    that is not a file of generation 2 with a segment, or whose segments declare
+    another algorithm, has no bound identity and is `replaced`. An entry that binds
+    `content` whose member keeps the content digest but not the whole bytes is
+    `rewritten`; an entry that binds `head` or `bytes` is never `rewritten`.
+
+    Raise `ValueError` when `capacity` is not the access `whole`, or `hash_algorithm`
+    is not `blake3_256`, the only algorithm this engine implements.
     """
+    if capacity.access is not Access.WHOLE:
+        raise ValueError("a member is read with the access whole")
+    if hash_algorithm != _BLAKE3_256:
+        raise ValueError("only blake3_256 is implemented")
     if member is None:
         return "missing"
-    file_digest, content_digest, head = _identities(member, capacity, registry_version)
+    try:
+        read = _read_content_raising(
+            member,
+            capacity,
+            first_and_second=False,
+            registry_version=registry_version,
+            budget=budget,
+        )
+    except BudgetExhausted:
+        return NoOutcome("budget")
+    except ReadCancelled:
+        return NoOutcome("cancelled")
+    if _capacity_held(read):
+        return NoOutcome("capacity")
+    segments = read.wire.segments
+    algorithms = [_algorithm_of(read, ordinal) for ordinal in range(len(segments))]
+    declared = {found for found in algorithms if found is not None}
+    if declared != {hash_algorithm}:
+        return "replaced"
+    content = None if read.fold is None else read.fold.content_digest
+    if entry.binds == "content" and content is None:
+        return NoOutcome("content_digest_absent")
+    file_digest = blake3(member).digest()
+    head = segments[-1].head
     bound = {
-        "content": content_digest == entry.content_digest,
+        "content": content == entry.content_digest,
         "head": head == entry.head,
         "bytes": file_digest == entry.file_digest,
     }[entry.binds]

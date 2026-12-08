@@ -12,6 +12,7 @@ import cbor2
 import pytest
 
 from gts.v2.access import Access, UnsupportedReadCapability
+from gts.v2.budget import WorkBudget
 from gts.v2.content import ContentCapacity, _fold_content
 from gts.v2.findings import FINDING_CODES
 from gts.v2.read_result import (
@@ -20,7 +21,12 @@ from gts.v2.read_result import (
     _admit_declaration,
     read_result,
 )
-from gts.v2.rollset import entries, member_outcome
+from gts.v2.rollset import (
+    NoOutcome,
+    catalogue_algorithm,
+    entries,
+    member_outcome,
+)
 from gts.v2.typed_file import file_result
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -94,6 +100,7 @@ def test_the_holder_procedure_gives_the_recorded_outcome_for_each_entry() -> Non
         "complete",
         "missing",
         "replaced",
+        "not-a-file",
         "rewritten",
     ]
     for case, raw in cases:
@@ -101,6 +108,7 @@ def test_the_holder_procedure_gives_the_recorded_outcome_for_each_entry() -> Non
         declaration = _declaration(bytes.fromhex(case["read_result"]))
         read = gen._read(raw, declaration)
         table = entries(read)
+        algorithm = catalogue_algorithm(read)
         assert [entry.ordinal for entry in table] == [
             r["ordinal"] for r in case["holder"]
         ]
@@ -108,8 +116,14 @@ def test_the_holder_procedure_gives_the_recorded_outcome_for_each_entry() -> Non
             file = record["member_file"]
             member = None if file is None else (_DIRECTORY / file).read_bytes()
             assert (
-                member_outcome(entry, member, capacity, registry_version=1)
-                == (record["outcome"])
+                member_outcome(
+                    entry,
+                    member,
+                    capacity,
+                    hash_algorithm=algorithm,
+                    registry_version=1,
+                )
+                == record["outcome"]
             )
 
 
@@ -175,3 +189,71 @@ def test_the_finding_stands_in_the_last_segment_that_declares_the_profile() -> N
         for segment in file.segments
     ]
     assert standing == [[_VIOLATION], []]
+
+
+def _holder() -> tuple[tuple, int]:
+    read = gen._read((_DIRECTORY / "rollset-pass.bin").read_bytes(), gen._IMPLEMENTS)
+    return entries(read), catalogue_algorithm(read)
+
+
+def _member(ordinal: int) -> bytes:
+    return (_DIRECTORY / f"rollset-holder.member-{ordinal}.bin").read_bytes()
+
+
+def test_a_read_that_the_holders_capacity_refuses_gives_no_outcome() -> None:
+    table, algorithm = _holder()
+    small = ContentCapacity(labelled_lines=1)
+    # Entry 1 binds content, entry 2 the head: the count of lines refuses the labelling
+    # of an unchanged member, which is not a judgement of the file.
+    for entry in table[:2]:
+        got = member_outcome(
+            entry, _member(entry.ordinal), small, hash_algorithm=algorithm
+        )
+        assert got == NoOutcome("capacity")
+    assert member_outcome(
+        table[0], _member(1), ContentCapacity(), hash_algorithm=algorithm
+    ) == ("complete")
+
+
+def test_a_read_that_the_work_budget_or_the_caller_ends_gives_no_outcome() -> None:
+    table, algorithm = _holder()
+    budget = WorkBudget(0, 0)
+    assert member_outcome(
+        table[0], _member(1), ContentCapacity(), hash_algorithm=algorithm, budget=budget
+    ) == NoOutcome("budget")
+    cancelled = WorkBudget(1 << 40, 1 << 40, cancelled=lambda: True)
+    assert member_outcome(
+        table[0],
+        _member(1),
+        ContentCapacity(),
+        hash_algorithm=algorithm,
+        budget=cancelled,
+    ) == NoOutcome("cancelled")
+
+
+def test_a_file_without_a_bound_identity_is_replaced_and_never_raises() -> None:
+    table, algorithm = _holder()
+    other_hash = (
+        _ROOT / "vectors" / "v2" / "P1" / "header-hash-newer.bin"
+    ).read_bytes()
+    for member in (b"", b"not a GTS file", b"\xa1\x01\x02" * 8, other_hash):
+        for entry in table:
+            assert (
+                member_outcome(
+                    entry, member, ContentCapacity(), hash_algorithm=algorithm
+                )
+                == "replaced"
+            )
+
+
+def test_a_member_is_read_with_the_access_whole_and_the_catalogue_algorithm() -> None:
+    table, algorithm = _holder()
+    with pytest.raises(ValueError):
+        member_outcome(
+            table[0],
+            _member(1),
+            ContentCapacity(access=Access.FORWARD),
+            hash_algorithm=algorithm,
+        )
+    with pytest.raises(ValueError):
+        member_outcome(table[0], _member(1), ContentCapacity(), hash_algorithm=9)

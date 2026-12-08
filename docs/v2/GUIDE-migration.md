@@ -281,7 +281,7 @@ actor or time (`P3`, "The wire record"). A user writes them as annotations of th
 
 ### The profile spelling `ai-package`
 
-See "The profile" in section 4. The header holds no text. A user declares one of the six profiles when its checks are
+See "The profile" in section 4. The header holds no text. A user declares one of the seven profiles when its checks are
 wanted, or none, and carries the application contract as data: a manifest in RDF and an acceptance contract of the
 application.
 
@@ -290,7 +290,7 @@ application.
 Generation 1 replaces the payload by its digest in a literal. In generation 2 a literal is a literal: no reference is
 recognised by a spelling, nothing enters the blob set and no byte is recovered (`P3`, "Typed references: the `bindings`
 frame"). A user who needs the run to be reproducible stores the blob and binds the term to it. Otherwise the user declares an
-`external` blob and binds to it, so that the result says `external` (`P4`, "The blob set").
+`external` blob and binds to it, so that the result has the value `external` (`P4`, "The blob set").
 
 ## 7. Paths of a C interface
 

@@ -16,11 +16,13 @@ value to any enumeration of the core, uses no frame type of its own and changes 
 It depends on these parts, cited by part and section title:
 
 - `P1` (Model and wire): "Scope, dependencies and notation", "The header";
-- `P2` (Registry): "Identity, labelling, geometry, severity and profile enumerations" (the profile table), "The finding table"
-  and "The fields of a finding that are present";
-- `P3` (RDF content): "The term model", "Typed values", "The fold", "Metadata is RDF";
+- `P2` (Registry): "Identity, labelling, geometry, severity and profile enumerations" (the profile table), "The finding table",
+  "The fields of a finding that are present" and "Allocation, the record, withdrawal and retirement";
+- `P3` (RDF content): "The term model", "Typed values", "The fold", "The visible dataset and visibility", "The content digest",
+  "Metadata is RDF";
 - `P6` ("Coverage and authentication"), for the protection that the catalogue's own commits and signatures give;
-- `P7` (Canonical form and reading): section 6, "The profile mechanism", and "Where each finding stands, and in what order".
+- `P7` (Canonical form and reading): section 6, "The profile mechanism", "The fold of the whole file", "The closing phase of a
+  segment, and visibility", and "Where each finding stands, and in what order".
 
 External documents cited, by identifier, title and date:
 
@@ -34,15 +36,14 @@ The keywords MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174
 
 The profile is the value `7`, label `rollset`, of the profile table of `P2`. A reader that implements it runs the checks `1` to
 `6` of this document at PROFILE CHECKS (`P7`, section 6, item 2). A reader that does not implement it reads the file in full
-and reports the single finding `profile_not_checked` (`P7`, section 6, item 3).
+and reports `profile_not_checked` for each segment that declares the profile (`P7`, section 6, item 3, and `P7-31`).
 
 A check is one of a rule of presence, a rule of type, a rule of count, or a rule of equality of whole values (`P7-42`). No
 check opens another file, reads a blob of the fold as a file, or compares two ordering values. A catalogue therefore cannot
 direct a reader to a path, and no filename is part of the vocabulary.
 
 Agreement between an entry and the member file it names is not a profile check. It is an application procedure with named
-outcomes, stated in section 4 of this document and in the application guide (`GUIDE-applications`, "Replication: three
-identities, inventory and resume").
+outcomes, stated in section 4 of this document.
 
 ## 2. The vocabulary
 
@@ -63,17 +64,20 @@ node is an IRI or a blank node; the type of a node is stated by `(node, rdf:type
   - `rs:fileDigest`: an `octets`, the digest of the whole bytes of the member file;
   - `rs:entryCount`: a `uint`, the number of entries of the member as the application counts them; no check and no step of
     the procedure of section 4 judges its value;
-  - `rs:orderMin` and `rs:orderMax`: literals of the datatype `rs:orderDatatype` names, the least and the greatest value of
-    `rs:orderPredicate` in the member;
+  - `rs:orderMin` and `rs:orderMax`: literals, the least and the greatest value of `rs:orderPredicate` in the member, each of
+    the datatype that `rs:orderDatatype` names (check `6` judges the datatype; check `2` asks only for a literal);
   - `rs:binds`: the identity that the entry binds, one of the IRIs `rs:content`, `rs:head` or `rs:bytes`;
   - `rs:contentDigest`: an `octets`, the content digest of the member's fold, stated when `rs:binds` is `rs:content`.
 
 A `uint` or an `octets` here is a literal that has a pair in the VALUES of the fold (`P3`, "Typed values" and "The fold")
-whose typed value is of that kind. A literal stored as text has no such pair, and no check takes a value from a text
-(`P3-85`). Every digest of an entry is made with the `hash_algorithm` of the header of the member's first segment: `rs:head`
-and `rs:contentDigest` are the member's own head and content digest, and `rs:fileDigest` is the unkeyed hash function of
-that algorithm, with no key and no context (for `blake3_256`, the default hash mode of BLAKE3), applied to the whole bytes of
-the member file.
+whose typed value is of that kind. A literal that the fold holds only as text has no such pair, and no check takes a value
+from a text (`P3-85`).
+
+THE DIGEST ALGORITHM. Every digest of an entry is made with the `hash_algorithm` of the header of the catalogue's first
+segment, so the catalogue alone fixes it: `rs:head` and `rs:contentDigest` are the member's head and content digest under that
+algorithm, and `rs:fileDigest` is the unkeyed hash function of that algorithm, with no key and no context (for `blake3_256`, the
+default hash mode of BLAKE3), applied to the whole bytes of the member file. A member file whose segments declare another
+`hash_algorithm` has no identity under the catalogue's algorithm.
 
 `binds` names the identity that an entry is held to. An entry that binds `content` states `contentDigest`. An entry whose member
 has been rewritten to canonical form keeps its `contentDigest` and changes its `fileDigest`, so an entry states which identity it
@@ -119,15 +123,26 @@ The ordering of ranges across members is not one of these checks. A holder judge
 
 This section is a holder procedure. It adds no finding, no reason and no enumeration value to the core, and no reader runs it.
 
-A holder that verifies a member against its entry reads the member file and compares the identity that the entry binds. The
-procedure gives one outcome for each entry:
+A holder that verifies a member against its entry reads the member file with the access `whole` and compares the identity
+that the entry binds, computed under the catalogue's digest algorithm (section 2). The bound identity of a file is the digest
+of its whole bytes for `rs:bytes`, the head of its last segment for `rs:head`, and the content digest of its fold for
+`rs:content`. A file has no bound identity when it is not a file of generation `2` with at least one segment, or when its
+segments declare another `hash_algorithm`.
+
+Some reads end for the holder's own resources, which are its capacity, its work budget and its keys. Such a read gives no
+outcome, and the holder reads the file again with more resources: it is not a judgement of the file. It is a read that ends with
+`budget` or `cancelled` (`P7`, section 2.2), or one in which a count of the capacity refuses or holds a part of the read. For an
+entry that binds `content`, it is also a read whose fold has the content digest `absent` (`P3`, "The content digest"), which
+the holder cannot tell from a labelling that its capacity refused or an item that it lacked the key to open.
+
+Every other read gives one outcome for the entry:
 
 | outcome | condition |
 |---|---|
-| `complete` | the member file exists, the bound identity equals the entry's, and, when the entry binds `content`, `fileDigest` equals the digest of the whole bytes |
+| `complete` | a file stands for the entry, its bound identity equals the entry's, and, when the entry binds `content`, `fileDigest` equals the digest of the whole bytes |
 | `missing` | no file stands for the entry; the other entries are judged as they are |
-| `replaced` | a file stands for the entry and the bound identity differs |
-| `rewritten` | the entry binds `content`, the content digest equals `contentDigest`, and `fileDigest` differs from the digest of the whole bytes |
+| `replaced` | a file stands for the entry and it has no bound identity or its bound identity differs from the entry's |
+| `rewritten` | the entry binds `content`, the content digest of the file equals `contentDigest`, and `fileDigest` differs from the digest of the whole bytes |
 
 `missing` and `replaced` are different outcomes and call for different actions: a missing member is restored, and a replaced
 member is investigated. `rewritten` is not an error: the content is the same and the bytes are not. An entry that binds
