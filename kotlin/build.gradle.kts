@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 plugins {
-    kotlin("jvm") version "2.4.21"
+    kotlin("jvm") version "2.5.0"
     application
     id("io.gitlab.arturbosch.detekt") version "1.23.8"
 }
@@ -35,7 +35,7 @@ tasks.test {
 
 // P7 §4.4 fixes the encoder used by storage-verification vectors to libzstd 1.5.7 on x86-64.
 val referenceZstd = configurations.create("referenceZstd")
-dependencies.add(referenceZstd.name, "com.github.luben:zstd-jni:1.5.7-28")
+dependencies.add(referenceZstd.name, "com.github.luben:zstd-jni:1.6.0-1")
 
 val referenceProfileTest = tasks.register<Test>("referenceProfileTest") {
     maxHeapSize = "1536m"
