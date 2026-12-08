@@ -3,10 +3,12 @@
 """Build the vectors of a segment closed by a `structural_index` (P5-18c, P7 3.9).
 
 Two segments hold the same frames. One is closed by an `index`, the other by a
-`structural_index` at registry version 3. Each graph target of the query is read by
-range under the access `sparse`, and the whole segment is read under the access `whole`
-and `forward`. The vectors record the answers of both closings in one file, and the
-generator refuses to write when a structural answer differs from its index answer.
+`structural_index` at registry version 3. Each graph and unit target of the query is
+read by range under the access `sparse`, and the whole segment is read under the access
+`whole` and `forward`. The vectors record the answers of both closings in one file, and
+the generator refuses to write when a structural answer differs from its index answer.
+The structural segment is also recorded under a registry version 1 opener, where a
+sparse read stops at the index.
 
 The recorded `answer`, `ranges` and `charged` of every sparse case and the `read_result`
 of every whole and forward case come from the Python reader. `--check` compares the
@@ -31,9 +33,10 @@ import cbor2
 
 from gts.v2.access import Access
 from gts.v2.content import ContentCapacity, _read_content_raising
-from gts.v2.header import Header
+from gts.v2.header import Header, encode_header
 from gts.v2.index_claims import IndexStatistics
 from gts.v2.read_encoding import encode_file
+from gts.v2.rebuild import unit_digest
 from gts.v2.rows import QuadRow, encode_rows
 from gts.v2.sparse import Query, encode_answer, read_by_range
 from gts.v2.terms import IriTerm, encode_terms
@@ -56,15 +59,22 @@ _COUNTS = {
     "formed_bytes_per_read": 137438953472,
     "labelled_bytes_per_read": 137438953472,
 }
-# The graph targets of the query: the default graph, a named graph that holds rows and a
-# named graph that holds none.
-_TARGETS: tuple[tuple[str, str, str | None], ...] = (
+# The unit of the chunk frame that follows the rows.
+_UNIT = b"a unit that the structural index reaches by its digest"
+_UNIT_DIGEST = unit_digest(_UNIT)
+# The targets of the query: the default graph, a named graph that holds rows (its two
+# rows are the second frame), a named graph that holds none, the digest of the chunk
+# frame and a digest that no unit has.
+_TARGETS: tuple[tuple[str, str, str | bytes | None], ...] = (
     ("default", "graph", None),
-    ("named", "graph", "urn:0"),
-    ("absent", "graph", "urn:7"),
+    ("named", "graph", "urn:7"),
+    ("absent", "graph", "urn:0"),
+    ("unit", "unit", _UNIT_DIGEST),
+    ("unit-absent", "unit", bytes(32)),
 )
 _CLOSINGS = ("index", "structural")
 _BIN = {closing: f"{NAME}.{closing}.bin" for closing in _CLOSINGS}
+V1_BIN = f"{NAME}.v1-header.bin"
 
 
 def _capacity(access: Access) -> ContentCapacity:
@@ -79,6 +89,7 @@ def _segment(closing: str) -> bytes:
     writer.append(1, *encode_terms([IriTerm(b"urn:%d" % i) for i in range(8)]))
     writer.append(*encode_rows([QuadRow(1, 4, 2), QuadRow(1, 5, 2, 7)]))
     writer.append(*encode_rows([QuadRow(2, 4, 1, 7)]))
+    writer.append(8, [_UNIT_DIGEST], _UNIT)
     writer.commit()
     if closing == "index":
         # The content digest is the digest of the fold of the prefix, which the index
@@ -100,8 +111,10 @@ def _segment(closing: str) -> bytes:
     return writer.to_bytes(offsets=True, locator=True)
 
 
-def _sparse_case(label: str, file: str, raw: bytes, target: str | None) -> dict:
-    query = Query(len(raw), ("graph", target), False)
+def _sparse_case(
+    label: str, file: str, raw: bytes, kind: str, target: str | bytes | None
+) -> dict:
+    query = Query(len(raw), (kind, target), False)
     capacity = _capacity(Access.SPARSE)
     answer, holder = read_by_range(
         raw, query, capacity, registry_version=_REGISTRY_VERSION
@@ -112,7 +125,7 @@ def _sparse_case(label: str, file: str, raw: bytes, target: str | None) -> dict:
         "input_file": file,
         "query": {
             "segment_end": len(raw),
-            "target": ["graph", target],
+            "target": [kind, target.hex() if isinstance(target, bytes) else target],
             "suppression": False,
         },
         "capacity": {**_COUNTS, "access": "sparse"},
@@ -165,13 +178,30 @@ def _answers_agree(cases: list[dict]) -> None:
             raise SystemExit(f"sparse answers differ for the {name} target")
 
 
+def _v1_header_structural() -> bytes:
+    """Return the structural segment with its opener declaring registry version 1.
+
+    The encoder refuses frame type 21 under a version 1 header (P2 9b), so the file is
+    the version 3 segment with only its opener replaced; both openers have one length.
+    A reader at registry version 3 takes the segment's effective registry from its
+    header (P1 2.7) and must refuse the index under sparse access (P7 3.9, HEADER).
+    """
+    raw = _segment("structural")
+    opener_v3 = encode_header(Header(registry_version=_REGISTRY_VERSION))
+    opener_v1 = encode_header(Header(registry_version=1))
+    assert raw.startswith(opener_v3) and len(opener_v1) == len(opener_v3)
+    return opener_v1 + raw[len(opener_v3) :]
+
+
 def build() -> tuple[dict[Path, bytes], list[str]]:
     raws = {closing: _segment(closing) for closing in _CLOSINGS}
     cases: list[dict] = []
     for closing in _CLOSINGS:
         file = _BIN[closing]
-        for name, _, target in _TARGETS:
-            cases.append(_sparse_case(f"{closing}-{name}", file, raws[closing], target))
+        for name, kind, target in _TARGETS:
+            cases.append(
+                _sparse_case(f"{closing}-{name}", file, raws[closing], kind, target)
+            )
         for access in (Access.WHOLE, Access.FORWARD):
             cases.append(
                 _whole_case(
@@ -182,20 +212,24 @@ def build() -> tuple[dict[Path, bytes], list[str]]:
                 )
             )
     _answers_agree(cases)
+    v1 = _v1_header_structural()
+    cases.append(_sparse_case("structural-v1-header", V1_BIN, v1, "graph", "urn:7"))
     entry = {
         "name": NAME,
         "section": 'P7, "Reading by range"; P5-18c',
         "status": "built and matches",
         "note": (
             "a segment closed by a structural index and the same segment closed by an "
-            "index: each graph target reads by range with the same answer, and the "
-            "whole and forward reads are recorded for both closings"
+            "index: each graph and unit target reads by range with the same answer, "
+            "the whole and forward reads are recorded for both closings, and the "
+            "structural segment under a registry version 1 opener stops at the index"
         ),
         "cases": cases,
     }
     out: dict[Path, bytes] = {}
     for closing, raw in raws.items():
         out[P7 / _BIN[closing]] = raw
+    out[P7 / V1_BIN] = v1
     out[P7 / f"{NAME}.json"] = (
         json.dumps(entry, indent=1, ensure_ascii=False) + "\n"
     ).encode()
