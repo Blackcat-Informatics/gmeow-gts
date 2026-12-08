@@ -11,6 +11,7 @@ from .parity_write import _place_parity
 from .range import RangeAccumulator
 
 _INDEX = 15
+_STRUCTURAL_INDEX = 21
 
 
 class SegmentWriter:
@@ -29,7 +30,9 @@ class SegmentWriter:
         collect_index: bool = False,
         compress: bool = False,
     ) -> None:
-        encoded = encode_header(Header() if header is None else header)
+        header = Header() if header is None else header
+        self._registry_version = header.registry_version
+        encoded = encode_header(header)
         identifier = decode_header(encoded).identifier
         if identifier is None:
             raise ValueError("segment writer requires a supported hash algorithm")
@@ -48,14 +51,19 @@ class SegmentWriter:
 
     def _append(self, frame_type: int, content: list[object], payload: bytes) -> bytes:
         encoded, identifier = _encode_frame(
-            self._head, frame_type, content, payload, compressor=self._compressor
+            self._head,
+            frame_type,
+            content,
+            payload,
+            compressor=self._compressor,
+            registry_version=self._registry_version,
         )
         if frame_type != _PARITY:
             if self._index_claims is not None:
                 self._index_claims.add(frame_type, content, payload)
             self._range.append(identifier)
             self._head = identifier
-        if frame_type == _INDEX:
+        if frame_type in (_INDEX, _STRUCTURAL_INDEX):
             self._last_index = len(self._items)
         self._items.append(encoded)
         return identifier
@@ -81,6 +89,16 @@ class SegmentWriter:
         root = self._range.root()
         payload = self._index_claims.payload(statistics, root.digest, content_digest)
         return self._append(_INDEX, [root.count - 1, self._head], payload)
+
+    def append_structural_index(self) -> bytes:
+        """Append a registry version 3 structural index for this prefix (P5 4.1a)."""
+        if self._registry_version != 3:
+            raise ValueError("a structural index needs a registry version 3 header")
+        if self._index_claims is None:
+            raise ValueError("set collect_index when constructing the segment writer")
+        root = self._range.root()
+        payload = self._index_claims.structural_payload(root.digest)
+        return self._append(_STRUCTURAL_INDEX, [root.count - 1, self._head], payload)
 
     def to_bytes(
         self, *, offsets: bool = False, locator: bool = False, parity: bool = False

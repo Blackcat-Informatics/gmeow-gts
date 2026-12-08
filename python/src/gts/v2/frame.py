@@ -23,7 +23,8 @@ _LAST_FRAME_TYPE = 16
 # The last frame type of registry version 2 (P8 3.1), which this reader implements.
 _SEALED = 18
 _REGISTRY_2_LAST_FRAME_TYPE = _SEALED
-_REGISTRY_3_LAST_FRAME_TYPE = 20
+_REGISTRY_3_LAST_FRAME_TYPE = 21
+_STRUCTURAL_INDEX = 21
 _CHUNK = 8
 _EXTERNAL = 12
 _COMMIT = 14
@@ -155,6 +156,11 @@ def _registry_code(
 def _content(decoder: _Decoder, frame_type: int) -> None:
     # P1 §3.2 checks the shape here and leaves values to the part that owns
     # the type.
+    if frame_type == _STRUCTURAL_INDEX:
+        decoder.record(2)
+        decoder.uint()
+        decoder.bytes(32)
+        return
     if not 1 <= frame_type <= _LAST_FRAME_TYPE:
         decoder.closed_item()
         return
@@ -473,9 +479,13 @@ def _encode_frame(
     payload: bytes,
     *,
     compressor: ZstdCompressor | None = None,
+    registry_version: int = 1,
 ) -> tuple[bytes, bytes]:
-    if type(frame_type) is not int or not 1 <= frame_type <= _LAST_FRAME_TYPE:
-        raise ValueError("frame type must be assigned in registry version 1")
+    if (
+        type(frame_type) is not int
+        or not 1 <= frame_type <= _REGISTRY_3_LAST_FRAME_TYPE
+    ):
+        raise ValueError("frame type must be assigned in registry version 3")
     if not isinstance(payload, bytes):
         raise TypeError("frame payload must be bytes")
 
@@ -509,5 +519,5 @@ def _encode_frame(
         + cbor2.dumps(identifier)
         + b"\x80"
     )
-    decode_frame(encoded)
+    decode_frame(encoded, registry_version=registry_version)
     return encoded, identifier

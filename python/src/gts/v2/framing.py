@@ -14,7 +14,7 @@ NESTING_LIMIT = 1024
 
 # The frame types whose decoded payload is a CBOR root of its own (P1 6.3a): the
 # `terms` to `suppress` frames, `recipe`, `value`, `pack` and `index`.
-CBOR_PAYLOAD_TYPES = frozenset((1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15))
+CBOR_PAYLOAD_TYPES = frozenset((1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15, 21))
 
 # Positive stack entries count outstanding children of a definite item.
 # Negative entries describe the current position inside an indefinite item.
