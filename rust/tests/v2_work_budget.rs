@@ -152,8 +152,9 @@ fn declared(case: &Value, key: &str) -> u64 {
         .unwrap_or_else(|| panic!("the case declares {key}"))
 }
 
-fn capacity(case: &Value) -> ReadCapacity {
+fn capacity(case: &Value, access: ReadAccess) -> ReadCapacity {
     ReadCapacity {
+        access,
         stored_bytes_per_frame: declared(case, "stored_bytes_per_frame"),
         decoded_bytes_per_frame: declared(case, "decoded_bytes_per_frame"),
         decoded_bytes_per_read: declared(case, "decoded_bytes_per_read"),
@@ -246,31 +247,35 @@ fn read_case(
         },
     };
     let cryptographic_units = declared(case, "cryptographic_units");
-    let read =
-        match read_wire_with_inputs(&raw, capacity(case), &inputs, cryptographic_units, signal) {
-            Ok(read) => read,
-            Err(stop) => {
-                return Read {
-                    stopped: Some(stop.read_stopped()),
-                    result: Err(ResultError::Unsupported(
-                        "a read that ended with read_stopped",
-                    )),
-                }
+    let read = match read_wire_with_inputs(
+        &raw,
+        capacity(case, access),
+        &inputs,
+        cryptographic_units,
+        signal,
+    ) {
+        Ok(read) => read,
+        Err(stop) => {
+            return Read {
+                stopped: Some(stop.read_stopped()),
+                result: Err(ResultError::Unsupported(
+                    "a read that ended with read_stopped",
+                )),
             }
-        };
+        }
+    };
     check_sealed_outcomes(name, case, &read);
     let result = match case["read_result"].as_str() {
         Some(recorded) => encode_read_result(
             &read,
             &recorded_claim(&bytes(recorded)),
             &ResultCapacity {
-                read: capacity(case),
+                read: capacity(case, access),
                 cryptographic_units,
                 rebuilt_bytes_per_read: declared(case, "rebuilt_bytes_per_read"),
                 formed_bytes_per_read: declared(case, "formed_bytes_per_read"),
             },
             &inputs,
-            access,
         ),
         None => Err(ResultError::Unsupported("a case that records no result")),
     };
@@ -898,14 +903,6 @@ const FORWARD_UNJUDGED: &[&str] = &[
     "PF-stream/stream-stream-read",
 ];
 
-/// The vectors with a forward case whose recorded stop differs from the stop of the read: the
-/// stream vectors for a healed frame's second verification and for a recovered segment's opening
-/// (P7 2.2 and 3.8), whose charges the whole read does not yet match.
-const FORWARD_DIVERGING: &[&str] = &[
-    "P7/stream-pending-signature-budget",
-    "P7/stream-recovered-segment-budget",
-];
-
 /// INVARIANT: a read with the access `forward` of the whole input gives the recorded `read_result`
 /// of the stream point whose end is declared at the end of the input (P7 3.7 and 3.8), for every
 /// case whose read the encoder judges.
@@ -915,8 +912,8 @@ fn every_forward_vector_reads_as_recorded_or_is_a_named_gap() {
         &forward_vectors(),
         Known {
             unjudged: FORWARD_UNJUDGED,
-            diverging: FORWARD_DIVERGING,
             forward: true,
+            ..Known::default()
         },
     );
 }

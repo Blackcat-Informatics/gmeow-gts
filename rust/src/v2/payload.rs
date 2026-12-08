@@ -17,6 +17,19 @@ use super::{
     Decoder, HeaderError,
 };
 
+/// How a read obtains its bytes, which selects the steps and the debits it makes (P7 3.7 and 2.2)
+/// and is the `access` of the capacity that its result records.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ReadAccess {
+    /// Every step of P7 3.1 to 3.6 runs.
+    #[default]
+    Whole,
+    /// The steps of the table STEPS BY ACCESS for `forward` run: no fold is formed and no
+    /// `content_digest` is given, and a signature that healing gives a new subject is verified
+    /// again on that subject (P7 3.8).
+    Forward,
+}
+
 /// The byte, item and labelling limits that bound one read, and the registry version the reader
 /// declares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,6 +46,8 @@ pub struct ReadCapacity {
     /// depth at 1024 in the wire framing and in each decoded payload (P1 6.3a); an earlier
     /// version applies no bound.
     pub registry_version: u64,
+    /// The access of the read.
+    pub access: ReadAccess,
     /// The labelling credit of the work budget (P7 section 2.2): each L1 run of a fold debits it.
     /// The cryptographic credit is an argument of the reading function.
     pub labelling_units: u64,
@@ -50,6 +65,7 @@ impl Default for ReadCapacity {
             decoded_bytes_per_read: 1 << 36,
             items_per_read: 1 << 26,
             registry_version: 1,
+            access: ReadAccess::Whole,
             labelling_units: u64::MAX,
             labelled_lines: 1 << 26,
             labelled_bytes_per_read: 1 << 37,

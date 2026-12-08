@@ -35,7 +35,9 @@ pub use super::{
     durability::{ClosingFinding, CommitCheck, CommitReadError, CommitReport, UncommittedTail},
     framing::{FramingFailure, FramingReason},
     index::{IndexCheck, IndexOutcome, IndexWireClaims},
-    payload::{PayloadCheck, PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity},
+    payload::{
+        PayloadCheck, PayloadDamage, PayloadRefusal, PayloadState, ReadAccess, ReadCapacity,
+    },
 };
 
 pub use super::parity::Judgement;
@@ -461,6 +463,22 @@ impl<'a> WireSegment<'a> {
                 continue;
             };
             if u64::try_from(size).is_ok_and(|size| size <= capacity.stored_bytes_per_frame) {
+                if capacity.access == ReadAccess::Forward && frame.link.state == LinkState::Healed {
+                    // A forward read verifies a pending signature on the stored identifier while
+                    // the link is broken, and again on the computed identifier once the link heals:
+                    // a changed subject is a new subject with its own debit (P7 3.8).
+                    let stored = match &frame.envelope {
+                        Ok(envelope) => Some(*envelope.identifier),
+                        Err(_) => field_offsets(&data[..item.end], item.offset)
+                            .ok()
+                            .and_then(|offsets| stored_identifier(data, offsets[8])),
+                    };
+                    if let Some(stored) = stored.filter(|stored| *stored != identifier) {
+                        for signature in &records {
+                            verify_signature(signature, h0, &stored, verifier)?;
+                        }
+                    }
+                }
                 frame.signatures = records
                     .iter()
                     .map(|signature| verify_signature(signature, h0, &identifier, verifier))

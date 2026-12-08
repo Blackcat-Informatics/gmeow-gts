@@ -14,7 +14,7 @@ use std::{
 
 use gmeow_gts::v2::{
     file_result::ResultCapacity,
-    reader::ReadCapacity,
+    reader::{ReadAccess, ReadCapacity},
     sparse::{read_by_range, ItemValue, Query, QueryTarget, RecordedBytes},
 };
 use serde_json::Value;
@@ -60,6 +60,7 @@ fn capacity(case: &Value) -> ResultCapacity {
             decoded_bytes_per_read: declared(case, "decoded_bytes_per_read"),
             items_per_read: declared(case, "items_per_read"),
             registry_version: 2,
+            access: ReadAccess::Whole,
             labelling_units: declared(case, "labelling_units"),
             labelled_lines: declared(case, "labelled_lines"),
             labelled_bytes_per_read: declared(case, "labelled_bytes_per_read"),

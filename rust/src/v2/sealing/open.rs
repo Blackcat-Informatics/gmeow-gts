@@ -37,7 +37,7 @@ use crate::v2::{
     budget::{primitive_charge, ReadStopped, Stage, WorkBudget},
     frame::{Frame, Storage},
     payload::{PayloadBudget, PayloadState},
-    reader::{LinkState, Opener, WireFrame, WireSegment},
+    reader::{LinkState, WireFrame, WireSegment},
 };
 
 /// The frame type `keys` (P8 3.1).
@@ -658,15 +658,13 @@ pub(in crate::v2) fn open_segment(
     opening: &mut Opening<'_, '_>,
     segment: &mut WireSegment<'_>,
 ) -> Result<(), ReadStopped> {
-    let Opener::Header(Ok(decoded)) = &segment.opener else {
+    // A segment that a resync recovers opens under its resync opener as under a header (P7 3.8).
+    let (registry, Some(h0)) = segment.opener.state() else {
         return Ok(());
     };
-    let (Some(h0), true) = (
-        decoded.identifier,
-        decoded.header.registry_version >= SEALING_REGISTRY,
-    ) else {
+    if registry < SEALING_REGISTRY {
         return Ok(());
-    };
+    }
     let mut state = SegmentState {
         h0,
         table: Vec::new(),

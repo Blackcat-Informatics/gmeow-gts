@@ -61,16 +61,7 @@ pub struct Claim {
     pub profiles: Vec<(u64, u64)>,
 }
 
-/// How a read obtains its bytes, which selects the steps it runs (P7 3.7) and is the `access` of the
-/// capacity that its result records.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReadAccess {
-    /// Every step of P7 3.1 to 3.6 runs.
-    Whole,
-    /// The steps of the table STEPS BY ACCESS for `forward` run: no fold is formed and no
-    /// `content_digest` is given.
-    Forward,
-}
+pub use super::reader::ReadAccess;
 
 impl ReadAccess {
     fn code(self) -> u64 {
@@ -816,8 +807,8 @@ pub fn encode_read_result(
     claim: &Claim,
     capacity_record: &ResultCapacity,
     keys: &KeyInputs<'_>,
-    access: ReadAccess,
 ) -> Result<Vec<u8>, ResultError> {
+    let access = capacity_record.read.access;
     if read.sealing_refused.is_some() {
         return Err(ResultError::Unsupported(
             "a sealing input that is refused, which is no read result",
