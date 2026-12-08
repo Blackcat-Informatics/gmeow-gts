@@ -70,7 +70,7 @@ A gap in the ordinals is a catalogue violation (check 3). A catalogue never stat
   - a catalogue with a gap in the ordinals, a wrong predecessor, a missing `contentDigest` for a `content` entry, and a mistyped `orderMin`, each failing its check;
   - a member set with one member absent from disk, one replaced by another file, and one rewritten to canonical form, with the three outcomes of the procedure.
 - Specification change together with the vectors: the profile document, the `P2` row, the `ietf/` standards-review entry, the translations under `docs/i18n/` and `docs/documentation-roster.json`.
-- Engines: each engine runs the six checks against the vectors. The member-agreement procedure is a holder API and is implemented by a consumer such as PurRDF, not by every reader.
+- Engines: the Python engine implements profile `7` and runs its six checks against the vectors; it is the executable validator of the profile. Go and Kotlin implement profiles `1` to `6` and refuse a profile `7` read. Rust, TypeScript and Smalltalk have no profile reader and do not read profile `7`. No open issue holds a profile `7` reader for any of these engines. The member-agreement procedure is a holder API and is implemented by a consumer such as PurRDF, not by every reader.
 
 ## Security and privacy
 
