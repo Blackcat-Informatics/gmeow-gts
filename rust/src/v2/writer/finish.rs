@@ -9,19 +9,14 @@ use ciborium::value::Value;
 
 use super::{parity, Digest, SegmentWriter};
 use crate::{
-    v2::{
-        frame::{decode_frame, FrameError},
-        REGISTRY_VERSION,
-    },
+    v2::frame::{decode_written_frame, is_closing_index, FrameError},
     wire,
 };
-
-const INDEX: u64 = 15;
 
 /// A buffered segment that cannot be closed with generated parity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SegmentFinishError {
-    /// The segment has no closing index.
+    /// The segment has no closing index frame.
     MissingClosingIndex,
     /// The segment already holds a parity frame.
     ExistingParity {
@@ -36,7 +31,7 @@ impl fmt::Display for SegmentFinishError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingClosingIndex => {
-                formatter.write_str("the segment must end with an index frame")
+                formatter.write_str("the segment must end with an index or structural index frame")
             }
             Self::ExistingParity { offset } => {
                 write!(
@@ -65,14 +60,15 @@ impl From<FrameError> for SegmentFinishError {
 }
 
 impl SegmentWriter {
-    /// Close a segment whose final frame is the caller's index.
+    /// Close a segment whose final frame is the caller's index or structural index.
     ///
     /// Add parity after each frame that reaches the end of a span, including
     /// the final span at the closing index. Append the offsets item and the
     /// locator over the resulting stored bytes. The opener and ordinary
     /// frames retain their bytes and identifiers.
     ///
-    /// The caller supplies the index's content and payload when appending it.
+    /// The caller supplies the index's content and payload when appending it, or appends it
+    /// with [`SegmentWriter::append_index`] or [`SegmentWriter::append_structural_index`].
     /// This method consumes the buffered segment and requires that it holds
     /// no previously emitted parity.
     ///
@@ -92,13 +88,14 @@ impl SegmentWriter {
         let mut offset = self.header_len;
         let mut index = None;
         while offset < self.bytes.len() {
-            let frame = decode_frame(&self.bytes, offset, REGISTRY_VERSION)?;
+            let frame = decode_written_frame(&self.bytes, offset, self.registry_version)?;
             if frame.transparent {
                 return Err(SegmentFinishError::ExistingParity { offset });
             }
 
             let end = frame.next_offset;
-            index = (frame.frame_type == INDEX).then_some(output.bytes.len());
+            index = is_closing_index(Some(frame.frame_type), self.registry_version)
+                .then_some(output.bytes.len());
             output.push(&self.bytes[offset..end]);
             while end - span_start >= parity::SPAN_BYTES {
                 let span_end = span_start + parity::SPAN_BYTES;

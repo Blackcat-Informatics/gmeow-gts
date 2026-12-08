@@ -5,7 +5,10 @@
 //! "Shallow findings"). The walks read no state of the file and change nothing: they are judges of
 //! the grammar of one decoded payload.
 
-use super::{HeaderError, MalformedReason};
+use super::{
+    frame::{holds_structural_index, last_frame_type, STRUCTURAL_INDEX},
+    HeaderError, MalformedReason,
+};
 
 const BINDINGS: u64 = 6;
 const SUPPRESSION: u64 = 7;
@@ -16,8 +19,6 @@ const RECIPE: u64 = 10;
 const VALUE: u64 = 11;
 const PACK: u64 = 13;
 const INDEX: u64 = 15;
-/// The last registered frame type.
-const LAST_FRAME_TYPE: u64 = 16;
 const OLDEST_SECOND: i128 = -62_135_596_800;
 const LATEST_SECOND: i128 = 253_402_300_799;
 const MAX_NANOSECOND: u64 = 999_999_999;
@@ -70,7 +71,8 @@ pub(super) fn typed_failure(
         ROWS..=EMPTY_GRAPHS => walk.rows(frame_type),
         RECIPE | VALUE => walk.entries(),
         PACK => walk.pack(),
-        INDEX => walk.index(),
+        INDEX => walk.index(false),
+        STRUCTURAL_INDEX if holds_structural_index(registry, reader) => walk.index(true),
         _ => return None,
     };
     match walked {
@@ -97,10 +99,10 @@ struct RecordWalk<'a> {
 }
 
 /// Registry versions for `keys`, `sealed`, `snapshot` and `certification` (P2).
-const fn frame_type_since(code: u64) -> u64 {
+pub(super) const fn frame_type_since(code: u64) -> u64 {
     match code {
         17 | 18 => 2,
-        19 | 20 => 3,
+        19..=21 => 3,
         _ => 0,
     }
 }
@@ -111,7 +113,11 @@ const fn frame_type_since(code: u64) -> u64 {
 /// and neither does a code that the segment's own version registers and the grammar does not read
 /// (`None`). Otherwise the code is `forbidden_combination` when a later version that the reader
 /// implements registers it, and `unregistered_value` when none does.
-const fn unknown_code(segment: u64, reader: u64, introduced: u64) -> Option<MalformedReason> {
+pub(super) const fn unknown_code(
+    segment: u64,
+    reader: u64,
+    introduced: u64,
+) -> Option<MalformedReason> {
     if segment > reader || (introduced != 0 && introduced <= segment) {
         None
     } else if introduced != 0 && introduced <= reader {
@@ -406,9 +412,13 @@ impl RecordWalk<'_> {
         Ok(())
     }
 
-    /// A frame type code, which is registered up to the last frame type.
+    /// A frame type code, which is registered up to the last frame type of the registry version
+    /// that the reader holds for the segment (P2-57).
     fn frame_type(&mut self) -> Result<u64, WalkStop> {
-        self.code_since(LAST_FRAME_TYPE, frame_type_since)
+        self.code_since(
+            last_frame_type(self.registry.min(self.reader)),
+            frame_type_since,
+        )
     }
 
     /// An optional field: an array of one field with the code 1, or of two with the code 2 and
@@ -653,9 +663,10 @@ impl RecordWalk<'_> {
         self.byte_string(None)
     }
 
-    /// The payload of an index frame (P5 section 4).
-    fn index(&mut self) -> Result<(), WalkStop> {
-        self.record(6)?;
+    /// The payload of an index frame (P5 section 4), or of a structural index, which states no
+    /// `statistics` and no `content_digest` (P5 4.1a).
+    fn index(&mut self, structural: bool) -> Result<(), WalkStop> {
+        self.record(if structural { 4 } else { 6 })?;
         self.each(|walk| {
             walk.record(2)?;
             walk.frame_type()?;
@@ -673,17 +684,21 @@ impl RecordWalk<'_> {
                 Ok(())
             })
         })?;
-        self.record(4)?;
-        for _ in 0..3 {
-            self.uint()?;
+        if !structural {
+            self.record(4)?;
+            for _ in 0..3 {
+                self.uint()?;
+            }
+            self.each(|walk| {
+                walk.record(2)?;
+                walk.uint()?;
+                walk.uint().map(|_| ())
+            })?;
         }
-        self.each(|walk| {
-            walk.record(2)?;
-            walk.uint()?;
-            walk.uint().map(|_| ())
-        })?;
         self.byte_string(Some(32))?;
-        self.optional(|walk| walk.byte_string(Some(32)))?;
+        if !structural {
+            self.optional(|walk| walk.byte_string(Some(32)))?;
+        }
         self.each(|walk| {
             walk.record(3)?;
             walk.byte_string(Some(32))?;

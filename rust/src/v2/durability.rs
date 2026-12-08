@@ -4,7 +4,7 @@
 //! Closing-item claims and committed prefixes (P1 §§2.5–2.6, P5 §§1–2).
 
 use super::{
-    frame::{COMMIT, INDEX},
+    frame::{is_closing_index, COMMIT},
     index::{index_bytes, IndexCheck, IndexPrefix},
     range::{decode_claim, Digest, Range, RangeFull},
     reader::{ItemKind, LinkState, WireFrame, WireItem},
@@ -82,6 +82,7 @@ pub(super) fn check_closing(
     data: &[u8],
     items: &[WireItem],
     frames: &[WireFrame<'_>],
+    known: u64,
 ) -> Vec<ClosingFinding> {
     let mut findings = Vec::new();
     let mut offsets_seen = false;
@@ -89,7 +90,11 @@ pub(super) fn check_closing(
     let last_index = items
         .last()
         .filter(|item| item.kind == ItemKind::Locator)
-        .and_then(|_| frames.iter().rfind(|frame| frame.frame_type == Some(INDEX)))
+        .and_then(|_| {
+            frames
+                .iter()
+                .rfind(|frame| is_closing_index(frame.frame_type, known))
+        })
         .and_then(|frame| items.get(frame.position))
         .map(|item| item.offset as u64);
     for (position, &item) in items.iter().enumerate() {
@@ -164,7 +169,8 @@ pub struct CommitCheck {
     pub valid: bool,
 }
 
-/// Ordinary frames after the last valid commit, excluding index frames.
+/// Ordinary frames after the last valid commit, excluding index frames and, from registry
+/// version 3, structural index frames.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UncommittedTail {
     /// The position where the uncommitted tail begins.
@@ -206,12 +212,16 @@ fn commit_content<'a>(frame: &WireFrame<'a>, stored_limit: u64) -> Option<&'a [u
         .then_some(frame.content)
 }
 
+/// Check the commits and index frames of a segment declared at `registry` and read at the
+/// registry version `reader` that the reader implements, which holds the lower of the two for it.
 pub(super) fn check_prefixes(
     opener: &Digest,
     frames: &[WireFrame<'_>],
     stored_limit: u64,
     registry: u64,
+    reader: u64,
 ) -> Result<(CommitReport, Vec<IndexCheck>), CommitReadError> {
+    let known = registry.min(reader);
     let mut report = CommitReport::default();
     let mut indexes = Vec::new();
     let last_commit = frames
@@ -219,10 +229,10 @@ pub(super) fn check_prefixes(
         .rposition(|frame| commit_content(frame, stored_limit).is_some());
     let last_index = frames
         .iter()
-        .rposition(|frame| index_bytes(frame).is_some());
+        .rposition(|frame| index_bytes(frame, known).is_some());
     // The same range covers both kinds of claim. Frames after them need no leaf.
     let last_claim = last_commit.max(last_index);
-    let mut prefix = last_index.map(|_| IndexPrefix::new(registry, *opener));
+    let mut prefix = last_index.map(|_| IndexPrefix::new(registry, reader, *opener));
     let mut range = Range::new(opener);
     for (index, frame) in frames.iter().enumerate() {
         let position = frame.position;
@@ -247,7 +257,7 @@ pub(super) fn check_prefixes(
             }
         }
         if let Some(prefix) = &mut prefix {
-            if let Some(index) = index_bytes(frame) {
+            if let Some(index) = index_bytes(frame, known) {
                 let check = prefix
                     .check(position, &index, &range)
                     .map_err(|error| CommitReadError::Content { position, error })?;
@@ -263,7 +273,9 @@ pub(super) fn check_prefixes(
                     .append(&identifier)
                     .map_err(|RangeFull| CommitReadError::RangeFull)?;
             }
-            if frame.frame_type != Some(INDEX) && report.last_valid_position != Some(position) {
+            if !is_closing_index(frame.frame_type, known)
+                && report.last_valid_position != Some(position)
+            {
                 report
                     .uncommitted_tail
                     .get_or_insert(UncommittedTail { position, count: 0 })

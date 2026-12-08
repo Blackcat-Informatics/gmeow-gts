@@ -440,34 +440,219 @@ fn a_commit_needs_a_link_even_when_both_claims_hold() {
     );
 }
 
+/// INVARIANT: each claim of a checked index is compared on its own at the index (P5 4.3): a false
+/// `graph_directory` or a false `pack_members` is reported by its own field, and no true claim is
+/// reported as false.
 #[test]
 fn index_wire_claims_are_checked_independently_at_each_index() {
-    for (name, head_matches, root_matches, type_runs_match) in [
-        ("index-each-claim.head.bin", false, true, true),
-        ("index-each-claim.range_root.bin", true, false, true),
-        ("index-each-claim.type_runs.bin", true, true, false),
+    let claims = |head_matches, root_matches, type_runs_match, directory, members| {
+        IndexOutcome::Checked(IndexWireClaims {
+            head_matches,
+            root_matches,
+            type_runs_match,
+            graph_directory_matches: Some(directory),
+            pack_members_match: Some(members),
+        })
+    };
+    for (name, expected) in [
+        (
+            "index-each-claim.head.bin",
+            claims(false, true, true, true, true),
+        ),
+        (
+            "index-each-claim.range_root.bin",
+            claims(true, false, true, true, true),
+        ),
+        (
+            "index-each-claim.type_runs.bin",
+            claims(true, true, false, true, true),
+        ),
+        (
+            "index-each-claim.graph_directory.bin",
+            claims(true, true, true, false, true),
+        ),
+        (
+            "index-each-claim.pack_members.bin",
+            claims(true, true, true, true, false),
+        ),
         (
             "index-not-last.structural-claim-false.bin",
-            false,
-            true,
-            true,
+            claims(false, true, true, true, true),
         ),
-        ("index-nonterminal-claims.bin", true, true, true),
-        ("index-not-last.digest-claims-false.bin", true, true, true),
+        (
+            "index-nonterminal-claims.bin",
+            claims(true, true, true, true, true),
+        ),
+        (
+            "index-not-last.digest-claims-false.bin",
+            claims(true, true, true, true, true),
+        ),
     ] {
         let data = vector_in("P5", name);
         let read = read_wire(&data, ReadCapacity::default());
         let [index] = read.segments[0].indexes.as_slice() else {
             panic!("{name}: expected one checked index");
         };
+        assert_eq!(index.outcome, expected, "{name}");
+    }
+}
+
+/// INVARIANT: a structural index states the claims of an index that need no fold, and a reader of
+/// registry version 3 checks each by the rules of an index (P5 4.1a, P5-18b). The closing index is
+/// no uncommitted tail and the locator names it (P5 4.2, P5-20).
+#[test]
+fn a_structural_index_is_checked_by_the_claims_of_an_index() {
+    for (part, name, expected) in [
+        ("P5", "structural-index-claims-hold.bin", (true, true, true)),
+        (
+            "P5",
+            "structural-index-claims-false.head.bin",
+            (false, true, true),
+        ),
+        (
+            "P5",
+            "structural-index-claims-false.type-runs.bin",
+            (true, true, false),
+        ),
+        (
+            "P5",
+            "structural-index-claims-false.range-root.bin",
+            (true, false, true),
+        ),
+        // The same segment closed by either index gives the same wire result (P5-19).
+        (
+            "P7",
+            "idx-structural-index.structural.bin",
+            (true, true, true),
+        ),
+        ("P7", "idx-structural-index.index.bin", (true, true, true)),
+    ] {
+        let data = vector_in(part, name);
+        let read = read_wire(
+            &data,
+            ReadCapacity {
+                registry_version: 3,
+                ..ReadCapacity::default()
+            },
+        );
+        let segment = &read.segments[0];
+        let [index] = segment.indexes.as_slice() else {
+            panic!("{name}: expected one checked index");
+        };
+        let (head_matches, root_matches, type_runs_match) = expected;
         assert_eq!(
             index.outcome,
             IndexOutcome::Checked(IndexWireClaims {
                 head_matches,
                 root_matches,
-                type_runs_match
+                type_runs_match,
+                graph_directory_matches: Some(true),
+                pack_members_match: Some(true),
             }),
             "{name}",
+        );
+        let frame = segment
+            .frames
+            .iter()
+            .find(|frame| frame.position == index.position)
+            .expect("the checked frame");
+        assert_eq!(
+            frame.frame_type,
+            Some(if name.ends_with("index.index.bin") {
+                15
+            } else {
+                21
+            }),
+            "{name}"
+        );
+        assert_eq!(segment.closing_findings, [], "{name}");
+        let tail = &segment
+            .commits
+            .as_ref()
+            .expect("commit report")
+            .uncommitted_tail;
+        assert_eq!(*tail, None, "{name}");
+    }
+}
+
+/// INVARIANT: the payload of a structural index is a closed record of four fields, so a payload
+/// that also carries `statistics` is `malformed_value` and no claim of it is checked (P5 4.1a).
+#[test]
+fn a_structural_index_with_statistics_is_malformed() {
+    let data = vector_in("P5", "structural-index-statistics-malformed.bin");
+    let read = read_wire(
+        &data,
+        ReadCapacity {
+            registry_version: 3,
+            ..ReadCapacity::default()
+        },
+    );
+    let segment = &read.segments[0];
+    let frame = segment
+        .frames
+        .iter()
+        .find(|frame| frame.frame_type == Some(21))
+        .expect("the structural index frame");
+    let expected = HeaderError {
+        reason: MalformedReason::WrongLength,
+        offset: 0,
+    };
+    assert_eq!(frame.payload.typed_failure, Some(expected));
+    assert_eq!(
+        segment
+            .indexes
+            .iter()
+            .map(|check| check.outcome)
+            .collect::<Vec<_>>(),
+        [IndexOutcome::MalformedPayload(expected)],
+    );
+}
+
+/// INVARIANT: registry versions 1 and 2 are closed. Frame type 21 is no closing index for a
+/// reader that holds an earlier version, or for a segment that declares one: the frame is an
+/// unknown ordinary frame that counts in the uncommitted tail and that the locator cannot name
+/// (P5 4.1a, P7 3.9).
+#[test]
+fn a_structural_index_is_unknown_below_registry_version_3() {
+    let hold = vector_in("P5", "structural-index-claims-hold.bin");
+    let declared_one = vector_in("P7", "idx-structural-index.v1-header.bin");
+    for (name, data, registry_version) in [
+        ("reader 1", &hold, 1),
+        ("reader 2", &hold, 2),
+        ("segment 1", &declared_one, 3),
+    ] {
+        let read = read_wire(
+            data,
+            ReadCapacity {
+                registry_version,
+                ..ReadCapacity::default()
+            },
+        );
+        let segment = &read.segments[0];
+        let position = segment
+            .frames
+            .iter()
+            .position(|frame| frame.frame_type == Some(21))
+            .expect("the structural index frame");
+        assert_eq!(segment.indexes, [], "{name}");
+        assert!(
+            matches!(
+                segment.closing_findings.as_slice(),
+                [ClosingFinding::IndexLocator { .. }]
+            ),
+            "{name}: {:?}",
+            segment.closing_findings
+        );
+        let tail = segment
+            .commits
+            .as_ref()
+            .expect("commit report")
+            .uncommitted_tail;
+        assert!(
+            tail.is_some_and(
+                |tail| tail.count >= 1 && tail.position <= segment.frames[position].position
+            ),
+            "{name}: {tail:?}"
         );
     }
 }
@@ -490,17 +675,25 @@ fn covering_a_frame_without_a_type_rejects_the_type_runs() {
                 head_matches: true,
                 root_matches: true,
                 type_runs_match: false,
+                graph_directory_matches: Some(true),
+                pack_members_match: Some(true),
             }),
             "{name}",
         );
     }
 }
 
+/// INVARIANT: an index after a frame that stopped the fold is still checked against the wire
+/// prefix, and the claims that read the payloads of covered frames are unverified where a covered
+/// frame of a kind they read has not the fold state `folded` (P5 4.3): a well-formed or a false
+/// `graph_directory` after the stop is neither confirmed nor reported.
 #[test]
-fn an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix() {
+fn an_index_after_an_unknown_critical_frame_checks_the_wire_prefix_and_leaves_the_directory_unverified(
+) {
     for (name, type_runs_match) in [
         ("index-after-stop.exact.bin", true),
         ("index-after-stop.wrong-type-runs.bin", false),
+        ("index-after-stop.graph-directory-false.bin", true),
     ] {
         let data = vector_in("P5", name);
         let read = read_wire(&data, ReadCapacity::default());
@@ -515,6 +708,8 @@ fn an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix() {
                 head_matches: true,
                 root_matches: true,
                 type_runs_match,
+                graph_directory_matches: None,
+                pack_members_match: Some(true),
             }),
             "{name}",
         );
@@ -2107,4 +2302,36 @@ fn assert_payload_state(
         }
         None => assert_eq!(observed.payload.typed_failure, None, "{label}"),
     }
+}
+
+/// INVARIANT: a claim that reads the payloads of covered frames is compared only when every covered
+/// frame of the kinds it reads has a verified payload; otherwise the claim is unverified and answers
+/// nothing (P5 4.3, VERIFICATION IS PER CLAIM), while the claims that read no payload stay compared.
+#[test]
+fn a_directory_claim_over_a_damaged_covered_frame_is_unverified() {
+    let name = "index-each-claim.graph_directory.bin";
+    let mut data = vector_in("P5", name);
+    let read = read_wire(&data, ReadCapacity::default());
+    let frame = read.segments[0]
+        .frames
+        .iter()
+        .find(|frame| frame.frame_type == Some(2))
+        .expect("a covered quads frame");
+    let stored = frame.envelope.as_ref().expect("an envelope").stored_payload;
+    let last = stored.as_ptr() as usize - data.as_ptr() as usize + stored.len() - 1;
+    data[last] ^= 0xff;
+    let read = read_wire(&data, ReadCapacity::default());
+    let [index] = read.segments[0].indexes.as_slice() else {
+        panic!("{name}: expected one checked index");
+    };
+    assert_eq!(
+        index.outcome,
+        IndexOutcome::Checked(IndexWireClaims {
+            head_matches: true,
+            root_matches: true,
+            type_runs_match: true,
+            graph_directory_matches: None,
+            pack_members_match: Some(true),
+        })
+    );
 }

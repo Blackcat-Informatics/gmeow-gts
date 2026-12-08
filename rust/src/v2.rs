@@ -9,6 +9,8 @@ use ciborium::value::Value;
 
 use crate::wire;
 
+use self::frame::STRUCTURAL_REGISTRY_VERSION;
+
 mod attachments;
 pub mod budget;
 pub mod convert;
@@ -19,6 +21,7 @@ pub mod frame;
 mod framing;
 mod import;
 mod index;
+mod index_claims;
 pub mod labelling;
 mod parity;
 mod parity_repair;
@@ -485,7 +488,8 @@ fn option(value: Option<Value>) -> Value {
     })
 }
 
-/// Encode a registry version 1 header for a segment writer.
+/// Encode a registry version 1 or 3 header for a segment writer. A segment that holds a
+/// `structural_index` frame declares version 3 (P2-15).
 ///
 /// Supply the lineage of the preceding segment and any canonical claim from
 /// the writer's segment construction.
@@ -496,7 +500,7 @@ fn option(value: Option<Value>) -> Value {
 /// profile or canonical form is not supported, or when the lineage is not a
 /// 32-byte previous head with a non-zero ordinal.
 pub fn encode_header(header: Header<'_>) -> Result<Vec<u8>, HeaderWriteError> {
-    if header.registry_version != REGISTRY_VERSION {
+    if ![REGISTRY_VERSION, STRUCTURAL_REGISTRY_VERSION].contains(&header.registry_version) {
         return Err(HeaderWriteError::RegistryVersion(header.registry_version));
     }
     if header.hash_algorithm != BLAKE3_256 {

@@ -424,9 +424,16 @@ impl<'a> WireSegment<'a> {
         let stored_limit = capacity.stored_bytes_per_frame;
         let (registry, identifier) = self.opener.state();
         if let Some(identifier) = identifier {
-            self.closing_findings = check_closing(data, &self.items, &self.frames);
+            let known = registry.min(capacity.registry_version);
+            self.closing_findings = check_closing(data, &self.items, &self.frames, known);
             verifier.boundary()?;
-            match check_prefixes(&identifier, &self.frames, stored_limit, registry) {
+            match check_prefixes(
+                &identifier,
+                &self.frames,
+                stored_limit,
+                registry,
+                capacity.registry_version,
+            ) {
                 Ok((commits, indexes)) => {
                     self.commits = Ok(commits);
                     self.indexes = indexes;
@@ -821,7 +828,7 @@ impl<'a> LinkFields<'a> {
         Self {
             transparent: data[offsets[2]] == 0xf5,
             identity: decoder
-                .frame_identity(None)
+                .frame_identity(None, false)
                 .ok()
                 .map(|fields| fields.encoded),
             stored: stored_identifier(data, offsets[8]),
@@ -1687,7 +1694,7 @@ fn whole_phases<'a, L: Labelling>(
         verifier.boundary()?;
         if let Some(identifier) = segment.opener.state().1 {
             segment.verify_signatures(data, &identifier, capacity, verifier)?;
-            segment.finish_authentication(verifier);
+            segment.finish_authentication(verifier, capacity.registry_version);
         }
     }
     Ok(())
@@ -1747,7 +1754,7 @@ fn forward_phases<'a>(
             open.finish(segment);
         }
         if h0.is_some() {
-            segment.finish_authentication(verifier);
+            segment.finish_authentication(verifier, capacity.registry_version);
         }
     }
     Ok(())
