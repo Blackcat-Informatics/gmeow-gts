@@ -683,8 +683,8 @@ class _Reader:
             index_frame.frame_type == _TYPE_STRUCTURAL_INDEX
             and self.segment_registry < 3
         ):
-            # The segment's effective registry is the lower of its header's and the
-            # reader's (P1 2.7); a structural index is a closing index only from 3.
+            # The segment's values are judged against its header's version (P1 2.7);
+            # a structural index is a closing index only from version 3.
             raise RangeStop("index_item")
         self.read_items.add(0)
         self.scope = Scope(header_offset=layout.h, index_offset=q)

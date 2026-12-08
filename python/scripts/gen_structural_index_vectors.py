@@ -130,10 +130,12 @@ def holds_entry() -> tuple[dict, dict[str, bytes]]:
     )
 
 
-def _false_frame(label: str) -> tuple[bytes, bytes]:
-    """Return the prefix and the closing frame content of one false claim."""
+def _false_frame(label: str) -> tuple[int, bytes, bytes]:
+    """Return the frame count, head and payload of an index with one false claim."""
     writer = _writer()
-    prefix = writer.to_bytes()
+    claims = writer._index_claims
+    if claims is None:
+        raise SystemExit("the segment writer collects no index claims")
     root = writer._range.root()
     count = root.count - 1
     digest = root.digest
@@ -142,9 +144,8 @@ def _false_frame(label: str) -> tuple[bytes, bytes]:
     elif label == "range-root":
         digest = bytes(32)
     elif label == "type-runs":
-        writer._index_claims.type_runs.append((4, 1))
-    payload = writer._index_claims.structural_payload(digest)
-    return prefix, (count, writer.head, payload)
+        claims.type_runs.append((4, 1))
+    return count, writer.head, claims.structural_payload(digest)
 
 
 def false_entry() -> tuple[dict, dict[str, bytes]]:
@@ -153,7 +154,7 @@ def false_entry() -> tuple[dict, dict[str, bytes]]:
     cases = []
     for label in ("head", "type-runs", "range-root"):
         writer = _writer()
-        count, head, payload = _false_frame(label)[1]
+        count, head, payload = _false_frame(label)
         writer.append(21, [count, head], payload)
         raw = writer.to_bytes(offsets=True, locator=True)
         files[f"{name}.{label}.bin"] = raw
