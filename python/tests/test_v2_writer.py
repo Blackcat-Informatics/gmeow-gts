@@ -8,6 +8,7 @@ import cbor2
 import pytest
 
 from gts.v2 import PayloadBudget, decode_frame, decode_header
+from gts.v2.header import Header
 from gts.v2.index_claims import IndexStatistics
 from gts.v2.items import classify_item
 from gts.v2.rebuild import unit_digest
@@ -169,3 +170,22 @@ def test_index_extends_graph_ranges_across_frames_of_the_same_type() -> None:
     ]
     assert counts == [6, 0, 0, [[4, 2], [5, 2]]]
     assert digest == [1]
+
+
+def test_structural_index_states_only_the_fold_free_claims() -> None:
+    # P5 4.1a: the closing structural index states type runs, graph directory,
+    # range root and pack members, and no statistics and no content digest.
+    writer = SegmentWriter(header=Header(registry_version=3), collect_index=True)
+    writer.append(*encode_rows([QuadRow(1, 4, 2), QuadRow(1, 5, 2, 7)]))
+    writer.commit()
+    prefix = writer.to_bytes()
+    writer.append_structural_index()
+
+    frame = decode_frame(writer.to_bytes(), len(prefix), registry_version=3)
+    assert frame.frame_type == 21
+    assert cbor2.loads(frame.content)[0] == 2
+    runs, graphs, root, members = cbor2.loads(frame.stored_payload)
+    assert runs == [[2, 1], [14, 1]]
+    assert graphs == [[[1], [[2, 0, 0, 1]]], [[2, 7], [[2, 0, 1, 1]]]]
+    assert isinstance(root, bytes) and len(root) == 32
+    assert members == []

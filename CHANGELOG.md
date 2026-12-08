@@ -18,6 +18,9 @@ Package release numbers below identify the software being released.
 
 ### Added
 
+- P2 registry version `3` assigns the frame type `structural_index` (`21`), a non-critical closing index whose payload states the
+  type runs, graph directory, range root and pack members of a segment without a fold. It states neither `statistics` nor
+  `content_digest`. P5 section 4.1a defines its payload and rules, and a locator may name it.
 - L1, P7 and P9 define the complete work budget for generation 2 reads: a labelling credit and a cryptographic credit, abstract
   charges fixed by the text, a typed refusal `budget` or `cancelled` in place of a result, and a converter that debits the
   labelling credit. The capacity record gains `cryptographic_units`, and the corpus capacity records carry it. The Python and

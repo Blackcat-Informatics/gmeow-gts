@@ -142,6 +142,12 @@ class _IndexClaims:
     def pack_members(self) -> list[tuple[bytes, int, int]]:
         return sorted(self._members)
 
+    def structural_payload(self, root: bytes) -> bytes:
+        """Encode the fold-free claims of a structural index, without statistics."""
+        return cbor2.dumps(
+            [self.type_runs, self.graph_directory(), root, self.pack_members()]
+        )
+
     def payload(
         self, statistics: IndexStatistics, root: bytes, content_digest: bytes | None
     ) -> bytes:
