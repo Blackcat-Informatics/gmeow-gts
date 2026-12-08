@@ -24,9 +24,10 @@ pub enum ReadAccess {
     /// Every step of P7 3.1 to 3.6 runs.
     #[default]
     Whole,
-    /// The steps of the table STEPS BY ACCESS for `forward` run: no fold is formed and no
-    /// `content_digest` is given, and a signature that healing gives a new subject is verified
-    /// again on that subject (P7 3.8).
+    /// The steps of the table STEPS BY ACCESS for `forward` run: no labelling runs (R15 and R18 are
+    /// not run, so no tag 3, 4 or 6 is debited), no fold is formed and no `content_digest` is
+    /// given, and a signature that healing gives a new subject is verified again on that subject
+    /// (P7 2.2, 3.7 and 3.8).
     Forward,
 }
 
@@ -48,8 +49,9 @@ pub struct ReadCapacity {
     pub registry_version: u64,
     /// The access of the read.
     pub access: ReadAccess,
-    /// The labelling credit of the work budget (P7 section 2.2): each L1 run of a fold debits it.
-    /// The cryptographic credit is an argument of the reading function.
+    /// The labelling credit of the work budget (P7 section 2.2): each L1 run of a fold of a whole
+    /// read debits it. A forward read runs no labelling and debits nothing from it. The
+    /// cryptographic credit is an argument of the reading function.
     pub labelling_units: u64,
     /// The largest number of labelled lines of one fold or of the labelled set of a file (P3).
     pub labelled_lines: u64,

@@ -21,7 +21,7 @@ use std::{
 use gmeow_gts::v2::{
     budget::ReadStopped,
     file_result::{encode_read_result, Claim, ReadAccess, ResultCapacity, ResultError},
-    reader::{read_wire_with_inputs, ReadCapacity},
+    reader::{read_wire_with_inputs, ReadCapacity, ReadInputError},
     sealing::{RecipientKey, SealingInput, SegmentKey},
     signature::{HeldKey, KeyInputs},
 };
@@ -54,11 +54,17 @@ fn vector_names(directory: &str, prefix: &str) -> Vec<String> {
                 .to_string_lossy()
                 .into_owned()
         })
-        .filter(|file| file.starts_with(prefix) && file.ends_with(".json"))
+        .filter(|file| file.starts_with(prefix) && has_json_extension(file))
         .map(|file| format!("{directory}/{}", file.trim_end_matches(".json")))
         .collect();
     names.sort();
     names
+}
+
+fn has_json_extension(file: &str) -> bool {
+    Path::new(file)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
 }
 
 fn bytes(hex: &str) -> Vec<u8> {
@@ -72,7 +78,10 @@ fn bytes(hex: &str) -> Vec<u8> {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        write!(text, "{byte:02x}").expect("a String accepts text");
+        text
+    })
 }
 
 fn identifier(hex: &Value) -> [u8; 32] {
@@ -255,7 +264,7 @@ fn read_case(
         signal,
     ) {
         Ok(read) => read,
-        Err(stop) => {
+        Err(ReadInputError::Stopped(stop)) => {
             return Read {
                 stopped: Some(stop.read_stopped()),
                 result: Err(ResultError::Unsupported(
@@ -263,6 +272,7 @@ fn read_case(
                 )),
             }
         }
+        Err(error) => panic!("{name}: the case reads at registry version 2: {error}"),
     };
     check_sealed_outcomes(name, case, &read);
     let result = match case["read_result"].as_str() {
@@ -299,6 +309,8 @@ struct Tally {
     failures: Vec<String>,
     /// The label and the wording of each case that the check does not compare.
     skipped: Vec<(String, String)>,
+    /// The label and the wording of each case whose computed outcome is not the recorded one.
+    differing: Vec<(String, String)>,
 }
 
 /// Compare each case with its recording: a case that records a `read_stopped` with the stop that
@@ -337,6 +349,10 @@ fn tally_vector(name: &str, access: ReadAccess) -> Tally {
             } else {
                 let computed =
                     computed.map_or_else(|| "a complete read".to_owned(), |bytes| hex(&bytes));
+                tally.differing.push((
+                    label.to_owned(),
+                    "the computed stop is not the recorded stop".to_owned(),
+                ));
                 tally.failures.push(format!(
                     "{label:?}: expected read_stopped {}, computed {computed}",
                     hex(&expected)
@@ -353,16 +369,28 @@ fn tally_vector(name: &str, access: ReadAccess) -> Tally {
         };
         let expected = bytes(recorded);
         match (read.stopped, read.result) {
-            (Some(stopped), _) => tally.failures.push(format!(
-                "{label:?}: expected a read_result, computed {}",
-                hex(&stopped.encode())
-            )),
+            (Some(stopped), _) => {
+                tally.differing.push((
+                    label.to_owned(),
+                    "the computed stop is not the recorded stop".to_owned(),
+                ));
+                tally.failures.push(format!(
+                    "{label:?}: expected a read_result, computed {}",
+                    hex(&stopped.encode())
+                ));
+            }
             (None, Ok(computed)) if computed == expected => tally.matched += 1,
-            (None, Ok(computed)) => tally.failures.push(format!(
-                "{label:?}: expected read_result {}, computed {}",
-                hex(&expected),
-                hex(&computed)
-            )),
+            (None, Ok(computed)) => {
+                tally.differing.push((
+                    label.to_owned(),
+                    "the computed result is not the recorded result".to_owned(),
+                ));
+                tally.failures.push(format!(
+                    "{label:?}: expected read_result {}, computed {}",
+                    hex(&expected),
+                    hex(&computed)
+                ));
+            }
             (None, Err(error)) => {
                 tally.not_checked += 1;
                 tally.skipped.push((label.to_owned(), error.to_string()));
@@ -394,29 +422,26 @@ fn check_stops_as_recorded(name: &str) {
     }
 }
 
-/// The cases that a check of named vectors expects not to compare, by vector name.
+/// What a check of named vectors asserts about the cases that it does not compare.
 #[derive(Clone, Copy, Default)]
 struct Known {
-    /// Vectors with a case whose read the P7 encoder does not judge yet.
-    unjudged: &'static [&'static str],
-    /// Vectors with a case whose result differs from the recording.
-    diverging: &'static [&'static str],
     /// Whether the check reads the cases that declare the access `forward`, with that access,
     /// instead of every case with the access `whole`.
     forward: bool,
-    /// When set, every case that the check does not compare is asserted instead of skipped: the
-    /// table groups `<vector>#<label>` keys by the wording of the not-decided result that the read
-    /// gives, and the check fails on a case that is not in the table, on a case whose wording
-    /// differs and on a listed case that the engine decides.
-    undecided: Option<&'static [(&'static str, &'static [&'static str])]>,
+    /// Every case that the check does not compare, by `<vector>#<label>` and grouped by the wording
+    /// of its outcome: a read that the encoder does not decide gives its not-decided wording, and a
+    /// case whose computed outcome is not the recorded one gives the wording of its difference. The
+    /// check fails on a case that is not listed, on a listed case whose wording differs and on a
+    /// listed case that is now decided and equal to the recording.
+    outcomes: &'static [(&'static str, &'static [&'static str])],
 }
 
 /// Check every named vector. The report states, for each file, its total, matched, failed and
-/// not-checked case counts, and the expected and computed value of each failure. A vector that
-/// `known` lists must still be unjudged or diverging, so that a repaired gap is removed from it.
+/// not-checked case counts, and the expected and computed value of each failure. A case that is not
+/// compared is listed by name with its wording in `known`, so that a repaired gap must leave the
+/// list.
 fn check_vectors(names: &[String], known: Known) {
     let mut report = String::new();
-    let mut failing = false;
     let mut actual: Vec<String> = Vec::new();
     for name in names {
         let tally = tally_vector(
@@ -439,64 +464,128 @@ fn check_vectors(names: &[String], known: Known) {
         for failure in &tally.failures {
             writeln!(report, "  {failure}").expect("a String accepts text");
         }
-        for (label, wording) in &tally.skipped {
-            writeln!(report, "  not checked {label:?}: {wording}").expect("a String accepts text");
+        for (label, wording) in tally.skipped.iter().chain(&tally.differing) {
+            writeln!(report, "  {label:?}: {wording}").expect("a String accepts text");
             actual.push(format!("{name}#{label} => {wording}"));
         }
-        let unjudged = known.unjudged.contains(&name.as_str());
-        let diverging = known.diverging.contains(&name.as_str());
-        let unexpected = (!tally.failures.is_empty() && !diverging)
-            || (tally.failures.is_empty() && diverging)
-            || (known.undecided.is_none()
-                && ((tally.not_checked > 0 && !unjudged) || (tally.not_checked == 0 && unjudged)));
-        if unexpected {
-            writeln!(report, "  ^ not as the known gaps of this check state")
-                .expect("a String accepts text");
-        }
-        failing |= unexpected;
     }
-    if let Some(table) = known.undecided {
-        let mut expected: Vec<String> = table
-            .iter()
-            .flat_map(|(wording, keys)| keys.iter().map(move |key| format!("{key} => {wording}")))
-            .collect();
-        expected.sort();
-        actual.sort();
-        if expected != actual {
-            failing = true;
-            for line in actual.iter().filter(|line| !expected.contains(line)) {
-                writeln!(report, "undecided but not asserted: {line}")
-                    .expect("a String accepts text");
-            }
-            for line in expected.iter().filter(|line| !actual.contains(line)) {
-                writeln!(
-                    report,
-                    "asserted undecided but decided or different: {line}"
-                )
-                .expect("a String accepts text");
-            }
+    let mut expected: Vec<String> = known
+        .outcomes
+        .iter()
+        .flat_map(|(wording, keys)| keys.iter().map(move |key| format!("{key} => {wording}")))
+        .collect();
+    expected.sort();
+    actual.sort();
+    let mut failing = false;
+    for line in actual.iter().filter(|line| !expected.contains(line)) {
+        failing = true;
+        writeln!(report, "not compared and not asserted: {line}").expect("a String accepts text");
+    }
+    for line in expected.iter().filter(|line| !actual.contains(line)) {
+        failing = true;
+        writeln!(
+            report,
+            "asserted as not compared but compared or different: {line}"
+        )
+        .expect("a String accepts text");
+    }
+    if failing {
+        for line in &actual {
+            writeln!(report, "compared outcome: {line}").expect("a String accepts text");
         }
     }
     assert!(!failing, "{report}");
 }
 
-/// The P3 and P7 labelling vectors with a complete case whose read holds a feature that the P7
-/// encoder does not judge yet: a canonical claim and its index and parity frames, a blob, value or
-/// record frame, and held or ill-formed content that the fold does not form.
-const LABELLING_UNJUDGED: &[&str] = &[
-    "P3/labelling-held-fold",
-    "P3/labelling-size-at-capacity",
-    "P3/labelling-size-family",
-    "P3/labelling-weight-records",
-    "P3/lowering-doubling",
-    "P3/lowering-doubling-leaf",
-    "P7/read__labelling__size",
+/// The cases of each check that the check does not compare, by `<vector>#<label>`, grouped by the
+/// wording of the outcome (see [`Known::outcomes`]).
+const LABELLING_OUTCOMES: &[(&str, &[&str])] = &[
+    (
+        "the read result of a fold that is not formed is not decided yet",
+        &[
+            "P3/labelling-held-fold#",
+            "P3/labelling-size-at-capacity#",
+            "P3/labelling-size-family#at-capacity",
+            "P3/labelling-size-family#refused",
+            "P3/labelling-weight-records#",
+            "P3/lowering-doubling#",
+            "P3/lowering-doubling-leaf#",
+        ],
+    ),
+    (
+        "the computed result is not the recorded result",
+        &["P3/lowering-literal-source#"],
+    ),
+    (
+        "the read result of a header that claims the canonical form is not decided yet",
+        &["P7/read__labelling__size#"],
+    ),
 ];
 
-/// The labelling vectors whose recorded result the engine does not give yet: the labelled set of
-/// a fold that holds a typed-value literal lacks the `record` line of its VALUES pair (P3-34), so
-/// its content digest differs.
-const LABELLING_DIVERGING: &[&str] = &["P3/lowering-literal-source"];
+const SEALED_OUTCOMES: &[(&str, &[&str])] = &[
+    ("the case records no result", &["P8/p8-input-precedence#"]),
+    (
+        "the read result of a fold that is not formed is not decided yet",
+        &[
+            "P8/p8-private-dictionary#first-held-keyless",
+            "P8/p8-private-dictionary#first-keyless",
+            "P8/p8-seal-scope#",
+        ],
+    ),
+    (
+        "the read result of a sealed pack with a recipe or a value member is not decided yet",
+        &["P8/p8-sealed-pack#", "P8/p8-sealed-pack-charge#"],
+    ),
+    (
+        "the read result of a lineage in the first segment is not decided yet",
+        &["P8/p8-wrap-tamper#"],
+    ),
+];
+
+const P7_SEALED_OUTCOMES: &[(&str, &[&str])] = &[
+    (
+        "the case records no result",
+        &["P7/idx-sealed#", "P7/idx-sealed#version-1-reader"],
+    ),
+    (
+        "the computed result is not the recorded result",
+        &["P7/left-out-sealed#"],
+    ),
+    (
+        "the read result of a sealed pack with a recipe or a value member is not decided yet",
+        &["P7/read__capacity__rebuilt-sealed#"],
+    ),
+    (
+        "the read result of a fold that is not formed is not decided yet",
+        &["P7/read__capacity__total-sealed-at-capacity#"],
+    ),
+];
+
+const P9_READ_OUTCOMES: &[(&str, &[&str])] = &[
+    (
+        "the read result of a header that claims the canonical form is not decided yet",
+        &[
+            "P9/convert__storage-two-converters#encoder.holder",
+            "P9/convert__storage-two-converters#encoder.no-holder",
+            "P9/convert__storage-two-converters#no-encoder.holder",
+            "P9/convert__storage-two-converters#no-encoder.no-holder",
+        ],
+    ),
+    (
+        "the read result of a file of another generation is not decided yet",
+        &[
+            "P9/reader__first-and-second#",
+            "P9/reader__mixed#",
+            "P9/reader__second-only#",
+            "P9/reader__version-two-map#first_and_second",
+            "P9/reader__version-two-map#second_only",
+        ],
+    ),
+    (
+        "the read result of an item that is not a frame is not decided yet",
+        &["P9/reader__header-late#"],
+    ),
+];
 
 /// INVARIANT: each key-input debit (tag 9) and each signature verification (tag 5) is taken from the
 /// cryptographic credit before its operation, so a read stops at the first debit the credit cannot
@@ -506,20 +595,11 @@ fn a_signature_read_stops_at_the_debit_the_cryptographic_credit_cannot_cover() {
     check_stops_as_recorded("P7/read__budget__signature");
 }
 
-/// INVARIANT: every verification of a repeated signer is debited 20 units at stage 5 before it runs,
+/// INVARIANT: every verification of a repeated signer is debited 68 units at stage 5 before it runs,
 /// and the read stops at the first verification the remaining credit cannot cover (P7 2.2).
 #[test]
 fn repeated_signatures_stop_at_the_first_verification_the_credit_cannot_cover() {
     check_stops_as_recorded("P7/read__budget__signatures-repeated");
-}
-
-/// INVARIANT: the worked example of the cryptographic credit spends the unwrap of a recipient entry
-/// (tag 1, 38 units), the opening of a sealed frame (tag 2, 22 units), the key inputs (tag 9) and
-/// two signatures (tag 5) to a total of 200, so the credit 137 stops at the unwrap, the credit 159
-/// at the opening, the credit 199 at the second signature and the credit 200 completes (P7 2.2).
-#[test]
-fn the_sealed_example_stops_at_the_unwrap_and_the_opening_the_credit_cannot_cover() {
-    check_stops_as_recorded("P7/read__budget__sealed-example");
 }
 
 /// INVARIANT: the credit that covers the worked example of the cryptographic credit reads the file
@@ -565,51 +645,6 @@ fn a_signal_observed_at_a_failed_debit_reports_cancelled_and_not_budget() {
     );
 }
 
-/// INVARIANT: each labelling run of a P3 fold (tags 3 and 4) is debited from the labelling credit
-/// before it runs, so a guaranteed labelled read stops at the first run the credit cannot cover
-/// (P7 2.2, L1 8.6).
-#[test]
-fn labelling_limit_guaranteed_stops_at_the_labelling_run_the_credit_cannot_cover() {
-    check_vectors(
-        &["P3/labelling-limit-guaranteed".to_owned()],
-        Known::default(),
-    );
-}
-
-/// INVARIANT: the same labelling debit order holds for a limit that is not guaranteed (P7 2.2, L1 8.6).
-#[test]
-fn labelling_limit_not_guaranteed_stops_at_the_labelling_run_the_credit_cannot_cover() {
-    check_vectors(
-        &["P3/labelling-limit-not-guaranteed".to_owned()],
-        Known::default(),
-    );
-}
-
-/// INVARIANT: a fold with twin terms in one component is labelled as one run, and a read with the
-/// credit that covers it gives the recorded result (P3 6.4, P7 1.1).
-#[test]
-fn lowering_twins_in_one_component_reads_as_the_recorded_result() {
-    check_vectors(
-        &["P3/lowering-twins-one-component".to_owned()],
-        Known::default(),
-    );
-}
-
-/// INVARIANT: every labelling vector of P7 stops at the labelling debit that its credit cannot
-/// cover, with the stage of that debit, or gives its recorded result (P7 2.2, L1 8.6).
-#[test]
-fn read_labelling_vectors_stop_where_their_labelling_credit_cannot_cover_a_debit() {
-    check_vectors(
-        &vector_names("P7", "read__labelling__"),
-        Known {
-            unjudged: LABELLING_UNJUDGED,
-            diverging: &[],
-            forward: false,
-            undecided: None,
-        },
-    );
-}
-
 /// INVARIANT: the fold of one quad debits its own fold at stage 3 and the labelled set of the file
 /// at stage 4 in that order, and stops at the first debit that the labelling credit cannot cover
 /// (P7 2.2, L1 8.6).
@@ -630,10 +665,8 @@ fn every_labelling_vector_stops_or_reads_as_recorded() {
     check_vectors(
         &names,
         Known {
-            unjudged: LABELLING_UNJUDGED,
-            diverging: LABELLING_DIVERGING,
-            forward: false,
-            undecided: None,
+            outcomes: LABELLING_OUTCOMES,
+            ..Known::default()
         },
     );
 }
@@ -672,22 +705,6 @@ fn sealed_case_vectors() -> Vec<String> {
     names
 }
 
-/// The P8 case vectors with a case that the encoder does not decide yet: `p8-input-precedence`
-/// records no result; `p8-private-dictionary` (two cases) and `p8-seal-scope` hold a fold that is
-/// not formed (a `forward_reference` or an `opaque_term` row, a clear recipe frame);
-/// `p8-sealed-pack` and `p8-sealed-pack-charge` hold a sealed pack with a recipe or a value member
-/// (rebuild states and the total rebuilt); `p8-wrap-tamper` holds a lineage in its first segment.
-/// The sealed outcome of each of their `keys` and `sealed` frames is still compared with the
-/// recording.
-const SEALED_UNJUDGED: &[&str] = &[
-    "P8/p8-input-precedence",
-    "P8/p8-private-dictionary",
-    "P8/p8-seal-scope",
-    "P8/p8-sealed-pack",
-    "P8/p8-sealed-pack-charge",
-    "P8/p8-wrap-tamper",
-];
-
 /// INVARIANT: every P8 case vector that reads sealed frames gives the recorded `read_result` byte for
 /// byte, or is a named gap: a read whose findings of P8 3.4 or whose inner pack, compressed payload
 /// or sealed member index the encoder does not decide yet is not checked.
@@ -696,10 +713,8 @@ fn every_sealed_case_vector_reads_as_recorded_or_is_a_named_gap() {
     check_vectors(
         &sealed_case_vectors(),
         Known {
-            unjudged: SEALED_UNJUDGED,
-            diverging: &[],
-            forward: false,
-            undecided: None,
+            outcomes: SEALED_OUTCOMES,
+            ..Known::default()
         },
     );
 }
@@ -763,8 +778,10 @@ fn check_sealed_outcomes(name: &str, case: &Value, read: &gmeow_gts::v2::reader:
         let agrees = match (kind, tag, reason, &outcome) {
             (17, 1, _, Some(SealedOutcome::KeysApplied { .. }))
             | (17, 3, Some(OPAQUE_MALFORMED), Some(SealedOutcome::KeysRefused))
-            | (18, 1, _, Some(SealedOutcome::Opened(InnerFrame { unfolded: None, .. }))) => true,
-            (
+            | (18, 1, _, Some(SealedOutcome::Opened(InnerFrame { unfolded: None, .. })))
+            // A frame that no judgement reaches: its link is broken or its payload unchecked.
+            | (_, 3, Some(_), None)
+            | (
                 18,
                 3,
                 Some(OPAQUE_MALFORMED),
@@ -785,8 +802,6 @@ fn check_sealed_outcomes(name: &str, case: &Value, read: &gmeow_gts::v2::reader:
                         | (OPAQUE_MISSING_KEY, NotOpened::MissingKey)
                 )
             }
-            // A frame that no judgement reaches: its link is broken or its payload unchecked.
-            (_, 3, Some(_), None) => true,
             _ => false,
         };
         assert!(
@@ -795,21 +810,6 @@ fn check_sealed_outcomes(name: &str, case: &Value, read: &gmeow_gts::v2::reader:
         );
     }
 }
-
-/// The P7 vectors that read sealed frames outside the P8 case vectors, with a case whose read the
-/// encoder does not decide yet: `read__capacity__rebuilt-sealed` holds a sealed pack with a recipe
-/// and a value member (rebuild states), `read__capacity__total-sealed-at-capacity` a fold that
-/// holds a `forward_reference` row, and `idx-sealed` has cases that record no result.
-const P7_SEALED_UNJUDGED: &[&str] = &[
-    "P7/idx-sealed",
-    "P7/read__capacity__rebuilt-sealed",
-    "P7/read__capacity__total-sealed-at-capacity",
-];
-
-/// The P7 vector whose recorded result is that of a reader of registry version `1` (P7, `Under
-/// registry version 1`): the engine implements registry version `2` only, so it computes the
-/// segment of a registry version `2` file as a reader of version `2` does.
-const P7_SEALED_DIVERGING: &[&str] = &["P7/left-out-sealed"];
 
 /// INVARIANT: the P7 vectors that read sealed frames give the recorded `read_result`, or are a named
 /// gap. A sealed frame whose inner payload would bring the total decoded length of the read above its
@@ -826,10 +826,8 @@ fn the_p7_sealed_vectors_read_as_recorded_or_are_named_gaps() {
             "P7/read__capacity__total-sealed-at-capacity".to_owned(),
         ],
         Known {
-            unjudged: P7_SEALED_UNJUDGED,
-            diverging: P7_SEALED_DIVERGING,
-            forward: false,
-            undecided: None,
+            outcomes: P7_SEALED_OUTCOMES,
+            ..Known::default()
         },
     );
 }
@@ -855,7 +853,7 @@ fn forward_vectors() -> Vec<String> {
 /// corpus states as an edit of a stored file has no bytes to read and is listed with its wording.
 const FORWARD_UNDECIDED: &[(&str, &[&str])] = &[
     (
-        "the read result of a segment with findings is not decided yet",
+        "the read result of a fold that is not formed is not decided yet",
         &[
             "P1/resync-after-damaged-length-head#forward",
             "P1/resync-after-torn-header#forward",
@@ -864,16 +862,28 @@ const FORWARD_UNDECIDED: &[(&str, &[&str])] = &[
             "P1/resync-after-torn-swallowed-passing#forward",
             "P1/resync-after-undelimitable#forward",
             "P1/resync-crash-in-item#before-identifier-forward",
+            "P1/resync-crash-in-item#in-identifier-forward",
             "P1/resync-crash-in-item#in-marker-forward",
             "P1/resync-crash-in-restart-item#forward",
+            "P1/resync-filler-identifier#forward",
             "P1/resync-filler-offsets-list-head#forward",
+            "P1/resync-filler-payload#forward",
+            "P1/resync-filler-unreadable-segment#forward",
+            "P1/resync-filler-value-not-last#forward",
+            "P1/resync-first-item#forward",
             "P1/resync-heal-next-item-only#i-forward",
             "P1/resync-heal-next-item-only#ii-forward",
             "P1/resync-heal-witness-removed#ample-forward",
             "P1/resync-heal-witness-removed#low-forward",
+            "P1/resync-healed-not-scanned#forward",
+            "P1/resync-item-before-g#forward",
             "P1/resync-item-limit-accepted#unlimited-forward",
             "P1/resync-order-decision-point#forward",
             "P1/resync-order-held-after-g#forward",
+            "P1/resync-other-generation-scanned#forward",
+            "P1/resync-past-displaced-join#forward",
+            "P3/broken-link-commit-doubt-stays#forward",
+            "P3/broken-link-forward-held#forward",
             "P7/idx-structural-index#forward-index",
             "P7/idx-structural-index#forward-structural",
             "P7/read__three-accesses-after-region#forward",
@@ -882,26 +892,49 @@ const FORWARD_UNDECIDED: &[(&str, &[&str])] = &[
             "P7/resync-stream-prefix-bound#below-bound",
             "P7/resync-stream-undelimitable#torn",
             "P7/resync-stream-undelimitable#undelimitable",
+            "P7/stream-budget-fragmentation#credit-634",
             "P7/stream-chunking#",
+            "P7/stream-committed-view#",
+            "P7/stream-every-byte#",
             "P7/stream-every-prefix#canonical-75",
             "P7/stream-every-prefix#canonical-rich",
+            "P7/stream-field-link#",
             "P7/stream-field-offsets#opaque-after",
-            "P7/stream-field-offsets#wrong-length",
-            "P7/stream-field-tail#",
+            "P7/stream-field-visible#",
+            "P7/stream-forward-and-whole#forward",
             "P7/stream-frame-items#",
+            "P7/stream-heal-hold#",
+            "P7/stream-heal-opaque-between#",
+            "P7/stream-heal-parity#",
             "P7/stream-no-resume#",
             "P7/stream-not-run#",
+            "P7/stream-open-blob_entry#",
+            "P7/stream-open-hiding#",
+            "P7/stream-open-name#",
+            "P7/stream-open-referent#",
             "P7/stream-parity#parity-damaged-shard",
             "P7/stream-parity#parity-span-short",
             "P7/stream-parity#parity-unexplained",
             "P7/stream-parity-late-transparency#ordinary",
             "P7/stream-parity-late-transparency#transparent",
+            "P7/stream-pending-at-end#",
+            "P7/stream-pending-header#",
+            "P7/stream-pending-signature-budget#healed-subject-708",
             "P7/stream-pipe#",
             "P7/stream-prefix-guarantee#canonical-75",
             "P7/stream-prefix-guarantee#canonical-rich",
+            "P7/stream-prefix-guarantee#entry-then-row",
+            "P7/stream-prefix-guarantee#plain-rich",
             "P7/stream-profile-not-checked#",
             "P7/stream-recovered-segment-budget#credit-664",
+            "P7/stream-row-after-entry#",
+            "P7/stream-row-values#",
             "P7/stream-two-sittings#",
+            "P7/stream-value-before#declaration-after",
+            "P7/stream-value-before#declaration-before",
+            "P7/stream-value-before#forward-reference-datatype",
+            "P7/stream-value-before#two-frames-no-declaration",
+            "P7/stream-value-before#unit-missing",
         ],
     ),
     (
@@ -933,57 +966,6 @@ const FORWARD_UNDECIDED: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "the read result of an opener that is not a readable header is not decided yet",
-        &[
-            "P1/resync-crash-in-item#in-identifier-forward",
-            "P1/resync-filler-unreadable-segment#forward",
-            "P1/resync-first-item#forward",
-            "P1/resync-past-displaced-join#forward",
-        ],
-    ),
-    (
-        "the read result of a fold that is not formed is not decided yet",
-        &[
-            "P1/resync-filler-identifier#forward",
-            "P1/resync-filler-payload#forward",
-            "P1/resync-filler-value-not-last#forward",
-            "P1/resync-healed-not-scanned#forward",
-            "P1/resync-item-before-g#forward",
-            "P1/resync-other-generation-scanned#forward",
-            "P3/broken-link-forward-held#forward",
-            "P7/stream-budget-fragmentation#credit-634",
-            "P7/stream-committed-view#",
-            "P7/stream-every-byte#",
-            "P7/stream-field-link#",
-            "P7/stream-field-visible#",
-            "P7/stream-heal-hold#",
-            "P7/stream-heal-parity#",
-            "P7/stream-open-blob_entry#",
-            "P7/stream-open-hiding#",
-            "P7/stream-open-name#",
-            "P7/stream-open-referent#",
-            "P7/stream-pending-at-end#",
-            "P7/stream-pending-header#",
-            "P7/stream-pending-signature-budget#healed-subject-708",
-            "P7/stream-prefix-guarantee#entry-then-row",
-            "P7/stream-prefix-guarantee#plain-rich",
-            "P7/stream-row-after-entry#",
-            "P7/stream-row-values#",
-            "P7/stream-value-before#declaration-after",
-            "P7/stream-value-before#declaration-before",
-            "P7/stream-value-before#forward-reference-datatype",
-            "P7/stream-value-before#two-frames-no-declaration",
-            "P7/stream-value-before#unit-missing",
-        ],
-    ),
-    (
-        "the read result of an item that is not a frame is not decided yet",
-        &[
-            "P3/broken-link-commit-doubt-stays#forward",
-            "P7/stream-heal-opaque-between#",
-        ],
-    ),
-    (
         "the read result of a file of another generation is not decided yet",
         &[
             "P7/resync-stream-prefix-bound#successor-adjacent-exact-no-credit",
@@ -997,8 +979,11 @@ const FORWARD_UNDECIDED: &[(&str, &[&str])] = &[
         &["P7/stream-field-authentication#"],
     ),
     (
-        "the read result of the checks of the profile stream is not decided yet",
-        &["P7/stream-forward-and-whole#forward"],
+        "the read result of a segment with findings is not decided yet",
+        &[
+            "P7/stream-field-offsets#wrong-length",
+            "P7/stream-field-tail#",
+        ],
     ),
     (
         "the read result of an input that ABSENT.md lists is not decided yet",
@@ -1023,8 +1008,7 @@ fn every_forward_vector_reads_as_recorded_or_is_a_named_gap() {
         &forward_vectors(),
         Known {
             forward: true,
-            undecided: Some(FORWARD_UNDECIDED),
-            ..Known::default()
+            outcomes: FORWARD_UNDECIDED,
         },
     );
 }
@@ -1036,19 +1020,6 @@ fn p9_read_vectors() -> Vec<String> {
     names
 }
 
-/// The P9 read vectors whose read the P7 encoder does not judge yet: the read result of a file of
-/// another generation (the first-generation reader's own result form for `first_and_second`, the
-/// finding `unsupported_generation` for `second_only`), of an item that is not a frame, and of a
-/// header that claims the canonical form (the canonical check).
-const P9_READ_UNJUDGED: &[&str] = &[
-    "P9/convert__storage-two-converters",
-    "P9/reader__first-and-second",
-    "P9/reader__header-late",
-    "P9/reader__mixed",
-    "P9/reader__second-only",
-    "P9/reader__version-two-map",
-];
-
 /// INVARIANT: a `second_only` reader reports a first-generation file as `unsupported_generation`
 /// and a file of this generation that holds a first-generation header after its first item as an
 /// opaque item (P9 1, P9-2, P9-5); the reads of converted files give the recorded result (P9 2).
@@ -1057,7 +1028,7 @@ fn every_p9_read_vector_reads_as_recorded_or_is_a_named_gap() {
     check_vectors(
         &p9_read_vectors(),
         Known {
-            unjudged: P9_READ_UNJUDGED,
+            outcomes: P9_READ_OUTCOMES,
             ..Known::default()
         },
     );

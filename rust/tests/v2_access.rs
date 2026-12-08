@@ -42,8 +42,17 @@ fn bytes(hex: &str) -> Vec<u8> {
         .collect()
 }
 
+fn has_json_extension(file: &str) -> bool {
+    Path::new(file)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+}
+
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        write!(text, "{byte:02x}").expect("a String accepts text");
+        text
+    })
 }
 
 fn declared(case: &Value, key: &str) -> u64 {
@@ -106,6 +115,8 @@ struct Tally {
     total: usize,
     matched: usize,
     failures: Vec<String>,
+    /// The label of each failed case and the names of the parts of the answer that differ.
+    differing: Vec<(String, String)>,
 }
 
 /// The plain form of a row item, as the `items_plain` of a recording states it.
@@ -143,6 +154,9 @@ fn tally_vector(name: &str) -> Tally {
             tally
                 .failures
                 .push(format!("{label:?}: the input is absent (ABSENT.md)"));
+            tally
+                .differing
+                .push((label.to_owned(), "the input is absent".to_owned()));
             continue;
         };
         let failed = case["read"]["read_failure"].as_object().map(|failure| {
@@ -197,6 +211,13 @@ fn tally_vector(name: &str) -> Tally {
             tally
                 .failures
                 .push(format!("{label:?}: {}", problems.join("; ")));
+            let parts: Vec<&str> = problems
+                .iter()
+                .map(|problem| problem.split([':', ' ']).next().unwrap_or_default())
+                .collect();
+            tally
+                .differing
+                .push((label.to_owned(), format!("differs in {}", parts.join(", "))));
         }
     }
     tally
@@ -213,7 +234,7 @@ fn sparse_vectors() -> Vec<String> {
                 .to_string_lossy()
                 .into_owned()
         })
-        .filter(|file| file.ends_with(".json"))
+        .filter(|file| has_json_extension(file))
         .map(|file| format!("P7/{}", file.trim_end_matches(".json")))
         .filter(|name| {
             corpus(name)["cases"].as_array().is_some_and(|cases| {
@@ -227,19 +248,34 @@ fn sparse_vectors() -> Vec<String> {
     names
 }
 
-/// The vectors whose answers the read by range does not yet give as recorded. The registry version
-/// 3 structural closing index belongs to the sparse read of the structural index, which judges it in
-/// its own delivery; this read answers that vector's cases differently from the recording. The check
-/// fails when a listed vector matches in full, so the entry leaves the list with that delivery, and
-/// it fails when an unlisted vector does not match.
-const DIVERGING: &[&str] = &["P7/idx-structural-index"];
+/// The cases whose answers the read by range does not give as recorded, by `<vector>#<label>`,
+/// grouped by the parts of the answer that differ. The registry version 3 structural closing index
+/// belongs to the sparse read of the structural index, which judges it in its own delivery; this
+/// read answers those cases differently from the recording. The check fails on a case that is not
+/// listed, on a listed case whose difference changes and on a listed case that now matches.
+const DIVERGING: &[(&str, &[&str])] = &[
+    (
+        "differs in answer, ranges, charged",
+        &[
+            "P7/idx-structural-index#structural-absent",
+            "P7/idx-structural-index#structural-default",
+            "P7/idx-structural-index#structural-named",
+            "P7/idx-structural-index#structural-unit",
+            "P7/idx-structural-index#structural-unit-absent",
+        ],
+    ),
+    (
+        "differs in ranges, charged",
+        &["P7/idx-structural-index#structural-v1-header"],
+    ),
+];
 
 /// INVARIANT: a read by range gives the recorded answer, reads exactly the recorded ranges in
 /// order and charges the recorded total decoded length (P7 3.9), for every case that records them.
 #[test]
 fn every_sparse_vector_reads_as_recorded() {
     let mut report = String::new();
-    let mut failing = false;
+    let mut actual: Vec<String> = Vec::new();
     let (mut total, mut matched, mut failed) = (0, 0, 0);
     for name in sparse_vectors() {
         let tally = tally_vector(&name);
@@ -254,7 +290,9 @@ fn every_sparse_vector_reads_as_recorded() {
         for failure in &tally.failures {
             writeln!(report, "  {failure}").expect("a String accepts text");
         }
-        failing |= tally.failures.is_empty() == DIVERGING.contains(&name.as_str());
+        for (label, wording) in &tally.differing {
+            actual.push(format!("{name}#{label} => {wording}"));
+        }
         total += tally.total;
         matched += tally.matched;
         failed += tally.failures.len();
@@ -264,5 +302,24 @@ fn every_sparse_vector_reads_as_recorded() {
         "TOTAL: total {total}, matched {matched}, failed {failed}"
     )
     .expect("a String accepts text");
+    let mut expected: Vec<String> = DIVERGING
+        .iter()
+        .flat_map(|(wording, keys)| keys.iter().map(move |key| format!("{key} => {wording}")))
+        .collect();
+    expected.sort();
+    actual.sort();
+    let mut failing = false;
+    for line in actual.iter().filter(|line| !expected.contains(line)) {
+        failing = true;
+        writeln!(report, "differs and is not asserted: {line}").expect("a String accepts text");
+    }
+    for line in expected.iter().filter(|line| !actual.contains(line)) {
+        failing = true;
+        writeln!(
+            report,
+            "asserted as differing but matches or differs otherwise: {line}"
+        )
+        .expect("a String accepts text");
+    }
     assert!(!failing, "{report}");
 }

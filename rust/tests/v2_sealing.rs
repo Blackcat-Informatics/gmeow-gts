@@ -13,7 +13,7 @@ use aes_gcm_siv::{
 };
 use ciborium::value::Value;
 use gmeow_gts::v2::{
-    reader::{read_wire_with_inputs, Opener, ReadCapacity},
+    reader::{read_wire_with_inputs, Opener, ReadCapacity, ReadInputError},
     sealing::{associated_data, hpke, pad, xwing, SealKeys, SealingInput, SegmentKey, SEALED},
     signature::KeyInputs,
 };
@@ -33,9 +33,12 @@ fn document(name: &str) -> Json {
 
 fn bytes(value: &Json) -> Vec<u8> {
     let hex = value.as_str().expect("a hex string");
-    (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("a hex byte"))
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let digits = std::str::from_utf8(pair).expect("hex digits are ASCII");
+            u8::from_str_radix(digits, 16).expect("a hex byte")
+        })
         .collect()
 }
 
@@ -270,4 +273,33 @@ fn the_sealed_frames_of_the_worked_example_are_sealed_again_byte_for_byte() {
         sealed += 1;
     }
     assert!(sealed >= 2, "the worked example holds sealed frames");
+}
+
+/// INVARIANT: a sealing input offered to a read that declares registry version 1 is a typed error,
+/// not a read with the input ignored or refused inside the result (P7 2.2).
+#[test]
+fn a_sealing_input_offered_below_the_sealed_registry_is_a_typed_error() {
+    let segment_keys = [SegmentKey {
+        key_id: [1; 32],
+        segment_key: [2; 32],
+    }];
+    let inputs = KeyInputs {
+        sealing: SealingInput {
+            segment_keys: &segment_keys,
+            recipient_keys: &[],
+        },
+        ..KeyInputs::default()
+    };
+    let capacity = ReadCapacity {
+        registry_version: 1,
+        ..ReadCapacity::default()
+    };
+    let error = read_wire_with_inputs(&[], capacity, &inputs, u64::MAX, None)
+        .expect_err("registry version 1 has no sealing input");
+    assert_eq!(
+        error,
+        ReadInputError::SealingInputBelowRegistry {
+            registry_version: 1
+        }
+    );
 }

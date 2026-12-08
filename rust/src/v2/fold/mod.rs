@@ -59,44 +59,93 @@ pub enum FoldOutcome {
     NotFormed(ProjectionError),
 }
 
-/// Label the own folds of the segments in file order and then the labelled set of the file (P7
-/// R15 and R18), debiting the labelling credit of `work`. The result of each fold is stored on its
-/// segment, and the result of the file on `read`.
+/// The labelling phases of one whole read (P7 R15 and R18): the own fold of each segment, then the
+/// labelled set of the file, debiting the labelling credit. The limits of the labelled folds are
+/// shared by all the folds of the read.
 ///
-/// Every segment with a readable opener has an own fold, and a segment without one has none. A
-/// read that stopped on a framing failure forms no fold, since its content is not final (P7
-/// 3.1).
-///
-/// # Errors
-///
-/// Returns the [`ReadStopped`] of the first debit that the labelling credit cannot cover, or of the
-/// caller's signal when it is observed.
-pub(crate) fn label_folds(
-    read: &mut WireRead<'_>,
-    capacity: ReadCapacity,
-    work: &mut WorkBudget<'_>,
-) -> Result<(), ReadStopped> {
-    if read.dispatch != Some(Dispatch::SecondGeneration) {
-        return Ok(());
-    }
-    let framing = read.stop;
-    let mut budget = FoldBudget::new(capacity.labelled_lines, capacity.labelled_bytes_per_read);
-    for ordinal in 0..read.segments.len() {
-        if read.segments[ordinal].opener.state().1.is_none() {
-            continue;
+/// Every segment with a readable opener has an own fold, and a segment without one has none. A read
+/// that stopped on a framing failure forms no fold, since its content is not final (P7 3.1). A
+/// read of another generation forms none either. A forward read runs no labelling and does not use
+/// this type (P7 2.2 and 3.7).
+#[derive(Debug)]
+pub(crate) struct Folds {
+    budget: FoldBudget,
+    active: bool,
+    framing: Option<crate::v2::reader::ReadStop>,
+}
+
+impl Folds {
+    /// The labelling phases of `read`, once its wire phase is done.
+    pub(crate) fn new(read: &WireRead<'_>, capacity: ReadCapacity) -> Self {
+        Self {
+            budget: FoldBudget::new(capacity.labelled_lines, capacity.labelled_bytes_per_read),
+            active: read.dispatch == Some(Dispatch::SecondGeneration),
+            framing: read.stop,
         }
-        let outcome = match framing {
+    }
+
+    /// Label the own fold of the segment at `ordinal` (P7 R15) and store its outcome on the segment.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`ReadStopped`] of the first debit that the labelling credit cannot cover, or of
+    /// the caller's signal when it is observed.
+    pub(crate) fn own(
+        &mut self,
+        read: &mut WireRead<'_>,
+        ordinal: usize,
+        work: &mut WorkBudget<'_>,
+    ) -> Result<(), ReadStopped> {
+        if !self.active || read.segments[ordinal].opener.state().1.is_none() {
+            return Ok(());
+        }
+        let outcome = match self.framing {
             Some(stop) => FoldOutcome::NotFormed(ProjectionError::Framing(stop)),
-            None => label_own(&read.segments, ordinal, &mut budget, work)?,
+            None => label_own(&read.segments, ordinal, &mut self.budget, work)?,
         };
         read.segments[ordinal].fold = Some(outcome);
+        Ok(())
     }
-    let file = match framing {
-        Some(stop) => FoldOutcome::NotFormed(ProjectionError::Framing(stop)),
-        None => label_file(&read.segments, &mut budget, work)?,
-    };
-    read.file_fold = Some(file);
-    Ok(())
+
+    /// Label the labelled set of the file (P7 R18) and store its outcome on the read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`ReadStopped`] of the first debit that the labelling credit cannot cover, or of
+    /// the caller's signal when it is observed.
+    pub(crate) fn file(
+        &mut self,
+        read: &mut WireRead<'_>,
+        work: &mut WorkBudget<'_>,
+    ) -> Result<(), ReadStopped> {
+        if !self.active {
+            return Ok(());
+        }
+        let file = match self.framing {
+            Some(stop) => FoldOutcome::NotFormed(ProjectionError::Framing(stop)),
+            None => label_file(&read.segments, &mut self.budget, work)?,
+        };
+        read.file_fold = Some(file);
+        Ok(())
+    }
+}
+
+/// Whether the content of the segment at `ordinal` can be formed as an own fold, without
+/// labelling it: a forward read decides its frames on the same content and forms no fold (P7 3.7).
+///
+pub(crate) fn own_fold_forms(ordinal: usize, segment: &WireSegment<'_>) -> bool {
+    segment.opener.state().1.is_none() || fold_projection([(ordinal, segment)]).is_ok()
+}
+
+/// Whether the content of the readable segments of a file can be formed as the labelled set of the
+/// file, without labelling it.
+///
+pub(crate) fn file_fold_forms(segments: &[WireSegment<'_>]) -> bool {
+    let readable = segments
+        .iter()
+        .enumerate()
+        .filter(|(_, segment)| segment.opener.state().1.is_some());
+    fold_projection(readable).is_ok()
 }
 
 /// The own fold of the segment at `ordinal`, labelled at stage `3` (P7 R15).

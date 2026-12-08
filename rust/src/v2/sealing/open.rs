@@ -136,7 +136,7 @@ pub(in crate::v2) struct Opening<'r, 'w> {
     pub(in crate::v2) payload_budget: &'r mut PayloadBudget,
     pub(in crate::v2) decoded_bytes_per_frame: u64,
     /// The failed openings of each segment key within the read (P8-37).
-    pub(in crate::v2) failed: HashMap<[u8; 32], u64>,
+    pub(in crate::v2) failed: &'r mut HashMap<[u8; 32], u64>,
 }
 
 /// The segment key of a key entry, resolved once for the read (P8 9.4).
@@ -658,52 +658,87 @@ pub(in crate::v2) fn open_segment(
     opening: &mut Opening<'_, '_>,
     segment: &mut WireSegment<'_>,
 ) -> Result<(), ReadStopped> {
-    // A segment that a resync recovers opens under its resync opener as under a header (P7 3.8).
-    let (registry, Some(h0)) = segment.opener.state() else {
+    let Some(mut open) = SegmentOpening::begin(segment) else {
         return Ok(());
     };
-    if registry < SEALING_REGISTRY {
-        return Ok(());
-    }
-    let mut state = SegmentState {
-        h0,
-        table: Vec::new(),
-        resolved: HashMap::new(),
-        under: frames_under(&segment.frames),
-        findings: Vec::new(),
-        gap: None,
-    };
-    let mut sealed_indexes: Vec<u64> = Vec::new();
-    let mut ordinal = 0_u64;
     for at in 0..segment.frames.len() {
+        open.frame(opening, segment, at)?;
+    }
+    open.finish(segment);
+    Ok(())
+}
+
+/// The opening of one segment, frame by frame in ascending position (P8 7.2).
+pub(in crate::v2) struct SegmentOpening {
+    state: SegmentState,
+    sealed_indexes: Vec<u64>,
+    ordinal: u64,
+}
+
+impl SegmentOpening {
+    /// Begin the opening of `segment`, or `None` when it has no opener identifier or a registry
+    /// below the sealing registry. A segment that a resync recovers opens under its resync opener as
+    /// under a header (P7 3.8).
+    pub(in crate::v2) fn begin(segment: &WireSegment<'_>) -> Option<Self> {
+        let (registry, Some(h0)) = segment.opener.state() else {
+            return None;
+        };
+        if registry < SEALING_REGISTRY {
+            return None;
+        }
+        Some(Self {
+            state: SegmentState {
+                h0,
+                table: Vec::new(),
+                resolved: HashMap::new(),
+                under: frames_under(&segment.frames),
+                findings: Vec::new(),
+                gap: None,
+            },
+            sealed_indexes: Vec::new(),
+            ordinal: 0,
+        })
+    }
+
+    /// Decide the frame at `at`. The frames of a segment are decided in ascending position.
+    pub(in crate::v2) fn frame(
+        &mut self,
+        opening: &mut Opening<'_, '_>,
+        segment: &mut WireSegment<'_>,
+        at: usize,
+    ) -> Result<(), ReadStopped> {
         let frame = &segment.frames[at];
-        let this_ordinal = ordinal;
+        let this_ordinal = self.ordinal;
         if !frame.transparent && frame.link.effective_identifier.is_some() {
-            ordinal += 1;
+            self.ordinal += 1;
         }
         let outcome = match frame.frame_type {
             Some(KEYS) => {
                 let following = segment.frames[at + 1..]
                     .iter()
                     .find(|next| !next.transparent);
-                keys_outcome(&mut state, frame, &sealed_indexes, following)
+                keys_outcome(&mut self.state, frame, &self.sealed_indexes, following)
             }
             Some(SEALED) => {
-                sealed_indexes.extend(sealed_key_index(frame));
+                self.sealed_indexes.extend(sealed_key_index(frame));
                 if frame.transparent || frame.link.state == LinkState::Broken {
                     None
                 } else {
-                    Some(opening.open(&mut state, frame, this_ordinal)?)
+                    Some(opening.open(&mut self.state, frame, this_ordinal)?)
                 }
             }
             _ => None,
         };
         segment.frames[at].sealed = outcome;
+        Ok(())
     }
-    judge_units(&mut state, segment);
-    segment.sealed_findings = state.findings;
-    segment.sealing_gap = state.gap;
-    Ok(())
+
+    /// Judge the units of the segment once its frames are decided and record its findings.
+    pub(in crate::v2) fn finish(mut self, segment: &mut WireSegment<'_>) {
+        judge_units(&mut self.state, segment);
+        segment.sealed_findings = self.state.findings;
+        segment.sealing_gap = self.state.gap;
+    }
 }
 
 /// Judge the packs and the member indexes of the segment once its sealed frames are opened (P4-24,

@@ -14,7 +14,7 @@
 use std::fmt;
 
 use super::{
-    fold::{FoldOutcome, FoldRefusal},
+    fold::{file_fold_forms, own_fold_forms, FoldOutcome, FoldRefusal},
     read_result::head,
     reader::{
         Dispatch, ItemKind, LinkState, Opener, PayloadState, ReadCapacity, UncommittedTail,
@@ -193,23 +193,33 @@ fn refusal_reason(refusal: FoldRefusal) -> u64 {
 /// The content digest of a fold (P3, the content digest) as an option: the digest of its canonical
 /// line sequence when a whole read labelled the fold, else absent. A forward read labels nothing
 /// (P7 3.7, R15 and R18), so its digest is absent.
-fn content_digest(
-    writer: &mut Writer,
-    access: ReadAccess,
-    fold: &FoldOutcome,
-) -> Result<(), ResultError> {
-    match (fold, access) {
-        (FoldOutcome::NotFormed(_), _) => {
-            Err(ResultError::Unsupported("a fold that is not formed"))
-        }
-        (_, ReadAccess::Forward) => {
+fn content_digest(writer: &mut Writer, fold: Option<&FoldOutcome>) -> Result<(), ResultError> {
+    match fold {
+        None => {
             writer.absent();
             Ok(())
         }
-        (FoldOutcome::Labelled(labelling), ReadAccess::Whole) => {
-            writer.option_digest(Some(&labelling.digest))
+        Some(FoldOutcome::NotFormed(_)) => {
+            Err(ResultError::Unsupported("a fold that is not formed"))
         }
-        (FoldOutcome::Refused(_), ReadAccess::Whole) => writer.option_digest(None),
+        Some(FoldOutcome::Labelled(labelling)) => writer.option_digest(Some(&labelling.digest)),
+        Some(FoldOutcome::Refused(_)) => writer.option_digest(None),
+    }
+}
+
+/// The fold that a result reads: the labelled fold of a whole read, which must have been formed,
+/// and none for a forward read, which labels nothing but still needs its content to be formable
+/// (P7 3.7). `forms` is the formedness of that content.
+fn read_fold<'f>(
+    access: ReadAccess,
+    fold: Option<&'f FoldOutcome>,
+    absent: &'static str,
+    forms: impl FnOnce() -> bool,
+) -> Result<Option<&'f FoldOutcome>, ResultError> {
+    match access {
+        ReadAccess::Whole => fold.map(Some).ok_or(ResultError::Unsupported(absent)),
+        ReadAccess::Forward if forms() => Ok(None),
+        ReadAccess::Forward => Err(ResultError::Unsupported("a fold that is not formed")),
     }
 }
 
@@ -246,13 +256,13 @@ fn profile_not_checked(profile: u64) -> Result<Vec<u8>, ResultError> {
 
 /// The finding that a fold adds to its list: `labelling_refused` with the reason of a refused
 /// labelled set (P3, P7 1.4).
-fn fold_finding(access: ReadAccess, fold: &FoldOutcome) -> Result<Option<Vec<u8>>, ResultError> {
-    match (fold, access) {
-        (FoldOutcome::NotFormed(_), _) => {
+fn fold_finding(fold: Option<&FoldOutcome>) -> Result<Option<Vec<u8>>, ResultError> {
+    match fold {
+        None | Some(FoldOutcome::Labelled(_)) => Ok(None),
+        Some(FoldOutcome::NotFormed(_)) => {
             Err(ResultError::Unsupported("a fold that is not formed"))
         }
-        (_, ReadAccess::Forward) | (FoldOutcome::Labelled(_), ReadAccess::Whole) => Ok(None),
-        (FoldOutcome::Refused(refusal), ReadAccess::Whole) => {
+        Some(FoldOutcome::Refused(refusal)) => {
             bare_finding(LABELLING_REFUSED, Some(refusal_reason(*refusal))).map(Some)
         }
     }
@@ -718,9 +728,12 @@ fn segment(
     if !commits.checks.iter().all(|check| check.valid) {
         return Err(ResultError::Unsupported("a commit that does not hold"));
     }
-    let Some(fold) = &segment.fold else {
-        return Err(ResultError::Unsupported("a segment without a fold"));
-    };
+    let fold = read_fold(
+        access,
+        segment.fold.as_ref(),
+        "a segment without a fold",
+        || own_fold_forms(ordinal, segment),
+    )?;
     let offset = segment.items.first().map_or(0, |item| item.offset);
     writer.array(18)?;
     writer.uint(count(ordinal)?);
@@ -757,7 +770,7 @@ fn segment(
         }
         writer.absent();
     }
-    content_digest(writer, access, fold)?;
+    content_digest(writer, fold)?;
     writer.array(frames.len())?;
     let mut unfolded = Unfolded::default();
     for (ordinary, item) in frames.iter().enumerate() {
@@ -772,7 +785,7 @@ fn segment(
             unfolded.sealed += u64::from(item.frame_type == Some(SEALED));
         }
     }
-    segment_findings.extend(fold_finding(access, fold)?);
+    segment_findings.extend(fold_finding(fold)?);
     findings(writer, &segment_findings)?;
     Ok(unfolded)
 }
@@ -825,11 +838,12 @@ pub fn encode_read_result(
     if read.segments.is_empty() {
         return Err(ResultError::Unsupported("a file without a segment"));
     }
-    let Some(file_fold) = &read.file_fold else {
-        return Err(ResultError::Unsupported(
-            "a read without a fold of the file",
-        ));
-    };
+    let file_fold = read_fold(
+        access,
+        read.file_fold.as_ref(),
+        "a read without a fold of the file",
+        || file_fold_forms(&read.segments),
+    )?;
     let mut writer = Writer::default();
     writer.array(7)?;
     writer.uint(claim.readers);
@@ -863,9 +877,9 @@ pub fn encode_read_result(
         unfolded.frames += counts.frames;
         unfolded.sealed += counts.sealed;
     }
-    let file_findings: Vec<Vec<u8>> = fold_finding(access, file_fold)?.into_iter().collect();
+    let file_findings: Vec<Vec<u8>> = fold_finding(file_fold)?.into_iter().collect();
     findings(&mut writer, &file_findings)?;
-    content_digest(&mut writer, access, file_fold)?;
+    content_digest(&mut writer, file_fold)?;
     if unfolded.sealed == 0 {
         writer.array(2)?; // visible: complete, no unauthenticated suppress frame
         writer.uint(1);

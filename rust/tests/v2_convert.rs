@@ -75,6 +75,8 @@ struct Tally {
     matched: usize,
     not_checked: usize,
     failed: Vec<String>,
+    /// The conversions that the converter does not decide, as `<vector>:<label>#<index> => <wording>`.
+    undecided: Vec<String>,
 }
 
 /// The conversions whose recorded stop is decided after step 1 of P9 section 6, by the labelling of
@@ -90,14 +92,113 @@ const KNOWN_FAILING: &[&str] = &[
     "convert__result-frame-above-capacity:#1",
 ];
 
+/// The conversions that the converter does not decide, by `<vector>:<label>#<index>`, grouped by the
+/// wording of its not-decided outcome. The check fails on a conversion that is not listed, on a
+/// listed one whose wording differs and on a listed one that the converter now decides.
+const NOT_DECIDED: &[(&str, &[&str])] = &[
+    (
+        "the conversion step is not ported: the mapping M, its content digest, the canonical compaction and the read of the result",
+        &[
+            "convert__annotation-count:#0",
+            "convert__anonymous-blank-snapshots:#0",
+            "convert__anonymous-blank:#0",
+            "convert__blank-label-not-utf8:#0",
+            "convert__blank-same-label-twice:#0",
+            "convert__blob-digest-forms:#0",
+            "convert__blob-digest-text-external:#0",
+            "convert__blob-external:#0",
+            "convert__blob-inline-multi-unit:#0",
+            "convert__blob-merged-pub:#0",
+            "convert__capacity-rebuilt:#1",
+            "convert__capacity-size:#1",
+            "convert__capacity:credit-0#0",
+            "convert__capacity:credit-step-2-total#0",
+            "convert__compaction-equal:#0",
+            "convert__compaction-stop-labelling:credit-0#0",
+            "convert__compaction-stop-labelling:credit-step-2-total#0",
+            "convert__datatype-default:#0",
+            "convert__deep-value:#0",
+            "convert__digest-literal:#0",
+            "convert__dt-beside-language-text:#0",
+            "convert__example-9-1:#0",
+            "convert__float-hash-finite:#0",
+            "convert__float-hash-shortest:#0",
+            "convert__float-hash-shortest:#1",
+            "convert__float-hash-special:#0",
+            "convert__float-nan-two-images:#0",
+            "convert__float-nan-two-images:#1",
+            "convert__header-extension:#0",
+            "convert__index-frame:#0",
+            "convert__key-extension:#0",
+            "convert__key-structure:#0",
+            "convert__language-case-suppressed-two:#0",
+            "convert__language-case-suppressed:#0",
+            "convert__language-case:#0",
+            "convert__language-datatype-generated:#0",
+            "convert__language-not-a-tag:#0",
+            "convert__map-key-order:#0",
+            "convert__map-key-order:#1",
+            "convert__meta-order-snapshot:#0",
+            "convert__meta-replace-whole:#0",
+            "convert__meta-value-types:#0",
+            "convert__minimal:#0",
+            "convert__prof-absent:#0",
+            "convert__prof-empty:#0",
+            "convert__profile-declared:#0",
+            "convert__pub-frames:#0",
+            "convert__reifies-multi:#0",
+            "convert__result-frame-above-capacity:#0",
+            "convert__signatures:#0",
+            "convert__snapshot-blank-same-label-twice:#0",
+            "convert__snapshot-ids-after:#0",
+            "convert__snapshot-label-one-scope:#0",
+            "convert__snapshot-label-two-snapshots:different#0",
+            "convert__snapshot-label-two-snapshots:identical#0",
+            "convert__snapshot-triple-over-blank:#0",
+            "convert__snapshot:#0",
+            "convert__storage-differs:#0",
+            "convert__suppress-blob-external:#0",
+            "convert__suppress-frame-earlier:#0",
+            "convert__suppress-frame-later:#0",
+            "convert__suppress-frame-twin-segments:#0",
+            "convert__suppress-frame-unresolved:#0",
+            "convert__suppress-reason-by:#0",
+            "convert__suppress-term-of-segment-node:#0",
+            "convert__suppress-term-quad-reifier:#0",
+            "convert__term-ignored-keys:#0",
+            "convert__term-target-datatype:#0",
+            "convert__text-empty-iri:#0",
+            "convert__text-empty-language:#0",
+            "convert__text-literal-meets-value:#0",
+            "convert__text-literal-no-value:#0",
+            "convert__to-recipients:#0",
+            "convert__total-no-option:#0",
+            "convert__total-no-option:#1",
+            "convert__triple-term-with-rf:#0",
+            "convert__two-segments-blank:#0",
+            "convert__typed-fields-values:#0",
+            "convert__typed-literal-langstring-iri:#0",
+            "proof__check-holds:#0",
+            "proof__check-tampered-result:#0",
+            "proof__check-tampered-result:#1",
+            "proof__check-tampered-source:#0",
+        ],
+    ),
+    (
+        "a frame is under zstd with an in-band dictionary, which is not ported",
+        &[
+            "convert__zstd-dictionary:#0",
+        ],
+    ),
+];
+
 /// The result of one conversion of a case against its recording.
-fn judge(vector: &str, case: &Value, at: usize, recorded: &Value) -> Result<&'static str, String> {
-    let source = match recorded["source"]["hex"].as_str() {
-        Some(hex) => bytes(hex),
-        None => {
-            let file = case["input_file"].as_str().expect("an input file");
-            common::input_bytes(&vector_dir().join(file)).expect("the input file of the case")
-        }
+fn judge(vector: &str, case: &Value, at: usize, recorded: &Value) -> Result<String, String> {
+    let source = if let Some(hex) = recorded["source"]["hex"].as_str() {
+        bytes(hex)
+    } else {
+        let file = case["input_file"].as_str().expect("an input file");
+        common::input_bytes(&vector_dir().join(file)).expect("the input file of the case")
     };
     let capacity = device_capacity(vector, at, case_capacity(case));
     let outcome = convert(|| source.clone(), &capacity);
@@ -108,7 +209,7 @@ fn judge(vector: &str, case: &Value, at: usize, recorded: &Value) -> Result<&'st
         );
         return match outcome {
             Ok(Conversion::Stopped(stop)) if (stop.reason.label(), stop.offset as u64) == want => {
-                Ok("matched")
+                Ok("matched".to_owned())
             }
             Ok(Conversion::Stopped(stop)) => Err(format!(
                 "stopped {} at {}, want {} at {}",
@@ -126,8 +227,8 @@ fn judge(vector: &str, case: &Value, at: usize, recorded: &Value) -> Result<&'st
             stop.reason.label(),
             stop.offset
         )),
-        Err(ConvertError::NotPorted(_) | ConvertError::UnsupportedZstdDictionary) => {
-            Ok("not checked")
+        Err(error @ (ConvertError::NotPorted(_) | ConvertError::UnsupportedZstdDictionary)) => {
+            Ok(error.to_string())
         }
         Err(error) => Err(format!("ended in {error}")),
     }
@@ -143,7 +244,12 @@ fn tally_group(prefix: &str) -> BTreeMap<String, Tally> {
                 .to_string_lossy()
                 .into_owned()
         })
-        .filter(|name| name.starts_with(prefix) && name.ends_with(".json"))
+        .filter(|name| {
+            name.starts_with(prefix)
+                && Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        })
         .collect();
     files.sort();
     let mut tallies = BTreeMap::new();
@@ -160,8 +266,13 @@ fn tally_group(prefix: &str) -> BTreeMap<String, Tally> {
             for (at, recorded) in conversions.iter().enumerate() {
                 tally.conversions += 1;
                 match judge(&vector, case, at, recorded) {
-                    Ok("matched") => tally.matched += 1,
-                    Ok(_) => tally.not_checked += 1,
+                    Ok(outcome) if outcome == "matched" => tally.matched += 1,
+                    Ok(wording) => {
+                        tally.not_checked += 1;
+                        tally
+                            .undecided
+                            .push(format!("{vector}:{label}#{at} => {wording}"));
+                    }
                     Err(reason) => tally
                         .failed
                         .push(format!("{vector}:{label}#{at}: {reason}")),
@@ -180,6 +291,7 @@ fn tally_group(prefix: &str) -> BTreeMap<String, Tally> {
 fn recorded_stops_are_reproduced_or_are_named_gaps() {
     let mut report = String::new();
     let mut failing: Vec<String> = Vec::new();
+    let mut undecided: Vec<String> = Vec::new();
     for prefix in ["convert__", "proof__"] {
         let mut totals = Tally::default();
         let mut failed = 0;
@@ -187,6 +299,7 @@ fn recorded_stops_are_reproduced_or_are_named_gaps() {
             totals.conversions += tally.conversions;
             totals.matched += tally.matched;
             totals.not_checked += tally.not_checked;
+            undecided.extend(tally.undecided);
             let _ = vector;
             failed += tally.failed.len();
             for failure in tally.failed {
@@ -210,8 +323,25 @@ fn recorded_stops_are_reproduced_or_are_named_gaps() {
         .iter()
         .filter(|known| !failing.iter().any(|failure| failure.starts_with(**known)))
         .collect();
+    let mut asserted: Vec<String> = NOT_DECIDED
+        .iter()
+        .flat_map(|(wording, keys)| keys.iter().map(move |key| format!("{key} => {wording}")))
+        .collect();
+    asserted.sort();
+    undecided.sort();
+    let unlisted: Vec<&String> = undecided
+        .iter()
+        .filter(|line| !asserted.contains(line))
+        .collect();
+    let decided: Vec<&String> = asserted
+        .iter()
+        .filter(|line| !undecided.contains(line))
+        .collect();
     assert!(
-        unexpected.is_empty() && closed.is_empty(),
-        "{report}\nclosed gaps: {closed:?}"
+        unexpected.is_empty()
+            && closed.is_empty()
+            && unlisted.is_empty()
+            && decided.is_empty(),
+        "{report}\nclosed gaps: {closed:?}\nnot decided and not asserted: {unlisted:?}\nasserted but decided or different: {decided:?}"
     );
 }

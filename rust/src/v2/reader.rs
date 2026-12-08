@@ -6,7 +6,6 @@
 use std::collections::VecDeque;
 
 use super::{
-    budget::ReadStopped,
     decode_header,
     durability::{check_closing, check_closing_grammar, check_prefixes},
     fold::{self, FoldOutcome},
@@ -23,7 +22,7 @@ use super::{
     payload::{malformed_payload, PayloadBudget, PayloadFields},
     resync::{decode_resync, Candidate, ResyncScanner, RESYNC_MAX},
     sealing::{
-        open::{open_segment, Opening, KEYS, SEALED},
+        open::{open_segment, Opening, SegmentOpening, KEYS, SEALED},
         SealedFinding, SealedOutcome, SealingRefusal,
     },
     signature::{verify_signature, HeldKey, HeldKeys, KeyInputs, SignatureResult},
@@ -436,11 +435,8 @@ impl<'a> WireSegment<'a> {
         Ok(self)
     }
 
-    /// Verify each signature of each eligible frame (P6 6.2) against `h0`.
-    ///
-    /// A frame is eligible when it is ordinary, has an effective identifier, has a `signatures`
-    /// field in grammar and has that element within `stored_limit`. Its other fields do not
-    /// matter: a frame whose envelope is malformed elsewhere has signature results too.
+    /// Verify each signature of each eligible frame (P6 6.2) against `h0`, the frames in ascending
+    /// position: the closing phase of a whole read (P7 R20).
     fn verify_signatures(
         &mut self,
         data: &'a [u8],
@@ -448,45 +444,79 @@ impl<'a> WireSegment<'a> {
         capacity: ReadCapacity,
         verifier: &mut WireVerifier<'_, '_>,
     ) -> Result<(), WireWorkStop> {
-        let newer = self.opener.state().0 > capacity.registry_version;
-        for frame in &mut self.frames {
-            let Some(identifier) = frame
-                .link
-                .effective_identifier
-                .filter(|_| !frame.transparent)
-            else {
-                continue;
-            };
-            let item = self.items[frame.position];
-            let Some((records, size)) = signature_records(data, item, &frame.envelope, newer)
-            else {
-                continue;
-            };
-            if u64::try_from(size).is_ok_and(|size| size <= capacity.stored_bytes_per_frame) {
-                if capacity.access == ReadAccess::Forward && frame.link.state == LinkState::Healed {
-                    // A forward read verifies a pending signature on the stored identifier while
-                    // the link is broken, and again on the computed identifier once the link heals:
-                    // a changed subject is a new subject with its own debit (P7 3.8).
-                    let stored = match &frame.envelope {
-                        Ok(envelope) => Some(*envelope.identifier),
-                        Err(_) => field_offsets(&data[..item.end], item.offset)
-                            .ok()
-                            .and_then(|offsets| stored_identifier(data, offsets[8])),
-                    };
-                    if let Some(stored) = stored.filter(|stored| *stored != identifier) {
-                        for signature in &records {
-                            verify_signature(signature, h0, &stored, verifier)?;
-                        }
-                    }
-                }
-                frame.signatures = records
-                    .iter()
-                    .map(|signature| verify_signature(signature, h0, &identifier, verifier))
-                    .collect::<Result<_, _>>()?;
-            }
+        for at in 0..self.frames.len() {
+            self.verify_frame(data, h0, capacity, verifier, at, Subject::Final)?;
         }
         Ok(())
     }
+
+    /// Verify each signature of the frame at `at` against `h0` on one subject.
+    ///
+    /// A frame is eligible when it is ordinary, has an effective identifier, has a `signatures`
+    /// field in grammar and has that element within `stored_limit`. Its other fields do not
+    /// matter: a frame whose envelope is malformed elsewhere has signature results too.
+    ///
+    /// A forward read verifies a pending signature on the stored identifier while the link is
+    /// broken ([`Subject::Stored`]), and again on the computed identifier once the link heals
+    /// ([`Subject::Final`]): a changed subject is a new subject with its own debit (P7 3.8). The
+    /// stored pass applies only to a healed frame whose stored identifier differs, and keeps no
+    /// result.
+    fn verify_frame(
+        &mut self,
+        data: &'a [u8],
+        h0: &[u8; 32],
+        capacity: ReadCapacity,
+        verifier: &mut WireVerifier<'_, '_>,
+        at: usize,
+        subject: Subject,
+    ) -> Result<(), WireWorkStop> {
+        let newer = self.opener.state().0 > capacity.registry_version;
+        let frame = &mut self.frames[at];
+        let Some(identifier) = frame
+            .link
+            .effective_identifier
+            .filter(|_| !frame.transparent)
+        else {
+            return Ok(());
+        };
+        let item = self.items[frame.position];
+        let Some((records, size)) = signature_records(data, item, &frame.envelope, newer) else {
+            return Ok(());
+        };
+        if !u64::try_from(size).is_ok_and(|size| size <= capacity.stored_bytes_per_frame) {
+            return Ok(());
+        }
+        if subject == Subject::Stored {
+            if capacity.access == ReadAccess::Forward && frame.link.state == LinkState::Healed {
+                let stored = match &frame.envelope {
+                    Ok(envelope) => Some(*envelope.identifier),
+                    Err(_) => field_offsets(&data[..item.end], item.offset)
+                        .ok()
+                        .and_then(|offsets| stored_identifier(data, offsets[8])),
+                };
+                if let Some(stored) = stored.filter(|stored| *stored != identifier) {
+                    for signature in &records {
+                        verify_signature(signature, h0, &stored, verifier)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        frame.signatures = records
+            .iter()
+            .map(|signature| verify_signature(signature, h0, &identifier, verifier))
+            .collect::<Result<_, _>>()?;
+        Ok(())
+    }
+}
+
+/// The subject that a signature verification judges (P7 3.8).
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Subject {
+    /// The stored identifier of a frame whose link is broken.
+    Stored,
+    /// The effective identifier of the frame at the final link state.
+    Final,
 }
 
 /// The signature records of a frame item and the encoded size of its `signatures` element.
@@ -1359,31 +1389,117 @@ pub fn read_wire_with_trust<'a>(
         held_keys,
         ..KeyInputs::default()
     };
-    read_wire_with_inputs(data, capacity, &inputs, cryptographic_units, cancelled)
+    read_admitted(
+        data,
+        capacity,
+        &inputs,
+        cryptographic_units,
+        cancelled,
+        Labelling::Skipped,
+    )
+}
+
+/// Why a read with typed key inputs could not run.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReadInputError {
+    /// A sealing input is offered to a read that declares registry version `1`, which has no
+    /// `sealing_input` (P7 2.2).
+    SealingInputBelowRegistry {
+        /// The registry version that the read declares.
+        registry_version: u64,
+    },
+    /// A debit failed or the caller's signal was observed.
+    Stopped(WireWorkStop),
+}
+
+impl From<WireWorkStop> for ReadInputError {
+    fn from(stop: WireWorkStop) -> Self {
+        Self::Stopped(stop)
+    }
+}
+
+impl std::fmt::Display for ReadInputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SealingInputBelowRegistry { registry_version } => write!(
+                f,
+                "a sealing input is offered to a read of registry version {registry_version}, \
+                 which has none"
+            ),
+            Self::Stopped(stop) => stop.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ReadInputError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Stopped(stop) => Some(stop),
+            Self::SealingInputBelowRegistry { .. } => None,
+        }
+    }
 }
 
 /// Read a whole file with every key input of the reader: the trusted identifiers, the held keys
 /// and the sealing input of P8 section 4.4, each as offered, including repeats.
 ///
 /// The work budget of P7 section 2.2 is debited for the key inputs before any byte is read. The
-/// sealed frames of each segment are then opened in file order (P8 7.2), the own fold of each
-/// segment and the labelled set of the file are labelled under the labelling credit of `capacity`
-/// (P7 3.3 and 3.4), and the signatures of each segment are verified last (P7 R20), so that a
-/// stop comes at the first debit in that order. A read that declares a registry below `2` ignores
-/// the sealing input.
+/// debits then follow the access of `capacity`. A whole read runs the content phase segment by
+/// segment (the opening of its sealed frames, P8 7.2, then its own fold, R15), the fold of the file
+/// (R18), and the signatures of each segment in file order (R20). A forward read runs no labelling
+/// and decides the frames of each segment in order: for each frame its opening and its signature
+/// verifications (P7 3.8).
+///
+/// The other reading functions are wire-level: they run the same phases without the labelling, so
+/// they leave [`WireSegment::fold`] and [`WireRead::file_fold`] unset.
 ///
 /// A sealing input that is not valid (P8 4.4) is returned as [`WireRead::sealing_refused`] and
 /// leaves no segment.
 ///
 /// # Errors
 ///
-/// Returns the first budget refusal or observed cancellation in place of the read.
+/// Returns [`ReadInputError::SealingInputBelowRegistry`] when `inputs` holds a sealing key and
+/// `capacity` declares a registry version below `2`, and otherwise the first budget refusal or
+/// observed cancellation in place of the read.
 pub fn read_wire_with_inputs<'a>(
     data: &'a [u8],
     capacity: ReadCapacity,
     inputs: &KeyInputs<'_>,
     cryptographic_units: u64,
     cancelled: Option<&dyn Fn() -> bool>,
+) -> Result<WireRead<'a>, ReadInputError> {
+    let offered =
+        !inputs.sealing.segment_keys.is_empty() || !inputs.sealing.recipient_keys.is_empty();
+    if offered && capacity.registry_version < super::SEALED_REGISTRY {
+        return Err(ReadInputError::SealingInputBelowRegistry {
+            registry_version: capacity.registry_version,
+        });
+    }
+    Ok(read_admitted(
+        data,
+        capacity,
+        inputs,
+        cryptographic_units,
+        cancelled,
+        Labelling::Run,
+    )?)
+}
+
+/// Whether a whole read runs the labelling phases (P7 R15 and R18). The wire-level readers observe
+/// frames, signatures and sealed frames and leave the folds to [`read_wire_with_inputs`].
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Labelling {
+    Run,
+    Skipped,
+}
+
+fn read_admitted<'a>(
+    data: &'a [u8],
+    capacity: ReadCapacity,
+    inputs: &KeyInputs<'_>,
+    cryptographic_units: u64,
+    cancelled: Option<&dyn Fn() -> bool>,
+    labelling: Labelling,
 ) -> Result<WireRead<'a>, WireWorkStop> {
     let mut verifier = match WireVerifier::admit(
         inputs,
@@ -1403,12 +1519,19 @@ pub fn read_wire_with_inputs<'a>(
     verifier.boundary()?;
     let (mut result, mut budget) = read_segments(data, capacity, &verifier)?;
     verifier.boundary()?;
-    open_and_label(&mut result, capacity, &mut verifier, &mut budget)?;
-    for segment in &mut result.segments {
-        verifier.boundary()?;
-        if let Some(identifier) = segment.opener.state().1 {
-            segment.verify_signatures(data, &identifier, capacity, &mut verifier)?;
-            segment.finish_authentication(&verifier);
+    match capacity.access {
+        ReadAccess::Whole => {
+            whole_phases(
+                &mut result,
+                data,
+                capacity,
+                &mut verifier,
+                &mut budget,
+                labelling,
+            )?;
+        }
+        ReadAccess::Forward => {
+            forward_phases(&mut result, data, capacity, &mut verifier, &mut budget)?;
         }
     }
     verifier.boundary()?;
@@ -1417,27 +1540,97 @@ pub fn read_wire_with_inputs<'a>(
     Ok(result)
 }
 
-/// The phases between the wire phase and the closing phase of a read. The sealing phase opens the
-/// sealed frames of each segment in file order (P8 7.2); the content phase labels each own fold in
-/// file order and the fold phase labels the file (P7 3.3 and 3.4).
-fn open_and_label(
-    result: &mut WireRead<'_>,
+/// The opening state of one read: the failed openings of each segment key within the read (P8-37).
+type FailedOpenings = std::collections::HashMap<[u8; 32], u64>;
+
+/// The opening of a read over the credit and the sealing input of `verifier`.
+fn opening<'r, 'w>(
+    verifier: &'r mut WireVerifier<'_, 'w>,
+    budget: &'r mut PayloadBudget,
+    failed: &'r mut FailedOpenings,
+    capacity: ReadCapacity,
+) -> Opening<'r, 'w> {
+    let (sealing, work) = verifier.sealing_and_work();
+    Opening {
+        sealing,
+        work,
+        payload_budget: budget,
+        decoded_bytes_per_frame: capacity.decoded_bytes_per_frame,
+        failed,
+    }
+}
+
+/// The phases of a whole read after the wire phase, in the order of P7 section 3: the content phase
+/// of each segment in file order (the opening of its sealed frames, then its own fold), the fold of
+/// the file, and the closing phase of each segment in file order (its signatures).
+fn whole_phases<'a>(
+    result: &mut WireRead<'a>,
+    data: &'a [u8],
     capacity: ReadCapacity,
     verifier: &mut WireVerifier<'_, '_>,
     budget: &mut PayloadBudget,
-) -> Result<(), ReadStopped> {
-    let (sealing, work) = verifier.sealing_and_work();
-    let mut opening = Opening {
-        sealing,
-        work: &mut *work,
-        payload_budget: budget,
-        decoded_bytes_per_frame: capacity.decoded_bytes_per_frame,
-        failed: std::collections::HashMap::new(),
-    };
-    for segment in &mut result.segments {
-        open_segment(&mut opening, segment)?;
+    labelling: Labelling,
+) -> Result<(), WireWorkStop> {
+    let mut failed = FailedOpenings::new();
+    let mut folds = fold::Folds::new(result, capacity);
+    for ordinal in 0..result.segments.len() {
+        let mut opening = opening(verifier, budget, &mut failed, capacity);
+        open_segment(&mut opening, &mut result.segments[ordinal])?;
+        if labelling == Labelling::Run {
+            let (_, work) = verifier.sealing_and_work();
+            folds.own(result, ordinal, work)?;
+        }
     }
-    fold::label_folds(result, capacity, work)
+    if labelling == Labelling::Run {
+        let (_, work) = verifier.sealing_and_work();
+        folds.file(result, work)?;
+    }
+    for segment in &mut result.segments {
+        verifier.boundary()?;
+        if let Some(identifier) = segment.opener.state().1 {
+            segment.verify_signatures(data, &identifier, capacity, verifier)?;
+            segment.finish_authentication(verifier);
+        }
+    }
+    Ok(())
+}
+
+/// The phases of a forward read after the wire phase: no labelling (P7 2.2 and 3.7), and for each
+/// segment in file order and each frame in position order the opening of the frame and the
+/// verification of its signatures (P7 3.8). A frame whose link healed is first verified on its
+/// stored identifier, then opened, then verified on its computed identifier.
+fn forward_phases<'a>(
+    result: &mut WireRead<'a>,
+    data: &'a [u8],
+    capacity: ReadCapacity,
+    verifier: &mut WireVerifier<'_, '_>,
+    budget: &mut PayloadBudget,
+) -> Result<(), WireWorkStop> {
+    let mut failed = FailedOpenings::new();
+    for segment in &mut result.segments {
+        verifier.boundary()?;
+        let h0 = segment.opener.state().1;
+        let mut open = SegmentOpening::begin(segment);
+        for at in 0..segment.frames.len() {
+            if let Some(h0) = &h0 {
+                segment.verify_frame(data, h0, capacity, verifier, at, Subject::Stored)?;
+            }
+            if let Some(open) = &mut open {
+                let mut opening = opening(verifier, budget, &mut failed, capacity);
+                open.frame(&mut opening, segment, at)?;
+            }
+            if let Some(h0) = &h0 {
+                segment.verify_frame(data, h0, capacity, verifier, at, Subject::Final)?;
+            }
+        }
+        if let Some(open) = open {
+            open.finish(segment);
+        }
+        if h0.is_some() {
+            segment.finish_authentication(verifier);
+        }
+    }
+    Ok(())
 }
 
 fn read_segments<'a>(
