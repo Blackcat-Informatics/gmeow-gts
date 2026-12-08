@@ -25,7 +25,7 @@ bindings:
     - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_with_statistics_is_malformed
     - gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version_or_is_a_named_gap
     - gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index
-    - gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix
+    - gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_checks_the_wire_prefix_and_leaves_the_directory_unverified
     - gmeow_gts::test_crate::v2_wire_reader::covering_a_frame_without_a_type_rejects_the_type_runs
     - gmeow_gts::test_crate::v2_wire_reader::a_directory_claim_over_a_damaged_covered_frame_is_unverified
     - gmeow_gts::v2::index::tests::a_frame_type_of_a_later_version_is_forbidden_by_both_checkers
@@ -67,12 +67,12 @@ A first-generation header gives the first-generation dispatch and an empty segme
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index -->
 - A claim of an index is compared on its own. A `graph_directory` that differs from the directory that the covered `quads`, `reifier_bindings`, `annotations` and `empty_graphs` frames give, and a `pack_members` that differs from the members of the covered `pack` frames, are each reported by their own field of the claims, and a true claim is not reported as false.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index -->
-- A claim that reads the payloads of covered frames is unverified, and so reported with no value, when a covered frame of a kind that it reads has no verified payload that reads. It answers nothing, and the claims that read no payload stay compared.
+- A claim that reads the payloads of covered frames is unverified, and so reported with no value, when a covered frame of a kind that it reads has not the fold state `folded`: its payload is not verified or does not decode, or a fold stop stands at or before it. It answers nothing, and the claims that read no payload stay compared.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_directory_claim_over_a_damaged_covered_frame_is_unverified -->
 - A frame type code of an index payload that a later registry version registers, which the reader implements, is `forbidden_combination` in a segment of an earlier version, and a code that no version registers is `unregistered_value`. The index checker and the typed payload judge give the same reason for the same bytes.
 <!-- raf:tested-by gmeow_gts::v2::index::tests::a_frame_type_of_a_later_version_is_forbidden_by_both_checkers -->
-- An index that stands after a frame of an unknown critical type is still checked against the wire prefix, so its claims are compared with the covered frames as they stand.
-<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix -->
+- An index that stands after a frame of an unknown critical type is still checked against the wire prefix, so its head, root and type runs are compared with the covered frames as they stand. Its `graph_directory` and `pack_members` are unverified where a covered frame of a kind they read stands after the stop, because that frame has not the fold state `folded`.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_checks_the_wire_prefix_and_leaves_the_directory_unverified -->
 - An index that covers a frame of no frame type states no type runs that agree with the covered frames.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::covering_a_frame_without_a_type_rejects_the_type_runs -->
 - A structural index states no statistics and no content digest, so a payload that carries either is malformed.
@@ -114,7 +114,7 @@ Four tests cover the contract. One reads published vectors of the first generati
 | `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_unknown_below_registry_version_3` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_with_statistics_is_malformed` | test | [Constraints](#constraints) |
-| `gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_checks_the_wire_prefix_and_leaves_the_directory_unverified` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::covering_a_frame_without_a_type_rejects_the_type_runs` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::dispatches_by_the_typed_generation_field` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails` | test | [Constraints](#constraints) |

@@ -50,12 +50,13 @@ pub struct IndexWireClaims {
     /// Whether the `graph_directory` of the index equals the directory that the frames it covers
     /// give (P5 4.1 and 4.3), which is the claim `index_directory` for a disagreement. It is `None`
     /// when the claim is unverified: a covered frame of the kinds that the claim reads
-    /// (`quads`, `reifier_bindings`, `annotations`, `empty_graphs`) has no verified payload that
-    /// reads, so the claim answers nothing.
+    /// (`quads`, `reifier_bindings`, `annotations`, `empty_graphs`) has not the fold state
+    /// `folded`, that is, its payload is not verified or does not decode, or a fold stop stands at
+    /// or before it. An unverified claim answers nothing.
     pub graph_directory_matches: Option<bool>,
     /// Whether the `pack_members` of the index equal the members of the covered `pack` frames (P5
     /// 4.1 and 4.3), which is the claim `index_members` for a disagreement. It is `None` when a
-    /// covered `pack` frame has no verified payload that reads, so the claim answers nothing.
+    /// covered `pack` frame has not the fold state `folded`, by the same rule as the directory.
     pub pack_members_match: Option<bool>,
 }
 
@@ -329,18 +330,20 @@ impl IndexPrefix {
     }
 
     /// Add a covered frame to the claims, and stop comparing a claim that the frame leaves
-    /// unreadable (P5 4.3).
+    /// unreadable (P5 4.3). A frame that the fold does not reach, because a frame before it or it
+    /// itself stopped the fold, has not the fold state `folded`.
     fn cover(&mut self, frame: &WireFrame<'_>) {
-        let readable = match (&frame.frame_type, &frame.envelope, &frame.payload.state) {
-            (Some(kind), Ok(envelope), PayloadState::Verified(payload)) => {
-                self.claims.add(*kind, envelope.content, payload).is_ok()
-            }
-            (None, ..) => {
-                self.claims.skip();
-                return;
-            }
-            _ => false,
-        };
+        let readable = !self.registry.stopped
+            && match (&frame.frame_type, &frame.envelope, &frame.payload.state) {
+                (Some(kind), Ok(envelope), PayloadState::Verified(payload)) => {
+                    self.claims.add(*kind, envelope.content, payload).is_ok()
+                }
+                (None, ..) => {
+                    self.claims.skip();
+                    return;
+                }
+                _ => false,
+            };
         if !readable {
             self.claims.skip();
             match frame.frame_type {

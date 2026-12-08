@@ -679,11 +679,17 @@ fn covering_a_frame_without_a_type_rejects_the_type_runs() {
     }
 }
 
+/// INVARIANT: an index after a frame that stopped the fold is still checked against the wire
+/// prefix, and the claims that read the payloads of covered frames are unverified where a covered
+/// frame of a kind they read has not the fold state `folded` (P5 4.3): a well-formed or a false
+/// `graph_directory` after the stop is neither confirmed nor reported.
 #[test]
-fn an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix() {
+fn an_index_after_an_unknown_critical_frame_checks_the_wire_prefix_and_leaves_the_directory_unverified(
+) {
     for (name, type_runs_match) in [
         ("index-after-stop.exact.bin", true),
         ("index-after-stop.wrong-type-runs.bin", false),
+        ("index-after-stop.graph-directory-false.bin", true),
     ] {
         let data = vector_in("P5", name);
         let read = read_wire(&data, ReadCapacity::default());
@@ -698,7 +704,7 @@ fn an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix() {
                 head_matches: true,
                 root_matches: true,
                 type_runs_match,
-                graph_directory_matches: Some(true),
+                graph_directory_matches: None,
                 pack_members_match: Some(true),
             }),
             "{name}",
