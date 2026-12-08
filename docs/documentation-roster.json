@@ -38,6 +38,7 @@
     "PF-stream",
     "PF-bundle",
     "PF-files",
-    "PF-container"
+    "PF-container",
+    "PF-rollset"
   ]
 }

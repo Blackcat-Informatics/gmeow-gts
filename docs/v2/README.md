@@ -3,7 +3,7 @@
 
 # GTS v2
 
-The [GTS v2 specification](../GTS-SPEC.md) lists all eighteen normative parts and their review status.
+The [GTS v2 specification](../GTS-SPEC.md) lists all nineteen normative parts and their review status.
 Start with [model and wire](P1.md) to read the bytes or [canonical form and reading](P7.md) to compare reader results.
 
 Registry version `2` is intentionally forward-looking. Its X-Wing suite pins the exact pre-standard revision

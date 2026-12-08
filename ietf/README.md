@@ -41,6 +41,8 @@ X-Wing meaning is pinned to the exact pre-standard revision `draft-connolly-cfrg
 not claim completion of the external standards process. A final X-Wing publication triggers an exact operation-and-parameter
 comparison. Equivalence can be recorded without changing existing files; any difference belongs in a new registry version.
 
+[PF-rollset](../docs/v2/PF-rollset.md) defines the profile value `7` of the profile table of [P2](../docs/v2/P2.md): a catalogue of rolled segment files. A catalogue lists its member files in order, with the identity each member binds. Its six checks range over the catalogue's own rows; no check opens another file, and agreement with a member is a holder procedure that no reader runs.
+
 [PF-files](../docs/v2/PF-files.md) section 7 defines safe host-extraction version `1` without narrowing the archived component
 model. It fixes portable exact and reversible name mappings, collision and link preflight, handle-relative no-follow
 construction, conservative metadata defaults and atomic publication or replacement.

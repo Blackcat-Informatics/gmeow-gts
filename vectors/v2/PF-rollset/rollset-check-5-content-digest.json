@@ -1,0 +1,26 @@
+{
+ "name": "rollset-check-5-content-digest",
+ "section": "PF-rollset",
+ "status": "built and matches",
+ "note": "the passing catalogue with one change: member 1 binds content and states no contentDigest; exactly the finding of check 5 with count 1 (PF-rollset 3)",
+ "cases": [
+  {
+   "label": "",
+   "input_file": "rollset-check-5-content-digest.bin",
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870101818207068b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080870281920000190680810182025820ed5c4066978124920d9178b5d9fb3b7f00ac2889bd8c68bf9435dd7a9d15177082020182020182020701030303008085f48202058202058202058101820258202947fe36ec850071cae2cba4326de5f36856d1af8156215361240831d66c2816838b010c1904fd820201018101810180810180808b02190509190105820202018101810180810180808b0319060e187282020e018101810180810280808187182e8101820283040782020581018101810182020180820258202947fe36ec850071cae2cba4326de5f36856d1af8156215361240831d66c28168201000200"
+  }
+ ]
+}

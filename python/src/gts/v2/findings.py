@@ -8,7 +8,6 @@ from dataclasses import dataclass
 import cbor2
 
 from ._decode import WireError
-from ._stream_profile import STREAM_PROFILE
 from .content import ContentFinding, ContentRead
 from .frame import FrameError
 from .items import DamagedRegion, Item
@@ -607,7 +606,7 @@ def segment_findings(read: ContentRead, segment: int) -> tuple[FindingRecord, ..
         judged
         and not isinstance(opener, WireError)
         and opener.header.profile is not None
-        and not (opener.header.profile == STREAM_PROFILE and read.stream_checks)
+        and not read.checks_run(opener.header.profile)
     ):
         found.append(
             FindingRecord(

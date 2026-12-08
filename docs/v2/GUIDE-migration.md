@@ -78,10 +78,10 @@ the statements of the converted file.
 
 ### The profile
 
-Generation 1 names a profile by a text. Generation 2 has a table of six values (`P2`, "Identity, labelling, geometry,
-severity and profile enumerations"): `dist`, `evidence`, `stream`, `bundle`, `files`, `container`. A segment declares one
-profile or none. A reader that meets a value outside its table reads the segment in full and reports `profile_not_checked`
-(`P7`, "The profile mechanism").
+Generation 1 names a profile by a text. Generation 2 has a table of seven values (`P2`, "Identity, labelling, geometry,
+severity and profile enumerations"): `dist`, `evidence`, `stream`, `bundle`, `files`, `container`, `rollset`. A segment
+declares one profile or none. A reader that meets a value outside its table reads the segment in full and reports
+`profile_not_checked` (`P7`, "The profile mechanism").
 
 Conversion writes `profile` `absent` and states the source text as content (`P9`, "The profile declaration"). A text such as
 `ai-package` has no value of the table and stays content. A writer of generation 2 declares the one profile whose checks it
@@ -281,7 +281,7 @@ actor or time (`P3`, "The wire record"). A user writes them as annotations of th
 
 ### The profile spelling `ai-package`
 
-See "The profile" in section 4. The header holds no text. A user declares one of the six profiles when its checks are
+See "The profile" in section 4. The header holds no text. A user declares one of the seven profiles when its checks are
 wanted, or none, and carries the application contract as data: a manifest in RDF and an acceptance contract of the
 application.
 
@@ -290,7 +290,7 @@ application.
 Generation 1 replaces the payload by its digest in a literal. In generation 2 a literal is a literal: no reference is
 recognised by a spelling, nothing enters the blob set and no byte is recovered (`P3`, "Typed references: the `bindings`
 frame"). A user who needs the run to be reproducible stores the blob and binds the term to it. Otherwise the user declares an
-`external` blob and binds to it, so that the result says `external` (`P4`, "The blob set").
+`external` blob and binds to it, so that the result has the value `external` (`P4`, "The blob set").
 
 ## 7. Paths of a C interface
 
