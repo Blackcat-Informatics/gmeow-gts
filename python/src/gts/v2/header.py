@@ -16,7 +16,7 @@ from ._decode import WireError, _Decoder
 _REGISTRY_VERSION = 1
 _BLAKE3_256 = 1
 _CANONICAL_FORM = 1
-_LAST_PROFILE = 6
+_LAST_PROFILE = 7
 
 
 class HeaderError(WireError):

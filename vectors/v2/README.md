@@ -59,6 +59,9 @@ A case states every further input of its read or judgement:
 - `dataset`: the input to IMPORT, in plain values. A projection case can use the imported fold directly.
 - `nested_results`: in an entry of the bundle profile, the hexadecimal of the list of the records `[name, depth,
   read_result]` of the nested reads; `nested` and `children` state the same reads and the nested files in plain values.
+- `holder`: in an entry of the rollset profile, the input and the expected outcome of the holder procedure of
+  `docs/v2/PF-rollset.md`, section 4, one record for each entry of the catalogue: its `ordinal`, the `member_file` that stands
+  for it (`null` when none stands) and the `outcome` (`complete`, `missing`, `replaced` or `rewritten`).
 - `signing_rnd`: the random input with which a signature of the input was made, where it is not the deterministic one.
 - `label`: the name of the case within its entry, the part of its file names between the name of the entry and `.bin`; empty
   when the entry has one case.

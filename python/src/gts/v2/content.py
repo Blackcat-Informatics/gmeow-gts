@@ -17,6 +17,8 @@ from ._labelling_structure import Diagnostic
 from ._parity_verify import check_parity
 from ._read_coverage import SegmentCoverage, file_coverage
 from ._replay import ReplayCache
+from ._rollset_profile import ROLLSET_PROFILE
+from ._rollset_profile import violations as rollset_violations
 from ._stream_profile import STREAM_PROFILE
 from ._stream_profile import violations as stream_violations
 from ._zstd import reference_encoder_available
@@ -303,7 +305,12 @@ class ContentRead:
     sealed_payloads: dict[tuple[int, int], PayloadCheck] = field(default_factory=dict)
     # The position of the last valid commit of each segment that has one.
     last_commits: dict[int, int] = field(default_factory=dict)
-    stream_checks: int = 0
+    # The `(profile, checks)` pairs whose checks this read ran, by its access.
+    profiles: tuple[tuple[int, int], ...] = ()
+
+    def checks_run(self, profile: int) -> int:
+        """Return the number of checks of `profile` that this read ran, or `0`."""
+        return dict(self.profiles).get(profile, 0)
 
     @property
     def repaired_copy(self) -> bytes | None:
@@ -1850,7 +1857,25 @@ class _AdmittedRead:
     first_and_second: bool
     holds_reference_encoder: bool
     registry_version: int
-    stream_checks: int = 0
+    profiles: tuple[tuple[int, int], ...] = ()
+
+    def checks_run(self, profile: int) -> int:
+        """Return the checks of `profile` that a read of this access runs, or `0`.
+
+        A profile whose checks judge the whole file does not run under the access
+        `forward` and is reported `profile_not_checked` (P2-21, P7 3.7).
+        """
+        if profile == ROLLSET_PROFILE and self.capacity.access is Access.FORWARD:
+            return 0
+        return dict(self.profiles).get(profile, 0)
+
+    @property
+    def profiles_run(self) -> tuple[tuple[int, int], ...]:
+        return tuple(
+            (profile, checks)
+            for profile, checks in self.profiles
+            if self.checks_run(profile)
+        )
 
     def wire(
         self,
@@ -1895,7 +1920,7 @@ def _admit_read(
     first_and_second: bool = True,
     holds_reference_encoder: bool = False,
     registry_version: int = 2,
-    stream_checks: int = 0,
+    profiles: tuple[tuple[int, int], ...] = (),
 ) -> _AdmittedRead:
     """Charge and validate caller inputs before the read inspects any file bytes."""
     if capacity.access is Access.SPARSE:
@@ -1928,8 +1953,44 @@ def _admit_read(
         first_and_second,
         holds_reference_encoder,
         registry_version,
-        stream_checks,
+        profiles,
     )
+
+
+def _rollset_findings(
+    wire: WireRead,
+    definitive: Mapping[int, WireSegment],
+    fold: ContentFold,
+    admitted: _AdmittedRead,
+) -> Iterator[ContentFinding]:
+    """Run PF-rollset once for the file, at the last segment that declares it.
+
+    The reporting segment is the last whose header is readable and declares the
+    profile (P7 R21). Each failing check is one finding with the number of judged
+    nodes for which it is the first failing check (PF-rollset 3).
+    """
+    checks = admitted.checks_run(ROLLSET_PROFILE)
+    if not checks:
+        return
+    reporting = None
+    for ordinal, base in enumerate(wire.segments):
+        opener = definitive.get(ordinal, base).opener.value
+        if (
+            not isinstance(opener, WireError)
+            and opener.identifier is not None
+            and opener.header.profile == ROLLSET_PROFILE
+        ):
+            reporting = ordinal
+    if reporting is None:
+        return
+    for check, count in rollset_violations(fold, checks):
+        yield ContentFinding(
+            reporting,
+            None,
+            "profile_violation",
+            count=count,
+            subject=(4, ROLLSET_PROFILE, check),
+        )
 
 
 class _ChangedWireCharge(Exception):
@@ -2556,7 +2617,8 @@ def _fold_file(
             ):
                 # A sealed frame that the fold does not fold is not opened (P8 7.2).
                 unopened += 1
-        if admitted.stream_checks and opener.header.profile == STREAM_PROFILE:
+        stream_checks = admitted.checks_run(STREAM_PROFILE)
+        if stream_checks and opener.header.profile == STREAM_PROFILE:
             findings.extend(
                 ContentFinding(
                     ordinal,
@@ -2566,7 +2628,7 @@ def _fold_file(
                     subject=(4, STREAM_PROFILE, check_number),
                 )
                 for check_number, position, count in stream_violations(
-                    segment, valid_by_segment[ordinal], admitted.stream_checks
+                    segment, valid_by_segment[ordinal], stream_checks
                 )
             )
         budget.boundary()
@@ -2912,7 +2974,7 @@ def _fold_file(
             canonical=tuple(canonical_reports),
             opaque_reasons=opaque_reasons,
             last_commits=last_commits,
-            stream_checks=admitted.stream_checks,
+            profiles=admitted.profiles_run,
         )
         budget.boundary()
         return result
@@ -3023,12 +3085,14 @@ def _fold_file(
     )
     budget.boundary()
     coverage = close_file()
+    fold = graph.with_records(blobs, records, declarations, labelled)
+    findings.extend(_rollset_findings(wire, definitive, fold, admitted))
     result = ContentRead(
         wire,
         lineages,
         tuple(blob_segments),
         tuple(findings),
-        graph.with_records(blobs, records, declarations, labelled),
+        fold,
         tuple(state for state in states.values() if state is not None),
         tuple(authentication),
         Visibility(unfolded, unopened, unauthenticated),
@@ -3037,7 +3101,7 @@ def _fold_file(
         tuple(canonical_reports),
         opaque_reasons=opaque_reasons,
         last_commits=last_commits,
-        stream_checks=admitted.stream_checks,
+        profiles=admitted.profiles_run,
         sealed_payloads=sealed_payloads,
     )
     budget.boundary()

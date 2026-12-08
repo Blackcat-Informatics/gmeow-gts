@@ -10,6 +10,7 @@ elements are what the caller of the read declares, held by `ReadDeclaration`.
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from ._rollset_profile import ROLLSET_CHECKS, ROLLSET_PROFILE
 from ._stream_profile import STREAM_PROFILE
 from .access import UnsupportedReadCapability
 from .arrival import ArrivalCollector
@@ -31,6 +32,12 @@ FIRST_AND_SECOND = 2
 
 # The registry versions this engine implements in full (P2, "Registry versions").
 _REGISTRY_VERSIONS = (1, 2)
+
+# The profiles this engine implements, with the numbers of checks it runs for each.
+_IMPLEMENTED_PROFILES = {
+    STREAM_PROFILE: (1, 2),
+    ROLLSET_PROFILE: tuple(range(1, ROLLSET_CHECKS + 1)),
+}
 
 # `limits` has eight `uint` (P7 1.1): the fields of `capacity` except
 # `cryptographic_units`, `items_per_read` and `access`, in the order of `capacity`.
@@ -122,7 +129,7 @@ def _admit_declaration(
     holds_reference_encoder: bool = False,
 ) -> _AdmittedRead:
     if any(
-        profile != STREAM_PROFILE or checks not in (1, 2)
+        checks not in _IMPLEMENTED_PROFILES.get(profile, ())
         for profile, checks in declaration.profiles
     ):
         raise UnsupportedReadCapability("profiles")
@@ -137,7 +144,7 @@ def _admit_declaration(
         first_and_second=declaration.readers == FIRST_AND_SECOND,
         holds_reference_encoder=holds_reference_encoder,
         registry_version=declaration.registry_version,
-        stream_checks=declaration.profiles[0][1] if declaration.profiles else 0,
+        profiles=declaration.profiles,
     )
 
 
@@ -194,7 +201,8 @@ def read_result(
 
     Return the `read_stopped` that ends the read, as `read_content` does, when a debit
     fails or the caller's signal is observed. Raise `UnsupportedReadCapability` for a
-    profile declaration outside PF-stream checks 1 and 2, or for an honoured mark.
+    profile declaration outside PF-stream checks 1 and 2 and PF-rollset checks 1 to 6,
+    or for an honoured mark.
     Raise `UnsupportedReadCapability` for the access `sparse` and `ValueError` for a
     first-generation file, as `read_content` and `file_result` do. A `declaration` of
     `None` is the default `ReadDeclaration`.
