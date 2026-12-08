@@ -78,10 +78,10 @@ the statements of the converted file.
 
 ### The profile
 
-Generation 1 names a profile by a text. Generation 2 has a table of six values (`P2`, "Identity, labelling, geometry,
-severity and profile enumerations"): `dist`, `evidence`, `stream`, `bundle`, `files`, `container`. A segment declares one
-profile or none. A reader that meets a value outside its table reads the segment in full and reports `profile_not_checked`
-(`P7`, "The profile mechanism").
+Generation 1 names a profile by a text. Generation 2 has a table of seven values (`P2`, "Identity, labelling, geometry,
+severity and profile enumerations"): `dist`, `evidence`, `stream`, `bundle`, `files`, `container`, `rollset`. A segment
+declares one profile or none. A reader that meets a value outside its table reads the segment in full and reports
+`profile_not_checked` (`P7`, "The profile mechanism").
 
 Conversion writes `profile` `absent` and states the source text as content (`P9`, "The profile declaration"). A text such as
 `ai-package` has no value of the table and stays content. A writer of generation 2 declares the one profile whose checks it

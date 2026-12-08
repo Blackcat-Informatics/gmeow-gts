@@ -98,11 +98,38 @@ def _algorithm_of(read: ContentRead, ordinal: int) -> int | None:
     return None if found is None else found.hash_algorithm
 
 
+# The refusals of the labelling that a count of the capacity decides: `labelled_lines`
+# gives `refusal_size` and `labelled_bytes_per_read` gives `refusal_weight` (P2-97).
+_CAPACITY_REFUSALS = frozenset(("refusal_size", "refusal_weight"))
+
+
 def _capacity_held(read: ContentRead) -> bool:
-    """Whether a count of the capacity refused or held a part of the read."""
+    """Whether a count of the capacity refused or held a part of the read.
+
+    The nesting limit of P1 6.3a is fixed and no resource lifts it, so it is not one.
+    """
     return any(
-        finding.code == "exceeds_capacity"
-        or (finding.code == "labelling_refused" and finding.reason == "refusal_size")
+        (finding.code == "exceeds_capacity" and finding.reason != "nesting_depth")
+        or (
+            finding.code == "labelling_refused" and finding.reason in _CAPACITY_REFUSALS
+        )
+        for finding in read.findings
+    )
+
+
+# The refusals of the labelling that the format itself makes, whatever the capacity.
+_FIXED_REFUSALS = frozenset(("refusal_width", "refusal_term_node", "refusal_limit"))
+
+
+def _fixed_limit(read: ContentRead) -> bool:
+    """Whether a limit that more resources never lift refused a part of the file.
+
+    These are the nesting limit of P1 6.3a and the refusals of the labelling that
+    depend on the content alone. Such a read judges the file (PF-rollset 4).
+    """
+    return any(
+        (finding.code == "exceeds_capacity" and finding.reason == "nesting_depth")
+        or (finding.code == "labelling_refused" and finding.reason in _FIXED_REFUSALS)
         for finding in read.findings
     )
 
@@ -123,6 +150,8 @@ def member_outcome(
     is made with `hash_algorithm`, that of the catalogue (PF-rollset 2 and 4). A file
     that is not a file of generation 2 with a segment, or whose segments declare
     another algorithm, has no bound identity and is `replaced`. An entry that binds
+    `content` whose read has no content digest is `replaced` when a fixed limit
+    refused a part of the file, and otherwise gives `NoOutcome`. An entry that binds
     `content` whose member keeps the content digest but not the whole bytes is
     `rewritten`; an entry that binds `head` or `bytes` is never `rewritten`.
 
@@ -156,7 +185,9 @@ def member_outcome(
         return "replaced"
     content = None if read.fold is None else read.fold.content_digest
     if entry.binds == "content" and content is None:
-        return NoOutcome("content_digest_absent")
+        # A part of the file that a fixed limit refuses is not the member: the member
+        # had a content digest when it was catalogued.
+        return "replaced" if _fixed_limit(read) else NoOutcome("content_digest_absent")
     file_digest = blake3(member).digest()
     head = segments[-1].head
     bound = {

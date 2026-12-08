@@ -133,7 +133,10 @@ Some reads end for the holder's own resources, which are its capacity, its work 
 outcome, and the holder reads the file again with more resources: it is not a judgement of the file. It is a read that ends with
 `budget` or `cancelled` (`P7`, section 2.2), or one in which a count of the capacity refuses or holds a part of the read. For an
 entry that binds `content`, it is also a read whose fold has the content digest `absent` (`P3`, "The content digest"), which
-the holder cannot tell from a labelling that its capacity refused or an item that it lacked the key to open.
+the holder cannot tell from a labelling that its capacity refused or an item that it lacked the key to open. The exception is
+a read that refuses a part of the file for a limit that more resources never lift, such as the nesting limit (`P1`, section
+6.3a). That read judges the file: the member had a present content digest when it was catalogued, so the file is not the
+member, and the entry gives `replaced`.
 
 Every other read gives one outcome for the entry:
 

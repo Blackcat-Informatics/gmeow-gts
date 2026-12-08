@@ -257,3 +257,41 @@ def test_a_member_is_read_with_the_access_whole_and_the_catalogue_algorithm() ->
         )
     with pytest.raises(ValueError):
         member_outcome(table[0], _member(1), ContentCapacity(), hash_algorithm=9)
+
+
+def test_a_refusal_of_the_labelled_weight_gives_no_outcome_like_one_of_the_size() -> (
+    None
+):
+    table, algorithm = _holder()
+    for entry in table:
+        for small in (
+            ContentCapacity(labelled_lines=1),
+            ContentCapacity(labelled_bytes_per_read=64),
+        ):
+            assert member_outcome(
+                entry, _member(entry.ordinal), small, hash_algorithm=algorithm
+            ) == NoOutcome("capacity")
+
+
+def test_the_fixed_nesting_limit_is_not_a_count_of_the_holders_capacity() -> None:
+    table, algorithm = _holder()
+    deep = (
+        _ROOT
+        / "vectors"
+        / "v2"
+        / "P1"
+        / "nesting-wire.array-1025-refused-with-tail.bin"
+    ).read_bytes()
+    # No resource lifts the limit of P1 6.3a: the read judges the file, so every entry
+    # is replaced, a content-bound one included although its digest is absent.
+    for entry in table:
+        assert (
+            member_outcome(
+                entry,
+                deep,
+                ContentCapacity(),
+                hash_algorithm=algorithm,
+                registry_version=3,
+            )
+            == "replaced"
+        )
