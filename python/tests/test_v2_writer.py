@@ -12,10 +12,35 @@ from gts.v2.index_claims import IndexStatistics
 from gts.v2.items import classify_item
 from gts.v2.rebuild import unit_digest
 from gts.v2.rows import AnnotationRow, EmptyGraphRow, QuadRow, encode_rows
-from gts.v2.writer import SegmentWriter
+from gts.v2.writer import SegmentWriter, filler
 
 P5 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P5"
 P7 = P5.parent / "P7"
+
+
+@pytest.mark.parametrize(
+    ("incomplete", "expected"),
+    [(b"\x43\x01", b"\x00\x00"), (b"\x82\x01", b"\x00")],
+    ids=["byte-string-missing-bytes", "array-missing-element"],
+)
+def test_filler_is_the_shortest_zero_run_that_completes_the_item(
+    incomplete: bytes, expected: bytes
+) -> None:
+    # Offset 0 is a complete first item; the incomplete item stands at offset 1.
+    assert filler(b"\x00" + incomplete, 1, limit=8) == expected
+
+
+def test_filler_of_an_indefinite_item_does_not_exist() -> None:
+    # Zero bytes are elements of an indefinite array, which needs a break to close.
+    assert filler(b"\x00\x9f\x01", 1, limit=16) is None
+
+
+def test_filler_longer_than_the_limit_is_refused() -> None:
+    assert filler(b"\x00\x43\x01", 1, limit=1) is None
+
+
+def test_first_item_of_a_file_takes_no_filler() -> None:
+    assert filler(b"\x43\x01", 0, limit=8) is None
 
 
 @pytest.mark.parametrize(
