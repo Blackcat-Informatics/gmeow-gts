@@ -96,8 +96,22 @@ test-ts:
 test-py:
     cd python && uv sync --extra rdf && uv run pytest
 
-test-kotlin:
-    cd kotlin && gradle test
+# Gradle runs in the image that CI uses, so the host needs Docker and no Gradle install.
+test-kotlin: absent-inputs
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GRADLE_USER_HOME=/tmp/gradle -e GTS_V2_ABSENT_INPUTS=/workspace/.stage/profile-inputs -v "{{justfile_directory()}}:/workspace" -w /workspace/kotlin gradle:jdk21 gradle test --no-daemon
+
+# The profile inputs that vectors/v2/ABSENT.md lists, fetched and verified as CI does.
+absent-inputs:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target=.stage/profile-inputs
+    if [ -d "$target/vectors/v2/PF-dist" ] && [ -d "$target/vectors/v2/PF-stream" ]; then exit 0; fi
+    archive=.stage/gts-v2-corpus-absent-inputs.tar.zst
+    curl --fail --location --retry 3 --output "$archive" \
+      https://github.com/Blackcat-Informatics/gmeow-gts/releases/download/corpus-v2-inputs-2/gts-v2-corpus-absent-inputs.tar.zst
+    echo "1dcae001e4d8fe6d68223d2c015b1b531f2ae7eb28644fcfa546f1b997ae6250  $archive" | sha256sum --check
+    mkdir -p "$target"
+    zstd -dc --long=27 "$archive" | tar -xC "$target" --wildcards 'vectors/v2/PF-dist/*' 'vectors/v2/PF-stream/*'
 
 test-smalltalk:
     #!/usr/bin/env bash
