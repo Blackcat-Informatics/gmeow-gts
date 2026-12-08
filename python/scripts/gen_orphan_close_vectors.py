@@ -30,7 +30,7 @@ from pathlib import Path
 
 import cbor2
 
-from gts.v2.content import ContentCapacity, _read_content_raising, read_content
+from gts.v2.content import ContentCapacity, _read_content_raising
 from gts.v2.index_claims import IndexStatistics
 from gts.v2.read_encoding import encode_file
 from gts.v2.rows import QuadRow, encode_rows
@@ -55,7 +55,18 @@ _COUNTS = {
     "labelled_bytes_per_read": 137438953472,
 }
 _BLOCK: dict[str, int | str] = {**_COUNTS, "access": "whole"}
-_CAPACITY = ContentCapacity(*_COUNTS.values())
+_CAPACITY = ContentCapacity(
+    stored_bytes_per_frame=_COUNTS["stored_bytes_per_frame"],
+    decoded_bytes_per_frame=_COUNTS["decoded_bytes_per_frame"],
+    labelling_units=_COUNTS["labelling_units"],
+    cryptographic_units=_COUNTS["cryptographic_units"],
+    labelled_lines=_COUNTS["labelled_lines"],
+    decoded_bytes_per_read=_COUNTS["decoded_bytes_per_read"],
+    items_per_read=_COUNTS["items_per_read"],
+    rebuilt_bytes_per_read=_COUNTS["rebuilt_bytes_per_read"],
+    formed_bytes_per_read=_COUNTS["formed_bytes_per_read"],
+    labelled_bytes_per_read=_COUNTS["labelled_bytes_per_read"],
+)
 _CAPACITY_RECORD = [*_COUNTS.values(), 1]
 _REGISTRY_VERSION = 1
 
@@ -85,7 +96,14 @@ def _closing(writer: SegmentWriter, statistics: IndexStatistics) -> bytes:
     The content digest is the digest of the fold of the complete read of the orphan.
     """
     before = len(writer.to_bytes())
-    digest = read_content(writer.to_bytes()).fold.content_digest
+    read = _read_content_raising(
+        writer.to_bytes(),
+        _CAPACITY,
+        first_and_second=False,
+        registry_version=_REGISTRY_VERSION,
+    )
+    assert read.fold is not None
+    digest = read.fold.content_digest
     assert digest is not None
     writer.append_index(statistics, content_digest=digest)
     return writer.to_bytes(offsets=True, locator=True)[before:]
