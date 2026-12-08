@@ -497,14 +497,6 @@ fn index_wire_claims_are_checked_independently_at_each_index() {
     }
 }
 
-/// A reader that holds registry version 3 for a segment of that version.
-fn registry_three() -> ReadCapacity {
-    ReadCapacity {
-        registry_version: 3,
-        ..ReadCapacity::default()
-    }
-}
-
 /// INVARIANT: a structural index states the claims of an index that need no fold, and a reader of
 /// registry version 3 checks each by the rules of an index (P5 4.1a, P5-18b). The closing index is
 /// no uncommitted tail and the locator names it (P5 4.2, P5-20).
@@ -536,7 +528,13 @@ fn a_structural_index_is_checked_by_the_claims_of_an_index() {
         ("P7", "idx-structural-index.index.bin", (true, true, true)),
     ] {
         let data = vector_in(part, name);
-        let read = read_wire(&data, registry_three());
+        let read = read_wire(
+            &data,
+            ReadCapacity {
+                registry_version: 3,
+                ..ReadCapacity::default()
+            },
+        );
         let segment = &read.segments[0];
         let [index] = segment.indexes.as_slice() else {
             panic!("{name}: expected one checked index");
@@ -582,7 +580,13 @@ fn a_structural_index_is_checked_by_the_claims_of_an_index() {
 #[test]
 fn a_structural_index_with_statistics_is_malformed() {
     let data = vector_in("P5", "structural-index-statistics-malformed.bin");
-    let read = read_wire(&data, registry_three());
+    let read = read_wire(
+        &data,
+        ReadCapacity {
+            registry_version: 3,
+            ..ReadCapacity::default()
+        },
+    );
     let segment = &read.segments[0];
     let frame = segment
         .frames

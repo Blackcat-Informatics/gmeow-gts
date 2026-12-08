@@ -189,13 +189,6 @@ fn transparent_frames_are_absent_from_index_claims() {
     );
 }
 
-fn registry_three() -> ReadCapacity {
-    ReadCapacity {
-        registry_version: 3,
-        ..ReadCapacity::default()
-    }
-}
-
 /// INVARIANT: a version 3 writer derives the claims of a structural index (P5-18a) and of an
 /// index from the encoded segment alone, so replaying a published segment frame by frame
 /// reproduces each closing index, content and payload, with its identifier.
@@ -209,7 +202,13 @@ fn closing_indexes_of_a_version_3_segment_match_the_published_frames() {
         let reference = vector(name);
         let header = decode_header(&reference, 0).expect("published header");
         assert_eq!(header.header.registry_version, 3, "{name}");
-        let read = read_wire(&reference, registry_three());
+        let read = read_wire(
+            &reference,
+            ReadCapacity {
+                registry_version: 3,
+                ..ReadCapacity::default()
+            },
+        );
         let mut writer = SegmentWriter::new(header.header).expect("write header");
         let mut closings = 0;
 
@@ -250,7 +249,13 @@ fn closing_indexes_of_a_version_3_segment_match_the_published_frames() {
 fn a_finished_structural_segment_reads_without_a_finding() {
     let reference = vector("P5/structural-index-claims-hold.bin");
     let header = decode_header(&reference, 0).expect("published header");
-    let read = read_wire(&reference, registry_three());
+    let read = read_wire(
+        &reference,
+        ReadCapacity {
+            registry_version: 3,
+            ..ReadCapacity::default()
+        },
+    );
     let mut writer = SegmentWriter::new(header.header).expect("write header");
     for frame in &read.segments[0].frames {
         let expected = frame.envelope.as_ref().expect("reference envelope");
@@ -264,7 +269,13 @@ fn a_finished_structural_segment_reads_without_a_finding() {
         };
     }
     let finished = writer.finish_indexed().expect("close the segment");
-    let read = read_wire(&finished, registry_three());
+    let read = read_wire(
+        &finished,
+        ReadCapacity {
+            registry_version: 3,
+            ..ReadCapacity::default()
+        },
+    );
     let segment = &read.segments[0];
     assert_eq!(segment.closing_findings, [] as [ClosingFinding; 0]);
     assert_eq!(segment.parity_findings, []);
@@ -287,7 +298,13 @@ fn a_finished_structural_segment_reads_without_a_finding() {
 fn a_structural_index_that_covers_an_earlier_closing_index_verifies() {
     let reference = vector("P5/structural-index-claims-hold.bin");
     let header = decode_header(&reference, 0).expect("published header");
-    let read = read_wire(&reference, registry_three());
+    let read = read_wire(
+        &reference,
+        ReadCapacity {
+            registry_version: 3,
+            ..ReadCapacity::default()
+        },
+    );
     let mut writer = SegmentWriter::new(header.header).expect("write header");
     for frame in &read.segments[0].frames {
         let expected = frame.envelope.as_ref().expect("reference envelope");
@@ -302,7 +319,13 @@ fn a_structural_index_that_covers_an_earlier_closing_index_verifies() {
     }
     writer.append_structural_index().unwrap();
     let finished = writer.finish_indexed().expect("close the segment");
-    let read = read_wire(&finished, registry_three());
+    let read = read_wire(
+        &finished,
+        ReadCapacity {
+            registry_version: 3,
+            ..ReadCapacity::default()
+        },
+    );
     let segment = &read.segments[0];
     assert_eq!(segment.closing_findings, [] as [ClosingFinding; 0]);
     let checked = IndexOutcome::Checked(IndexWireClaims {
