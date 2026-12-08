@@ -297,7 +297,8 @@ struct Tally {
     matched: usize,
     not_checked: usize,
     failures: Vec<String>,
-    skipped: Vec<String>,
+    /// The label and the wording of each case that the check does not compare.
+    skipped: Vec<(String, String)>,
 }
 
 /// Compare each case with its recording: a case that records a `read_stopped` with the stop that
@@ -321,8 +322,9 @@ fn tally_vector(name: &str, access: ReadAccess) -> Tally {
         if case["input_edit"].is_object() {
             // The corpus states such an input as a prose edit of a stored file, not as bytes.
             tally.not_checked += 1;
-            tally.skipped.push(format!(
-                "{label:?}: an input that is a stated edit of a corpus file"
+            tally.skipped.push((
+                label.to_owned(),
+                "an input that is a stated edit of a corpus file".to_owned(),
             ));
             continue;
         }
@@ -346,7 +348,7 @@ fn tally_vector(name: &str, access: ReadAccess) -> Tally {
             tally.not_checked += 1;
             tally
                 .skipped
-                .push(format!("{label:?}: the case records no result"));
+                .push((label.to_owned(), "the case records no result".to_owned()));
             continue;
         };
         let expected = bytes(recorded);
@@ -363,7 +365,7 @@ fn tally_vector(name: &str, access: ReadAccess) -> Tally {
             )),
             (None, Err(error)) => {
                 tally.not_checked += 1;
-                tally.skipped.push(format!("{label:?}: {error}"));
+                tally.skipped.push((label.to_owned(), error.to_string()));
             }
         }
     }
@@ -402,6 +404,11 @@ struct Known {
     /// Whether the check reads the cases that declare the access `forward`, with that access,
     /// instead of every case with the access `whole`.
     forward: bool,
+    /// When set, every case that the check does not compare is asserted instead of skipped: the
+    /// table groups `<vector>#<label>` keys by the wording of the not-decided result that the read
+    /// gives, and the check fails on a case that is not in the table, on a case whose wording
+    /// differs and on a listed case that the engine decides.
+    undecided: Option<&'static [(&'static str, &'static [&'static str])]>,
 }
 
 /// Check every named vector. The report states, for each file, its total, matched, failed and
@@ -410,6 +417,7 @@ struct Known {
 fn check_vectors(names: &[String], known: Known) {
     let mut report = String::new();
     let mut failing = false;
+    let mut actual: Vec<String> = Vec::new();
     for name in names {
         let tally = tally_vector(
             name,
@@ -431,20 +439,43 @@ fn check_vectors(names: &[String], known: Known) {
         for failure in &tally.failures {
             writeln!(report, "  {failure}").expect("a String accepts text");
         }
-        for skipped in &tally.skipped {
-            writeln!(report, "  not checked {skipped}").expect("a String accepts text");
+        for (label, wording) in &tally.skipped {
+            writeln!(report, "  not checked {label:?}: {wording}").expect("a String accepts text");
+            actual.push(format!("{name}#{label} => {wording}"));
         }
         let unjudged = known.unjudged.contains(&name.as_str());
         let diverging = known.diverging.contains(&name.as_str());
         let unexpected = (!tally.failures.is_empty() && !diverging)
             || (tally.failures.is_empty() && diverging)
-            || (tally.not_checked > 0 && !unjudged)
-            || (tally.not_checked == 0 && unjudged);
+            || (known.undecided.is_none()
+                && ((tally.not_checked > 0 && !unjudged) || (tally.not_checked == 0 && unjudged)));
         if unexpected {
             writeln!(report, "  ^ not as the known gaps of this check state")
                 .expect("a String accepts text");
         }
         failing |= unexpected;
+    }
+    if let Some(table) = known.undecided {
+        let mut expected: Vec<String> = table
+            .iter()
+            .flat_map(|(wording, keys)| keys.iter().map(move |key| format!("{key} => {wording}")))
+            .collect();
+        expected.sort();
+        actual.sort();
+        if expected != actual {
+            failing = true;
+            for line in actual.iter().filter(|line| !expected.contains(line)) {
+                writeln!(report, "undecided but not asserted: {line}")
+                    .expect("a String accepts text");
+            }
+            for line in expected.iter().filter(|line| !actual.contains(line)) {
+                writeln!(
+                    report,
+                    "asserted undecided but decided or different: {line}"
+                )
+                .expect("a String accepts text");
+            }
+        }
     }
     assert!(!failing, "{report}");
 }
@@ -574,6 +605,7 @@ fn read_labelling_vectors_stop_where_their_labelling_credit_cannot_cover_a_debit
             unjudged: LABELLING_UNJUDGED,
             diverging: &[],
             forward: false,
+            undecided: None,
         },
     );
 }
@@ -601,6 +633,7 @@ fn every_labelling_vector_stops_or_reads_as_recorded() {
             unjudged: LABELLING_UNJUDGED,
             diverging: LABELLING_DIVERGING,
             forward: false,
+            undecided: None,
         },
     );
 }
@@ -666,6 +699,7 @@ fn every_sealed_case_vector_reads_as_recorded_or_is_a_named_gap() {
             unjudged: SEALED_UNJUDGED,
             diverging: &[],
             forward: false,
+            undecided: None,
         },
     );
 }
@@ -795,6 +829,7 @@ fn the_p7_sealed_vectors_read_as_recorded_or_are_named_gaps() {
             unjudged: P7_SEALED_UNJUDGED,
             diverging: P7_SEALED_DIVERGING,
             forward: false,
+            undecided: None,
         },
     );
 }
@@ -813,94 +848,170 @@ fn forward_vectors() -> Vec<String> {
     names
 }
 
-/// The vectors with a forward case whose read the P7 encoder does not judge yet: a read that
-/// resynchronises, stops before its end or holds a frame that is not plain, a fold that is not
-/// formed, a profile whose checks run, an item that is not a frame or an opener that is not a
-/// readable header, and an input that `ABSENT.md` lists and that is not present. The encoder
-/// refuses each with the feature that it lacks; a vector leaves the list when all its forward cases
-/// match.
-const FORWARD_UNJUDGED: &[&str] = &[
-    "P1/resync-after-damaged-length-head",
-    "P1/resync-after-torn-header",
-    "P1/resync-after-torn-staying",
-    "P1/resync-after-torn-swallowed-failing",
-    "P1/resync-after-torn-swallowed-passing",
-    "P1/resync-after-undelimitable",
-    "P1/resync-candidate-marks-unordered",
-    "P1/resync-charge-before-read",
-    "P1/resync-charge-refused-in-region",
-    "P1/resync-crash-in-item",
-    "P1/resync-crash-in-restart-item",
-    "P1/resync-filler-identifier",
-    "P1/resync-filler-offsets-list-head",
-    "P1/resync-filler-payload",
-    "P1/resync-filler-unreadable-segment",
-    "P1/resync-filler-value-not-last",
-    "P1/resync-first-byte-foreign",
-    "P1/resync-first-item",
-    "P1/resync-first-item-fails",
-    "P1/resync-first-item-torn",
-    "P1/resync-hash-unknown",
-    "P1/resync-heal-at-item-limit",
-    "P1/resync-heal-next-item-only",
-    "P1/resync-heal-no-witness-past-region",
-    "P1/resync-heal-witness-removed",
-    "P1/resync-healed-not-scanned",
-    "P1/resync-identifier-false",
-    "P1/resync-item-before-g",
-    "P1/resync-item-limit-accepted",
-    "P1/resync-item-limit-region",
-    "P1/resync-offset-false",
-    "P1/resync-order-decision-point",
-    "P1/resync-order-held-after-g",
-    "P1/resync-other-generation-scanned",
-    "P1/resync-past-displaced-join",
-    "P3/broken-link-commit-doubt-stays",
-    "P3/broken-link-forward-held",
-    "P7/idx-structural-index",
-    "P7/read__three-accesses-after-region",
-    "P7/resync-stream-end-declared",
-    "P7/resync-stream-prefix-bound",
-    "P7/resync-stream-undelimitable",
-    "P7/stream-before-first-item",
-    "P7/stream-budget-fragmentation",
-    "P7/stream-chunking",
-    "P7/stream-committed-view",
-    "P7/stream-end-declared",
-    "P7/stream-every-byte",
-    "P7/stream-every-prefix",
-    "P7/stream-field-authentication",
-    "P7/stream-field-link",
-    "P7/stream-field-offsets",
-    "P7/stream-field-tail",
-    "P7/stream-field-visible",
-    "P7/stream-forward-and-whole",
-    "P7/stream-frame-items",
-    "P7/stream-heal-hold",
-    "P7/stream-heal-opaque-between",
-    "P7/stream-heal-parity",
-    "P7/stream-items-limit",
-    "P7/stream-no-resume",
-    "P7/stream-not-run",
-    "P7/stream-open-blob_entry",
-    "P7/stream-open-hiding",
-    "P7/stream-open-name",
-    "P7/stream-open-referent",
-    "P7/stream-parity",
-    "P7/stream-parity-late-transparency",
-    "P7/stream-pending-at-end",
-    "P7/stream-pending-header",
-    "P7/stream-pending-signature-budget",
-    "P7/stream-pipe",
-    "P7/stream-prefix-guarantee",
-    "P7/stream-profile-not-checked",
-    "P7/stream-recovered-segment-budget",
-    "P7/stream-row-after-entry",
-    "P7/stream-row-values",
-    "P7/stream-two-sittings",
-    "P7/stream-undelimitable",
-    "P7/stream-value-before",
-    "PF-stream/stream-stream-read",
+/// The reads of forward cases that the P7 encoder does not decide, grouped by the wording of the
+/// not-decided result that the engine gives: the check fails on a case that is not listed, on a
+/// listed case whose wording differs and on a listed case that the engine now decides. A case
+/// leaves the table only when its decided result matches the recording. The one input that the
+/// corpus states as an edit of a stored file has no bytes to read and is listed with its wording.
+const FORWARD_UNDECIDED: &[(&str, &[&str])] = &[
+    (
+        "the read result of a segment with findings is not decided yet",
+        &[
+            "P1/resync-after-damaged-length-head#forward",
+            "P1/resync-after-torn-header#forward",
+            "P1/resync-after-torn-staying#forward",
+            "P1/resync-after-torn-swallowed-failing#forward",
+            "P1/resync-after-torn-swallowed-passing#forward",
+            "P1/resync-after-undelimitable#forward",
+            "P1/resync-crash-in-item#before-identifier-forward",
+            "P1/resync-crash-in-item#in-marker-forward",
+            "P1/resync-crash-in-restart-item#forward",
+            "P1/resync-filler-offsets-list-head#forward",
+            "P1/resync-heal-next-item-only#i-forward",
+            "P1/resync-heal-next-item-only#ii-forward",
+            "P1/resync-heal-witness-removed#ample-forward",
+            "P1/resync-heal-witness-removed#low-forward",
+            "P1/resync-item-limit-accepted#unlimited-forward",
+            "P1/resync-order-decision-point#forward",
+            "P1/resync-order-held-after-g#forward",
+            "P7/idx-structural-index#forward-index",
+            "P7/idx-structural-index#forward-structural",
+            "P7/read__three-accesses-after-region#forward",
+            "P7/resync-stream-end-declared#",
+            "P7/resync-stream-prefix-bound#",
+            "P7/resync-stream-prefix-bound#below-bound",
+            "P7/resync-stream-undelimitable#torn",
+            "P7/resync-stream-undelimitable#undelimitable",
+            "P7/stream-chunking#",
+            "P7/stream-every-prefix#canonical-75",
+            "P7/stream-every-prefix#canonical-rich",
+            "P7/stream-field-offsets#opaque-after",
+            "P7/stream-field-offsets#wrong-length",
+            "P7/stream-field-tail#",
+            "P7/stream-frame-items#",
+            "P7/stream-no-resume#",
+            "P7/stream-not-run#",
+            "P7/stream-parity#parity-damaged-shard",
+            "P7/stream-parity#parity-span-short",
+            "P7/stream-parity#parity-unexplained",
+            "P7/stream-parity-late-transparency#ordinary",
+            "P7/stream-parity-late-transparency#transparent",
+            "P7/stream-pipe#",
+            "P7/stream-prefix-guarantee#canonical-75",
+            "P7/stream-prefix-guarantee#canonical-rich",
+            "P7/stream-profile-not-checked#",
+            "P7/stream-recovered-segment-budget#credit-664",
+            "P7/stream-two-sittings#",
+        ],
+    ),
+    (
+        "the read result of a read that stopped before its end is not decided yet",
+        &[
+            "P1/resync-candidate-marks-unordered#forward",
+            "P1/resync-charge-before-read#forward",
+            "P1/resync-charge-refused-in-region#forward",
+            "P1/resync-first-byte-foreign#forward",
+            "P1/resync-first-item-fails#forward",
+            "P1/resync-first-item-torn#forward",
+            "P1/resync-hash-unknown#forward",
+            "P1/resync-heal-at-item-limit#forward",
+            "P1/resync-heal-no-witness-past-region#forward",
+            "P1/resync-identifier-false#forward",
+            "P1/resync-item-limit-accepted#limit-4-forward",
+            "P1/resync-item-limit-accepted#limit-5-forward",
+            "P1/resync-item-limit-region#forward",
+            "P1/resync-offset-false#forward",
+            "P7/resync-stream-prefix-bound#successor-adjacent-exact",
+            "P7/resync-stream-prefix-bound#successor-adjacent-over",
+            "P7/resync-stream-prefix-bound#successor-adjacent-partial",
+            "P7/resync-stream-prefix-bound#successor-earlier-exact",
+            "P7/resync-stream-prefix-bound#successor-earlier-over",
+            "P7/stream-end-declared#",
+            "P7/stream-items-limit#",
+            "P7/stream-parity-late-transparency#end-before-flag",
+            "P7/stream-undelimitable#",
+        ],
+    ),
+    (
+        "the read result of an opener that is not a readable header is not decided yet",
+        &[
+            "P1/resync-crash-in-item#in-identifier-forward",
+            "P1/resync-filler-unreadable-segment#forward",
+            "P1/resync-first-item#forward",
+            "P1/resync-past-displaced-join#forward",
+        ],
+    ),
+    (
+        "the read result of a fold that is not formed is not decided yet",
+        &[
+            "P1/resync-filler-identifier#forward",
+            "P1/resync-filler-payload#forward",
+            "P1/resync-filler-value-not-last#forward",
+            "P1/resync-healed-not-scanned#forward",
+            "P1/resync-item-before-g#forward",
+            "P1/resync-other-generation-scanned#forward",
+            "P3/broken-link-forward-held#forward",
+            "P7/stream-budget-fragmentation#credit-634",
+            "P7/stream-committed-view#",
+            "P7/stream-every-byte#",
+            "P7/stream-field-link#",
+            "P7/stream-field-visible#",
+            "P7/stream-heal-hold#",
+            "P7/stream-heal-parity#",
+            "P7/stream-open-blob_entry#",
+            "P7/stream-open-hiding#",
+            "P7/stream-open-name#",
+            "P7/stream-open-referent#",
+            "P7/stream-pending-at-end#",
+            "P7/stream-pending-header#",
+            "P7/stream-pending-signature-budget#healed-subject-708",
+            "P7/stream-prefix-guarantee#entry-then-row",
+            "P7/stream-prefix-guarantee#plain-rich",
+            "P7/stream-row-after-entry#",
+            "P7/stream-row-values#",
+            "P7/stream-value-before#declaration-after",
+            "P7/stream-value-before#declaration-before",
+            "P7/stream-value-before#forward-reference-datatype",
+            "P7/stream-value-before#two-frames-no-declaration",
+            "P7/stream-value-before#unit-missing",
+        ],
+    ),
+    (
+        "the read result of an item that is not a frame is not decided yet",
+        &[
+            "P3/broken-link-commit-doubt-stays#forward",
+            "P7/stream-heal-opaque-between#",
+        ],
+    ),
+    (
+        "the read result of a file of another generation is not decided yet",
+        &[
+            "P7/resync-stream-prefix-bound#successor-adjacent-exact-no-credit",
+            "P7/resync-stream-prefix-bound#successor-adjacent-item-limit",
+            "P7/resync-stream-prefix-bound#successor-adjacent-over-no-credit",
+            "P7/stream-before-first-item#torn-first-item",
+        ],
+    ),
+    (
+        "the read result of a signature that is not valid or that authenticates is not decided yet",
+        &["P7/stream-field-authentication#"],
+    ),
+    (
+        "the read result of the checks of the profile stream is not decided yet",
+        &["P7/stream-forward-and-whole#forward"],
+    ),
+    (
+        "the read result of an input that ABSENT.md lists is not decided yet",
+        &[
+            "P7/stream-parity#parity-stale-equal",
+            "P7/stream-parity#parity-stale-geometry",
+            "PF-stream/stream-stream-read#whole",
+        ],
+    ),
+    (
+        "an input that is a stated edit of a corpus file",
+        &["P7/stream-pending-signature-budget#unchanged-subject-640"],
+    ),
 ];
 
 /// INVARIANT: a read with the access `forward` of the whole input gives the recorded `read_result`
@@ -911,8 +1022,8 @@ fn every_forward_vector_reads_as_recorded_or_is_a_named_gap() {
     check_vectors(
         &forward_vectors(),
         Known {
-            unjudged: FORWARD_UNJUDGED,
             forward: true,
+            undecided: Some(FORWARD_UNDECIDED),
             ..Known::default()
         },
     );

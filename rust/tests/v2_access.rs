@@ -227,9 +227,11 @@ fn sparse_vectors() -> Vec<String> {
     names
 }
 
-/// The vectors with a case whose answer differs from the recording: the registry version 3
-/// structural closing index, which the read by range does not judge yet. A vector leaves the list
-/// when all its cases match.
+/// The vectors whose answers the read by range does not yet give as recorded. The registry version
+/// 3 structural closing index belongs to the sparse read of the structural index, which judges it in
+/// its own delivery; this read answers that vector's cases differently from the recording. The check
+/// fails when a listed vector matches in full, so the entry leaves the list with that delivery, and
+/// it fails when an unlisted vector does not match.
 const DIVERGING: &[&str] = &["P7/idx-structural-index"];
 
 /// INVARIANT: a read by range gives the recorded answer, reads exactly the recorded ranges in
