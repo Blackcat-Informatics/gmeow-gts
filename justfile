@@ -107,7 +107,7 @@ absent-inputs:
     target=.stage/profile-inputs
     if [ -d "$target/vectors/v2/PF-dist" ] && [ -d "$target/vectors/v2/PF-stream" ]; then exit 0; fi
     archive=.stage/gts-v2-corpus-absent-inputs.tar.zst
-    curl --fail --location --retry 3 --output "$archive" \
+    curl --fail --location --retry 3 --retry-all-errors --output "$archive" \
       https://github.com/Blackcat-Informatics/gmeow-gts/releases/download/corpus-v2-inputs-2/gts-v2-corpus-absent-inputs.tar.zst
     echo "1dcae001e4d8fe6d68223d2c015b1b531f2ae7eb28644fcfa546f1b997ae6250  $archive" | sha256sum --check
     mkdir -p "$target"
