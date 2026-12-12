@@ -48,12 +48,12 @@ A read of a file that it does not trust must stop at a bound that the caller cho
 **Budget refusal.** A debit that the credit cannot cover ends the read before the operation, with the stage of the debit. A signal observed at a failed debit ends the read as cancelled, never as a budget refusal.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_work_budget::a_signature_read_stops_at_the_debit_the_cryptographic_credit_cannot_cover,gmeow_gts::test_crate::v2_work_budget::repeated_signatures_stop_at_the_first_verification_the_credit_cannot_cover,gmeow_gts::test_crate::v2_work_budget::a_signal_observed_at_a_failed_debit_reports_cancelled_and_not_budget,gmeow_gts::test_crate::v2_work_budget::a_one_quad_read_stops_at_the_labelling_debit_the_credit_cannot_cover -->
 
-**Recorded results.** Every shared case of the labelling, sealed, forward and conversion-read vectors that this engine decides stops as recorded or gives the recorded read result byte for byte. A case that the encoder does not decide is named with the wording of its outcome, and the check fails on a case that is not named, on a named case whose wording changes and on a named case that is now decided.
+**Recorded results.** Every forward case with its input present gives the recorded stop or the recorded final stream point byte for byte, including damaged and resynchronised reads. For the labelling, sealed and conversion-read vectors, the check names each undecided case and its exact outcome. A change to either fails the check.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_work_budget::every_labelling_vector_stops_or_reads_as_recorded,gmeow_gts::test_crate::v2_work_budget::every_sealed_case_vector_reads_as_recorded_or_is_a_named_gap,gmeow_gts::test_crate::v2_work_budget::the_p7_sealed_vectors_read_as_recorded_or_are_named_gaps,gmeow_gts::test_crate::v2_work_budget::every_forward_vector_reads_as_recorded_or_is_a_named_gap,gmeow_gts::test_crate::v2_work_budget::every_p9_read_vector_reads_as_recorded_or_is_a_named_gap -->
 
 ## Usage
 
-Offer the trusted identifiers, held keys and sealing input as `KeyInputs` to `gmeow_gts::v2::reader::read_wire_with_inputs`, whose rustdoc example reads one segment, with the read capacity and the cryptographic credit. The result is the wire read with the labelled folds, to be encoded with `gmeow_gts::v2::file_result::encode_read_result`.
+Offer the trusted identifiers, held keys and sealing input as `KeyInputs` to `gmeow_gts::v2::reader::read_wire_with_inputs`, whose rustdoc example reads one segment, with the read capacity and the cryptographic credit. Encode the result with `gmeow_gts::v2::file_result::encode_read_result`. Whole access includes the fold outcomes. Forward access leaves both folds unset.
 
 ## Examples
 
@@ -77,7 +77,7 @@ Debiting before the operation, in one fixed order, makes the stop of a read depe
 
 ## Verification
 
-The tests read the shared vectors at each credit that they record, compare every stop and result with the recording, and build one file whose healed frame and sealed frame share a credit, to fix the order of their debits.
+The tests read the shared vectors at each recorded credit and compare the stops and results. A file whose healed frame and sealed frame share a credit tests the order of their debits. For complete forward coverage, install the [archived inputs](../../vectors/v2/ABSENT.md) and run `cargo test --manifest-path rust/Cargo.toml --locked --test v2_work_budget every_forward`. The test accounts for each missing archive input by name.
 
 <!-- raf:generated:verification-matrix -->
 | Item | Kind | Section |

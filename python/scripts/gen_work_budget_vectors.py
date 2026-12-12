@@ -327,7 +327,9 @@ def forward_one_quad(out: Output) -> None:
     )
     assert isinstance(point, StreamPoint) and budget.ledger == []
     result = point.read_result
-    assert result[6][1][0][15] == [1] and result[6][3] == [1]
+    file_result = result[6]
+    assert isinstance(file_result, list)
+    assert file_result[1][0][15] == [1] and file_result[3] == [1]
     out.put_json(
         "P7/forward-zero-labelling.json",
         {

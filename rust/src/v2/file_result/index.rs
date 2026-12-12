@@ -142,6 +142,13 @@ pub(super) fn closing(
     segment: &WireSegment<'_>,
     found: &mut Vec<Vec<u8>>,
 ) -> Result<(), ResultError> {
+    let mut positioned = Vec::new();
+    for (position, item) in segment.items.iter().enumerate().skip(1) {
+        if let crate::v2::reader::ItemKind::Malformed(reason) = item.kind {
+            let finding = SealedFinding::at_item(position, MALFORMED_VALUE, malformed_code(reason));
+            positioned.push((position, positioned_finding(&finding, item)?));
+        }
+    }
     for finding in &segment.closing_findings {
         let (position, record) = match *finding {
             ClosingFinding::IndexOffsets { position } => (
@@ -161,8 +168,10 @@ pub(super) fn closing(
             .items
             .get(position)
             .ok_or(ResultError::Unsupported("a missing closing item"))?;
-        found.push(positioned_finding(&record, item)?);
+        positioned.push((position, positioned_finding(&record, item)?));
     }
+    positioned.sort();
+    found.extend(positioned.into_iter().map(|(_, record)| record));
     Ok(())
 }
 

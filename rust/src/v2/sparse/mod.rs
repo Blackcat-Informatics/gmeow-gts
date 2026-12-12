@@ -23,6 +23,9 @@ mod graph;
 mod index;
 mod records;
 mod rows;
+
+pub(super) use dictionary::Dictionary;
+pub(super) use rows::decode_rows;
 mod units;
 
 use std::collections::HashMap;

@@ -178,6 +178,78 @@ fn declared_length(cut: &Value) -> usize {
     usize::try_from(cut["length"].as_u64().expect("the cut length")).expect("a length in memory")
 }
 
+/// The forward case can state the public key inputs only in field 5 of
+/// `read_result`. No file outcome or signature judgement enters the read.
+fn recorded_keys(recorded: &str) -> (Vec<[u8; 32]>, Vec<HeldKey>) {
+    use ciborium::value::Value as Cbor;
+    let record: Cbor =
+        ciborium::from_reader(bytes(recorded).as_slice()).expect("the recorded claim is CBOR");
+    let inputs = record.as_array().expect("a read result")[5]
+        .as_array()
+        .expect("key inputs");
+    let key = |item: &Cbor| {
+        item.as_bytes()
+            .expect("key id")
+            .as_slice()
+            .try_into()
+            .expect("32 bytes")
+    };
+    let trusted = inputs[0]
+        .as_array()
+        .expect("trusted keys")
+        .iter()
+        .map(key)
+        .collect();
+    let held = inputs[1]
+        .as_array()
+        .expect("held keys")
+        .iter()
+        .map(|item| {
+            let fields = item.as_array().expect("a held key");
+            HeldKey {
+                key_id: key(&fields[0]),
+                algorithm: u64::try_from(fields[1].as_integer().expect("algorithm"))
+                    .expect("unsigned code"),
+                public_key: fields[2].as_bytes().expect("public key").clone(),
+            }
+        })
+        .collect();
+    (trusted, held)
+}
+
+/// Reproduce a stated byte edit and verify it before passing the bytes to the reader.
+fn edited_input(directory: &str, edit: &Value) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let file = edit["file"].as_str().expect("a source file");
+    let mut raw = common::input_bytes(&vector_path(&format!("{directory}/{file}")))
+        .expect("the source input of a byte edit");
+    assert_eq!(
+        edit["edit"],
+        "Keep bytes [0, 3540), then append the opener from bytes [0, 11) of the same file."
+    );
+    raw.truncate(3540);
+    raw.extend_from_within(..11);
+    assert_eq!(raw.len(), declared_length(edit));
+    assert_eq!(
+        &Sha256::digest(&raw)[..],
+        bytes(edit["sha256"].as_str().expect("the digest of the edit"))
+    );
+    raw
+}
+
+fn read_bytes(directory: &str, case: &Value) -> Option<Vec<u8>> {
+    if case["input_edit"].is_object() {
+        return Some(edited_input(directory, &case["input_edit"]));
+    }
+    if let Some(file) = case["input_file"].as_str() {
+        return common::input_bytes(&vector_path(&format!("{directory}/{file}")));
+    }
+    let cut = &case["input_cut"];
+    let mut raw = common::input_bytes(&vector_path(cut["file"].as_str()?))?;
+    raw.truncate(declared_length(cut));
+    Some(raw)
+}
+
 /// Read one case of a vector named `<directory>/<file>` with its declared credits and key inputs.
 fn read_case(
     name: &str,
@@ -186,27 +258,20 @@ fn read_case(
     access: ReadAccess,
 ) -> Read {
     let (directory, _) = name.split_once('/').expect("a vector name has a directory");
-    // A case may state its input as the first `length` bytes of another file (`input_cut`).
-    let (file, length) = match case["input_file"].as_str() {
-        Some(file) => (format!("{directory}/{file}"), None),
-        None => (
-            case["input_cut"]["file"]
-                .as_str()
-                .expect("an input file or an input cut")
-                .to_owned(),
-            Some(declared_length(&case["input_cut"])),
-        ),
-    };
-    let Some(mut raw) = common::input_bytes(&vector_path(&file)) else {
+    let Some(raw) = read_bytes(directory, case) else {
         return Read {
             stopped: None,
             result: Err(ResultError::Unsupported("an input that ABSENT.md lists")),
         };
     };
-    if let Some(length) = length {
-        raw.truncate(length);
-    }
-    let (trusted, held) = key_inputs(case);
+    let (trusted, held) = match (
+        access,
+        case["read"].is_object(),
+        case["read_result"].as_str(),
+    ) {
+        (ReadAccess::Forward, false, Some(recorded)) => recorded_keys(recorded),
+        _ => key_inputs(case),
+    };
     let (segment_keys, recipient_keys) = sealing_inputs(case);
     let inputs = KeyInputs {
         trusted_keys: &trusted,
@@ -302,7 +367,7 @@ fn tally_vector(name: &str, access: ReadAccess) -> Tally {
     };
     for case in cases {
         let label = case["label"].as_str().expect("a case label");
-        if case["input_edit"].is_object() {
+        if access == ReadAccess::Whole && case["input_edit"].is_object() {
             // The corpus states such an input as a prose edit of a stored file, not as bytes.
             tally.not_checked += 1;
             tally.skipped.push((
@@ -395,7 +460,7 @@ fn check_stops_as_recorded(name: &str) {
 
 /// What a check of named vectors asserts about the cases that it does not compare.
 #[derive(Clone, Copy, Default)]
-struct Known {
+struct Known<'a> {
     /// Whether the check reads the cases that declare the access `forward`, with that access,
     /// instead of every case with the access `whole`.
     forward: bool,
@@ -404,14 +469,14 @@ struct Known {
     /// case whose computed outcome is not the recorded one gives the wording of its difference. The
     /// check fails on a case that is not listed, on a listed case whose wording differs and on a
     /// listed case that is now decided and equal to the recording.
-    outcomes: &'static [(&'static str, &'static [&'static str])],
+    outcomes: &'a [(&'a str, &'a [&'a str])],
 }
 
 /// Check every named vector. The report states, for each file, its total, matched, failed and
 /// not-checked case counts, and the expected and computed value of each failure. A case that is not
 /// compared is listed by name with its wording in `known`, so that a repaired gap must leave the
 /// list.
-fn check_vectors(names: &[String], known: Known) {
+fn check_vectors(names: &[String], known: Known<'_>) {
     let mut report = String::new();
     let mut actual: Vec<String> = Vec::new();
     for name in names {
@@ -853,152 +918,27 @@ fn forward_vectors() -> Vec<String> {
     names
 }
 
-/// The reads of forward cases that the P7 encoder does not decide, grouped by the wording of the
-/// not-decided result that the engine gives: the check fails on a case that is not listed, on a
-/// listed case whose wording differs and on a listed case that the engine now decides. A case
-/// leaves the table only when its decided result matches the recording. The one input that the
-/// corpus states as an edit of a stored file has no bytes to read and is listed with its wording.
-const FORWARD_UNDECIDED: &[(&str, &[&str])] = &[
-    (
-        "the read result of a fold that is not formed is not decided yet",
-        &[
-            "P1/resync-after-damaged-length-head#forward",
-            "P1/resync-after-torn-header#forward",
-            "P1/resync-after-torn-staying#forward",
-            "P1/resync-after-torn-swallowed-failing#forward",
-            "P1/resync-after-torn-swallowed-passing#forward",
-            "P1/resync-after-undelimitable#forward",
-            "P1/resync-crash-in-item#before-identifier-forward",
-            "P1/resync-crash-in-item#in-identifier-forward",
-            "P1/resync-crash-in-item#in-marker-forward",
-            "P1/resync-crash-in-restart-item#forward",
-            "P1/resync-filler-identifier#forward",
-            "P1/resync-filler-offsets-list-head#forward",
-            "P1/resync-filler-payload#forward",
-            "P1/resync-filler-unreadable-segment#forward",
-            "P1/resync-filler-value-not-last#forward",
-            "P1/resync-first-item#forward",
-            "P1/resync-heal-next-item-only#i-forward",
-            "P1/resync-heal-next-item-only#ii-forward",
-            "P1/resync-heal-witness-removed#ample-forward",
-            "P1/resync-heal-witness-removed#low-forward",
-            "P1/resync-healed-not-scanned#forward",
-            "P1/resync-item-before-g#forward",
-            "P1/resync-item-limit-accepted#unlimited-forward",
-            "P1/resync-order-decision-point#forward",
-            "P1/resync-order-held-after-g#forward",
-            "P1/resync-other-generation-scanned#forward",
-            "P1/resync-past-displaced-join#forward",
-            "P3/broken-link-commit-doubt-stays#forward",
-            "P3/broken-link-forward-held#forward",
-            "P7/read__three-accesses-after-region#forward",
-            "P7/resync-stream-end-declared#",
-            "P7/resync-stream-prefix-bound#",
-            "P7/resync-stream-prefix-bound#below-bound",
-            "P7/resync-stream-undelimitable#torn",
-            "P7/resync-stream-undelimitable#undelimitable",
-            "P7/stream-budget-fragmentation#credit-634",
-            "P7/stream-chunking#",
-            "P7/stream-committed-view#",
-            "P7/stream-every-byte#",
-            "P7/stream-every-prefix#canonical-75",
-            "P7/stream-every-prefix#canonical-rich",
-            "P7/stream-field-link#",
-            "P7/stream-field-offsets#opaque-after",
-            "P7/stream-field-visible#",
-            "P7/stream-forward-and-whole#forward",
-            "P7/stream-frame-items#",
-            "P7/stream-heal-hold#",
-            "P7/stream-heal-opaque-between#",
-            "P7/stream-heal-parity#",
-            "P7/stream-no-resume#",
-            "P7/stream-not-run#",
-            "P7/stream-open-blob_entry#",
-            "P7/stream-open-hiding#",
-            "P7/stream-open-name#",
-            "P7/stream-open-referent#",
-            "P7/stream-parity#parity-damaged-shard",
-            "P7/stream-parity#parity-unexplained",
-            "P7/stream-parity-late-transparency#ordinary",
-            "P7/stream-parity-late-transparency#transparent",
-            "P7/stream-pending-at-end#",
-            "P7/stream-pending-header#",
-            "P7/stream-pending-signature-budget#healed-subject-708",
-            "P7/stream-pipe#",
-            "P7/stream-prefix-guarantee#canonical-75",
-            "P7/stream-prefix-guarantee#canonical-rich",
-            "P7/stream-prefix-guarantee#entry-then-row",
-            "P7/stream-prefix-guarantee#plain-rich",
-            "P7/stream-profile-not-checked#",
-            "P7/stream-recovered-segment-budget#credit-664",
-            "P7/stream-row-after-entry#",
-            "P7/stream-row-values#",
-            "P7/stream-two-sittings#",
-            "P7/stream-value-before#declaration-after",
-            "P7/stream-value-before#declaration-before",
-            "P7/stream-value-before#forward-reference-datatype",
-            "P7/stream-value-before#two-frames-no-declaration",
-            "P7/stream-value-before#unit-missing",
-        ],
-    ),
-    (
-        "the read result of a read that stopped before its end is not decided yet",
-        &[
-            "P1/resync-candidate-marks-unordered#forward",
-            "P1/resync-charge-before-read#forward",
-            "P1/resync-charge-refused-in-region#forward",
-            "P1/resync-first-byte-foreign#forward",
-            "P1/resync-first-item-fails#forward",
-            "P1/resync-first-item-torn#forward",
-            "P1/resync-hash-unknown#forward",
-            "P1/resync-heal-at-item-limit#forward",
-            "P1/resync-heal-no-witness-past-region#forward",
-            "P1/resync-identifier-false#forward",
-            "P1/resync-item-limit-accepted#limit-4-forward",
-            "P1/resync-item-limit-accepted#limit-5-forward",
-            "P1/resync-item-limit-region#forward",
-            "P1/resync-offset-false#forward",
-            "P7/resync-stream-prefix-bound#successor-adjacent-exact",
-            "P7/resync-stream-prefix-bound#successor-adjacent-over",
-            "P7/resync-stream-prefix-bound#successor-adjacent-partial",
-            "P7/resync-stream-prefix-bound#successor-earlier-exact",
-            "P7/resync-stream-prefix-bound#successor-earlier-over",
-            "P7/stream-end-declared#",
-            "P7/stream-items-limit#",
-            "P7/stream-parity-late-transparency#end-before-flag",
-            "P7/stream-undelimitable#",
-        ],
-    ),
-    (
-        "the read result of a file of another generation is not decided yet",
-        &[
-            "P7/resync-stream-prefix-bound#successor-adjacent-exact-no-credit",
-            "P7/resync-stream-prefix-bound#successor-adjacent-item-limit",
-            "P7/resync-stream-prefix-bound#successor-adjacent-over-no-credit",
-            "P7/stream-before-first-item#torn-first-item",
-        ],
-    ),
-    (
-        "the read result of a signature that is not valid or that authenticates is not decided yet",
-        &["P7/stream-field-authentication#"],
-    ),
-    (
-        "the read result of a segment with findings is not decided yet",
-        &["P7/stream-field-tail#"],
-    ),
-    (
-        "the read result of an input that ABSENT.md lists is not decided yet",
-        &[
+/// The three forward inputs stored in the separate release archive. If one
+/// exists, compare it under the same rules as every checked-in case.
+fn forward_absent() -> Vec<&'static str> {
+    [
+        (
+            "P7/stream-parity.parity-stale-equal.bin",
             "P7/stream-parity#parity-stale-equal",
+        ),
+        (
+            "P7/stream-parity.parity-stale-geometry.bin",
             "P7/stream-parity#parity-stale-geometry",
+        ),
+        (
+            "PF-stream/stream-stream-read.whole.bin",
             "PF-stream/stream-stream-read#whole",
-        ],
-    ),
-    (
-        "an input that is a stated edit of a corpus file",
-        &["P7/stream-pending-signature-budget#unchanged-subject-640"],
-    ),
-];
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(file, key)| (!vector_path(file).exists()).then_some(key))
+    .collect()
+}
 
 /// INVARIANT: a read with the access `forward` of the whole input gives the recorded `read_result`
 /// of the stream point whose end is declared at the end of the input (P7 3.7 and 3.8), for every
@@ -1009,7 +949,10 @@ fn every_forward_vector_reads_as_recorded_or_is_a_named_gap() {
         &forward_vectors(),
         Known {
             forward: true,
-            outcomes: FORWARD_UNDECIDED,
+            outcomes: &[(
+                "the read result of an input that ABSENT.md lists is not decided yet",
+                &forward_absent(),
+            )],
         },
     );
 }

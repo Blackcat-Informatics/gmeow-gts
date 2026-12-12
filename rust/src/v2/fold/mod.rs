@@ -148,22 +148,6 @@ impl Folds {
     }
 }
 
-/// Whether the content of the segment at `ordinal` can be formed as an own fold, without
-/// labelling it: a forward read decides its frames on the same content and forms no fold (P7 3.7).
-pub(crate) fn own_fold_forms(ordinal: usize, segment: &WireSegment<'_>) -> bool {
-    segment.opener.state().1.is_none() || fold_projection([(ordinal, segment)]).is_ok()
-}
-
-/// Whether the content of the readable segments of a file can be formed as the labelled set of the
-/// file, without labelling it.
-pub(crate) fn file_fold_forms(segments: &[WireSegment<'_>]) -> bool {
-    let readable = segments
-        .iter()
-        .enumerate()
-        .filter(|(_, segment)| segment.opener.state().1.is_some());
-    fold_projection(readable).is_ok()
-}
-
 /// The own fold of the segment at `ordinal`, labelled at stage `3` (P7 R15).
 fn label_own(
     segments: &[WireSegment<'_>],
