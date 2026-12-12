@@ -10,9 +10,8 @@ output of the Python reader, and `--check` compares the recorded files with it.
 
 Usage, from `python/`:
 
-    uv run python scripts/gen_orphan_close_vectors.py          # write
-    uv run python scripts/gen_orphan_close_vectors.py --check  # write nothing; exit 1
-    if stale
+    uv run python scripts/gen_structural_index_vectors.py          # write
+    uv run python scripts/gen_structural_index_vectors.py --check
 """
 
 from __future__ import annotations
@@ -124,7 +123,9 @@ def holds_entry() -> tuple[dict, dict[str, bytes]]:
     return _entry(
         name,
         "a version 3 segment closed by a structural index, offsets and locator; "
-        "its four claims hold and the read reports no finding",
+        "its four claims hold and the read reports no finding. P7 1.3 assigns "
+        "`not_content` because the index describes the prefix without entering "
+        "the fold",
         [_case("holds", f"{name}.bin", raw)],
         {f"{name}.bin": raw},
     )
@@ -162,7 +163,8 @@ def false_entry() -> tuple[dict, dict[str, bytes]]:
     return _entry(
         name,
         "a structural index whose head, type runs or range root is false; the "
-        "read reports `index_claim_failed` for the claim it checks",
+        "read reports `index_claim_failed` for the claim it checks. A false "
+        "claim leaves the index `not_content` under P7 1.3",
         cases,
         files,
     )
@@ -225,28 +227,12 @@ def _sums(changed: dict[Path, bytes]) -> bytes:
 
 def _index(rows: list[str]) -> bytes:
     lines = (P5 / "INDEX.md").read_text(encoding="utf-8").splitlines()
-    kept = [
-        line
-        for line in lines
-        if not line.startswith(("Totals:", *(f"| `{n}` |" for n in _NAMES)))
-    ]
-    while kept and not kept[-1]:
-        kept.pop()
-    kept[len(kept) :] = rows
-    built = sum(
-        1 for ln in kept if ln.startswith("| `") and "| built and matches |" in ln
-    )
-    derived = sum(
-        1 for ln in kept if ln.startswith("| `") and "| derived from the text |" in ln
-    )
-    kept.extend(
-        [
-            "",
-            f"Totals: built and matches: {built}; derived from the text: {derived} "
-            f"({built + derived} entries).",
-        ]
-    )
-    return ("\n".join(kept) + "\n").encode()
+    for name, row in zip(_NAMES, rows, strict=True):
+        index = next(
+            i for i, line in enumerate(lines) if line.startswith(f"| `{name}` |")
+        )
+        lines[index] = row
+    return ("\n".join(lines) + "\n").encode()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -265,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if stale else 0
     for path in stale:
         path.write_bytes(files[path])
-        print("wrote:", path.relative_to(CORPUS))
+        print(f"written {path.relative_to(CORPUS)}")
     return 0
 
 
