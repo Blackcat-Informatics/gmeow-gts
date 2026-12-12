@@ -153,13 +153,13 @@ var stateHeader = []byte{0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1}
 
 // State segments all have the same header and terminal commitment. Build
 // these comparison bytes once, without accessing a working file.
-var stateOpener, stateTerminal = func() (Digest, []byte) {
+var stateOpener, stateTerminal, stateHeaderErr = func() (Digest, []byte, error) {
 	header := segmentWriterFromHeader(bytes.Clone(stateHeader), 0)
 	opener := header.Head()
 	if _, err := header.Commit(); err != nil {
-		panic(err)
+		return Digest{}, nil, fmt.Errorf("construct state terminal: %w", err)
 	}
-	return opener, header.Bytes()[len(stateHeader):]
+	return opener, header.Bytes()[len(stateHeader):], nil
 }()
 
 // RecoverState selects the greatest intact decision under a shared lock and
@@ -184,6 +184,9 @@ func runState(ctx context.Context, storage StateStorage, a StateAdmission, chang
 		report = op.report
 		clear(op.snapshot)
 	}()
+	if stateHeaderErr != nil {
+		return report, stateFailure("unsupported", stateHeaderErr)
+	}
 	op.file, err = storage.LockState(change != nil)
 	if err != nil {
 		return report, stateFailure("unsupported", err)
