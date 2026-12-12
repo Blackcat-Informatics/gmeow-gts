@@ -32,6 +32,12 @@ fichier entier peut en relire les octets. [P1 §6.7](../../../v2/P1.md) · [P7 �
 
 [Spécification complète](../../../GTS-SPEC.md) · [Corpus de conformité](../../../../vectors/v2/README.md)
 
+La version 3 du registre permet de réutiliser une charge utile antérieure du même segment
+sans modifier les identifiants si l’en-tête reste identique (P1 §3.1a). Un résumé de segment
+(P5 §4.5) ne permet d’écarter des trames qu’après vérification des données et authentification
+de la couverture (P7 §3.9a). La lecture par plages vise un graphe ou une unité. La compression
+zstd reste sans dictionnaire.
+
 ## Parties normatives
 
 - [P1 — Modèle et format binaire](../../../v2/P1.md)

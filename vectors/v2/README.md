@@ -101,6 +101,10 @@ A case states every further input of its read or judgement:
   that reads a file, a value that the case states and no record holds, in plain values under keys that name it.
   `capacities_read`: the capacities of further reads of the input that the `result` of the case describes, the case's own
   `capacity` among them.
+- For `payload-reference` and `segment-summary`, compare only the named fields of `result`
+  as plain values for the designated frame. Digests and byte strings are hexadecimal.
+  `selection` supplies the sparse test applied to evidence from the indicated read.
+  Its `plan` uses the option tags of P2. A frame-local finding omits unrelated findings.
 - `read_stopped`: in place of `read_result`, the hexadecimal of the deterministic encoding of the `read_stopped` of a read that a
   debit of the work budget or the caller's signal ended (`docs/v2/P7.md`, "The work budget"); such a read has no
   `read_result`, and a conversion case states it in the entry of `conversions` in place of `stopped`. The `capacity` of
@@ -110,11 +114,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,439 files.
+`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,462 files.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is. There are 6,351 such files.
+A file of at most 1 MiB stands here as it is. There are 6,374 such files.
 
 Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
 [PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.
