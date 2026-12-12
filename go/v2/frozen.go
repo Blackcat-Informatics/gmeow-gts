@@ -73,6 +73,7 @@ func DefaultFrozenLimits() FrozenLimits {
 type FrozenRequest struct {
 	// RequiredEvidence is the independently required set, in encoded order.
 	RequiredEvidence                       []FrozenPin
+	Delivery                               *FrozenDelivery
 	Subject                                FrozenSubject
 	Scope                                  FrozenScope
 	PolicyIRI                              string
@@ -214,9 +215,10 @@ func newFrozenView(req FrozenRequest) *frozenView {
 	}
 }
 
-// VerifyFrozen checks P12 section 7 observations in clear, direct P4 blobs.
+// VerifyFrozen checks P12 section 7 observations in direct P4 blobs, optionally
+// enclosed by one recipient-sealed P8 pack.
 // The release is the final valid commit of the first segment. Suppression,
-// migration, execution, transition and P8, P10 or P11 dependencies are
+// migration, execution, transition and P10 or P11 dependencies are
 // unsupported. A malformed carrier or read stop returns an error. An invalid
 // claim is a judgment. Do not change inputs during verification.
 func VerifyFrozen(ctx context.Context, data []byte, req FrozenRequest) (FrozenReport, error) {
@@ -233,7 +235,22 @@ func VerifyFrozen(ctx context.Context, data []byte, req FrozenRequest) (FrozenRe
 		}
 	}
 	work := newWork(ctx, req.Capacity)
-	result, b, err := readWhole(ctx, data, req.Capacity, ReadInputs{HeldKeys: req.HeldKeys, TrustedKeys: req.TrustedKeys}, &work, availableEncoder())
+	capacity := req.Capacity
+	if delivery := req.Delivery; delivery != nil {
+		v.report.MeterRevision = "go-frozen-private-1"
+		member, err := v.openDelivery(ctx, data, delivery, &capacity, &work)
+		v.report.WholeRead = work.spent
+		if err != nil {
+			return v.report, err
+		}
+		if member == nil {
+			v.report.Judgments = []FrozenJudgment{{Image: "opaque", Scope: "opaque", Signature: "opaque", Authority: "opaque", Outcome: "opaque", IndependentTime: "absent", Freshness: "unknown", Completeness: "opaque", EvaluatedAt: req.EvaluatedAt, Missing: []FrozenPin{delivery.Member}}}
+			return v.report, nil
+		}
+		data = member
+		defer clear(member)
+	}
+	result, b, err := readWhole(ctx, data, capacity, ReadInputs{HeldKeys: req.HeldKeys, TrustedKeys: req.TrustedKeys}, &work, availableEncoder())
 	v.report.WholeRead = work.spent
 	if err != nil {
 		return v.report, err

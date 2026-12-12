@@ -235,7 +235,7 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	if !bytes.Equal(digest[:], f.payloadDigest) {
 		return Payload{State: Damaged, Reason: PayloadDigest}
 	}
-	if cborPayload(f.Type) {
+	if cborPayload(f.Type) || f.structural {
 		// The grammar decides only what stands before the first item deeper than the
 		// limit, at every registry version; a payload that holds no such item has no
 		// refusal to precede, and the wire read judges no content.

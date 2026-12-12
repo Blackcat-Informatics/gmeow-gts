@@ -59,13 +59,22 @@ call `v2.NewForwardReader(ctx, capacity, inputs)`. Pass the returned history to
 `history.Latest()` owns the last successful observation and `reader.Spent()`
 reports completed debits, including work before the stop.
 
+Use `v2.NewStructuralSegmentWriter` for a registry 3 segment. Call
+`AppendStructuralIndex` after the final commit and before offsets or a locator.
+The writer derives type runs, graph ranges, the range root and pack members
+from the ordinary frames. Call `Finish` to obtain the completed segment.
+Offsets, a locator, `Finish` and `Resync` require the structural index first.
+`Bytes` can snapshot an unfinished prefix. The default `v2.NewSegmentWriter` writes registry 1.
+
+Whole reads check all four structural claims. Forward reads check the count,
+head and range root and deliver the other claims as unverified arrivals.
 The forward interface accepts registry declarations 1 through 3. It returns
 an error matching `errors.ErrUnsupported` for higher declarations, unsupported
-profile claims, registry 3 frame types other than state pages and executables
-when held by reader and segment, and the first observation that requires parity adjudication
-(R8) or its tail finding (R10). Earlier handovers remain available. A header
-profile receives `profile_not_checked`. Forward stream-profile checks (R21)
-and registry 3 snapshot-locator checks remain open.
+profile claims, parity checks (R8 and R10) and registry 3 frame types other
+than structural indexes, state pages and executables when declared by both
+reader and segment. Earlier handovers remain available. A header profile receives `profile_not_checked`.
+Forward stream-profile checks (R21) and snapshot-locator checks remain open.
+The Go engine has no sparse read interface.
 
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.
 
@@ -105,7 +114,7 @@ supplying a storage adapter or a private key.
 
 ## Frozen observations
 
-Use `v2.VerifyFrozen` for a clear observation carried in direct P4 blobs.
+Use `v2.VerifyFrozen` for direct P4 observations, optionally in one P8 sealed pack.
 The [verification guide](FROZEN.md) describes the required independent
 inputs, per-statement judgments, supported view and operation limits.
 

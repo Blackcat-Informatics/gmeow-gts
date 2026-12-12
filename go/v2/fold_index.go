@@ -12,27 +12,43 @@ import "math"
 // frame its opaque reason and findings.
 
 const indexRecord = 6
+const structuralRecord = 4
+
+func indexArity(structural bool) uint64 {
+	if structural {
+		return structuralRecord
+	}
+	return indexRecord
+}
+
+func lastIndexType(registry uint64) uint64 {
+	switch registry {
+	case 0, 1:
+		return lastRegisteredFrame
+	case 2:
+		return sealedType
+	default:
+		return 24
+	}
+}
 
 // checkIndexPayload checks the grammar of an index payload. afterStop is true when an
 // earlier frame of the segment stopped the fold: a frame type of the payload is then
-// any positive integer in a registry version above 1.
-func checkIndexPayload(payload []byte, registry uint64, afterStop bool) *contentFailure {
+// any positive integer in a registry version above the reader’s.
+func checkIndexPayload(payload []byte, registry, reader uint64, structural, afterStop bool) *contentFailure {
 	c := newFoldCursor(payload)
+	last := lastIndexType(min(registry, reader))
 	frameType := func() {
-		if afterStop && registry > 1 {
-			c.uintBetween(1, math.MaxUint64, UnregisteredValue)
-			return
+		code := c.uintBetween(1, math.MaxUint64, UnregisteredValue)
+		if code > last && c.reason == "" && (!afterStop || registry <= reader) {
+			if reason, decided := unknownCode(registry, reader, frameTypeSince(code)); decided {
+				c.reason = reason
+			} else {
+				c.reason, c.unknown = UnregisteredValue, true
+			}
 		}
-		// Registry version 2 adds the frame types keys and sealed (P2 section 7).
-		last := uint64(lastRegisteredFrame)
-		if registry >= 3 {
-			last = 20
-		} else if registry == 2 {
-			last = sealedType
-		}
-		c.contentCode(last, registry)
 	}
-	c.record(indexRecord)
+	c.record(indexArity(structural))
 	runs := c.list()
 	for index := uint64(0); index < runs && c.reason == ""; index++ {
 		c.record(2)
@@ -42,7 +58,7 @@ func checkIndexPayload(payload []byte, registry uint64, afterStop bool) *content
 	graphs := c.list()
 	for index := uint64(0); index < graphs && c.reason == ""; index++ {
 		c.record(2)
-		indexGraph(c, registry, afterStop)
+		indexGraph(c, registry > reader, afterStop)
 		ranges := c.list()
 		for r := uint64(0); r < ranges && c.reason == ""; r++ {
 			c.record(4)
@@ -52,18 +68,22 @@ func checkIndexPayload(payload []byte, registry uint64, afterStop bool) *content
 			c.uint()
 		}
 	}
-	c.record(4)
-	c.uint()
-	c.uint()
-	c.uint()
-	predicates := c.list()
-	for index := uint64(0); index < predicates && c.reason == ""; index++ {
-		c.record(2)
+	if !structural {
+		c.record(4)
 		c.uint()
 		c.uint()
+		c.uint()
+		predicates := c.list()
+		for index := uint64(0); index < predicates && c.reason == ""; index++ {
+			c.record(2)
+			c.uint()
+			c.uint()
+		}
 	}
 	c.bytesOf(32)
-	c.option(func() { c.bytesOf(32) })
+	if !structural {
+		c.option(func() { c.bytesOf(32) })
+	}
 	members := c.list()
 	for index := uint64(0); index < members && c.reason == ""; index++ {
 		c.record(3)
@@ -76,11 +96,14 @@ func checkIndexPayload(payload []byte, registry uint64, afterStop bool) *content
 
 // indexGraph reads one graph entry of the directory: the graph name, [1] or [2, id].
 // After a stop, a graph kind that the reader does not know is skipped whole.
-func indexGraph(c *foldCursor, registry uint64, afterStop bool) {
+func indexGraph(c *foldCursor, future, afterStop bool) {
 	start := c.pos
 	size := c.list()
 	c.check(size != 0, WrongLength)
-	tag := c.contentCode(2, registry)
+	tag := c.uintBetween(1, 2, UnregisteredValue)
+	if tag > 2 && c.reason == UnregisteredValue {
+		c.unknown = future
+	}
 	c.check(size == tag, WrongLength)
 	if tag == 2 {
 		c.uint()
@@ -104,11 +127,11 @@ func indexGraph(c *foldCursor, registry uint64, afterStop bool) {
 // indexFrame judges an index frame of the segment content: a payload that passes the
 // grammar is folded unless the fold has stopped, and one that fails gives the frame a
 // finding and an opaque reason.
-func (b *resultBuild) indexFrame(ordinal, position int, decoded []byte, hasDecoded bool, registry uint64, stopped bool, out *segmentContent, note func(OpaqueReason), findings *[]contentFinding) {
+func (b *resultBuild) indexFrame(ordinal, position int, decoded []byte, hasDecoded bool, registry uint64, structural, stopped bool, out *segmentContent, note func(OpaqueReason), findings *[]contentFinding) {
 	if !hasDecoded {
 		return
 	}
-	failure := checkIndexPayload(decoded, registry, stopped)
+	failure := checkIndexPayload(decoded, registry, b.registry, structural, stopped)
 	switch {
 	case failure == nil:
 		if !stopped {
