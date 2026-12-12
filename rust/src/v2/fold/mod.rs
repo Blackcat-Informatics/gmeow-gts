@@ -19,6 +19,7 @@ mod terms;
 
 use crate::v2::{
     budget::{LabellingStage, ReadStopped, WorkBudget},
+    frame::STRUCTURAL_INDEX,
     labelling::{label_metered, Input, Labelling, LabellingError, LabellingRefusal, WidthQuantity},
     rdf::{project_segments, FrameIssue, ProjectionError, RdfProjection},
     reader::{Dispatch, ReadCapacity, WireRead, WireSegment},
@@ -43,9 +44,8 @@ impl From<ReadStopped> for FoldFailure {
     }
 }
 
-/// The frame types that the fold reads: the terms (1), the rows (2 to 5), and the commit, index and
-/// parity frames, which the fold does not read.
-const FOLDED_FRAME_TYPES: [u64; 10] = [1, 2, 3, 4, 5, 14, 15, 16, 17, 18];
+/// Terms, rows, chunks, commits, either index, parity, keys and sealed frames.
+const FOLDED_FRAME_TYPES: [u64; 12] = [1, 2, 3, 4, 5, 8, 14, 15, 16, 17, 18, STRUCTURAL_INDEX];
 
 /// The reason a fold's labelled set is refused (P3, the refusals of the labelled set). A refused
 /// fold is not labelled and debits no labelling charge.
@@ -146,22 +146,6 @@ impl Folds {
         read.file_fold = Some(file);
         Ok(())
     }
-}
-
-/// Whether the content of the segment at `ordinal` can be formed as an own fold, without
-/// labelling it: a forward read decides its frames on the same content and forms no fold (P7 3.7).
-pub(crate) fn own_fold_forms(ordinal: usize, segment: &WireSegment<'_>) -> bool {
-    segment.opener.state().1.is_none() || fold_projection([(ordinal, segment)]).is_ok()
-}
-
-/// Whether the content of the readable segments of a file can be formed as the labelled set of the
-/// file, without labelling it.
-pub(crate) fn file_fold_forms(segments: &[WireSegment<'_>]) -> bool {
-    let readable = segments
-        .iter()
-        .enumerate()
-        .filter(|(_, segment)| segment.opener.state().1.is_some());
-    fold_projection(readable).is_ok()
 }
 
 /// The own fold of the segment at `ordinal`, labelled at stage `3` (P7 R15).

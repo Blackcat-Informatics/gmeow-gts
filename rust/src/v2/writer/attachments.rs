@@ -17,6 +17,7 @@ use super::{Digest, SegmentWriteError, SegmentWriter};
 use crate::{
     v2::{
         attachments::{unit_digest, PACK},
+        index_claims::digest as digest_bytes,
         BLAKE3_256,
     },
     wire,
@@ -214,10 +215,6 @@ fn uint(number: usize) -> Value {
     Value::from(number as u64)
 }
 
-fn digest_value(digest: &Digest) -> Value {
-    Value::Bytes(digest.to_vec())
-}
-
 fn media_value(media: Option<&str>) -> Value {
     Value::Array(match media {
         Some(text) => vec![Value::from(2), Value::Text(text.to_owned())],
@@ -228,7 +225,7 @@ fn media_value(media: Option<&str>) -> Value {
 fn entries(units: &[Unit<'_>]) -> Vec<u8> {
     let entries = units
         .iter()
-        .map(|unit| Value::Array(vec![digest_value(&unit.digest), uint(unit.bytes.len())]))
+        .map(|unit| Value::Array(vec![digest_bytes(unit.digest), uint(unit.bytes.len())]))
         .collect();
     wire::encode(&Value::Array(entries))
 }
@@ -279,7 +276,7 @@ impl Pack {
         unit: Unit<'_>,
         one_unit_blob: Option<&PlannedBlob<'_>>,
     ) -> Result<(), E> {
-        let mut content = vec![digest_value(&unit.digest)];
+        let mut content = vec![digest_bytes(unit.digest)];
         let kind = if let Some(blob) = one_unit_blob {
             content.push(media_value(blob.media_types[0]));
             MemberKind::Blob
@@ -324,7 +321,7 @@ pub(in crate::v2) fn write_values<E>(
         pack.push(
             &mut append,
             MemberKind::Value,
-            vec![digest_value(&digest), uint(bytes.len()), uint(parts.len())],
+            vec![digest_bytes(digest), uint(bytes.len()), uint(parts.len())],
             &entries(&parts),
         )?;
     }
@@ -353,7 +350,7 @@ fn write_blobs(
                 &mut append,
                 MemberKind::Recipe,
                 vec![
-                    digest_value(digest),
+                    digest_bytes(*digest),
                     Value::from(blob.length),
                     media_value(blob.media_types[0]),
                     uint(blob.units.len()),
@@ -367,7 +364,7 @@ fn write_blobs(
     for (digest, blob) in blobs {
         let stored_media = usize::from(!blob.units.is_empty());
         for media in blob.media_types.into_iter().skip(stored_media) {
-            let name = Value::Array(vec![Value::from(BLAKE3_256), digest_value(&digest)]);
+            let name = Value::Array(vec![Value::from(BLAKE3_256), digest_bytes(digest)]);
             let content = wire::encode(&Value::Array(vec![
                 name,
                 Value::from(blob.length),

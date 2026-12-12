@@ -62,8 +62,8 @@ def fold_state(read: ContentRead, segment: int, frame: WireFrame) -> FoldState:
     """Return the P7 `fold_state` of a frame of a segment of a read.
 
     A frame with an opaque reason is `opaque` with that reason. Otherwise a
-    commit, closing index, summary or parity frame is `not_content` and every other
-    frame is `folded` (P7 section 1.3).
+    commit, either closing index, summary or parity frame is `not_content` and
+    every other frame is `folded` (P7 section 1.3).
     """
     reason = read.opaque_reasons.get((segment, frame.position))
     if reason is not None:
