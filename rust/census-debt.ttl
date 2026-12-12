@@ -1,5 +1,5 @@
 VERSION "1.2"
-BASE <https://blackcatinformatics.ca/.well-known/genid/raf-report/41507504b40ddb79d2e3a738f8a23b65f44258b23bf1104a8a5f5db17f4a3613>
+BASE <https://blackcatinformatics.ca/.well-known/genid/raf-report/ac774f5c41e20f22b03a4ba51559c16e0c02242d37d3756314796c77ac607e67>
 <> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://blackcatinformatics.ca/raf/report/1#DebtRecord> .
 <> <https://blackcatinformatics.ca/raf/report/1#normalForm> "1"^^<http://www.w3.org/2001/XMLSchema#integer> .
 <> <https://blackcatinformatics.ca/raf/report/1#reportForm> "6"^^<http://www.w3.org/2001/XMLSchema#integer> .
@@ -180,9 +180,3 @@ BASE <https://blackcatinformatics.ca/.well-known/genid/raf-report/41507504b40ddb
 <#debt/shim/gmeow_gts::test_crate::v2_header::array,gmeow_gts::test_crate::v2_wire_reader::items> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://blackcatinformatics.ca/raf/report/1#ShimDebt> .
 <#debt/shim/gmeow_gts::test_crate::v2_header::array,gmeow_gts::test_crate::v2_wire_reader::items> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::test_crate::v2_header::array" .
 <#debt/shim/gmeow_gts::test_crate::v2_header::array,gmeow_gts::test_crate::v2_wire_reader::items> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::test_crate::v2_wire_reader::items" .
-<#debt/shim/gmeow_gts::v2::import::record,gmeow_gts::v2::writer::index::record> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://blackcatinformatics.ca/raf/report/1#ShimDebt> .
-<#debt/shim/gmeow_gts::v2::import::record,gmeow_gts::v2::writer::index::record> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::v2::import::record" .
-<#debt/shim/gmeow_gts::v2::import::record,gmeow_gts::v2::writer::index::record> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::v2::writer::index::record" .
-<#debt/shim/gmeow_gts::v2::writer::attachments::digest_value,gmeow_gts::v2::writer::index::digest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://blackcatinformatics.ca/raf/report/1#ShimDebt> .
-<#debt/shim/gmeow_gts::v2::writer::attachments::digest_value,gmeow_gts::v2::writer::index::digest> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::v2::writer::attachments::digest_value" .
-<#debt/shim/gmeow_gts::v2::writer::attachments::digest_value,gmeow_gts::v2::writer::index::digest> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::v2::writer::index::digest" .
