@@ -2,6 +2,8 @@
 # endings or treat as text.
 vectors/*.gts -text -diff
 vectors/v2/**/*.bin -text -diff
+vectors/v2/**/*.gts -text -diff
+vectors/v2/**/*.der -text -diff
 vectors/v2/**/*.zst -text -diff
 # The P6 read results and derived entries are compared byte for byte by their generators.
 vectors/v2/P6/*.json -text
@@ -12,6 +14,10 @@ vectors/v2/P8/snapshot-recipient/** -text
 vectors/tar/*.tar -text -diff
 vectors/tar/*.tar.gz -text -diff
 vectors/tar/*.tar.zst -text -diff
+
+# The census reads canonical Turtle with LF terminators on every platform.
+rust/census-debt.ttl text eol=lf
+rust/helpers-ledger.ttl text eol=lf
 
 # Lockfiles are generated; collapse in diffs/reviews.
 ts/package-lock.json linguist-generated=true -diff
