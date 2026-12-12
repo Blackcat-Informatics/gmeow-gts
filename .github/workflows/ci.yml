@@ -148,6 +148,7 @@ jobs:
           scripts/rust-census.sh
 
       - name: Conformance corpus + CLI tests
+        shell: bash
         run: |
           cargo test --manifest-path rust/Cargo.toml --no-default-features --locked
           cargo test --manifest-path rust/Cargo.toml --workspace --locked
