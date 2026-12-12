@@ -94,7 +94,7 @@ func blocksStatePrefix(f *Frame, kind uint64) bool {
 	case kind == lastRegisteredFrame:
 		return false
 	}
-	return !envelopeHolds(f) || f.Payload.State != Verified || f.Type < 1 || f.Type >= lastRegisteredFrame
+	return !envelopeHolds(f) || f.Payload.State != Verified || f.Type < 1 || f.Type >= lastRegisteredFrame && !f.structural
 }
 
 // frameFinding builds a finding of the item at position of segment ordinal, with the
@@ -271,12 +271,12 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 			delete(out.opaque, position)
 		}
 		return
-	case kind == indexType && r.sealedSegment:
+	case f.isIndex() && r.sealedSegment:
 		*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, ReasonForbiddenCombination))
 		note(OpaqueMalformed)
 		return
-	case kind == indexType:
-		b.indexFrame(ordinal, position, decoded, hasDecoded, registry, r.stopped, out, note, findings)
+	case f.isIndex():
+		b.indexFrame(ordinal, position, decoded, hasDecoded, registry, f.structural, r.stopped, out, note, findings)
 		return
 	case (registry >= 2 && b.registry >= 2) && kind == keysType:
 		if opened.applied[position] {
@@ -324,6 +324,10 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 				delete(out.opaque, position)
 			}
 		}
+		return
+	case kind == structuralIndexType && registry <= b.registry:
+		// A type assigned only by a later registry violates the envelope.
+		note(OpaqueMalformed)
 		return
 	case kind > lastRegisteredFrame:
 		critical, known := f.Critical, f.flagsKnown

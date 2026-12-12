@@ -63,7 +63,7 @@ func (p *forwardProgress) describe(h frameHandover, segment int, trusted map[Dig
 		fold = FoldRecord{Tag: FoldTagOpaque, Reason: reason}
 	} else {
 		switch wire.Type {
-		case commitType, indexType, parityType, 19, 20, statePageType:
+		case commitType, indexType, parityType, 19, 20, structuralIndexType, statePageType:
 			fold.Tag = FoldTagNotContent
 		}
 	}
@@ -189,7 +189,11 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 		}
 		for i := range s.Frames {
 			index := &s.Frames[i]
-			if index.FrameType == nil || *index.FrameType != indexType {
+			if index.FrameType == nil {
+				continue
+			}
+			structural := *index.FrameType == structuralIndexType && s.RegistryVersion != nil && min(*s.RegistryVersion, r.result.RegistryVersion) >= 3
+			if *index.FrameType != indexType && !structural {
 				continue
 			}
 			if index.Fold.Tag != FoldTagOpaque {

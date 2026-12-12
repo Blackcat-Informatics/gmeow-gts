@@ -17,9 +17,9 @@ import (
 // ForwardReader accepts successive chunks of one input. Calls on one reader
 // run serially. The caller may reuse a chunk after Feed or FeedTo returns.
 // The reader implements forward access for registry 1 through 3 declarations.
-// Parity and registry 3 frame types other than state pages stop this
-// reader with [errors.ErrUnsupported] before their result or arrivals
-// are handed over.
+// Parity and registry 3 types other than structural indexes and state pages
+// stop this reader with [errors.ErrUnsupported] before their result or
+// arrivals are handed over.
 // Each declared profile receives the P7 profile_not_checked finding.
 type ForwardReader struct {
 	region         *forwardRegion
@@ -406,14 +406,14 @@ func (r *ForwardReader) release(item Item, atLimit bool, batch *forwardBatch) er
 		if f.Type == parityType {
 			return fmt.Errorf("%w: forward parity checks at byte %d", errors.ErrUnsupported, item.Offset)
 		}
-		if frameTypeSince(f.Type) == 3 && f.Type != statePageType && min(r.segmentRegistry(), r.segment.decisions.content.crypto.payloads.capacity.RegistryVersion) >= 3 {
+		if frameTypeSince(f.Type) == 3 && !f.structural && f.Type != statePageType && min(r.segmentRegistry(), r.segment.decisions.content.crypto.payloads.capacity.RegistryVersion) >= 3 {
 			return fmt.Errorf("%w: forward frame type %d at byte %d", errors.ErrUnsupported, f.Type, item.Offset)
 		}
 	}
 	pos := r.segment.decisions.position
 	item = r.closing.observe(item, pos, batch)
 	r.lengths = append(r.lengths, uint64(item.End-item.Offset))
-	if item.Frame != nil && item.Frame.Type == indexType {
+	if item.Frame != nil && item.Frame.isIndex() {
 		r.lastIndex = item.Offset
 	}
 	if err := r.segment.release(item, atLimit, batch); err != nil {
