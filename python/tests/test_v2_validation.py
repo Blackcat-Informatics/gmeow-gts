@@ -165,6 +165,9 @@ def rebuild(data, mode):
             head = original.identifier
             acc.append(head)
             value[9] = "fail"
+        if mode == "external":
+            pin = Pin.of(b"external evidence")
+            value[13] = [[[1, pin.digest], pin.size]]
         if mode == "mutation":
             value[5] = "release cargo"
         if mode == "legacy":
@@ -225,3 +228,120 @@ def test_carrier_changes(carrier, mode):
         )
     else:
         assert row.signature == ("invalid" if mode == "mutation" else "absent")
+
+
+def test_recipient_delivery(carrier, pytestconfig):
+    from gts.v2.sealed import RecipientKey
+    from gts.v2.validation import Delivery, Usage
+
+    data, options = carrier
+    packed = (
+        pytestconfig.rootpath.parent / "vectors/v2/P12/validation-private.gts"
+    ).read_bytes()
+    recipient = RecipientKey(
+        1,
+        bytes.fromhex(
+            "facb6f17abd9fb679882d4e4e41256c4b3cd424a8da8e5d23dde398d9db33444"
+        ),
+        b"\x23" * 32,
+    )
+    delivery = Delivery(SCOPE.audience, Pin.of(data), recipient)
+    usage = Usage()
+    result = verify_observations(
+        packed, ADMIT, delivery=delivery, usage=usage, **options
+    )
+    assert result == verify_observations(data, ADMIT, **options)
+    assert result[0].accepted
+    assert usage.input_bytes == len(data) + len(packed)
+    for blocked in (
+        replace(delivery, recipient=None),
+        replace(delivery, audience=b"D" * 32),
+    ):
+        (row,) = verify_observations(packed, ADMIT, delivery=blocked, **options)
+        assert row.completeness == row.signature == "opaque" and not row.accepted
+        assert row.signer is row.statement is None
+    with pytest.raises(InvalidState):
+        verify_observations(
+            packed, ADMIT, delivery=replace(delivery, member=Pin.of(packed)), **options
+        )
+    for small in (
+        replace(LIMITS, input_bytes=usage.input_bytes - 1),
+        replace(LIMITS, read=replace(LIMITS.read, items_per_read=13)),
+        replace(LIMITS, read=replace(LIMITS.read, decoded_bytes_per_read=14000)),
+    ):
+        with pytest.raises(OverflowError):
+            verify_observations(
+                packed, ADMIT, delivery=delivery, **(options | dict(limits=small))
+            )
+
+
+def test_timestamped_observation(carrier, pytestconfig, tmp_path):
+    from gts.v2.certification import (
+        Authority,
+        CertificationLimits,
+        CertificationTrust,
+        OpenSSLVerification,
+    )
+    from gts.v2.validation import TimeEvidence
+
+    data, options = carrier
+    root = pytestconfig.rootpath.parent / "vectors/v2/P12"
+
+    def authority(name):
+        return Authority(
+            (root / f"validation-{name}.der").read_bytes(),
+            (root / "validation-root.der").read_bytes(),
+            first_sequence=1,
+            last_sequence=1,
+        )
+
+    trust = CertificationTrust(
+        b"A" * 32,
+        "validation",
+        2,
+        (authority("ml"),),
+        (authority("slh"),),
+        (authority("tsa"),),
+        frozenset(["1.3.6.1.4.1.32473.1"]),
+        infrastructure_algorithms=frozenset(
+            [
+                "1.2.840.113549.1.1.1",
+                "1.2.840.113549.1.1.13",
+                "2.16.840.1.101.3.4.2.3",
+                "2.16.840.1.101.3.4.2.1",
+            ]
+        ),
+    )
+    evidence = TimeEvidence(
+        (root / "validation-time.bin").read_bytes(),
+        trust,
+        OpenSSLVerification(tmp_path),
+        CertificationLimits(),
+    )
+    at = datetime(2027, 1, 1, tzinfo=UTC)
+    options.update(
+        at=at,
+        grants=(replace(options["grants"][0], valid_until=at + timedelta(seconds=1)),),
+        time_evidence=evidence,
+    )
+    admit = replace(ADMIT, require_time=True)
+    (row,) = verify_observations(data, admit, **options)
+    assert row.accepted and row.freshness == "stale"
+    assert row.claimed_time == (0, 0) and row.verified_at == at
+    assert row.independent_time.second == datetime(2026, 12, 12, 19, 5, 23, tzinfo=UTC)
+    with pytest.raises(InvalidState):
+        verify_observations(rebuild(data, "unsigned")[0], admit, **options)
+
+
+def test_unavailable_external_evidence(carrier):
+    data, options = carrier
+    data, key = rebuild(data, "external")
+    evidence = Pin.of(b"external evidence")
+    admit = replace(ADMIT, required=(evidence,))
+    options.update(held=(key,), trusted=(key.key_id,), grants=(grant(key),))
+    for reason in ("incomplete", "opaque", "unavailable"):
+        view = {} if reason == "incomplete" else {reason: frozenset([evidence])}
+        (row,) = verify_observations(data, admit, **options, **view)
+        assert row.signature == row.authority == row.scope == "verified"
+        assert row.completeness == reason and row.missing == (evidence,)
+        assert not row.accepted

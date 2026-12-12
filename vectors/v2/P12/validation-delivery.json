@@ -1,0 +1,47 @@
+{
+  "name": "validation-delivery",
+  "status": "verified with the Python reader and OpenSSL",
+  "section": "P12 section 7",
+  "note": "Use the validation inputs of INDEX.md with the independently admitted validation carrier. All certificates and recipient inputs are public test material.",
+  "cases": [
+    {
+      "label": "independent-time",
+      "input_file": "validation.gts",
+      "suffix_file": "validation-time.bin",
+      "policy": 2,
+      "archive": "4141414141414141414141414141414141414141414141414141414141414141",
+      "purpose": "validation",
+      "issuer_file": "validation-root.der",
+      "ml_file": "validation-ml.der",
+      "slh_file": "validation-slh.der",
+      "tsa_file": "validation-tsa.der",
+      "timestamp_policy": "1.3.6.1.4.1.32473.1",
+      "infrastructure_algorithms": [
+        "1.2.840.113549.1.1.1",
+        "1.2.840.113549.1.1.13",
+        "2.16.840.1.101.3.4.2.3",
+        "2.16.840.1.101.3.4.2.1"
+      ],
+      "evaluation_time": "2027-01-01T00:00:00Z",
+      "result": {
+        "independent_time": "2026-12-12T19:05:23Z",
+        "freshness": "stale",
+        "signature": "verified"
+      }
+    },
+    {
+      "label": "private-delivery",
+      "input_file": "validation-private.gts",
+      "member_file": "validation.gts",
+      "member_digest": "ef2ffaf23acd8d9c093f54cc770cc34c3fbb1cfe88410867aaa4d2906a43df66",
+      "member_size": 5832,
+      "recipient_key_id": "facb6f17abd9fb679882d4e4e41256c4b3cd424a8da8e5d23dde398d9db33444",
+      "recipient_seed": "2323232323232323232323232323232323232323232323232323232323232323",
+      "result": {
+        "authorized_signature": "verified",
+        "missing_recipient": "opaque",
+        "wrong_audience": "opaque"
+      }
+    }
+  ]
+}

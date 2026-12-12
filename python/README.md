@@ -161,7 +161,7 @@ publishing them. [Certification requirements](../docs/v2/P11.md)
 
 ## Verify a frozen observation
 
-Use `gts.v2.validation.verify_observations` for a clear, epoch-zero release and
+Use `gts.v2.validation.verify_observations` for an epoch-zero release and
 one observation segment. Supply the original carrier, independent release and
 manifest pins, expected field ranges, policy, purpose, audience, evidence pins,
 P6 keys, role grants, evaluation time and limits. The release provides the assets
@@ -176,16 +176,21 @@ Supply the exact P11 suffix and offline policy 2 verification inputs through
 `TimeEvidence` for an independent existence bound. A signer date alone gives
 no such bound. Preserve the original bytes through export and repacking,
 including the opener, release, signatures, covering commit and any P11 suffix.
-For private delivery verify the complete sealed member before reading its
-original bytes. Neither the outer signature nor a rewritten file authenticates
-the inner statements.
+For private delivery supply a `Delivery` with the externally authorized
+audience, recipient key and pin of the original member. The verifier accepts
+one recipient-sealed pack, its sealed member index and a covering commit.
+The member must include any supplied certification suffix. A missing key
+or an audience outside the grant yields an opaque judgment without statement
+details. Opening the pack and verifying its member share the remaining P7
+work credits, cumulative decoded bytes and item count. The inner statement
+still requires its own P6 signature.
 
 Pass a fresh `Usage` for the direct verification meter, revision 1. It counts
 input before the whole read, binding and grant references, decoded blob bytes,
 manifest hashing, page and field visits, element validation and statement
 checks. P7 read credits and P11 certification limits apply separately. The
 operation performs no writes or recovery. A refusal returns no judgments.
-Private or migrated definitions, execution evidence, transitions and projections
+Migrated definitions, execution evidence, transitions and projections
 are outside this verifier's admitted view. See [P12](../docs/v2/P12.md).
 
 ## Working files
