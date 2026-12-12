@@ -10,6 +10,7 @@ The English parts define the format. The localized guides and [glossary](GLOSSAR
 |---|---|---|
 | `README.md` | [Accueil](fr-CA/README.md) | [项目主页](zh-Hans/README.md) |
 | `docs/GTS-SPEC.md` | [Spécification](fr-CA/docs/GTS-SPEC.md) | [规范](zh-Hans/docs/GTS-SPEC.md) |
+| `docs/companion/README.md` | [Guide pratique](fr-CA/docs/companion.md) | [采用指南](zh-Hans/docs/companion.md) |
 | `CODE_OF_CONDUCT.md` | [Code de conduite](fr-CA/CODE_OF_CONDUCT.md) | [行为准则](zh-Hans/CODE_OF_CONDUCT.md) |
 | `LICENSING.md` | [Licences](fr-CA/LICENSING.md) | [许可条款](zh-Hans/LICENSING.md) |
 

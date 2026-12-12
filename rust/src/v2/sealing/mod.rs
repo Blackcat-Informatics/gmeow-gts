@@ -13,6 +13,7 @@ mod members;
 pub(crate) mod open;
 pub mod xwing;
 
+pub(crate) use code::malformed_code;
 pub use code::SealedFinding;
 pub use crypto::{
     associated_data, pad, padme, OpenFailure, SealKeys, SealRefused, AES256_GCM_SIV, DIGEST_LENGTH,

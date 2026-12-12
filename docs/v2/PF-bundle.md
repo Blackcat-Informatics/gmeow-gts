@@ -131,18 +131,33 @@ result: read_result]`, one for each nested file that is read, in this order, `na
 was read and `result` the result of its nested read; the list is empty when no nested file is read. The findings of the step
 `PROFILE CHECKS` of a nested result are those that its checks give once every nested read of the outer read has been made.
 
-THE SHARED ALLOWANCE. An outer read and all its nested reads draw on ONE allowance of each of the five totals of a read of `P7`
-"Capacity": the items delimited (`items_per_read`), the total decoded length (`decoded_bytes_per_read`), the total rebuilt
-length (`rebuilt_bytes_per_read`), the total formed length (`formed_bytes_per_read`) and the total labelled weight
-(`labelled_bytes_per_read`). The outer read is made with the reader's capacity. Each nested read, in the ORDER OF THE NESTED
-READS, is made with the reader's capacity except those five fields, each of which is the reader's value less what the outer
-read and every nested read before it in that order have used: the items they delimited, the sums of their total decoded
-lengths, of their total rebuilt lengths, of their total formed lengths and of their total labelled weights. The `capacity` of
-the result of a nested read states the values it was made
-with, so every refusal in it is explained by its own result (`P7`, "Capacity"). These values can lie below the minimum values of
-`P7`: those are of the capacity that an implementation claims, and a nested read uses what remains of it. The bytes
-of a nested file are not charged again: they are the output of a rebuild that the outer read admitted, or the decoded payload of
-a `blob` frame or member, which a total already counts.
+THE SHARED ALLOWANCE. The outer file and all descendants share seven
+remaining values. Finish the outer file's per-segment closing phases,
+including R22, before starting nested work at the whole-file R21 check.
+Apply the same ordering to each child. Enqueue its eligible descendants
+without recursing. Complete checks 4 and 5 after the traversal. Do not
+deliver a final result until all required reads finish.
+
+For each child record the remaining values immediately before its tag 9
+schedule, even if below the claimed minimum. Keep per-frame limits and
+`labelled_lines` unchanged. Charge the original offered key lists again
+under P7 §2.2 before reading each distinct child, including repeated entries.
+Reuse of a parsed key changes no debit. Do not charge the bytes of the blob
+again merely for passing them to a child. Charge all operations on its contents
+under P7, including decoding, rebuilding and every L1 run. A zero credit
+permits zero-cost work. Neither credit has a minimum.
+
+A failed work debit or cancellation ends the entire traversal at the first
+P7 observation point, with cancellation taking priority at the same point.
+Return only the unchanged P7 `read_stopped` value. For a child stop attach
+the diagnostic `[name, depth, stage]` to the stop event, outside that value.
+Use the qualified blob name, assigned depth and P2 option of the P7 stage
+tag. Use present for a debit or a tagged stage boundary and absent at an
+untagged boundary. A budget stop always identifies the failed stage. Begin
+a child at entry to tag 9 and end it after its own closing work. An outer
+stop has no child diagnostic. Discard every pending result, including prior
+siblings. Return no outer or nested results, content or partial acceptance.
+Ordinary `exceeds_capacity` findings keep their distinct treatment below.
 
 A CAPACITY-LIMITED nested read is one whose result holds a finding `exceeds_capacity` of any reason. A term whose bound blob has
 no verified declaration and some declaration with the rebuild state `refused` or `not_run` is judged by checks `1` and `2` only; a
@@ -156,8 +171,8 @@ front-coded text and weigh at most `labelled_bytes_per_read` bytes of labelled l
 addition, each
 nested read takes at most `Smax` bytes of input, each distinct blob is read once, and no file of a depth above `Dmax` is read. Let
 `E_1` be the number of distinct nested files of the outer file, and `E_(d+1)` the number of distinct nested files of the files
-read at depth `d`; the nested reads of one outer read take at most `Smax * (E_1 + ... + E_Dmax)` bytes of input. The limited units
-of the labellings are bounded for each fold and not for the read (`P7`, "Capacity"). The bound is a function of the reader's
+read at depth `d`; the nested reads of one outer read take at most `Smax * (E_1 + ... + E_Dmax)` bytes of input. The entire tree consumes at most the initial
+`labelling_units` and `cryptographic_units` independently. The bound is a function of the reader's
 capacity, the outer file and the two constants.
 
 What the outer result carries. Exactly the findings of section 6, which judge the nested-file terms of the outer fold and the
@@ -175,14 +190,15 @@ of a nested read into the outer result, and MUST NOT deliver the content of a ne
 depth at which it occurs, MUST count every depth from the outer file, and MUST NOT read a nested file of depth above `Dmax`.
 
 **PF-bundle-12.** A reader MUST make the nested reads by ascending depth, all reads of one depth before any of the next, and
-within one depth in ascending bytewise order of `E(name)` of the blob name, and MUST deliver `nested_results` beside the outer
+within one depth in ascending bytewise order of `E(name)` of the blob name, and on completion MUST deliver `nested_results` beside the outer
 `read_result`, with one `nested_result` for each nested file that it read, in that order, and MUST give, among the findings of the
 step `PROFILE CHECKS` of each nested result, as the findings of the checks of this profile those that they give for the terms of
 that file once every nested read of the outer read has been made.
 
 **PF-bundle-14.** A reader MUST make each nested read with the reader's capacity except `items_per_read`,
 `decoded_bytes_per_read`,
-`rebuilt_bytes_per_read`, `formed_bytes_per_read` and `labelled_bytes_per_read`, each of which MUST be the reader's value
+`rebuilt_bytes_per_read`, `formed_bytes_per_read`, `labelled_bytes_per_read`, `labelling_units`
+and `cryptographic_units`, each of which MUST be the reader's value
 less what the outer read and the nested reads before it, in the order of the nested reads, have used, and MUST state those
 values in the `capacity` of the nested result.
 

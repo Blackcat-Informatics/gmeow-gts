@@ -222,52 +222,7 @@ export class RdfRebuild {
     }
 
     private readPack(content: Uint8Array, payload: Uint8Array): void {
-        const fields = new RdfCursor(content);
-        fields.record(2);
-        const count = fields.positive();
-        const unitLength = fields.uint();
-        fields.end();
-
-        const cursor = new RdfCursor(payload);
-        cursor.record(2);
-        const members = cursor.list(() => {
-            const arity = cursor.array();
-            requireRdf(arity > 0n, "wrong_length");
-            const tag = cursor.code(4n);
-            requireRdf(arity === 3n, "wrong_length");
-            return {
-                record: readRecord(cursor, memberKinds[tag - 1]),
-                span: cursor.uint(),
-            };
-        });
-        const bytes = cursor.body(2);
-        cursor.end();
-        requireRdf(BigInt(members.length) === count, "inconsistent_counts");
-        let offset = 0;
-        let unitBytes = 0n;
-        const bodies = members.map(({ record, span }) => {
-            requireRdf(
-                span <= BigInt(bytes.length - offset),
-                "inconsistent_counts",
-            );
-            const body = bytes.subarray(offset, offset + Number(span));
-            offset += body.length;
-            if (record.kind < 10) unitBytes += span;
-            return body;
-        });
-        requireRdf(
-            offset === bytes.length && unitBytes === unitLength,
-            "inconsistent_counts",
-        );
-
-        const entries = members.map(({ record }, index) => {
-            const body = bodies[index];
-            if (record.kind === 8)
-                requireRdf(body.length !== 0, "out_of_range");
-            return record.kind >= 10 ? readEntries(record, body) : undefined;
-        });
-        // All units in a pack share its file position, including units whose
-        // directory entry follows a declaration that uses them.
+        const { members, bodies, entries } = decodePack(content, payload);
         for (const [index, { record }] of members.entries()) {
             if (record.kind < 10) this.readUnit(record.digest, bodies[index]);
         }
@@ -276,4 +231,52 @@ export class RdfRebuild {
             if (parts !== undefined) this.declare(record, parts);
         }
     }
+}
+
+/** Validate a pack before using any member for rebuilding or indexing. */
+export function decodePack(content: Uint8Array, payload: Uint8Array) {
+    const fields = new RdfCursor(content);
+    fields.record(2);
+    const count = fields.positive();
+    const unitLength = fields.uint();
+    fields.end();
+
+    const cursor = new RdfCursor(payload);
+    cursor.record(2);
+    const members = cursor.list(() => {
+        const arity = cursor.array();
+        requireRdf(arity > 0n, "wrong_length");
+        const tag = cursor.code(4n);
+        requireRdf(arity === 3n, "wrong_length");
+        return {
+            record: readRecord(cursor, memberKinds[tag - 1]),
+            span: cursor.uint(),
+        };
+    });
+    const bytes = cursor.body(2);
+    cursor.end();
+    requireRdf(BigInt(members.length) === count, "inconsistent_counts");
+    let offset = 0;
+    let unitBytes = 0n;
+    const bodies = members.map(({ record, span }) => {
+        requireRdf(
+            span <= BigInt(bytes.length - offset),
+            "inconsistent_counts",
+        );
+        const body = bytes.subarray(offset, offset + Number(span));
+        offset += body.length;
+        if (record.kind < 10) unitBytes += span;
+        return body;
+    });
+    requireRdf(
+        offset === bytes.length && unitBytes === unitLength,
+        "inconsistent_counts",
+    );
+
+    const entries = members.map(({ record }, index) => {
+        const body = bodies[index];
+        if (record.kind === 8) requireRdf(body.length !== 0, "out_of_range");
+        return record.kind >= 10 ? readEntries(record, body) : undefined;
+    });
+    return { members, bodies, entries };
 }

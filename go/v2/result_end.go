@@ -36,7 +36,7 @@ func (b *resultBuild) fileEnd() FileEnd {
 	for _, item := range last.Items[commit+1:] {
 		frame := item.Frame
 		switch {
-		case frame != nil && !frame.Transparent && frame.Type != indexType:
+		case frame != nil && !frame.Transparent && !frame.isIndex():
 			return EndAfterCommit
 		case frame == nil && (item.Kind == OpaqueItem || item.Kind == DamagedRegion || item.Kind == UncheckedItem):
 			return EndAfterCommit

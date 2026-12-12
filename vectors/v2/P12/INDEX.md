@@ -2,8 +2,10 @@
 
 The [state operations](state-operations.json) entry holds 64 operation judgments
 derived from P12. Each case takes a fresh copy. All positions are zero-based.
-These cases compare named outcomes and bytes. They do not supply compiled guests,
-private keys, signed carriers or complete P7 result records.
+The [publication cases](publication.json) add 45 judgments and use the byte
+fixtures below. The [executable releases](executables.json) include Wasm and
+Lua programs for explicit invocation. Keep inspection inert. The operation
+judgments alone do not establish runtime or storage interoperability.
 
 ## State
 
@@ -30,11 +32,12 @@ For reader cases change only the named field and regenerate dependent P1 fields,
 links and roots. Read with registry version 3 unless specified. Use the last
 segment for a sparse unit lookup at the working file end.
 
-The clear data slots occupy 72 and 76 bytes. The clear decision occupies 136 bytes.
-One successful clear publication writes 476 mutable bytes including the six digests
-and identifiers. With private protection each slot occupies 336 bytes and the same
-publication writes 1200 mutable bytes. These counts exclude immutable heads and
-physical write amplification. The two banks reserve twice these mutable extents.
+Use revision 2. The clear data slots occupy 72 and 76 bytes. The decision
+holds 137 bytes, including one selection byte. Replacing page zero and the
+decision writes 337 mutable bytes including two digests and two identifiers.
+For private storage both slots occupy 336 bytes each and the same edit
+writes 800 mutable bytes. The two banks reserve 954 clear or 2400 private
+mutable bytes. These counts exclude immutable fields and physical amplification.
 
 For `status` use one 256-byte page with 1024 always-present two-bit enum elements,
 ID 1, offset zero, stride two and admitted codes 0, 1 and 3. Set byte 64 to
@@ -64,7 +67,68 @@ choices and all generations have the same ordinary identifiers and range root.
 The last ten bytes of the commit identifier and the empty signature list
 fail P1 locator recognition at step 2.
 
+## Byte fixtures
+
+[Clear initial](clear-0.gts) and [clear updated](clear-1.gts) hold the same
+immutable release and unchanged terminal commit. [Private initial](private-0.gts)
+and [private updated](private-1.gts) use another release with the same logical
+values. These examples use epoch zero, a plain committed prefix with no closing
+index and public synthetic data. Each release binds `urn:x:a` through `urn:x:e`
+to the schema, layout, initial image, policy and definition in that order.
+Use the clear or private request bytes from `publication.json`. The generation
+zero decisions both select `00`. Decision one in the updated file selects
+`01`. Only its slot and bank one's first data slot change.
+
+Use 32 repetitions of hexadecimal `11` for the clear instance, `12` for
+the private instance, `20` for the key identifier and `30` for the secret.
+The six initial private salts repeat the respective byte `01` through `06`
+32 times in physical order. Use repeated `07` and `08` for the new page
+and decision. These predictable values are exclusively for reproducing
+the corpus. Production keys and salts require fresh cryptographic entropy.
+
+[Signed validation](validation.gts) appends the generation-zero manifest,
+a revision 2 statement and its covering commit to the clear immutable prefix.
+The original image precedes the manifest in that prefix. The manifest digest
+is `5c4dc3ad272fddddb2a1ee5b7efc62784ad5e3154478b5398af113061f14933a`.
+The statement digest is `aea435dde579fccff3d3bab7eb299213f1b587941e0c8ca0d6b4ca6574da687d`.
+Use [the composite public key](validator.bin) as held and trusted. The public
+test seed is 32 repetitions of `53` followed by 32 of `54` in hexadecimal,
+with deterministic P6 signing. Admit role `validator`, purpose `accept cargo`,
+the audience of 32 bytes `43`, policy `urn:x:d` version `1` and exposure 7
+of this instance and epoch. The policy permits at most 45 minutes. Use
+the updated generation's manifest for the current head. The claimed time
+is the Unix epoch. No independent time evidence accompanies this carrier.
+For a substitution vary only the named verification input. Host grants
+remain independent of the carrier.
+
+### Independent time and private delivery
+
+[Validation delivery cases](validation-delivery.json) give independent trust
+inputs for the signed observation above. For the timestamp case append
+the complete policy 2 suffix to the original signed carrier. Trust only the
+listed leaf certificates under the listed issuer for sequence one. Apply a
+maximum CRL age of 86,400 seconds. Use the listed evaluation instant for
+the validator grant and P11 verification. Report the RFC 3161 existence
+bound separately from the claimed instant. Use the later head for freshness.
+
+For private delivery the original signed carrier without a certification is
+the single blob member of a P8 pack. Hold the listed public test recipient
+seed for the intended audience only. Compare the complete member pin before
+the separate inner verification. Repeat with no recipient key and with an
+unrelated audience. Each refusal discloses no statement or signer. Keep the
+original member bytes intact when exporting or repacking evidence.
+
 ## Operations
+
+[Executable releases](executables.json) supply the committed Wasm and Lua
+carriers for the crate update, plus missing-code and unsupported-runtime
+variants. Use the listed release identifier and operation IRI as independent
+inputs. Compare the frame identifier, runtime, pins and code availability
+without dispatch. Registry version 2 reports an unknown noncritical type
+and continues the fold. Use epoch zero and the clear crate image for explicit
+invocation. The actor, audience and invocation identifier each contain 32
+repetitions of hexadecimal `61`, `62` and `69`, respectively. The two-byte
+input is `0200`. No observations or external effects are granted.
 
 For `operation` bind a release descriptor to a program that reads exposure at
 index 7, adds two minutes, stages the result and returns the new two-byte
@@ -72,7 +136,8 @@ unsigned value. Supply one two-byte unsigned increment and require one two-byte
 unsigned output, both in minutes. Admit only that slot, the input, read, write
 and output functions and the selected audience. Use both runtime contracts on
 independent copies. A refusal after dispatch publishes no image change or effect.
-For the retry case resend the identical request after publication. For a failed
+For recovery use the original request in recovery-only mode. Every retry
+requires a successful durability barrier and a verified matching decision. For a failed
 decision flush write the full decision and fail only the durability acknowledgement.
 Use the status layout instead for the adjacent-entry case and a full-width unsigned
 parameter for the width case. The observable initialization test is inspection only.

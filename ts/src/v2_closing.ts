@@ -8,7 +8,7 @@
 import { Decoder, HeaderError } from "./v2_decoder.js";
 
 /** The registry code of the index frame type (P5 section 4). */
-const INDEX = 15n;
+import { closingIndex } from "./v2_frame.js";
 
 /** The kinds of item that the closing checks read. Other items are `other`. */
 export interface ClosingItem {
@@ -88,6 +88,7 @@ export function checkClosing(
     data: Uint8Array,
     items: readonly ClosingItem[],
     frames: readonly ClosingFrame[],
+    version = 1n,
 ): ClosingFinding[] {
     const findings: ClosingFinding[] = [];
     let offsetsSeen = false;
@@ -98,7 +99,7 @@ export function checkClosing(
     if (lastItem?.kind === "locator") {
         let lastIndex: ClosingFrame | undefined;
         for (const frame of frames) {
-            if (frame.frameType === INDEX) lastIndex = frame;
+            if (closingIndex(frame.frameType, version)) lastIndex = frame;
         }
         const indexItem = lastIndex && items[lastIndex.position];
         if (indexItem !== undefined) {

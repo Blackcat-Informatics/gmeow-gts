@@ -207,6 +207,8 @@ pub struct WireSegment<'a> {
     pub end_offset: usize,
     /// Whether the segment was scanned to its end.
     pub scanned: bool,
+    /// The forward past check, absent when the opener has no past or it cannot be checked.
+    pub past_matches: Option<bool>,
     /// The framing failure that ended the segment, if any.
     pub framing_failure: Option<FramingFailure>,
     /// The reason a resync item was refused, if any.
@@ -274,6 +276,10 @@ pub struct ResyncRefusal {
 /// The wire-level read of a whole input.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WireRead<'a> {
+    /// The input length, including a suffix refused by the item budget.
+    pub input_length: usize,
+    /// The first delimited item's length for generation findings.
+    pub first_item_length: usize,
     /// Generation dispatch after checking for a resync opener in the first item.
     pub dispatch: Option<Dispatch>,
     /// The outcome `sealing_input_refused` (P8 4.4): the sealing input is not valid, and the read
@@ -359,6 +365,7 @@ fn segment_at(opener: Opener<'_>, item: WireItem, scanned: bool) -> WireSegment<
         head,
         end_offset: item.end,
         scanned,
+        past_matches: None,
         framing_failure: None,
         resync_refusal: None,
         resumptions: Vec::new(),
@@ -424,9 +431,16 @@ impl<'a> WireSegment<'a> {
         let stored_limit = capacity.stored_bytes_per_frame;
         let (registry, identifier) = self.opener.state();
         if let Some(identifier) = identifier {
-            self.closing_findings = check_closing(data, &self.items, &self.frames);
+            let known = registry.min(capacity.registry_version);
+            self.closing_findings = check_closing(data, &self.items, &self.frames, known);
             verifier.boundary()?;
-            match check_prefixes(&identifier, &self.frames, stored_limit, registry) {
+            match check_prefixes(
+                &identifier,
+                &self.frames,
+                stored_limit,
+                registry,
+                capacity.registry_version,
+            ) {
                 Ok((commits, indexes)) => {
                     self.commits = Ok(commits);
                     self.indexes = indexes;
@@ -434,7 +448,8 @@ impl<'a> WireSegment<'a> {
                 Err(error) => self.commits = Err(error),
             }
             verifier.boundary()?;
-            let verification = parity_repair::verify(data, &self, budget);
+            let verification =
+                parity_repair::verify(data, &self, budget, capacity.access == ReadAccess::Whole);
             self.parity_findings = verification.findings;
             self.parity_patches = verification.patches;
         }
@@ -548,6 +563,7 @@ struct Boundary {
     offset: usize,
     end: usize,
     failure: Option<FramingReason>,
+    examined_end: usize,
     /// The item is refused for its depth (P1 6.3a): `end` is the offset of the first byte of
     /// the first item at depth 1025, and the read ends there.
     refused: bool,
@@ -563,6 +579,15 @@ impl Boundary {
     }
 }
 
+/// A recovered run visible at a prefix whose following item ultimately
+/// exceeds the forward replay bound. Its P7 2.2 work still counts.
+struct Prefix<'a> {
+    data: &'a [u8],
+    offset: usize,
+    count: u64,
+    budget: PayloadBudget,
+}
+
 struct ItemWalk<'a> {
     data: &'a [u8],
     offset: usize,
@@ -571,6 +596,8 @@ struct ItemWalk<'a> {
     bounded: bool,
     refused: Option<usize>,
     held: VecDeque<Boundary>,
+    kept: Option<usize>,
+    prefixes: Vec<Prefix<'a>>,
 }
 
 impl<'a> ItemWalk<'a> {
@@ -583,6 +610,12 @@ impl<'a> ItemWalk<'a> {
             bounded: capacity.registry_version >= NESTING_REGISTRY_VERSION,
             refused: None,
             held: VecDeque::new(),
+            kept: (capacity.access == ReadAccess::Forward).then(|| {
+                usize::try_from(capacity.stored_bytes_per_frame)
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(RESYNC_MAX)
+            }),
+            prefixes: Vec::new(),
         }
     }
 
@@ -591,12 +624,12 @@ impl<'a> ItemWalk<'a> {
         if offset >= end || self.count == self.limit {
             return None;
         }
-        let (end, failure) = match walk_item(
+        let (end, failure, examined_end) = match walk_item(
             &self.data[..end],
             offset,
             self.bounded.then_some(NESTING_LIMIT),
         ) {
-            Ok(next) => (next, None),
+            Ok(next) => (next, None, next),
             Err(Stop::Depth(_)) if end < self.data.len() => return None,
             Err(Stop::Delimit(torn))
                 if torn.reason == FramingReason::TornTail && end < self.data.len() =>
@@ -609,11 +642,14 @@ impl<'a> ItemWalk<'a> {
                 return Some(Boundary {
                     offset,
                     end: refused,
+                    examined_end: refused,
                     failure: None,
                     refused: true,
                 });
             }
-            Err(Stop::Delimit(failure)) => (self.data.len(), Some(failure.reason)),
+            Err(Stop::Delimit(failure)) => {
+                (self.data.len(), Some(failure.reason), failure.examined_end)
+            }
         };
         if failure != Some(FramingReason::TornTail) {
             self.count += 1;
@@ -623,6 +659,7 @@ impl<'a> ItemWalk<'a> {
             offset,
             end,
             failure,
+            examined_end,
             refused: false,
         })
     }
@@ -650,6 +687,27 @@ impl<'a> ItemWalk<'a> {
         self.held.front().copied()
     }
 
+    /// The end of a complete lost item is itself a stream point. When the
+    /// next item eventually outgrows the kept bytes, retain only the work
+    /// of the recovery visible there, charged against a private payload total.
+    fn prefix(&mut self, start: usize, end: usize, budget: &PayloadBudget) {
+        let data = &self.data[..end];
+        let mut budget = budget.clone();
+        let Some(Candidate::Accepted { offset, value }) =
+            ResyncScanner::new(data).scan(start, end, &mut budget)
+        else {
+            return;
+        };
+        if value.next_offset < end {
+            self.prefixes.push(Prefix {
+                data,
+                offset,
+                count: self.count.saturating_sub(1),
+                budget,
+            });
+        }
+    }
+
     fn recover(
         &mut self,
         scanner: &mut ResyncScanner<'a>,
@@ -666,6 +724,28 @@ impl<'a> ItemWalk<'a> {
         }
         if self.count == self.limit {
             return None;
+        }
+        let mut start = start;
+        let mut parity = parity;
+        if let Some(kept) = self.kept {
+            parity = None;
+            if lost.failure != Some(FramingReason::UndelimitableInput)
+                && lost.end - lost.offset > kept
+            {
+                return None;
+            }
+            if start < lost.offset && lost.offset - start >= kept {
+                start = lost.offset;
+            }
+            if lost.failure.is_none()
+                && self
+                    .held
+                    .front()
+                    .is_some_and(|next| next.examined_end.saturating_sub(lost.end) > kept)
+            {
+                self.prefix(start, lost.end, budget);
+                return None;
+            }
         }
         let outcome = match parity {
             Some(segment) => self.scan_both(scanner, start, lost, budget, segment),
@@ -821,7 +901,7 @@ impl<'a> LinkFields<'a> {
         Self {
             transparent: data[offsets[2]] == 0xf5,
             identity: decoder
-                .frame_identity(None)
+                .frame_identity(None, false)
                 .ok()
                 .map(|fields| fields.encoded),
             stored: stored_identifier(data, offsets[8]),
@@ -1053,6 +1133,7 @@ fn first_segment<'a>(
         result.stop = walk.stop();
         return None;
     };
+    result.first_item_length = first.end;
     let mut scope = None;
     if let Some(reason) = first.failure {
         result.stop = Some(ReadStop::Framing(FramingFailure {
@@ -1061,7 +1142,7 @@ fn first_segment<'a>(
             length: first.end,
         }));
     } else {
-        let dispatch = match generation(&data[..first.end]) {
+        let dispatch = match generation(&data[first.offset..first.end]) {
             Some(Generation::Record(2)) => Dispatch::SecondGeneration,
             Some(Generation::Legacy(1)) => Dispatch::FirstGeneration,
             Some(Generation::Legacy(version) | Generation::Record(version @ 3..)) => {
@@ -1072,12 +1153,12 @@ fn first_segment<'a>(
         result.dispatch = Some(dispatch);
         match dispatch {
             Dispatch::SecondGeneration => {
-                let kind = classify(&data[..first.end], 0, false);
+                let kind = classify(&data[..first.end], first.offset, false);
                 let segment = opener(
                     data,
                     WireItem {
                         kind,
-                        offset: 0,
+                        offset: first.offset,
                         end: first.end,
                     },
                 );
@@ -1619,7 +1700,9 @@ fn read_admitted<'a, L: Labelling>(
         }
     };
     verifier.boundary()?;
-    let (mut result, mut budget) = read_segments(data, capacity, &verifier)?;
+    let mut walk = ItemWalk::new(data, capacity);
+    let (mut result, mut budget) =
+        read_segments(&mut walk, capacity, &verifier, PayloadBudget::new(capacity))?;
     verifier.boundary()?;
     match capacity.access {
         ReadAccess::Whole => {
@@ -1634,6 +1717,21 @@ fn read_admitted<'a, L: Labelling>(
             )?;
         }
         ReadAccess::Forward => {
+            for prefix in walk.prefixes {
+                let mut prior = ItemWalk::new(prefix.data, capacity);
+                prior.offset = prefix.offset;
+                prior.count = prefix.count;
+                let (mut visible, mut held) =
+                    read_segments(&mut prior, capacity, &verifier, prefix.budget)?;
+                forward_phases(
+                    &mut visible,
+                    prefix.data,
+                    capacity,
+                    &mut verifier,
+                    &mut held,
+                )?;
+            }
+            forward_past(&mut result, data, capacity);
             forward_phases(&mut result, data, capacity, &mut verifier, &mut budget)?;
         }
     }
@@ -1641,6 +1739,30 @@ fn read_admitted<'a, L: Labelling>(
     result.repaired_copy = repaired_copy(data, &result.segments);
     verifier.boundary()?;
     Ok(result)
+}
+
+/// Each forward past check hashes a prefix beginning at zero (P7 1.2). The greatest
+/// admitted offset is the total charge, independent of the frame payload charges.
+fn forward_past(read: &mut WireRead<'_>, data: &[u8], capacity: ReadCapacity) {
+    let mut hash = blake3::Hasher::new_derive_key(super::attachments::UNIT_CONTEXT);
+    let mut start = 0;
+    for segment in &mut read.segments {
+        let Opener::Resync(Ok(opener)) = segment.opener else {
+            continue;
+        };
+        let Some(expected) = opener.past else {
+            continue;
+        };
+        let end = segment.items[0].offset;
+        if opener.identifier.is_some()
+            && opener.claimed_offset == end as u64
+            && opener.claimed_offset <= capacity.decoded_bytes_per_read
+        {
+            hash.update(&data[start..end]);
+            start = end;
+            segment.past_matches = Some(hash.finalize().as_bytes() == expected);
+        }
+    }
 }
 
 /// The opening state of one read: the failed openings of each segment key within the read (P8-37).
@@ -1687,7 +1809,7 @@ fn whole_phases<'a, L: Labelling>(
         verifier.boundary()?;
         if let Some(identifier) = segment.opener.state().1 {
             segment.verify_signatures(data, &identifier, capacity, verifier)?;
-            segment.finish_authentication(verifier);
+            segment.finish_authentication(verifier, capacity.registry_version);
         }
     }
     Ok(())
@@ -1747,28 +1869,31 @@ fn forward_phases<'a>(
             open.finish(segment);
         }
         if h0.is_some() {
-            segment.finish_authentication(verifier);
+            segment.finish_authentication(verifier, capacity.registry_version);
         }
     }
     Ok(())
 }
 
 fn read_segments<'a>(
-    data: &'a [u8],
+    walk: &mut ItemWalk<'a>,
     capacity: ReadCapacity,
     verifier: &WireVerifier<'_, '_>,
+    mut budget: PayloadBudget,
 ) -> Result<(WireRead<'a>, PayloadBudget), WireWorkStop> {
-    let mut result = WireRead::default();
-    let mut walk = ItemWalk::new(data, capacity);
+    let data = walk.data;
+    let mut result = WireRead {
+        input_length: data.len(),
+        ..WireRead::default()
+    };
     let mut scanner = ResyncScanner::new(data);
-    let mut budget = PayloadBudget::new(capacity);
-    let Some(mut segment) = first_segment(data, &mut walk, &mut scanner, &mut budget, &mut result)
+    let Some(mut segment) = first_segment(data, walk, &mut scanner, &mut budget, &mut result)
     else {
         return Ok((result, budget));
     };
     while let Some(boundary) = walk.take() {
         let (mut item, classified) =
-            match classify_boundary(data, &segment, &mut walk, &mut budget, boundary) {
+            match classify_boundary(data, &segment, walk, &mut budget, boundary) {
                 Ok(classified) => classified,
                 Err(reason) => {
                     result.stop = Some(framing_stop(
@@ -1789,7 +1914,7 @@ fn read_segments<'a>(
         if lost {
             match recover_lost_item(
                 &mut segment,
-                &mut walk,
+                walk,
                 &mut scanner,
                 &mut budget,
                 boundary,

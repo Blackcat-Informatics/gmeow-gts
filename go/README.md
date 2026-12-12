@@ -59,12 +59,22 @@ call `v2.NewForwardReader(ctx, capacity, inputs)`. Pass the returned history to
 `history.Latest()` owns the last successful observation and `reader.Spent()`
 reports completed debits, including work before the stop.
 
-The forward interface supports reader registry declarations 1 and 2. It returns
+Use `v2.NewStructuralSegmentWriter` for a registry 3 segment. Call
+`AppendStructuralIndex` after the final commit and before offsets or a locator.
+The writer derives type runs, graph ranges, the range root and pack members
+from the ordinary frames. Call `Finish` to obtain the completed segment.
+Offsets, a locator, `Finish` and `Resync` require the structural index first.
+`Bytes` can snapshot an unfinished prefix. The default `v2.NewSegmentWriter` writes registry 1.
+
+Whole reads check all four structural claims. Forward reads check the count,
+head and range root and deliver the other claims as unverified arrivals.
+The forward interface accepts registry declarations 1 through 3. It returns
 an error matching `errors.ErrUnsupported` for higher declarations, unsupported
-profile claims, and at the first observation that requires parity adjudication
-(R8) or its tail finding (R10). Earlier handovers remain available. A header
-profile receives `profile_not_checked`. Forward stream-profile checks (R21)
-and registry 3 snapshot-locator checks remain open.
+profile claims, parity checks (R8 and R10) and registry 3 frame types other
+than structural indexes, state pages and executables when declared by both
+reader and segment. Earlier handovers remain available. A header profile receives `profile_not_checked`.
+Forward stream-profile checks (R21) and snapshot-locator checks remain open.
+The Go engine has no sparse read interface.
 
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.
 
@@ -77,6 +87,36 @@ signing. A hedged-signing failure never falls back to deterministic signing. The
 hedging randomness comes from the Go runtime's CSPRNG; if the operating system's
 randomness fails, the process terminates irrecoverably and no error is returned to
 the caller (P6-30). A frame whose signing fails is not written.
+
+## Operation inventory
+
+Use `v2.InspectOperation` with an independently admitted release identifier,
+an exact operation IRI, `DefaultReadCapacity()` with `RegistryVersion` set
+to 3, and `DefaultFrozenLimits()`. Supply one clear segment ending in that
+commit, with direct P4 blobs and P3 bindings. Inspect the returned descriptor
+identifier, declared runtime, ABI, parameters, grants and limits. Check
+`Available` on each asset separately. Missing code and unfamiliar runtimes
+remain inspectable. The inspector never loads a VM, parses a guest program,
+authorizes an invocation or checks the state schema for execution.
+
+The `go-inspect-direct-1` meter charges input bytes before the independent
+P7 read. In frame order it charges decoded descriptor bytes before parsing,
+and decoded blob bytes, hash input and one P4 derivation before naming each
+blob. It then charges each binding and the code, definition, schema and
+layout references in order. A refused charge returns only meter data and
+the error.
+
+## Working state
+
+Use `v2.RecoverState` and `v2.PublishState` on an existing working file.
+Read the [storage, authority and recovery requirements](STATE.md) before
+supplying a storage adapter or a private key.
+
+## Frozen observations
+
+Use `v2.VerifyFrozen` for direct P4 observations, optionally in one P8 sealed pack.
+The [verification guide](FROZEN.md) describes the required independent
+inputs, per-statement judgments, supported view and operation limits.
 
 ## License
 

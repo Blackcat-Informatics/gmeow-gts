@@ -26,8 +26,19 @@ internal fun readContent(
     return ContentReader(data, capacity, options, setup, wire).run()
 }
 
-/** The state of a read after key admission and before reading the first file byte. */
-internal class ReadSetup(val budget: WorkBudget, val verifier: SignatureVerifier, val sealing: ValidatedSealing)
+/** A bundle shares the admitted keys and work budget. Each file has its own opening and fold state. */
+internal class ReadSetup(
+    val budget: WorkBudget,
+    val verifier: SignatureVerifier,
+    val sealing: ValidatedSealing,
+    private val admission: List<ULong> = emptyList(),
+) {
+    /** Replay the original scans, ordering and key operations before opening a distinct child. */
+    fun admitChild() {
+        budget.boundary(KEY_INPUT_VALIDATION)
+        for (units in admission) budget.debitUnsigned(CRYPTOGRAPHIC, KEY_INPUT_VALIDATION, "key_input", units)
+    }
+}
 
 private fun differenceCheck(difference: Difference): String =
     when (difference) {
@@ -274,7 +285,7 @@ private class ContentReader(
             // R15 and R22 are not run under `forward` (P7 3.7): no own fold, no labelling, no canonical check.
             if (claimsCanonical(segment)) canonicalReports[ordinal] = ACCESS_NOT_CHECKED
         } else if (!wire.stopped) {
-            budget.boundary()
+            budget.boundary(OWN_FOLD_LABELLING)
             labellingBudget.judge = marks?.takeIf { ordinal in it.segments }?.limits
             val (report, check) =
                 ownLabelling(state, OwnSegment(ordinal, content, rebuilt, findingsAt), if (options.holdsReferenceEncoder) data else null)
@@ -293,7 +304,7 @@ private class ContentReader(
             authentication.add(SegmentAuthentication(emptyList(), emptySet(), 0, Authenticity.UNAUTHENTICATED))
             return
         }
-        budget.boundary()
+        budget.boundary(SIGNATURE_VERIFICATION)
         val frames = authenticationFrames(segment, validCommits[ordinal].orEmpty())
         val authenticity = if (outcomes == null) {
             authenticateSegment(identifier.bytes, frames, verifier, budget)
@@ -311,8 +322,9 @@ private class ContentReader(
         unauthenticated += foldedSuppress.remove(ordinal).orEmpty().count { it !in authenticity.authenticatedPositions }
 
         if (capacity.forward) return
-        budget.boundary()
-        val check = canonicalChecks.remove(ordinal) ?: return
+        val check = canonicalChecks.remove(ordinal)
+        budget.boundary(if (check == null) null else CANONICAL_CHECK)
+        if (check == null) return
         val canonical = check()
         canonicalReports[ordinal] = canonical
         val difference = canonical.firstDifference
@@ -387,7 +399,7 @@ private class ContentReader(
         for (note in records.findings) {
             findings.add(ContentFinding(note.location.segment, note.location.position, note.code.text, note.reason))
         }
-        budget.boundary()
+        budget.boundary(if (fileSizeAdmitted) FOLD_LABELLING else null)
         val labelled = if (fileSizeAdmitted) labelFold(labellingBudget, fileSize, graph.foldContent(records, blobs), findings, null) else null
         labellingBudget.judge = null
         val coverage = closeFile()

@@ -83,7 +83,7 @@ func (b *resultBuild) authenticate(index int) *segmentAuth {
 		if authenticated {
 			auth.authenticated[entry.position] = true
 		}
-		if entry.frame.Type != indexType {
+		if !entry.frame.isIndex() {
 			counted++
 			if authenticated {
 				auth.frames++

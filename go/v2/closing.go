@@ -18,7 +18,7 @@ func (s *Segment) checkClosing(data []byte) {
 		final := i == len(s.Items)-1
 		switch item.Kind {
 		case FrameItem:
-			if frame := item.Frame; frame != nil && frame.Type == indexType {
+			if frame := item.Frame; frame != nil && frame.isIndex() {
 				lastIndex = item.Offset
 			}
 		case OffsetsItem:

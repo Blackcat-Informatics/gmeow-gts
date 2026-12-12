@@ -31,7 +31,7 @@ const PACK = 13n;
 const INDEX = 15n;
 
 const UINT_MAX = (1n << 64n) - 1n;
-const LAST_FRAME_TYPE = 16;
+import { lastFrameType, STRUCTURAL_INDEX } from "./v2_frame.js";
 const OLDEST_SECOND = -62135596800n;
 const LATEST_SECOND = 253402300799n;
 const MAX_NANOSECOND = 999999999n;
@@ -59,7 +59,7 @@ export class UnknownCode extends Error {
 /** Registry versions for keys, sealed, snapshot and certification (P2). */
 function frameTypeSince(code: number): number {
     if (code === 17 || code === 18) return 2;
-    return code === 19 || code === 20 ? 3 : 0;
+    return code >= 19 && code <= 24 ? 3 : 0;
 }
 
 function fail(reason: HeaderError["reason"], offset: number): never {
@@ -459,11 +459,15 @@ function termsPayload(
 
 // Indexes (P5 sections 4.1 and 4.3).
 
-function indexPayload(payload: Uint8Array): void {
+function indexPayload(
+    payload: Uint8Array,
+    version: bigint,
+    structural: boolean,
+): void {
     const decoder = new Decoder(payload, 0);
     const frameType = (): number =>
-        contentCode(decoder, LAST_FRAME_TYPE, frameTypeSince);
-    decoder.record(6);
+        contentCode(decoder, Number(lastFrameType(version)), frameTypeSince);
+    decoder.record(structural ? 4 : 6);
     list(decoder, () => {
         decoder.record(2);
         frameType();
@@ -480,17 +484,19 @@ function indexPayload(payload: Uint8Array): void {
             decoder.uint();
         });
     });
-    decoder.record(4);
-    decoder.uint();
-    decoder.uint();
-    decoder.uint();
-    list(decoder, () => {
-        decoder.record(2);
+    if (!structural) {
+        decoder.record(4);
         decoder.uint();
         decoder.uint();
-    });
+        decoder.uint();
+        list(decoder, () => {
+            decoder.record(2);
+            decoder.uint();
+            decoder.uint();
+        });
+    }
     decoder.byteString(32);
-    decoder.option((d) => d.byteString(32));
+    if (!structural) decoder.option((d) => d.byteString(32));
     list(decoder, () => {
         decoder.record(3);
         decoder.byteString(32);
@@ -671,7 +677,15 @@ export function firstPayloadFailure(
                 break;
             }
             case INDEX:
-                judge = indexPayload;
+            case STRUCTURAL_INDEX:
+                judge = (bytes) =>
+                    indexPayload(
+                        bytes,
+                        registryVersion < readerVersion
+                            ? registryVersion
+                            : readerVersion,
+                        frameType === STRUCTURAL_INDEX,
+                    );
                 break;
             default:
                 return undefined;

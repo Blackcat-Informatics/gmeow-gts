@@ -7,7 +7,12 @@
 //! head they end at, and the runs of frame types.
 
 import { HeaderError } from "./v2_decoder.js";
-import { COMMIT, INDEX, type Frame } from "./v2_frame.js";
+import {
+    COMMIT,
+    closingIndex,
+    STRUCTURAL_INDEX,
+    type Frame,
+} from "./v2_frame.js";
 import {
     decodeClaim,
     readIndexPayload,
@@ -16,6 +21,8 @@ import {
 } from "./v2_index.js";
 import type { FrameLink } from "./v2_link.js";
 import type { PayloadState } from "./v2_payload.js";
+import { CoveredClaims } from "./v2_index_claims.js";
+import { mustEncode } from "./wire.js";
 import { V2Range } from "./v2_range.js";
 
 /** What the prefix check reads of an observed frame. */
@@ -72,6 +79,8 @@ export interface IndexWireClaims {
     rootMatches: boolean;
     /** Whether the type runs of the index match the frames they cover. */
     typeRunsMatch: boolean;
+    directoryMatches: boolean | undefined;
+    membersMatch: boolean | undefined;
 }
 
 /** Wire-level index results. Fold-dependent claims require a content reader. */
@@ -116,10 +125,14 @@ function commitContent(
 
 function indexBytes(
     frame: PrefixFrame,
+    version: bigint,
 ): { content: Uint8Array; payload: Uint8Array } | undefined {
     if (!("frame" in frame.envelope)) return undefined;
     const decoded = frame.envelope.frame;
-    if (decoded.frameType !== INDEX || frame.link.state === "broken") {
+    if (
+        !closingIndex(decoded.frameType, version) ||
+        frame.link.state === "broken"
+    ) {
         return undefined;
     }
     const state = frame.payload.state;
@@ -150,6 +163,7 @@ export function checkPrefixes(
     frames: readonly PrefixFrame[],
     storedLimit: bigint,
     registry: bigint,
+    reader = 1n,
 ):
     | { ok: true; report: CommitReport; indexes: IndexCheck[] }
     | { ok: false; error: CommitReadError } {
@@ -160,13 +174,15 @@ export function checkPrefixes(
         uncommittedTail: undefined,
     };
     const indexes: IndexCheck[] = [];
+    const version = reader < registry ? reader : registry;
+    const covered = new CoveredClaims();
     const lastCommit = lastWhere(
         frames,
         (frame) => commitContent(frame, storedLimit) !== undefined,
     );
     const lastIndex = lastWhere(
         frames,
-        (frame) => indexBytes(frame) !== undefined,
+        (frame) => indexBytes(frame, version) !== undefined,
     );
     // The same range covers both kinds of claim. Frames after them need no leaf.
     const lastClaim =
@@ -174,7 +190,9 @@ export function checkPrefixes(
             ? (lastCommit ?? lastIndex)
             : Math.max(lastCommit, lastIndex);
     const indexRegistry: IndexRegistry = {
-        newer: registry > 1n,
+        newer: registry > reader,
+        version,
+        reader,
         stopped: false,
     };
     let head = opener;
@@ -211,7 +229,7 @@ export function checkPrefixes(
             }
         }
         if (lastIndex !== undefined) {
-            const bytes = indexBytes(frame);
+            const bytes = indexBytes(frame, version);
             if (bytes !== undefined) {
                 let claim;
                 try {
@@ -224,6 +242,7 @@ export function checkPrefixes(
                     bytes.payload,
                     indexRegistry,
                     runs,
+                    frame.frameType === STRUCTURAL_INDEX,
                 );
                 let outcome: IndexOutcome;
                 if (read.ok) {
@@ -236,6 +255,18 @@ export function checkPrefixes(
                                 equal(claim.root, head),
                             rootMatches: equal(read.root, range.root()),
                             typeRunsMatch: read.runsMatch,
+                            directoryMatches: covered.rowsKnown
+                                ? equal(
+                                      read.directory,
+                                      mustEncode(covered.directory()),
+                                  )
+                                : undefined,
+                            membersMatch: covered.packsKnown
+                                ? equal(
+                                      read.members,
+                                      mustEncode(covered.members()),
+                                  )
+                                : undefined,
                         },
                     };
                 } else if (read.kind === "malformed") {
@@ -252,6 +283,20 @@ export function checkPrefixes(
                 indexRegistry.stopped ||= frame.unknownTypeStopsFold;
                 if (frame.link.effectiveIdentifier !== undefined) {
                     head = frame.link.effectiveIdentifier;
+                    const available =
+                        !indexRegistry.stopped &&
+                        frame.link.state !== "broken" &&
+                        "frame" in frame.envelope &&
+                        frame.payload.state.kind === "verified";
+                    covered.observe(
+                        frame.frameType,
+                        "frame" in frame.envelope
+                            ? frame.envelope.frame.content
+                            : undefined,
+                        available && frame.payload.state.kind === "verified"
+                            ? frame.payload.state.decoded
+                            : undefined,
+                    );
                     const last = runs.at(-1);
                     if (
                         last !== undefined &&
@@ -269,7 +314,7 @@ export function checkPrefixes(
                 range.push(frame.link.effectiveIdentifier);
             }
             if (
-                frame.frameType !== INDEX &&
+                !closingIndex(frame.frameType, version) &&
                 report.lastValidPosition !== position
             ) {
                 report.uncommittedTail ??= { position, count: 0n };

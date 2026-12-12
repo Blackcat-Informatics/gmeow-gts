@@ -23,7 +23,10 @@ _LAST_FRAME_TYPE = 16
 # The last frame type of registry version 2 (P8 3.1), which this reader implements.
 _SEALED = 18
 _REGISTRY_2_LAST_FRAME_TYPE = _SEALED
-_REGISTRY_3_LAST_FRAME_TYPE = 21
+_REGISTRY_3_LAST_FRAME_TYPE = 24
+_STATE_PAGE = 23
+_EXECUTABLE = 24
+_SUMMARY = 22
 _STRUCTURAL_INDEX = 21
 _CHUNK = 8
 _EXTERNAL = 12
@@ -166,6 +169,28 @@ def _is_index_accelerator(frame_type: int | None, registry_version: int) -> bool
 def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:
     # P1 §3.2 checks the shape here and leaves values to the part that owns
     # the type. A reader that does not know the type leaves its content opaque.
+    if frame_type == _STATE_PAGE and known is not None and known >= frame_type:
+        decoder.record(6)
+        decoder.uint()
+        decoder.bytes(32)
+        decoder.record(2)
+        decoder.record(2)
+        decoder.uint()
+        decoder.bytes(32)
+        decoder.uint()
+        decoder.uint()
+        decoder.uint()
+        decoder.uint()
+        return
+    if frame_type == _EXECUTABLE and known is not None and known >= frame_type:
+        decoder.record(1)
+        decoder.uint()
+        return
+    if frame_type == _SUMMARY and known is not None and known >= frame_type:
+        decoder.record(2)
+        decoder.uint()
+        decoder.uint()
+        return
     if frame_type == _STRUCTURAL_INDEX and known is not None and known >= frame_type:
         decoder.record(2)
         decoder.uint()
@@ -283,36 +308,50 @@ def _signatures(decoder: _Decoder, *, newer: bool) -> tuple[Signature, ...]:
 
 
 def _identity(
-    decoder: _Decoder, *, newer: bool | None, known: int | None = None
+    decoder: _Decoder,
+    *,
+    newer: bool | None,
+    known: int | None = None,
+    segment_version: int | None = None,
 ) -> tuple[int, bool, bool, memoryview, int, int, bytes]:
     # P1 §5.1 needs the typed shape even if a value rule fails. The envelope
     # decoder additionally checks registry membership and both flag values.
+    type_offset = decoder.offset
     frame_type = (
         decoder.uint()
         if newer is None
         else _registry_code(decoder, _LAST_FRAME_TYPE, newer, known)
     )
+    if (
+        frame_type in (_SUMMARY, _STATE_PAGE, _EXECUTABLE)
+        and segment_version == 2
+        and known is not None
+        and known >= frame_type
+    ):
+        raise FrameError("forbidden_combination", type_offset)
     # P8-6 adds keys (ordinary, noncritical) and sealed (ordinary, critical).
     check_flags = newer is not None and frame_type <= min(
         known or _LAST_FRAME_TYPE, _REGISTRY_2_LAST_FRAME_TYPE
     )
-    # P5 4.1a: a structural index is neither critical nor transparent.
-    structural = (
+    # P5 accelerators and P12 frames are noncritical.
+    version_three = (
         newer is not None
-        and frame_type == _STRUCTURAL_INDEX
+        and frame_type in (_STRUCTURAL_INDEX, _SUMMARY, _STATE_PAGE, _EXECUTABLE)
         and known is not None
         and known >= frame_type
     )
 
     offset = decoder.offset
     critical = decoder.boolean()
-    if (check_flags or structural) and critical != (
+    if (check_flags or version_three) and critical != (
         frame_type < _COMMIT or frame_type == _SEALED
     ):
         raise FrameError("forbidden_combination", offset)
     offset = decoder.offset
     transparent = decoder.boolean()
-    if (check_flags or structural) and transparent != (frame_type == _PARITY):
+    if (check_flags or version_three) and transparent != (
+        frame_type in (_PARITY, _STATE_PAGE)
+    ):
         raise FrameError("forbidden_combination", offset)
 
     offset = decoder.offset
@@ -358,6 +397,7 @@ def _decode_frame_at(
     newer: bool,
     known: int | None = None,
     future_signatures: bool | None = None,
+    segment_version: int | None = None,
 ) -> Frame:
     decoder = _Decoder(data, offset, FrameError)
     decoder.record(11)
@@ -371,13 +411,18 @@ def _decode_frame_at(
         decoded_length_offset,
         decoded_length,
         digest,
-    ) = _identity(decoder, newer=newer, known=known)
+    ) = _identity(decoder, newer=newer, known=known, segment_version=segment_version)
     identity = memoryview(data)[identity_start : decoder.offset]
 
     offset = decoder.offset
     storage = _storage(decoder, newer=newer)
     if storage is not None and (
         frame_type == _PARITY
+        or (
+            frame_type in (_STATE_PAGE, _EXECUTABLE)
+            and known is not None
+            and known >= frame_type
+        )
         or (isinstance(storage, CompressedStorage) and decoded_length == 0)
     ):
         raise FrameError("forbidden_combination", offset)
@@ -387,7 +432,10 @@ def _decode_frame_at(
     signatures = _signatures(
         decoder, newer=newer if future_signatures is None else future_signatures
     )
-    if frame_type == _PARITY and signatures:
+    if signatures and (
+        frame_type == _PARITY
+        or (frame_type == _STATE_PAGE and known is not None and known >= frame_type)
+    ):
         raise FrameError("forbidden_combination", offset)
     if (frame_type in (_COMMIT, _EXTERNAL) and decoded_length) or (
         frame_type == _CHUNK and not decoded_length
@@ -505,6 +553,10 @@ def _encode_frame(
         or not 1 <= frame_type <= _REGISTRY_3_LAST_FRAME_TYPE
     ):
         raise ValueError("frame type must be assigned in registry version 3")
+    if frame_type in (_STATE_PAGE, _EXECUTABLE) and registry_version < 3:
+        raise ValueError("a P12 frame requires a registry version 3 header")
+    if frame_type == _SUMMARY and registry_version < 3:
+        raise ValueError("a summary requires a registry version 3 header")
     if not isinstance(payload, bytes):
         raise TypeError("frame payload must be bytes")
 
@@ -513,7 +565,7 @@ def _encode_frame(
         for field in (
             frame_type,
             frame_type < _COMMIT,
-            frame_type == _PARITY,
+            frame_type in (_PARITY, _STATE_PAGE),
             content,
             len(payload),
             _payload_digest(payload),
@@ -522,7 +574,8 @@ def _encode_frame(
     identifier = _identifier(predecessor, fields)
     stored = (
         compressed_payload(payload, compressor)
-        if compressor is not None and frame_type != _PARITY
+        if compressor is not None
+        and frame_type not in (_PARITY, _SUMMARY, _STATE_PAGE, _EXECUTABLE)
         else None
     )
     storage = (

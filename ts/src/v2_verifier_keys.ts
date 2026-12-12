@@ -1,7 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-import { WorkBudget, UINT_MAX, sortRounds } from "./v2_budget.js";
+import {
+    WorkBudget,
+    UINT_MAX,
+    sortRounds,
+    scanCharge,
+    primitiveCharge,
+    PRIMITIVE,
+} from "./v2_budget.js";
 import { contextHash } from "./v2_integrity.js";
 import { mustEncode } from "./wire.js";
 
@@ -36,17 +43,13 @@ export function heldKeyIdentifier(
     return contextHash("gts2 key id", mustEncode([algorithm, publicKey]));
 }
 
-function headSize(value: bigint): bigint {
+export function headSize(value: bigint): bigint {
     if (value < 0n || value > UINT_MAX)
         throw new RangeError("expected a CBOR unsigned 64-bit integer");
     if (value < 24n) return 1n;
     if (value <= 0xffn) return 2n;
     if (value <= 0xffffn) return 3n;
     return value <= 0xffffffffn ? 5n : 9n;
-}
-
-function blocks(size: bigint): bigint {
-    return (size + 7n) / 8n;
 }
 
 // Deterministic byte-string heads compare by length before the content bytes.
@@ -65,6 +68,8 @@ function compareKeys(a: HeldKey, b: HeldKey): number {
 /** One read owns its remaining credits and its canonical held-key index. */
 export class WireVerifier {
     readonly #budget: WorkBudget;
+    readonly trustedKeys: Uint8Array[];
+    readonly heldKeys: { key: HeldKey; identifier?: Uint8Array }[] = [];
     readonly #trusted: Set<string>;
     readonly #keys = new Map<string, Uint8Array | null>();
 
@@ -72,12 +77,11 @@ export class WireVerifier {
         keys: readonly HeldKey[],
         options: WireWorkOptions = {},
         readerVersion = 1n,
+        budget?: WorkBudget,
     ) {
-        this.#budget = new WorkBudget(
-            0n,
-            options.cryptographicUnits ?? UINT_MAX,
-            options,
-        );
+        this.#budget =
+            budget ??
+            new WorkBudget(0n, options.cryptographicUnits ?? UINT_MAX, options);
         this.boundary();
         const trusted: string[] = [];
         // The deterministic encoding of a trusted digest is a 34-byte CBOR byte string.
@@ -96,6 +100,9 @@ export class WireVerifier {
             BigInt(sortRounds(trusted.length)) * 6n * BigInt(trusted.length),
         );
         this.#trusted = new Set(trusted);
+        this.trustedKeys = [...this.#trusted]
+            .sort()
+            .map((id) => Uint8Array.from(Buffer.from(id, "hex")));
         const offered: HeldKey[] = [];
         let scan = 0n;
         for (const { keyId, algorithm, publicKey } of keys) {
@@ -108,7 +115,7 @@ export class WireVerifier {
                 headSize(algorithm) +
                 headSize(keyLength) +
                 keyLength;
-            const charge = 1n + blocks(size);
+            const charge = scanCharge(size);
             this.#budget.debit(9n, charge);
             offered.push({
                 keyId: new Uint8Array(keyId),
@@ -126,9 +133,19 @@ export class WireVerifier {
             previous = key;
             const id = Buffer.from(key.keyId).toString("hex");
             if (!this.#keys.has(id)) this.#keys.set(id, null);
-            if (key.algorithm !== COMPOSITE_ALGORITHM) continue;
-            this.#budget.debit(9n, 64n + blocks(BigInt(key.publicKey.length)));
+            if (key.algorithm !== COMPOSITE_ALGORITHM) {
+                this.heldKeys.push({ key });
+                continue;
+            }
+            this.#budget.debit(
+                9n,
+                primitiveCharge(
+                    PRIMITIVE.mldsa65Ed25519Identifier,
+                    key.publicKey.length,
+                ),
+            );
             const actual = heldKeyIdentifier(key.algorithm, key.publicKey);
+            this.heldKeys.push({ key, identifier: actual });
             if (
                 this.#keys.get(id) === null &&
                 Buffer.compare(actual, key.keyId) === 0
@@ -156,6 +173,9 @@ export class WireVerifier {
     }
 
     chargeVerification(): void {
-        this.#budget.debit(5n, 68n);
+        this.#budget.debit(
+            5n,
+            primitiveCharge(PRIMITIVE.mldsa65Ed25519Verification, 32),
+        );
     }
 }

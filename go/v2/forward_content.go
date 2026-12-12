@@ -114,9 +114,9 @@ func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position
 		return decidedContent{}, err
 	}
 	r.graph.observe(&out, fold.ordinal, position)
-	if wire.Type == indexType && !fold.sealedSegment && envelopeHolds(wire) && wire.Link != Broken && wire.Payload.State == Verified &&
-		checkIndexPayload(wire.Payload.Decoded, fold.segment.Opener.Registry, fold.stopped) == nil {
-		claims, root := readForwardIndex(wire.Payload.Decoded, fold.ordinal, position)
+	if wire.isIndex() && !fold.sealedSegment && envelopeHolds(wire) && wire.Link != Broken && wire.Payload.State == Verified &&
+		checkIndexPayload(wire.Payload.Decoded, fold.segment.Opener.Registry, fold.build.registry, wire.structural, fold.stopped) == nil {
+		claims, root := readForwardIndex(wire.Payload.Decoded, wire.structural, fold.ordinal, position)
 		out.arrivals = append(out.arrivals, claims...)
 		out.indexRoot = &root
 	}

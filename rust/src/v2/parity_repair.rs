@@ -237,6 +237,7 @@ struct Judge<'s> {
     repairs: Vec<Repair>,
     protected_end: usize,
     judged: bool,
+    repair_allowed: bool,
 }
 
 /// Judge the parity frames of `segment`, check and solve the spans they protect, and return the
@@ -245,6 +246,7 @@ pub(super) fn verify<'s>(
     data: &'s [u8],
     segment: &'s WireSegment<'s>,
     budget: &mut PayloadBudget,
+    repair_allowed: bool,
 ) -> Verification {
     let mut by_position: Vec<Option<&WireFrame<'s>>> = vec![None; segment.items.len()];
     for frame in &segment.frames {
@@ -263,6 +265,7 @@ pub(super) fn verify<'s>(
         repairs: Vec::new(),
         protected_end: 0,
         judged: false,
+        repair_allowed,
     };
     for (position, item) in segment.items.iter().enumerate() {
         judge.item(position, item, by_position[position]);
@@ -362,7 +365,9 @@ impl<'s> Judge<'s> {
             return;
         }
         self.protected_end = self.protected_end.max(end);
-        if failures.data != failures.unexplained || !failures.parity.is_empty() {
+        if self.repair_allowed
+            && (failures.data != failures.unexplained || !failures.parity.is_empty())
+        {
             match self.repair(&span, &failures) {
                 Some(repair) => self.repairs.push(repair),
                 None => self.findings.push(ParityFinding {

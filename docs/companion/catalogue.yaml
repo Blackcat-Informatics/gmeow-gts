@@ -1,0 +1,235 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+---
+# Informative selections. Resolve inputs against vectors/v2 at this document's commit.
+document_version: "2.0"
+registry_status: "3 open"
+frame_columns: [introduced_in, code, label, critical, transparent]
+frames:
+  - [1, 1, terms, true, false]
+  - [1, 2, quads, true, false]
+  - [1, 3, reifier_bindings, true, false]
+  - [1, 4, annotations, true, false]
+  - [1, 5, empty_graphs, true, false]
+  - [1, 6, bindings, true, false]
+  - [1, 7, suppress, true, false]
+  - [1, 8, chunk, true, false]
+  - [1, 9, blob, true, false]
+  - [1, 10, recipe, true, false]
+  - [1, 11, value, true, false]
+  - [1, 12, external, true, false]
+  - [1, 13, pack, true, false]
+  - [1, 14, commit, false, false]
+  - [1, 15, index, false, false]
+  - [1, 16, parity, false, true]
+  - [2, 17, keys, false, false]
+  - [2, 18, sealed, true, false]
+  - [3, 19, snapshot, false, false]
+  - [3, 20, certification, false, false]
+  - [3, 21, structural_index, false, false]
+  - [3, 22, summary, false, false]
+  - [3, 23, state_page, false, true]
+  - [3, 24, executable, false, false]
+# Source productions with inline comments removed. Resolve referenced types in the named part.
+grammar:
+  - source: P1
+    production: |
+      header = [
+        item_kind:        enum(item_kind),
+        generation:       uint,
+        registry_version: uint,
+        hash_algorithm:   enum(hash_algorithm),
+        profile:          option(enum(profile)),
+        canonical:        option(enum(canonical_form)),
+        lineage:          option(lineage),
+      ]
+      lineage = [ previous_head: digest, ordinal: uint ]
+  - source: P1
+    production: |
+      frame = [
+        item_kind:      enum(item_kind),
+        frame_type:     enum(frame_type),
+        critical:       bool,
+        transparent:    bool,
+        content:        content_record,
+        decoded_length: uint,
+        payload_digest: digest,
+        storage:        storage_form,
+        payload:        bytes,
+        identifier:     digest,
+        signatures:     list(signature),
+      ]
+  - source: P6
+    production: |
+      signature = [
+        algorithm: enum(signature_algorithm),
+        key_id:    digest,
+        value:     bytes,
+      ]
+  - source: P7
+    production: |
+      implementation_claim = [ readers:                 enum(readers_claim),
+                               registry_version:        uint,
+                               profiles:                list(profile_checks),
+                               capacity:                capacity,
+                               writes_canonical:        bool,
+                               holds_reference_encoder: bool ]
+# Suggested reading prerequisites. These edges omit reciprocal references.
+read_after:
+  P2: [P1]
+  P3: [P1, P2]
+  P4: [P1, P2]
+  L1: [P3]
+  P5: [P1, P2]
+  P6: [P1, P2, P5]
+  P7: [P3, P4, L1, P5, P6]
+  P8: [P7]
+  P9: [P7]
+  P10: [P7, P8]
+  P11: [P7]
+  P12: [P7, P8, P10, P11]
+  PF-dist: [P7]
+  PF-evidence: [P7]
+  PF-stream: [P7]
+  PF-bundle: [P7]
+  PF-files: [P7]
+  PF-container: [P7]
+  PF-rollset: [P7]
+glossary:
+  generation: >-
+    Generation in P1 identifies the format family. A registry version determines which assignments a
+    reader understands. A document revision identifies the text used to interpret
+    them.
+  cbor: >-
+    CBOR is the binary representation. E denotes the one encoding of a typed value defined by P1. A
+    preimage is the exact message given to a
+    hash.
+  item: >-
+    An item is a top-level encoded value. A segment begins at an opener, normally a header. A recovery
+    resynchronization item has its own
+    rules.
+  frame: >-
+    A frame is an item with a typed envelope and payload. An ordinary frame advances the main chain. A
+    transparent frame has its own checks without advancing that
+    chain.
+  critical: >-
+    Critical controls the consequence of an unrecognized frame type. Opaque means the reader cannot
+    interpret the relevant content. Retain the
+    reason.
+  commit: >-
+    A commit records a count and a range root, a hash over a sequence of leaves. A head identifies the end
+    of a segment's ordinary chain. Lineage links an appended segment to the previous
+    head.
+  locator: >-
+    A locator points back from a known boundary. An index makes claims about a segment. A structural index
+    omits fold statistics and content digest. A summary can narrow candidate work under separate selection
+    rules.
+  term: >-
+    A term represents an RDF value. A row supplies a typed line. A fold combines lines, value records,
+    bindings, suppression entries and blob declarations under
+    P3.
+  binding: >-
+    A binding associates a term with a typed referent. Suppression hides matching content in the visible
+    view. It leaves historical bytes
+    available.
+  projection: >-
+    A projection selects the RDF quads and empty named graphs. Labelling gives blank nodes reproducible
+    canonical positions under
+    L1.
+  unit: >-
+    A unit is content addressed by its bytes. A qualified name pairs an algorithm and digest. A pin adds
+    an expected length in the contracts that call for
+    it.
+  blob: >-
+    A blob is a binary object. A recipe lists units needed to rebuild it. A pack groups members. An
+    external declaration can name an object whose bytes have to be obtained
+    elsewhere.
+  whole: >-
+    Whole reads evaluate the file. Forward reads report observations at successive prefixes. Sparse reads
+    address one graph or unit in a segment. A snapshot is a separately bound queryable
+    projection.
+  finding: >-
+    A finding describes an observation in a result. A stop ends the read under specified conditions. A
+    capacity records limits and access. A debit consumes an
+    allowance.
+  profile: >-
+    A profile adds checks to core behavior. A claim identifies behavior an implementation supports. A
+    fixture pairs test material with an expected judgment or
+    result.
+  held_key: >-
+    A held key is available for verification. Trust admits an identity for the relevant check. A grant
+    permits a particular action. An audience identifies the intended receiving
+    context.
+  sealing: >-
+    Sealing protects selected content for key holders. Certification binds an exact prefix. A checkpoint
+    is independently retained evidence against which a delivery can be
+    checked.
+  instance: >-
+    An instance identifies a working lineage. An epoch identifies a definition and protection period
+    within it. A P12 generation counts publications within that
+    epoch.
+  page: >-
+    A page is one logical region. A slot holds one physical copy. A bank supplies one copy per coordinate.
+    A decision selects the committed
+    image.
+  descriptor: >-
+    A descriptor declares a possible operation. An invocation requests it. A meter defines resource
+    charges. An intent requests an external effect whose delivery needs separate
+    evidence.
+  frozen_image: >-
+    A frozen image is the immutable logical content of one selection. A manifest binds it to its context.
+    A validation statement signs a scoped judgment about that
+    manifest.
+examples:
+  - title: A first delivery
+    inputs:
+      - P7/read__minimal.json
+  - title: A museum catalogue
+    inputs:
+      - P7/canonical__construction.json
+  - title: A scientific deposit
+    inputs:
+      - P10/snapshot-projection-fidelity/INDEX.md
+  - title: A signed correction
+    inputs:
+      - P3/artwork-revisions-sealed-notes.json
+      - P7/read__authenticity__index-excluded.json
+  - title: A confidential dossier
+    inputs:
+      - P8/p8-state-sealed-blob.json
+  - title: A live sensor feed
+    inputs:
+      - PF-stream/stream-prefix-commit-boundary.json
+      - P7/read__torn-tail.json
+  - title: A static RDF database
+    inputs:
+      - P10/snapshot-publication/discovery.json
+      - P10/snapshot-native-layout/cases.json
+  - title: A software distribution
+    inputs:
+      - PF-files/safe-extraction.json
+      - PF-files/publication.json
+  - title: A cold-chain shipment
+    inputs:
+      - P12/INDEX.md
+  - title: A portable calculation
+    inputs:
+      - P12/publication.json
+  - title: An archival deposit
+    inputs:
+      - P11/INDEX.md
+      - P11/negative.json
+  - title: A handoff between agents
+    inputs:
+      - P10/snapshot-release-card/INDEX.md
+trace_columns: [section, suite, case_or_focus]
+trace:
+  - [P5-18c, P7/idx-structural-index.json, index-default]
+  - [P8-28, P7/admission.json, late]
+  - [P7-136, PF-bundle/work.json, last-debit]
+  - [P10 §7, P10/snapshot-query-evidence/INDEX.md, multiplicity]
+  - [P11 §1.1, P11/admission.json, signature-only]
+  - [P12-7, P12/publication.json, selected-older-page]
+  - [P12-8, P12/publication.json, flush-lost]
+  - [P12-16, P12/publication.json, different-use]
+  - [PF-files §7.5, PF-files/publication.json, unverified]
