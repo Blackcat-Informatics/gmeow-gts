@@ -32,6 +32,8 @@ value packs for large lexical forms.
 
 In `ca.blackcatinformatics.gts.v2.read`, `readResult` takes the file bytes, a `ContentCapacity`, a `ReadDeclaration` and optional runtime inputs. The declaration admits registry versions 1 and 2. Its `profiles` field holds ascending pairs of profile code and last check. Codes 1 through 6 implement distribution, evidence, streaming, nested files, filesystem archives and container archives. A completed result carries the encoded P7 record and the ordered PF-bundle `nestedResults`. A budget refusal or cancellation returns its encoded `read_stopped`.
 
+Use `convert` in the same package with a repeatable source of first-generation bytes and a `ConversionCapacity`. The source fold, compaction and independent candidate read share the labelling credit. A successful `Converted` carries the v2 bytes and detached P9 proof. `ConversionRefused` and `ConversionCancelled` return no bytes or proof. `ConversionStop` reports a conversion reason and source offset.
+
 Use `V2SegmentWriter` to write header-led segments with plain frames and
 generate commits. The caller supplies the encoded payload and values for
 the frame type. Use `head` when starting a subsequent segment with lineage.
