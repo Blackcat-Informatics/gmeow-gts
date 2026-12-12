@@ -976,6 +976,7 @@ def _read_frame(
             newer=newer,
             known=known,
             future_signatures=segment.registry_version > budget.reader_version,
+            segment_version=segment.registry_version,
         )
     except FrameError as error:
         envelope = error
