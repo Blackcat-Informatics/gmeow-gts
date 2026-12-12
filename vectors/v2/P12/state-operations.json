@@ -27,7 +27,7 @@
     {"label":"old-page-reader","input":"crate","reader_registry":2,"result":{"page":"unknown_frame_type","transparent":true,"committed_frames":1,"fold":"unchanged"}},
     {"label":"whole-page","input":"crate","access":"whole","result":{"page":"not_content","committed_frames":1,"authenticated_pages":0}},
     {"label":"forward-page","input":"crate","access":"forward","result":{"page_arrivals":0,"commit_arrivals":1}},
-    {"label":"range-page","input":"crate","access":"sparse","result":{"answer":"unknown","reason":"locator"}},
+    {"label":"range-page","input":"crate","access":"sparse","result":{"range_status":"unknown","reason":"locator"}},
     {"label":"slot-length","input":"crate","edit":"Declare 73 bytes for the first 72-byte slot","result":{"finding":"malformed_value","reason":"inconsistent_counts"}},
     {"label":"page-revision","input":"crate","edit":"Set the page revision to two","result":{"finding":"malformed_value","reason":"out_of_range"}},
     {"label":"page-flags","input":"crate","edit":"Clear the transparent flag","result":{"finding":"malformed_value","reason":"forbidden_combination"}},
