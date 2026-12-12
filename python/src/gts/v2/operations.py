@@ -158,7 +158,7 @@ def check_operation(
     cursor.record(1 if kind == 24 else 6)
     offset = cursor.offset
     revision = cursor.uint(minimum=1)
-    if revision > 1:
+    if revision > (2 if kind == 23 else 1):
         if newer:
             raise UnknownContentCode(revision, offset)
         raise ContentError("out_of_range", offset)
