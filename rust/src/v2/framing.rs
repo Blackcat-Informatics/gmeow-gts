@@ -102,9 +102,9 @@ pub(super) const NESTING_LIMIT: usize = 1024;
 pub(super) const NESTING_REFUSED_DEPTH: u64 = NESTING_LIMIT as u64 + 1;
 
 /// The frame types whose decoded payload is a CBOR root of its own (P1 6.3a): the `terms` to
-/// `suppress` frames, `recipe`, `value`, `pack` and `index`. A chunk, a blob and an external
-/// payload are not CBOR.
-pub(super) const CBOR_PAYLOAD_TYPES: [u64; 11] = [1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15];
+/// `suppress` frames, `recipe`, `value`, `pack`, `index` and `structural_index`. A chunk, a blob
+/// and an external payload are not CBOR.
+pub(super) const CBOR_PAYLOAD_TYPES: [u64; 12] = [1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15, 21];
 
 /// The first registry version whose readers apply the nesting bound.
 pub(super) const NESTING_REGISTRY_VERSION: u64 = 3;
