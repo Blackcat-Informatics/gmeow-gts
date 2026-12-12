@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Execute the crate operation in two isolated guests through one P12 ABI."""
 
+import os
 import sys
 from dataclasses import replace
 
@@ -14,6 +15,10 @@ from gts.v2.executable import Authority, Invocation, inspect_operation, invoke
 from gts.v2.header import Header
 from gts.v2.operations import descriptor
 from gts.v2.rebuild import unit_digest
+from gts.v2.state_file import StateFile
+from gts.v2.state_publication import initial_bytes, publish, recover
+from gts.v2.state_recovery import admit_layout
+from gts.v2.state_slots import Meter, Resources
 from gts.v2.terms import IriTerm, encode_terms
 from gts.v2.writer import SegmentWriter
 
@@ -226,6 +231,57 @@ def test_update(runtime, code):
     assert host.image == bytes(30) + b"\x2e" + bytes(101)
     retry = host.run(data, request)
     assert retry.generation == 1 and host.calls == 1 and not retry.outputs
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file adapter")
+@pytest.mark.parametrize("runtime,code", [("lua-5.4", LUA), ("wasm-core-1", WASM)])
+def test_durable_invocation(tmp_path, runtime, code):
+    data, request = release(code, runtime=runtime)
+    host = Publisher(request)
+    layout = admit_layout(
+        data,
+        request.release,
+        request.contract.definition[1],
+        capacity=ContentCapacity(),
+        max_elements=64,
+    )
+    path = tmp_path / "state.gts"
+    limits = Resources(65536, 65536, 65536, 256)
+    path.write_bytes(initial_bytes(layout, Meter(limits)))
+    storage = StateFile(path, lambda fd: True, lambda fd, offset, size: True)
+
+    def commit(raw, dispatch):
+        return publish(
+            storage,
+            layout,
+            raw,
+            meter=Meter(limits),
+            authorize=lambda value: value == request.request(),
+            dispatch=dispatch,
+        )
+
+    result = invoke(
+        data,
+        request,
+        authorize=lambda _: host.grant,
+        publish=commit,
+        max_elements=4096,
+        **CAP,
+    )
+    assert result.outputs == (b".\0",) and result.generation == 1
+    before = path.read_bytes()
+    state = recover(storage, layout, Meter(limits), freeze=True)
+    assert state.image[30:32] == result.outputs[0]
+    replay = invoke(
+        data,
+        request,
+        authorize=lambda _: host.grant,
+        publish=commit,
+        max_elements=4096,
+        **CAP,
+    )
+    assert replay.status == "committed" and not replay.outputs
+    assert path.read_bytes() == before
 
 
 START = bytes(wasmtime.wat2wasm("(module (func unreachable) (start 0))"))
