@@ -5,6 +5,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # GTS v2 standards review
 
+For a non-normative [standards crosswalk](../docs/companion/standards.md), implementation
+evidence and conformance examples, see the [adoption companion](../docs/companion/README.md).
+
 The [GTS v2 specification](../docs/GTS-SPEC.md) is the project's normative review text.
 [P1](../docs/v2/P1.md) defines the CBOR wire format, [P2](../docs/v2/P2.md) assigns its codes,
 and [P7](../docs/v2/P7.md) defines reader results and conformance claims. [P3](../docs/v2/P3.md)

@@ -13,6 +13,11 @@ The format defines a projection of the fold into quads and empty named graphs, a
 identifies the published review snapshot. Cite a commit when reviewing revisions to that snapshot.
 Publication of this text invites independent implementations. Changes follow the [GTS proposal process](./GTS-GOVERNANCE.md).
 
+For a guided first read, open [GTS in 15 minutes](companion/start.md) or the
+[adoption companion](companion/README.md). Its [handbook](GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md),
+[trust guidance](GTS-SECURITY-POLICY.md) and [comparison procedure](GTS-CONFORMANCE.md)
+are informative.
+
 For a reader's introduction to content identity, partial reads, recovery, privacy and migration,
 see [what changes in v2](../DIFFERENCES_IN_v2.md).
 
@@ -84,8 +89,8 @@ signed every commit; it does not show which key signed when the commit was writt
 
 ## Informative documents
 
-The twenty documents define the format, registries, worked examples and claims. Four documents beside
-them state no rule of the format. Where one of them and a normative document differ, the normative document is right.
+The twenty documents define the format, registries, worked examples and claims.
+The companion and the guides below explain their use. The normative documents govern any discrepancy.
 
 | document | holds |
 |---|---|
