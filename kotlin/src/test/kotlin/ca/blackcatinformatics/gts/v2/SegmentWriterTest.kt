@@ -4,6 +4,9 @@
 package ca.blackcatinformatics.gts.v2
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
+import ca.blackcatinformatics.gts.v2.read.decodeFrame
+import ca.blackcatinformatics.gts.v2.read.recognizeLocator
 import ca.blackcatinformatics.gts.encode
 import ca.blackcatinformatics.gts.uint
 import kotlin.io.path.Path
@@ -15,6 +18,55 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 
 class SegmentWriterTest {
+    @Test
+    fun structuralIndexReproducesTheOrdinaryPrefixClaims() {
+        assertFailsWith<IllegalStateException> { V2SegmentWriter().structuralIndex() }
+        assertFailsWith<IllegalArgumentException> { V2SegmentWriter(canonical = true, registryVersion = 3) }
+        for (name in listOf("P5/structural-index-claims-hold", "P7/idx-structural-index.structural")) {
+            val data = Path("../vectors/v2/$name.bin").readBytes()
+            val wire = assertIs<WireInspection.VersionTwo>(inspectWire(data, registryVersion = 3uL))
+            val writer = V2SegmentWriter(registryVersion = 3)
+            val commits = CommitChecks(ByteString(writer.head))
+            var indexes = 0
+            for (event in wire.events) {
+                val item = assertIs<WireEvent.Item>(event, name)
+                assertEquals(null, item.problem, name)
+                assertEquals(null, item.closingClaimFailure, name)
+                if (item.kind != ItemKind.FRAME) continue
+                assertEquals(null, commits.observe(item), name)
+                val frame = readFrame(CborField(data, item.offset, item.end), 3uL, 3uL)
+                when (frame.type) {
+                    14uL -> writer.commit()
+                    21uL -> {
+                        assertEquals(item.offset.toLong(), recognizeLocator(WireBytes.of(data), 3uL))
+                        assertEquals(null, recognizeLocator(WireBytes.of(data), 2uL))
+                        writer.structuralIndex()
+                        assertContentEquals(data.copyOf(item.end), writer.toBytes(), name)
+                        indexes++
+                    }
+                    else -> {
+                        val stored = frame.payload.stored
+                        writer.append(checkNotNull(frame.type).toInt(), frame.content.encoded(), data.copyOfRange(stored.bytes(), stored.end))
+                    }
+                }
+            }
+            assertEquals(1, indexes, name)
+            assertEquals(0, commits.tailFrames, name)
+        }
+    }
+
+    @Test
+    fun refusesUnsupportedFrameSemanticsAndFutureReaderVersions() {
+        val data = Path("../vectors/v2/P5/structural-index-claims-hold.bin").readBytes()
+        val index = checkNotNull(recognizeLocator(WireBytes.of(data), 3uL)).toInt()
+        assertEquals(21uL, decodeFrame(data, index, 3uL).frameType)
+        assertFailsWith<IllegalArgumentException> { decodeFrame(data, index, 4uL) }
+        for (kind in listOf(19, 20, 22, 23, 24)) {
+            val input = data.copyOf(index + 2) + encode(uint(kind)) + data.copyOfRange(index + 3, data.size)
+            assertFailsWith<UnsupportedOperationException> { decodeFrame(input, index, 3uL) }
+        }
+    }
+
     @Test
     fun reproducesPublishedPlainFramesAndCommits() {
         val fixtures =

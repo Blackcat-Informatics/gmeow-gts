@@ -24,8 +24,6 @@ data class ReadCoverage(val end: FileEnd, val leftOut: ULong) {
     val coversContent: Boolean get() = leftOut == 0uL && end.code < FileEnd.TORN.code
 }
 
-private const val INDEX_FRAME = 15uL
-
 private fun framingEnd(reason: FramingReason): FileEnd = if (reason == FramingReason.TORN_TAIL) FileEnd.TORN else FileEnd.UNDELIMITABLE
 
 /** What a segment's fold observed: its opaque frames, its last commit and whether that commit authenticates. */
@@ -45,7 +43,7 @@ private fun fileEnd(wire: WireRead, last: SegmentCoverage?): FileEnd {
     val failure = segment.framingFailure?.failure
     if (failure != null) return framingEnd(failure)
     if (last == null || last.lastCommit == 0) return FileEnd.NO_COMMIT
-    if (segment.frames.any { it.position > last.lastCommit && !it.transparent && it.frameType != INDEX_FRAME } ||
+    if (segment.frames.any { it.position > last.lastCommit && !it.transparent && !it.index } ||
         (last.lastCommit + 1 until segment.items.size).any { opaqueOrDamaged(segment.items[it]) }
     ) {
         return FileEnd.AFTER_COMMIT

@@ -21,8 +21,8 @@ sealed interface ReadOutcome {
 
 /**
  * The inputs of a read other than the bytes and the capacity. `readers` is 1 for a first reader and 2
- * for a first-and-second reader; `registryVersion` is the registry version the reader implements, 1 or
- * 2 (P1 2.7), at which the content is read, whatever a segment header declares. An initial `signalled` or a live
+ * for a first-and-second reader; `registryVersion` is the registry version selected for the read, 1 through
+ * 3 (P1 2.7), at which the content is read, whatever a segment header declares. An initial `signalled` or a live
  * `cancelled` signal stops the read at the next observation point; `marks` is the input `marks` (P7 2): null honours no mark, otherwise the `limits` that an applicable
  * `hostile` mark applies (P7 2.1). `readFailure` is the failed read of the input (P1 6.4), or null when no read failed:
  * the bytes at its `offset` for its `length` could not be read, and the bytes of the input from `offset` on are not
@@ -42,7 +42,7 @@ data class ReadInputs(
     val cancelled: (() -> Boolean)? = null,
 ) {
     init {
-        require(registryVersion in 1..2) { "registry_version $registryVersion is not implemented" }
+        require(registryVersion in 1..3) { "registry_version $registryVersion is not implemented" }
         require(profiles.zipWithNext().all { (a, b) -> a.first < b.first }) { "profiles must ascend by code without repeats" }
         require(profiles.all { (p, count) -> count in 1uL..(profileCheckCounts[p] ?: 0uL) }) { "unimplemented profile or check count" }
     }

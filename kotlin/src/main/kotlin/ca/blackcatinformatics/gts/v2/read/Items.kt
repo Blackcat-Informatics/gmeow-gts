@@ -9,7 +9,11 @@ import ca.blackcatinformatics.gts.WireBytes
 
 private val LOCATOR_PREFIX = byteArrayOf(0x82.toByte(), 0x03, 0x1b)
 private val INDEX_PREFIX = byteArrayOf(0x8b.toByte(), 0x02, 0x0f)
+private val STRUCTURAL_INDEX_PREFIX = byteArrayOf(0x8b.toByte(), 0x02, STRUCTURAL_INDEX.toByte())
 private const val LOCATOR_SIZE = 11
+
+private fun hasIndexPrefix(data: WireBytes, offset: Long, registry: ULong): Boolean =
+    startsWith(data, INDEX_PREFIX, offset) || (registry >= 3uL && startsWith(data, STRUCTURAL_INDEX_PREFIX, offset))
 
 enum class ItemKind {
     HEADER,
@@ -133,14 +137,16 @@ fun encodeLocator(distance: ULong): ByteArray {
 }
 
 /** Returns an end-of-input index hint, to be confirmed by a forward walk, or null. */
-fun recognizeLocator(data: WireBytes): Long? {
+fun recognizeLocator(data: WireBytes): Long? = recognizeLocator(data, DEFAULT_READER_REGISTRY)
+
+fun recognizeLocator(data: WireBytes, registry: ULong): Long? {
     val offset = data.size - LOCATOR_SIZE
     if (offset < 0 || !startsWith(data, LOCATOR_PREFIX, offset)) return null
     var distance = 0uL
     for (index in offset + LOCATOR_PREFIX.size until data.size) distance = (distance shl 8) or data.octet(index).toULong()
     if (distance < 1uL || distance > offset.toULong()) return null
     val indexAt = offset - distance.toLong()
-    if (!startsWith(data, INDEX_PREFIX, indexAt)) return null
+    if (!hasIndexPrefix(data, indexAt, registry)) return null
     val end =
         try {
             itemEnd(data, indexAt)
@@ -202,15 +208,18 @@ fun checkClosingGrammar(data: WireBytes, item: Item) {
  * opener and includes opaque and transparent items. Use actual item boundaries so storage claims
  * cannot move the walk. The caller supplies a readable segment after framing and recovery.
  */
-fun checkClosingItems(data: WireBytes, items: List<Span>): List<ClosingFinding> {
+fun checkClosingItems(data: WireBytes, items: List<Span>): List<ClosingFinding> =
+    checkClosingItems(data, items, DEFAULT_READER_REGISTRY)
+
+fun checkClosingItems(data: WireBytes, items: List<Span>, registry: ULong): List<ClosingFinding> {
+    var lastIndex: Long? = null
     val results = ArrayList<ClosingFinding>()
     var offsetsSeen = false
     var locatorSeen = false
-    var lastIndex: Long? = null
     for ((position, item) in items.withIndex()) {
         val final = position == items.size - 1
         val kind = (item as? Item)?.kind
-        if (kind == ItemKind.FRAME && startsWith(data, INDEX_PREFIX, item.offset)) {
+        if (kind == ItemKind.FRAME && hasIndexPrefix(data, item.offset, registry)) {
             lastIndex = item.offset
         } else if (kind == ItemKind.OFFSETS) {
             val followedOnlyByLocator = position == items.size - 2 && (items.last() as? Item)?.kind == ItemKind.LOCATOR
