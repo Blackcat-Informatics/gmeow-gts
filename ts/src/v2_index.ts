@@ -6,8 +6,7 @@
 
 import { Decoder, HeaderError } from "./v2_decoder.js";
 
-/** The registry code of the parity frame type, the last code of the frame type registry. */
-const PARITY = 16n;
+import { lastFrameType } from "./v2_frame.js";
 
 /** The record of a commit claim: the ordinary count and the range root. */
 export function decodeClaim(content: Uint8Array): {
@@ -25,6 +24,8 @@ export function decodeClaim(content: Uint8Array): {
 export interface IndexRegistry {
     /** Whether the segment's registry version is later than the reader's. */
     newer: boolean;
+    version?: bigint;
+    reader?: bigint;
     /** Whether a code of a later registry stops the fold, so later codes are refused. */
     stopped: boolean;
 }
@@ -52,7 +53,14 @@ function readCode(
     last: bigint,
 ): bigint {
     const error = cursor.error("unregistered_value");
+    const forbidden = cursor.error("forbidden_combination");
     const code = cursor.uint();
+    if (
+        last >= 16n &&
+        code > last &&
+        code <= lastFrameType(registry.reader ?? 1n)
+    )
+        throw forbidden;
     if (code === 0n || (code > last && !registry.newer)) throw error;
     if (code > last && !registry.stopped) {
         throw new UnknownEnumeration(error.offset);
@@ -85,18 +93,26 @@ export function readIndexPayload(
     payload: Uint8Array,
     registry: IndexRegistry,
     runs: readonly TypeRun[],
+    structural = false,
 ):
-    | { ok: true; runsMatch: boolean; root: Uint8Array }
+    | {
+          ok: true;
+          runsMatch: boolean;
+          root: Uint8Array;
+          directory: Uint8Array;
+          members: Uint8Array;
+      }
     | { ok: false; kind: "malformed"; error: HeaderError }
     | { ok: false; kind: "unknown"; offset: number } {
     try {
         const cursor = new Decoder(payload, 0);
-        cursor.record(6);
+        cursor.record(structural ? 4 : 6);
+        const last = lastFrameType(registry.version ?? 1n);
         const count = cursor.head(4);
         let runsMatch = count === BigInt(runs.length);
         for (let index = 0n; index < count; index++) {
             cursor.record(2);
-            const frameType = readCode(cursor, registry, PARITY);
+            const frameType = readCode(cursor, registry, last);
             const run = cursor.uint();
             const expected = runs[Number(index)];
             runsMatch =
@@ -105,6 +121,7 @@ export function readIndexPayload(
                 expected.frameType === frameType &&
                 expected.length === run;
         }
+        const directoryAt = cursor.offset;
         const graphs = cursor.head(4);
         for (let graph = 0n; graph < graphs; graph++) {
             cursor.record(2);
@@ -112,20 +129,24 @@ export function readIndexPayload(
             const entries = cursor.head(4);
             for (let entry = 0n; entry < entries; entry++) {
                 cursor.record(4);
-                readCode(cursor, registry, PARITY);
+                readCode(cursor, registry, last);
                 for (let field = 0; field < 3; field++) cursor.uint();
             }
         }
-        cursor.record(4);
-        for (let field = 0; field < 3; field++) cursor.uint();
-        const pairs = cursor.head(4);
-        for (let pair = 0n; pair < pairs; pair++) {
-            cursor.record(2);
-            cursor.uint();
-            cursor.uint();
+        const directory = payload.subarray(directoryAt, cursor.offset);
+        if (!structural) {
+            cursor.record(4);
+            for (let field = 0; field < 3; field++) cursor.uint();
+            const pairs = cursor.head(4);
+            for (let pair = 0n; pair < pairs; pair++) {
+                cursor.record(2);
+                cursor.uint();
+                cursor.uint();
+            }
         }
         const root = cursor.byteString(32);
-        cursor.option((d) => d.byteString(32));
+        if (!structural) cursor.option((d) => d.byteString(32));
+        const membersAt = cursor.offset;
         const records = cursor.head(4);
         for (let record = 0n; record < records; record++) {
             cursor.record(3);
@@ -136,7 +157,13 @@ export function readIndexPayload(
         if (cursor.offset !== payload.length) {
             throw cursor.error("wrong_length");
         }
-        return { ok: true, runsMatch, root };
+        return {
+            ok: true,
+            runsMatch,
+            root,
+            directory,
+            members: payload.subarray(membersAt),
+        };
     } catch (failure) {
         if (failure instanceof HeaderError) {
             return { ok: false, kind: "malformed", error: failure };

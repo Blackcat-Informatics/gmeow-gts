@@ -63,4 +63,14 @@ index payload claims, parity claims and repair, cross-segment lineage, and
 signature authentication require separate support. The command reports resync
 openers as unsupported. The `--key` option is unavailable for v2 files.
 
+For a registry version 3 structural index, create a `V2SegmentWriter` with
+`structuralIndex: true`. Append the ordinary frames, call `commit()`, then
+`appendStructuralIndex()` and `finishIndexed()`. Use `readWire` with reader
+version `3n` to check the closing claims. An unavailable directory or member
+comparison is `undefined`. The CLI verifier supports registry version 1.
+
+Use `readAnswer` for sparse graph and unit queries. It returns the answer, the
+ordered ranges read and their total charge. Unsupported typed terms and
+suppression forms raise a `RangeError`. The API does not claim full P7 coverage.
+
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.

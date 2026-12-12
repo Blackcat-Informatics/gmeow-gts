@@ -997,7 +997,7 @@ function writeLimits(l: Limits): Tree {
     ];
 }
 
-function writeCapacity(c: Capacity): Tree {
+export function writeCapacity(c: Capacity): Tree {
     return [
         c.storedBytesPerFrame,
         c.decodedBytesPerFrame,
