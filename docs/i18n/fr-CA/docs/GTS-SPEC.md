@@ -40,8 +40,17 @@ zstd reste sans dictionnaire.
 
 P12 permet de modifier sur place des pages d’état en clair ou chiffrées. Chaque
 emplacement réserve l’espace nécessaire au bourrage et à l’authentification.
-La lecture d’un descripteur ne lance aucun programme. Une déclaration signée
-précise les valeurs et la politique vérifiées pour une génération figée.
+La révision 2 écrit uniquement les pages modifiées et publie la sélection
+complète après vérification de la persistance. Une reprise ne relance aucun
+programme. La lecture d’un descripteur reste passive. La déclaration signée
+lie les valeurs et la politique à une finalité et à un destinataire précis.
+
+Les segments scellés interdisent les deux index de clôture en clair.
+En lecture séquentielle, l’index structurel fournit trois assertions non
+vérifiées. Les fichiers imbriqués partagent sept budgets cumulés. La lecture
+ordinaire vérifie la structure du certificat. Une opération distincte vérifie
+les preuves. Si l’annulation d’un échange reste incertaine, l’extraction
+conserve les deux arborescences et signale un résultat indéterminé.
 
 ## Parties normatives
 

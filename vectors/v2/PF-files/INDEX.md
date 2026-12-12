@@ -1,5 +1,8 @@
 # Vectors of PF-files
 
+[publication](publication.json) continues the exchange decisions in
+`safe-extraction.json` through reversal and authorized recovery.
+
 | vector | outcome | notes |
 |---|---|---|
 | `files-pass` | built and matches | `pass` is the canonical file of its fold (P7 4.5), the header declaring this profile |

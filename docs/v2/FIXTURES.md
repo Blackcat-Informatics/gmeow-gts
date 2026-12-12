@@ -12,7 +12,14 @@ give, so that a reader, a writer, a verifier or a converter can be tested agains
 The [P12 operation cases](../../vectors/v2/P12/INDEX.md) compare named
 outcomes, image digests and unchanged commit bytes for clear and encrypted
 updates. They include guest and validation judgments. Their inputs specify
-operation contracts. They contain no executable guests or signing keys.
+operation contracts. The publication fixtures include clear and encrypted working files, a signed
+observation and a public test key. No case contains guest code.
+
+Compare [reader admission](../../vectors/v2/P7/admission.json),
+[certification grammar](../../vectors/v2/P11/admission.json),
+[nested work](../../vectors/v2/PF-bundle/work.json) and
+[exchange recovery](../../vectors/v2/PF-files/publication.json) at the
+named observation or failure point. Unlisted fields retain the base case.
 
 Each entry has an identifier `FX-nnn`, in one numbering for the whole catalogue. The entries are grouped by the part or
 profile whose rule gives the result. An entry has these lines:

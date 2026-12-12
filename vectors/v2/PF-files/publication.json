@@ -1,0 +1,16 @@
+{
+  "name": "publication",
+  "status": "derived from the text",
+  "section": "PF-files section 7.5",
+  "note": "Continue the exchange decisions in safe-extraction.json. Use old identity dev1:ino7 with digest tree7 and staged identity stage with digest new-tree. Keep the pinned parent and digest algorithm fixed.",
+  "cases": [
+    {"label":"restored","start":"replacement-verification-omitted","reverse":"completed","verified_destination":["dev1:ino7","tree7"],"verified_staging":["stage","new-tree"],"result":"refused"},
+    {"label":"failed","start":"replacement-verification-omitted","reverse":"failed","result":"indeterminate","retain_both":true,"cleanup":false},
+    {"label":"unverified","start":"replacement-verification-omitted","reverse":"completed","verified_destination":null,"result":"indeterminate","retain_both":true,"cleanup":false},
+    {"label":"identity-changed","start":"replacement-displaced-tree-mismatch","reverse":"unsafe","result":"indeterminate","exchange_attempts_after_mismatch":0},
+    {"label":"lost-exchange-reply","start":"replacement-verified-after-exchange","edit":"Lose acknowledgement and both post-exchange observations","result":"indeterminate","retain_both":true},
+    {"label":"no-authority","start":"failed","recovery_authority":false,"result":"indeterminate","mutations":0},
+    {"label":"recover-old","start":"unverified","recovery_authority":true,"verified_destination":["dev1:ino7","tree7"],"verified_staging":["stage","new-tree"],"result":"refused"},
+    {"label":"recover-new","start":"failed","recovery_authority":true,"replacement_authority":true,"verified_destination":["stage","new-tree"],"verified_staging":["dev1:ino7","tree7"],"result":"publish_exchange_retain_displaced"}
+  ]
+}

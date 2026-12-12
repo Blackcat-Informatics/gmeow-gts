@@ -29,12 +29,19 @@ core range targets. [P2](../docs/v2/P2.md) assigns no dictionary codec.
 
 [P12](../docs/v2/P12.md) defines the transparent `state_page` (23) and ordinary
 `executable` (24) in registry version 3. Both are noncritical. Fixed-size
-updates publish a complete generation using alternating banks. Private slots
+updates alternate decision slots and select a copy per logical page.
+A recovery-only retry requires durable verification. Private slots
 reserve padding and use fresh per-write key material independent of P8 seals.
 Reading a descriptor never runs code. Explicit Wasm and Lua invocations and
 standalone verification of frozen images have separate conformance evidence.
-Direct P6 signatures bind scoped validation statements. Currency requires a
+Direct P6 signatures bind the purpose and audience of revision 2 statements. Currency requires a
 separately trusted head.
+
+Sealed segments prohibit clear closing indexes. Structural indexes emit
+only the three structural forward claims left unchecked. Bundle traversal
+shares the two work credits and five cumulative totals. Generic certification
+admission excludes trust evaluation. Failed exchange recovery with uncertain
+tree identities preserves both trees and reports an indeterminate result.
 
 A forward reader skips the recovery scan when deciding a complete lost item requires more than one kept-prefix length
 of subsequent input. This bounds the bytes needed for replay. A whole reader can reread the file. [P1 §6.7](../docs/v2/P1.md) · [P7 §3.8](../docs/v2/P7.md)
