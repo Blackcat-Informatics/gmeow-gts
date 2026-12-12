@@ -28,7 +28,7 @@ internal class ClosingClaims(private val data: ByteArray) {
                 item
             }
             ItemKind.FRAME -> {
-                if (item.frameType == 15uL) indexOffset = item.offset
+                if (item.index) indexOffset = item.offset
                 item
             }
             ItemKind.OFFSETS -> {

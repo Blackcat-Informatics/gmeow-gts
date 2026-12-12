@@ -17,7 +17,7 @@ const val SECOND_ONLY = 1
 /** The `readers_claim` of P2: a reader of both generations. */
 const val FIRST_AND_SECOND = 2
 
-private val REGISTRY_VERSIONS = setOf(1, 2)
+private val REGISTRY_VERSIONS = setOf(1, 2, 3)
 
 
 /**
@@ -25,7 +25,7 @@ private val REGISTRY_VERSIONS = setOf(1, 2)
  *
  * - `readers`: [SECOND_ONLY] or [FIRST_AND_SECOND]. A reader of both generations reads a first-generation file; the
  *   typed file result of one is not built here.
- * - `registryVersion`: the registry version the reader implements in full, 1 or 2; the read interprets the content at
+ * - `registryVersion`: the registry version selected for the read, 1 through 3; the read interprets the content at
  *   that version (P1 2.7).
  * - `profiles`: the `profile_checks` pairs `(profile, checks)` the reader implements, ascending by profile and
  *   without repeats.

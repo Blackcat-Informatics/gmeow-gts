@@ -408,7 +408,8 @@ abstract class ProfileReadCorpus {
                 dec.value() // registry_version
                 val declared = (dec.value() as List<*>).map { (it as List<*>).let { row -> row[0] as ULong to row[1] as ULong } }
                 if (declared.all { (profile, checks) -> checks in 1uL..(profileCheckCounts[profile] ?: 0uL) }) {
-                    if (declared.isNotEmpty()) selected.add("$file#$index:${case["label"]?.jsonPrimitive?.content.orEmpty()}")
+                    val structural = file.startsWith("P5/structural-index-") || file == "P7/idx-structural-index.json"
+                    if (declared.isNotEmpty() || structural) selected.add("$file#$index:${case["label"]?.jsonPrimitive?.content.orEmpty()}")
                 } else {
                     refusedProfiles.add(declared)
                 }
