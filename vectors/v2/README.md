@@ -10,7 +10,10 @@ labelling text `L1` stand in `P3`. Each directory has an `INDEX.md` that lists i
 To enumerate the entries, read every path ending in `.json` in `SHA256SUMS`, expanding any packed file as described below.
 For P11, use the [certification suite index](P11/INDEX.md) for signed files, trust grants and negative cases.
 For P12, use the [state operation index](P12/INDEX.md) for the shared inputs,
-exact image and commit digests and expected fields of each operation.
+working files, public test material, signed carrier and operation judgments.
+For cross-part admission, work and publication cases compare the fields
+named by the case against the specified base. Their partial assertions
+are separate from encoded P7 result records.
 For P10, use the [snapshot suite index](P10/INDEX.md) for query-specific inputs and results. For P1 through P9 and the profiles,
 use the `name` field to look up the entry in its part's index. Resolve a case's `input_file` relative to the part directory.
 For example, the description `P7/read/value-after-term.json` names `read/value-after-term.same-segment.bin` within `P7`.
@@ -118,11 +121,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of all 6,464 files of the corpus in its expanded form.
+`SHA256SUMS` lists the SHA-256 of all 6,475 files of the corpus in its expanded form.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is. There are 6,376 such files.
+A file of at most 1 MiB stands here as it is. There are 6,387 such files.
 
 Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
 [PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.

@@ -100,7 +100,7 @@ a further ordinary frame.
 **PF-stream-4.** A writer MUST write a valid commit after at most `Ns` consecutive ordinary frames that are not valid commits.
 
 **PF-stream-5.** A writer MUST write the parity frame of every full span immediately after the item that reaches it, as `P5`
-"The stream and the spans" places it, and, when it closes a segment with an `index` frame, the parity frame of the final span
+"The stream and the spans" places it, and, when it closes a segment with either `index` or `structural_index`, the parity frame of the final span
 after that frame.
 
 Canonical file. A profile places no frame. The canonical file of a fold has the same frames in the same order, other than its

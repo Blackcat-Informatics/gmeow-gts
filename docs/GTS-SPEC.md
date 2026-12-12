@@ -40,10 +40,17 @@ certification of an exact byte prefix. An archival renewal checks fresh revocati
 for the preceding signers and timestamp authority and can advance an independent checkpoint.
 
 [P12](v2/P12.md) defines in-place changes to clear or encrypted working state.
-Fixed slots reserve space for padding and authentication. A transaction publishes
-one complete generation. An executable descriptor is inert until an authorized
-invocation. A signed observation identifies the frozen image, scope and policy
-that a verifier can check independently of later updates.
+Fixed slots reserve space for padding and authentication. Revision 2 writes
+only changed pages and publishes a complete selection after durable verification.
+Recovery-only retries never execute the guest. An executable descriptor is inert until an authorized
+invocation. A signed observation identifies the frozen image, purpose,
+audience, scope and policy independently of later updates.
+
+Both closing indexes are forbidden in segments containing keys or sealed frames.
+A structural index has three unverified forward claims. Bundle reads share all
+seven cumulative allowances. A generic certification read checks the carrier
+grammar. Explicit verification checks the evidence. An unverifiable exchange
+rollback leaves extraction indeterminate and preserves both trees.
 
 The specification consists of the following twenty normative documents.
 

@@ -524,10 +524,29 @@ staged tree is encoded and digested through its pinned handle by the same algori
 identity and digest MUST equal the pinned staging identity and the plan's independently computed expected digest. After the
 exchange, the destination identity MUST be the pinned staging identity, its complete tree digest under that same encoding MUST
 equal the plan's expected digest, and the staging name MUST hold the authorized old destination identity and tree digest. Missing
-post-exchange evidence or any identity or digest mismatch requires reversing the exchange before reporting refusal; none can
-produce a publication-success verdict. The displaced tree is retained for rollback until the caller
+post-exchange evidence or any identity or digest mismatch requires reversal
+before reporting refusal. Neither condition permits success. The displaced tree is retained for rollback until the caller
 explicitly commits the replacement; it is never traversed or reused as a staging name. A platform without atomic exchange
 refuses replacement.
 
+On failed verification reverse the exchange only through the pinned parent,
+after verifying both names still identify the exchanged trees. Perform at
+most one atomic reversal. Report refusal with restoration only after observing
+the authorized original identity and digest at the destination and the
+planned staging identity and digest at the staging name. A failed, unsafe
+or unverifiable reversal gives `indeterminate`. This is also the result if
+the adapter cannot establish whether the exchange completed.
+
+On `indeterminate` retain both trees and all available handles. Report
+the parent, names, expected and observed identity and digest pairs, digest
+algorithm and rules, failed operation and unavailable observations. Make
+no further replacements, deletions or cleanup. Recovery requires separate
+authority binding those identities, digests and the intended disposition.
+Reopen through the verified parent without following links, recheck both
+complete trees and apply §7.4. Recognize a proved restoration as refusal.
+Complete a pending replacement only with the original success checks and
+explicit replacement authority. Otherwise keep `indeterminate`. Retain
+the displaced tree until explicit commit. Recovery never changes the fold.
+
 Success reports the mapping mode, every mapped path, every refused optional property, the pinned identities and the publication
-operation. Refusal reports its reason and whether a private staging tree remains. Neither outcome changes the PF-files fold.
+operation. Refusal reports its reason and whether a private staging tree remains. No publication outcome changes the PF-files fold.
