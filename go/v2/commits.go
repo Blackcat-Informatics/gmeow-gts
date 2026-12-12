@@ -6,6 +6,11 @@ package v2
 import "bytes"
 
 const indexType = 15
+const structuralIndexType = 21
+
+func (f *Frame) isIndex() bool {
+	return f.Type == indexType || f.structural
+}
 
 // CommitMismatch reports the failed claims of one commit. ExpectedCount is the
 // number of ordinary frames before it, including earlier commits and indexes.
@@ -72,7 +77,7 @@ func (p *commitProgress) observe(position int, item Item) (CommitMismatch, bool)
 	if f == nil {
 		return mismatch, false
 	}
-	if f.Type == indexType {
+	if f.isIndex() {
 		p.hasIndex = true
 	}
 	if f.Type == commitType && f.Malformed == "" && f.contentWithinCapacity {
@@ -83,7 +88,7 @@ func (p *commitProgress) observe(position int, item Item) (CommitMismatch, bool)
 		p.committed, p.tailCount = p.prefix.count, 0
 	}
 	if f.EffectiveID != nil {
-		if !valid && f.Type != indexType {
+		if !valid && !f.isIndex() {
 			if p.tailCount == 0 {
 				p.tailStart = position
 			}

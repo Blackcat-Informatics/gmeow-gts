@@ -26,6 +26,8 @@ permissions:
 
 jobs:
   rust-audit:
+    # The CI lint job audits both lockfiles on every pull request and main push.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,8 +36,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - run: cargo install cargo-audit --locked
       - name: cargo audit
-        working-directory: rust
-        run: cargo audit
+        run: |
+          cargo audit --file rust/Cargo.lock
+          cargo audit --file rust/fuzz/Cargo.lock
 
   go-vuln:
     runs-on: ubuntu-latest

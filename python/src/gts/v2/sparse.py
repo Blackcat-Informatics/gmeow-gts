@@ -12,7 +12,7 @@ holder serves, the registry version, the capacity and the query.
 from __future__ import annotations
 
 import io
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any
 
@@ -21,7 +21,7 @@ import zstandard
 
 from ._decode import WireError
 from ._zstd import ZSTD_CODEC, zstd_header
-from .content import ContentCapacity
+from .content import ContentCapacity, ContentRead, _sealing_binding
 from .dictionary import Iri, RowResolution, TermDictionary, TermPool
 from .frame import CompressedStorage, Frame, decode_frame
 from .graph import GraphContent, GraphFold, GraphFrame
@@ -34,6 +34,9 @@ from .record_fold import RecordFrame, RecordLocation, RecordScope, _leaves, fold
 from .records import decode_suppression
 from .resync import DecodedResync, decode_resync
 from .rows import DecodedRows, Row, remap_row
+from .sealed import SealingInput
+from .signatures import HeldKey
+from .summary import excludes
 from .terms import FormedBudget, FormedCapacityError
 
 # range_reason codes (P2, "Enumerations of the typed result").
@@ -1256,3 +1259,82 @@ def encode_answer(
         scope,
         [] if unknown else items,
     ]
+
+
+def _same_offers[T](current: Iterable[T], admitted: tuple[T, ...]) -> bool:
+    offered = iter(current)
+    absent = object()
+    return (
+        all(next(offered, absent) == key for key in admitted)
+        and next(offered, absent) is absent
+    )
+
+
+_SUMMARY_CAPACITY = ContentCapacity()
+
+
+def select_summary(
+    data: bytes,
+    read: ContentRead | None,
+    segment: int,
+    position: int,
+    kind: int,
+    test: object,
+    *,
+    capacity: ContentCapacity = _SUMMARY_CAPACITY,
+    registry_version: int = 3,
+    trusted_keys: Iterable[bytes] = (),
+    held_keys: Iterable[HeldKey] = (),
+    sealing_input: SealingInput | None = None,
+    credits: tuple[int, int] | None = None,
+    first_and_second: bool = True,
+    holds_reference_encoder: bool = False,
+) -> list[object]:
+    """Plan row selection using completed whole or forward evidence (P7 §3.9a).
+
+    Supply the immutable bytes, current read inputs, segment ordinal and summary
+    item position. A range test is [predicate IRI, low, high] with P3 typed values.
+    A term test uses [1, text], [2, lexical, form, suffix], [0, ordinal, label]
+    or [3, subject, predicate, object]. No sparse query or signature check runs.
+    """
+    full = [False, 0, 0, 0, [1], [1]]
+    if (
+        not isinstance(read, ContentRead)
+        or not isinstance(data, bytes)
+        or read._summary_binding is None
+        or read.wire.reader_registry != registry_version
+        or any(type(n) is not int or n < 0 for n in (segment, position, kind))
+    ):
+        return full
+    binding = read._summary_binding
+    if credits is None:
+        credits = (capacity.labelling_units, capacity.cryptographic_units)
+    if (
+        data != binding.data
+        or capacity != binding.capacity
+        or credits != binding.credits
+        or first_and_second != binding.first_and_second
+        or holds_reference_encoder != binding.holds_reference_encoder
+        or not _same_offers(trusted_keys, binding.offers[0])
+        or not _same_offers(held_keys, binding.offers[1])
+        or _sealing_binding(sealing_input) != binding.sealing
+    ):
+        return full
+    for summary in read.summaries:
+        if (summary.segment, summary.position) != (segment, position):
+            continue
+        negative = excludes(summary, kind, test)
+        if negative is None:
+            return full
+        match = [summary.first, summary.count, kind, [2, summary.identifier]]
+        if negative:
+            for _, results in read.authentication[segment].signatures:
+                for signature in results:
+                    if (
+                        signature.authenticated
+                        and signature.coverage_first == 0
+                        and signature.coverage_end > summary.ordinary
+                    ):
+                        return [True, *match, [2, signature.key_id]]
+        return [False, *match, [1]]
+    return full

@@ -147,7 +147,7 @@ func (s Segment) checkEvidence(index int, trusted map[Digest]bool) []EvidenceFin
 		}
 		for i := first; i < len(s.Items); i++ {
 			frame := s.Items[i].Frame
-			if frame != nil && frame.EffectiveID != nil && frame.Type != indexType {
+			if frame != nil && frame.EffectiveID != nil && !frame.isIndex() {
 				findings = append(findings, evidenceFinding(index, EvidenceUncommittedTail, uint64(i), summary.TailFrames))
 				break
 			}

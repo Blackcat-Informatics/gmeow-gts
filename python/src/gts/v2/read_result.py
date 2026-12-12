@@ -30,8 +30,8 @@ from .typed_file import FileResult, file_result
 SECOND_ONLY = 1
 FIRST_AND_SECOND = 2
 
-# The registry versions this engine implements in full (P2, "Registry versions").
-_REGISTRY_VERSIONS = (1, 2)
+# Registry versions selectable for a read. Version 3 has partial support.
+_REGISTRY_VERSIONS = (1, 2, 3)
 
 # The profiles this engine implements, with the numbers of checks it runs for each.
 _IMPLEMENTED_PROFILES = {
@@ -60,8 +60,8 @@ class ReadDeclaration:
 
     - `readers`: `SECOND_ONLY` or `FIRST_AND_SECOND`. A reader of both generations
       reads a first-generation file; the typed file result of one is not built here.
-    - `registry_version`: the registry version the reader implements in full, `1` or
-      `2`; the read interprets the content at that version (P1 2.7).
+    - `registry_version`: the selected registry version, `1`, `2` or `3` (P1 2.7).
+      Version `3` enables structural indexes and segment summaries.
     - `profiles`: the `profile_checks` pairs `(profile, checks)` the reader implements,
       ascending by profile and without repeats.
     - `marks`: the eight `uint` of `limits` of the reader's input, or `None` for a

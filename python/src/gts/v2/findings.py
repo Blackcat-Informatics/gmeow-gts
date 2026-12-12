@@ -178,6 +178,8 @@ REASON_CODES = {
     "aead": 97,
     "commitment": 98,
     "nesting_depth": 100,
+    "summary_range": 101,
+    "summary_membership": 102,
 }
 
 

@@ -35,10 +35,10 @@ func (b *resultBuild) checkedIndexes(index int) map[int]*indexPayload {
 		if frame == nil || frame.Link == Broken || !envelopeHolds(frame) || frame.Payload.State != Verified {
 			continue
 		}
-		if kind := item.frameType(); kind == nil || *kind != indexType {
+		if !frame.isIndex() {
 			continue
 		}
-		if checkIndexPayload(frame.Payload.Decoded, s.Opener.Registry, stopAt >= 0 && stopAt < position) != nil {
+		if checkIndexPayload(frame.Payload.Decoded, s.Opener.Registry, b.registry, frame.structural, stopAt >= 0 && stopAt < position) != nil {
 			continue
 		}
 		if claim := parseIndexPayload(frame.Payload.Decoded); claim != nil {
