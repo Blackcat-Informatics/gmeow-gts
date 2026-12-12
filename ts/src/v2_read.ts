@@ -16,7 +16,7 @@ import {
 import { notImplemented } from "./v2_scope.js";
 import { forwardFields } from "./v2_stream.js";
 import { openSealedSegment } from "./v2_sealed_segment.js";
-import { RdfRebuild } from "./v2_rdf_rebuild.js";
+import { decodePack } from "./v2_rdf_rebuild.js";
 import {
     BudgetExhausted,
     ReadCancelled,
@@ -796,7 +796,6 @@ function openPacks(
     });
     if (opened.keys.some((key) => !key.applied))
         throw notImplemented("an invalid key table (P8 4.3)");
-    const units = new RdfRebuild();
     for (const frame of opened.frames) {
         const inner = frame.inner;
         if (
@@ -808,7 +807,17 @@ function openPacks(
                 "a sealed frame outside the supported chunk packs (P8 6.7)",
             );
         }
-        units.read(inner.frameType, inner.content, inner.decoded);
+        const { members, bodies } = decodePack(inner.content, inner.decoded);
+        if (
+            members.some(
+                ({ record }, index) =>
+                    record.kind !== 8 ||
+                    record.digest !==
+                        hexOf(contextHash("gts2 unit", bodies[index])),
+            )
+        ) {
+            throw notImplemented("a sealed pack with a damaged chunk");
+        }
         const position = BigInt(frame.position);
         findings.set(
             frame.position,
