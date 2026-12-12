@@ -11,28 +11,35 @@ import ca.blackcatinformatics.gts.encode
 import ca.blackcatinformatics.gts.encodeInto
 import ca.blackcatinformatics.gts.encodeUnsignedHead
 import ca.blackcatinformatics.gts.uint
+import ca.blackcatinformatics.gts.WireBytes
+import ca.blackcatinformatics.gts.v2.read.IndexClaims
+import ca.blackcatinformatics.gts.v2.read.STRUCTURAL_INDEX
 import java.io.ByteArrayOutputStream
 
 data class V2Lineage(val previousHead: ByteString, val ordinal: ULong)
 
 /**
- * Writes a registry version 1 segment with plain, unsigned frames.
+ * Writes a registry version 1 or 3 segment with plain, unsigned frames.
  *
  * The caller supplies frame content and payload semantics, satisfies any
  * profile or canonical claim, and supplies the correct lineage when appending.
  */
-class V2SegmentWriter(
+class V2SegmentWriter @JvmOverloads constructor(
     profile: Int? = null,
     canonical: Boolean = false,
     lineage: V2Lineage? = null,
+    registryVersion: Int = 1,
 ) {
     private val output = ByteArrayOutputStream()
     private val range = PrefixRange()
+    private val claims = if (registryVersion == 3) IndexClaims() else null
     private var itemCount = 1
     private var predecessor: ByteString
 
     init {
-        val opener = encodeOpener(profile, canonical, lineage)
+        require(registryVersion == 1 || registryVersion == 3) { "Expected registry version 1 or 3" }
+        require(!canonical || registryVersion == 1) { "Canonical segments use the full index" }
+        val opener = encodeOpener(profile, canonical, lineage, registryVersion)
         output.write(opener)
         predecessor = ByteString(openerIdentifier(CborField(opener, 0, opener.size), resync = false))
         range.push(predecessor)
@@ -42,7 +49,7 @@ class V2SegmentWriter(
     val head: ByteArray
         get() = predecessor.bytes.copyOf()
 
-    /** An independent snapshot of the segment. */
+    /** An independent snapshot. A version 3 prefix needs [structuralIndex] before publication under P2-15. */
     fun toBytes(): ByteArray = output.toByteArray()
 
     /** Append an envelope with a deterministic CBOR content record and decoded payload. */
@@ -78,9 +85,19 @@ class V2SegmentWriter(
         return writeFrame(14, encode(claim), ByteArray(0))
     }
 
+    /** Append the four P5 structural claims for the ordinary prefix of a registry version 3 segment. */
+    fun structuralIndex(): ByteArray {
+        val prefix = checkNotNull(claims) { "A structural index requires registry version 3" }
+        val payload = prefix.structuralPayload(range.root())
+        require(payload.size <= frameCapacity.toLong()) { "Structural index exceeds the frame capacity" }
+        val content = cborArray(uint(range.leafCount - 1), CborBytes(predecessor))
+        return writeFrame(STRUCTURAL_INDEX.toInt(), encode(content), payload.toByteArray())
+    }
+
     private fun writeFrame(frameType: Int, content: ByteArray, payload: ByteArray): ByteArray {
         require(itemCount < (1 shl 26)) { "GTS v2 segment exceeds the item capacity" }
         val transparent = frameType == 16
+        if (!transparent) claims?.addStructural(frameType.toULong(), WireBytes.of(content), WireBytes.of(payload))
         val digest = CborBytes(ByteString(payloadDigest(payload, 0, payload.size)))
         val identity =
             ByteArrayOutputStream().also { out ->
@@ -110,7 +127,7 @@ class V2SegmentWriter(
     }
 }
 
-private fun encodeOpener(profile: Int?, canonical: Boolean, lineage: V2Lineage?): ByteArray {
+private fun encodeOpener(profile: Int?, canonical: Boolean, lineage: V2Lineage?, registryVersion: Int): ByteArray {
     require(profile == null || profile in 1..6) { "Invalid GTS v2 profile $profile" }
     if (lineage != null) {
         require(lineage.previousHead.bytes.size == 32 && lineage.ordinal != 0uL) {
@@ -121,7 +138,7 @@ private fun encodeOpener(profile: Int?, canonical: Boolean, lineage: V2Lineage?)
     encodeUnsignedHead(out, 4, 7uL)
     val profileOption = if (profile == null) cborArray(uint(1)) else cborArray(uint(2), uint(profile))
     val canonicalOption = if (canonical) cborArray(uint(2), uint(1)) else cborArray(uint(1))
-    val fields = listOf(uint(1), uint(2), uint(1), uint(1), profileOption, canonicalOption)
+    val fields = listOf(uint(1), uint(2), uint(registryVersion), uint(1), profileOption, canonicalOption)
     fields.forEach { encodeInto(out, it) }
     if (lineage == null) {
         encodeInto(out, cborArray(uint(1)))
