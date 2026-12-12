@@ -329,6 +329,9 @@ jobs:
 
   # Python reference engine: build + test on every OS; lint/types/corpus once on Linux.
   python:
+    # Use the release interpreter. Lupa 2.8 supplies a Windows x64 wheel for it.
+    env:
+      UV_PYTHON: "3.13"
     strategy:
       fail-fast: false
       matrix:
