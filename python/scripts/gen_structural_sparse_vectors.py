@@ -234,7 +234,8 @@ def build() -> tuple[dict[Path, bytes], list[str]]:
         "note": (
             "a segment closed by a structural index and the same segment closed by an "
             "index: each graph and unit target reads by range with the same answer, "
-            "the whole and forward reads are recorded for both closings, and the "
+            "both whole and forward reads classify either closing as `not_content` "
+            "under P7 1.3, and the "
             "structural segment under a registry version 1 opener stops at the index"
         ),
         "cases": cases,
