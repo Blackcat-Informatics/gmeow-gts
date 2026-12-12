@@ -13,6 +13,7 @@ use ciborium::Value;
 
 use super::{
     attachments::{unit_digest, PACK},
+    index_claims::record,
     parity::head_size,
     reader::ReadCapacity,
     writer::{write_values, SegmentWriteError, SegmentWriter},
@@ -225,10 +226,6 @@ impl ImportWriter {
 
 fn uint(value: usize) -> Value {
     Value::from(value as u64)
-}
-
-fn record<const N: usize>(fields: [Value; N]) -> Value {
-    Value::Array(Vec::from(fields))
 }
 
 fn kind_code(kind: TermKind) -> u64 {
