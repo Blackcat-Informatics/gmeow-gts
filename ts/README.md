@@ -48,6 +48,18 @@ statistics. The meter charges the labelling stage against a `WorkBudget`.
 A failed debit throws `BudgetExhausted`. A caller cancellation throws
 `ReadCancelled`. An optional third argument sets the hostile-mark walk limit.
 
+Use `readWhole` or `readForward` with `data`, `capacity`, `input` and a
+`WorkBudget` initialized with that capacity's credits. A failed debit or
+cancellation returns `read_stopped`. An invalid sealing input returns
+`sealing_input_refused` before the reader examines the file. Encode a
+completed result with `encodeReadResult` or a stop with `encodeReadStopped`.
+
+The result API supports one linked segment with graph rows, blob declarations,
+commits and checked closing indexes. Whole reads also open sealed chunk packs.
+Forward reads return the final point with both content digests absent.
+Unsupported content, damaged segments and intermediate stream points require
+additional support. A read outside the implemented scope raises `RangeError`.
+
 ---
 
 ## Format and conformance

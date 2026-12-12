@@ -7,6 +7,23 @@ export { Read, ReadFileSegments } from "./reader.js";
 export { Writer, digestString } from "./writer.js";
 export { V2SegmentWriter, type V2SegmentOptions } from "./v2_writer.js";
 export { readWire, type WireRead } from "./v2_segment.js";
+export {
+    readWhole,
+    readForward,
+    readResult,
+    type WholeRead,
+    type WholeOutcome,
+} from "./v2_read.js";
+export {
+    encodeReadStopped,
+    decodeReadStopped,
+    encodeReadResult,
+    decodeReadResult,
+    type ReadResult,
+    type Capacity,
+} from "./v2_read_result.js";
+export { type CallerKeyInput, type SealingInput } from "./v2_key_input.js";
+export { type ReadStopped } from "./v2_budget.js";
 export type {
     HeldKey,
     WireWorkOptions,

@@ -811,24 +811,8 @@ export function readWire(
     try {
         const verifier = new WireVerifier(keys, options, readerVersion);
         verifier.boundary();
-        const read = readSegments(data, capacity, readerVersion, verifier);
-        verifier.boundary();
-        for (const segment of read.segments) {
-            verifier.boundary();
-            const { identifier, registryVersion } = headerOf(segment.opener);
-            if (identifier !== undefined)
-                verifySignatures(
-                    segment,
-                    data,
-                    identifier,
-                    capacity.storedBytesPerFrame,
-                    verifier,
-                    registryVersion > readerVersion,
-                );
-        }
-        verifier.boundary();
-        read.repairedCopy = repairedCopy(data, read.segments);
-        verifier.boundary();
+        const read = readWireStructure(data, capacity, readerVersion, verifier);
+        verifyWireSignatures(read, data, capacity, readerVersion, verifier);
         return read;
     } catch (error) {
         if (options !== undefined) {
@@ -847,7 +831,35 @@ export function readWire(
     }
 }
 
-function readSegments(
+/** Run the closing phase once the preceding work has been admitted (P7 R20). */
+export function verifyWireSignatures(
+    read: WireRead,
+    data: Uint8Array,
+    capacity: ReadCapacity,
+    readerVersion: bigint,
+    verifier: WireVerifier,
+): void {
+    verifier.boundary();
+    for (const segment of read.segments) {
+        verifier.boundary();
+        const { identifier, registryVersion } = headerOf(segment.opener);
+        if (identifier !== undefined)
+            verifySignatures(
+                segment,
+                data,
+                identifier,
+                capacity.storedBytesPerFrame,
+                verifier,
+                registryVersion > readerVersion,
+            );
+    }
+    verifier.boundary();
+    read.repairedCopy = repairedCopy(data, read.segments);
+    verifier.boundary();
+}
+
+/** Frame the input without running the later signature phase. */
+export function readWireStructure(
     data: Uint8Array,
     capacity: ReadCapacity,
     readerVersion: bigint,
