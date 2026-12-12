@@ -87,7 +87,7 @@ supplying a storage adapter or a private key.
 
 ## Frozen observations
 
-Use `v2.VerifyFrozen` for a clear observation carried in direct P4 blobs.
+Use `v2.VerifyFrozen` for direct P4 observations, optionally in one P8 sealed pack.
 The [verification guide](FROZEN.md) describes the required independent
 inputs, per-statement judgments, supported view and operation limits.
 

@@ -3,8 +3,9 @@
 The [state operations](state-operations.json) entry holds 64 operation judgments
 derived from P12. Each case takes a fresh copy. All positions are zero-based.
 The [publication cases](publication.json) add 45 judgments and use the byte
-fixtures below. No case supplies guest code. Operation judgments are derived
-from the text and do not establish runtime or storage interoperability.
+fixtures below. The [executable releases](executables.json) include Wasm and
+Lua programs for explicit invocation. Keep inspection inert. The operation
+judgments alone do not establish runtime or storage interoperability.
 
 ## State
 
@@ -100,7 +101,34 @@ is the Unix epoch. No independent time evidence accompanies this carrier.
 For a substitution vary only the named verification input. Host grants
 remain independent of the carrier.
 
+### Independent time and private delivery
+
+[Validation delivery cases](validation-delivery.json) give independent trust
+inputs for the signed observation above. For the timestamp case append
+the complete policy 2 suffix to the original signed carrier. Trust only the
+listed leaf certificates under the listed issuer for sequence one. Apply a
+maximum CRL age of 86,400 seconds. Use the listed evaluation instant for
+the validator grant and P11 verification. Report the RFC 3161 existence
+bound separately from the claimed instant. Use the later head for freshness.
+
+For private delivery the original signed carrier without a certification is
+the single blob member of a P8 pack. Hold the listed public test recipient
+seed for the intended audience only. Compare the complete member pin before
+the separate inner verification. Repeat with no recipient key and with an
+unrelated audience. Each refusal discloses no statement or signer. Keep the
+original member bytes intact when exporting or repacking evidence.
+
 ## Operations
+
+[Executable releases](executables.json) supply the committed Wasm and Lua
+carriers for the crate update, plus missing-code and unsupported-runtime
+variants. Use the listed release identifier and operation IRI as independent
+inputs. Compare the frame identifier, runtime, pins and code availability
+without dispatch. Registry version 2 reports an unknown noncritical type
+and continues the fold. Use epoch zero and the clear crate image for explicit
+invocation. The actor, audience and invocation identifier each contain 32
+repetitions of hexadecimal `61`, `62` and `69`, respectively. The two-byte
+input is `0200`. No observations or external effects are granted.
 
 For `operation` bind a release descriptor to a program that reads exposure at
 index 7, adds two minutes, stages the result and returns the new two-byte

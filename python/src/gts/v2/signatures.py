@@ -198,6 +198,7 @@ class SignatureVerifier:
         held_keys: Iterable[HeldKey] = (),
         trusted_keys: Iterable[bytes] = (),
         budget: WorkBudget | None = None,
+        retain_offers: bool = False,
     ) -> None:
         """Canonicalize the typed inputs of P6 3.3, debiting the schedule of tag 9.
 
@@ -210,6 +211,8 @@ class SignatureVerifier:
         for key_id in trusted:
             _check_digest(key_id)
         held = _scan(held_keys, schedule, _held_length)
+        # Preserve tag 9 order and repetitions only after both lists were charged.
+        self.offers = (tuple(trusted), tuple(held)) if retain_offers else None
         self._held_keys = tuple(
             sorted(
                 set(held),
