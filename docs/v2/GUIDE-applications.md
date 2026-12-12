@@ -289,6 +289,11 @@ conservation key. The format decides no copyright question and ranks no licence.
 
 ### 5.3 A tool capsule
 
+For an interoperable operation use the [P12 descriptor and invocation rules](P12.md).
+Inspection has no guest effects. Admit each release, program, field range and
+audience before execution. Freeze a generation to preserve the exact values
+behind a validation statement.
+
 The release. The host loads one release, named by the caller (section 3.1). A capsule to which a second module was appended
 holds two modules.
 

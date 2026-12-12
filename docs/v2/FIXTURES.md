@@ -9,6 +9,11 @@ give, so that a reader, a writer, a verifier or a converter can be tested agains
 
 ## 1. How to read an entry
 
+The [P12 operation cases](../../vectors/v2/P12/INDEX.md) compare named
+outcomes, image digests and unchanged commit bytes for clear and encrypted
+updates. They include guest and validation judgments. Their inputs specify
+operation contracts. They contain no executable guests or signing keys.
+
 Each entry has an identifier `FX-nnn`, in one numbering for the whole catalogue. The entries are grouped by the part or
 profile whose rule gives the result. An entry has these lines:
 

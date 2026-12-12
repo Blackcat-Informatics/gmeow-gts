@@ -3,8 +3,10 @@
 
 # GTS v2
 
-The [GTS v2 specification](../GTS-SPEC.md) lists all nineteen normative parts and their review status.
+The [GTS v2 specification](../GTS-SPEC.md) lists all twenty normative parts and their review status.
 Start with [model and wire](P1.md) to read the bytes or [canonical form and reading](P7.md) to compare reader results.
+See [working state](P12.md) for fixed-size clear or encrypted updates, explicit
+invocation and verification of signed observations.
 
 Registry version `2` is intentionally forward-looking. Its X-Wing suite pins the exact pre-standard revision
 `draft-connolly-cfrg-xwing-kem-11`; this gives implementations stable bytes and parameters without claiming that the external
