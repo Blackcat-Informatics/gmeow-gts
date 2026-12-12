@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Scoped P12 verification for an immutable release and direct P4 observations."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -15,11 +15,13 @@ from ._certification_cms import (
 )
 from .access import Access
 from .authentication import SignatureResult
+from .budget import WorkBudget
 from .certification import CertificationLimits, verify_certifications
 from .content import ContentCapacity, ContentRead, read_content
 from .dictionary import Iri
 from .frame import Frame
 from .records import BlobReference
+from .sealed import RecipientKey, SealingInput
 from .signatures import HeldKey
 from .state_image import (
     Field,
@@ -98,6 +100,15 @@ class Admission:
     required: tuple[Pin, ...] = ()
     require_current: bool = False
     require_time: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Delivery:
+    """Externally admitted audience, original member pin and recipient key."""
+
+    audience: bytes
+    member: Pin
+    recipient: RecipientKey | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,7 +218,7 @@ def _release(
         ):
             bound.setdefault(term.text, set()).add(ref.digest)
     policy_bound = bound.get(admit.policy_iri) == {admit.scope.policy.digest}
-    names = set().union(*bound.values())
+    names = {name for names in bound.values() for name in names}
     assets: dict[Pin, bytes] = {}
     for blob in fold.visible_dataset.blob_declarations:
         if blob.location.segment == 0 and blob.name[0] == 1 and blob.name[1] in names:
@@ -250,8 +261,16 @@ def _check_image(
     )
     require(Pin.parse(definition[4]) == admit.schema)
     require(Pin.parse(definition[5]) == admit.layout)
-    if head.epoch or cbor2.dumps(definition[8:]) != cbor2.dumps([["clear", [1]], [1]]):
-        raise UnsupportedState("private or migrated state")
+    if head.epoch:
+        raise UnsupportedState("migrated state")
+    require(cbor2.dumps(definition[9]) == cbor2.dumps([1]))
+    protection, key = fields(definition[8], 2)
+    if protection == "private":
+        tag, key_id = fields(key, 2)
+        require(number(tag) == 2)
+        octets(key_id)
+    else:
+        require(protection == "clear" and cbor2.dumps(key) == cbor2.dumps([1]))
     initial = Pin.parse(definition[6])
     if head.generation == 0:
         require(image == initial)
@@ -321,6 +340,78 @@ def _signature(
     return "invalid", False
 
 
+def _unpack(
+    body: bytes,
+    delivery: Delivery,
+    admit: Admission,
+    limits: Limits,
+    usage: Usage,
+    budget: WorkBudget,
+) -> tuple[bytes, ContentCapacity] | None:
+    """Open one recipient-sealed pack under the same P7 credits as its member."""
+    if octets(delivery.audience) != admit.scope.audience:
+        return None
+    sealing = SealingInput(
+        recipient_keys=(delivery.recipient,) if delivery.recipient else ()
+    )
+    outer = read_content(
+        body, limits.read, sealing_input=sealing, registry_version=3, budget=budget
+    )
+    if (
+        not isinstance(outer, ContentRead)
+        or outer.wire.item_limit_offset is not None
+        or "exceeds_capacity" in outer.opaque_reasons.values()
+        or any(f.code == "exceeds_capacity" for f in outer.findings)
+    ):
+        raise OverflowError("private delivery read")
+    require(len(outer.wire.segments) == 1)
+    segment = outer.wire.segments[0]
+    require(
+        segment.end_offset == len(body)
+        and not segment.framing_failure
+        and not segment.closing
+    )
+    require(not segment.resync_refusals and len(segment.items) == 5)
+    require([f.frame_type for f in segment.frames] == [17, 18, 18, 14])
+    require(outer.last_commits.get(0) == 4)
+    require(
+        all(
+            f.link.state == "linked"
+            and not f.detached
+            and f.payload.state == "verified"
+            for f in segment.frames
+        )
+    )
+    if outer.opaque_reasons.get((0, 2)) == "missing_key":
+        require(all(f.code == "segment_key_not_held" for f in outer.findings))
+        return None
+    require(not outer.opaque_reasons and not outer.findings)
+    if outer.fold is None or len(outer.fold.blob_declarations) != 1:
+        raise InvalidState("expected one sealed carrier")
+    blob = outer.fold.blob_declarations[0]
+    require(
+        blob.location.position == 2
+        and blob.location.member == 0
+        and blob.state == "complete"
+    )
+    require(
+        blob.name == (1, delivery.member.digest) and blob.length == delivery.member.size
+    )
+    usage.debit(limits, "references", 1)
+    usage.debit(limits, "decoded_bytes", blob.length)
+    usage.debit(limits, "input_bytes", blob.length)
+    member = blob.bytes()
+    if member is None:
+        raise InvalidState("incomplete sealed member")
+    remaining = replace(
+        limits.read,
+        decoded_bytes_per_read=limits.read.decoded_bytes_per_read
+        - outer.wire.payload_budget.decoded_total,
+        items_per_read=limits.read.items_per_read - len(segment.items),
+    )
+    return member, remaining
+
+
 def verify_observations(
     body: bytes,
     admit: Admission,
@@ -333,13 +424,15 @@ def verify_observations(
     usage: Usage | None = None,
     current: Head | None = None,
     time_evidence: TimeEvidence | None = None,
+    delivery: Delivery | None = None,
     opaque: frozenset[Pin] = frozenset(),
     unavailable: frozenset[Pin] = frozenset(),
 ) -> tuple[Judgment, ...]:
-    """Check a clear release and its observation segment in statement order.
+    """Check an optional P8 wrapper, release and ordered observation segment.
 
     Supply a whole-read capacity, independent admission, and a timezone-aware
-    evaluation instant. Private packaging must first expose the exact carrier.
+    evaluation instant. Delivery admission must independently bind the recipient
+    to the audience and pin the entire member, including any P11 suffix.
     InvalidState rejects malformed or uncommitted inputs. UnsupportedState
     rejects dependencies outside this view. A capacity stop raises OverflowError
     before any judgments are delivered.
@@ -351,14 +444,51 @@ def verify_observations(
     usage.debit(limits, "input_bytes", size)
     usage.debit(limits, "references", len(grants) + len(admit.required))
     require(len(admit.required) <= 1024)
+    read_limits = limits.read
+    budget = WorkBudget(read_limits.labelling_units, read_limits.cryptographic_units)
+    if delivery is not None:
+        opened = _unpack(body, delivery, admit, limits, usage, budget)
+        if opened is None:
+            return (
+                Judgment(
+                    "opaque",
+                    "opaque",
+                    "opaque",
+                    "opaque",
+                    "opaque",
+                    None,
+                    at,
+                    None,
+                    "unknown",
+                    "opaque",
+                    (delivery.member,),
+                    False,
+                    None,
+                    None,
+                    None,
+                ),
+            )
+        body, read_limits = opened
+        if time_evidence is not None:
+            suffix = time_evidence.suffix
+            require(bool(suffix) and body.endswith(suffix))
+            body = body[: -len(suffix)]
     read = read_content(
-        body, limits.read, held_keys=held, trusted_keys=trusted, registry_version=3
+        body,
+        read_limits,
+        held_keys=held,
+        trusted_keys=trusted,
+        registry_version=3,
+        budget=budget,
     )
     if not isinstance(read, ContentRead) or read.wire.item_limit_offset is not None:
         raise OverflowError("whole read stopped")
-    if any(f.code == "exceeds_capacity" for f in read.findings):
+    if "exceeds_capacity" in read.opaque_reasons.values() or any(
+        f.code == "exceeds_capacity" for f in read.findings
+    ):
         raise OverflowError("observation read capacity")
     require(len(read.wire.segments) == 2 and read.wire.depth_refusal is None)
+    require(not read.opaque_reasons)
     release, carrier = read.wire.segments
     require(carrier.end_offset == len(body))
     for i, segment in enumerate((release, carrier)):
