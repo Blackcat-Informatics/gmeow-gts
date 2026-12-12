@@ -19,6 +19,11 @@ see [what changes in v2](../DIFFERENCES_IN_v2.md).
 A forward reader skips the recovery scan when deciding a complete lost item requires more than one kept-prefix length
 of subsequent input. This bounds the bytes needed for replay. A whole reader can reread the file. [P1 §6.7](v2/P1.md) · [P7 §3.8](v2/P7.md)
 
+Registry version 3 adds [same-segment payload references](v2/P1.md#31a-same-segment-payload-references)
+and [segment summaries](v2/P5.md#45-segment-summaries). References preserve identity under a fixed opener.
+Filtered scans require both a checked claim and authenticated coverage for exclusion.
+[P7 §3.9](v2/P7.md) limits range targets to graphs and units. [P2 §9b](v2/P2.md) keeps zstd dictionary-free.
+
 Start with P1 for the wire grammar, P7 §5 for the claims an implementation can make and P7-10 for how to compare two
 readers. For RDF interoperability, P3 §10a defines the projection, the information it loses, and the conditions for writing
 it in an RDF syntax. Report a discrepancy with the document version or commit, the part and requirement or section, and,
@@ -34,7 +39,13 @@ Ordinary v2 signatures require the ML-DSA-65 and Ed25519 composite. P11 adds opt
 certification of an exact byte prefix. An archival renewal checks fresh revocation evidence
 for the preceding signers and timestamp authority and can advance an independent checkpoint.
 
-The specification consists of the following nineteen normative documents.
+[P12](v2/P12.md) defines in-place changes to clear or encrypted working state.
+Fixed slots reserve space for padding and authentication. A transaction publishes
+one complete generation. An executable descriptor is inert until an authorized
+invocation. A signed observation identifies the frozen image, scope and policy
+that a verifier can check independently of later updates.
+
+The specification consists of the following twenty normative documents.
 
 | document | title |
 |---|---|
@@ -49,6 +60,7 @@ The specification consists of the following nineteen normative documents.
 | [P9](v2/P9.md) | Conversion from the first generation |
 | [P10](v2/P10.md) | Queryable snapshots |
 | [P11](v2/P11.md) | Exact-byte certification and archival renewal |
+| [P12](v2/P12.md) | Working state, executable descriptions and frozen observations |
 | [PF-dist](v2/PF-dist.md) | Profile `dist` |
 | [PF-evidence](v2/PF-evidence.md) | Profile `evidence` |
 | [PF-stream](v2/PF-stream.md) | Profile `stream` |
@@ -65,7 +77,7 @@ signed every commit; it does not show which key signed when the commit was writt
 
 ## Informative documents
 
-The nineteen documents state the format: its rules, definitions, registries, worked examples and claims. Four documents beside
+The twenty documents define the format, registries, worked examples and claims. Four documents beside
 them state no rule of the format. Where one of them and a normative document differ, the normative document is right.
 
 | document | holds |
@@ -75,7 +87,7 @@ them state no rule of the format. Where one of them and a normative document dif
 | [GUIDE-adoption](v2/GUIDE-adoption.md) | the measurements, the evidence and the order of work that adoption needs |
 | [FIXTURES](v2/FIXTURES.md) | the fixture catalogue: the inputs, the reads and the expected typed results |
 
-Proofs, rationale and measurements are kept outside the nineteen documents. Each such record names the document, the
+Proofs, rationale and measurements are kept outside the twenty documents. Each such record names the document, the
 requirement or claim it supports and the commit of the text it was made against, as `GUIDE-adoption.md` states.
 
 The [corpus instructions](../vectors/v2/README.md) describe the read inputs, the expected outcomes, their provenance

@@ -21,6 +21,21 @@ payload refuses only its frame.
 
 [P2](../docs/v2/P2.md) §9b assigns registry version `3` the frame type `structural_index` (`21`), a non-critical closing index. It states the type runs, graph directory, range root and pack members of a segment, and it states no `statistics` and no `content_digest`, so writing it needs neither a fold nor a labelling run. [P5](../docs/v2/P5.md) §4.1a states its payload and its rules. A reader that declares registry version `2` meets the frame as an opaque non-critical frame.
 
+Registry version 3 defines direct backward payload references in [P1 §3.1a](../docs/v2/P1.md)
+and disjoint clear-row summaries in [P5 §4.5](../docs/v2/P5.md). A reference preserves the
+identifier chain only with the same opener. A summary can exclude a range only after comparison
+and authentication under [P7 §3.9a](../docs/v2/P7.md). Graph and unit requests remain the only
+core range targets. [P2](../docs/v2/P2.md) assigns no dictionary codec.
+
+[P12](../docs/v2/P12.md) defines the transparent `state_page` (23) and ordinary
+`executable` (24) in registry version 3. Both are noncritical. Fixed-size
+updates publish a complete generation using alternating banks. Private slots
+reserve padding and use fresh per-write key material independent of P8 seals.
+Reading a descriptor never runs code. Explicit Wasm and Lua invocations and
+standalone verification of frozen images have separate conformance evidence.
+Direct P6 signatures bind scoped validation statements. Currency requires a
+separately trusted head.
+
 A forward reader skips the recovery scan when deciding a complete lost item requires more than one kept-prefix length
 of subsequent input. This bounds the bytes needed for replay. A whole reader can reread the file. [P1 §6.7](../docs/v2/P1.md) · [P7 §3.8](../docs/v2/P7.md)
 

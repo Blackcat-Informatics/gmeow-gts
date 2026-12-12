@@ -4,11 +4,13 @@ This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPE
 
 ## What it holds
 
-One directory for each part that has vectors (`P1` to `P11`) and one for each of the seven profile documents. The vectors of the
+One directory for each part that has vectors (`P1` to `P12`) and one for each of the seven profile documents. The vectors of the
 labelling text `L1` stand in `P3`. Each directory has an `INDEX.md` that lists its entries.
 
 To enumerate the entries, read every path ending in `.json` in `SHA256SUMS`, expanding any packed file as described below.
 For P11, use the [certification suite index](P11/INDEX.md) for signed files, trust grants and negative cases.
+For P12, use the [state operation index](P12/INDEX.md) for the shared inputs,
+exact image and commit digests and expected fields of each operation.
 For P10, use the [snapshot suite index](P10/INDEX.md) for query-specific inputs and results. For P1 through P9 and the profiles,
 use the `name` field to look up the entry in its part's index. Resolve a case's `input_file` relative to the part directory.
 For example, the description `P7/read/value-after-term.json` names `read/value-after-term.same-segment.bin` within `P7`.
@@ -101,6 +103,12 @@ A case states every further input of its read or judgement:
   that reads a file, a value that the case states and no record holds, in plain values under keys that name it.
   `capacities_read`: the capacities of further reads of the input that the `result` of the case describes, the case's own
   `capacity` among them.
+- For `payload-reference` and `segment-summary`, compare only the named fields of `result`
+  as plain values for the designated frame. Digests and byte strings are hexadecimal.
+  When `capacities_read` pairs whole and forward access, every stated field must agree
+  under both capacities. End the stream at the last input byte.
+  `selection` supplies the sparse test applied to evidence from the indicated read.
+  Its `plan` uses the option tags of P2. A frame-local finding omits unrelated findings.
 - `read_stopped`: in place of `read_result`, the hexadecimal of the deterministic encoding of the `read_stopped` of a read that a
   debit of the work budget or the caller's signal ended (`docs/v2/P7.md`, "The work budget"); such a read has no
   `read_result`, and a conversion case states it in the entry of `conversions` in place of `stopped`. The `capacity` of
@@ -110,11 +118,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,439 files.
+`SHA256SUMS` lists the SHA-256 of all 6,464 files of the corpus in its expanded form.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is. There are 6,351 such files.
+A file of at most 1 MiB stands here as it is. There are 6,376 such files.
 
 Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
 [PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.
