@@ -30,10 +30,10 @@ projection without a corresponding N-Quads statement.
 `gts from-nq` imports RDF N-Quads into a committed v2 segment. It uses
 value packs for large lexical forms.
 
-In `ca.blackcatinformatics.gts.v2.read`, `readResult` takes the file bytes, a `ContentCapacity`, a `ReadDeclaration` and optional runtime inputs. The declaration admits registry versions 1 and 2. Its `profiles` field holds ascending pairs of profile code and last check. Codes 1 through 6 implement distribution, evidence, streaming, nested files, filesystem archives and container archives. A completed result carries the encoded P7 record and the ordered PF-bundle `nestedResults`. A budget refusal or cancellation returns its encoded `read_stopped`.
+In `ca.blackcatinformatics.gts.v2.read`, `readResult` takes the file bytes, a `ContentCapacity`, a `ReadDeclaration` and optional runtime inputs. The declaration defaults to registry version 2. Select version 3 to check structural indexes on whole and forward reads. This option covers the structural index extension only. Other version 3 frame types throw `UnsupportedOperationException`. Its `profiles` field holds ascending pairs of profile code and last check. Codes 1 through 6 implement distribution, evidence, streaming, nested files, filesystem archives and container archives. A completed result carries the encoded P7 record and the ordered PF-bundle `nestedResults`. A budget refusal or cancellation returns its encoded `read_stopped`.
 
 Use `V2SegmentWriter` to write header-led segments with plain frames and
-generate commits. The caller supplies the encoded payload and values for
+generate commits. Set `registryVersion = 3` and call `structuralIndex()` to append a closing index derived from the ordinary frames. A version 3 snapshot from `toBytes()` is a prefix until that call. Canonical segments require the full index. The caller supplies the encoded payload and values for
 the frame type. Use `head` when starting a subsequent segment with lineage.
 
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.

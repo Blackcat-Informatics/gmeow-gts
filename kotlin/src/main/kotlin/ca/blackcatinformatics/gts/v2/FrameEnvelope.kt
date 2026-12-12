@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.v2.read.requireSupportedFrame
 
 internal data class FrameEnvelope(
     val type: ULong?,
@@ -46,14 +47,17 @@ internal fun readFrame(item: CborField, registry: ULong, readerVersion: ULong = 
     val identityStart = fields.offset
     val code = problems.observe { fields.next().uint() }
     problems.record(code == 0uL || (!newer && code != null && code > 16uL), "unregistered_value")
-    val known = code != null && code in 1uL..16uL
+    requireSupportedFrame(code, minOf(registry, readerVersion))
+    val structural = code == 21uL && readerVersion >= 3uL
+    problems.record(structural && registry < 3uL, "forbidden_combination")
+    val known = code != null && (code in 1uL..16uL || structural)
     val critical = problems.observe { fields.next().flag() }
     problems.record(known && critical != (checkNotNull(code) < 14uL), "forbidden_combination")
     val transparent = problems.observe { fields.next().flag() }
     val parity = code == 16uL
     problems.record(known && transparent != parity, "forbidden_combination")
     val content = fields.next()
-    problems.observe { checkContent(code ?: 0uL, content) }
+    problems.observe { checkContent(if (code == 21uL && !structural) 0uL else code ?: 0uL, content) }
     val length = problems.observe { fields.next().uint() }
     val digest = problems.observe { fields.next().also { it.bytes(32) } }
     val identity = if (problems.fieldFailed) null else CborField(item.data, identityStart, fields.offset)
@@ -148,7 +152,7 @@ internal fun checkContent(type: ULong, item: CborField) {
             fields.next().uint()
             textOption(fields.next())
         }
-        14uL, 15uL -> {
+        14uL, 15uL, 21uL -> {
             val fields = item.fields(2)
             fields.next().uint()
             fields.next().bytes(32)

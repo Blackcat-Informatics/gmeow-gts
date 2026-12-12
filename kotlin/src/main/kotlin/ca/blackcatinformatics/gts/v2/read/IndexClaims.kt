@@ -159,6 +159,28 @@ class IndexClaims {
             if (order != 0) order else compareValuesBy(left, right, { it.position }, { it.index })
         }
 
+    /** A structural index covers the ordinary prefix without computing a fold or predicate counts. */
+    internal fun addStructural(frameType: ULong, content: WireBytes, payload: WireBytes) {
+        when (frameType) {
+            in 2uL..5uL -> observe(frameType, decodeRows(frameType.toInt(), content, payload, RowOptions(3uL)).rows)
+            PACK_FRAME -> {
+                val fields = Decoder(content, 0, ::ContentError)
+                fields.record(2)
+                observe(frameType, packed = decodePack(payload, fields.uint(), fields.uint(), 3uL))
+            }
+            else -> observe(frameType)
+        }
+    }
+
+    internal fun structuralPayload(root: ByteArray): WireBytes = CborOut.encodeView(
+        listOf(
+            typeRuns.map { listOf(it.first, it.second) },
+            graphDirectory(),
+            root,
+            packMembers().map { listOf(it.digest, it.position, it.index) },
+        ),
+    )
+
     /** Encodes the index payload; throws [IllegalArgumentException] for a content digest that is not 32 bytes. */
     fun payload(statistics: IndexStatistics, root: ByteArray, contentDigest: ByteArray?): ByteArray =
         payloadView(statistics, root, contentDigest).toByteArray()
