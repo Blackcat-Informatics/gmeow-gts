@@ -95,3 +95,19 @@ def test_r11_rejection(content, payload, reason):
     assert [(f.code, f.reason) for f in result.findings] == [
         ("malformed_value", reason)
     ]
+
+
+@pytest.mark.parametrize("source", ["clear-0", "clear-1", "private-0", "private-1"])
+@pytest.mark.parametrize("access", [Access.WHOLE, Access.FORWARD])
+def test_revision_two_pages(pytestconfig, source, access):
+    data = (
+        pytestconfig.rootpath.parent / "vectors/v2/P12" / f"{source}.gts"
+    ).read_bytes()
+    result = read_content(data, ContentCapacity(access=access), registry_version=3)
+    assert not result.findings
+    *pages, commit = result.wire.segments[1].frames
+    assert len(pages) == 6
+    assert commit.frame_type == 14 and result.last_commits[1] == commit.position
+    for page in pages:
+        assert page.transparent and page.frame_type == 23
+        assert fold_state(result, 1, page) == "not_content"
