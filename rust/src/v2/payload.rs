@@ -229,6 +229,7 @@ pub(super) enum ChargeRefusal {
     Total(Option<u64>),
 }
 
+#[derive(Clone)]
 pub(super) struct PayloadBudget {
     capacity: ReadCapacity,
     total: u64,
