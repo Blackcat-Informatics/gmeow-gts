@@ -1169,7 +1169,10 @@ def test_structural_index_reads_as_its_index_under_whole_and_forward(
     reads = {}
     for closing in ("index", "structural"):
         raw = (folder / f"idx-structural-index.{closing}.bin").read_bytes()
-        result = read_content(raw, ContentCapacity(access=access), registry_version=3)
+        capacity = ContentCapacity(access=access)
+        result = read_content(raw, capacity, registry_version=3)
+        segment = typed_file.file_result(result, raw, capacity).segments[0]
+        assert segment.frames[-1].result.fold == "not_content"
         reads[closing] = (
             [(f.code, f.reason) for f in result.findings],
             result.fold.content_digest,
