@@ -50,7 +50,7 @@ func indexFields(encoded []byte) itemValues {
 }
 func indexUint(v *itemValues) uint64 { n, _ := uintValue(v.next()); return n }
 
-func readForwardIndex(payload []byte, segment, position int) ([]ArrivalItem, Digest) {
+func readForwardIndex(payload []byte, structural bool, segment, position int) ([]ArrivalItem, Digest) {
 	fields := indexFields(payload)
 	var out []ArrivalItem
 	add := func(code uint64, claim *IndexClaimValue) {
@@ -85,23 +85,27 @@ func readForwardIndex(payload []byte, segment, position int) ([]ArrivalItem, Dig
 		graphs.Directory = append(graphs.Directory, g)
 	}
 	add(3, graphs)
-	counts := indexFields(fields.next())
-	stats := &IndexStatistics{Lines: indexUint(&counts), Records: indexUint(&counts), BlankNodes: indexUint(&counts)}
-	pairs := indexFields(counts.next())
-	for len(pairs.remaining) != 0 {
-		v := indexFields(pairs.next())
-		stats.Predicates = append(stats.Predicates, IndexPredicate{indexUint(&v), indexUint(&v)})
+	if !structural {
+		counts := indexFields(fields.next())
+		stats := &IndexStatistics{Lines: indexUint(&counts), Records: indexUint(&counts), BlankNodes: indexUint(&counts)}
+		pairs := indexFields(counts.next())
+		for len(pairs.remaining) != 0 {
+			v := indexFields(pairs.next())
+			stats.Predicates = append(stats.Predicates, IndexPredicate{indexUint(&v), indexUint(&v)})
+		}
+		add(4, &IndexClaimValue{Statistics: stats})
 	}
-	add(4, &IndexClaimValue{Statistics: stats})
 	root, _ := byteValue(fields.next(), 32)
-	content, _ := option(fields.next())
-	digest := new(IndexClaimValue)
-	if content != nil {
-		data, _ := byteValue(content, 32)
-		h := Digest(data)
-		digest.ContentDigest = &h
+	if !structural {
+		content, _ := option(fields.next())
+		digest := new(IndexClaimValue)
+		if content != nil {
+			data, _ := byteValue(content, 32)
+			h := Digest(data)
+			digest.ContentDigest = &h
+		}
+		add(6, digest)
 	}
-	add(6, digest)
 	entries := indexFields(fields.next())
 	members := new(IndexClaimValue)
 	for len(entries.remaining) != 0 {

@@ -11,7 +11,6 @@ import java.math.BigInteger
 
 private const val LAST_FRAME = 16uL
 
-private const val INDEX_FRAME = 15uL
 private const val PACK_FRAME = 13uL
 private val UINT_BOUND: BigInteger = BigInteger.ONE.shiftLeft(64)
 
@@ -66,7 +65,7 @@ fun commits(
         val identifier = wireFrame.link.effectiveIdentifier
         if (identifier != null) {
             history.append(identifier.bytes)
-            if (position != lastCommit && wireFrame.frameType != INDEX_FRAME) {
+            if (position != lastCommit && !wireFrame.index) {
                 if (tailCount == 0) tailStart = position
                 tailCount += 1
             }
@@ -301,7 +300,7 @@ private class SegmentReader(
             if (decoded != null && !stopped) content.opaquePositions.remove(position)
             return
         }
-        if (kind == INDEX_FRAME) {
+        if (frame.index) {
             indexFrame(frame, decoded?.view)
             return
         }
@@ -345,13 +344,13 @@ private class SegmentReader(
             mark(position, OpaqueReason.MALFORMED)
             return
         }
-        if (!stopped && frame.envelope is Frame && frame.link.state != LinkState.BROKEN && payloadRefused(frame)) {
+        if (!stopped && frame.frameType != STRUCTURAL_INDEX && frame.envelope is Frame && frame.link.state != LinkState.BROKEN && payloadRefused(frame)) {
             content.indexDigests[position] = null
         }
         if (decoded == null) return
         val index =
             try {
-                checkIndexPayload(decoded, headerRegistry, stopped)
+                checkIndexPayload(decoded, headerRegistry, stopped, frame.frameType == STRUCTURAL_INDEX)
             } catch (error: WireError) {
                 recordContentError(error, ordinal, position, findings)
                 mark(position, errorReason(error))

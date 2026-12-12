@@ -4,10 +4,74 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { V2SegmentWriter } from "../src/v2_writer.js";
 import type { CommitReport } from "../src/v2_prefix.js";
 import { readWire } from "../src/v2_segment.js";
 
 const P5 = new URL("../../../vectors/v2/P5/", import.meta.url);
+
+function structural(name: string, version = 3n) {
+    const bytes = readFileSync(
+        new URL("structural-index-" + name + ".bin", P5),
+    );
+    const read = readWire(bytes, undefined, [], version);
+    assert.equal(read.stop, undefined);
+    return { bytes, segment: read.segments[0] };
+}
+test("P5 structural writer reproduces the committed prefix, index, offsets and locator", () => {
+    const { bytes, segment } = structural("claims-hold");
+    assert.deepEqual(segment.closing, []);
+    assert.ok(segment.commits && "checks" in segment.commits);
+    assert.equal(segment.commits.uncommittedTail, undefined);
+    const outcome = segment.indexes[0].outcome;
+    assert.equal(outcome.kind, "checked");
+    assert.deepEqual(outcome.claims, {
+        headMatches: true,
+        rootMatches: true,
+        typeRunsMatch: true,
+        directoryMatches: true,
+        membersMatch: true,
+    });
+    const writer = new V2SegmentWriter({ structuralIndex: true });
+    for (const entry of segment.frames) {
+        if (entry.frameType === 14n) break;
+        assert.ok("frame" in entry.envelope);
+        const frame = entry.envelope.frame;
+        writer.append(
+            Number(frame.frameType),
+            frame.content,
+            frame.storedPayload,
+        );
+    }
+    writer.commit();
+    writer.appendStructuralIndex();
+    assert.deepEqual(writer.finishIndexed(), bytes);
+});
+
+test("P5 structural claims fail independently and a statistics field is malformed", () => {
+    for (const [name, key] of [
+        ["head", "headMatches"],
+        ["type-runs", "typeRunsMatch"],
+        ["range-root", "rootMatches"],
+    ] as const) {
+        const { segment } = structural("claims-false." + name);
+        const outcome = segment.indexes[0].outcome;
+        assert.equal(outcome.kind, "checked");
+        assert.deepEqual(
+            Object.keys(outcome.claims).filter(
+                (k) => !outcome.claims[k as keyof typeof outcome.claims],
+            ),
+            [key],
+        );
+    }
+    const { segment } = structural("statistics-malformed");
+    assert.equal(segment.indexes[0].outcome.kind, "malformed_payload");
+    assert.equal(segment.frames.at(-1)?.typedFailure?.reason, "wrong_length");
+    const earlier = structural("unread-by-version-2", 2n).segment;
+    assert.deepEqual(earlier.indexes, []);
+    assert.ok(earlier.commits && "checks" in earlier.commits);
+    assert.equal(earlier.commits.uncommittedTail?.count, 1n);
+});
 
 function segmentOf(name: string) {
     const read = readWire(new Uint8Array(readFileSync(new URL(name, P5))));
@@ -60,6 +124,8 @@ test("a segment without a commit leaves all its frames uncommitted", () => {
 
 test("an index that is wrong in one claim fails that claim alone", () => {
     for (const [name, claim] of [
+        ["index-each-claim.graph_directory.bin", "directoryMatches"],
+        ["index-each-claim.pack_members.bin", "membersMatch"],
         ["index-each-claim.head.bin", "headMatches"],
         ["index-each-claim.range_root.bin", "rootMatches"],
         ["index-each-claim.type_runs.bin", "typeRunsMatch"],

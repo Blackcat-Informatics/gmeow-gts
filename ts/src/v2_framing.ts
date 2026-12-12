@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+import { closingIndex } from "./v2_frame.js";
 import { isUtf8 } from "node:buffer";
 import { signatureOrderKey } from "./v2_decoder.js";
 import {
@@ -36,6 +37,7 @@ export const CBOR_PAYLOAD_TYPES: ReadonlySet<bigint> = new Set([
     11n,
     13n,
     15n,
+    21n,
 ]);
 type EnvelopeReason =
     | "wrong_type"
@@ -634,6 +636,7 @@ function checkContent(type: bigint, item: Uint8Array): void {
             );
         case 14n:
         case 15n:
+        case 21n:
             return checkRecord(item, uintField, digestField);
         case 16n:
             return checkRecord(
@@ -836,7 +839,10 @@ function checkFrame(
         (!newer && frameType !== undefined && frameType > 16n)
             ? "unregistered_value"
             : undefined;
-    const known = frameType !== undefined && frameType > 0n && frameType <= 16n;
+    const known =
+        frameType !== undefined &&
+        frameType > 0n &&
+        (frameType <= 16n || closingIndex(frameType, registry));
     const criticalRule =
         known && criticalField.value !== frameType < 14n
             ? "forbidden_combination"
@@ -1035,6 +1041,7 @@ function* records(
     const budget = new PayloadBudget();
     let predecessor: Uint8Array | undefined;
     let segmentStart = 0;
+    let registry = 1n;
     let lastIndex: number | undefined;
     let offsetsSeen = false;
     let locatorSeen = false;
@@ -1049,6 +1056,7 @@ function* records(
         if (record.kind === "header" || record.kind === "resync") {
             predecessor = record.openerId;
             segmentStart = record.offset;
+            registry = record.registry ?? 1n;
             lastIndex = undefined;
             offsetsSeen = false;
             locatorSeen = false;
@@ -1089,7 +1097,7 @@ function* records(
             if (record.kind === "offsets") offsetsSeen = true;
             else locatorSeen = true;
         }
-        if (record.frameType === 15n) lastIndex = record.offset;
+        if (closingIndex(record.frameType, registry)) lastIndex = record.offset;
         if (frame !== undefined && predecessor !== undefined) {
             const witness =
                 !next.done && next.value.kind !== "stop"

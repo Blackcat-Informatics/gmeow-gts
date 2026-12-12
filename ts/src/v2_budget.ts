@@ -2,12 +2,68 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 /** P7 section 2.2 defines two credits and the observation points for cancellation. */
-export type BudgetResource = "labelling" | "cryptographic";
+export const BUDGET_RESOURCE = ["labelling", "cryptographic"] as const;
+export type BudgetResource = (typeof BUDGET_RESOURCE)[number];
 export type LabellingStage = 3n | 4n | 6n | 7n | 8n;
 type WorkStage = LabellingStage | 1n | 2n | 5n | 9n;
 
 /** The largest value of a credit: an unsigned 64-bit integer. */
 export const UINT_MAX = (1n << 64n) - 1n;
+
+/** The stage tags of the table "STAGE TAGS" of P7 section 2.2. */
+export const STAGE = {
+    sealedKeyResolution: 1n,
+    sealedOpening: 2n,
+    ownFoldLabelling: 3n,
+    foldLabelling: 4n,
+    signatureVerification: 5n,
+    canonicalCheck: 6n,
+    converterLabelling: 7n,
+    converterCompaction: 8n,
+    keyInputValidation: 9n,
+} as const;
+
+/** `read_stopped` (P7 section 1.1): the result of a read that a debit or the signal ended. */
+export type ReadStopped =
+    | { tag: "budget"; resource: BudgetResource; stage: bigint }
+    | { tag: "cancelled" };
+
+/**
+ * A primitive cryptographic charge of the form `base + perBlock * ceil(n / 8)`
+ * (P7 section 2.2, CRYPTOGRAPHIC CONSTANTS).
+ */
+export interface PrimitiveConstant {
+    readonly base: bigint;
+    readonly perBlock: bigint;
+}
+
+/** The rows of the cryptographic constants of P7 section 2.2, by operation. */
+export const PRIMITIVE = {
+    /** Tag 1, `hpke_base_xwing`: unwrap of one recipient entry. */
+    unwrap: { base: 32n, perBlock: 1n },
+    /** Tag 2, `aes256_gcm_siv`: opening of one sealed frame. */
+    opening: { base: 8n, perBlock: 1n },
+    /** Tag 5, `mldsa65_ed25519`: verification of one signature. */
+    mldsa65Ed25519Verification: { base: 64n, perBlock: 1n },
+    /** Tag 9, `mldsa65_ed25519`: identifier of one held verification key. */
+    mldsa65Ed25519Identifier: { base: 64n, perBlock: 1n },
+    /** Tag 9, `hpke_base_xwing`: derivation and identifier of one recipient key. */
+    xwingDerivation: { base: 64n, perBlock: 1n },
+} as const satisfies Record<string, PrimitiveConstant>;
+
+/** `ceil(n / 8)` for a length `n` of bytes. */
+export function blocks(length: number | bigint): bigint {
+    const n = BigInt(length);
+    return (n + 7n) / 8n;
+}
+
+/** The charge `base + perBlock * ceil(n / 8)` of a primitive constant for an operand of `length` bytes. */
+export function primitiveCharge(
+    constant: PrimitiveConstant,
+    length: number | bigint,
+): bigint {
+    return constant.base + constant.perBlock * blocks(length);
+}
 
 /** `R(k)`: the number of rounds of a merge sort of `k` items (L1, "The work budget"). */
 export function sortRounds(items: number): number {
@@ -18,10 +74,31 @@ export function sortRounds(items: number): number {
     return items >= 2 ? (items - 1).toString(2).length : 0;
 }
 
+/**
+ * The charge of a merge sort of items of the given logical sizes: `R(k) · Σ (1 + ceil(k_i / 8))`
+ * (L1, THE SORT BOUND). The sizes are fixed before the sort starts.
+ */
+export function sortCharge(logicalSizes: readonly (number | bigint)[]): bigint {
+    const total = logicalSizes.reduce<bigint>(
+        (sum, size) => sum + 1n + blocks(size),
+        0n,
+    );
+    return BigInt(sortRounds(logicalSizes.length)) * total;
+}
+
+/** The scan charge `1 + ceil(k / 8)` of one caller input entry of logical size `k` (P7 2.2, tag 9). */
+export function scanCharge(logicalSize: number | bigint): bigint {
+    return 1n + blocks(logicalSize);
+}
+
 /** The budget refusal of one failed debit: the resource of its credit and its stage tag. */
 export class BudgetExhausted extends Error {
     readonly resource: BudgetResource;
     readonly stage: WorkStage;
+
+    stopped(): ReadStopped {
+        return { tag: "budget", resource: this.resource, stage: this.stage };
+    }
 
     constructor(resource: BudgetResource, stage: WorkStage) {
         super(`work budget exhausted: ${resource} credit at stage ${stage}`);
@@ -33,6 +110,9 @@ export class BudgetExhausted extends Error {
 
 /** The caller's signal was observed at an observation point, so the read ends with `cancelled`. */
 export class ReadCancelled extends Error {
+    stopped(): ReadStopped {
+        return { tag: "cancelled" };
+    }
     constructor() {
         super("the read was cancelled by its caller");
         this.name = "ReadCancelled";

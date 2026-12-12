@@ -10,18 +10,18 @@ private val BLOCK_SIZES = intArrayOf(4, 7, 2, 4, 6, 2, 3)
 private const val LAST_FRAME_TYPE = 16
 private val UINT_32_LIMIT: ULong = 1uL shl 32
 
-/** Registry versions for keys, sealed, snapshot and certification (P2). */
+/** Registry versions for keys, sealed, snapshot, certification and structural index (P2). */
 private fun frameTypeSince(code: Int): Int =
     when (code) {
         17, 18 -> 2
-        19, 20 -> 3
+        in 19..24 -> 3
         else -> 0
     }
 private val ROW_PAYLOAD_SIZES = mapOf(2 to 4, 3 to 3, 4 to 5, 5 to 1)
 
 /**
  * A side-effect-free first-failure judge of the typed grammar of the CBOR payloads that [RecordWalk] does not walk: terms
- * (1), rows (2 to 5), recipe and value entries (10, 11), packs (13) and indexes (15). It reads the fields in byte order
+ * (1), rows (2 to 5), recipe and value entries (10, 11), packs (13) and indexes (15 and 21). It reads the fields in byte order
  * over the bytes of the walk, with the reasons and offsets of the reference reader, and builds nothing. The checks that
  * need other frames or the content record (counts, ordering across frames, running term IDs) are not part of it. A read
  * that needs a byte at or after the end ends the walk without a finding ([UnknownCode]), and so does a code that P2
@@ -36,7 +36,7 @@ internal class PayloadWalk(private val w: RecordWalk) {
                 list { w.record(2); w.byteString(32); uint() }
             }
             13 -> pack()
-            15 -> index()
+            15, 21 -> index(frameType == 21)
         }
     }
 
@@ -217,8 +217,8 @@ internal class PayloadWalk(private val w: RecordWalk) {
         w.byteString()
     }
 
-    private fun index() {
-        w.record(6)
+    private fun index(structural: Boolean) {
+        w.record(if (structural) 4 else 6)
         list {
             w.record(2)
             code(LAST_FRAME_TYPE, ::frameTypeSince)
@@ -235,15 +235,17 @@ internal class PayloadWalk(private val w: RecordWalk) {
                 uint()
             }
         }
-        w.record(4)
-        repeat(3) { uint() }
-        list {
-            w.record(2)
-            uint()
-            uint()
+        if (!structural) {
+            w.record(4)
+            repeat(3) { uint() }
+            list {
+                w.record(2)
+                uint()
+                uint()
+            }
         }
         w.byteString(32)
-        option { w.byteString(32) }
+        if (!structural) option { w.byteString(32) }
         list {
             w.record(3)
             w.byteString(32)

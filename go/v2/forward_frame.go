@@ -146,7 +146,9 @@ func (c *frameCapture) feed(piece forwardPiece) {
 	switch part {
 	case contentPart:
 		c.shape.feed(data)
-		c.small = keepPrefix(c.small, data, max(32, c.capacity))
+		// The largest structural index content has an array head,
+		// a nine-byte count and a 32-byte head with two length bytes.
+		c.small = keepPrefix(c.small, data, max(44, c.capacity))
 	case storagePart:
 		c.shape.feed(data)
 		c.small = keepPrefix(c.small, data, 64)
@@ -202,7 +204,7 @@ func (c *frameCapture) finishField(part wirePart, emptyList bool) {
 	case contentPart:
 		r.content = c.shape.verdict()
 		f.contentSize = c.size
-		if c.size <= c.capacity {
+		if c.size <= c.capacity || f.Type == structuralIndexType && min(c.segment, c.reader) >= 3 {
 			f.Content = c.small
 		}
 		if f.Type == sealedType {
@@ -265,5 +267,8 @@ func (c *frameCapture) finishField(part wirePart, emptyList bool) {
 		}
 		r.signatures = list.verdict()
 		f.completeEnvelope(c.segment, c.reader, !emptyList, list.sawUnassigned, *r)
+		if f.contentSize > c.capacity {
+			f.Content = nil
+		}
 	}
 }

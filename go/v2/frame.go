@@ -36,6 +36,7 @@ const (
 // A nil StoredMatches means the stored check was unavailable or did not apply.
 type Frame struct {
 	typeKnown, flagsKnown bool
+	structural            bool // The segment and the reader both register this structural index.
 	codecSubject          uint64
 	wireKeyIndex          *uint64
 	Findings              []Finding
@@ -190,7 +191,38 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 		f.signaturesTyped = false
 		f.records = nil
 	}
-	if newer && reader >= 2 && (f.Type == keysType || f.Type == sealedType) {
+	if f.Type == executableType && min(segment, reader) >= 3 {
+		if r.critical == "" && f.Critical {
+			r.critical = ForbiddenCombination
+		}
+		if r.transparent == "" && f.Transparent {
+			r.transparent = ForbiddenCombination
+		}
+	}
+	if f.Type == statePageType && min(segment, reader) >= 3 {
+		if r.critical == "" && f.Critical {
+			r.critical = ForbiddenCombination
+		}
+		if r.transparent == "" && !f.Transparent {
+			r.transparent = ForbiddenCombination
+		}
+		storage := r.storage
+		if storage == "" && !f.storedPlain {
+			storage = ForbiddenCombination
+		}
+		if r.signatures == "" && hasSignatures {
+			r.signatures = ForbiddenCombination
+		}
+		tailReason = firstReason(r.content, r.length, r.digest, storage, r.payload, r.id)
+	}
+	f.structural = f.Type == structuralIndexType && min(segment, reader) >= 3
+	if f.Type == structuralIndexType && segment < 3 && segment <= reader {
+		r.kind, _ = unknownCode(segment, reader, 3)
+	}
+	if f.structural && f.Content != nil {
+		tailReason = firstReason(r.content, checkContent(indexType, f.Content), tailReason)
+	}
+	if f.structural || newer && reader >= 2 && (f.Type == keysType || f.Type == sealedType) {
 		if r.critical == "" && f.Critical != (f.Type == sealedType) {
 			r.critical = ForbiddenCombination
 		}

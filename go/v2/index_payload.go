@@ -41,7 +41,8 @@ func parseIndexPayload(payload []byte) *indexPayload {
 		return true
 	}
 	out := new(indexPayload)
-	if h, ok := next(4); !ok || h.value != indexRecord {
+	h, ok := next(4)
+	if !ok || h.value != indexRecord && h.value != structuralRecord {
 		return nil
 	}
 	runs, ok := next(4)
@@ -79,7 +80,7 @@ func parseIndexPayload(payload []byte) *indexPayload {
 		}
 	}
 	out.directory = payload[directoryAt:at]
-	if !skip() {
+	if h.value == indexRecord && !skip() {
 		return nil
 	}
 	root, ok := next(2)
@@ -88,7 +89,7 @@ func parseIndexPayload(payload []byte) *indexPayload {
 	}
 	copy(out.root[:], payload[at:at+32])
 	at += 32
-	if !skip() {
+	if h.value == indexRecord && !skip() {
 		return nil
 	}
 	membersAt := at
