@@ -19,7 +19,7 @@ application {
 }
 
 dependencies {
-    implementation("com.github.luben:zstd-jni:1.5.7-29")
+    implementation("com.github.luben:zstd-jni:1.6.0-1")
     implementation("net.java.dev.jna:jna:5.19.1")
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation("org.bouncycastle:bcpg-jdk18on:1.87")
