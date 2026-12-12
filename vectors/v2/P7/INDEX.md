@@ -1,5 +1,8 @@
 # Vectors of P7
 
+[admission](admission.json) compares forward arrival records, P8 prohibitions,
+P1 fresh runs, P5 coverage, PF-stream parity and PF-evidence tail checks.
+
 | vector | outcome | notes |
 |---|---|---|
 | `canonical/construction` | built and matches | 7.5: the bytes of the pack, terms content, quads, bindings and header payloads, the index fields, positions 7 to 9 and the read-back; the input is the canonical file |
