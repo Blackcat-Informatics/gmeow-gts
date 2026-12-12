@@ -25,7 +25,7 @@ pub(super) enum RowKind {
 /// reifier `a`, the predicate `b` and the object `c` with its count; an empty graph the graph name
 /// `a`.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct SourceRow {
+pub(in crate::v2) struct SourceRow {
     pub(super) kind: RowKind,
     pub(super) a: u64,
     pub(super) b: u64,
@@ -47,7 +47,7 @@ impl SourceRow {
     }
 
     /// The ids that the row names, for the test of a term by reference.
-    pub(super) fn ids(&self) -> Vec<u64> {
+    pub(in crate::v2) fn ids(&self) -> Vec<u64> {
         let mut ids = vec![self.a];
         match self.kind {
             RowKind::Quad | RowKind::Annotation => ids.extend([self.b, self.c]),
@@ -66,7 +66,7 @@ impl SourceRow {
 /// # Errors
 ///
 /// Returns the first malformed field of the content or the payload.
-pub(super) fn decode_rows(
+pub(in crate::v2) fn decode_rows(
     kind: u64,
     content: &[u8],
     payload: &[u8],

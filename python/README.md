@@ -50,6 +50,19 @@ parity results. Use `gts.v2.read_content` for the content fold and canonical
 checks. When parity repair succeeds, `repaired_copy` contains the repaired
 bytes and the findings describe the original input.
 
+For a registry version 3 segment with [P5 summaries](../docs/v2/P5.md#45-segment-summaries),
+call `read_content` with immutable bytes and `registry_version=3`. The returned
+`summaries` give the independent range and membership verdicts. Call
+`gts.v2.sparse.select_summary(data, read, segment, position, kind, test, ...)`
+with the same bytes, capacity, reader flags, sealing input and ordered key lists,
+including duplicates. For an explicit work budget pass its two starting credits
+as `credits`. The position is the summary's item position within the segment.
+
+The [selection plan](../docs/v2/P7.md#39a-sparse-selection-by-attested-summary)
+can exclude covered row frames only for a verified, attested negative with a
+trusted signature over the whole prefix. Read every candidate. A public filter
+allows guesses about terms. Never derive one from sealed data.
+
 Both functions take `first_and_second`, which defaults to true because readers keep
 reading older generations: first-generation input opens as a `first_generation`
 decision for the legacy reader. With `first_and_second=False` it is refused as
@@ -73,6 +86,44 @@ authority; never derive the expected checkpoint from the candidate being
 judged. `encode_secure_acceptance` produces the normative result record.
 
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.
+
+## Inspect or invoke a P12 operation
+
+Call `gts.v2.executable.inspect_operation` with immutable release bytes, an
+independently admitted commit identifier, an operation IRI, a byte ceiling
+and a whole-read capacity. It checks the P3 bindings and returns the descriptor,
+verified assets and missing pins. Inspection and P7 reads run without a VM.
+The inspector accepts a single directly linked segment of terms, bindings,
+inline blobs, executable frames and commits. Invocation supports epoch zero.
+
+To exercise the reference guests run `uv sync --locked --extra operations`
+in this directory. Call `invoke` with an independent `Invocation`, a policy
+callback and a publication adapter. The policy authenticates the actor and
+checks the release, definition, operation, audience and generation. It returns
+an `Authority` or denies the request with `None`. The adapter takes canonical
+request bytes and a dispatch function. Under its writer lock, check retries
+and generation, dispatch at most once on the selected logical image, recheck
+authority and publish the returned bytes under [P12](../docs/v2/P12.md).
+Propagate guest refusals without writing. Return the decision status and
+generation. Recover uncertain decisions without dispatch. Only a fresh
+commit releases outputs and intents. External delivery requires separate
+authorization and deduplication.
+
+The `straight-line-1` feature set accepts one integer Wasm function with
+bounded memory or one Lua function with local bindings, binary transfers
+and integer expressions. Use `wasmtime-49.0.0` or `lupa-2.8` and meter
+`python-1`. The program ceiling is 65,536 bytes. Reserve four work units
+per program byte plus one and 128 compilation bytes per program byte plus
+65,536 before runtime setup. Charge input, observations, the image copy,
+stack reserve, program buffers and guest memory before execution. Count
+straight-line Wasm instructions with a separate engine fuel guard or use
+a private Lua instruction hook. Limit transfers, outputs and distinct dirty
+bytes under the smaller descriptor and policy limits.
+
+These paths exercise bounded reference programs. The logical compilation
+charges do not bound native compiler allocation or provide process isolation.
+Use only trusted fixtures. The engine makes no full runtime conformance or
+deterministic replay claim.
 
 ## Verify a certification or append a renewal
 

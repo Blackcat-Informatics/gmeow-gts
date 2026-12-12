@@ -102,6 +102,16 @@ remain independent of the carrier.
 
 ## Operations
 
+[Executable releases](executables.json) supply the committed Wasm and Lua
+carriers for the crate update, plus missing-code and unsupported-runtime
+variants. Use the listed release identifier and operation IRI as independent
+inputs. Compare the frame identifier, runtime, pins and code availability
+without dispatch. Registry version 2 reports an unknown noncritical type
+and continues the fold. Use epoch zero and the clear crate image for explicit
+invocation. The actor, audience and invocation identifier each contain 32
+repetitions of hexadecimal `61`, `62` and `69`, respectively. The two-byte
+input is `0200`. No observations or external effects are granted.
+
 For `operation` bind a release descriptor to a program that reads exposure at
 index 7, adds two minutes, stages the result and returns the new two-byte
 unsigned value. Supply one two-byte unsigned increment and require one two-byte

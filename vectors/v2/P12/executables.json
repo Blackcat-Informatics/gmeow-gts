@@ -1,0 +1,126 @@
+{
+  "name": "executables",
+  "status": "derived from the text and Python reference carriers",
+  "section": "P12 sections 5 and 6",
+  "note": "Inspect the given release and operation under registry version 3. Compare the descriptor identifier, runtime and pins before explicit invocation. Each pin lists the algorithm 1 digest and byte length.",
+  "cases": [
+    {
+      "label": "wasm",
+      "input_file": "wasm.gts",
+      "release": "891a2c57e8eaf974ba8ff5f16ae76eeb081d627ec47a460c5d2e7bbaaf3e6217",
+      "operation": "urn:gts:op",
+      "result": {
+        "descriptor": "0954edfeb5035afdcce30cc8faff812f1aa94d73231b9a12bd91bb1859dd5da9",
+        "runtime": "wasm-core-1",
+        "code_available": true,
+        "invocation": "committed",
+        "code": [
+          "d3ef62643d3c54c6543b2e6de20a5f9af9e8078ff664b9afec090b26af7f046d",
+          230
+        ],
+        "definition": [
+          "a46694576bc60a8f074181cdab2e9291fce6b9ad604cf7afa37da8875cc1ca0c",
+          180
+        ],
+        "schema": [
+          "e7bca001bc57bfe84565435b371010f6dea3b476015879ec4af94b4be09e5954",
+          102
+        ],
+        "layout": [
+          "4560934c8d5ef17caa3bac3c8f3f05d8fcd3cf7a8a1cc2c3e386ecc638ca1abc",
+          20
+        ],
+        "output_hex": "2e00",
+        "image_digest": "d3c7d298ba4d3d9b06b9ceca9a8d15573fc9862aa3ce01225bda97eb2c9ac49a",
+        "intents": []
+      }
+    },
+    {
+      "label": "lua",
+      "input_file": "lua.gts",
+      "release": "99bf5541c21cbcf8ce8a0a8d44962ea7aab10563845bad9c906391d6b00b7252",
+      "operation": "urn:gts:op",
+      "result": {
+        "descriptor": "66fb449c8a848e930e8661b24180cc9b4690c7d2197ab20af33007a5b8e927ed",
+        "runtime": "lua-5.4",
+        "code_available": true,
+        "invocation": "committed",
+        "code": [
+          "5b1f5047be059cb23980519871ff645619397a2aec255653ead4eff8b138baed",
+          256
+        ],
+        "definition": [
+          "a46694576bc60a8f074181cdab2e9291fce6b9ad604cf7afa37da8875cc1ca0c",
+          180
+        ],
+        "schema": [
+          "e7bca001bc57bfe84565435b371010f6dea3b476015879ec4af94b4be09e5954",
+          102
+        ],
+        "layout": [
+          "4560934c8d5ef17caa3bac3c8f3f05d8fcd3cf7a8a1cc2c3e386ecc638ca1abc",
+          20
+        ],
+        "output_hex": "2e00",
+        "image_digest": "d3c7d298ba4d3d9b06b9ceca9a8d15573fc9862aa3ce01225bda97eb2c9ac49a",
+        "intents": []
+      }
+    },
+    {
+      "label": "missing-code",
+      "input_file": "missing-code.gts",
+      "release": "78a54d2224d5a46f3de8c6f0ca73b64bac410fa3213ba102dcc7d62f13f0426e",
+      "operation": "urn:gts:op",
+      "result": {
+        "descriptor": "cb2610741083756ab8550ef0a0018bf2d2c35edd0aca877eace3ed14e7e91a3a",
+        "runtime": "lua-5.4",
+        "code_available": false,
+        "invocation": "incomplete",
+        "code": [
+          "5b1f5047be059cb23980519871ff645619397a2aec255653ead4eff8b138baed",
+          256
+        ],
+        "definition": [
+          "a46694576bc60a8f074181cdab2e9291fce6b9ad604cf7afa37da8875cc1ca0c",
+          180
+        ],
+        "schema": [
+          "e7bca001bc57bfe84565435b371010f6dea3b476015879ec4af94b4be09e5954",
+          102
+        ],
+        "layout": [
+          "4560934c8d5ef17caa3bac3c8f3f05d8fcd3cf7a8a1cc2c3e386ecc638ca1abc",
+          20
+        ]
+      }
+    },
+    {
+      "label": "other-runtime",
+      "input_file": "other-runtime.gts",
+      "release": "6cd1e65b45fe93f62f2f85398c73ca4432f855440f90580096c1f7320e266ff9",
+      "operation": "urn:gts:op",
+      "result": {
+        "descriptor": "dafc47fa632fbafb90e6ffbb306a82f8912fea8ca3bb0cbbd2040e3a82c0009b",
+        "runtime": "other",
+        "code_available": true,
+        "invocation": "unsupported",
+        "code": [
+          "5b1f5047be059cb23980519871ff645619397a2aec255653ead4eff8b138baed",
+          256
+        ],
+        "definition": [
+          "a46694576bc60a8f074181cdab2e9291fce6b9ad604cf7afa37da8875cc1ca0c",
+          180
+        ],
+        "schema": [
+          "e7bca001bc57bfe84565435b371010f6dea3b476015879ec4af94b4be09e5954",
+          102
+        ],
+        "layout": [
+          "4560934c8d5ef17caa3bac3c8f3f05d8fcd3cf7a8a1cc2c3e386ecc638ca1abc",
+          20
+        ]
+      }
+    }
+  ]
+}

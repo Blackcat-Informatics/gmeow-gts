@@ -41,7 +41,7 @@ A query of one segment reads the locator at its end, the `offsets` item before i
 <!-- raf:tested-by gmeow_gts::test_crate::v2_access::every_sparse_vector_reads_as_recorded -->
 - A sparse read takes no key input and runs no labelling or cryptographic operation, so it debits nothing from the work budget.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_access::every_sparse_vector_reads_as_recorded -->
-- The structural closing index of registry version 3 is not judged yet: the cases of the shared vector `P7/idx-structural-index` answer differently from the recording, and the check names each of them.
+- The locator may name either index kind when the reader and segment both hold registry version 3. Either closing gives the same graph and unit answers. A structural index under an earlier opener fails the header check.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_access::every_sparse_vector_reads_as_recorded -->
 
 ## Explanation
@@ -50,7 +50,7 @@ The procedure of the specification names every range in order, so two readers of
 
 ## Verification
 
-One test reads every shared sparse case and compares the answer, the ranges and the charge with the recording. A case that differs is named with the parts that differ, and the test fails when a named case now matches.
+One test reads every shared sparse case and compares the answer, the ranges and the charge with the recording. The test reports each differing answer, range or charge and fails on any difference.
 
 <!-- raf:generated:verification-matrix -->
 | Item | Kind | Section |
