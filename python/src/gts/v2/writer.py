@@ -3,7 +3,7 @@
 """Write a header-led GTS v2 segment with its links and closing items."""
 
 from ._zstd import reference_compressor
-from .frame import _COMMIT, _PARITY, _check_depth, _encode_frame
+from .frame import _COMMIT, _PARITY, _STATE_PAGE, _check_depth, _encode_frame
 from .framing import ItemFramingError, item_end
 from .header import Header, decode_header, encode_header
 from .index_claims import IndexStatistics, _IndexClaims
@@ -89,7 +89,7 @@ class SegmentWriter:
             compressor=self._compressor,
             registry_version=self._registry_version,
         )
-        if frame_type != _PARITY:
+        if frame_type not in (_PARITY, _STATE_PAGE):
             if self._index_claims is not None:
                 self._index_claims.add(frame_type, content, payload)
             self._range.append(identifier)
