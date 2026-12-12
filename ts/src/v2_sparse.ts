@@ -227,7 +227,7 @@ class Ranges {
             }
         }
         if (have.some((flag) => flag === 0)) {
-            throw new Error(`internal: bytes ${start}..${end} were not read`);
+            throw new RangeError(`unread byte range ${start}..${end}`);
         }
         return out;
     }
