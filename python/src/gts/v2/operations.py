@@ -1,0 +1,174 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+"""Inert P12 frame and operation grammar for P7 R11."""
+
+from dataclasses import dataclass
+
+from ._content import ContentError, UnknownContentCode
+from ._decode import _Decoder
+from .state_image import Pin
+
+type Grant = tuple[int, int, int]
+type Parameter = tuple[str, str, str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class Descriptor:
+    operation: str
+    code: tuple[str, Pin]
+    entry: str
+    runtime: str
+    abi: int
+    definition: tuple[str, Pin]
+    schema: Pin
+    layout: Pin
+    inputs: tuple[Parameter, ...]
+    outputs: tuple[Parameter, ...]
+    imports: tuple[str, ...]
+    reads: tuple[Grant, ...]
+    writes: tuple[Grant, ...]
+    effects: tuple[str, ...]
+    limits: tuple[int, ...]
+
+
+def _pin(cursor: _Decoder) -> Pin:
+    cursor.record(2)
+    cursor.record(2)
+    cursor.uint(minimum=1, maximum=1)
+    return Pin(bytes(cursor.bytes(32)), cursor.uint())
+
+
+def _text(cursor: _Decoder, limit: int = 255) -> str:
+    offset = cursor.offset
+    text = cursor.text_value()
+    if not 0 < len(text.encode()) <= limit:
+        raise ContentError("out_of_range", offset)
+    return text
+
+
+def _asset(cursor: _Decoder) -> tuple[str, Pin]:
+    cursor.record(2)
+    return _text(cursor, 4096), _pin(cursor)
+
+
+def _members(cursor: _Decoder) -> range:
+    offset = cursor.offset
+    count = cursor.array()
+    if count > 1024:
+        raise ContentError("out_of_range", offset)
+    return range(count)
+
+
+def _labels(cursor: _Decoder) -> tuple[str, ...]:
+    previous = b""
+    labels = []
+    for _ in _members(cursor):
+        offset = cursor.offset
+        labels.append(_text(cursor))
+        encoded = bytes(cursor.data[offset : cursor.offset])
+        if previous >= encoded:
+            raise ContentError("unordered_or_repeated", offset)
+        previous = encoded
+    return tuple(labels)
+
+
+def _parameters(cursor: _Decoder) -> tuple[Parameter, ...]:
+    names: set[str] = set()
+    parameters = []
+    for _ in _members(cursor):
+        cursor.record(4)
+        offset = cursor.offset
+        name = _text(cursor)
+        if name in names:
+            raise ContentError("unordered_or_repeated", offset)
+        names.add(name)
+        offset = cursor.offset
+        kind = _text(cursor)
+        if kind not in ("int", "uint", "bytes", "object"):
+            raise ContentError("forbidden_combination", offset)
+        unit = _text(cursor)
+        offset = cursor.offset
+        width = cursor.uint(minimum=1, maximum=65536)
+        if (kind == "object" and width != 32) or (
+            kind in ("int", "uint") and width not in (1, 2, 4, 8)
+        ):
+            raise ContentError("out_of_range", offset)
+        parameters.append((name, kind, unit, width))
+    return tuple(parameters)
+
+
+def _ranges(cursor: _Decoder) -> tuple[Grant, ...]:
+    end = (0, 0)
+    grants = []
+    for _ in _members(cursor):
+        cursor.record(3)
+        offset = cursor.offset
+        key = cursor.uint(minimum=1)
+        index = cursor.uint()
+        if (key, index) < end:
+            raise ContentError("unordered_or_repeated", offset)
+        count = cursor.uint(minimum=1)
+        end = key, index + count
+        grants.append((key, index, count))
+    return tuple(grants)
+
+
+def _limits(cursor: _Decoder) -> tuple[int, ...]:
+    cursor.record(5)
+    return tuple(cursor.uint() for _ in range(5))
+
+
+def descriptor(payload: bytes | memoryview) -> Descriptor:
+    """Read a closed operation descriptor without loading its assets or runtime."""
+    if len(payload) > 1 << 20:
+        raise ContentError("out_of_range", 0)
+    cursor = _Decoder(payload, 0, ContentError)
+    cursor.record(15)
+    result = Descriptor(
+        _text(cursor, 4096),
+        _asset(cursor),
+        _text(cursor),
+        _text(cursor),
+        cursor.uint(minimum=1),
+        _asset(cursor),
+        _pin(cursor),
+        _pin(cursor),
+        _parameters(cursor),
+        _parameters(cursor),
+        _labels(cursor),
+        _ranges(cursor),
+        _ranges(cursor),
+        _labels(cursor),
+        _limits(cursor),
+    )
+    if cursor.offset != len(payload):
+        raise ContentError("wrong_length", cursor.offset)
+    return result
+
+
+def check_operation(
+    kind: int,
+    content: bytes | memoryview,
+    payload: bytes | memoryview,
+    *,
+    newer: bool = False,
+) -> None:
+    """Check only the local P12-4 constraints on an admitted envelope."""
+    cursor = _Decoder(content, 0, ContentError)
+    cursor.record(1 if kind == 24 else 6)
+    offset = cursor.offset
+    revision = cursor.uint(minimum=1)
+    if revision > 1:
+        if newer:
+            raise UnknownContentCode(revision, offset)
+        raise ContentError("out_of_range", offset)
+    if kind == 24:
+        descriptor(payload)
+        return
+    cursor.bytes(32)
+    _pin(cursor)
+    cursor.uint(maximum=1)
+    cursor.uint(maximum=4096)
+    offset = cursor.offset
+    if cursor.uint(minimum=9, maximum=65872) != len(payload):
+        raise ContentError("inconsistent_counts", offset)

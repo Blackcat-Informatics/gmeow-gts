@@ -15,6 +15,7 @@ from ._decode import WireError, _Decoder
 from .blobs import decode_blob_content
 from .frame import Frame
 from .index import check_index_payload
+from .operations import check_operation
 from .records import decode_bindings, decode_suppression
 from .rows import _PAYLOAD_SIZES, decode_rows
 from .summary import check_summary_payload
@@ -55,6 +56,8 @@ def _grammar(frame: Frame, registry_version: int) -> _Grammar:
         return lambda payload: decode_records(
             frame.content, payload, registry_version=registry_version
         )
+    if kind == 24 and registry_version >= 3:
+        return lambda payload: check_operation(kind, frame.content, payload)
     if kind == 22 and registry_version >= 3:
         return check_summary_payload
     if kind == 15:

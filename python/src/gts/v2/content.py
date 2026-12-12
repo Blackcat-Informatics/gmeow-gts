@@ -88,6 +88,7 @@ from .index import ClosingIndex, IndexPayload, check_index_payload, check_prefix
 from .index_claims import IndexStatistics
 from .lineage import SegmentLineage, check_lineages
 from .lines import LineFold, LineResult
+from .operations import check_operation
 from .pack import MemberKind, PackMember
 from .payload import PayloadBudget, PayloadCheck, WireCorrection, WireDebits
 from .range import RangeAccumulator
@@ -602,7 +603,7 @@ def _blocks_state_prefix(frame: WireFrame, registry: int) -> bool:
         or frame.payload.state != "verified"
         or (
             not 1 <= frame.envelope.frame_type < _LAST_FRAME
-            and not (registry >= 3 and frame.frame_type == 22)
+            and not (registry >= 3 and frame.frame_type in (22, 24))
         )
     )
 
@@ -897,13 +898,17 @@ def _read_segment_content(
             if decoded is not None and not stopped:
                 opaque_positions.remove(position)
             continue
-        if kind == 22 and reader_registry >= 3:
+        if kind in (22, 23, 24) and reader_registry >= 3:
             if summaries is None or decoded is None or stopped:
                 continue
             assert isinstance(frame.envelope, Frame)
-            identifier = frame.link.effective_identifier
-            assert identifier is not None
             try:
+                if kind in (23, 24):
+                    check_operation(kind, frame.envelope.content, decoded, newer=later)
+                    opaque_positions.remove(position)
+                    continue
+                identifier = frame.link.effective_identifier
+                assert identifier is not None
                 summary = summaries.admit(
                     position,
                     identifier,
@@ -926,7 +931,7 @@ def _read_segment_content(
                 else:
                     _record_content_error(problem, ordinal, position, findings)
                     applies.setdefault(position, set()).add("malformed")
-                if first_ineligible is None:
+                if first_ineligible is None and not frame.transparent:
                     first_ineligible = position
             else:
                 opaque_positions.remove(position)
