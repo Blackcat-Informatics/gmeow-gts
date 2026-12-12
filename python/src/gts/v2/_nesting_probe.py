@@ -17,6 +17,7 @@ from .frame import Frame
 from .index import check_index_payload
 from .records import decode_bindings, decode_suppression
 from .rows import _PAYLOAD_SIZES, decode_rows
+from .summary import check_summary_payload
 from .terms import FormedBudget, FormedCapacityError, decode_terms
 
 _Grammar = Callable[[bytes], object]
@@ -54,6 +55,8 @@ def _grammar(frame: Frame, registry_version: int) -> _Grammar:
         return lambda payload: decode_records(
             frame.content, payload, registry_version=registry_version
         )
+    if kind == 22 and registry_version >= 3:
+        return check_summary_payload
     if kind == 15:
         return lambda payload: check_index_payload(
             payload, registry_version=registry_version

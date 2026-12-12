@@ -50,6 +50,19 @@ parity results. Use `gts.v2.read_content` for the content fold and canonical
 checks. When parity repair succeeds, `repaired_copy` contains the repaired
 bytes and the findings describe the original input.
 
+For a registry version 3 segment with [P5 summaries](../docs/v2/P5.md#45-segment-summaries),
+call `read_content` with immutable bytes and `registry_version=3`. The returned
+`summaries` give the independent range and membership verdicts. Call
+`gts.v2.sparse.select_summary(data, read, segment, position, kind, test, ...)`
+with the same bytes, capacity, reader flags, sealing input and ordered key lists,
+including duplicates. For an explicit work budget pass its two starting credits
+as `credits`. The position is the summary's item position within the segment.
+
+The [selection plan](../docs/v2/P7.md#39a-sparse-selection-by-attested-summary)
+can exclude covered row frames only for a verified, attested negative with a
+trusted signature over the whole prefix. Read every candidate. A public filter
+allows guesses about terms. Never derive one from sealed data.
+
 Both functions take `first_and_second`, which defaults to true because readers keep
 reading older generations: first-generation input opens as a `first_generation`
 decision for the legacy reader. With `first_and_second=False` it is refused as
