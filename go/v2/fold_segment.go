@@ -300,6 +300,21 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 			}
 		}
 		return
+	case kind == statePageType && min(registry, b.registry) >= 3:
+		if hasDecoded && !r.stopped {
+			reason := checkStatePage(f.Content, f.DecodedLength, registry > b.registry)
+			switch {
+			case reason == UnregisteredValue && registry > b.registry:
+				note(OpaqueUnknownFrameType)
+				*findings = append(*findings, b.unknownFrameType(ordinal, position))
+			case reason != "":
+				note(OpaqueMalformed)
+				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(reason)))
+			default:
+				delete(out.opaque, position)
+			}
+		}
+		return
 	case (kind == 19 || kind == 20) && min(registry, b.registry) >= 3:
 		if hasDecoded && !r.stopped {
 			if reason := checkExtensionFrame(f, kind); reason != "" {

@@ -205,18 +205,22 @@ func (v *frozenView) pin(data []byte) FrozenPin {
 	return FrozenPin{unitName(data), n}
 }
 
+func newFrozenView(req FrozenRequest) *frozenView {
+	return &frozenView{
+		req: req, report: FrozenReport{Limits: req.Limits, MeterRevision: "go-frozen-direct-1"},
+		assets: map[FrozenPin]frozenAsset{}, releasePins: map[Digest]FrozenPin{},
+		bindings: map[string]Digest{}, names: map[Digest]bool{},
+		missing: map[FrozenPin]string{}, complete: "verified", fields: map[uint64]uint64{},
+	}
+}
+
 // VerifyFrozen checks P12 section 7 observations in clear, direct P4 blobs.
 // The release is the final valid commit of the first segment. Suppression,
 // migration, execution, transition and P8, P10 or P11 dependencies are
 // unsupported. A malformed carrier or read stop returns an error. An invalid
 // claim is a judgment. Do not change inputs during verification.
 func VerifyFrozen(ctx context.Context, data []byte, req FrozenRequest) (FrozenReport, error) {
-	v := &frozenView{
-		req: req, report: FrozenReport{Limits: req.Limits, MeterRevision: "go-frozen-direct-1"},
-		assets: map[FrozenPin]frozenAsset{}, releasePins: map[Digest]FrozenPin{},
-		bindings: map[string]Digest{}, names: map[Digest]bool{},
-		missing: map[FrozenPin]string{}, complete: "verified", fields: map[uint64]uint64{},
-	}
+	v := newFrozenView(req)
 	if !v.debit("input_bytes", &v.report.Spent.InputBytes, req.Limits.InputBytes, uint64(len(data))) {
 		return v.report, v.stop
 	}
@@ -253,12 +257,12 @@ type frozenCarrier struct {
 	covered bool
 }
 
-func (v *frozenView) verify(file FileResult, b *resultBuild) error {
+func (v *frozenView) collect(file FileResult, b *resultBuild) ([]frozenCarrier, bool, error) {
 	if err := frozenReadStop(file.Findings); err != nil {
-		return err
+		return nil, false, err
 	}
 	if file.Tag != FileTagSecondGeneration || len(file.Segments) == 0 || len(file.Segments) != len(b.wire.Segments) || b.content == nil {
-		return errors.New("invalid frozen carrier")
+		return nil, false, errors.New("invalid frozen carrier")
 	}
 	if file.End != EndAtValidCommit && file.End != EndAtAuthenticatedCommit && file.End != EndNoCommit {
 		v.block("invalid")
@@ -271,7 +275,7 @@ func (v *frozenView) verify(file FileResult, b *resultBuild) error {
 	for i, s := range b.wire.Segments {
 		seg := file.Segments[i]
 		if err := frozenReadStop(seg.Findings); err != nil {
-			return err
+			return nil, false, err
 		}
 		if seg.Integrity != IntegrityIntact {
 			v.block("invalid")
@@ -289,11 +293,11 @@ func (v *frozenView) verify(file FileResult, b *resultBuild) error {
 		}
 		for _, r := range seg.Frames {
 			if err := frozenReadStop(r.Findings); err != nil {
-				return err
+				return nil, false, err
 			}
 			f := s.Items[r.Position].Frame
 			if f == nil {
-				return errors.New("missing carrier frame")
+				return nil, false, errors.New("missing carrier frame")
 			}
 			if i == 0 && int(r.Position) > last && f.Type != indexType {
 				v.block("invalid")
@@ -322,7 +326,7 @@ func (v *frozenView) verify(file FileResult, b *resultBuild) error {
 			payload := f.Payload.Decoded
 			pin := v.pin(payload)
 			if v.stop != nil {
-				return v.stop
+				return nil, false, v.stop
 			}
 			fields, why := array(f.Content, 2)
 			if why != "" || !bytes.Equal(fields.next(), encBytes(pin.Digest[:])) {
@@ -341,11 +345,19 @@ func (v *frozenView) verify(file FileResult, b *resultBuild) error {
 			}
 			if validationRecord(payload) {
 				if !v.count("observations", uint64(len(statements)+1), 1024) {
-					return v.stop
+					return nil, false, v.stop
 				}
 				statements = append(statements, frozenCarrier{pin, payload, int(r.Offset), r.Signatures, i > 0 && int(r.Position) < last && last <= int(seg.AnchoredFrames)})
 			}
 		}
+	}
+	return statements, releaseOK, nil
+}
+
+func (v *frozenView) verify(file FileResult, b *resultBuild) error {
+	statements, releaseOK, err := v.collect(file, b)
+	if err != nil {
+		return err
 	}
 	manifest, found := v.asset(v.req.Subject.Manifest, false)
 	image := "invalid"

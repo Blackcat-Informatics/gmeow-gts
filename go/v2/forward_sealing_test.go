@@ -127,9 +127,9 @@ func TestForwardHeldSealingAndSignatureDebits(t *testing.T) {
 
 func TestForwardCapabilityAndAdmissionBoundaries(t *testing.T) {
 	capacity := DefaultReadCapacity()
-	capacity.Access, capacity.RegistryVersion = AccessForward, 3
+	capacity.Access, capacity.RegistryVersion = AccessForward, 4
 	if _, _, err := NewForwardReader(t.Context(), capacity, ReadInputs{}); !errors.Is(err, errors.ErrUnsupported) {
-		t.Fatalf("registry 3 admission: %v", err)
+		t.Fatalf("registry 4 admission: %v", err)
 	}
 	capacity.RegistryVersion = 2
 	if _, _, err := NewForwardReader(t.Context(), capacity, ReadInputs{Profiles: []ProfileChecks{{Profile: ProfileStream, Checks: 1}}}); !errors.Is(err, errors.ErrUnsupported) {

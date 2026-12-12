@@ -203,13 +203,13 @@ func unknownCode(segment, reader, introduced uint64) (reason Reason, decided boo
 }
 
 // frameTypeSince gives the registry version that registers a frame type above
-// the last of version 1: keys and sealed in version 2, snapshot and certification
+// the last of version 1: keys and sealed in version 2 and the extension frames
 // in version 3 (P2).
 func frameTypeSince(code uint64) uint64 {
 	switch code {
 	case 17, 18:
 		return 2
-	case 19, 20:
+	case 19, 20, 21, 22, statePageType, 24:
 		return 3
 	}
 	return 0

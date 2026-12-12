@@ -59,9 +59,10 @@ call `v2.NewForwardReader(ctx, capacity, inputs)`. Pass the returned history to
 `history.Latest()` owns the last successful observation and `reader.Spent()`
 reports completed debits, including work before the stop.
 
-The forward interface supports reader registry declarations 1 and 2. It returns
+The forward interface accepts registry declarations 1 through 3. It returns
 an error matching `errors.ErrUnsupported` for higher declarations, unsupported
-profile claims, and at the first observation that requires parity adjudication
+profile claims, registry 3 frame types other than state pages when held by
+reader and segment, and the first observation that requires parity adjudication
 (R8) or its tail finding (R10). Earlier handovers remain available. A header
 profile receives `profile_not_checked`. Forward stream-profile checks (R21)
 and registry 3 snapshot-locator checks remain open.
@@ -77,6 +78,12 @@ signing. A hedged-signing failure never falls back to deterministic signing. The
 hedging randomness comes from the Go runtime's CSPRNG; if the operating system's
 randomness fails, the process terminates irrecoverably and no error is returned to
 the caller (P6-30). A frame whose signing fails is not written.
+
+## Working state
+
+Use `v2.RecoverState` and `v2.PublishState` on an existing working file.
+Read the [storage, authority and recovery requirements](STATE.md) before
+supplying a storage adapter or a private key.
 
 ## Frozen observations
 
