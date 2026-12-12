@@ -3,8 +3,9 @@
 The [state operations](state-operations.json) entry holds 64 operation judgments
 derived from P12. Each case takes a fresh copy. All positions are zero-based.
 The [publication cases](publication.json) add 45 judgments and use the byte
-fixtures below. No case supplies guest code. Operation judgments are derived
-from the text and do not establish runtime or storage interoperability.
+fixtures below. The [executable releases](executables.json) include Wasm and
+Lua programs for explicit invocation. Keep inspection inert. The operation
+judgments alone do not establish runtime or storage interoperability.
 
 ## State
 
