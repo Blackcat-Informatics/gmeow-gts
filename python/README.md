@@ -137,6 +137,11 @@ operation performs no writes or recovery. A refusal returns no judgments.
 Private or migrated definitions, execution evidence, transitions and projections
 are outside this verifier's admitted view. See [P12](../docs/v2/P12.md).
 
+## Working files
+
+See [Working files in Python](STATE.md) for publication, recovery, freezing,
+private key accounting and measured update costs.
+
 ## Convert to v2
 
 With the Python engine built from this source tree, convert a legacy file and
