@@ -78,6 +78,12 @@ hedging randomness comes from the Go runtime's CSPRNG; if the operating system's
 randomness fails, the process terminates irrecoverably and no error is returned to
 the caller (P6-30). A frame whose signing fails is not written.
 
+## Frozen observations
+
+Use `v2.VerifyFrozen` for a clear observation carried in direct P4 blobs.
+The [verification guide](FROZEN.md) describes the required independent
+inputs, per-statement judgments, supported view and operation limits.
+
 ## License
 
 See the repository’s [licensing terms](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/LICENSING.md) for the package and its documentation.
