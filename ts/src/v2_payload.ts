@@ -137,7 +137,7 @@ function nestingRefusal(
 }
 
 /** The decoded bytes of a frame's payload, or the reason it does not hold (P1 section 5.4). */
-function checkPayload(
+export function checkPayload(
     frame: PayloadFields,
     readerVersion: bigint,
     registryVersion: bigint,

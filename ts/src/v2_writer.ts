@@ -10,11 +10,14 @@ import {
     NESTING_LIMIT,
 } from "./v2_framing.js";
 import { contextHash, frameIdentifier } from "./v2_integrity.js";
+import { CoveredClaims } from "./v2_index_claims.js";
 import { V2Range } from "./v2_range.js";
 import { mustEncode } from "./wire.js";
 
 export interface V2SegmentOptions {
     profile?: number;
+    /** Use registry 3 and require a structural index before finalization. */
+    structuralIndex?: boolean;
     canonical?: boolean;
     lineage?: { previousHead: Uint8Array; ordinal: bigint };
 }
@@ -46,7 +49,7 @@ function encodeHeader(options: V2SegmentOptions): Uint8Array {
     return mustEncode([
         1,
         2,
-        1,
+        options.structuralIndex ? 3 : 1,
         1,
         profile === 0 ? [1] : [2, profile],
         options.canonical === true ? [2, 1] : [1],
@@ -63,13 +66,21 @@ function byteStringHead(length: number): Uint8Array {
     return encoded;
 }
 
-/** Writes a registry version 1 segment with plain, unsigned frames. */
+/** Writes a registry version 1 or structural segment with plain, unsigned frames. */
 export class V2SegmentWriter {
     readonly #items: Uint8Array[];
     readonly #range = new V2Range();
     #head: Uint8Array;
+    readonly #covered?: CoveredClaims;
+    readonly #runs: [number, number][] = [];
+    #indexAt?: number;
 
     constructor(options: V2SegmentOptions = {}) {
+        if (options.structuralIndex) {
+            if (options.canonical)
+                throw new RangeError("canonical segments require a full index");
+            this.#covered = new CoveredClaims();
+        }
         const header = encodeHeader(options);
         this.#items = [header];
         this.#head = contextHash("gts2 header", header);
@@ -81,7 +92,7 @@ export class V2SegmentWriter {
         return this.#head.slice();
     }
 
-    /** An independent snapshot of the encoded segment. */
+    /** Snapshot of the prefix, including any unfinished structural segment. */
     bytes(): Uint8Array {
         return Buffer.concat(this.#items);
     }
@@ -144,11 +155,57 @@ export class V2SegmentWriter {
         );
     }
 
+    /** Append the P5 four-field index over the ordinary prefix. */
+    appendStructuralIndex(): Uint8Array {
+        const claims = this.#covered;
+        if (!claims)
+            throw new RangeError(
+                "structural index requires a registry 3 opener",
+            );
+        if (!claims.rowsKnown || !claims.packsKnown)
+            throw new RangeError(
+                "cannot derive structural claims from malformed rows or packs",
+            );
+        return this.#append(
+            21,
+            mustEncode([this.#range.leafCount - 1n, this.#head]),
+            mustEncode([
+                this.#runs,
+                claims.directory(),
+                this.#range.root(),
+                claims.members(),
+            ]),
+        );
+    }
+
+    /** Return a closed snapshot with an offsets item and a locator to the last index. */
+    finishIndexed(): Uint8Array {
+        if (this.#indexAt === undefined)
+            throw new RangeError("missing closing index");
+        if (this.#indexAt !== this.#items.length - 1)
+            throw new RangeError("index must close the segment");
+        const lengths = this.#items.map((item) => item.length);
+        const offsets = mustEncode([4, lengths]);
+        const locator = Buffer.alloc(11);
+        locator.set([0x82, 3, 0x1b]);
+        locator.writeBigUInt64BE(
+            lengths
+                .slice(this.#indexAt)
+                .reduce((n, len) => n + BigInt(len), BigInt(offsets.length)),
+            3,
+        );
+        return Buffer.concat([...this.#items, offsets, locator]);
+    }
+
     #append(
         type: number,
         content: Uint8Array,
         payload: Uint8Array,
     ): Uint8Array {
+        if (this.#covered && type === 15)
+            throw new RangeError(
+                "use appendStructuralIndex() in structural mode",
+            );
         const transparent = type === 16;
         if (!transparent && this.#range.leafCount === maxUint64) {
             throw new RangeError(
@@ -174,6 +231,13 @@ export class V2SegmentWriter {
             noSignatures,
         ]);
         if (!transparent) {
+            if (this.#covered) {
+                this.#covered.observe(BigInt(type), content, payload);
+                const last = this.#runs.at(-1);
+                if (last?.[0] === type) last[1]++;
+                else this.#runs.push([type, 1]);
+            }
+            if (type === 15 || type === 21) this.#indexAt = this.#items.length;
             this.#range.push(id);
             this.#head = id;
         }
