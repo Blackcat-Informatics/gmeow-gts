@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, field, replace
+from hashlib import sha256
 from typing import Literal, cast
 
 from ._content import ContentError, UnknownContentCode, judged
@@ -87,6 +88,7 @@ from .index import ClosingIndex, IndexPayload, check_index_payload, check_prefix
 from .index_claims import IndexStatistics
 from .lineage import SegmentLineage, check_lineages
 from .lines import LineFold, LineResult
+from .operations import check_operation
 from .pack import MemberKind, PackMember
 from .payload import PayloadBudget, PayloadCheck, WireCorrection, WireDebits
 from .range import RangeAccumulator
@@ -130,6 +132,7 @@ from .sealed import (
 )
 from .sealed_members import FrameView, judge_member_indexes
 from .signatures import HeldKey, SignatureOutcome, SignatureVerifier
+from .summary import Summary, SummaryStore
 from .terms import (
     BlankTerm,
     DecodedTerms,
@@ -201,6 +204,35 @@ class ContentCapacity:
 
 
 _DEFAULT_CAPACITY = ContentCapacity()
+
+
+def _sealing_binding(sealing: SealingInput | None) -> bytes:
+    """Bind the ordered sealing inputs without retaining secrets in the result."""
+    if sealing is None:
+        return b""
+    digest = sha256()
+    for key in sealing.segment_keys:
+        digest.update(b"S" + key.key_id + key.segment_key)
+    for recipient in sealing.recipient_keys:
+        digest.update(
+            b"R"
+            + recipient.suite.to_bytes(8, "big")
+            + recipient.recipient_key_id
+            + recipient.seed
+        )
+    return digest.digest() if sealing.segment_keys or sealing.recipient_keys else b""
+
+
+@dataclass(frozen=True, slots=True)
+class _SummaryBinding:
+    data: bytes
+    capacity: ContentCapacity
+    credits: tuple[int, int]
+    offers: tuple[tuple[bytes, ...], tuple[HeldKey, ...]]
+    sealing: bytes
+    first_and_second: bool
+    holds_reference_encoder: bool
+
 
 # The step of the P7 procedure that produces every finding of a sealed frame: CONTENT
 # (R11, P7 1.4 and the sealed frame of its step 3.6).
@@ -314,6 +346,8 @@ class ContentRead:
     last_commits: dict[int, int] = field(default_factory=dict)
     # The `(profile, checks)` pairs whose checks this read ran, by its access.
     profiles: tuple[tuple[int, int], ...] = ()
+    summaries: tuple[Summary, ...] = ()
+    _summary_binding: _SummaryBinding | None = field(default=None, repr=False)
 
     def checks_run(self, profile: int) -> int:
         """Return the number of checks of `profile` that this read ran, or `0`."""
@@ -392,6 +426,7 @@ class _SegmentContent:
     opaque_reasons: dict[int, OpaqueReason]
     # The positions of the index frames that were checked (P5), in ascending order.
     checked: tuple[int, ...] = ()
+    summaries: tuple[Summary, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -555,7 +590,7 @@ def _error_reason(
     return "malformed"
 
 
-def _blocks_state_prefix(frame: WireFrame) -> bool:
+def _blocks_state_prefix(frame: WireFrame, registry: int) -> bool:
     if frame.transparent:
         return False
     if frame.link.state == "broken":
@@ -566,7 +601,10 @@ def _blocks_state_prefix(frame: WireFrame) -> bool:
     return (
         not isinstance(frame.envelope, Frame)
         or frame.payload.state != "verified"
-        or not 1 <= frame.envelope.frame_type < _LAST_FRAME
+        or (
+            not 1 <= frame.envelope.frame_type < _LAST_FRAME
+            and not (registry >= 3 and frame.frame_type in (22, 24))
+        )
     )
 
 
@@ -708,6 +746,7 @@ def _read_segment_content(
     stopped_at: int | None = None
     index_digests: dict[int, bytes | None] = {}
     checked_indexes: dict[int, IndexPayload] = {}
+    summaries = SummaryStore(ordinal) if registry >= 3 else None
     # P8-28: a segment that holds a `keys` or `sealed` frame has no `index` frame. The
     # header's `canonical` is then a finding at position 0; each index frame is a
     # malformed_value of forbidden_combination and is opaque with malformed.
@@ -779,6 +818,22 @@ def _read_segment_content(
                 after_frame(waiting)
                 waiting = None
             yield listed
+            if (
+                summaries is not None
+                and not listed.transparent
+                and listed.link.effective_identifier is not None
+            ):
+                event = (
+                    graph_frames[-1]
+                    if graph_frames and graph_frames[-1].position == listed.position
+                    else None
+                )
+                summaries.observe(
+                    listed.frame_type,
+                    event.frame.contribution if event else None,
+                    previous_cutoff,
+                    listed.position >= doubt_at,
+                )
             if after_frame is not None:
                 if listed.link.state == "healed" or listed.signature_at_witness:
                     # This frame's witness is the next frame. R11 at their
@@ -813,7 +868,7 @@ def _read_segment_content(
             hidden_before = graph.next_id
         stopped_ordinary = stopped and not frame.transparent and kind != _LAST_FRAME
         if first_ineligible is None and (
-            stopped_ordinary or _blocks_state_prefix(frame)
+            stopped_ordinary or _blocks_state_prefix(frame, registry)
         ):
             first_ineligible = position
         decoded = (
@@ -842,6 +897,54 @@ def _read_segment_content(
         if kind == 14:
             if decoded is not None and not stopped:
                 opaque_positions.remove(position)
+            continue
+        if kind in (22, 23, 24) and reader_registry >= 3:
+            if summaries is None or decoded is None or stopped:
+                continue
+            assert isinstance(frame.envelope, Frame)
+            try:
+                if kind in (23, 24):
+                    check_operation(kind, frame.envelope.content, decoded, newer=later)
+                    opaque_positions.remove(position)
+                    continue
+                identifier = frame.link.effective_identifier
+                assert identifier is not None
+                summary = summaries.admit(
+                    position,
+                    identifier,
+                    frame.envelope.content,
+                    decoded,
+                    previous_cutoff,
+                )
+            except (ContentError, UnknownContentCode) as error:
+                problem = judge(error)
+                if isinstance(problem, UnknownContentCode):
+                    findings.append(
+                        ContentFinding(
+                            ordinal,
+                            position,
+                            "unknown_enumeration_value",
+                            "unknown_frame_type",
+                        )
+                    )
+                    applies.setdefault(position, set()).add("unknown_frame_type")
+                else:
+                    _record_content_error(problem, ordinal, position, findings)
+                    applies.setdefault(position, set()).add("malformed")
+                if first_ineligible is None and not frame.transparent:
+                    first_ineligible = position
+            else:
+                opaque_positions.remove(position)
+                for claim_reason, status in (
+                    ("summary_range", summary.range_status),
+                    ("summary_membership", summary.membership_status),
+                ):
+                    if status == "contradicted":
+                        findings.append(
+                            ContentFinding(
+                                ordinal, position, "index_claim_failed", claim_reason
+                            )
+                        )
             continue
         if kind == 15 or (kind == _STRUCTURAL_FRAME and registry >= 3):
             if sealed_segment:
@@ -1069,6 +1172,7 @@ def _read_segment_content(
         closing_index,
         opaque_reasons,
         checked=tuple(sorted(checked_indexes)),
+        summaries=tuple(summaries.summaries) if summaries is not None else (),
     )
 
 
@@ -1849,6 +1953,11 @@ def _read_content_raising(
     cannot run the reference encoder of P7 4.4. Sparse access raises
     ``UnsupportedReadCapability``. Forward access runs the steps of P7 3.7.
     """
+    credits = (
+        (budget.remaining[0], budget.remaining[1])
+        if budget is not None
+        else (capacity.labelling_units, capacity.cryptographic_units)
+    )
     admitted = _admit_read(
         capacity,
         trusted_keys=trusted_keys,
@@ -1859,7 +1968,22 @@ def _read_content_raising(
         holds_reference_encoder=holds_reference_encoder,
         registry_version=registry_version,
     )
-    return _fold_content(data, admitted, admitted.wire(data), arrival)
+    if registry_version >= 3 and not isinstance(data, bytes):
+        raise TypeError("registry version 3 requires immutable bytes")
+    result = _fold_content(data, admitted, admitted.wire(data), arrival)
+    if result.summaries:
+        assert admitted.verifier.offers is not None
+        binding = _SummaryBinding(
+            data,
+            capacity,
+            credits,
+            admitted.verifier.offers,
+            _sealing_binding(sealing_input),
+            first_and_second,
+            holds_reference_encoder,
+        )
+        return replace(result, _summary_binding=binding)
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -1948,7 +2072,10 @@ def _admit_read(
         budget = WorkBudget(capacity.labelling_units, capacity.cryptographic_units)
     budget.boundary()
     verifier = SignatureVerifier(
-        trusted_keys=trusted_keys, held_keys=held_keys, budget=budget
+        trusted_keys=trusted_keys,
+        held_keys=held_keys,
+        budget=budget,
+        retain_offers=registry_version >= 3,
     )
     if registry_version >= 2:
         sealing = validate_sealing_input(sealing_input or SealingInput(), budget)
@@ -3109,6 +3236,7 @@ def _fold_file(
     coverage = close_file()
     fold = graph.with_records(blobs, records, declarations, labelled)
     findings.extend(_rollset_findings(wire, definitive, fold, admitted))
+    summaries = tuple(s for segment in segments.values() for s in segment.summaries)
     result = ContentRead(
         wire,
         lineages,
@@ -3125,6 +3253,7 @@ def _fold_file(
         last_commits=last_commits,
         profiles=admitted.profiles_run,
         sealed_payloads=sealed_payloads,
+        summaries=summaries,
     )
     budget.boundary()
     return result
