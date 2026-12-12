@@ -5,7 +5,7 @@
   "note": "Judge the summary at item 3 over the quad at ordinary position 1. Selection uses evidence of the stated read of the same bytes. A positive membership test cannot exclude.",
   "cases": [
     {
-      "label": "whole",
+      "label": "summary-whole-and-forward",
       "input_file": "segment-summary.true.bin",
       "capacity": {
         "stored_bytes_per_frame": 67108864,
@@ -34,39 +34,36 @@
             2
           ]
         ]
-      }
-    },
-    {
-      "label": "forward",
-      "input_file": "segment-summary.true.bin",
-      "capacity": {
-        "stored_bytes_per_frame": 67108864,
-        "decoded_bytes_per_frame": 67108864,
-        "labelling_units": 18446744073709551615,
-        "cryptographic_units": 18446744073709551615,
-        "labelled_lines": 67108864,
-        "decoded_bytes_per_read": 68719476736,
-        "items_per_read": 67108864,
-        "rebuilt_bytes_per_read": 137438953472,
-        "formed_bytes_per_read": 137438953472,
-        "labelled_bytes_per_read": 137438953472,
-        "access": "forward"
       },
-      "read": {
-        "registry_version": 3
-      },
-      "result": {
-        "range": "verified",
-        "membership": "verified",
-        "fold": "not_content",
-        "quad_ids": [
-          [
-            0,
-            1,
-            2
-          ]
-        ]
-      }
+      "capacities_read": [
+        {
+          "stored_bytes_per_frame": 67108864,
+          "decoded_bytes_per_frame": 67108864,
+          "labelling_units": 18446744073709551615,
+          "cryptographic_units": 18446744073709551615,
+          "labelled_lines": 67108864,
+          "decoded_bytes_per_read": 68719476736,
+          "items_per_read": 67108864,
+          "rebuilt_bytes_per_read": 137438953472,
+          "formed_bytes_per_read": 137438953472,
+          "labelled_bytes_per_read": 137438953472,
+          "access": "whole"
+        },
+        {
+          "stored_bytes_per_frame": 67108864,
+          "decoded_bytes_per_frame": 67108864,
+          "labelling_units": 18446744073709551615,
+          "cryptographic_units": 18446744073709551615,
+          "labelled_lines": 67108864,
+          "decoded_bytes_per_read": 68719476736,
+          "items_per_read": 67108864,
+          "rebuilt_bytes_per_read": 137438953472,
+          "formed_bytes_per_read": 137438953472,
+          "labelled_bytes_per_read": 137438953472,
+          "access": "forward"
+        }
+      ],
+      "note": "Compare every field of result under both capacities. End the forward stream at the last input byte."
     },
     {
       "label": "older",
@@ -446,7 +443,7 @@
       }
     },
     {
-      "label": "false-range",
+      "label": "false-range-whole-and-forward",
       "input_file": "segment-summary.false-range.bin",
       "capacity": {
         "stored_bytes_per_frame": 67108864,
@@ -477,44 +474,39 @@
             2
           ]
         ]
-      }
+      },
+      "capacities_read": [
+        {
+          "stored_bytes_per_frame": 67108864,
+          "decoded_bytes_per_frame": 67108864,
+          "labelling_units": 18446744073709551615,
+          "cryptographic_units": 18446744073709551615,
+          "labelled_lines": 67108864,
+          "decoded_bytes_per_read": 68719476736,
+          "items_per_read": 67108864,
+          "rebuilt_bytes_per_read": 137438953472,
+          "formed_bytes_per_read": 137438953472,
+          "labelled_bytes_per_read": 137438953472,
+          "access": "whole"
+        },
+        {
+          "stored_bytes_per_frame": 67108864,
+          "decoded_bytes_per_frame": 67108864,
+          "labelling_units": 18446744073709551615,
+          "cryptographic_units": 18446744073709551615,
+          "labelled_lines": 67108864,
+          "decoded_bytes_per_read": 68719476736,
+          "items_per_read": 67108864,
+          "rebuilt_bytes_per_read": 137438953472,
+          "formed_bytes_per_read": 137438953472,
+          "labelled_bytes_per_read": 137438953472,
+          "access": "forward"
+        }
+      ],
+      "note": "Compare every field of result under both capacities. End the forward stream at the last input byte."
     },
     {
-      "label": "false-range-forward",
-      "input_file": "segment-summary.false-range.bin",
-      "capacity": {
-        "stored_bytes_per_frame": 67108864,
-        "decoded_bytes_per_frame": 67108864,
-        "labelling_units": 18446744073709551615,
-        "cryptographic_units": 18446744073709551615,
-        "labelled_lines": 67108864,
-        "decoded_bytes_per_read": 68719476736,
-        "items_per_read": 67108864,
-        "rebuilt_bytes_per_read": 137438953472,
-        "formed_bytes_per_read": 137438953472,
-        "labelled_bytes_per_read": 137438953472,
-        "access": "forward"
-      },
-      "read": {
-        "registry_version": 3
-      },
-      "result": {
-        "finding": [
-          "index_claim_failed",
-          "summary_range"
-        ],
-        "fold": "not_content",
-        "quad_ids": [
-          [
-            0,
-            1,
-            2
-          ]
-        ]
-      }
-    },
-    {
-      "label": "false-membership",
+      "label": "false-membership-whole-and-forward",
       "input_file": "segment-summary.false-membership.bin",
       "capacity": {
         "stored_bytes_per_frame": 67108864,
@@ -545,41 +537,36 @@
             2
           ]
         ]
-      }
-    },
-    {
-      "label": "false-membership-forward",
-      "input_file": "segment-summary.false-membership.bin",
-      "capacity": {
-        "stored_bytes_per_frame": 67108864,
-        "decoded_bytes_per_frame": 67108864,
-        "labelling_units": 18446744073709551615,
-        "cryptographic_units": 18446744073709551615,
-        "labelled_lines": 67108864,
-        "decoded_bytes_per_read": 68719476736,
-        "items_per_read": 67108864,
-        "rebuilt_bytes_per_read": 137438953472,
-        "formed_bytes_per_read": 137438953472,
-        "labelled_bytes_per_read": 137438953472,
-        "access": "forward"
       },
-      "read": {
-        "registry_version": 3
-      },
-      "result": {
-        "finding": [
-          "index_claim_failed",
-          "summary_membership"
-        ],
-        "fold": "not_content",
-        "quad_ids": [
-          [
-            0,
-            1,
-            2
-          ]
-        ]
-      }
+      "capacities_read": [
+        {
+          "stored_bytes_per_frame": 67108864,
+          "decoded_bytes_per_frame": 67108864,
+          "labelling_units": 18446744073709551615,
+          "cryptographic_units": 18446744073709551615,
+          "labelled_lines": 67108864,
+          "decoded_bytes_per_read": 68719476736,
+          "items_per_read": 67108864,
+          "rebuilt_bytes_per_read": 137438953472,
+          "formed_bytes_per_read": 137438953472,
+          "labelled_bytes_per_read": 137438953472,
+          "access": "whole"
+        },
+        {
+          "stored_bytes_per_frame": 67108864,
+          "decoded_bytes_per_frame": 67108864,
+          "labelling_units": 18446744073709551615,
+          "cryptographic_units": 18446744073709551615,
+          "labelled_lines": 67108864,
+          "decoded_bytes_per_read": 68719476736,
+          "items_per_read": 67108864,
+          "rebuilt_bytes_per_read": 137438953472,
+          "formed_bytes_per_read": 137438953472,
+          "labelled_bytes_per_read": 137438953472,
+          "access": "forward"
+        }
+      ],
+      "note": "Compare every field of result under both capacities. End the forward stream at the last input byte."
     },
     {
       "label": "damaged-row",

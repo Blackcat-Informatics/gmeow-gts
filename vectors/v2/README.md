@@ -103,6 +103,8 @@ A case states every further input of its read or judgement:
   `capacity` among them.
 - For `payload-reference` and `segment-summary`, compare only the named fields of `result`
   as plain values for the designated frame. Digests and byte strings are hexadecimal.
+  When `capacities_read` pairs whole and forward access, every stated field must agree
+  under both capacities. End the stream at the last input byte.
   `selection` supplies the sparse test applied to evidence from the indicated read.
   Its `plan` uses the option tags of P2. A frame-local finding omits unrelated findings.
 - `read_stopped`: in place of `read_result`, the hexadecimal of the deterministic encoding of the `read_stopped` of a read that a
