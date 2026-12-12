@@ -106,7 +106,7 @@ fun canonicalLevels(
     val indexPosition = content.indexDigests.keys.maxOrNull() ?: 0
     val indexDigest = content.indexDigests[indexPosition]
     val contentRefused =
-        wire.frames.any { it.position in refusedPayloads && it.frameType != COMMIT && it.frameType != 15uL && it.frameType != PARITY }
+        wire.frames.any { it.position in refusedPayloads && it.frameType != COMMIT && !it.index && it.frameType != PARITY }
     var labellingReason: UncheckedReason? = null
     var labelling: LabellingDifference? = null
     if (formed || contentRefused || (refusedRebuilds - blobLocations).isNotEmpty() || (indexPosition != 0 && indexDigest == null)) {

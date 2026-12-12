@@ -90,6 +90,7 @@ data class WireFrame(
     val link: FrameLink,
     var payload: PayloadCheck,
     val detached: Boolean = false,
+    val index: Boolean = frameType == 15uL,
 ) {
     internal var verifyPayload: (() -> PayloadCheck)? = null
 
@@ -173,7 +174,7 @@ data class WireLimits(
 private fun scopeBudget(opener: Opener, marks: MarkLimits?): PayloadBudget? =
     if (marks != null && scopeMarked(opener)) PayloadBudget(marks.storedBytesPerFrame, marks.decodedBytesPerFrame, marks.decodedBytesPerRead) else null
 
-private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBudget, marks: MarkLimits?) {
+private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBudget, marks: MarkLimits?, private val reader: ULong) {
     val scope: PayloadBudget? = scopeBudget(opener, marks)
     var head: ByteString? = null
     var predecessor: ByteString?
@@ -255,7 +256,7 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
     }
 
     fun finish(data: WireBytes, end: Long, failure: Boundary? = null): WireSegment {
-        val closing = if (head == null) emptyList() else checkClosingItems(data, items)
+        val closing = if (head == null) emptyList() else checkClosingItems(data, items, minOf(registryVersion, reader))
         return WireSegment(
             opener,
             end,
@@ -539,10 +540,12 @@ private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: P
                     } catch (_: FrameError) {
                         null
                     }
-                val frame = WireFrame(segment.items.size, frameType, fields.transparent, error, link, unchecked, detached)
+                val frame = WireFrame(segment.items.size, frameType, fields.transparent, error, link, unchecked, detached,
+                    isIndex(frameType, minOf(readerRegistry, segment.registryVersion)))
                 return Pair(checked(frame, check), withoutWitness)
             }
-        val frame = WireFrame(segment.items.size, decoded.frameType, fields.transparent, decoded, link, unchecked, detached)
+        val frame = WireFrame(segment.items.size, decoded.frameType, fields.transparent, decoded, link, unchecked, detached,
+            isIndex(decoded.frameType, minOf(readerRegistry, segment.registryVersion)))
         return Pair(checked(frame, budget.prepare(decoded, segment.scope)), withoutWitness)
     }
 
@@ -649,7 +652,7 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
 
     // A frame type above the reader's own registry is `unregistered_value`; one the reader holds but the header's version lacks is forbidden.
     val frameReader = FrameReader(data, walk, budget, readerRegistry)
-    var segment = OpenSegment(first, data, budget, marks)
+    var segment = OpenSegment(first, data, budget, marks, readerRegistry)
     if (opening.refusal != null) segment.refusals.add(opening.refusal)
     var previous = segment.opener.item
     var completed = true
@@ -728,7 +731,7 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
                 }
                 recordSegment(segment.finish(data, end, failure), maxOf(visible, boundary.end))
                 visible = maxOf(firstVisibleAt, observations.firstOrNull { it.opener.offset == recovered.offset }?.through ?: boundary.end)
-                segment = OpenSegment(scannedOpener(recovered), data, budget, marks)
+                segment = OpenSegment(scannedOpener(recovered), data, budget, marks, readerRegistry)
                 previous = segment.opener.item
                 continue
             }
@@ -751,7 +754,7 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
         }
         if (opener != null) {
             recordSegment(segment.finish(data, boundary.offset))
-            segment = OpenSegment(opener, data, budget, marks)
+            segment = OpenSegment(opener, data, budget, marks, readerRegistry)
         } else if (item != null) {
             segment.items.add(item)
             if (frame != null) segment.addFrame(frame, checkNotNull(withoutWitness))

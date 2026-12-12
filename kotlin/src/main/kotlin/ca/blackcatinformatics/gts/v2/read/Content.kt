@@ -225,6 +225,7 @@ private class ContentReader(
                 frame.transparent,
                 frame.detached,
                 frame.position in valid,
+                frame.index,
             )
         }.asIterable()
 

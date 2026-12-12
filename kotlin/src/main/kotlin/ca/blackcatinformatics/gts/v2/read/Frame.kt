@@ -17,7 +17,18 @@ private const val LAST_FRAME_TYPE = LAST_FRAME_TYPE_V1
 /** The last frame type of registry version 2 (P8 3.1), which this reader implements. */
 internal const val READER_LAST_FRAME_TYPE = 18uL
 
-internal fun lastFrameType(version: ULong): ULong = if (version >= 2uL) READER_LAST_FRAME_TYPE else LAST_FRAME_TYPE_V1
+internal fun lastFrameType(version: ULong): ULong = when {
+    version >= 3uL -> 24uL
+    version >= 2uL -> READER_LAST_FRAME_TYPE
+    else -> LAST_FRAME_TYPE_V1
+}
+
+internal fun requireSupportedFrame(type: ULong?, registry: ULong) {
+    if (registry >= 3uL && type != null && type in 19uL..24uL && type != STRUCTURAL_INDEX) {
+        throw UnsupportedOperationException("Registry version 3 frame type $type is not implemented")
+    }
+}
+
 private const val CHUNK = 8uL
 private const val EXTERNAL = 12uL
 const val COMMIT: ULong = 14uL
@@ -131,7 +142,7 @@ private val SHAPES = arrayOf("uu", "uu", "uu", "u", "u", "u", "d", "dm", "dumu",
 
 /** P1 section 3.2 checks the shape here and leaves values to the part that owns the type. */
 private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
-    if (frameType < 1uL || frameType > known) {
+    if (frameType < 1uL || frameType > known || frameType > STRUCTURAL_INDEX) {
         decoder.closedItem()
         return
     }
@@ -149,7 +160,11 @@ private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
         decoder.uint()
         return
     }
-    val shape = SHAPES[(frameType - 2uL).toInt()]
+    val shape = when (frameType) {
+        19uL, 20uL -> ""
+        STRUCTURAL_INDEX -> "ud"
+        else -> SHAPES[(frameType - 2uL).toInt()]
+    }
     decoder.record(shape.length)
     for (field in shape) {
         when (field) {
@@ -242,6 +257,7 @@ data class FrameIdentity(
 fun decodeIdentity(decoder: Decoder, newer: Boolean?, known: ULong = READER_LAST_FRAME_TYPE, declared: ULong = LAST_FRAME_TYPE): FrameIdentity {
     val frameType = if (newer == null) decoder.uint() else registryCode(decoder, declared, newer, known)
     val checkFlags = newer != null && frameType <= minOf(declared, known)
+    if (checkFlags && known >= STRUCTURAL_INDEX) requireSupportedFrame(frameType, 3uL)
 
     var offset = decoder.offset
     val critical = decoder.boolean()
@@ -263,15 +279,16 @@ fun decodeIdentity(decoder: Decoder, newer: Boolean?, known: ULong = READER_LAST
 /**
  * Decodes one BLAKE3 frame envelope for a reader of `registryVersion`. Field errors identify where
  * envelope parsing failed. The file reader owns recovery, payload decoding and capacity, signature
- * verification, and the interpretation of content after the link check.
+ * verification, and the interpretation of content after the link check. Versions 1 through 3 are accepted.
+ * A version 3 frame outside the structural index extension throws [UnsupportedOperationException].
  */
 fun decodeFrame(data: ByteArray, offset: Int = 0, registryVersion: ULong = 1uL): Frame =
     decodeFrame(WireBytes.of(data), offset.toLong(), registryVersion)
 
 fun decodeFrame(data: WireBytes, offset: Long = 0, registryVersion: ULong = 1uL): Frame {
-    require(registryVersion >= 1uL) { "registry version must be positive" }
+    require(registryVersion in 1uL..3uL) { "Expected a registry version from 1 through 3" }
     itemEnd(data, offset)
-    return decodeFrameAt(data, offset, registryVersion)
+    return decodeFrameAt(data, offset, registryVersion, maxOf(DEFAULT_READER_REGISTRY, registryVersion))
 }
 
 fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong = DEFAULT_READER_REGISTRY): Frame {
