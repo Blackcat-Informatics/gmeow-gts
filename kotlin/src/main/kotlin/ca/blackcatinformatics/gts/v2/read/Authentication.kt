@@ -7,8 +7,6 @@ import ca.blackcatinformatics.gts.ByteString
 
 /** P6 coverage and authentication over checked v2 frame links and commits. */
 
-private const val UNCOUNTED_FRAME_TYPE = 15uL
-
 enum class Authenticity {
     AUTHENTICATED,
     PARTLY_AUTHENTICATED,
@@ -26,6 +24,7 @@ data class AuthenticationFrame(
     val transparent: Boolean = false,
     val detached: Boolean = false,
     val validCommit: Boolean = false,
+    val index: Boolean = frameType == 15uL,
 )
 
 data class SignatureResult(
@@ -109,7 +108,7 @@ internal fun authentication(
         val (frame, start) = entry
         val authenticated = frame.link.state != LinkState.BROKEN && (position <= lastCommit || position < (runEnds[start] ?: 0))
         if (authenticated) authenticatedPositions.add(frame.position)
-        if (frame.frameType != UNCOUNTED_FRAME_TYPE) {
+        if (!frame.index) {
             counted += 1
             if (authenticated) authenticatedFrames += 1
         }

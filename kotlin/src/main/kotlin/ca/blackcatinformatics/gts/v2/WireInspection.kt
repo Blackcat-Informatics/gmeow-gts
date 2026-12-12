@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.v2.read.isIndex
 
 internal sealed interface WireInspection {
     data object Legacy : WireInspection
@@ -46,6 +47,7 @@ internal sealed interface WireEvent {
         val commitClaim: CommitClaim? = null,
         val content: CborField? = null,
         val signatureResults: List<SignatureResult>? = null,
+        val index: Boolean = frameType == 15uL,
     ) : WireEvent
 
     data class Stop(val offset: Int, val reason: StopReason) : WireEvent, WireInspection
@@ -356,7 +358,8 @@ private fun classify(data: ByteArray, offset: Int, end: Int, registry: ULong?, r
         kind == ItemKind.FRAME && array.argument != 11uL -> ScannedItem(WireEvent.Item(offset, end, ItemKind.OPAQUE, "wrong_length"))
         kind == ItemKind.FRAME -> {
             val frame = readFrame(CborField(data, offset, end), registry, readerVersion)
-            ScannedItem(WireEvent.Item(offset, end, kind, frame.problem, frameType = frame.type), frame)
+            val index = isIndex(frame.type, minOf(registry, readerVersion))
+            ScannedItem(WireEvent.Item(offset, end, kind, frame.problem, frameType = frame.type, index = index), frame)
         }
         kind == ItemKind.OPAQUE -> {
             val reason = if (code.argument != 0uL && registry > 1uL) "unknown_item_kind" else "unregistered_value"
