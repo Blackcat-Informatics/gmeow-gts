@@ -1,0 +1,230 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! P5 section 4.3 findings for checked closing indexes and the P7 fold state of each index.
+
+use super::{
+    count, positioned_finding, FoldOutcome, FoldState, ReadAccess, ResultError, SealedFinding,
+    WireFrame, WireItem, WireSegment, Writer, MALFORMED_VALUE, OPAQUE_MALFORMED,
+};
+use crate::v2::{
+    frame::{INDEX, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
+    index::{IndexOutcome, IndexWireClaims},
+    index_claims::CoveredClaims,
+    reader::{ClosingFinding, PayloadState},
+    sealing::{malformed_code, SEALED},
+    Decoder, HeaderError,
+};
+use crate::wire;
+
+const CLAIM_FAILED: u64 = 18;
+const INDEX_HEAD: u64 = 17;
+const INDEX_ROOT: u64 = 18;
+const INDEX_OFFSETS: u64 = 19;
+const INDEX_DIGEST: u64 = 20;
+const INDEX_MEMBERS: u64 = 21;
+const INDEX_DIRECTORY: u64 = 22;
+const INDEX_LOCATOR: u64 = 23;
+
+/// An ordinary index in a whole read compares its last two fold-dependent claims against the
+/// segment's own labelling. A term node has one nested-term record and a one-element source
+/// identifier (P3 6.4). Neither enters the counts in P5 4.1. The supported fold has no other
+/// record lines. Its projection refuses rows that it cannot resolve.
+fn compare_fold(
+    segment: &WireSegment<'_>,
+    index: &WireFrame<'_>,
+) -> Result<(bool, bool), ResultError> {
+    let Some(FoldOutcome::Labelled(labelled)) = &segment.fold else {
+        return Ok((true, true));
+    };
+    let mut claims = CoveredClaims::default();
+    for frame in &segment.frames {
+        if frame.position == index.position {
+            break;
+        }
+        if frame.frame_type == Some(SEALED) {
+            return Err(ResultError::Unsupported(
+                "index statistics over sealed content",
+            ));
+        }
+        if frame.frame_type == Some(2) {
+            let (Ok(envelope), PayloadState::Verified(bytes)) =
+                (&frame.envelope, &frame.payload.state)
+            else {
+                return Err(ResultError::Unsupported(
+                    "index statistics over unreadable rows",
+                ));
+            };
+            claims.add(2, envelope.content, bytes).map_err(|_error| {
+                ResultError::Unsupported("index statistics over malformed rows")
+            })?;
+        }
+    }
+    let nested = count(
+        labelled
+            .nodes
+            .keys()
+            .filter(|key| key.first() == Some(&0x81))
+            .count(),
+    )?;
+    let lines = count(labelled.encodings.len())?
+        .checked_sub(nested)
+        .ok_or(ResultError::Unsupported("a nested term without a record"))?;
+    let statistics = claims.statistics(lines, 0, count(labelled.nodes.len())? - nested);
+    let PayloadState::Verified(bytes) = &index.payload.state else {
+        return Err(ResultError::Unsupported("an unverified index"));
+    };
+    let (stated, digest) = fold_fields(bytes)
+        .map_err(|_error| ResultError::Unsupported("an index with unreadable fold claims"))?;
+    Ok((
+        wire::encode(&statistics) == stated,
+        digest == Some(&labelled.digest),
+    ))
+}
+
+/// Read the statistics and digest of an already grammar-checked ordinary index.
+fn fold_fields(bytes: &[u8]) -> Result<(&[u8], Option<&[u8; 32]>), HeaderError> {
+    let mut cursor = Decoder::new(bytes, 0);
+    cursor.record(6)?;
+    cursor.closed_item()?;
+    cursor.closed_item()?;
+    let start = cursor.offset;
+    cursor.closed_item()?;
+    let statistics = &bytes[start..cursor.offset];
+    cursor.fixed::<32>()?;
+    Ok((statistics, cursor.option(Decoder::fixed::<32>)?))
+}
+
+/// R19 reports each reason once, even when several fields disagree. Forward access checks
+/// the head and root only (P7 3.7).
+fn reasons(
+    segment: &WireSegment<'_>,
+    frame: &WireFrame<'_>,
+    claims: IndexWireClaims,
+    whole_prefix: bool,
+    access: ReadAccess,
+) -> Result<Vec<u64>, ResultError> {
+    let mut failed = Vec::new();
+    if !claims.head_matches {
+        failed.push(INDEX_HEAD);
+    }
+    if !claims.root_matches {
+        failed.push(INDEX_ROOT);
+    }
+    if access == ReadAccess::Whole {
+        let mut directory = claims.type_runs_match && claims.graph_directory_matches != Some(false);
+        if frame.frame_type == Some(INDEX)
+            && whole_prefix
+            && segment
+                .frames
+                .iter()
+                .rfind(|last| !last.transparent)
+                .is_some_and(|last| last.position == frame.position)
+        {
+            let (statistics, digest) = compare_fold(segment, frame)?;
+            directory &= statistics;
+            if !digest {
+                failed.push(INDEX_DIGEST);
+            }
+        }
+        if claims.pack_members_match == Some(false) {
+            failed.push(INDEX_MEMBERS);
+        }
+        if !directory {
+            failed.push(INDEX_DIRECTORY);
+        }
+    }
+    Ok(failed)
+}
+
+/// A closing item carries its claim failure at the segment, in item order (P7 R4).
+pub(super) fn closing(
+    segment: &WireSegment<'_>,
+    found: &mut Vec<Vec<u8>>,
+) -> Result<(), ResultError> {
+    let mut positioned = Vec::new();
+    for (position, item) in segment.items.iter().enumerate().skip(1) {
+        if let crate::v2::reader::ItemKind::Malformed(reason) = item.kind {
+            let finding = SealedFinding::at_item(position, MALFORMED_VALUE, malformed_code(reason));
+            positioned.push((position, positioned_finding(&finding, item)?));
+        }
+    }
+    for finding in &segment.closing_findings {
+        let (position, record) = match *finding {
+            ClosingFinding::IndexOffsets { position } => (
+                position,
+                SealedFinding::with_reason(position, CLAIM_FAILED, INDEX_OFFSETS),
+            ),
+            ClosingFinding::IndexLocator { position } => (
+                position,
+                SealedFinding::with_reason(position, CLAIM_FAILED, INDEX_LOCATOR),
+            ),
+            ClosingFinding::Malformed { position, error } => (
+                position,
+                SealedFinding::at_item(position, MALFORMED_VALUE, malformed_code(error.reason)),
+            ),
+        };
+        let item = segment
+            .items
+            .get(position)
+            .ok_or(ResultError::Unsupported("a missing closing item"))?;
+        positioned.push((position, positioned_finding(&record, item)?));
+    }
+    positioned.sort();
+    found.extend(positioned.into_iter().map(|(_, record)| record));
+    Ok(())
+}
+
+/// A reader of an earlier registry encounters a later noncritical frame type at R4.
+/// Its subject is the frame type itself, including when the frame closes a newer segment.
+fn unknown_type(position: usize, frame_type: u64) -> Result<Vec<u8>, ResultError> {
+    let mut writer = Writer::default();
+    writer.array(7)?;
+    writer.uint(5); // unknown_enumeration_value
+    writer.option_uint(Some(2)); // unknown_frame_type
+    writer.present();
+    writer.array(2)?;
+    writer.uint(2);
+    writer.uint(frame_type);
+    writer.option_uint(Some(count(position)?));
+    for _ in 0..3 {
+        writer.absent();
+    }
+    Ok(writer.0)
+}
+
+pub(super) fn judge(
+    segment: &WireSegment<'_>,
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    place: super::Place<'_>,
+    found: &mut Vec<(u8, Vec<u8>)>,
+) -> Result<FoldState, ResultError> {
+    let position = frame.position;
+    if frame.frame_type == Some(STRUCTURAL_INDEX) && place.registry < STRUCTURAL_REGISTRY_VERSION {
+        found.push((4, unknown_type(position, STRUCTURAL_INDEX)?));
+        return Ok(FoldState::Opaque(3));
+    }
+    let check = segment
+        .indexes
+        .binary_search_by_key(&position, |index| index.position)
+        .map_err(|_error| ResultError::Unsupported("a closing index without a check"))?;
+    match segment.indexes[check].outcome {
+        IndexOutcome::Checked(claims) => {
+            for reason in reasons(segment, frame, claims, place.whole_prefix, place.access)? {
+                let finding = SealedFinding::with_reason(position, CLAIM_FAILED, reason);
+                found.push((19, positioned_finding(&finding, item)?));
+            }
+            Ok(FoldState::NotContent)
+        }
+        IndexOutcome::MalformedPayload(error) => {
+            let finding =
+                SealedFinding::at_item(position, MALFORMED_VALUE, malformed_code(error.reason));
+            found.push((11, positioned_finding(&finding, item)?));
+            Ok(FoldState::Opaque(OPAQUE_MALFORMED))
+        }
+        IndexOutcome::UnknownEnumeration { .. } => Err(ResultError::Unsupported(
+            "an unknown value in an index payload",
+        )),
+    }
+}

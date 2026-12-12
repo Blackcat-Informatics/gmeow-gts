@@ -100,8 +100,8 @@ UNCOMMITTED TAIL is that of `P5` "The committed prefix".
 
 **PF-evidence-4.** A writer MUST write a valid commit after at most `Ne` consecutive ordinary frames that are not valid commits.
 
-**PF-evidence-5.** A writer MUST end every segment with a valid commit, followed by no ordinary frame other than an `index`
-frame (transparent frames, such as the `parity` frames that follow an index, are not counted), and by nothing else but the
+**PF-evidence-5.** A writer MUST end every segment with a valid commit, followed by no ordinary frame other than a closing
+`index` or `structural_index` (transparent frames, such as the `parity` frames that follow an index, are not counted), and by nothing else but the
 `offsets` item and the locator, before it stops writing the segment (`P1`, "Growing a file", CLOSING A SEGMENT).
 
 **PF-evidence-6.** A writer MUST sign every `commit` frame it writes with at least one signature of `mldsa65_ed25519` and MUST NOT

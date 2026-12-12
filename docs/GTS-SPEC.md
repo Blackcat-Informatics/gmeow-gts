@@ -13,6 +13,11 @@ The format defines a projection of the fold into quads and empty named graphs, a
 identifies the published review snapshot. Cite a commit when reviewing revisions to that snapshot.
 Publication of this text invites independent implementations. Changes follow the [GTS proposal process](./GTS-GOVERNANCE.md).
 
+For a guided first read, open [GTS in 15 minutes](companion/start.md) or the
+[adoption companion](companion/README.md). Its [handbook](GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md),
+[trust guidance](GTS-SECURITY-POLICY.md) and [comparison procedure](GTS-CONFORMANCE.md)
+are informative.
+
 For a reader's introduction to content identity, partial reads, recovery, privacy and migration,
 see [what changes in v2](../DIFFERENCES_IN_v2.md).
 
@@ -40,10 +45,17 @@ certification of an exact byte prefix. An archival renewal checks fresh revocati
 for the preceding signers and timestamp authority and can advance an independent checkpoint.
 
 [P12](v2/P12.md) defines in-place changes to clear or encrypted working state.
-Fixed slots reserve space for padding and authentication. A transaction publishes
-one complete generation. An executable descriptor is inert until an authorized
-invocation. A signed observation identifies the frozen image, scope and policy
-that a verifier can check independently of later updates.
+Fixed slots reserve space for padding and authentication. Revision 2 writes
+only changed pages and publishes a complete selection after durable verification.
+Recovery-only retries never execute the guest. An executable descriptor is inert until an authorized
+invocation. A signed observation identifies the frozen image, purpose,
+audience, scope and policy independently of later updates.
+
+Both closing indexes are forbidden in segments containing keys or sealed frames.
+A structural index has three unverified forward claims. Bundle reads share all
+seven cumulative allowances. A generic certification read checks the carrier
+grammar. Explicit verification checks the evidence. An unverifiable exchange
+rollback leaves extraction indeterminate and preserves both trees.
 
 The specification consists of the following twenty normative documents.
 
@@ -77,8 +89,8 @@ signed every commit; it does not show which key signed when the commit was writt
 
 ## Informative documents
 
-The twenty documents define the format, registries, worked examples and claims. Four documents beside
-them state no rule of the format. Where one of them and a normative document differ, the normative document is right.
+The twenty documents define the format, registries, worked examples and claims.
+The companion and the guides below explain their use. The normative documents govern any discrepancy.
 
 | document | holds |
 |---|---|

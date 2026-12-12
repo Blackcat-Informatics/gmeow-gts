@@ -5,7 +5,7 @@ package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.WireBytes
 
-/** Actual usage of the five allowances shared across the files in one PF-bundle tree. */
+/** Per-file consumption of item and byte allowances. The two work credits live in the shared [WorkBudget]. */
 data class ReadUsage(
     val items: ULong = 0uL, val decoded: ULong = 0uL, val rebuilt: ULong = 0uL,
     val formed: ULong = 0uL, val labelled: ULong = 0uL,
@@ -19,6 +19,9 @@ data class ReadUsage(
         access = Access.WHOLE,
     )
 }
+
+/** A PF-bundle stop diagnostic outside read_stopped. An untagged boundary has no [stage]. */
+data class NestedStop(val name: BlobName, val depth: Int, val stage: Int?)
 
 /** One nested result, retained separately from the result of the file that contained it (PF-bundle §4). */
 class NestedResult(val name: BlobName, val depth: Int, val view: WireBytes) {
@@ -101,7 +104,7 @@ private fun ancestors(initial: Set<BlobName>, parents: Map<BlobName, List<BlobNa
     return found
 }
 
-internal fun readBundle(outer: BundleNode, capacity: ContentCapacity, inputs: ReadInputs): TypedRead {
+internal fun readBundle(outer: BundleNode, capacity: ContentCapacity, inputs: ReadInputs, setup: ReadSetup): TypedRead {
     val terms = outer.terms ?: return outer.read
     val nodes = LinkedHashMap<BlobName, BundleNode>()
     val capacities = HashMap<BlobName, ContentCapacity>()
@@ -110,18 +113,28 @@ internal fun readBundle(outer: BundleNode, capacity: ContentCapacity, inputs: Re
     var next = terms.sources.toMutableMap()
     terms.sources.clear()
     val outerRead = outer.read as TypedRead.Completed
-    val nestedInputs = inputs.copy(readFailure = null, heldKeys = outerRead.keys.heldKeys, trustedKeys = outerRead.keys.trustedKeys)
+    val nestedInputs = inputs.copy(readFailure = null)
     val ordering = compareBy<BlobName> { it.algorithm }.thenComparator { a, b -> compareByteArrays(a.digest.bytes, b.digest.bytes) }
     for (depth in 1..4) {
         val level = next
         next = HashMap()
         for (name in level.keys.sortedWith(ordering)) {
             if (name in nodes) continue
-            val child = readOneFile(remaining, nestedInputs) { checkNotNull(level.getValue(name).source()) }
+            val childCapacity = remaining.copy(
+                labellingUnits = capacity.labellingUnits - setup.budget.spent(LABELLING),
+                cryptographicUnits = capacity.cryptographicUnits - setup.budget.spent(CRYPTOGRAPHIC),
+            )
+            val child = try {
+                setup.admitChild()
+                readOneFile(childCapacity, nestedInputs, setup) { checkNotNull(level.getValue(name).source()) }
+            } catch (stop: BudgetExhausted) {
+                return TypedRead.Stopped(stop.refusal.encode(), NestedStop(name, depth, stop.refusal.stage))
+            } catch (stop: ReadCancelled) {
+                return TypedRead.Stopped(stop.encode(), NestedStop(name, depth, stop.stage))
+            }
             inputs.observeCancellation()
-            if (child.read is TypedRead.Stopped) return child.read
             nodes[name] = child
-            capacities[name] = remaining
+            capacities[name] = childCapacity
             depths[name] = depth
             remaining = child.usage.remaining(remaining)
             if (!child.invalid) child.terms?.let { next.putAll(it.sources); it.sources.clear() }

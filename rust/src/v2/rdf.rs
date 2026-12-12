@@ -23,13 +23,13 @@ use std::{
 
 use super::{
     attachments::{BLOB, CHUNK, PACK, RECIPE, VALUE},
-    frame::{FrameError, COMMIT, PARITY},
+    frame::{FrameError, COMMIT, INDEX, PARITY, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
     reader::{
         Dispatch, ItemKind, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
         ReadStop, WireRead, WireSegment,
     },
     sealing::{SealedOutcome, KEYS, SEALED},
-    HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION, SEALED_REGISTRY,
+    HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION,
 };
 use crate::model::{Quad, Triple3};
 
@@ -301,7 +301,7 @@ impl Projector {
 }
 
 impl WireRead<'_> {
-    /// Compute the whole RDF projection of header-led registry version 1
+    /// Compute the whole RDF projection of header-led registry version 1 to 3
     /// segments with intact wire checks.
     ///
     /// Supports inline and value-backed literals and all four RDF row types.
@@ -347,7 +347,7 @@ impl WireRead<'_> {
 ///
 /// # Errors
 ///
-/// Returns [`ProjectionError`] when a segment's opener is not a registry version `1` opener with
+/// Returns [`ProjectionError`] when a segment's opener is outside registry versions 1 to 3 or lacks
 /// an identifier, or when a segment's item or frame cannot be projected.
 pub(crate) fn project_segments<'w>(
     segments: impl IntoIterator<Item = (usize, &'w WireSegment<'w>)>,
@@ -360,7 +360,8 @@ pub(crate) fn project_segments<'w>(
             return Err(ProjectionError::Opener { segment });
         };
         if opener.identifier.is_none()
-            || !(REGISTRY_VERSION..=SEALED_REGISTRY).contains(&opener.header.registry_version)
+            || !(REGISTRY_VERSION..=STRUCTURAL_REGISTRY_VERSION)
+                .contains(&opener.header.registry_version)
         {
             return Err(ProjectionError::Opener { segment });
         }
@@ -425,7 +426,7 @@ pub(crate) fn project_segments<'w>(
                 CHUNK | BLOB | RECIPE | VALUE | PACK => rebuild
                     .frame(kind, content, payload)
                     .map_err(FrameIssue::from),
-                6 | 12 | COMMIT | 15 | PARITY | KEYS | SEALED => Ok(()),
+                6 | 12 | COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED => Ok(()),
                 kind => Err(FrameIssue::UnsupportedFrameType(kind)),
             };
             if let Some(refused) = refused_at {

@@ -526,6 +526,17 @@ The stages follow the dependencies of the parts. A stage is finished when every 
 10. Sealing (`P8`).
 11. The profiles, each after the parts it depends on.
 12. Conversion from the first generation (`P9`).
+13. Snapshot discovery, projection fidelity, native layouts, evidence and release selection
+    ([P10](P10.md)). Compare a proved witness, an incomplete scan and a complete negative answer.
+14. Structural certification checks, then explicit signature, time and renewal verification
+    ([P11](P11.md)). Keep admission results separate from the archival decision.
+15. Working files, private slots, recovery, invocation and frozen observations
+    ([P12](P12.md)). Compare selection and interruption outcomes before dispatching a guest.
+    Record each operation claim independently.
+
+The [implementation handbook](../GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md) links the stages to
+small demonstrations. The [record forms](../companion/records.md) distinguish evidence from
+an individual case, a registry claim and an operation claim.
 
 A requirement with no vector is a gap of the corpus, and a vector with no requirement is a gap of the text. Both are listed
 and closed before the stage ends.
@@ -562,39 +573,27 @@ segment reuses the units that stand before the recipe.
 The rule stays. A resolution of units across segments is a design of its own, for sealed content above all, and its cost is
 not known. The measurement `M15` is the figure that can open the question; it is not opened without that figure.
 
-### 7.3 Reading by range carries no proof
+### 7.3 Local answers from a sparse read
 
-An answer of a read by range is verified frame by frame. It is local: it is bound to no commitment of the file, and `P7`,
-"Reading by range", states in full what it establishes and what it does not. This generation has no answer that a holder who
-is not trusted cannot falsify.
+[P7 §3.9](P7.md#39-reading-by-range) checks the individual frames used to answer
+a graph or unit request. A sparse answer alone cannot show that a holder supplied all
+relevant frames or that the result represents the visible dataset of the complete file.
+Name the answer as local. For an exclusion based on a segment summary apply P7 §3.9a,
+including the required evidence for coverage. For file-wide acceptance use a whole read
+and the applicable [application policy](GUIDE-applications.md).
 
-The specification is kept as it is. An answer that carries a proof needs a new record, a commitment over the index and the
-places of the frames, and vectors of its own; it is a contract of its own and not a change of the procedure of a read by
-range. A caller that needs an authenticated answer reads the file with the access `whole` and applies its acceptance rule,
-as `GUIDE-applications.md` describes. Interfaces name the answer of a read by range as local.
+### 7.4 Evidence for a query on a snapshot
 
-### 7.4 What a later proposal for an authenticated query binds
+[P10](P10.md) defines a separate query result over a bound projection. Record how
+the manifest, source state, variant and audience were admitted. Establish derivation
+by reconstruction or a matching authority statement and grant. Report commitment and
+freshness separately. Measure the cost of discovery, proof and query under the same
+object version and stated limits.
 
-Adoption decides whether authenticated answers from a holder that is not trusted are a goal of deployment. The decision is
-made before adoption, with the measurements `M8` to `M10`.
-
-If they are not a goal, nothing follows but the interface rules of `GUIDE-applications.md`.
-
-If they are, the work is a proposal under the proposal process of the format, as a registry version of its own and with
-vectors of its own, for a query contract in which the answer carries a proof. The proof binds to one commitment that a
-trusted key signed:
-
-- the index used, so that it is the index of the committed segment and the last one;
-- the `offsets` item, and the place of every frame read, so that each frame stands in the chain of that segment and not in a
-  payload or in another segment;
-- the dictionary used to resolve the rows, the `terms` frames included;
-- a statement of completeness: that no other frame of the committed range holds a row, a unit or a suppression entry for
-  the query;
-- the suppression entries that apply, those of other segments included, or the statement that the answer is before
-  suppression.
-
-The proposal defines what "complete" means for a graph and for a blob. The measurement `M9` is evidence for it, since a
-proof that names every `terms` frame costs at least what reading them costs.
+For a positive existence assertion compare the witness. For a negative assertion or
+an exact count require the completeness evidence for that query. Include a missing deciding
+leaf and a changed binding in comparisons. The [snapshot guide](../companion/snapshots.md)
+links these decisions to the range, shard and query cases.
 
 ### 7.5 Design decisions to examine
 

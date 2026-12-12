@@ -36,7 +36,7 @@ struct Entry {
 
 /// A row after the rules of P3 turned its ids into terms.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Line {
+pub(in crate::v2) struct Line {
     pub(super) kind: RowKind,
     pub(super) a: usize,
     pub(super) b: usize,
@@ -47,7 +47,7 @@ pub(super) struct Line {
 
 /// The terms of a segment and the ids that name them.
 #[derive(Debug, Default)]
-pub(super) struct Dictionary {
+pub(in crate::v2) struct Dictionary {
     terms: Vec<Term>,
     interned: HashMap<Term, usize>,
     entries: Vec<Entry>,
@@ -90,7 +90,7 @@ fn placeholder(digest: &[u8; 32], length: u64) -> String {
 
 impl Dictionary {
     /// The first id that no term of the dictionary has.
-    pub(super) fn next(&self) -> u64 {
+    pub(in crate::v2) fn next(&self) -> u64 {
         self.entries.len() as u64
     }
 
@@ -121,7 +121,7 @@ impl Dictionary {
     }
 
     /// The pool index of the term with id `id`, when it resolved.
-    pub(super) fn resolved_id(&self, id: u64) -> Option<usize> {
+    pub(in crate::v2) fn resolved_id(&self, id: u64) -> Option<usize> {
         self.entry(id).and_then(|entry| entry.resolved)
     }
 
@@ -130,14 +130,14 @@ impl Dictionary {
         self.entry(id).map_or(0, |entry| kind_code(&entry.wire))
     }
 
-    fn invalid_position(&self, id: u64, valid: &[u64]) -> bool {
+    pub(in crate::v2) fn invalid_position(&self, id: u64, valid: &[u64]) -> bool {
         let kind = self.kind_at(id);
         kind != 0 && !valid.contains(&kind)
     }
 
     /// The identity of the term with id `id` for terms written alike: whether it is defined, and the
     /// index of the first term written like it, else the id.
-    pub(super) fn alike(&self, id: u64) -> (bool, u64) {
+    pub(in crate::v2) fn alike(&self, id: u64) -> (bool, u64) {
         self.entry(id)
             .map_or((false, id), |entry| (true, entry.written))
     }
@@ -158,7 +158,7 @@ impl Dictionary {
     }
 
     /// Add the terms of one decoded `terms` frame, in order.
-    pub(super) fn add(&mut self, terms: Vec<WireTerm>) {
+    pub(in crate::v2) fn add(&mut self, terms: Vec<WireTerm>) {
         for wire in terms {
             let id = self.next();
             let resolved = self.resolve(&wire, id).map(|term| self.intern(term));
@@ -283,7 +283,7 @@ impl Dictionary {
 
     /// The line that `row` resolves to over the ids below `next`, or `None` when the rules of P3
     /// drop or hold it (P3, "What happens to a row").
-    pub(super) fn line(&self, row: &SourceRow, next: u64) -> Option<Line> {
+    pub(in crate::v2) fn line(&self, row: &SourceRow, next: u64) -> Option<Line> {
         let mut slots: Vec<(u64, &[u64])> = match row.kind {
             RowKind::Quad | RowKind::Annotation => {
                 vec![(row.a, &[1, 3][..]), (row.b, &[1]), (row.c, &[])]

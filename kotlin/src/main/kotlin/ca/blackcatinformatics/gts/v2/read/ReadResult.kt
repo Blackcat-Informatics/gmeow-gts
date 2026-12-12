@@ -66,7 +66,7 @@ data class ReadRun(
 /** What a [readResult] ended with: the encoded `read_stopped`, or the encoded seven-element `read_result` record. */
 sealed interface ResultOutcome {
     /** The deterministic encoding of the `read_stopped` that ended the read (P7 1.1, 2.2). */
-    class Stopped(val encoding: ByteArray) : ResultOutcome
+    class Stopped @JvmOverloads constructor(val encoding: ByteArray, val child: NestedStop? = null) : ResultOutcome
 
     /** The deterministic encoding of the `read_result` record of a completed read. */
     class Record(val view: WireBytes, val nestedResults: List<NestedResult> = emptyList()) : ResultOutcome {
@@ -131,7 +131,7 @@ fun readResult(raw: WireBytes, capacity: ContentCapacity, declaration: ReadDecla
         )
     return runRead(raw, capacity, inputs) { read ->
         when (read) {
-            is TypedRead.Stopped -> ResultOutcome.Stopped(read.encoding)
+            is TypedRead.Stopped -> ResultOutcome.Stopped(read.encoding, read.child)
             is TypedRead.Completed -> ResultOutcome.Record(CborOut.encodeView(readRecord(declaration, capacity, encodeFile(read.file), read.keys)), read.nestedResults)
             is TypedRead.FirstGeneration -> ResultOutcome.Record(CborOut.encodeView(readRecord(declaration, capacity, firstGenerationFile(read.resultView), read.keys)))
         }
