@@ -39,6 +39,12 @@ profiles of the read.
 
 ## 2. `P1`: framing, identifiers and growth
 
+The [payload-reference cases](../../vectors/v2/P1/payload-reference.json) exercise P1 §3.1a.
+Two identical 128-byte chunks precede a commit and a structural index. The second chunk can
+name ordinary position zero. Compare the decoded records, ordinary identifiers and root.
+The refusal cases isolate lookup, per-occurrence charging and verification. A parity case
+checks original damage separately from the repaired copy.
+
 ### FX-001 A resumption whose `anchor` is the identifier of the frame that the region took
 
 - Input: `H F1 F2 Q0 F3 ...`, with the first byte of `F2` damaged. The damaged region takes the ordinary frame `F2`. Reading
@@ -384,6 +390,11 @@ profiles of the read.
 - Corpus: none is the case; the entry is a measurement.
 
 ## 5. `P5`: commits and proofs
+
+The [segment-summary cases](../../vectors/v2/P5/segment-summary.json) cover a quad with
+predicate `urn:p` and unsigned integer 7. Compare the interval and filter separately,
+then use the recorded keys and tests for P7 §3.9a. The input with the damaged row permits
+neither comparison. The older reader reports an opaque summary and keeps the quad.
 
 In FX-027, `a`, `a'` and `b` are the identifiers of the frames `A`, `A'` and `B` of FX-034. In FX-026 they are those of the frames
 of its own two files.

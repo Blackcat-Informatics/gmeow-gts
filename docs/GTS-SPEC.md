@@ -19,6 +19,11 @@ see [what changes in v2](../DIFFERENCES_IN_v2.md).
 A forward reader skips the recovery scan when deciding a complete lost item requires more than one kept-prefix length
 of subsequent input. This bounds the bytes needed for replay. A whole reader can reread the file. [P1 §6.7](v2/P1.md) · [P7 §3.8](v2/P7.md)
 
+Registry version 3 adds [same-segment payload references](v2/P1.md#31a-same-segment-payload-references)
+and [segment summaries](v2/P5.md#45-segment-summaries). References preserve identity under a fixed opener.
+Filtered scans require both a checked claim and authenticated coverage for exclusion.
+[P7 §3.9](v2/P7.md) limits range targets to graphs and units. [P2 §9b](v2/P2.md) keeps zstd dictionary-free.
+
 Start with P1 for the wire grammar, P7 §5 for the claims an implementation can make and P7-10 for how to compare two
 readers. For RDF interoperability, P3 §10a defines the projection, the information it loses, and the conditions for writing
 it in an RDF syntax. Report a discrepancy with the document version or commit, the part and requirement or section, and,
