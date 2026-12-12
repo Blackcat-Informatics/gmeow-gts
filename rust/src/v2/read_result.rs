@@ -141,7 +141,7 @@ fn optional(value: Option<u64>, out: &mut Vec<u8>) {
 }
 
 /// Append the head of a CBOR item of `major` type with `argument`, in its shortest form.
-fn head(major: u8, argument: u64, out: &mut Vec<u8>) {
+pub(super) fn head(major: u8, argument: u64, out: &mut Vec<u8>) {
     let major = major << 5;
     if let Ok(value) = u8::try_from(argument) {
         if value < 24 {

@@ -127,6 +127,15 @@ sha1 = "0.11"
 # build stays clean; the random-IV nonce comes from `getrandom` below, which is
 # only pulled in on non-wasm targets (the deterministic seal/open paths need no RNG).
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+# AES-256-GCM-SIV (RFC 8452), the sealing cipher of registry version 2 (P8 sections 2 and 6.4).
+aes-gcm-siv = { version = "0.12.1", default-features = false, features = ["aes", "alloc"] }
+# HMAC-SHA-256 and HKDF-SHA-256: the key schedule, the synthetic value and the HPKE key schedule
+# (P8 sections 5, 6.3 and 9.2). Both sit on the same digest 0.11 as sha2.
+hmac = "0.13"
+hkdf = "0.13"
+# X-Wing, the KEM of the key-wrap suite (P8 section 9.1): ML-KEM-768 with X25519 under the
+# SHA3-256 combiner.
+x-wing = "0.1.1"
 oxsdatatypes = { version = "0.2.2", optional = true }
 oxiri = "0.3.1"
 oxilangtag = "0.1.6"

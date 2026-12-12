@@ -17,7 +17,22 @@ use super::{
     Decoder, HeaderError,
 };
 
-/// The byte and item limits that bound one read, and the registry version the reader declares.
+/// How a read obtains its bytes, which selects the steps and the debits it makes (P7 3.7 and 2.2)
+/// and is the `access` of the capacity that its result records.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ReadAccess {
+    /// Every step of P7 3.1 to 3.6 runs.
+    #[default]
+    Whole,
+    /// The steps of the table STEPS BY ACCESS for `forward` run: no labelling runs (R15 and R18 are
+    /// not run, so no tag 3, 4 or 6 is debited), no fold is formed and no `content_digest` is
+    /// given, and a signature that healing gives a new subject is verified again on that subject
+    /// (P7 2.2, 3.7 and 3.8).
+    Forward,
+}
+
+/// The byte, item and labelling limits that bound one read, and the registry version the reader
+/// declares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReadCapacity {
     /// The largest stored payload accepted for one frame, in bytes.
@@ -32,6 +47,17 @@ pub struct ReadCapacity {
     /// depth at 1024 in the wire framing and in each decoded payload (P1 6.3a); an earlier
     /// version applies no bound.
     pub registry_version: u64,
+    /// The access of the read.
+    pub access: ReadAccess,
+    /// The labelling credit of the work budget (P7 section 2.2): each L1 run of a fold of a whole
+    /// read debits it, and only `read_wire_with_inputs` runs the labelling and charges it. The
+    /// wire-level readers and a forward read debit nothing from it.
+    /// The cryptographic credit is an argument of the reading function.
+    pub labelling_units: u64,
+    /// The largest number of labelled lines of one fold or of the labelled set of a file (P3).
+    pub labelled_lines: u64,
+    /// The largest total weight of the labelled lines of one read, in bytes (P3).
+    pub labelled_bytes_per_read: u64,
 }
 
 impl Default for ReadCapacity {
@@ -42,6 +68,10 @@ impl Default for ReadCapacity {
             decoded_bytes_per_read: 1 << 36,
             items_per_read: 1 << 26,
             registry_version: 1,
+            access: ReadAccess::Whole,
+            labelling_units: u64::MAX,
+            labelled_lines: 1 << 26,
+            labelled_bytes_per_read: 1 << 37,
         }
     }
 }
@@ -129,6 +159,15 @@ pub(super) struct PayloadFields<'a> {
     /// The content record of the frame; empty for a frame whose envelope is malformed.
     content: &'a [u8],
     signatures_size: usize,
+}
+
+impl PayloadFields<'_> {
+    /// Check the stored bytes as the payload, whatever the `storage` field holds: the payload
+    /// check of a sealed frame decodes nothing (P8 7.2 step 1).
+    pub(super) fn stored_plain(mut self) -> Self {
+        self.storage = Storage::Plain;
+        self
+    }
 }
 
 impl<'a> From<&Frame<'a>> for PayloadFields<'a> {
@@ -365,6 +404,42 @@ fn check_payload<'a>(
         ),
         (_, failure) => (PayloadState::Verified(decoded), failure),
     }
+}
+
+/// The stored-check bytes of a storage that has none: the inner payload of a sealed record has no
+/// stored check, because the cipher authenticates every byte (P8 6.6).
+const NO_STORED_CHECK: [u8; 16] = [0; 16];
+
+/// The payload check of the inner payload of a sealed record (P8 7.2 step 9, P1 5.4 steps 3 to 7):
+/// `stored` is decoded by `codec`, or taken as the decoded payload when `codec` is `None`, and the
+/// decoded length and the payload digest are checked. Steps 1 and 2 of that check, the size limits,
+/// are the caller's.
+pub(super) fn check_inner<'a>(
+    codec: Option<u64>,
+    stored: &'a [u8],
+    decoded_length: u64,
+    digest: &'a [u8; 32],
+) -> PayloadState<'a> {
+    let storage = match codec {
+        None => Storage::Plain,
+        Some(codec) => Storage::Compressed {
+            codec,
+            stored_check: &NO_STORED_CHECK,
+        },
+    };
+    let fields = PayloadFields {
+        cbor_type: None,
+        storage,
+        stored,
+        decoded_length,
+        digest,
+        content_size: 0,
+        content: &[],
+        signatures_size: 0,
+    };
+    // INVARIANT: no CBOR type is named, so no nesting bound or typed grammar applies; the registry
+    // arguments are never read.
+    check_payload(&fields, false, 0, 0).0
 }
 
 fn zstd_header(size: u64) -> Vec<u8> {
