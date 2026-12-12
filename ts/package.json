@@ -48,7 +48,7 @@
     "@noble/hashes": "^2.4.0",
     "@noble/post-quantum": "0.7.1",
     "blake3": "^2.1.7",
-    "cbor": "^10.0.3",
+    "cbor": "^11.0.1",
     "fzstd": "^0.1.1"
   },
   "devDependencies": {

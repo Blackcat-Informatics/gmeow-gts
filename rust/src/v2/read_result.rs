@@ -70,7 +70,7 @@ fn records(findings: &[ParityFinding]) -> Result<Vec<Vec<u8>>, ReadResultError> 
 }
 
 /// The step of the read that produces a finding (P7 section 1.4).
-fn step(code: ParityCode) -> u8 {
+pub(super) fn step(code: ParityCode) -> u8 {
     match code {
         ParityCode::ExceedsCapacity => 7,
         ParityCode::ParityDamaged
@@ -83,7 +83,7 @@ fn step(code: ParityCode) -> u8 {
 }
 
 /// The seven-field record of one finding; the subject is always absent for a parity finding.
-fn encode(finding: &ParityFinding) -> Result<Vec<u8>, ReadResultError> {
+pub(super) fn encode(finding: &ParityFinding) -> Result<Vec<u8>, ReadResultError> {
     let number = |value: Option<usize>| {
         value
             .map(|value| {
