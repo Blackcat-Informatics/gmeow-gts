@@ -86,7 +86,8 @@ export function zstdFrameProblem(data: Uint8Array): string | null {
         }
         for (;;) {
             if (pos + 3 > n) return TRUNCATED;
-            const header = data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16);
+            const header =
+                data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16);
             const blockType = (header >> 1) & 3;
             const size = header >> 3;
             if (blockType === 3 || size > ZSTD_MAX_BLOCK) {

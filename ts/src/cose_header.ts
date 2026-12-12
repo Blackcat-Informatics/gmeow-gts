@@ -28,7 +28,8 @@ function scanHead(buf: Uint8Array, pos: number): Head | null {
     const width = 1 << (info - 24);
     if (buf.length - pos - 1 < width) return null;
     let arg = 0n;
-    for (let i = 0; i < width; i++) arg = (arg << 8n) | BigInt(buf[pos + 1 + i]);
+    for (let i = 0; i < width; i++)
+        arg = (arg << 8n) | BigInt(buf[pos + 1 + i]);
     const minimum = [24n, 1n << 8n, 1n << 16n, 1n << 32n][info - 24];
     if (arg < minimum) return null;
     return { major, info, arg, next: pos + 1 + width };

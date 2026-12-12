@@ -40,7 +40,11 @@ function stripArmor(text: string): Uint8Array {
     for (let i = 0; i < lines.length; i++) {
         if (start === -1 && lines[i].startsWith("-----BEGIN PGP")) {
             start = i;
-        } else if (start !== -1 && i > start && lines[i].startsWith("-----END PGP")) {
+        } else if (
+            start !== -1 &&
+            i > start &&
+            lines[i].startsWith("-----END PGP")
+        ) {
             end = i;
             break;
         }
@@ -71,7 +75,8 @@ function stripArmor(text: string): Uint8Array {
 
 /** Read an OpenPGP multi-precision integer; returns `[bytes, nextOffset]`. */
 function readMPI(data: Uint8Array, offset: number): [Uint8Array, number] {
-    if (offset + 2 > data.length) throw new OpenPGPError("truncated MPI length");
+    if (offset + 2 > data.length)
+        throw new OpenPGPError("truncated MPI length");
     const bits = (data[offset] << 8) | data[offset + 1];
     const length = Math.ceil(bits / 8);
     const end = offset + 2 + length;
@@ -85,10 +90,15 @@ interface Packet {
 }
 
 /** Parse one OpenPGP packet; returns `[tag, body, nextOffset]`. */
-function nextPacket(data: Uint8Array, offset: number): [number, Uint8Array, number] {
-    if (offset >= data.length) throw new OpenPGPError("truncated packet header");
+function nextPacket(
+    data: Uint8Array,
+    offset: number,
+): [number, Uint8Array, number] {
+    if (offset >= data.length)
+        throw new OpenPGPError("truncated packet header");
     const header = data[offset];
-    if ((header & 0x80) === 0) throw new OpenPGPError("invalid packet tag octet");
+    if ((header & 0x80) === 0)
+        throw new OpenPGPError("invalid packet tag octet");
 
     let tag: number;
     let length: number;
@@ -146,7 +156,9 @@ function nextPacket(data: Uint8Array, offset: number): [number, Uint8Array, numb
                 0;
             offset += 4;
         } else {
-            throw new OpenPGPError("indeterminate-length packets are not supported");
+            throw new OpenPGPError(
+                "indeterminate-length packets are not supported",
+            );
         }
     }
 
@@ -184,7 +196,8 @@ function parseEd25519PublicMaterial(body: Uint8Array): [Uint8Array, number] {
         throw new OpenPGPError(`unsupported public-key algorithm ${body[5]}`);
 
     let offset = 6;
-    if (offset >= body.length) throw new OpenPGPError("truncated public-key packet");
+    if (offset >= body.length)
+        throw new OpenPGPError("truncated public-key packet");
     const oidLen = body[offset];
     offset += 1;
     if (offset + oidLen > body.length) throw new OpenPGPError("truncated OID");
@@ -198,7 +211,9 @@ function parseEd25519PublicMaterial(body: Uint8Array): [Uint8Array, number] {
     // a bare 32-byte MPI is also valid when the high bit is clear.
     if (mpi.length === 33) return [mpi.subarray(1), end];
     if (mpi.length === 32) return [mpi.slice(), end];
-    throw new OpenPGPError(`unexpected Ed25519 public MPI length ${mpi.length}`);
+    throw new OpenPGPError(
+        `unexpected Ed25519 public MPI length ${mpi.length}`,
+    );
 }
 
 /**
