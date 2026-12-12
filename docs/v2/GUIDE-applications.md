@@ -9,6 +9,9 @@ own. It says what an application checks before it relies on a file, how the part
 the format serves, and how an interface names what a result establishes. It cites the normative documents by part and
 section title.
 
+See the [worked examples](../companion/examples.md) for sample inputs and the
+[shipment exercise](../companion/state.md) for an encrypted update, recovery and validation.
+
 ## 1. Terms
 
 "The application" is the program or person that decides to rely on a file. "The result" is the `read_result` of `P7`,
@@ -683,7 +686,9 @@ each verified on their own and that its rows are the rows those frames give over
 frames belong to the chain of one segment, that the rows are all the rows, that a row is absent, that a row is not hidden by a
 `suppress` frame elsewhere, or that any frame is signed (`P7`, "Reading by range", WHAT AN ANSWER ESTABLISHES, AND WHAT IT DOES
 NOT). A holder that builds a false `offsets` item can make a reader return rows that no read of the whole file gives. A read
-by range opens no sealed frame. A caller that needs more reads the file whole.
+by range opens no sealed frame. Use a whole read for file-wide checks. For a query over a selected projection use
+the separate [P10 evidence procedure](P10.md#7-compound-query-evidence). The [snapshot guide](../companion/snapshots.md)
+distinguishes the two operations.
 
 Interface naming. An interface keeps this boundary visible:
 

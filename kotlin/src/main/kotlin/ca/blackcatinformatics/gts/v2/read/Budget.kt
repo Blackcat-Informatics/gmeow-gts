@@ -73,7 +73,7 @@ class BudgetExhausted(val refusal: BudgetRefusal) :
     RuntimeException("work budget exhausted: ${resourceName(refusal.resource)} credit at stage ${refusal.stage}")
 
 /** The caller's signal was observed at an observation point. */
-class ReadCancelled : RuntimeException("read cancelled") {
+class ReadCancelled(val stage: Int? = null) : RuntimeException("read cancelled") {
     fun encode(): ByteArray = CANCELLED_ENCODING
 }
 
@@ -102,12 +102,16 @@ class WorkBudget(
     val credits: List<ULong> = listOf(labellingUnits, cryptographicUnits)
     private val remaining = arrayOf(labellingUnits, cryptographicUnits)
     val ledger: MutableList<Debit>? = if (record) ArrayList() else null
+    /** Captures only the paid key schedule, including zero-cost ordering observations. */
+    internal var admissionDebits: MutableList<ULong>? = null
 
     fun spent(resource: Int): ULong = credits[resource] - remaining[resource]
 
     /** Observes the caller's signal at a stage boundary. */
-    fun boundary() {
-        if (cancelled?.invoke() == true) throw ReadCancelled()
+    fun boundary() = boundary(null)
+
+    internal fun boundary(stage: Int?) {
+        if (cancelled?.invoke() == true) throw ReadCancelled(stage)
     }
 
     /** Debits `units` of one credit before the operation that they measure. */
@@ -122,10 +126,11 @@ class WorkBudget(
     }
 
     internal fun debitUnsigned(resource: Int, stage: Int, item: String, units: ULong, overflow: Boolean = false) {
-        boundary()
         val tag = if (resource == LABELLING) relabel[stage] ?: stage else stage
+        boundary(tag)
         if (overflow || units > remaining[resource]) throw BudgetExhausted(BudgetRefusal(resource, tag))
         remaining[resource] -= units
+        admissionDebits?.add(units)
         if (ledger != null && units != 0uL) ledger.add(Debit(resource, tag, item, units))
     }
 
