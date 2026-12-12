@@ -300,9 +300,9 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 			}
 		}
 		return
-	case kind == statePageType && min(registry, b.registry) >= 3:
+	case (kind == statePageType || kind == executableType) && min(registry, b.registry) >= 3:
 		if hasDecoded && !r.stopped {
-			reason := checkStatePage(f.Content, f.DecodedLength, registry > b.registry)
+			reason := checkP12Frame(kind, f.Content, decoded, registry > b.registry)
 			switch {
 			case reason == UnregisteredValue && registry > b.registry:
 				note(OpaqueUnknownFrameType)

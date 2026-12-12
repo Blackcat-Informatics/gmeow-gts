@@ -209,7 +209,7 @@ func frameTypeSince(code uint64) uint64 {
 	switch code {
 	case 17, 18:
 		return 2
-	case 19, 20, 21, 22, statePageType, 24:
+	case 19, 20, 21, 22, statePageType, executableType:
 		return 3
 	}
 	return 0

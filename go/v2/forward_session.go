@@ -406,7 +406,7 @@ func (r *ForwardReader) release(item Item, atLimit bool, batch *forwardBatch) er
 		if f.Type == parityType {
 			return fmt.Errorf("%w: forward parity checks at byte %d", errors.ErrUnsupported, item.Offset)
 		}
-		if frameTypeSince(f.Type) == 3 && f.Type != statePageType && min(r.segmentRegistry(), r.segment.decisions.content.crypto.payloads.capacity.RegistryVersion) >= 3 {
+		if frameTypeSince(f.Type) == 3 && f.Type != statePageType && f.Type != executableType && min(r.segmentRegistry(), r.segment.decisions.content.crypto.payloads.capacity.RegistryVersion) >= 3 {
 			return fmt.Errorf("%w: forward frame type %d at byte %d", errors.ErrUnsupported, f.Type, item.Offset)
 		}
 	}

@@ -289,7 +289,7 @@ func (v *frozenView) collect(file FileResult, b *resultBuild) ([]frozenCarrier, 
 		}
 		if i == 0 && last >= 0 {
 			releaseOK = s.Items[last].Frame.EffectiveID != nil && *s.Items[last].Frame.EffectiveID == v.req.Subject.Release
-			v.releaseBindings(b.content.segments[i], last)
+			v.releaseBindings(b.content.segments[i], last, nil)
 		}
 		for _, r := range seg.Frames {
 			if err := frozenReadStop(r.Findings); err != nil {
@@ -389,7 +389,7 @@ func (v *frozenView) verify(file FileResult, b *resultBuild) error {
 	return nil
 }
 
-func (v *frozenView) releaseBindings(c *segmentContent, last int) {
+func (v *frozenView) releaseBindings(c *segmentContent, last int, frame func(string, Digest, int)) {
 	if c == nil {
 		v.block("invalid")
 		return
@@ -414,11 +414,19 @@ func (v *frozenView) releaseBindings(c *segmentContent, last int) {
 				return
 			}
 			b := e.binding
-			if e.suppression || len(b.term) != 1 || b.term[0].kind != leafTerm || b.referent.kind != referentBlob || b.referent.algorithm != 1 {
+			if e.suppression || len(b.term) != 1 || b.term[0].kind != leafTerm {
 				v.block("unsupported")
 				continue
 			}
 			iri := iris[b.term[0].id]
+			if b.referent.kind == referentFrame && frame != nil {
+				frame(iri, b.referent.digest, f.location.position)
+				continue
+			}
+			if b.referent.kind != referentBlob || b.referent.algorithm != 1 {
+				v.block("unsupported")
+				continue
+			}
 			if prior, ok := v.bindings[iri]; len(iri) > 4096 || iri == "" || ok && prior != b.referent.digest {
 				v.block("invalid")
 				continue

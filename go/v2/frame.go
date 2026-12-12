@@ -190,6 +190,14 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 		f.signaturesTyped = false
 		f.records = nil
 	}
+	if f.Type == executableType && min(segment, reader) >= 3 {
+		if r.critical == "" && f.Critical {
+			r.critical = ForbiddenCombination
+		}
+		if r.transparent == "" && f.Transparent {
+			r.transparent = ForbiddenCombination
+		}
+	}
 	if f.Type == statePageType && min(segment, reader) >= 3 {
 		if r.critical == "" && f.Critical {
 			r.critical = ForbiddenCombination

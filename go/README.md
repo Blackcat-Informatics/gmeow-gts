@@ -61,8 +61,8 @@ reports completed debits, including work before the stop.
 
 The forward interface accepts registry declarations 1 through 3. It returns
 an error matching `errors.ErrUnsupported` for higher declarations, unsupported
-profile claims, registry 3 frame types other than state pages when held by
-reader and segment, and the first observation that requires parity adjudication
+profile claims, registry 3 frame types other than state pages and executables
+when held by reader and segment, and the first observation that requires parity adjudication
 (R8) or its tail finding (R10). Earlier handovers remain available. A header
 profile receives `profile_not_checked`. Forward stream-profile checks (R21)
 and registry 3 snapshot-locator checks remain open.
@@ -78,6 +78,24 @@ signing. A hedged-signing failure never falls back to deterministic signing. The
 hedging randomness comes from the Go runtime's CSPRNG; if the operating system's
 randomness fails, the process terminates irrecoverably and no error is returned to
 the caller (P6-30). A frame whose signing fails is not written.
+
+## Operation inventory
+
+Use `v2.InspectOperation` with an independently admitted release identifier,
+an exact operation IRI, `DefaultReadCapacity()` with `RegistryVersion` set
+to 3, and `DefaultFrozenLimits()`. Supply one clear segment ending in that
+commit, with direct P4 blobs and P3 bindings. Inspect the returned descriptor
+identifier, declared runtime, ABI, parameters, grants and limits. Check
+`Available` on each asset separately. Missing code and unfamiliar runtimes
+remain inspectable. The inspector never loads a VM, parses a guest program,
+authorizes an invocation or checks the state schema for execution.
+
+The `go-inspect-direct-1` meter charges input bytes before the independent
+P7 read. In frame order it charges decoded descriptor bytes before parsing,
+and decoded blob bytes, hash input and one P4 derivation before naming each
+blob. It then charges each binding and the code, definition, schema and
+layout references in order. A refused charge returns only meter data and
+the error.
 
 ## Working state
 
