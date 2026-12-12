@@ -11,7 +11,11 @@ use super::{
     frames::{KEYS_TYPE, SEALED_TYPE},
     Proc,
 };
-use crate::v2::{frame::PARITY, range::decode_claim, Decoder, HeaderError};
+use crate::v2::{
+    frame::{last_frame_type, STRUCTURAL_INDEX},
+    range::decode_claim,
+    Decoder, HeaderError,
+};
 
 /// The length of a span of the stream (P5, "The stream and the spans").
 const SPAN_LENGTH: u64 = 4_194_304;
@@ -161,14 +165,18 @@ fn ranges_hold(ranges: &[DirectoryRange]) -> bool {
 
 /// A frame type that an index of a segment of registry version `registry` can name.
 fn frame_type(cursor: &mut Decoder<'_>, registry: u64) -> Result<u64, HeaderError> {
-    cursor.code(if registry > 1 { SEALED_TYPE } else { PARITY })
+    cursor.code(last_frame_type(registry))
 }
 
 /// The index payload in the grammar of P5, "The `index` frame", with its claims.
-fn parse_claims(payload: &[u8], registry: u64) -> Result<IndexClaims, HeaderError> {
+fn parse_claims(
+    payload: &[u8],
+    registry: u64,
+    structural: bool,
+) -> Result<IndexClaims, HeaderError> {
     let mut cursor = Decoder::new(payload, 0);
     let mut claims = IndexClaims::default();
-    cursor.record(6)?;
+    cursor.record(if structural { 4 } else { 6 })?;
     for _ in 0..cursor.list_len()? {
         cursor.record(2)?;
         let kind = frame_type(&mut cursor, registry)?;
@@ -189,17 +197,21 @@ fn parse_claims(payload: &[u8], registry: u64) -> Result<IndexClaims, HeaderErro
         }
         claims.directory.push(DirectoryEntry { named, ranges });
     }
-    cursor.record(4)?;
-    for _ in 0..3 {
-        cursor.uint()?;
-    }
-    for _ in 0..cursor.list_len()? {
-        cursor.record(2)?;
-        cursor.uint()?;
-        cursor.uint()?;
+    if !structural {
+        cursor.record(4)?;
+        for _ in 0..3 {
+            cursor.uint()?;
+        }
+        for _ in 0..cursor.list_len()? {
+            cursor.record(2)?;
+            cursor.uint()?;
+            cursor.uint()?;
+        }
     }
     cursor.fixed::<32>()?;
-    cursor.option(Decoder::fixed::<32>)?;
+    if !structural {
+        cursor.option(Decoder::fixed::<32>)?;
+    }
     for _ in 0..cursor.list_len()? {
         cursor.record(3)?;
         claims.members.push(MemberClaim {
@@ -238,8 +250,12 @@ impl Proc<'_, '_> {
         let verified = self.verify_frame(&frame, &predecessor)?;
         let payload = Fault::Stop(RangeReason::Payload);
         let (frame_count, _) = decode_claim(&verified.content).map_err(|_| payload)?;
-        let mut claims =
-            parse_claims(&verified.decoded, self.opener_registry).map_err(|_| payload)?;
+        let mut claims = parse_claims(
+            &verified.decoded,
+            self.opener_registry,
+            verified.frame_type == STRUCTURAL_INDEX,
+        )
+        .map_err(|_| payload)?;
         claims.frame_count = frame_count;
         if let Some(scope) = &mut self.scope {
             scope.frame_count = Some(frame_count);

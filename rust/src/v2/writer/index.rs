@@ -181,17 +181,9 @@ impl IndexPrefix {
     }
 
     fn payload(self, fold: IndexFold, root: Digest) -> Value {
-        let predicates = self
+        let statistics = self
             .0
-            .predicates
-            .iter()
-            .map(|(&id, &rows)| integers([id, rows]));
-        let statistics = record([
-            Value::from(fold.lines),
-            Value::from(fold.records),
-            Value::from(fold.blank_nodes),
-            Value::Array(predicates.collect()),
-        ]);
+            .statistics(fold.lines, fold.records, fold.blank_nodes);
         let content_digest = fold.content_digest.map_or_else(
             || integers([1]),
             |bytes| record([Value::from(2), digest(bytes)]),

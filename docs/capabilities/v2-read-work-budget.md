@@ -57,6 +57,8 @@ Offer the trusted identifiers, held keys and sealing input as `KeyInputs` to `gm
 
 ## Examples
 
+For a file with one quad and one blank subject, a whole read needs 55 labelling units for the segment and 55 for the file. At zero credit, forward access completes with both digests absent. The same credit stops a whole read at stage 3.
+
 The worked example of the cryptographic credit spends 840 units: 644 for the key inputs, 38 and 22 for the resolution and opening of its sealed pack, and 68 for each of its two signatures.
 
 ## Constraints

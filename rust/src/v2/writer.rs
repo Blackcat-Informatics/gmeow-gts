@@ -91,6 +91,9 @@ pub struct SegmentWriter {
 impl SegmentWriter {
     /// Encode a header and use its identifier as the initial head and leaf.
     ///
+    /// Choose the minimum registry version for the segment as in [`encode_header`].
+    /// A call to [`Self::append_structural_index`] requires version 3 from the start.
+    ///
     /// # Errors
     ///
     /// Returns [`HeaderWriteError`] when `header` cannot be encoded.

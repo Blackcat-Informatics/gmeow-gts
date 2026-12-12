@@ -235,6 +235,16 @@ fn read_case(
         }
         Err(error) => panic!("{name}: the case reads at its recorded registry version: {error}"),
     };
+    if access == ReadAccess::Forward {
+        assert!(
+            read.file_fold.is_none(),
+            "{name}: forward access labels no file"
+        );
+        assert!(
+            read.segments.iter().all(|segment| segment.fold.is_none()),
+            "{name}: forward access labels no segment"
+        );
+    }
     check_sealed_outcomes(name, case, &read);
     let result = match case["read_result"].as_str() {
         Some(recorded) => encode_read_result(
@@ -620,41 +630,34 @@ fn a_one_quad_read_stops_at_the_labelling_debit_the_credit_cannot_cover() {
     check_vectors(&["P7/read__budget__one-quad".to_owned()], Known::default());
 }
 
-/// The cases of the structural index vectors of P5, read at the registry version that each
-/// recording claims. The encoder of the read result gives no result for a segment that has a
-/// closing index, so none of them is compared by `read_result`; the wire-level claims of each are
-/// decided by the tests of the wire reader.
-const STRUCTURAL_INDEX_OUTCOMES: &[(&str, &[&str])] = &[(
-    "the read result of a segment with findings is not decided yet",
-    &[
-        "P5/structural-index-claims-false#head",
-        "P5/structural-index-claims-false#range-root",
-        "P5/structural-index-claims-false#type-runs",
-        "P5/structural-index-claims-hold#holds",
-        "P5/structural-index-statistics-malformed#malformed",
-        "P5/structural-index-unread-by-version-2#version-2",
-    ],
-)];
-
-/// INVARIANT: each case of the four structural index vectors of P5 is read at the registry version
-/// that its recording claims (P5 4.1a, P2-57), and the cases whose `read_result` the engine does
-/// not decide yet are exactly the ones named above, so a case that becomes decided must leave the
-/// list and be compared byte for byte.
+/// INVARIANT: every structural index case is checked at its recorded registry version,
+/// including false claims, a malformed payload and an unknown frame type. A claim that
+/// disagrees reports its P5 reason exactly once.
 #[test]
-fn every_structural_index_vector_reads_at_its_recorded_version_or_is_a_named_gap() {
-    let names: Vec<String> = vector_names("P5", "structural-index-");
+fn every_structural_index_vector_reads_at_its_recorded_version() {
+    let mut names: Vec<String> = vector_names("P5", "structural-index-");
     assert_eq!(
         names.len(),
         4,
         "the four structural index vectors: {names:?}"
     );
-    check_vectors(
-        &names,
-        Known {
-            outcomes: STRUCTURAL_INDEX_OUTCOMES,
-            ..Known::default()
-        },
-    );
+    names.push("P5/index-each-claim".to_owned());
+    check_vectors(&names, Known::default());
+    let name = "P7/idx-structural-index";
+    let vector = corpus(name);
+    let mut compared = 0;
+    for case in vector["cases"].as_array().unwrap() {
+        if case["capacity"]["access"] == "whole" {
+            let read = read_case(name, case, None, ReadAccess::Whole);
+            assert_eq!(read.stopped, None);
+            assert_eq!(
+                read.result.unwrap(),
+                bytes(case["read_result"].as_str().unwrap())
+            );
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 2);
 }
 
 /// INVARIANT: every labelling vector of P3 (its guaranteed, limit, size, weight and lowering
@@ -888,8 +891,6 @@ const FORWARD_UNDECIDED: &[(&str, &[&str])] = &[
             "P1/resync-past-displaced-join#forward",
             "P3/broken-link-commit-doubt-stays#forward",
             "P3/broken-link-forward-held#forward",
-            "P7/idx-structural-index#forward-index",
-            "P7/idx-structural-index#forward-structural",
             "P7/read__three-accesses-after-region#forward",
             "P7/resync-stream-end-declared#",
             "P7/resync-stream-prefix-bound#",
@@ -917,7 +918,6 @@ const FORWARD_UNDECIDED: &[(&str, &[&str])] = &[
             "P7/stream-open-name#",
             "P7/stream-open-referent#",
             "P7/stream-parity#parity-damaged-shard",
-            "P7/stream-parity#parity-span-short",
             "P7/stream-parity#parity-unexplained",
             "P7/stream-parity-late-transparency#ordinary",
             "P7/stream-parity-late-transparency#transparent",
@@ -984,10 +984,7 @@ const FORWARD_UNDECIDED: &[(&str, &[&str])] = &[
     ),
     (
         "the read result of a segment with findings is not decided yet",
-        &[
-            "P7/stream-field-offsets#wrong-length",
-            "P7/stream-field-tail#",
-        ],
+        &["P7/stream-field-tail#"],
     ),
     (
         "the read result of an input that ABSENT.md lists is not decided yet",

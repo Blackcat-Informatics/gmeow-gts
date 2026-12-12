@@ -10,7 +10,8 @@ use gmeow_gts::v2::{
     decode_header,
     frame::decode_frame,
     reader::{
-        read_wire, ClosingFinding, IndexOutcome, IndexWireClaims, PayloadState, ReadCapacity,
+        read_wire, ClosingFinding, IndexOutcome, IndexWireClaims, LinkState, PayloadState,
+        ReadCapacity,
     },
     writer::{Blob, IndexFold, IndexWriteError, SegmentWriteError, SegmentWriter},
     Header, MalformedReason,
@@ -360,4 +361,73 @@ fn a_version_1_writer_refuses_a_structural_index() {
         Err(SegmentWriteError::RegistryVersion { required: 3 })
     );
     assert_eq!((writer.as_bytes().len(), *writer.head()), (len, head));
+}
+
+/// Changing only the opener breaks the first link while preserving its stored identifier,
+/// payload and the next frame's link. The broken frame is opaque under P7 section 1.3.
+#[test]
+fn a_broken_row_or_pack_leaves_only_its_own_index_claim_unverified() {
+    let header = Header {
+        registry_version: 3,
+        ..Header::default()
+    };
+    for (kind, file) in [
+        (2, "P5/index-intact.bin"),
+        (13, "P4/canon-regions-shared.bin"),
+    ] {
+        let raw = vector(file);
+        let read = read_wire(&raw, ReadCapacity::default());
+        let source = read.segments[0]
+            .frames
+            .iter()
+            .find(|frame| frame.frame_type == Some(kind))
+            .unwrap();
+        let PayloadState::Verified(payload) = &source.payload.state else {
+            panic!("a verified frame")
+        };
+        for structural in [false, true] {
+            let mut writer = SegmentWriter::new(header).unwrap();
+            let start = writer.as_bytes().len();
+            let stored = writer
+                .append(kind, source.envelope.as_ref().unwrap().content, payload)
+                .unwrap();
+            if structural {
+                writer.append_structural_index().unwrap();
+            } else {
+                writer.append_index(IndexFold::default()).unwrap();
+            }
+            let mut changed = SegmentWriter::new(Header {
+                profile: Some(1),
+                ..header
+            })
+            .unwrap()
+            .into_bytes();
+            changed.extend_from_slice(&writer.as_bytes()[start..]);
+            let read = read_wire(
+                &changed,
+                ReadCapacity {
+                    registry_version: 3,
+                    ..ReadCapacity::default()
+                },
+            );
+            let segment = &read.segments[0];
+            let [covered, index] = &segment.frames[..] else {
+                panic!("the covered frame and its index")
+            };
+            assert_eq!(covered.link.state, LinkState::Broken);
+            assert_eq!(covered.link.effective_identifier, Some(stored));
+            assert!(matches!(covered.payload.state, PayloadState::Verified(_)));
+            assert_eq!(index.link.state, LinkState::Linked);
+            assert_eq!(
+                segment.indexes[0].outcome,
+                IndexOutcome::Checked(IndexWireClaims {
+                    head_matches: true,
+                    root_matches: false,
+                    type_runs_match: true,
+                    graph_directory_matches: (kind != 2).then_some(true),
+                    pack_members_match: (kind != 13).then_some(true),
+                })
+            );
+        }
+    }
 }

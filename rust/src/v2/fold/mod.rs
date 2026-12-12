@@ -19,6 +19,7 @@ mod terms;
 
 use crate::v2::{
     budget::{LabellingStage, ReadStopped, WorkBudget},
+    frame::STRUCTURAL_INDEX,
     labelling::{label_metered, Input, Labelling, LabellingError, LabellingRefusal, WidthQuantity},
     rdf::{project_segments, FrameIssue, ProjectionError, RdfProjection},
     reader::{Dispatch, ReadCapacity, WireRead, WireSegment},
@@ -43,9 +44,8 @@ impl From<ReadStopped> for FoldFailure {
     }
 }
 
-/// The frame types that the fold reads: the terms (1), the rows (2 to 5), and the commit, index and
-/// parity frames, which the fold does not read.
-const FOLDED_FRAME_TYPES: [u64; 10] = [1, 2, 3, 4, 5, 14, 15, 16, 17, 18];
+/// Terms, rows, chunks, commits, either index, parity, keys and sealed frames.
+const FOLDED_FRAME_TYPES: [u64; 12] = [1, 2, 3, 4, 5, 8, 14, 15, 16, 17, 18, STRUCTURAL_INDEX];
 
 /// The reason a fold's labelled set is refused (P3, the refusals of the labelled set). A refused
 /// fold is not labelled and debits no labelling charge.

@@ -40,6 +40,7 @@ use index::IndexClaims;
 use super::{
     decode_header,
     file_result::ResultCapacity,
+    frame::is_closing_index,
     framing::{item_end, read_head},
     resync::decode_resync,
 };
@@ -186,6 +187,9 @@ impl Proc<'_, '_> {
         let walked = self.read_index_item()?;
         self.read_offsets(&walked)?;
         self.read_header()?;
+        if !is_closing_index(Some(self.index_frame.kind), self.opener_registry) {
+            return Err(Fault::Stop(RangeReason::IndexItem));
+        }
         self.scope = Some(AnswerScope {
             header_offset: self.header,
             index_offset: self.index_at,
@@ -237,7 +241,7 @@ impl Proc<'_, '_> {
         let index_fail = Fault::Stop(RangeReason::IndexItem);
         let map = |fault: Fault| Fault::Stop(fault.reason(RangeReason::IndexItem));
         let hooks = Hooks {
-            kind: TypeCheck::Index,
+            kind: TypeCheck::Index(self.registry),
             content_limit: true,
         };
         let mut frame = match self

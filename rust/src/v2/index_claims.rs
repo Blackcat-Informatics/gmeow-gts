@@ -92,6 +92,20 @@ impl CoveredClaims {
         )
     }
 
+    /// P5 counts accepted quad rows by predicate before combining duplicate lines.
+    pub(super) fn statistics(&self, lines: u64, records: u64, blank_nodes: u64) -> Value {
+        let predicates = self
+            .predicates
+            .iter()
+            .map(|(&id, &rows)| integers([id, rows]));
+        record([
+            Value::from(lines),
+            Value::from(records),
+            Value::from(blank_nodes),
+            Value::Array(predicates.collect()),
+        ])
+    }
+
     pub(super) fn graph_directory(&self) -> Value {
         Value::Array(
             self.graphs

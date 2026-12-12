@@ -488,8 +488,11 @@ fn option(value: Option<Value>) -> Value {
     })
 }
 
-/// Encode a registry version 1 or 3 header for a segment writer. A segment that holds a
-/// `structural_index` frame declares version 3 (P2-15).
+/// Encode a registry version 1 or 3 header for a segment writer.
+///
+/// Choose the smallest version that covers the planned segment (P2-15). Supply version 3
+/// for a structural index or an elected reference store. An ordinary index alone needs
+/// only version 1. The header is part of the hash chain before any frames are written.
 ///
 /// Supply the lineage of the preceding segment and any canonical claim from
 /// the writer's segment construction.

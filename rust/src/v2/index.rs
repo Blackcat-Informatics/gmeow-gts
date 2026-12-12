@@ -333,7 +333,8 @@ impl IndexPrefix {
     /// unreadable (P5 4.3). A frame that the fold does not reach, because a frame before it or it
     /// itself stopped the fold, has not the fold state `folded`.
     fn cover(&mut self, frame: &WireFrame<'_>) {
-        let readable = !self.registry.stopped
+        let readable = frame.link.state != LinkState::Broken
+            && !self.registry.stopped
             && match (&frame.frame_type, &frame.envelope, &frame.payload.state) {
                 (Some(kind), Ok(envelope), PayloadState::Verified(payload)) => {
                     self.claims.add(*kind, envelope.content, payload).is_ok()
@@ -378,10 +379,12 @@ mod tests {
     /// A structural index payload with one type run of `run_type` and one directory range of
     /// `range_type`, whose range root has `root_length` bytes.
     fn payload(run_type: u8, range_type: u8, root_length: usize) -> Vec<u8> {
-        let mut bytes = vec![0x84, 0x81, 0x82, run_type, 0x01];
-        bytes.extend([
-            0x81, 0x82, 0x81, 0x01, 0x81, 0x84, range_type, 0x00, 0x00, 0x00,
-        ]);
+        let mut bytes = vec![0x84, 0x81, 0x82];
+        bytes.extend(crate::wire::encode(&ciborium::Value::from(run_type)));
+        bytes.push(0x01);
+        bytes.extend([0x81, 0x82, 0x81, 0x01, 0x81, 0x84]);
+        bytes.extend(crate::wire::encode(&ciborium::Value::from(range_type)));
+        bytes.extend([0x00, 0x00, 0x00]);
         bytes.extend([0x58, u8::try_from(root_length).unwrap()]);
         bytes.extend(vec![0; root_length]);
         bytes.push(0x80);
@@ -390,7 +393,9 @@ mod tests {
 
     /// An index payload with one type run of `run_type` and a range root of 32 bytes.
     fn index_payload(run_type: u8) -> Vec<u8> {
-        let mut bytes = vec![0x86, 0x81, 0x82, run_type, 0x01, 0x80, 0x84, 0, 0, 0, 0x80];
+        let mut bytes = vec![0x86, 0x81, 0x82];
+        bytes.extend(crate::wire::encode(&ciborium::Value::from(run_type)));
+        bytes.extend([0x01, 0x80, 0x84, 0, 0, 0, 0x80]);
         bytes.extend([0x58, 0x20]);
         bytes.extend([0; 32]);
         bytes.extend([0x81, 0x01, 0x80]);
@@ -419,11 +424,11 @@ mod tests {
 
     /// INVARIANT: a reader judges every frame type code of a segment, in a type run and in a
     /// directory range alike, against the last type of the registry version it holds for the
-    /// segment (P2-57): 16 at version 1, 18 at version 2, 21 at version 3.
+    /// segment (P2-57): 16 at version 1, 18 at version 2, 24 at version 3.
     #[test]
     fn the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges() {
-        for (known, last) in [(1, 16), (2, 18), (3, 21)] {
-            for code in [16, 17, 18, 19, 20, 21, 22] {
+        for (known, last) in [(1, 16), (2, 18), (3, 24)] {
+            for code in 16..=25 {
                 let expected = if code <= last {
                     Ok(())
                 } else {
@@ -470,8 +475,9 @@ mod tests {
             (2, 3, 21, MalformedReason::ForbiddenCombination),
             (1, 2, 17, MalformedReason::ForbiddenCombination),
             (1, 3, 18, MalformedReason::ForbiddenCombination),
-            (2, 3, 22, MalformedReason::UnregisteredValue),
-            (3, 3, 22, MalformedReason::UnregisteredValue),
+            (2, 3, 22, MalformedReason::ForbiddenCombination),
+            (2, 3, 24, MalformedReason::ForbiddenCombination),
+            (3, 3, 25, MalformedReason::UnregisteredValue),
         ] {
             let bytes = index_payload(code);
             assert_eq!(

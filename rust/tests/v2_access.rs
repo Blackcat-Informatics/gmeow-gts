@@ -24,7 +24,7 @@ fn capacity(case: &Value) -> ResultCapacity {
             decoded_bytes_per_frame: declared(case, "decoded_bytes_per_frame"),
             decoded_bytes_per_read: declared(case, "decoded_bytes_per_read"),
             items_per_read: declared(case, "items_per_read"),
-            registry_version: 2,
+            registry_version: case["read"]["registry_version"].as_u64().unwrap_or(1),
             access: ReadAccess::Whole,
             labelling_units: declared(case, "labelling_units"),
             labelled_lines: declared(case, "labelled_lines"),
@@ -71,8 +71,6 @@ struct Tally {
     total: usize,
     matched: usize,
     failures: Vec<String>,
-    /// The label of each failed case and the names of the parts of the answer that differ.
-    differing: Vec<(String, String)>,
 }
 
 /// The plain form of a row item, as the `items_plain` of a recording states it.
@@ -110,9 +108,6 @@ fn tally_vector(name: &str) -> Tally {
             tally
                 .failures
                 .push(format!("{label:?}: the input is absent (ABSENT.md)"));
-            tally
-                .differing
-                .push((label.to_owned(), "the input is absent".to_owned()));
             continue;
         };
         let failed = case["read"]["read_failure"].as_object().map(|failure| {
@@ -167,13 +162,6 @@ fn tally_vector(name: &str) -> Tally {
             tally
                 .failures
                 .push(format!("{label:?}: {}", problems.join("; ")));
-            let parts: Vec<&str> = problems
-                .iter()
-                .map(|problem| problem.split([':', ' ']).next().unwrap_or_default())
-                .collect();
-            tally
-                .differing
-                .push((label.to_owned(), format!("differs in {}", parts.join(", "))));
         }
     }
     tally
@@ -204,34 +192,11 @@ fn sparse_vectors() -> Vec<String> {
     names
 }
 
-/// The cases whose answers the read by range does not give as recorded, by `<vector>#<label>`,
-/// grouped by the parts of the answer that differ. The read by range does not judge a registry
-/// version 3 structural closing index yet: it answers those cases differently from the recording.
-/// The check fails on a case that is not listed, on a listed case whose difference changes and on
-/// a listed case that now matches.
-const DIVERGING: &[(&str, &[&str])] = &[
-    (
-        "differs in answer, ranges, charged",
-        &[
-            "P7/idx-structural-index#structural-absent",
-            "P7/idx-structural-index#structural-default",
-            "P7/idx-structural-index#structural-named",
-            "P7/idx-structural-index#structural-unit",
-            "P7/idx-structural-index#structural-unit-absent",
-        ],
-    ),
-    (
-        "differs in ranges, charged",
-        &["P7/idx-structural-index#structural-v1-header"],
-    ),
-];
-
 /// INVARIANT: a read by range gives the recorded answer, reads exactly the recorded ranges in
 /// order and charges the recorded total decoded length (P7 3.9), for every case that records them.
 #[test]
 fn every_sparse_vector_reads_as_recorded() {
     let mut report = String::new();
-    let mut actual: Vec<String> = Vec::new();
     let (mut total, mut matched, mut failed) = (0, 0, 0);
     for name in sparse_vectors() {
         let tally = tally_vector(&name);
@@ -246,9 +211,7 @@ fn every_sparse_vector_reads_as_recorded() {
         for failure in &tally.failures {
             writeln!(report, "  {failure}").expect("a String accepts text");
         }
-        for (label, wording) in &tally.differing {
-            actual.push(format!("{name}#{label} => {wording}"));
-        }
+
         total += tally.total;
         matched += tally.matched;
         failed += tally.failures.len();
@@ -258,24 +221,6 @@ fn every_sparse_vector_reads_as_recorded() {
         "TOTAL: total {total}, matched {matched}, failed {failed}"
     )
     .expect("a String accepts text");
-    let mut expected: Vec<String> = DIVERGING
-        .iter()
-        .flat_map(|(wording, keys)| keys.iter().map(move |key| format!("{key} => {wording}")))
-        .collect();
-    expected.sort();
-    actual.sort();
-    let mut failing = false;
-    for line in actual.iter().filter(|line| !expected.contains(line)) {
-        failing = true;
-        writeln!(report, "differs and is not asserted: {line}").expect("a String accepts text");
-    }
-    for line in expected.iter().filter(|line| !actual.contains(line)) {
-        failing = true;
-        writeln!(
-            report,
-            "asserted as differing but matches or differs otherwise: {line}"
-        )
-        .expect("a String accepts text");
-    }
-    assert!(!failing, "{report}");
+    assert!(total > 0, "the sparse corpus must contain reads");
+    assert_eq!(failed, 0, "{report}");
 }

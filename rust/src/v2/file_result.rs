@@ -5,20 +5,22 @@
 //! deterministically (P7 section 1.1). A forward read is the result of the stream point whose end
 //! is declared at the end of the input (P7 3.7, FIELDS BY ACCESS).
 //!
-//! The encoder judges the reads whose every field this reader decides: second-generation files of
-//! readable header segments whose frames are linked, verified and folded or not content, with no
-//! signature, no closing item, no parity or index frame and no canonical claim, whose last frame is
-//! a valid commit. A read outside that shape has fields that this reader does not yet decide, so
-//! the encoder refuses it with a typed [`ResultError`] and never encodes a guess.
+//! The encoder reports complete linked segments with verified payloads, including closing
+//! indexes, offsets and locators. It returns a typed [`ResultError`] for fields it cannot decide.
+
+mod index;
 
 use std::fmt;
 
 use super::{
+    attachments::{decode_attachment, unit_digest, CHUNK},
     fold::{file_fold_forms, own_fold_forms, FoldOutcome, FoldRefusal},
+    frame::{INDEX, PARITY, STRUCTURAL_INDEX},
+    index::IndexOutcome,
     read_result::head,
     reader::{
-        Dispatch, ItemKind, LinkState, Opener, PayloadState, ReadCapacity, UncommittedTail,
-        WireFrame, WireItem, WireRead, WireSegment,
+        ClosingFinding, Dispatch, ItemKind, Judgement, LinkState, Opener, PayloadState,
+        ReadCapacity, UncommittedTail, WireFrame, WireItem, WireRead, WireSegment,
     },
     sealing::{InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
@@ -382,7 +384,7 @@ fn inputs(writer: &mut Writer, keys: &KeyInputs<'_>) -> Result<(), ResultError> 
 enum FoldState {
     /// The frame contributes to the fold.
     Folded,
-    /// The frame is no content: a commit.
+    /// A commit or a checked closing index.
     NotContent,
     /// The frame is not folded, with the code of its opaque reason (P2).
     Opaque(u64),
@@ -437,7 +439,7 @@ fn opened_fold(inner: &InnerFrame) -> Result<FoldState, ResultError> {
 /// The fold state of a frame (P7 1.3), or the error of a frame that the encoder does not judge.
 fn fold_state(frame: &WireFrame<'_>) -> Result<FoldState, ResultError> {
     match (frame.frame_type, &frame.sealed) {
-        (Some(COMMIT), None) => Ok(FoldState::NotContent),
+        (Some(COMMIT | PARITY), None) => Ok(FoldState::NotContent),
         (Some(code), None) if CONTENT_TYPES.contains(&code) => Ok(FoldState::Folded),
         (Some(KEYS), Some(SealedOutcome::KeysApplied { .. })) => Ok(FoldState::Folded),
         (Some(KEYS), Some(SealedOutcome::KeysRefused)) => Ok(FoldState::Opaque(OPAQUE_MALFORMED)),
@@ -519,8 +521,8 @@ fn frame_findings(
     frame: &WireFrame<'_>,
     item: &WireItem,
     tail: Option<UncommittedTail>,
+    mut found: Vec<(u8, Vec<u8>)>,
 ) -> Result<Vec<Vec<u8>>, ResultError> {
-    let mut found: Vec<(u8, Vec<u8>)> = Vec::new();
     for finding in segment
         .sealed_findings
         .iter()
@@ -574,6 +576,9 @@ struct Place<'k> {
     ordinal: u64,
     tail: Option<UncommittedTail>,
     trusted: &'k [[u8; 32]],
+    access: ReadAccess,
+    registry: u64,
+    whole_prefix: bool,
 }
 
 /// One `frame_result` of an ordinary frame (P7 1.1), and its fold state.
@@ -587,6 +592,7 @@ fn frame(
         ordinal,
         tail,
         trusted,
+        ..
     } = place;
     let Some(item) = segment.items.get(frame.position) else {
         return Err(ResultError::Unsupported("a frame without an item"));
@@ -599,15 +605,37 @@ fn frame(
     };
     if frame.link.state != LinkState::Linked
         || frame.detached
-        || frame.transparent
+        || (frame.transparent && frame.frame_type != Some(PARITY))
         || frame.unknown_type_stops_fold
-        || frame.judgement.is_some()
+        || (frame.frame_type == Some(PARITY) && frame.judgement != Some(Judgement::Verified))
     {
         return Err(ResultError::Unsupported("a frame that is not plain"));
     }
-    let fold = fold_state(frame)?;
+    let mut found = Vec::new();
+    let fold = match frame_type {
+        INDEX | STRUCTURAL_INDEX => index::judge(segment, frame, item, place, &mut found)?,
+        CHUNK => {
+            let (Ok(envelope), PayloadState::Verified(bytes)) =
+                (&frame.envelope, &frame.payload.state)
+            else {
+                return Err(ResultError::Unsupported("an unreadable chunk"));
+            };
+            let unit = decode_attachment(CHUNK, envelope.content, bytes)
+                .map_err(|_error| ResultError::Unsupported("a malformed chunk"))?;
+            if unit_digest(bytes) != unit.reference.digest {
+                return Err(ResultError::Unsupported("a damaged chunk"));
+            }
+            // No declaration in the supported frame set can reference a clear chunk.
+            if place.access == ReadAccess::Whole {
+                let finding = SealedFinding::at_position(frame.position, 44);
+                found.push((14, positioned_finding(&finding, item)?));
+            }
+            FoldState::Folded
+        }
+        _ => fold_state(frame)?,
+    };
     let payload = payload_state(frame)?;
-    let findings = frame_findings(segment, frame, item, tail)?;
+    let findings = frame_findings(segment, frame, item, tail, found)?;
     writer.array(11)?;
     writer.uint(count(frame.position)?);
     writer.uint(count(item.offset)?);
@@ -634,18 +662,16 @@ fn plain_frames<'s, 'a>(segment: &'s WireSegment<'a>) -> Result<&'s [WireFrame<'
         || segment.parity_refusal.is_some()
         || !segment.resumptions.is_empty()
         || !segment.closing_grammar.is_empty()
-        || !segment.closing_findings.is_empty()
         || !segment.parity_findings.is_empty()
-        || !segment.indexes.is_empty()
     {
         return Err(ResultError::Unsupported("a segment with findings"));
     }
-    if segment
-        .items
-        .iter()
-        .skip(1)
-        .any(|item| item.kind != ItemKind::Frame)
-    {
+    if segment.items.iter().skip(1).any(|item| {
+        !matches!(
+            item.kind,
+            ItemKind::Frame | ItemKind::Offsets | ItemKind::Locator
+        )
+    }) {
         return Err(ResultError::Unsupported("an item that is not a frame"));
     }
     if let Some(finding) = segment.sealing_gap {
@@ -675,13 +701,35 @@ fn integrity(segment: &WireSegment<'_>) -> u64 {
             Some(SealedOutcome::NotOpened(NotOpened::PayloadCapacity))
         )
     });
-    if damaged {
+    if damaged
+        || segment
+            .closing_findings
+            .iter()
+            .any(|finding| matches!(finding, ClosingFinding::Malformed { .. }))
+        || segment
+            .indexes
+            .iter()
+            .any(|index| matches!(index.outcome, IndexOutcome::MalformedPayload(_)))
+    {
         3
     } else if unchecked {
         2
     } else {
         1
     }
+}
+
+/// A canonical claim is unchecked under forward access (P7 3.7 R22).
+fn canonical(writer: &mut Writer, claimed: bool) -> Result<(), ResultError> {
+    writer.array(5)?;
+    writer.boolean(claimed);
+    for _ in 0..3 {
+        writer.array(2)?;
+        writer.uint(2);
+        writer.uint(if claimed { UNCHECKED_ACCESS } else { 5 });
+    }
+    writer.absent();
+    Ok(())
 }
 
 /// One `segment_result` of a plain segment (P7 1.1).
@@ -708,8 +756,12 @@ fn segment(
             "a header that claims the canonical form",
         ));
     }
-    let mut segment_findings: Vec<Vec<u8>> =
-        lineage_finding(header, previous)?.into_iter().collect();
+    let mut segment_findings = Vec::new();
+    if header.registry_version > claim.registry_version {
+        segment_findings.push(bare_finding(4, None)?);
+    }
+    index::closing(segment, &mut segment_findings)?;
+    segment_findings.extend(lineage_finding(header, previous)?);
     if let Some(profile) = header.profile {
         if access == ReadAccess::Whole {
             return Err(ResultError::Unsupported("a header that declares a profile"));
@@ -747,39 +799,30 @@ fn segment(
     writer.option_uint(header.profile);
     writer.uint(integrity(segment));
     writer.uint(3); // authenticity: unauthenticated
-    writer.uint(count(frames.len())?); // anchored frames
+    let transparent: Vec<_> = frames.iter().filter(|frame| frame.transparent).collect();
+    writer.uint(count(frames.len() - transparent.len())?); // anchored frames
     writer.uint(commits.committed_frames); // committed frames
     writer.uint(0); // authenticated frames
-    writer.array(0)?; // transparent frames
-    writer.array(5)?; // canonical
-    if header.canonical.is_some() {
-        // A claim that no forward read checks: `unchecked` with the reason `access` (P7 3.7, R22).
-        writer.boolean(true);
-        for _ in 0..3 {
-            writer.array(2)?;
-            writer.uint(2);
-            writer.uint(UNCHECKED_ACCESS);
-        }
-        writer.absent();
-    } else {
-        writer.boolean(false);
-        for _ in 0..3 {
-            writer.array(2)?;
-            writer.uint(2);
-            writer.uint(5);
-        }
-        writer.absent();
+    writer.array(transparent.len())?;
+    for frame in transparent {
+        writer.uint(count(frame.position)?);
     }
+    canonical(writer, header.canonical.is_some())?;
     content_digest(writer, fold)?;
     writer.array(frames.len())?;
     let mut unfolded = Unfolded::default();
-    for (ordinary, item) in frames.iter().enumerate() {
+    let mut ordinary = 0;
+    for item in frames {
         let place = Place {
             ordinal: count(ordinary)?,
             tail: commits.uncommitted_tail,
             trusted,
+            access,
+            registry: claim.registry_version,
+            whole_prefix: unfolded.frames == 0,
         };
         let state = self::frame(writer, segment, item, place)?;
+        ordinary += usize::from(!item.transparent);
         if matches!(state, FoldState::Opaque(_)) {
             unfolded.frames += 1;
             unfolded.sealed += u64::from(item.frame_type == Some(SEALED));

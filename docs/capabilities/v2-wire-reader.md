@@ -16,6 +16,7 @@ bindings:
     - gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails
     - gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
     - gmeow_gts::test_crate::v2_frame::the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound
+    - gmeow_gts::test_crate::v2_index_writer::a_broken_row_or_pack_leaves_only_its_own_index_claim_unverified
     - gmeow_gts::test_crate::v2_index_writer::closing_indexes_of_a_version_3_segment_match_the_published_frames
     - gmeow_gts::test_crate::v2_index_writer::a_finished_structural_segment_reads_without_a_finding
     - gmeow_gts::test_crate::v2_index_writer::a_structural_index_that_covers_an_earlier_closing_index_verifies
@@ -23,7 +24,7 @@ bindings:
     - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index
     - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_unknown_below_registry_version_3
     - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_with_statistics_is_malformed
-    - gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version_or_is_a_named_gap
+    - gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version
     - gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index
     - gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_checks_the_wire_prefix_and_leaves_the_directory_unverified
     - gmeow_gts::test_crate::v2_wire_reader::covering_a_frame_without_a_type_rejects_the_type_runs
@@ -67,8 +68,8 @@ A first-generation header gives the first-generation dispatch and an empty segme
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index -->
 - A claim of an index is compared on its own. A `graph_directory` that differs from the directory that the covered `quads`, `reifier_bindings`, `annotations` and `empty_graphs` frames give, and a `pack_members` that differs from the members of the covered `pack` frames, are each reported by their own field of the claims, and a true claim is not reported as false.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index -->
-- A claim that reads the payloads of covered frames is unverified, and so reported with no value, when a covered frame of a kind that it reads has not the fold state `folded`: its payload is not verified or does not decode, or a fold stop stands at or before it. It answers nothing, and the claims that read no payload stay compared.
-<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_directory_claim_over_a_damaged_covered_frame_is_unverified -->
+- A claim that depends on a covered row or pack stays unverified when its link is broken, its payload fails verification or decoding, or an earlier frame stops the fold. A broken row leaves the directory unverified and a broken pack leaves the member list unverified. Each independent claim keeps its own result.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_directory_claim_over_a_damaged_covered_frame_is_unverified,gmeow_gts::test_crate::v2_index_writer::a_broken_row_or_pack_leaves_only_its_own_index_claim_unverified -->
 - A frame type code of an index payload that a later registry version registers, which the reader implements, is `forbidden_combination` in a segment of an earlier version, and a code that no version registers is `unregistered_value`. The index checker and the typed payload judge give the same reason for the same bytes.
 <!-- raf:tested-by gmeow_gts::v2::index::tests::a_frame_type_of_a_later_version_is_forbidden_by_both_checkers -->
 - An index that stands after a frame of an unknown critical type is still checked against the wire prefix, so its head, root and type runs are compared with the covered frames as they stand. Its `graph_directory` and `pack_members` are unverified where a covered frame of a kind they read stands after the stop, because that frame has not the fold state `folded`.
@@ -79,7 +80,7 @@ A first-generation header gives the first-generation dispatch and an empty segme
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_structural_index_with_statistics_is_malformed -->
 - A reader that holds a registry version below 3 for the segment meets the structural index frame type as an unknown code.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_unknown_below_registry_version_3 -->
-- A reader judges every frame type code of a segment, in a type run and in a directory range alike, against the last frame type of the registry version it holds for the segment: 16, 18 or 21.
+- A reader judges every frame type code of a segment, in a type run and in a directory range alike, against the last frame type of the registry version it holds for the segment: 16, 18 or 24.
 <!-- raf:tested-by gmeow_gts::v2::index::tests::the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges -->
 - The index checker and the typed payload judge share that bound, so a payload that the typed judge finds malformed at a field is malformed at the same field in the index checker.
 <!-- raf:tested-by gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run -->
@@ -91,8 +92,8 @@ A first-generation header gives the first-generation dispatch and an empty segme
 <!-- raf:tested-by gmeow_gts::test_crate::v2_index_writer::a_structural_index_that_covers_an_earlier_closing_index_verifies -->
 - A segment writer below registry version 3 refuses to write the structural index frame type.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_index_writer::a_version_1_writer_refuses_a_structural_index -->
-- The engine decides the wire-level claims of the four structural index vectors of P5 at the registry version that each recording claims. It does not decide their recorded `read_result` yet, because the encoder of the read result gives no result for a segment that has a closing index; the cases `structural-index-claims-hold#holds`, `structural-index-claims-false#head`, `#type-runs` and `#range-root`, `structural-index-statistics-malformed#malformed` and `structural-index-unread-by-version-2#version-2` are named as undecided, and a case that becomes decided leaves the list. The read by range does not judge a structural closing index yet: the cases `structural-default`, `structural-named`, `structural-absent`, `structural-unit`, `structural-unit-absent` and `structural-v1-header` of `idx-structural-index` are named as differing from their recordings.
-<!-- raf:tested-by gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version_or_is_a_named_gap -->
+- For each P5 structural index case the engine reports the complete result at the recorded registry version. A valid closing index has the fold state `not_content`. A malformed payload or an unknown frame type makes the index opaque. The whole read reports each reason for a failed claim once, including `index_directory` and `index_members`.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version -->
 
 ## Explanation
 
@@ -100,12 +101,13 @@ Dispatching on the typed generation field, and not on the shape of the bytes, ke
 
 ## Verification
 
-Four tests cover the contract. One reads published vectors of the first generation and of an unsupported generation and a hand-built second-generation opener, and checks the dispatch result. The other appends each kind of bad tail to a valid file and checks the stop and the last complete item. A third reads the nesting corpus at registry versions 2 and 3 and checks the refusal offsets and the payload states. A fourth drives the segment writer past the bound and checks that it refuses and writes nothing.
+The tests check dispatch, framing stops, nesting refusals and registry boundaries. Replaying the published inputs checks both closing index encodings. The P5 and P7 cases compare the complete result bytes for index claims and the P7 cases also check both access modes.
 
 <!-- raf:generated:verification-matrix -->
 | Item | Kind | Section |
 | --- | --- | --- |
 | `gmeow_gts::test_crate::v2_frame::the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_index_writer::a_broken_row_or_pack_leaves_only_its_own_index_claim_unverified` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_index_writer::a_finished_structural_segment_reads_without_a_finding` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_index_writer::a_structural_index_that_covers_an_earlier_closing_index_verifies` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_index_writer::a_version_1_writer_refuses_a_structural_index` | test | [Constraints](#constraints) |
@@ -120,7 +122,7 @@ Four tests cover the contract. One reads published vectors of the first generati
 | `gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads` | test | [Constraints](#constraints) |
-| `gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version_or_is_a_named_gap` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::index::tests::a_frame_type_of_a_later_version_is_forbidden_by_both_checkers` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::index::tests::the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run` | test | [Constraints](#constraints) |

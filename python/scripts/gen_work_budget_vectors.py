@@ -311,6 +311,47 @@ def one_quad(out: Output) -> None:
     )
 
 
+def forward_one_quad(out: Output) -> None:
+    """P7 sections 3.7 and 3.8 exclude all labelling from a forward read."""
+    file = "read__budget__one-quad.bin"
+    raw = out.files[f"P7/{file}"]
+    capacity = ContentCapacity(access=Access.FORWARD, labelling_units=0)
+    budget = WorkBudget(0, capacity.cryptographic_units, record=True)
+    point = stream_point(
+        raw,
+        len(raw),
+        end=True,
+        capacity=capacity,
+        declaration=ReadDeclaration(readers=2, registry_version=2),
+        budget=budget,
+    )
+    assert isinstance(point, StreamPoint) and budget.ledger == []
+    result = point.read_result
+    assert result[6][1][0][15] == [1] and result[6][3] == [1]
+    out.put_json(
+        "P7/forward-zero-labelling.json",
+        {
+            "name": "forward-zero-labelling",
+            "section": "P7 3.7 and 3.8",
+            "status": "built and matches",
+            "note": (
+                "The one-quad input costs 55 labelling units per fold under whole "
+                "access. At zero credit, forward access completes without a debit "
+                "at stage 3, 4 or 6. Both content digests are absent."
+            ),
+            "cases": [
+                {
+                    "label": "forward-credit-0",
+                    "input_file": file,
+                    "capacity": _capacity_json(capacity),
+                    "read_result": cbor2.dumps(result, canonical=True).hex(),
+                    "result": {"labelling_spent": budget.spent(LABELLING)},
+                }
+            ],
+        },
+    )
+
+
 def _outcome(stop: bytes) -> str:
     """Name the outcome of one read in the plain values of a `result`."""
     if not stop:
@@ -950,6 +991,7 @@ def guaranteed_quads(out: Output) -> None:
 def build() -> Output:
     out = Output()
     one_quad(out)
+    forward_one_quad(out)
     sealed_example(out)
     guaranteed_quads(out)
     lowering_twins(out)
