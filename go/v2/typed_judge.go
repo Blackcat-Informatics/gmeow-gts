@@ -58,8 +58,8 @@ func firstTypedFailure(frameType uint64, content, decoded []byte, cutoff int, re
 		var pack packContent
 		contentGrammar = func(p *cursor) { pack = p.packContent() }
 		payloadGrammar = func(p *cursor) { p.packPayload(&pack) }
-	case 15:
-		payloadGrammar = func(p *cursor) { p.indexPayload() }
+	case indexType, structuralIndexType:
+		payloadGrammar = func(p *cursor) { p.indexPayload(frameType == structuralIndexType) }
 	default:
 		return nil
 	}
@@ -203,13 +203,13 @@ func unknownCode(segment, reader, introduced uint64) (reason Reason, decided boo
 }
 
 // frameTypeSince gives the registry version that registers a frame type above
-// the last of version 1: keys and sealed in version 2, snapshot and certification
+// the last of version 1: keys and sealed in version 2 and the extension frames
 // in version 3 (P2).
 func frameTypeSince(code uint64) uint64 {
 	switch code {
 	case 17, 18:
 		return 2
-	case 19, 20:
+	case 19, 20, structuralIndexType, 22, 23, 24:
 		return 3
 	}
 	return 0
@@ -447,11 +447,12 @@ func (p *cursor) rowsPayload(frameType, count uint64) {
 }
 
 // indexPayload reads the payload of an index frame (P5 sections 4.1 and 4.3).
-func (p *cursor) indexPayload() {
-	p.record(6)
+func (p *cursor) indexPayload(structural bool) {
+	last := lastIndexType(min(p.reader, p.version))
+	p.record(indexArity(structural))
 	p.each(func() {
 		p.record(2)
-		p.codeSince(lastFrameType, frameTypeSince)
+		p.codeSince(last, frameTypeSince)
 		p.uint()
 	})
 	p.each(func() {
@@ -459,23 +460,27 @@ func (p *cursor) indexPayload() {
 		p.graph()
 		p.each(func() {
 			p.record(4)
-			p.codeSince(lastFrameType, frameTypeSince)
+			p.codeSince(last, frameTypeSince)
 			p.uint()
 			p.uint()
 			p.uint()
 		})
 	})
-	p.record(4)
-	p.uint()
-	p.uint()
-	p.uint()
-	p.each(func() {
-		p.record(2)
+	if !structural {
+		p.record(4)
 		p.uint()
 		p.uint()
-	})
+		p.uint()
+		p.each(func() {
+			p.record(2)
+			p.uint()
+			p.uint()
+		})
+	}
 	p.bytes(32)
-	p.option(func() { p.bytes(32) })
+	if !structural {
+		p.option(func() { p.bytes(32) })
+	}
 	p.each(func() {
 		p.record(3)
 		p.bytes(32)
@@ -484,6 +489,3 @@ func (p *cursor) indexPayload() {
 	})
 	p.end()
 }
-
-// lastFrameType is the last frame type that registry version 1 registers.
-const lastFrameType = 16

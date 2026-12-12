@@ -16,9 +16,10 @@ import (
 
 // ForwardReader accepts successive chunks of one input. Calls on one reader
 // run serially. The caller may reuse a chunk after Feed or FeedTo returns.
-// The reader implements forward access for registry 1 and 2 declarations.
-// A parity frame requires R8 and R10 and stops this implementation with
-// [errors.ErrUnsupported] before its result or arrivals are handed over.
+// The reader implements forward access for registry 1 through 3 declarations.
+// Parity and registry 3 frame types other than structural indexes stop
+// this reader with [errors.ErrUnsupported] before their result or arrivals
+// are handed over.
 // Each declared profile receives the P7 profile_not_checked finding.
 type ForwardReader struct {
 	region         *forwardRegion
@@ -71,7 +72,7 @@ func NewForwardReader(ctx context.Context, capacity ReadCapacity, inputs ReadInp
 		return nil, nil, errors.New("forward read requires forward access")
 	}
 	capacity.Access = AccessForward
-	if capacity.RegistryVersion > 2 {
+	if capacity.RegistryVersion > 3 {
 		return nil, nil, fmt.Errorf("%w: forward reader registry %d", errors.ErrUnsupported, capacity.RegistryVersion)
 	}
 	for _, p := range inputs.Profiles {
@@ -401,13 +402,18 @@ func (r *ForwardReader) judgeClosing(item *Item, o *wireObservation) {
 }
 
 func (r *ForwardReader) release(item Item, atLimit bool, batch *forwardBatch) error {
-	if f := item.Frame; f != nil && f.Type == parityType {
-		return fmt.Errorf("%w: forward parity checks at byte %d", errors.ErrUnsupported, item.Offset)
+	if f := item.Frame; f != nil {
+		if f.Type == parityType {
+			return fmt.Errorf("%w: forward parity checks at byte %d", errors.ErrUnsupported, item.Offset)
+		}
+		if frameTypeSince(f.Type) == 3 && !f.structural && min(r.segmentRegistry(), r.segment.decisions.content.crypto.payloads.capacity.RegistryVersion) >= 3 {
+			return fmt.Errorf("%w: forward frame type %d at byte %d", errors.ErrUnsupported, f.Type, item.Offset)
+		}
 	}
 	pos := r.segment.decisions.position
 	item = r.closing.observe(item, pos, batch)
 	r.lengths = append(r.lengths, uint64(item.End-item.Offset))
-	if item.Frame != nil && item.Frame.Type == indexType {
+	if item.Frame != nil && item.Frame.isIndex() {
 		r.lastIndex = item.Offset
 	}
 	if err := r.segment.release(item, atLimit, batch); err != nil {

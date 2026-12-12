@@ -33,7 +33,7 @@ func (b *resultBuild) closingIndex(ordinal int) *closingClaim {
 			last = position
 		}
 	}
-	if checked[last] == nil {
+	if checked[last] == nil || s.Items[last].Frame.structural {
 		return nil
 	}
 	opaque := b.content.segments[ordinal].opaque
