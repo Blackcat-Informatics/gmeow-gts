@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Verifying a frozen observation
 
-Use `v2.VerifyFrozen(ctx, carrier, request)` to check a clear, immutable
+Use `v2.VerifyFrozen(ctx, carrier, request)` to check an immutable
 [P12 observation](../docs/v2/P12.md) against a separately admitted release.
 Preserve the original bytes, including the opening headers, predecessor chain,
 signature records and commits. A repacked file needs its own evidence unless
@@ -41,6 +41,21 @@ freshness is stale. Requiring current status rejects that same observation.
 The claimed time belongs to the signer. A local verification instant proves
 no independent upper bound.
 
+## Private delivery
+
+Set `Capacity.RegistryVersion` to 3 and supply `Delivery` with the
+independently admitted audience, recipient key and P4 pin of the complete
+original carrier. Include any certification suffix in the pin. Bind the
+recipient key to the audience independently of the file. The outer segment
+must contain a keys frame, a sealed pack containing one blob, a sealed
+member index and a final valid commit in that order.
+
+The verifier checks the audience, opens the outer carrier, verifies the
+entire member and reads its bytes once as a direct carrier. A missing
+recipient key or different audience gives an opaque observation with only
+the admitted member listed as missing. The inner signature requires its
+own public key, trust and grant. Nested delivery is unsupported.
+
 ## Admitted view
 
 The release ends at the first segment's final valid commit. It uses direct
@@ -52,8 +67,9 @@ presence maps, overlap and unused bits. It checks the signed outcome without
 running the policy.
 
 This view supports epoch zero. It cannot validate migration, suppression,
-arbitrary graph referents, projections, execution, transitions, P8 packaging
-or P11 timestamps. Unsupported dependencies prevent acceptance. Requiring
+arbitrary graph referents, projections, execution, transitions
+or P11 timestamps. A certification carrier gives `unsupported` for independent
+time. The signed claimed instant and local evaluation instant remain separate. Unsupported dependencies prevent acceptance. Requiring
 independent time always prevents acceptance in this view. No general
 standalone validation or state runtime claim follows from these checks.
 
@@ -67,6 +83,11 @@ derivation in carrier order. It then charges each asset lookup, page and
 schema field and every element of each distinct checked image. It caps
 each metadata record at 1 MiB and each statement list at 1024 entries.
 Parsing uses bounded record cursors. Missing pins are sorted per statement.
+The `go-frozen-private-1` meter charges outer input bytes before opening.
+It then charges one member reference, the member length as input, decoded
+bytes and hash input, and one P4 derivation. The inner read follows the
+direct schedule using the remaining item, decoded, formed, rebuilt and
+labelled byte allowances and shared cryptographic and labelling credits.
 The verifier performs no publication, recovery, external fetch or execution.
 `FrozenCapacity` identifies a refused debit. The report retains the limits
 and completed debits and returns no affirmative result after a stop.

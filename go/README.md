@@ -80,7 +80,7 @@ the caller (P6-30). A frame whose signing fails is not written.
 
 ## Frozen observations
 
-Use `v2.VerifyFrozen` for a clear observation carried in direct P4 blobs.
+Use `v2.VerifyFrozen` for direct P4 observations, optionally in one P8 sealed pack.
 The [verification guide](FROZEN.md) describes the required independent
 inputs, per-statement judgments, supported view and operation limits.
 
