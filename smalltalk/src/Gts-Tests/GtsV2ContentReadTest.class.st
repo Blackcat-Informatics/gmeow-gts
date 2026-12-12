@@ -45,14 +45,14 @@ GtsV2ContentReadTest >> testP2FindingReadResultsAreRebuiltExceptTheRecordedGaps 
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP5ReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P5: index claims, parity, recovery and proofs of the whole access, the closing index compared with the labelling of the own fold. The entries listed are the gaps of the reader: index claims of a segment above the reader's registry version, and the registry version 3 structural index, which this reader does not implement."
-	self assertPart: 'P5' failsOnlyIn: #( 'index-after-stop.json' 'recover-header.json' 'structural-index-claims-false.json' 'structural-index-claims-hold.json' 'structural-index-statistics-malformed.json' )
+	"P5: index claims, parity, recovery and proofs of the whole access, the closing index compared with the labelling of the own fold. Registry version 3 includes structural indexes."
+	self assertPart: 'P5' failsOnlyIn: #( 'index-after-stop.json' 'recover-header.json' )
 ]
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP7ReadResultsAreRebuiltInFull [
 	"P7: every whole-access case with a recorded result, including the work-budget cases, the sealed cases and the compaction sources, is rebuilt byte for byte. The labelling is the reader's own; only the canonical results come from the vector's record."
-	self assertPart: 'P7' failsOnlyIn: #( 'idx-structural-index.json' )
+	self assertPart: 'P7' failsOnlyIn: #()
 ]
 
 { #category : #tests }
@@ -81,4 +81,53 @@ GtsV2ContentReadTest >> assertPart: part failsOnlyIn: gaps [
 	self assert: unexpected isEmpty description: part, ' fails in ', (unexpected collect: [ :name | name, ' ', (failing at: name) ]) printString.
 	resolved := gaps reject: [ :name | failing includesKey: name ].
 	self assert: resolved isEmpty description: part, ' no longer fails in ', resolved printString
+]
+
+{ #category : #tests }
+GtsV2ContentReadTest >> testStructuralIndexWriter [
+	"Recreate the complete P5 segment from its ordinary content frames."
+	| writer expected walker offset limit |
+	expected := (GtsV2ReadCorpus root / 'P5' / 'structural-index-claims-hold.bin')
+		binaryReadStreamDo: [ :stream | stream upToEnd ].
+	writer := GtsV2SegmentWriter structural.
+	self should: [ writer bytes ] raise: GtsArchiveError.
+	self should: [ GtsV2SegmentWriter new closeWithStructuralIndex ] raise: GtsArchiveError.
+	walker := GtsV2CborWalker on: expected.
+	limit := expected size + 1.
+	offset := walker itemEndAt: 1 limit: limit.
+	[ offset < limit ] whileTrue: [
+		| end item |
+		end := walker itemEndAt: offset limit: limit.
+		item := GtsCborReader decode: (expected copyFrom: offset to: end - 1).
+		item first = 2 ifTrue: [
+			item second = 14 ifTrue: [ writer commit ].
+			item second < 14 ifTrue: [
+				writer appendType: item second content: item fifth payload: (item at: 9) ] ].
+		offset := end ].
+	writer closeWithStructuralIndex.
+	self assert: writer bytes equals: expected.
+	self should: [ writer commit ] raise: GtsArchiveError
+]
+
+{ #category : #tests }
+GtsV2ContentReadTest >> testStructuralIndexPackDirectory [
+	"A chunk in the second ordinary frame has pack position one and member index zero."
+	| writer digest body payload bytes walker at frame claims result |
+	body := #[97 98 99].
+	digest := GtsBlake3 deriveWith: 'gts2 unit' bytes: body.
+	payload := GtsCborWriter encode: { { { 1. { digest }. body size } }. body }.
+	writer := GtsV2SegmentWriter structural.
+	writer commit.
+	writer appendType: 13 content: { 1. body size } payload: payload.
+	writer commit.
+	writer closeWithStructuralIndex.
+	bytes := writer bytes.
+	walker := GtsV2CborWalker on: bytes.
+	at := 1.
+	4 timesRepeat: [ at := walker itemEndAt: at limit: bytes size + 1 ].
+	frame := GtsCborReader decode: (bytes copyFrom: at to: (walker itemEndAt: at limit: bytes size + 1) - 1).
+	claims := GtsCborReader decode: (frame at: 9).
+	self assert: claims fourth equals: { { digest. 1. 0 } }.
+	result := (GtsV2ContentRead on: bytes) readers: 1 registryVersion: 3; result.
+	self assert: ((result seventh second first at: 17) last at: 11) isEmpty
 ]

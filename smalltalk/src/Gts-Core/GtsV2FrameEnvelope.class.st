@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2FrameEnvelope,
 	#superclass : #Object,
-	#instVars : [ 'frameType', 'problem', 'identityStart', 'identityEnd', 'critical', 'transparent', 'storedIdentifier', 'payload', 'content', 'signatureRecords' ],
+	#instVars : [ 'frameType', 'problem', 'identityStart', 'identityEnd', 'critical', 'transparent', 'storedIdentifier', 'payload', 'content', 'signatureRecords', 'heldRegistry' ],
 	#category : #'Gts-Core'
 }
 
@@ -59,7 +59,7 @@ GtsV2FrameEnvelope >> hasUnknownCriticalType [
 
 { #category : #testing }
 GtsV2FrameEnvelope >> hasUnknownType [
-	^ frameType notNil and: [ frameType > 16 and: [ critical notNil and: [ transparent notNil ] ] ]
+	^ self isStructuralIndex not and: [ frameType notNil and: [ frameType > 16 and: [ critical notNil and: [ transparent notNil ] ] ] ]
 ]
 
 { #category : #hashing }
@@ -75,19 +75,25 @@ GtsV2FrameEnvelope >> identifierOn: bytes predecessor: predecessor [
 
 { #category : #parsing }
 GtsV2FrameEnvelope >> read: item registry: registry reader: reader [
-	self check: (item fields: 11) newer: registry > 1 futureSignatures: registry > reader.
+	heldRegistry := registry min: reader.
+	self check: (item fields: 11) registry: registry reader: reader.
 	^ self
 ]
 
 { #category : #validation }
-GtsV2FrameEnvelope >> check: fields newer: newer futureSignatures: futureSignatures [
-	| known parity contentWellTyped length digest storage stored bodyStart identifier signatures |
+GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
+	| newer futureSignatures known parity contentWellTyped length digest storage stored bodyStart identifier signatures |
+	newer := registry > 1.
+	futureSignatures := registry > reader.
 	fields next uint.
 	identityStart := fields offset.
 	frameType := self observe: [ fields next uint ].
-	(frameType isNotNil and: [ frameType = 0 or: [ newer not and: [ frameType > 16 ] ] ])
-		ifTrue: [ self recordProblem: 'unregistered_value' ].
-	known := frameType isNotNil and: [ frameType between: 1 and: 16 ].
+	(frameType = 21 and: [ registry < 3 and: [ futureSignatures not ] ])
+		ifTrue: [ self recordProblem: (reader >= 3 ifTrue: [ 'forbidden_combination' ] ifFalse: [ 'unregistered_value' ]) ]
+		ifFalse: [
+			(frameType isNotNil and: [ frameType = 0 or: [ newer not and: [ frameType > 16 ] ] ])
+				ifTrue: [ self recordProblem: 'unregistered_value' ] ].
+	known := self isStructuralIndex or: [ frameType isNotNil and: [ frameType between: 1 and: 16 ] ].
 	parity := frameType = 16.
 	critical := self observe: [ fields next flag ].
 	(known and: [ critical ~= (frameType < 14) ])
@@ -97,6 +103,13 @@ GtsV2FrameEnvelope >> check: fields newer: newer futureSignatures: futureSignatu
 		ifTrue: [ self recordProblem: 'forbidden_combination' ].
 	content := fields next.
 	contentWellTyped := self observe: [ self checkContent: content. true ].
+	self isStructuralIndex ifTrue: [
+		"The preimage uses the common grammar. Registry 3 adds the index field checks."
+		self observe: [
+			| pair |
+			pair := content fields: 2.
+			pair next uint.
+			pair next byteBodyOfSize: 32 ] ].
 	length := self observe: [ fields next uint ].
 	digest := self observe: [
 		| field |
@@ -239,4 +252,14 @@ GtsV2FrameEnvelope >> sealedAdoptType: type critical: flag content: field [
 	critical := flag.
 	transparent := false.
 	problem := nil
+]
+
+{ #category : #testing }
+GtsV2FrameEnvelope >> isStructuralIndex [
+	^ frameType = 21 and: [ heldRegistry >= 3 ]
+]
+
+{ #category : #accessing }
+GtsV2FrameEnvelope >> heldRegistry [
+	^ heldRegistry
 ]

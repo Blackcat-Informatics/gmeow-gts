@@ -50,7 +50,7 @@ GtsV2Authentication >> observe: event validCommit: valid [
 	commitValid := valid.
 	holds := #(linked healed) includes: event link.
 	frameRecords add: { event offset. runFirst. holds }.
-	frameType = 15 ifFalse: [
+	event isIndex ifFalse: [
 		counted := counted + 1.
 		holds ifTrue: [
 			linkedCount := linkedCount + 1.
