@@ -28,6 +28,10 @@ dependencies = [
 [project.optional-dependencies]
 rdf = ["rdflib>=7.6"]
 db = ["duckdb>=1.0"]
+operations = [
+    "lupa>=2.6,<3",
+    "wasmtime>=41,<50",
+]
 
 [dependency-groups]
 dev = [
@@ -36,6 +40,8 @@ dev = [
     "mypy>=1.11",
     "duckdb>=1.0",
     "hypothesis>=6.0",
+    "lupa>=2.6,<3",
+    "wasmtime>=41,<50",
 ]
 
 [project.urls]

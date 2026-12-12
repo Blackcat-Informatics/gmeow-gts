@@ -65,6 +65,7 @@ def _walk_run(
                     cursor,
                     newer=segment_version > 1,
                     future_signatures=segment_version > budget.reader_version,
+                    segment_version=segment_version,
                     known=_known_frame_types(budget.reader_version),
                 )
             except FrameError:
