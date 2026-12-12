@@ -38,6 +38,11 @@ sans modifier les identifiants si l’en-tête reste identique (P1 §3.1a). Un r
 de la couverture (P7 §3.9a). La lecture par plages vise un graphe ou une unité. La compression
 zstd reste sans dictionnaire.
 
+P12 permet de modifier sur place des pages d’état en clair ou chiffrées. Chaque
+emplacement réserve l’espace nécessaire au bourrage et à l’authentification.
+La lecture d’un descripteur ne lance aucun programme. Une déclaration signée
+précise les valeurs et la politique vérifiées pour une génération figée.
+
 ## Parties normatives
 
 - [P1 — Modèle et format binaire](../../../v2/P1.md)
@@ -51,6 +56,7 @@ zstd reste sans dictionnaire.
 - [P9 — Conversion](../../../v2/P9.md)
 - [P10 — Instantanés interrogeables](../../../v2/P10.md) Les statistiques de planification et les bornes de comptage progressives portent sur les graphes de l’instantané sélectionné.
 - [P11 — Certification des octets et renouvellement des preuves](../../../v2/P11.md)
+- [P12 — État de travail, descripteurs de programmes et observations figées](../../../v2/P12.md)
 - [L1 — Étiquetage canonique des nœuds anonymes](../../../v2/L1.md)
 
 Profils · [dist](../../../v2/PF-dist.md) · [evidence](../../../v2/PF-evidence.md) · [stream](../../../v2/PF-stream.md) · [bundle](../../../v2/PF-bundle.md) · [files](../../../v2/PF-files.md) · [container](../../../v2/PF-container.md) · [rollset](../../../v2/PF-rollset.md)

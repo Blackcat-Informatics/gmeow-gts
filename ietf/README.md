@@ -27,6 +27,15 @@ identifier chain only with the same opener. A summary can exclude a range only a
 and authentication under [P7 §3.9a](../docs/v2/P7.md). Graph and unit requests remain the only
 core range targets. [P2](../docs/v2/P2.md) assigns no dictionary codec.
 
+[P12](../docs/v2/P12.md) defines the transparent `state_page` (23) and ordinary
+`executable` (24) in registry version 3. Both are noncritical. Fixed-size
+updates publish a complete generation using alternating banks. Private slots
+reserve padding and use fresh per-write key material independent of P8 seals.
+Reading a descriptor never runs code. Explicit Wasm and Lua invocations and
+standalone verification of frozen images have separate conformance evidence.
+Direct P6 signatures bind scoped validation statements. Currency requires a
+separately trusted head.
+
 A forward reader skips the recovery scan when deciding a complete lost item requires more than one kept-prefix length
 of subsequent input. This bounds the bytes needed for replay. A whole reader can reread the file. [P1 §6.7](../docs/v2/P1.md) · [P7 §3.8](../docs/v2/P7.md)
 
