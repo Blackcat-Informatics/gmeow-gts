@@ -81,7 +81,9 @@ def storage_verified(data: bytes, segment: WireSegment) -> bool:
         )
     if closing_index is None:
         return False
-    placed, index = _place_parity(rebuilt, opener.identifier, closing_index)
+    placed, index = _place_parity(
+        rebuilt, opener.identifier, closing_index, opener.header.registry_version
+    )
     if index is None:
         return False
     offsets = encode_offsets([len(item) for item in placed])

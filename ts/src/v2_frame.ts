@@ -17,6 +17,17 @@ const CHUNK = 8n;
 const EXTERNAL = 12n;
 export const COMMIT = 14n;
 export const INDEX = 15n;
+export const STRUCTURAL_INDEX = 21n;
+export function lastFrameType(version: bigint): bigint {
+    return version >= 3n ? 24n : version === 2n ? 18n : 16n;
+}
+
+export function closingIndex(
+    type: bigint | undefined,
+    version: bigint,
+): boolean {
+    return type === INDEX || (version >= 3n && type === STRUCTURAL_INDEX);
+}
 export const PARITY = 16n;
 
 /** The first malformed field of a frame and its absolute input offset. */
@@ -88,7 +99,11 @@ function mediaTypeShape(decoder: Decoder): void {
 }
 
 /** The content record of a frame of `frameType`, or any closed item of a later type. */
-export function frameContent(decoder: Decoder, frameType: bigint): void {
+export function frameContent(
+    decoder: Decoder,
+    frameType: bigint,
+    version = 1n,
+): void {
     if (frameType === 1n) {
         decoder.record(4);
         decoder.uint();
@@ -110,7 +125,8 @@ export function frameContent(decoder: Decoder, frameType: bigint): void {
     else if (frameType === 10n) shape = "dumu";
     else if (frameType === 11n) shape = "duu";
     else if (frameType === 12n) shape = "num";
-    else if (frameType === 14n || frameType === 15n) shape = "ud";
+    else if (frameType === 14n || closingIndex(frameType, version))
+        shape = "ud";
     else if (frameType === 16n) shape = "uuudd";
     else {
         decoder.closedItem();
@@ -201,13 +217,16 @@ export interface Identity {
 export function frameIdentity(
     decoder: Decoder,
     newer: boolean | undefined,
+    version = 1n,
 ): Identity {
     const start = decoder.offset;
     const frameType =
         newer === undefined
             ? decoder.uint()
             : registryCode(decoder, PARITY, newer);
-    const checkFlags = newer !== undefined && frameType <= PARITY;
+    const checkFlags =
+        newer !== undefined &&
+        (frameType <= PARITY || closingIndex(frameType, version));
     let error = decoder.error("forbidden_combination");
     const critical = decoder.boolean();
     if (checkFlags && critical !== frameType < COMMIT) throw error;
@@ -215,7 +234,7 @@ export function frameIdentity(
     const transparent = decoder.boolean();
     if (checkFlags && transparent !== (frameType === PARITY)) throw error;
     const contentStart = decoder.offset;
-    frameContent(decoder, frameType);
+    frameContent(decoder, frameType, version);
     const content = decoder.bytes.subarray(contentStart, decoder.offset);
     const lengthOffset = decoder.offset;
     const decodedLength = decoder.uint();
@@ -250,13 +269,18 @@ export function decodeEnvelope(
     offset: number,
     registryVersion: bigint,
     parityOnly: boolean,
+    readerVersion = 1n,
 ): { frame: Frame; lengthOffset: number } {
     const decoder = new Decoder(data, offset);
     const newer = registryVersion > 1n;
     decoder.record(11);
     const kindError = decoder.error("unregistered_value");
     if (decoder.uint() !== FRAME) throw kindError;
-    const identity = frameIdentity(decoder, newer);
+    const identity = frameIdentity(
+        decoder,
+        newer,
+        registryVersion < readerVersion ? registryVersion : readerVersion,
+    );
     let error = decoder.error("forbidden_combination");
     if (
         parityOnly &&
@@ -273,7 +297,7 @@ export function decodeEnvelope(
     if (parityOnly && !startsWithAt(data, decoder.offset, NO_SIGNATURES)) {
         throw error;
     }
-    const signatures = readSignatures(decoder, newer);
+    const signatures = readSignatures(decoder, registryVersion > readerVersion);
     if (identity.frameType === PARITY && signatures.length !== 0) throw error;
     return {
         frame: {
@@ -324,9 +348,10 @@ export function decodeFrame(
     data: Uint8Array,
     offset: number,
     registryVersion: bigint,
+    readerVersion = 1n,
 ): Frame {
     const { frame, lengthOffset } = asFrameError(() =>
-        decodeEnvelope(data, offset, registryVersion, false),
+        decodeEnvelope(data, offset, registryVersion, false, readerVersion),
     );
     return checkTypeLength(frame, lengthOffset);
 }

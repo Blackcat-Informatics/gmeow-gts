@@ -164,6 +164,7 @@ def test_signature_coverage_and_authentication(name: str) -> None:
                         frame.signatures,
                         frame.transparent,
                         valid_commit=valid_commit,
+                        accelerator=frame.frame_type == 15,
                     )
                 )
                 if signatures:

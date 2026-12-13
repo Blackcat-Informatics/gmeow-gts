@@ -38,7 +38,7 @@ for named recipients in the same file. Anyone preparing a public copy needs to c
 Compacting a file after opening a sealed report writes the recovered content in the clear.
 [Sealing](docs/v2/P8.md) · [Selective disclosure in practice](docs/v2/GUIDE-applications.md)
 
-V1 also introduced profiles for jobs such as distribution and file archives. V2 defines six profiles and the checks
+V1 also introduced profiles for jobs such as distribution and file archives. V2 defines seven profiles and the checks
 associated with each. For example, `files` describes paths and entries in a portable directory tree. The new
 `container` profile records successive exports of a tree of web resources, including what changed or disappeared.
 That gives a museum a way to preserve the history of its public collection site as well as the files behind it.

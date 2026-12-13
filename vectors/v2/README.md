@@ -4,11 +4,16 @@ This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPE
 
 ## What it holds
 
-One directory for each part that has vectors (`P1` to `P11`) and one for each of the six profile documents. The vectors of the
+One directory for each part that has vectors (`P1` to `P12`) and one for each of the seven profile documents. The vectors of the
 labelling text `L1` stand in `P3`. Each directory has an `INDEX.md` that lists its entries.
 
 To enumerate the entries, read every path ending in `.json` in `SHA256SUMS`, expanding any packed file as described below.
 For P11, use the [certification suite index](P11/INDEX.md) for signed files, trust grants and negative cases.
+For P12, use the [state operation index](P12/INDEX.md) for the shared inputs,
+working files, public test material, signed carrier and operation judgments.
+For cross-part admission, work and publication cases compare the fields
+named by the case against the specified base. Their partial assertions
+are separate from encoded P7 result records.
 For P10, use the [snapshot suite index](P10/INDEX.md) for query-specific inputs and results. For P1 through P9 and the profiles,
 use the `name` field to look up the entry in its part's index. Resolve a case's `input_file` relative to the part directory.
 For example, the description `P7/read/value-after-term.json` names `read/value-after-term.same-segment.bin` within `P7`.
@@ -59,6 +64,9 @@ A case states every further input of its read or judgement:
 - `dataset`: the input to IMPORT, in plain values. A projection case can use the imported fold directly.
 - `nested_results`: in an entry of the bundle profile, the hexadecimal of the list of the records `[name, depth,
   read_result]` of the nested reads; `nested` and `children` state the same reads and the nested files in plain values.
+- `holder`: in an entry of the rollset profile, the input and the expected outcome of the holder procedure of
+  `docs/v2/PF-rollset.md`, section 4, one record for each entry of the catalogue: its `ordinal`, the `member_file` that stands
+  for it (`null` when none stands) and the `outcome` (`complete`, `missing`, `replaced` or `rewritten`).
 - `signing_rnd`: the random input with which a signature of the input was made, where it is not the deterministic one.
 - `label`: the name of the case within its entry, the part of its file names between the name of the entry and `.bin`; empty
   when the entry has one case.
@@ -75,10 +83,16 @@ A case states every further input of its read or judgement:
   otherwise unrecorded results as a deterministic CBOR array, ordered by the SHA-256 of each encoded result.
   The digest identifies the result across cases. Verify the complete set with
   `python python/scripts/migrate_work_budget_capacity.py --check`.
-- `stream-budget-fragmentation` uses the same item boundaries for both delivery patterns in `result.chunk_sizes`.
+- `stream-budget-fragmentation`, `stream-pending-signature-budget` and `stream-recovered-segment-budget` use the same item boundaries for both delivery patterns in `result.chunk_sizes`.
   Each `work_at_boundaries` entry gives the cumulative accepted debits of positive cost and both spent credits at that byte offset.
   A debit is encoded as `[resource, stage, item, units]`. Successful points include their listing and result digest.
   A stopped case gives its typed `read_stopped` and the last listing already handed over in `result.retained_listing`.
+  In `stream-pending-signature-budget`, observe each listed point in order. Compare a nonfinal prefix's `end` `true` result
+  by projecting it from the live reader or by an independent read of that prefix. Continue the live read from its `end` `false`
+  state. Repeated observations at one boundary share its cumulative work. The unchanged-subject control uses the opener as the
+  third and final item permitted by its capacity. In `stream-recovered-segment-budget`, the sealed frame and signed
+  keys frame belong to the recovered prefix at byte 3968. At byte 12171 the segment has disappeared. Compare the accepted
+  debits and the retained listing across both boundaries.
 - `repaired_copy_read_result`: the read of the repaired copy of a recovery (`repaired_copy_file`). `output_read`: the inputs
   of the read of the file that a compaction writes, where they differ from the case's own `read`.
 - `verify`: the hexadecimal of the finding that verifying the proof of the case gives. `roots`, `replaced`: the commit
@@ -92,6 +106,12 @@ A case states every further input of its read or judgement:
   that reads a file, a value that the case states and no record holds, in plain values under keys that name it.
   `capacities_read`: the capacities of further reads of the input that the `result` of the case describes, the case's own
   `capacity` among them.
+- For `payload-reference` and `segment-summary`, compare only the named fields of `result`
+  as plain values for the designated frame. Digests and byte strings are hexadecimal.
+  When `capacities_read` pairs whole and forward access, every stated field must agree
+  under both capacities. End the stream at the last input byte.
+  `selection` supplies the sparse test applied to evidence from the indicated read.
+  Its `plan` uses the option tags of P2. A frame-local finding omits unrelated findings.
 - `read_stopped`: in place of `read_result`, the hexadecimal of the deterministic encoding of the `read_stopped` of a read that a
   debit of the work budget or the caller's signal ended (`docs/v2/P7.md`, "The work budget"); such a read has no
   `read_result`, and a conversion case states it in the entry of `conversions` in place of `stopped`. The `capacity` of
@@ -101,11 +121,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of every file of the corpus in its expanded form: 6,386 files.
+`SHA256SUMS` lists the SHA-256 of all 6,488 files of the corpus in its expanded form.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is. There are 6,297 such files.
+A file of at most 1 MiB stands here as it is. There are 6,400 such files.
 
 Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
 [PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.

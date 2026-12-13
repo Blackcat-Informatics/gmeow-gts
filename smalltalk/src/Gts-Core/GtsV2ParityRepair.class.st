@@ -222,7 +222,7 @@ GtsV2ParityRepair >> checkedFrameFrom: start to: end on: walker predecessor: pre
 	(end - start >= 2 and: [ (working at: start + 1) = 139 and: [ (working at: start + 2) = 2 ] ])
 		ifFalse: [ ^ nil ].
 	frame := GtsV2FrameEnvelope read: (GtsV2Field walker: walker from: start + 1 to: end + 1)
-		registry: registry.
+		registry: registry reader: budget registryVersion.
 	(frame problem isNil and: [ frame storedIdentifier = (frame identifierOn: working predecessor: predecessor) ])
 		ifFalse: [ ^ nil ].
 	matches := frame payload storedMatches.

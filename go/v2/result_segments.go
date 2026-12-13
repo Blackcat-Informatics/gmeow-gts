@@ -85,7 +85,7 @@ func (b *resultBuild) frame(index, position int, commits map[int][]stepFinding, 
 		Position:   uint64(position),
 		Offset:     uint64(item.Offset),
 		Length:     uint64(item.End - item.Offset),
-		FrameType:  b.frameType(item),
+		FrameType:  item.frameType(),
 		Link:       linkState(frame.Link),
 		Payload:    b.payload(index, position),
 		Stored:     storedState(frame.StoredMatches),
@@ -105,10 +105,14 @@ func (b *resultBuild) frameFindingList(index, position int, commits map[int][]st
 	fold := b.frameFindings(index, position)
 	sealed := b.sealedFindings(index, position)
 	wire := append(b.wireFrameFindings(index, position), commits[position]...)
+	return joinFrameFindings(position, b.kindOfFrame(b.wire.Segments[index].Items[position]), wire, sealed, fold)
+}
+
+func joinFrameFindings(position int, kind uint64, wire, sealed []stepFinding, fold []Finding) []Finding {
 	// The items step decides the unsupported_critical of a frame whose type the reader
 	// does not hold (R4); the fold gives the finding of a value of a newer registry
 	// version at CONTENT (P7 section 3.2 and 3.3), so it stands later.
-	if b.kindOfFrame(b.wire.Segments[index].Items[position]) > lastRegisteredFrame {
+	if kind > lastRegisteredFrame {
 		for _, found := range fold {
 			if found.Code == FindingUnsupportedCritical {
 				wire = append(wire, stepFinding{found, 4})
@@ -123,15 +127,13 @@ func (b *resultBuild) frameFindingList(index, position int, commits map[int][]st
 	return mergeFindings(wire, fold)
 }
 
-// frameType is `present(t)` when element 1 of the envelope is a uint in its one
-// form and `absent` otherwise (P7 section 1.2). Frame.Type is zero for both a type
-// that is ill typed and the value 0, so the element is read again.
-func (b *resultBuild) frameType(item Item) *uint64 {
-	values := itemValues{remaining: b.wire.data[item.Offset:item.End][2:]}
-	if value, reason := uintValue(values.next()); reason == "" {
-		return &value
+// frameType returns the decoded type when its field is a deterministic uint.
+func (item Item) frameType() *uint64 {
+	if item.Frame == nil || !item.Frame.typeKnown {
+		return nil
 	}
-	return nil
+	value := item.Frame.Type
+	return &value
 }
 
 // payload is the payload_state of the frame: that of the wire walk, or that of the
@@ -198,12 +200,15 @@ var signatureReasonCodes = map[SignatureReason]FindingReason{
 // order. The status, reason, algorithm and key identifier are the verifier's; the
 // coverage and the authenticated flag are those of the authentication of the segment.
 func (b *resultBuild) signatures(index, position int, auth *segmentAuth) []SignatureOutcome {
-	frame := b.wire.Segments[index].Items[position].Frame
-	if len(frame.Signatures) == 0 {
+	return signatureOutcomes(b.wire.Segments[index].Items[position].Frame.Signatures, auth.signatures[position])
+}
+
+func signatureOutcomes(signatures []SignatureResult, coverage []signatureCoverage) []SignatureOutcome {
+	if len(signatures) == 0 {
 		return nil
 	}
-	out := make([]SignatureOutcome, len(frame.Signatures))
-	for at, signature := range frame.Signatures {
+	out := make([]SignatureOutcome, len(signatures))
+	for at, signature := range signatures {
 		status := SignatureStatusUnverified
 		switch signature.Status {
 		case SignatureValid:
@@ -215,7 +220,7 @@ func (b *resultBuild) signatures(index, position int, auth *segmentAuth) []Signa
 			Status: status, Reason: signatureReasonCodes[signature.Reason],
 			Algorithm: signature.Algorithm, KeyID: signature.KeyID,
 		}
-		if coverage := auth.signatures[position]; at < len(coverage) {
+		if at < len(coverage) {
 			out[at].CoverageFirst, out[at].CoverageEnd = coverage[at].first, coverage[at].end
 			out[at].Authenticated = coverage[at].authenticated
 		}

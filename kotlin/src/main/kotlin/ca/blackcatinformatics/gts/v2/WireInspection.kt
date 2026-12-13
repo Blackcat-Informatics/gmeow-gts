@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts.v2
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.v2.read.isIndex
 
 internal sealed interface WireInspection {
     data object Legacy : WireInspection
@@ -46,6 +47,7 @@ internal sealed interface WireEvent {
         val commitClaim: CommitClaim? = null,
         val content: CborField? = null,
         val signatureResults: List<SignatureResult>? = null,
+        val index: Boolean = frameType == 15uL,
     ) : WireEvent
 
     data class Stop(val offset: Int, val reason: StopReason) : WireEvent, WireInspection
@@ -169,7 +171,7 @@ private fun items(
 ): Sequence<WireEvent> =
     sequence {
         val resume = ScanResume()
-        val source = scanItems(data, firstEnd, resume, nestingLimitFor(readerVersion)).iterator()
+        val source = scanItems(data, firstEnd, resume, readerVersion).iterator()
         fun advance(): ScannedItem? = if (source.hasNext()) source.next() else null
 
         val budget = PayloadBudget(depthLimit = nestingLimitFor(readerVersion), readerVersion = readerVersion)
@@ -289,10 +291,11 @@ private fun verifyFrameSignatures(
     return records.map { verifySignature(it, frameIdentifier, headerIdentifier, heldKeys) }
 }
 
-private fun scanItems(data: ByteArray, firstEnd: Int, resume: ScanResume, depthLimit: Int?): Sequence<ScannedItem> =
+private fun scanItems(data: ByteArray, firstEnd: Int, resume: ScanResume, readerVersion: ULong): Sequence<ScannedItem> =
     sequence {
         var offset = 0
         var count = 0
+        val depthLimit = nestingLimitFor(readerVersion)
         var registry: ULong? = null
         while (offset < data.size) {
             if (count == (1 shl 26)) {
@@ -315,7 +318,7 @@ private fun scanItems(data: ByteArray, firstEnd: Int, resume: ScanResume, depthL
                     count++
                     continue
                 }
-            val item = classify(data, offset, end, registry)
+            val item = classify(data, offset, end, registry, readerVersion)
             val event = item.event as WireEvent.Item
             if (event.kind == ItemKind.HEADER || event.kind == ItemKind.RESYNC) {
                 registry = event.opener?.takeIf { event.effectiveId != null }?.registry
@@ -326,7 +329,7 @@ private fun scanItems(data: ByteArray, firstEnd: Int, resume: ScanResume, depthL
         }
     }
 
-private fun classify(data: ByteArray, offset: Int, end: Int, registry: ULong?): ScannedItem {
+private fun classify(data: ByteArray, offset: Int, end: Int, registry: ULong?, readerVersion: ULong): ScannedItem {
     val array = readHead(data, offset, end)
     val code = readKind(data, array, end)
     val kind =
@@ -354,8 +357,9 @@ private fun classify(data: ByteArray, offset: Int, end: Int, registry: ULong?): 
         !array.shortest || !code.shortest -> ScannedItem(WireEvent.Item(offset, end, ItemKind.OPAQUE, "not_deterministic"))
         kind == ItemKind.FRAME && array.argument != 11uL -> ScannedItem(WireEvent.Item(offset, end, ItemKind.OPAQUE, "wrong_length"))
         kind == ItemKind.FRAME -> {
-            val frame = readFrame(CborField(data, offset, end), registry)
-            ScannedItem(WireEvent.Item(offset, end, kind, frame.problem, frameType = frame.type), frame)
+            val frame = readFrame(CborField(data, offset, end), registry, readerVersion)
+            val index = isIndex(frame.type, minOf(registry, readerVersion))
+            ScannedItem(WireEvent.Item(offset, end, kind, frame.problem, frameType = frame.type, index = index), frame)
         }
         kind == ItemKind.OPAQUE -> {
             val reason = if (code.argument != 0uL && registry > 1uL) "unknown_item_kind" else "unregistered_value"

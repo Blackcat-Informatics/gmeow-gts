@@ -1,14 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Cryptographic credit for the held-key and ordinary-signature stages of P7.
+//! The work budget of a wire read (P7 section 2.2): the key-input schedule, the sealing and
+//! labelling stages and the ordinary-signature stage.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{
+    budget::{rounds, BudgetRefusal, ReadStopped, Stage, WorkBudget},
     parity::head_size,
-    signature::{HeldKey, SignatureReason, COMPOSITE},
+    sealing::{validate, InputStop, SealingRefusal, ValidatedSealing},
+    signature::{HeldKey, KeyInputs, SignatureReason, COMPOSITE},
 };
+
+// E(key_id) is a two-byte byte-string head followed by 32 octets.
+const TRUST_SCAN: u128 = 1 + 34_u128.div_ceil(8);
 
 /// The P7 stage that spent the wire reader's cryptographic credit.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -25,8 +31,44 @@ pub enum SignatureStage {
 pub enum WireWorkStop {
     /// The cryptographic credit cannot cover the next operation at this stage.
     CryptographicBudget(SignatureStage),
+    /// The credit of a stage outside the signature stages cannot cover its next operation: a
+    /// labelling run, the resolution of a segment key or the opening of a sealed frame.
+    Budget(BudgetRefusal),
     /// The reader observed the caller's cancellation signal.
     Cancelled,
+}
+
+impl WireWorkStop {
+    /// The `read_stopped` of P7 section 1.1 that this stop encodes.
+    #[must_use]
+    pub fn read_stopped(self) -> ReadStopped {
+        match self {
+            Self::CryptographicBudget(stage) => ReadStopped::Budget(BudgetRefusal {
+                resource: super::budget::Resource::Cryptographic,
+                stage: match stage {
+                    SignatureStage::Verification => Stage::SignatureVerification,
+                    SignatureStage::KeyInput => Stage::KeyInputValidation,
+                },
+            }),
+            Self::Budget(refusal) => ReadStopped::Budget(refusal),
+            Self::Cancelled => ReadStopped::Cancelled,
+        }
+    }
+}
+
+impl From<ReadStopped> for WireWorkStop {
+    fn from(stop: ReadStopped) -> Self {
+        match stop {
+            ReadStopped::Cancelled => Self::Cancelled,
+            ReadStopped::Budget(refusal) => match refusal.stage {
+                Stage::SignatureVerification => {
+                    Self::CryptographicBudget(SignatureStage::Verification)
+                }
+                Stage::KeyInputValidation => Self::CryptographicBudget(SignatureStage::KeyInput),
+                _ => Self::Budget(refusal),
+            },
+        }
+    }
 }
 
 impl std::fmt::Display for WireWorkStop {
@@ -37,6 +79,7 @@ impl std::fmt::Display for WireWorkStop {
                 "cryptographic credit exhausted at stage {}",
                 *stage as u8
             ),
+            Self::Budget(refusal) => write!(f, "credit exhausted at stage {}", refusal.stage.tag()),
             Self::Cancelled => f.write_str("read cancelled"),
         }
     }
@@ -45,26 +88,44 @@ impl std::fmt::Display for WireWorkStop {
 impl std::error::Error for WireWorkStop {}
 
 pub(super) struct WireVerifier<'k, 's> {
+    trusted: HashSet<[u8; 32]>,
     keys: HashMap<[u8; 32], Option<&'k [u8]>>,
-    remaining: u64,
-    cancelled: Option<&'s dyn Fn() -> bool>,
+    budget: WorkBudget<'s>,
+    sealing: ValidatedSealing,
+}
+
+/// The outcome of admitting the key inputs of a read.
+pub(super) enum Admission<'k, 's> {
+    /// The key inputs are admitted and the read may begin.
+    Admitted(Box<WireVerifier<'k, 's>>),
+    /// The sealing input is not valid (P8 4.4).
+    Refused(SealingRefusal),
 }
 
 impl<'k, 's> WireVerifier<'k, 's> {
     pub(super) fn admit(
-        offered: &'k [HeldKey],
+        inputs: &KeyInputs<'k>,
+        labelling_units: u64,
         remaining: u64,
         cancelled: Option<&'s dyn Fn() -> bool>,
         registry_version: u64,
-    ) -> Result<Self, WireWorkStop> {
+    ) -> Result<Admission<'k, 's>, WireWorkStop> {
+        let (trusted, offered) = (inputs.trusted_keys, inputs.held_keys);
         let mut verifier = Self {
+            trusted: HashSet::new(),
             keys: HashMap::new(),
-            remaining,
-            cancelled,
+            budget: WorkBudget::new(labelling_units, remaining, cancelled),
+            sealing: ValidatedSealing::default(),
         };
         verifier.boundary()?;
-        // This wire API supplies an empty trusted-key list before the held keys.
-        verifier.debit(SignatureStage::KeyInput, 0)?;
+        for _ in trusted {
+            verifier.debit(SignatureStage::KeyInput, TRUST_SCAN)?;
+        }
+        verifier.debit(
+            SignatureStage::KeyInput,
+            rounds(trusted.len()) * trusted.len() as u128 * TRUST_SCAN,
+        )?;
+        verifier.trusted.extend(trusted.iter().copied());
         let mut keys = Vec::new();
         let mut total = 0_u128;
         for key in offered {
@@ -80,12 +141,7 @@ impl<'k, 's> WireVerifier<'k, 's> {
             total += scan;
             keys.push(key);
         }
-        let rounds = if keys.len() < 2 {
-            0
-        } else {
-            (keys.len() - 1).ilog2() + 1
-        };
-        verifier.debit(SignatureStage::KeyInput, u128::from(rounds) * total)?;
+        verifier.debit(SignatureStage::KeyInput, rounds(keys.len()) * total)?;
         keys.sort_unstable_by(|a, b| a.compare_encoded(b));
         keys.dedup();
         for key in keys {
@@ -104,11 +160,23 @@ impl<'k, 's> WireVerifier<'k, 's> {
             }
         }
         if registry_version >= 2 {
-            // The wire API offers empty segment-key and recipient-key lists.
-            verifier.debit(SignatureStage::KeyInput, 0)?;
-            verifier.debit(SignatureStage::KeyInput, 0)?;
+            match validate(&inputs.sealing, &mut verifier.budget) {
+                Ok(sealing) => verifier.sealing = sealing,
+                Err(InputStop::Stopped(stop)) => return Err(stop.into()),
+                Err(InputStop::Refused(refusal)) => return Ok(Admission::Refused(refusal)),
+            }
         }
-        Ok(verifier)
+        Ok(Admission::Admitted(Box::new(verifier)))
+    }
+
+    /// The validated sealing input and the work budget, for the opening of sealed frames and the
+    /// labelling of folds.
+    pub(super) fn sealing_and_work(&mut self) -> (&ValidatedSealing, &mut WorkBudget<'s>) {
+        (&self.sealing, &mut self.budget)
+    }
+
+    pub(super) fn trusts(&self, id: &[u8; 32]) -> bool {
+        self.trusted.contains(id)
     }
 
     pub(super) fn lookup(&self, id: &[u8; 32]) -> Result<&'k [u8], SignatureReason> {
@@ -124,19 +192,21 @@ impl<'k, 's> WireVerifier<'k, 's> {
     }
 
     pub(super) fn boundary(&self) -> Result<(), WireWorkStop> {
-        if self.cancelled.is_some_and(|signal| signal()) {
-            return Err(WireWorkStop::Cancelled);
-        }
-        Ok(())
+        self.budget
+            .boundary()
+            .map_err(|_cancelled| WireWorkStop::Cancelled)
     }
 
     fn debit(&mut self, stage: SignatureStage, units: u128) -> Result<(), WireWorkStop> {
-        self.boundary()?;
-        let refusal = WireWorkStop::CryptographicBudget(stage);
-        self.remaining = self
-            .remaining
-            .checked_sub(u64::try_from(units).map_err(|_overflow| refusal)?)
-            .ok_or(refusal)?;
-        Ok(())
+        let operation = match stage {
+            SignatureStage::KeyInput => Stage::KeyInputValidation,
+            SignatureStage::Verification => Stage::SignatureVerification,
+        };
+        self.budget
+            .debit(operation, units)
+            .map_err(|stop| match stop {
+                ReadStopped::Cancelled => WireWorkStop::Cancelled,
+                ReadStopped::Budget(_) => WireWorkStop::CryptographicBudget(stage),
+            })
     }
 }

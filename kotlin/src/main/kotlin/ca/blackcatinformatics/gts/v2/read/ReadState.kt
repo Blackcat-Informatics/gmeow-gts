@@ -9,7 +9,7 @@ import ca.blackcatinformatics.gts.WireBytes
 
 /** The shared state of the per-segment stages: the wire, the values, the labelling credit and the findings. */
 class ReadState(
-    val wire: WireRead,
+    var wire: WireRead,
     val source: BlobRead,
     val labelling: FoldLabellingBudget,
     val findings: MutableList<ContentFinding>,

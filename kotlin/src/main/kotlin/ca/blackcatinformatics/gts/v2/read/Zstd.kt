@@ -11,8 +11,8 @@ const val ZSTD_CODEC: ULong = 1uL
 private val MAGIC = byteArrayOf(0x28, 0xb5.toByte(), 0x2f, 0xfd.toByte())
 private const val REFERENCE_LIBRARY = "1.5.7-"
 private val REFERENCE_MACHINES = setOf("x86_64", "amd64")
-private const val REFERENCE_LEVEL = 12
-private const val REFERENCE_WINDOW_LOG = 26
+internal const val REFERENCE_LEVEL = 12
+internal const val REFERENCE_WINDOW_LOG = 26
 
 /** A zstd compressor with a fixed compression level and window log. */
 class ZstdCompressor(private val level: Int, private val windowLog: Int) {
@@ -36,9 +36,14 @@ fun referenceCompressor(): ZstdCompressor = ZstdCompressor(REFERENCE_LEVEL, REFE
  * machine. The binding exposes no libzstd version, so the release of the bound library stands for
  * it: zstd-jni releases `1.5.7-N` bundle libzstd 1.5.7.
  */
-fun referenceEncoderAvailable(): Boolean =
-    ZstdCompressCtx::class.java.`package`.implementationVersion?.startsWith(REFERENCE_LIBRARY) == true &&
-        System.getProperty("os.arch").lowercase() in REFERENCE_MACHINES
+fun referenceEncoderAvailable(): Boolean = bundledReferenceEncoder() != null
+
+internal fun bundledReferenceEncoder(): String? {
+    val binding = ZstdCompressCtx::class.java
+    val version = binding.`package`.implementationVersion ?: return null
+    if (!version.startsWith(REFERENCE_LIBRARY) || System.getProperty("os.arch").lowercase() !in REFERENCE_MACHINES) return null
+    return referenceEncoderResource(version)?.takeIf { binding.getResource(it) != null }
+}
 
 private fun littleEndian(value: ULong, width: Int): ByteArray = ByteArray(width) { (value shr (8 * it)).toByte() }
 
@@ -60,6 +65,6 @@ fun compressedPayload(payload: ByteArray, compressor: ZstdCompressor): ByteArray
     if (length < 64) return null
     val encoded = compressor.compress(payload)
     val header = zstdHeader(length.toULong())
-    if (encoded.size + 16 < length && encoded.size >= header.size && encoded.copyOf(header.size).contentEquals(header)) return encoded
+    if (encoded.size < length - 16 && encoded.size >= header.size && encoded.copyOf(header.size).contentEquals(header)) return encoded
     return null
 }

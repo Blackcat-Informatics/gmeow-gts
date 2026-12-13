@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The refusal of a P7 feature that the TypeScript read producers do not form (P7 section 3).
+//!
+//! A reader that does not implement a rule refuses the file with this error rather than give a
+//! result that the rule could change. Every producer names the missing feature in the message.
+
+/** The message prefix of every refusal of a feature that a read producer does not form. */
+export const NOT_IMPLEMENTED_PREFIX = "P7 read_result not implemented:";
+
+/**
+ * The refusal of a feature of P7 that the producer does not form, as a RangeError whose message
+ * begins with {@link NOT_IMPLEMENTED_PREFIX} and names the feature.
+ */
+export function notImplemented(feature: string): RangeError {
+    return new RangeError(`${NOT_IMPLEMENTED_PREFIX} ${feature}`);
+}

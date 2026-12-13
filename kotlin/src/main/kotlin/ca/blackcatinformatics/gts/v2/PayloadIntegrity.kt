@@ -33,7 +33,7 @@ private class PayloadCheck(
 internal val frameCapacity = 1uL shl 26
 
 /** The frame types whose decoded payload is a CBOR root (P1 section 6.3a); chunk, blob and external payloads are not. */
-internal val cborPayloadTypes: Set<ULong> = setOf(1uL, 2uL, 3uL, 4uL, 5uL, 6uL, 7uL, 10uL, 11uL, 13uL, 15uL)
+internal val cborPayloadTypes: Set<ULong> = setOf(1uL, 2uL, 3uL, 4uL, 5uL, 6uL, 7uL, 10uL, 11uL, 13uL, 15uL, 21uL)
 
 /**
  * Charges frames to the read capacity and checks their payloads. With a [depthLimit] the decoded payload of a frame of a

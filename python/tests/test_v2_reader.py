@@ -94,7 +94,7 @@ def test_region_at_decision_point_exhausts_count_before_candidate() -> None:
     failed = walk.take()
     assert failed is not None
     assert failed == _Boundary(0, 234)
-    assert walk.recover(ResyncScanner(data, budget), 0, failed) is None
+    assert walk.recover(ResyncScanner(data, budget), failed) is None
     # The candidate would refuse the decoded-byte charge if it was tested.
     assert not budget.total_refused
     assert [walk.take() for _ in range(3)] == [
@@ -102,7 +102,7 @@ def test_region_at_decision_point_exhausts_count_before_candidate() -> None:
         _Boundary(236, 237),
         _Boundary(237, 271),
     ]
-    assert walk.take() == _Boundary(271, len(data), "undelimitable_input")
+    assert walk.take() == _Boundary(271, len(data), "undelimitable_input", 275)
     assert walk.take() is None
     assert walk.stopped_at is None
 

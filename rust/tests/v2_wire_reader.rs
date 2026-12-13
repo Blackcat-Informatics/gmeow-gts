@@ -10,12 +10,13 @@ use gmeow_gts::v2::read_result::parity_findings;
 use gmeow_gts::{
     v2::{
         reader::{
-            read_wire, read_wire_with_keys, read_wire_with_work, ClosingFinding, CommitCheck,
-            Dispatch, FramingFailure, FramingReason, IndexOutcome, IndexWireClaims, ItemKind,
-            Judgement, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
-            ReadCapacity, ReadStop, ResyncRefusal, SignatureStage, UncommittedTail, WireWorkStop,
+            read_wire, read_wire_with_keys, read_wire_with_trust, read_wire_with_work,
+            Authenticity, ClosingFinding, CommitCheck, Dispatch, FramingFailure, FramingReason,
+            IndexOutcome, IndexWireClaims, ItemKind, Judgement, LinkState, Opener, PayloadDamage,
+            PayloadRefusal, PayloadState, ReadCapacity, ReadStop, ResyncRefusal, SignatureStage,
+            UncommittedTail, WireWorkStop,
         },
-        signature::{HeldKey, HeldKeys, SignatureReason, SignatureStatus},
+        signature::{HeldKey, HeldKeys, SignatureReason, SignatureResult, SignatureStatus},
         writer::SegmentWriter,
         Header, HeaderError, MalformedReason,
     },
@@ -439,34 +440,219 @@ fn a_commit_needs_a_link_even_when_both_claims_hold() {
     );
 }
 
+/// INVARIANT: each claim of a checked index is compared on its own at the index (P5 4.3): a false
+/// `graph_directory` or a false `pack_members` is reported by its own field, and no true claim is
+/// reported as false.
 #[test]
 fn index_wire_claims_are_checked_independently_at_each_index() {
-    for (name, head_matches, root_matches, type_runs_match) in [
-        ("index-each-claim.head.bin", false, true, true),
-        ("index-each-claim.range_root.bin", true, false, true),
-        ("index-each-claim.type_runs.bin", true, true, false),
+    let claims = |head_matches, root_matches, type_runs_match, directory, members| {
+        IndexOutcome::Checked(IndexWireClaims {
+            head_matches,
+            root_matches,
+            type_runs_match,
+            graph_directory_matches: Some(directory),
+            pack_members_match: Some(members),
+        })
+    };
+    for (name, expected) in [
+        (
+            "index-each-claim.head.bin",
+            claims(false, true, true, true, true),
+        ),
+        (
+            "index-each-claim.range_root.bin",
+            claims(true, false, true, true, true),
+        ),
+        (
+            "index-each-claim.type_runs.bin",
+            claims(true, true, false, true, true),
+        ),
+        (
+            "index-each-claim.graph_directory.bin",
+            claims(true, true, true, false, true),
+        ),
+        (
+            "index-each-claim.pack_members.bin",
+            claims(true, true, true, true, false),
+        ),
         (
             "index-not-last.structural-claim-false.bin",
-            false,
-            true,
-            true,
+            claims(false, true, true, true, true),
         ),
-        ("index-nonterminal-claims.bin", true, true, true),
-        ("index-not-last.digest-claims-false.bin", true, true, true),
+        (
+            "index-nonterminal-claims.bin",
+            claims(true, true, true, true, true),
+        ),
+        (
+            "index-not-last.digest-claims-false.bin",
+            claims(true, true, true, true, true),
+        ),
     ] {
         let data = vector_in("P5", name);
         let read = read_wire(&data, ReadCapacity::default());
         let [index] = read.segments[0].indexes.as_slice() else {
             panic!("{name}: expected one checked index");
         };
+        assert_eq!(index.outcome, expected, "{name}");
+    }
+}
+
+/// INVARIANT: a structural index states the claims of an index that need no fold, and a reader of
+/// registry version 3 checks each by the rules of an index (P5 4.1a, P5-18b). The closing index is
+/// no uncommitted tail and the locator names it (P5 4.2, P5-20).
+#[test]
+fn a_structural_index_is_checked_by_the_claims_of_an_index() {
+    for (part, name, expected) in [
+        ("P5", "structural-index-claims-hold.bin", (true, true, true)),
+        (
+            "P5",
+            "structural-index-claims-false.head.bin",
+            (false, true, true),
+        ),
+        (
+            "P5",
+            "structural-index-claims-false.type-runs.bin",
+            (true, true, false),
+        ),
+        (
+            "P5",
+            "structural-index-claims-false.range-root.bin",
+            (true, false, true),
+        ),
+        // The same segment closed by either index gives the same wire result (P5-19).
+        (
+            "P7",
+            "idx-structural-index.structural.bin",
+            (true, true, true),
+        ),
+        ("P7", "idx-structural-index.index.bin", (true, true, true)),
+    ] {
+        let data = vector_in(part, name);
+        let read = read_wire(
+            &data,
+            ReadCapacity {
+                registry_version: 3,
+                ..ReadCapacity::default()
+            },
+        );
+        let segment = &read.segments[0];
+        let [index] = segment.indexes.as_slice() else {
+            panic!("{name}: expected one checked index");
+        };
+        let (head_matches, root_matches, type_runs_match) = expected;
         assert_eq!(
             index.outcome,
             IndexOutcome::Checked(IndexWireClaims {
                 head_matches,
                 root_matches,
-                type_runs_match
+                type_runs_match,
+                graph_directory_matches: Some(true),
+                pack_members_match: Some(true),
             }),
             "{name}",
+        );
+        let frame = segment
+            .frames
+            .iter()
+            .find(|frame| frame.position == index.position)
+            .expect("the checked frame");
+        assert_eq!(
+            frame.frame_type,
+            Some(if name.ends_with("index.index.bin") {
+                15
+            } else {
+                21
+            }),
+            "{name}"
+        );
+        assert_eq!(segment.closing_findings, [], "{name}");
+        let tail = &segment
+            .commits
+            .as_ref()
+            .expect("commit report")
+            .uncommitted_tail;
+        assert_eq!(*tail, None, "{name}");
+    }
+}
+
+/// INVARIANT: the payload of a structural index is a closed record of four fields, so a payload
+/// that also carries `statistics` is `malformed_value` and no claim of it is checked (P5 4.1a).
+#[test]
+fn a_structural_index_with_statistics_is_malformed() {
+    let data = vector_in("P5", "structural-index-statistics-malformed.bin");
+    let read = read_wire(
+        &data,
+        ReadCapacity {
+            registry_version: 3,
+            ..ReadCapacity::default()
+        },
+    );
+    let segment = &read.segments[0];
+    let frame = segment
+        .frames
+        .iter()
+        .find(|frame| frame.frame_type == Some(21))
+        .expect("the structural index frame");
+    let expected = HeaderError {
+        reason: MalformedReason::WrongLength,
+        offset: 0,
+    };
+    assert_eq!(frame.payload.typed_failure, Some(expected));
+    assert_eq!(
+        segment
+            .indexes
+            .iter()
+            .map(|check| check.outcome)
+            .collect::<Vec<_>>(),
+        [IndexOutcome::MalformedPayload(expected)],
+    );
+}
+
+/// INVARIANT: registry versions 1 and 2 are closed. Frame type 21 is no closing index for a
+/// reader that holds an earlier version, or for a segment that declares one: the frame is an
+/// unknown ordinary frame that counts in the uncommitted tail and that the locator cannot name
+/// (P5 4.1a, P7 3.9).
+#[test]
+fn a_structural_index_is_unknown_below_registry_version_3() {
+    let hold = vector_in("P5", "structural-index-claims-hold.bin");
+    let declared_one = vector_in("P7", "idx-structural-index.v1-header.bin");
+    for (name, data, registry_version) in [
+        ("reader 1", &hold, 1),
+        ("reader 2", &hold, 2),
+        ("segment 1", &declared_one, 3),
+    ] {
+        let read = read_wire(
+            data,
+            ReadCapacity {
+                registry_version,
+                ..ReadCapacity::default()
+            },
+        );
+        let segment = &read.segments[0];
+        let position = segment
+            .frames
+            .iter()
+            .position(|frame| frame.frame_type == Some(21))
+            .expect("the structural index frame");
+        assert_eq!(segment.indexes, [], "{name}");
+        assert!(
+            matches!(
+                segment.closing_findings.as_slice(),
+                [ClosingFinding::IndexLocator { .. }]
+            ),
+            "{name}: {:?}",
+            segment.closing_findings
+        );
+        let tail = segment
+            .commits
+            .as_ref()
+            .expect("commit report")
+            .uncommitted_tail;
+        assert!(
+            tail.is_some_and(
+                |tail| tail.count >= 1 && tail.position <= segment.frames[position].position
+            ),
+            "{name}: {tail:?}"
         );
     }
 }
@@ -489,17 +675,25 @@ fn covering_a_frame_without_a_type_rejects_the_type_runs() {
                 head_matches: true,
                 root_matches: true,
                 type_runs_match: false,
+                graph_directory_matches: Some(true),
+                pack_members_match: Some(true),
             }),
             "{name}",
         );
     }
 }
 
+/// INVARIANT: an index after a frame that stopped the fold is still checked against the wire
+/// prefix, and the claims that read the payloads of covered frames are unverified where a covered
+/// frame of a kind they read has not the fold state `folded` (P5 4.3): a well-formed or a false
+/// `graph_directory` after the stop is neither confirmed nor reported.
 #[test]
-fn an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix() {
+fn an_index_after_an_unknown_critical_frame_checks_the_wire_prefix_and_leaves_the_directory_unverified(
+) {
     for (name, type_runs_match) in [
         ("index-after-stop.exact.bin", true),
         ("index-after-stop.wrong-type-runs.bin", false),
+        ("index-after-stop.graph-directory-false.bin", true),
     ] {
         let data = vector_in("P5", name);
         let read = read_wire(&data, ReadCapacity::default());
@@ -514,6 +708,8 @@ fn an_index_after_an_unknown_critical_frame_still_checks_the_wire_prefix() {
                 head_matches: true,
                 root_matches: true,
                 type_runs_match,
+                graph_directory_matches: None,
+                pack_members_match: Some(true),
             }),
             "{name}",
         );
@@ -873,16 +1069,15 @@ fn bytes(value: &Value) -> &[u8] {
     value.as_bytes().expect("corpus bytes")
 }
 
-/// One signature outcome as a vector records it: status, reason, algorithm code and `key_id`.
-type Outcome = (SignatureStatus, Option<SignatureReason>, u64, Vec<u8>);
-
 /// A signature vector case: its input, the held keys of its recorded read and the recorded
 /// outcomes of each signed frame, keyed by the byte offset of the frame.
 struct SignatureCase {
     input_file: String,
     input: Vec<u8>,
     held: Vec<HeldKey>,
-    expected: Vec<(usize, Vec<Outcome>)>,
+    trusted: Vec<[u8; 32]>,
+    expected: Vec<(usize, Vec<SignatureResult>)>,
+    authenticity: Vec<(Authenticity, u64)>,
 }
 
 fn recorded_status(code: u64) -> SignatureStatus {
@@ -910,11 +1105,28 @@ fn recorded_reason(code: u64) -> SignatureReason {
     }
 }
 
+fn recorded_signature(value: &Value) -> SignatureResult {
+    let result = items(value);
+    SignatureResult {
+        status: recorded_status(uint(&result[0])),
+        reason: items(&result[1])
+            .get(1)
+            .map(|code| recorded_reason(uint(code))),
+        algorithm: uint(&result[2]),
+        key_id: bytes(&result[3]).try_into().expect("key identifier"),
+        coverage_first: uint(&result[4]),
+        coverage_end: uint(&result[5]),
+        authenticated: result[6].as_bool().expect("authenticated"),
+    }
+}
+
 /// Read the cases of a P6 vector: the held keys come from the `inputs` of the recorded read and
 /// the expected outcomes from the frame records of its second-generation file.
 fn signature_cases(name: &str) -> Vec<SignatureCase> {
+    let (part, name) = name.split_once('/').unwrap_or(("P6", name));
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vectors/v2/P6")
+        .join("../vectors/v2")
+        .join(part)
         .join(format!("{name}.json"));
     let description: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).expect("read vector description"))
@@ -930,6 +1142,14 @@ fn signature_cases(name: &str) -> Vec<SignatureCase> {
             )
             .expect("recorded read is CBOR");
             let record = items(&recorded);
+            let trusted = items(&items(&record[5])[0])
+                .iter()
+                .map(|id| {
+                    bytes(id)
+                        .try_into()
+                        .expect("32-byte trusted key identifier")
+                })
+                .collect();
             let held = items(&items(&record[5])[1])
                 .iter()
                 .map(|key| {
@@ -941,26 +1161,27 @@ fn signature_cases(name: &str) -> Vec<SignatureCase> {
                     }
                 })
                 .collect();
-            let expected = items(&items(&record[6])[1])
+            let segments = items(&items(&record[6])[1]);
+            let authenticity = segments
+                .iter()
+                .map(|segment| {
+                    let fields = items(segment);
+                    let state = match uint(&fields[9]) {
+                        1 => Authenticity::Authenticated,
+                        2 => Authenticity::PartlyAuthenticated,
+                        3 => Authenticity::Unauthenticated,
+                        code => panic!("unexpected authenticity code {code}"),
+                    };
+                    (state, uint(&fields[12]))
+                })
+                .collect();
+            let expected = segments
                 .iter()
                 .flat_map(|segment| items(&items(segment)[16]))
                 .filter(|frame| !items(&items(frame)[7]).is_empty())
                 .map(|frame| {
                     let frame = items(frame);
-                    let outcomes = items(&frame[7])
-                        .iter()
-                        .map(|result| {
-                            let result = items(result);
-                            (
-                                recorded_status(uint(&result[0])),
-                                items(&result[1])
-                                    .get(1)
-                                    .map(|code| recorded_reason(uint(code))),
-                                uint(&result[2]),
-                                bytes(&result[3]).to_vec(),
-                            )
-                        })
-                        .collect();
+                    let outcomes = items(&frame[7]).iter().map(recorded_signature).collect();
                     (
                         usize::try_from(uint(&frame[1])).expect("frame offset"),
                         outcomes,
@@ -968,18 +1189,36 @@ fn signature_cases(name: &str) -> Vec<SignatureCase> {
                 })
                 .collect();
             SignatureCase {
-                input: vector_in("P6", &input_file),
+                input: vector_in(part, &input_file),
                 input_file,
                 held,
+                trusted,
                 expected,
+                authenticity,
             }
         })
         .collect()
 }
 
+fn read_signature_case<'a>(
+    case: &'a SignatureCase,
+    held: &[HeldKey],
+) -> gmeow_gts::v2::reader::WireRead<'a> {
+    read_wire_with_trust(
+        &case.input,
+        ReadCapacity::default(),
+        &case.trusted,
+        held,
+        u64::MAX,
+        None,
+    )
+    .expect("the recorded wire read completes")
+}
+
 /// The outcomes the reader gives, keyed by frame offset, for the frames that have any.
-fn read_outcomes(input: &[u8], held: Vec<HeldKey>) -> Vec<(usize, Vec<Outcome>)> {
-    let read = read_wire_with_keys(input, ReadCapacity::default(), &HeldKeys::new(held));
+fn signature_outcomes(
+    read: &gmeow_gts::v2::reader::WireRead<'_>,
+) -> Vec<(usize, Vec<SignatureResult>)> {
     read.segments
         .iter()
         .flat_map(|segment| {
@@ -988,19 +1227,10 @@ fn read_outcomes(input: &[u8], held: Vec<HeldKey>) -> Vec<(usize, Vec<Outcome>)>
                 .iter()
                 .filter(|frame| !frame.signatures.is_empty())
                 .map(|frame| {
-                    let outcomes = frame
-                        .signatures
-                        .iter()
-                        .map(|result| {
-                            (
-                                result.status,
-                                result.reason,
-                                result.algorithm,
-                                result.key_id.to_vec(),
-                            )
-                        })
-                        .collect();
-                    (segment.items[frame.position].offset, outcomes)
+                    (
+                        segment.items[frame.position].offset,
+                        frame.signatures.clone(),
+                    )
                 })
         })
         .collect()
@@ -1015,7 +1245,7 @@ fn assert_signature_vectors(names: &[&str]) {
                 case.input_file
             );
             assert_eq!(
-                read_outcomes(&case.input, case.held),
+                signature_outcomes(&read_signature_case(&case, &case.held)),
                 case.expected,
                 "{}",
                 case.input_file
@@ -1029,6 +1259,49 @@ fn assert_signature_vectors(names: &[&str]) {
 #[test]
 fn honest_composite_signatures_are_valid() {
     assert_signature_vectors(&["sig-record-valid", "composite-honest", "composite-hedged"]);
+}
+
+/// P6 section 7 authenticates counted frames through valid signatures and valid commits,
+/// including across a broken or detached link only when a signed commit covers the prefix.
+#[test]
+fn wire_authenticity_matches_signed_and_unsigned_prefixes() {
+    for name in [
+        "auth-commit-valid",
+        "auth-commit-bad-root",
+        "auth-commit-bad-count",
+        "auth-commit-malformed",
+        "auth-non-commit",
+        "auth-broken-middle",
+        "auth-empty-segment-index",
+        "auth-two-commits-two-signers",
+        "auth-transparent-never",
+        "auth-untrusted",
+        "cov-healed",
+        "cov-break-before",
+        "cov-broken-signed-frame",
+        "sig-commit-after-detached-frame",
+        "sig-two-after-detached-frame",
+        "P7/read__authenticity__index-excluded",
+        "P7/read__authenticity__partly",
+        "P7/read__authenticity__none",
+        "P7/read__inputs__sets",
+    ] {
+        for case in signature_cases(name) {
+            let read = read_signature_case(&case, &case.held);
+            let actual: Vec<_> = read
+                .segments
+                .iter()
+                .map(|segment| (segment.authenticity, segment.authenticated_frames))
+                .collect();
+            assert_eq!(actual, case.authenticity, "{name}");
+            assert_eq!(signature_outcomes(&read), case.expected, "{name}");
+            // The valid commit covers the linked frames on both sides of the broken third
+            // frame. The later index is outside the signed prefix.
+            if name == "auth-broken-middle" {
+                assert_eq!(read.segments[0].authenticated_positions, [1, 2, 4]);
+            }
+        }
+    }
 }
 
 /// The credit pays for every offered entry, one identifier per distinct key and each
@@ -1063,6 +1336,26 @@ fn wire_signature_credit_uses_raw_offers_and_stops_before_verification() {
             Err(WireWorkStop::CryptographicBudget(
                 SignatureStage::Verification
             ))
+        );
+    }
+    for (trusted, exact) in [(vec![key.key_id], 640), (vec![key.key_id; 2], 658)] {
+        let run = |credit| {
+            read_wire_with_trust(&case.input, capacity, &trusted, &case.held, credit, None)
+        };
+        let complete = run(exact).expect("exact trusted and held credit");
+        assert_eq!(
+            complete.segments[0].authenticity,
+            Authenticity::Authenticated
+        );
+        assert_eq!(
+            run(exact - 1),
+            Err(WireWorkStop::CryptographicBudget(
+                SignatureStage::Verification
+            ))
+        );
+        assert_eq!(
+            run(exact - 69),
+            Err(WireWorkStop::CryptographicBudget(SignatureStage::KeyInput))
         );
     }
     assert_eq!(
@@ -1211,7 +1504,7 @@ fn held_keys_are_a_set_whatever_order_or_repetition_the_caller_gives() {
             let mut scrambled: Vec<HeldKey> = case.held.iter().rev().cloned().collect();
             scrambled.extend(case.held.iter().cloned());
             assert_eq!(
-                read_outcomes(&case.input, scrambled),
+                signature_outcomes(&read_signature_case(&case, &scrambled)),
                 case.expected,
                 "{}",
                 case.input_file
@@ -1246,11 +1539,44 @@ fn frames_without_a_subject_or_in_grammar_carry_no_signature_result() {
         for case in signature_cases(name) {
             assert!(case.expected.is_empty(), "{}", case.input_file);
             assert_eq!(
-                read_outcomes(&case.input, case.held),
+                signature_outcomes(&read_signature_case(&case, &case.held)),
                 [],
                 "{}",
                 case.input_file
             );
+        }
+    }
+}
+
+#[test]
+fn a_known_registry_rejects_a_mixed_list_before_verification() {
+    let cases = signature_cases("sig-list-reader-registry");
+    let case = &cases[0];
+    for registry_version in [1, 2, 3] {
+        let capacity = ReadCapacity {
+            registry_version,
+            ..ReadCapacity::default()
+        };
+        let run = |credit| read_wire_with_work(&case.input, capacity, &case.held, credit, None);
+        if registry_version == 1 {
+            assert_eq!(
+                run(566),
+                Err(WireWorkStop::CryptographicBudget(
+                    SignatureStage::Verification
+                ))
+            );
+            assert_eq!(
+                signature_outcomes(&run(634).expect("verification credit")),
+                case.expected
+            );
+        } else {
+            let read = run(566).expect("only key admission is charged");
+            let frame = read.segments[0].frames.last().expect("signed frame");
+            assert_eq!(
+                frame.envelope.as_ref().unwrap_err().reason,
+                MalformedReason::UnregisteredValue
+            );
+            assert_eq!(frame.signatures, []);
         }
     }
 }
@@ -1323,19 +1649,19 @@ fn a_composite_with_only_one_component_key_held_is_refused() {
         public_key: mldsa_half.to_vec(),
     };
     for held in [only_ed25519, only_mldsa] {
-        let outcomes = read_outcomes(&case.input, vec![held]);
+        let outcomes = signature_outcomes(&read_signature_case(&case, &[held]));
         let composite_outcomes: Vec<_> = outcomes
             .iter()
             .flat_map(|(_, outcomes)| outcomes.iter())
-            .filter(|outcome| outcome.2 == 2)
+            .filter(|outcome| outcome.algorithm == 2)
             .collect();
         assert!(
             !composite_outcomes.is_empty(),
             "the composite signature has a result"
         );
         for outcome in composite_outcomes {
-            assert_eq!(outcome.0, SignatureStatus::Unverified);
-            assert_eq!(outcome.1, Some(SignatureReason::KeyNotHeld));
+            assert_eq!(outcome.status, SignatureStatus::Unverified);
+            assert_eq!(outcome.reason, Some(SignatureReason::KeyNotHeld));
         }
     }
 }
@@ -1976,4 +2302,36 @@ fn assert_payload_state(
         }
         None => assert_eq!(observed.payload.typed_failure, None, "{label}"),
     }
+}
+
+/// INVARIANT: a claim that reads the payloads of covered frames is compared only when every covered
+/// frame of the kinds it reads has a verified payload; otherwise the claim is unverified and answers
+/// nothing (P5 4.3, VERIFICATION IS PER CLAIM), while the claims that read no payload stay compared.
+#[test]
+fn a_directory_claim_over_a_damaged_covered_frame_is_unverified() {
+    let name = "index-each-claim.graph_directory.bin";
+    let mut data = vector_in("P5", name);
+    let read = read_wire(&data, ReadCapacity::default());
+    let frame = read.segments[0]
+        .frames
+        .iter()
+        .find(|frame| frame.frame_type == Some(2))
+        .expect("a covered quads frame");
+    let stored = frame.envelope.as_ref().expect("an envelope").stored_payload;
+    let last = stored.as_ptr() as usize - data.as_ptr() as usize + stored.len() - 1;
+    data[last] ^= 0xff;
+    let read = read_wire(&data, ReadCapacity::default());
+    let [index] = read.segments[0].indexes.as_slice() else {
+        panic!("{name}: expected one checked index");
+    };
+    assert_eq!(
+        index.outcome,
+        IndexOutcome::Checked(IndexWireClaims {
+            head_matches: true,
+            root_matches: true,
+            type_runs_match: true,
+            graph_directory_matches: None,
+            pack_members_match: Some(true),
+        })
+    );
 }

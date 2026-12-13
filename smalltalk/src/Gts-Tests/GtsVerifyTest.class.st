@@ -378,7 +378,7 @@ GtsVerifyTest >> testV2SignatureCoverageAndAuthentication [
 { #category : #tests }
 GtsVerifyTest >> testTypedSignatureResultsMatchP6Records [
 	#('key-held-order' 'key-trusted-not-held' 'proc-key-mismatch' 'proc-value-length'
-		'proc-unknown-algorithm' 'proc-no-hash' 'cov-break-before' 'cov-healed'
+		'proc-unknown-algorithm' 'sig-list-reader-registry' 'proc-no-hash' 'cov-break-before' 'cov-healed'
 		'auth-commit-malformed' 'auth-two-commits-two-signers' 'auth-transparent-never'
 		'sig-detached-frame' 'sig-two-after-detached-frame' 'sig-resumed-frame-anchor-true'
 		'sig-commit-after-detached-frame'
@@ -405,7 +405,7 @@ GtsVerifyTest >> assertTypedSignaturesOf: entry [
 	inputs := read sixth.
 	bytes := ('/workspace/vectors/v2/P6/', name) asFileReference
 		binaryReadStreamDo: [ :stream | stream upToEnd ].
-	report := (GtsV2Wire inspect: bytes)
+	report := (GtsV2Wire inspect: bytes budget: (GtsV2PayloadBudget new registryVersion: read second; yourself))
 		typedWireFindingsHeld: inputs second reversed, inputs second trusted: inputs first reversed, inputs first.
 	self assert: report verificationInputs = inputs description: name.
 	read seventh second do: [ :segment |

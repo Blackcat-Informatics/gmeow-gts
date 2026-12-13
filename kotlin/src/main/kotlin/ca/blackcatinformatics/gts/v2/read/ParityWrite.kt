@@ -3,6 +3,7 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
+import ca.blackcatinformatics.gts.WireBytes
 import java.io.ByteArrayOutputStream
 
 /** Encode and place P5 geometry-1 parity frames over stored items. */
@@ -28,6 +29,33 @@ private fun encodeSpan(span: ByteArray, first: Long, opener: ByteArray, anchor: 
     )
 }
 
+/** Generate each completed P5 span as soon as the item containing its last byte is written. */
+internal class ParityWriter(private val opener: ByteArray) {
+    private val pending = ByteArrayOutputStream()
+    private var first = 0L
+    private var shortWritten = false
+
+    fun after(item: WireBytes, anchor: ByteArray, closing: Boolean): Sequence<ByteArray> = sequence {
+        if (shortWritten) return@sequence
+        var offset = 0L
+        while (offset < item.size) {
+            val count = minOf(item.size - offset, (SPAN_LENGTH - pending.size()).toLong())
+            item.forEachChunk(offset, offset + count, pending::write)
+            offset += count
+            if (pending.size() == SPAN_LENGTH) {
+                yield(encodeSpan(pending.toByteArray(), first, opener, anchor))
+                first += SPAN_LENGTH
+                pending.reset()
+            }
+        }
+        if (closing && pending.size() > 0) {
+            yield(encodeSpan(pending.toByteArray(), first, opener, anchor))
+            pending.reset()
+            shortWritten = true
+        }
+    }
+}
+
 /** The stored items with their parity frames and the new position of the index. */
 class PlacedParity(val items: List<ByteArray>, val indexPosition: Int?)
 
@@ -36,35 +64,19 @@ class PlacedParity(val items: List<ByteArray>, val indexPosition: Int?)
  * [IllegalArgumentException] when an item already is a parity frame.
  */
 fun placeParity(items: List<ByteArray>, opener: ByteArray, closingIndex: Int?): PlacedParity {
-    val result = arrayListOf(items[0])
-    val pending = ByteArrayOutputStream()
-    pending.write(items[0])
-    var first = 0L
+    require(items.isNotEmpty()) { "parity requires a segment opener" }
+    val result = ArrayList<ByteArray>()
+    val writer = ParityWriter(opener)
     var indexPosition: Int? = null
-    var shortWritten = false
-    for (position in 1 until items.size) {
-        val item = items[position]
-        val frame = decodeFrame(item)
-        require(!frame.transparent) { "automatic parity requires a segment without existing parity" }
+    for ((position, item) in items.withIndex()) {
+        val anchor = if (position == 0) opener else {
+            val frame = decodeFrame(item)
+            require(!frame.transparent) { "automatic parity requires a segment without existing parity" }
+            frame.identifier.bytes
+        }
         if (position == closingIndex) indexPosition = result.size
         result.add(item)
-        if (shortWritten) continue
-        var offset = 0
-        while (offset < item.size) {
-            val end = minOf(item.size, offset + SPAN_LENGTH - pending.size())
-            pending.write(item, offset, end - offset)
-            offset = end
-            if (pending.size() == SPAN_LENGTH) {
-                result.add(encodeSpan(pending.toByteArray(), first, opener, frame.identifier.bytes))
-                first += SPAN_LENGTH
-                pending.reset()
-            }
-        }
-        if (position == closingIndex && pending.size() > 0) {
-            result.add(encodeSpan(pending.toByteArray(), first, opener, frame.identifier.bytes))
-            pending.reset()
-            shortWritten = true
-        }
+        result.addAll(writer.after(WireBytes.of(item), anchor, position == closingIndex))
     }
     return PlacedParity(result, indexPosition)
 }

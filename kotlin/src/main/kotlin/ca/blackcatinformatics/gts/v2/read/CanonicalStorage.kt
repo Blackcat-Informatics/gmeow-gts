@@ -4,14 +4,12 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.WireBytes
-import java.io.ByteArrayOutputStream
 
 /** Storage level of a claimed segment: stored and canonical bytes (P7 section 4.4). */
 
 private const val INDEX_FRAME = 15uL
-private val FRAME_HEAD = byteArrayOf(0x8b.toByte(), 0x02)
-private val PLAIN_STORAGE = byteArrayOf(0x81.toByte(), 0x01)
-private val NO_SIGNATURES = byteArrayOf(0x80.toByte())
+private val FRAME_HEAD = WireBytes.of(byteArrayOf(0x8b.toByte(), 2))
+private val NO_SIGNATURES = WireBytes.of(byteArrayOf(0x80.toByte()))
 
 /**
  * Reports whether every stored form of the segment equals its canonical bytes. The canonical bytes
@@ -28,48 +26,65 @@ fun storageVerified(data: WireBytes, segment: WireSegment): Boolean {
     val header = items[0] as Item
     val opener = segment.opener.value
     if (header.kind != ItemKind.HEADER || opener !is DecodedHeader || opener.identifier == null) return false
-    val frames = HashMap<Int, WireFrame>()
-    for (frame in segment.frames) frames[frame.position] = frame
-    val lastCommit =
-        frames.filter { (_, frame) -> (frame.envelope as? Frame)?.frameType == COMMIT }.keys.maxOrNull()
-    val compressor = referenceCompressor()
-    val rebuilt = arrayListOf(data.copyOfRange(header.offset, header.end))
-    var closingIndex: Int? = null
-    for (position in 1 until items.size) {
-        val item = items[position] as Item
-        if (item.kind == ItemKind.OFFSETS || item.kind == ItemKind.LOCATOR) continue
-        val frame = frames[position]
-        if (item.kind != ItemKind.FRAME || frame == null) return false
-        val envelope = frame.envelope as? Frame ?: return false
-        if (envelope.frameType == PARITY) continue
-        val decoded = frame.payload.decoded
-        if (frame.payload.state != PayloadState.VERIFIED || decoded == null) return false
-        if (envelope.frameType == INDEX_FRAME) closingIndex = rebuilt.size
-        val signatures =
-            if (position == lastCommit) data.copyOfRange(item.end - envelope.encodedSignaturesSize, item.end) else NO_SIGNATURES
-        rebuilt.add(canonicalFrame(envelope, decoded.bytes, signatures, compressor))
+    val frames = segment.frames.associateBy { it.position }
+    val lastCommit = segment.frames.lastOrNull { (it.envelope as? Frame)?.frameType == COMMIT }?.position
+    val index = segment.frames.lastOrNull { (it.envelope as? Frame)?.frameType == INDEX_FRAME }?.position ?: return false
+    val parity = ParityWriter(opener.identifier.bytes)
+    var next = 0
+    for ((position, span) in items.withIndex()) {
+        val item = span as Item
+        val raw = data.slice(item.offset, item.end)
+        val anchor = when (item.kind) {
+            ItemKind.HEADER -> if (position == 0) opener.identifier.bytes else return false
+            ItemKind.FRAME -> {
+                val frame = frames[position] ?: return false
+                val envelope = frame.envelope as? Frame ?: return false
+                if (envelope.frameType == PARITY) continue
+                if (!canonicalFrame(frame, envelope, raw, position == lastCommit)) return false
+                envelope.identifier.bytes
+            }
+            ItemKind.OFFSETS, ItemKind.LOCATOR -> continue
+            else -> return false
+        }
+        if (position != next) return false
+        next++
+        for (expected in parity.after(raw, anchor, position == index)) {
+            val stored = items.getOrNull(next) as? Item ?: return false
+            if (stored.kind != ItemKind.FRAME || !matchesItem(data, stored, WireBytes.of(expected))) return false
+            next++
+        }
     }
-    if (closingIndex == null) return false
-    val placed = placeParity(rebuilt, requireNotNull(opener.identifier).bytes, closingIndex)
-    val index = placed.indexPosition ?: return false
-    val offsets = encodeOffsets(placed.items.map { it.size.toULong() })
-    val locator = encodeLocator((placed.items.drop(index).sumOf { it.size.toLong() } + offsets.size).toULong())
-    val last = items.last()
-    val canonical = WireBytes.of(placed.items + listOf(offsets, locator))
-    return last is Item && data.slice(header.offset, last.end).compareTo(canonical) == 0
+    if (items.size - next != 2) return false
+    val offsets = items[next] as Item
+    val locator = items[next + 1] as Item
+    val lengths = items.subList(0, next).map { (it.end - it.offset).toULong() }
+    val indexAt = items[index].offset
+    return offsets.kind == ItemKind.OFFSETS && matchesItem(data, offsets, CborOut.encodeView(listOf(4, lengths))) &&
+        locator.kind == ItemKind.LOCATOR && matchesItem(data, locator, WireBytes.of(encodeLocator((locator.offset - indexAt).toULong())))
 }
 
-/** Encodes one frame with the storage choice of P7 4.2 for its decoded payload. */
-private fun canonicalFrame(envelope: Frame, decoded: ByteArray, signatures: ByteArray, compressor: ZstdCompressor): ByteArray {
-    val compressed = compressedPayload(decoded, compressor)
-    val storage =
-        if (compressed == null) PLAIN_STORAGE else CborOut.encode(listOf(2, ZSTD_CODEC, storedCheck(ZSTD_CODEC, compressed)))
-    val out = ByteArrayOutputStream()
-    out.write(FRAME_HEAD)
-    out.write(envelope.identityFields.bytes)
-    out.write(storage)
-    out.write(CborOut.encode(compressed ?: decoded))
-    out.write(CborOut.encode(envelope.identifier.bytes))
-    out.write(signatures)
-    return out.toByteArray()
+private fun matchesItem(data: WireBytes, item: Item, expected: WireBytes): Boolean =
+    item.end - item.offset == expected.size && data.slice(item.offset, item.end).compareTo(expected) == 0
+
+/** Compare the original input to the canonical envelope, including when parity repaired a frame. */
+private fun canonicalFrame(frame: WireFrame, envelope: Frame, raw: WireBytes, lastCommit: Boolean): Boolean {
+    val decoded = frame.payload.decoded ?: return false
+    if (frame.payload.state != PayloadState.VERIFIED || envelope.encodedSignaturesSize > raw.size) return false
+    val storage = envelope.storage
+    val compressed = when (storage) {
+        null -> null
+        is CompressedStorage -> {
+            if (storage.codec != ZSTD_CODEC || frame.payload.storedMatches != true) return false
+            envelope.storedPayload.view
+        }
+        is UnknownStorage -> return false
+    }
+    if (!matchesReferenceStorage(decoded.view, compressed)) return false
+    val descriptor = if (storage is CompressedStorage) listOf(2, ZSTD_CODEC, storage.check.view) else listOf(1)
+    val signatures = if (lastCommit) raw.slice(raw.size - envelope.encodedSignaturesSize, raw.size) else NO_SIGNATURES
+    val canonical = WireBytes.join(
+        listOf(FRAME_HEAD, envelope.identityFields.view, CborOut.encodeView(descriptor),
+            CborOut.encodeView(compressed ?: decoded.view), CborOut.encodeView(envelope.identifier.view), signatures),
+    )
+    return raw.compareTo(canonical) == 0
 }

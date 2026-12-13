@@ -34,7 +34,10 @@ def _encode_span(span: bytearray, first: int, opener: bytes, anchor: bytes) -> b
 
 
 def _place_parity(
-    items: Sequence[bytes], opener: bytes, closing_index: int | None
+    items: Sequence[bytes],
+    opener: bytes,
+    closing_index: int | None,
+    registry_version: int,
 ) -> tuple[list[bytes], int | None]:
     """Return the stored items with parity and the new position of the index."""
     result = [items[0]]
@@ -44,7 +47,7 @@ def _place_parity(
     short_written = False
     for position in range(1, len(items)):
         item = items[position]
-        frame = decode_frame(item)
+        frame = decode_frame(item, registry_version=registry_version)
         if frame.transparent:
             raise ValueError(
                 "automatic parity requires a segment without existing parity"

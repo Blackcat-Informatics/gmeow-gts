@@ -55,12 +55,11 @@ func (b *resultBuild) integrity(index int, seg SegmentResult) IntegrityState {
 			if f.Position != nil && transparent[*f.Position] {
 				continue
 			}
-			switch f.Code {
-			case FindingMalformedValue, FindingDamagedFrame, FindingSealFailed:
+			switch integrityAfter(IntegrityIntact, f) {
+			case IntegrityDamaged:
 				return true
-			case FindingExceedsCapacity:
-				unchecked = unchecked || f.Reason == ReasonTotalRebuilt || f.Reason == ReasonTotalFormed ||
-					f.Reason == ReasonDecodedSize
+			case IntegrityIntactUnchecked:
+				unchecked = true
 			}
 		}
 		return false
@@ -76,4 +75,21 @@ func (b *resultBuild) integrity(index int, seg SegmentResult) IntegrityState {
 		return IntegrityIntactUnchecked
 	}
 	return IntegrityIntact
+}
+
+// integrityAfter applies a finding about a non-transparent item to its prior
+// integrity. Enum order places damage above an unchecked declaration.
+func integrityAfter(prior IntegrityState, f Finding) IntegrityState {
+	if prior == IntegrityNotChecked {
+		return prior
+	}
+	switch f.Code {
+	case FindingMalformedValue, FindingDamagedFrame, FindingSealFailed:
+		return IntegrityDamaged
+	case FindingExceedsCapacity:
+		if f.Reason == ReasonTotalRebuilt || f.Reason == ReasonTotalFormed || f.Reason == ReasonDecodedSize {
+			return max(prior, IntegrityIntactUnchecked)
+		}
+	}
+	return prior
 }

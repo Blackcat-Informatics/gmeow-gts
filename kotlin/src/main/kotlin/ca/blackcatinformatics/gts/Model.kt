@@ -55,7 +55,7 @@ internal data class StoredTerm(
     fun bounded(): Term = native ?: Term(kind, spelling.value, datatype, languageText?.value, reifier, direction, triple).also { native = it }
 }
 
-/** The mutable string-based API is a view of the fold's wide text storage. */
+/** The mutable native API projects values from the fold when a caller requests them. */
 private class ProjectedList<S, T>(private val items: MutableList<S>, val project: (S) -> T, val store: (T) -> S) : AbstractMutableList<T>() {
     override val size: Int get() = items.size
     override fun get(index: Int): T = project(items[index])
@@ -120,7 +120,7 @@ data class OpaqueNode(
 }
 
 internal class StoredOpaque(
-    private val id: ByteString,
+    val id: ByteString,
     private val frameType: CborText,
     val reason: CborText,
     private val sigStat: CborText,
@@ -198,26 +198,33 @@ class Signature internal constructor(
     }
 }
 
-data class StreamableInfo(
-    val claimed: Boolean = false,
-    val covered: Int = 0,
-    val tail: Int = 0,
-    val head: ByteArray? = null,
+class StreamableInfo private constructor(
+    val claimed: Boolean, val covered: Int, val tail: Int, internal val headBytes: ByteString?,
 ) {
-    override fun equals(other: Any?): Boolean =
-        other is StreamableInfo &&
-            claimed == other.claimed &&
-            covered == other.covered &&
-            tail == other.tail &&
-            ((head == null && other.head == null) || (head != null && other.head != null && head.contentEquals(other.head)))
+    constructor(claimed: Boolean = false, covered: Int = 0, tail: Int = 0, head: ByteArray? = null) :
+        this(claimed, covered, tail, head?.let(::ByteString))
+    constructor() : this(head = null)
 
-    override fun hashCode(): Int {
-        var result = claimed.hashCode()
-        result = 31 * result + covered
-        result = 31 * result + tail
-        result = 31 * result + (head?.contentHashCode() ?: 0)
-        return result
+    internal companion object {
+        fun indexed(covered: Int, tail: Int, head: ByteString): StreamableInfo = StreamableInfo(true, covered, tail, head)
     }
+
+    val head: ByteArray? get() = headBytes?.bytes
+    operator fun component1(): Boolean = claimed
+    operator fun component2(): Int = covered
+    operator fun component3(): Int = tail
+    operator fun component4(): ByteArray? = head
+
+    fun copy(claimed: Boolean = this.claimed, covered: Int = this.covered, tail: Int = this.tail): StreamableInfo =
+        StreamableInfo(claimed, covered, tail, headBytes)
+    fun copy(claimed: Boolean = this.claimed, covered: Int = this.covered, tail: Int = this.tail, head: ByteArray? = this.head): StreamableInfo =
+        StreamableInfo(claimed, covered, tail, head)
+
+    override fun equals(other: Any?): Boolean =
+        other is StreamableInfo && claimed == other.claimed && covered == other.covered && tail == other.tail && headBytes == other.headBytes
+
+    override fun hashCode(): Int = ((claimed.hashCode() * 31 + covered) * 31 + tail) * 31 + headBytes.hashCode()
+    override fun toString(): String = "StreamableInfo(claimed=$claimed, covered=$covered, tail=$tail, head=${head.contentToString()})"
 }
 
 data class MetaEntry(val key: String, val value: CborValue)
@@ -272,7 +279,8 @@ class Graph {
     val opaque: MutableList<OpaqueNode> = ProjectedList(storedOpaque, StoredOpaque::bounded, ::StoredOpaque)
     val signatures: MutableList<Signature> = mutableListOf()
     val diagnostics: MutableList<Diagnostic> = mutableListOf()
-    val segmentHeads: MutableList<ByteArray> = mutableListOf()
+    internal val storedHeads = mutableListOf<ByteString>()
+    val segmentHeads: MutableList<ByteArray> = ProjectedList(storedHeads, ByteString::bytes, ::ByteString)
     internal val profileTexts = mutableListOf<CborText>()
     val segmentProfiles: MutableList<String> = ProjectedList(profileTexts, CborText::value, ::CborText)
     val segmentMeta: MutableList<List<MetaEntry>> = mutableListOf()

@@ -9,12 +9,20 @@ use ciborium::value::Value;
 
 use crate::wire;
 
+use self::frame::STRUCTURAL_REGISTRY_VERSION;
+
 mod attachments;
+pub mod budget;
+pub mod convert;
 mod durability;
+pub mod file_result;
+pub mod fold;
 pub mod frame;
 mod framing;
 mod import;
 mod index;
+mod index_claims;
+pub mod labelling;
 mod parity;
 mod parity_repair;
 mod parity_runs;
@@ -25,14 +33,19 @@ pub mod rdf;
 pub mod read_result;
 pub mod reader;
 mod resync;
+pub mod sealing;
 pub mod signature;
+mod signature_coverage;
 mod signature_work;
+pub mod sparse;
 mod typed_judge;
 pub mod writer;
 
 pub use import::{from_nquads, ImportError};
 
 const REGISTRY_VERSION: u64 = 1;
+/// The registry version of sealed frames (P8): a segment of it holds `keys` and `sealed` frames.
+const SEALED_REGISTRY: u64 = 2;
 const BLAKE3_256: u64 = 1;
 const CANONICAL_FORM: u64 = 1;
 const LAST_PROFILE: u64 = 6;
@@ -475,7 +488,11 @@ fn option(value: Option<Value>) -> Value {
     })
 }
 
-/// Encode a registry version 1 header for a segment writer.
+/// Encode a registry version 1 or 3 header for a segment writer.
+///
+/// Choose the smallest version that covers the planned segment (P2-15). Supply version 3
+/// for a structural index or an elected reference store. An ordinary index alone needs
+/// only version 1. The header is part of the hash chain before any frames are written.
 ///
 /// Supply the lineage of the preceding segment and any canonical claim from
 /// the writer's segment construction.
@@ -486,7 +503,7 @@ fn option(value: Option<Value>) -> Value {
 /// profile or canonical form is not supported, or when the lineage is not a
 /// 32-byte previous head with a non-zero ordinal.
 pub fn encode_header(header: Header<'_>) -> Result<Vec<u8>, HeaderWriteError> {
-    if header.registry_version != REGISTRY_VERSION {
+    if ![REGISTRY_VERSION, STRUCTURAL_REGISTRY_VERSION].contains(&header.registry_version) {
         return Err(HeaderWriteError::RegistryVersion(header.registry_version));
     }
     if header.hash_algorithm != BLAKE3_256 {

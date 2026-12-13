@@ -89,7 +89,7 @@ private class Schedule(private val budget: WorkBudget?) {
         val passes = rounds(size.toLong()).toULong()
         // The scan sum is below 2^60: JVM lists and byte arrays both have Int-sized lengths.
         if (passes != 0uL && scanUnits.toULong() > ULong.MAX_VALUE / passes && budget != null) {
-            budget.boundary()
+            budget.boundary(KEY_INPUT_VALIDATION)
             throw BudgetExhausted(BudgetRefusal(CRYPTOGRAPHIC, KEY_INPUT_VALIDATION))
         }
         budget?.debitUnsigned(CRYPTOGRAPHIC, KEY_INPUT_VALIDATION, "key_order", passes * scanUnits.toULong())

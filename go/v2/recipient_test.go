@@ -91,6 +91,88 @@ func TestRecipientBudgetExample(t *testing.T) {
 	}
 }
 
+// A rejected declaration adds no key. The public result reports the first
+// P8-59 violation at the position and byte extent of the declaration.
+func TestKeyDeclarationVectors(t *testing.T) {
+	for _, name := range []string{
+		"p8-flags", "p8-keys-storage", "p8-keys-empty", "p8-keys-counts", "p8-keys-context", "p8-keys-repeated", "p8-keys-precedence",
+		"p8-layout-pass", "p8-layout-two-entries", "p8-layout-not-next", "p8-layout-early-use", "p8-layout-unused-entry", "p8-layout-first-use-order",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, c := range recipientCases(t, "P8", name) {
+				registry, inputs := readInputs(t, c.ReadResult)
+				inputs.Sealing = c.sealingInput(t)
+				capacity := DefaultReadCapacity()
+				capacity.RegistryVersion = registry
+				wire, err := os.ReadFile(filepath.Join("..", "..", "vectors", "v2", "P8", c.InputFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, _, err := ReadWhole(t.Context(), wire, capacity, inputs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := hex.EncodeToString(result.Encode()); got != c.ReadResult {
+					t.Errorf("encoded read result differs from %s", name)
+				}
+			}
+		})
+	}
+}
+
+// P8-6 applies at the flag field even when no key declaration can be judged.
+func TestKeyFrameFlagsBeforeLinkAndCapacity(t *testing.T) {
+	c := recipientCases(t, "P8", "p8-flags")[0]
+	wire, err := os.ReadFile(filepath.Join("..", "..", "vectors", "v2", "P8", c.InputFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	openerEnd, reason := itemEnd(wire, 0)
+	if reason != "" {
+		t.Fatal(reason)
+	}
+	fields, reason := array(wire[openerEnd:], 11)
+	if reason != "" {
+		t.Fatal(reason)
+	}
+	for range 9 {
+		fields.next()
+	}
+	id, reason := byteValue(fields.next(), 32)
+	if reason != "" {
+		t.Fatal(reason)
+	}
+	id[0] ^= 1
+	for _, tc := range []struct {
+		registry uint64
+		findings int
+	}{{1, 0}, {2, 1}} {
+		capacity := DefaultReadCapacity()
+		capacity.RegistryVersion, capacity.StoredBytesPerFrame = tc.registry, 0
+		result, _, err := ReadWhole(t.Context(), wire, capacity, ReadInputs{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame := result.File.Segments[0].Frames[0]
+		if frame.Link != LinkStateBroken || frame.Payload.Tag != PayloadTagUnchecked {
+			t.Fatalf("registry %d: link %v or payload %+v", tc.registry, frame.Link, frame.Payload)
+		}
+		count := 0
+		for _, f := range frame.Findings {
+			if f.Code == FindingMalformedValue {
+				if f.Reason != ReasonForbiddenCombination || f.Position == nil || *f.Position != 1 ||
+					f.Offset == nil || *f.Offset != uint64(openerEnd) || f.Length == nil || *f.Length != uint64(len(wire)-openerEnd) {
+					t.Fatalf("registry %d: malformed flags finding %+v", tc.registry, f)
+				}
+				count++
+			}
+		}
+		if count != tc.findings {
+			t.Fatalf("registry %d: %d malformed flags findings", tc.registry, count)
+		}
+	}
+}
+
 func TestRecipientResolutionVectors(t *testing.T) {
 	for _, name := range []string{"p8-wrap-kat", "p8-wrap-conflict", "p8-wrap-tamper", "p8-wrap-partial", "p8-wrap-trial-order", "p8-wrap-lengths", "p8-wrap-target", "p8-wrap-order", "p8-wrap-repeat-frames", "p8-wrap-precedence"} {
 		t.Run(name, func(t *testing.T) {

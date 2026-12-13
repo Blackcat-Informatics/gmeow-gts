@@ -71,7 +71,8 @@ def test_closing_findings_match_corpus(name: str) -> None:
                 and reason[1] in _REASONS
                 and items[position[1]].kind in ("offsets", "locator")
             ]
-            actual = [(f.position, f.reason) for f in check_closing_items(data, items)]
+            findings = check_closing_items(data, items, 3)
+            actual = [(f.position, f.reason) for f in findings]
             assert actual == expected
 
 

@@ -104,21 +104,25 @@ private fun evidenceChecks(
 
 private fun streamParity(segment: WireSegment, output: ProfileFindings) {
     val frames = segment.frames.associateBy { it.position }
-    val finalOrdinary = segment.frames.lastOrNull { !it.transparent && it.link.effectiveIdentifier != null }?.position ?: return
+    // P1 section 5.1 counts effective identifiers for commit intervals. Placement includes every ordinary frame.
+    val finalOrdinary = segment.frames.lastOrNull { !it.transparent }?.position ?: return
     val damaged = segment.parity.findings.filter { it.code == "parity_damaged" }.mapTo(HashSet()) { it.position }
     var bytes = 0L
     for (position in 0 until finalOrdinary) {
-        if (frames[position]?.transparent == true) continue
         val span = segment.items[position]
-        val first = bytes / PARITY_SPAN_LENGTH
+        if (!span.inParityStream(frames[position])) continue
+        val firstSpan = bytes / PARITY_SPAN_LENGTH
         bytes += span.end - span.offset
-        var missing = 0
-        for (index in first until bytes / PARITY_SPAN_LENGTH) {
-            val parityPosition = position + 1 + (index - first).toInt()
-            val frame = frames[parityPosition]
-            val envelope = frame?.envelope as? Frame
-            val fields = if (envelope?.frameType == PARITY && parityPosition !in damaged) readParityContent(Decoder(envelope.content.bytes, 0)) else null
-            if (fields == null || fields.first != (index * PARITY_SPAN_LENGTH).toULong() || fields.end != ((index + 1) * PARITY_SPAN_LENGTH).toULong()) missing++
+        val reached = bytes / PARITY_SPAN_LENGTH - firstSpan
+        var missing = reached
+        val candidates = minOf(reached, (segment.items.lastIndex - position).toLong()).toInt()
+        for (distance in 1..candidates) {
+            val parityPosition = position + distance
+            val envelope = frames[parityPosition]?.envelope as? Frame ?: continue
+            if (envelope.frameType != PARITY || parityPosition in damaged) continue
+            val fields = readParityContent(Decoder(envelope.content.view, 0))
+            val end = (firstSpan + distance) * PARITY_SPAN_LENGTH
+            if (fields.first == (end - PARITY_SPAN_LENGTH).toULong() && fields.end == end.toULong()) missing--
         }
         if (missing > 0) output.report(2, position, missing.toULong())
     }

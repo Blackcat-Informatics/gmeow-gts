@@ -10,6 +10,7 @@ use sha2::{Digest, Sha512};
 
 use super::{
     frame::Signature,
+    sealing::SealingInput,
     signature_work::{WireVerifier, WireWorkStop},
 };
 use crate::wire;
@@ -107,6 +108,20 @@ impl HeldKey {
     }
 }
 
+/// The caller's typed key inputs of P6 section 3.3 and P8 section 4.4, as offered (P7 section 2.2).
+///
+/// The lists are not assumed bounded, sorted, deduplicated or valid. The reader debits the scan and
+/// the ordering of each list before it canonicalizes it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KeyInputs<'k> {
+    /// The identifiers of the trusted keys, in caller order and with any repetition.
+    pub trusted_keys: &'k [[u8; 32]],
+    /// The held verification keys, in caller order and with any repetition.
+    pub held_keys: &'k [HeldKey],
+    /// The reader's key input for sealing (`P8`, 4.4), in caller order and with any repetition.
+    pub sealing: SealingInput<'k>,
+}
+
 /// The held keys of a verifier, as the set of P6 section 3.3.
 ///
 /// The set holds each key once, in ascending bytewise order of `E(held_key)`,
@@ -171,8 +186,6 @@ pub enum SignatureReason {
 }
 
 /// The outcome of one signature of one frame (P6 section 6.1).
-///
-/// Coverage and authentication (P6 section 7) are not part of this record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SignatureResult {
     /// The status of the signature.
@@ -183,6 +196,12 @@ pub struct SignatureResult {
     pub algorithm: u64,
     /// The `key_id` of the record as read.
     pub key_id: [u8; 32],
+    /// First ordinary position covered by the signature (P6 section 7.1).
+    pub coverage_first: u64,
+    /// Exclusive end of the coverage. Equal endpoints mean empty coverage.
+    pub coverage_end: u64,
+    /// Whether the signature authenticates its carrier under P6 section 7.2.
+    pub authenticated: bool,
 }
 
 impl SignatureResult {
@@ -196,6 +215,9 @@ impl SignatureResult {
             reason,
             algorithm: signature.algorithm,
             key_id: *signature.key_id,
+            coverage_first: 0,
+            coverage_end: 0,
+            authenticated: false,
         }
     }
 }

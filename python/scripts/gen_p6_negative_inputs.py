@@ -68,6 +68,14 @@ def build(folder: Path) -> dict[str, bytes]:
     """Return every derived input file of the P6 corpus by name."""
     honest = (folder / "composite-honest.bin").read_bytes()
     inputs = {"composite-ed25519-zeroed.bin": zeroed_ed25519_half(honest)}
+    source = io.BytesIO((folder / "proc-unknown-algorithm.bin").read_bytes())
+    header, first, signed = (cbor2.load(source) for _ in range(3))
+    if source.read(1) or len(signed[-1]) != 1 or signed[-1][0][0] != 3:
+        raise ValueError("expected one signature with algorithm 3 in the final frame")
+    signed[-1].insert(0, [2, signed[-1][0][1], bytes(COMPOSITE_VALUE_LENGTH)])
+    inputs["sig-list-reader-registry.bin"] = b"".join(
+        cbor2.dumps(item, canonical=True) for item in (header, first, signed)
+    )
     source = io.BytesIO((folder / "sig-same-key-two-values.bin").read_bytes())
     header, frame = cbor2.load(source), cbor2.load(source)
     if source.read(1):

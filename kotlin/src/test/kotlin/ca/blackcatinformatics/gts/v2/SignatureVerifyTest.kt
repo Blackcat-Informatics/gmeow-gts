@@ -212,6 +212,13 @@ class SignatureVerifyTest {
     @Test
     fun unknownAlgorithmIsUnverifiedWithItsKeyIdKept() {
         assertVectors("proc-unknown-algorithm", "proc-unknown-algorithm-long", "reg-unknown-algorithm-version")
+        val case = cases("sig-list-reader-registry").first()
+        for (reader in listOf(1uL, 2uL)) {
+            val inspected = inspectWire(case.data, heldKeys = case.heldKeys, registryVersion = reader)
+            val last = assertIs<WireInspection.VersionTwo>(inspected).events.filterIsInstance<WireEvent.Item>().last()
+            assertEquals(if (reader == 1uL) 2 else 0, last.signatureResults.orEmpty().size)
+            assertEquals(if (reader == 1uL) null else "unregistered_value", last.problem)
+        }
     }
 
     @Test

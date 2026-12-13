@@ -6,6 +6,8 @@
 
 # La spécification GTS v2
 
+[Guide pratique et première lecture](companion.md)
+
 GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auquel on peut ajouter de nouvelles données. La version 2.0 est publiée pour examen et mise en œuvre. Les textes normatifs sont en anglais.
 
 La version `2` du registre est volontairement prospective. Sa suite X-Wing fixe exactement la révision préstandard
@@ -20,10 +22,37 @@ d’horodatage du maillon précédent avant d’avancer un point de contrôle co
 
 La capacité de lecture de P7 contient onze champs et distingue le crédit d’étiquetage du crédit
 cryptographique. Une opération gratuite peut être exécutée avec un crédit nul. Si le coût dépasse
-le crédit disponible, la lecture s’arrête avant l’opération. P11 fixe ses propres limites pour la
+le crédit disponible, la lecture s’arrête avant l’opération. En lecture séquentielle, une signature en attente est vérifiée
+avec l’identifiant enregistré. Si le rétablissement du lien change l’identifiant signé, une seconde vérification consomme
+du crédit. Les observations répétées réutilisent le résultat. Lorsqu’un préfixe complet permet de récupérer un segment, le lecteur débite les opérations de résolution de clé et d’ouverture
+admissibles avant de vérifier les signatures. Les débits restent acquis si une décision ultérieure écarte le segment. P11 fixe ses propres limites pour la
 certification et le renouvellement.
 
+Si la décision de resynchronisation exige de lire, après la fin d’un élément complet, plus d’octets que la longueur
+du préfixe conservé, le lecteur séquentiel poursuit la lecture selon le cadrage initial. Le lecteur qui a accès au
+fichier entier peut en relire les octets. [P1 §6.7](../../../v2/P1.md) · [P7 §3.8](../../../v2/P7.md)
+
 [Spécification complète](../../../GTS-SPEC.md) · [Corpus de conformité](../../../../vectors/v2/README.md)
+
+La version 3 du registre permet de réutiliser une charge utile antérieure du même segment
+sans modifier les identifiants si l’en-tête reste identique (P1 §3.1a). Un résumé de segment
+(P5 §4.5) ne permet d’écarter des trames qu’après vérification des données et authentification
+de la couverture (P7 §3.9a). La lecture par plages vise un graphe ou une unité. La compression
+zstd reste sans dictionnaire.
+
+P12 permet de modifier sur place des pages d’état en clair ou chiffrées. Chaque
+emplacement réserve l’espace nécessaire au bourrage et à l’authentification.
+La révision 2 écrit uniquement les pages modifiées et publie la sélection
+complète après vérification de la persistance. Une reprise ne relance aucun
+programme. La lecture d’un descripteur reste passive. La déclaration signée
+lie les valeurs et la politique à une finalité et à un destinataire précis.
+
+Les segments scellés interdisent les deux index de clôture en clair.
+En lecture séquentielle, l’index structurel fournit trois assertions non
+vérifiées. Les fichiers imbriqués partagent sept budgets cumulés. La lecture
+ordinaire vérifie la structure du certificat. Une opération distincte vérifie
+les preuves. Si l’annulation d’un échange reste incertaine, l’extraction
+conserve les deux arborescences et signale un résultat indéterminé.
 
 ## Parties normatives
 
@@ -38,6 +67,7 @@ certification et le renouvellement.
 - [P9 — Conversion](../../../v2/P9.md)
 - [P10 — Instantanés interrogeables](../../../v2/P10.md) Les statistiques de planification et les bornes de comptage progressives portent sur les graphes de l’instantané sélectionné.
 - [P11 — Certification des octets et renouvellement des preuves](../../../v2/P11.md)
+- [P12 — État de travail, descripteurs de programmes et observations figées](../../../v2/P12.md)
 - [L1 — Étiquetage canonique des nœuds anonymes](../../../v2/L1.md)
 
-Profils · [dist](../../../v2/PF-dist.md) · [evidence](../../../v2/PF-evidence.md) · [stream](../../../v2/PF-stream.md) · [bundle](../../../v2/PF-bundle.md) · [files](../../../v2/PF-files.md) · [container](../../../v2/PF-container.md)
+Profils · [dist](../../../v2/PF-dist.md) · [evidence](../../../v2/PF-evidence.md) · [stream](../../../v2/PF-stream.md) · [bundle](../../../v2/PF-bundle.md) · [files](../../../v2/PF-files.md) · [container](../../../v2/PF-container.md) · [rollset](../../../v2/PF-rollset.md)

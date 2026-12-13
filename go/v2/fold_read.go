@@ -135,17 +135,20 @@ func (b *resultBuild) describe(findings []contentFinding) {
 		if found.segment < 0 || found.Position == nil {
 			continue
 		}
-		item := b.wire.Segments[found.segment].Items[*found.Position]
-		itemTotal := found.Code == FindingMalformedValue || found.Code == FindingDamagedFrame ||
-			found.Code == FindingExceedsCapacity && (found.Reason == ReasonTotalFormed || found.Reason == ReasonTotalRebuilt)
-		if itemTotal && found.Offset == nil {
-			found.Offset, found.Length = uintPointer(uint64(item.Offset)), uintPointer(uint64(item.End-item.Offset))
-		}
-		if found.Subject == nil && (found.Code == FindingUnsupportedCritical ||
-			found.Code == FindingUnknownEnumerationValue && found.Reason == ReasonUnknownFrameType) {
-			if kind := b.frameType(item); kind != nil && item.Frame != nil {
-				found.Subject = &Subject{Kind: SubjectFrameType, Value: *kind}
-			}
+		found.describeItem(b.wire.Segments[found.segment].Items[*found.Position])
+	}
+}
+
+func (found *contentFinding) describeItem(item Item) {
+	itemTotal := found.Code == FindingMalformedValue || found.Code == FindingDamagedFrame ||
+		found.Code == FindingExceedsCapacity && (found.Reason == ReasonTotalFormed || found.Reason == ReasonTotalRebuilt)
+	if itemTotal && found.Offset == nil {
+		found.Offset, found.Length = uintPointer(uint64(item.Offset)), uintPointer(uint64(item.End-item.Offset))
+	}
+	if found.Subject == nil && (found.Code == FindingUnsupportedCritical ||
+		found.Code == FindingUnknownEnumerationValue && found.Reason == ReasonUnknownFrameType) {
+		if kind := item.frameType(); kind != nil && item.Frame != nil {
+			found.Subject = &Subject{Kind: SubjectFrameType, Value: *kind}
 		}
 	}
 }
@@ -509,7 +512,7 @@ func (r *contentReader) recordScope(dictionaries map[int]*termDictionary, blobs 
 
 // kindOfFrame is the frame type that the envelope of a frame item states, or 0.
 func (b *resultBuild) kindOfFrame(item Item) uint64 {
-	if value := b.frameType(item); value != nil {
+	if value := item.frameType(); value != nil {
 		return *value
 	}
 	return 0

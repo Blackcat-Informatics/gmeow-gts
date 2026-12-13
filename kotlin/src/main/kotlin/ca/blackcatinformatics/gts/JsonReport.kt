@@ -15,7 +15,8 @@ fun foldSummaryJson(graph: Graph): String = buildString {
 internal fun foldSummaryBytes(graph: Graph): WireBytes {
     val out = EncodedBytes()
     val reusable = IdentityHashMap<String, WireBytes>()
-    writeFoldSummary(graph, { out.utf8(it, 0, it.length) }, { out.quadStrings(graph) }) { value ->
+    writeFoldSummary(graph, { out.utf8(it, 0, it.length) }, { out.quadStrings(graph) },
+        { out.append(hexadecimalBytes(it.view, uppercase = false)) }) { value ->
         if (value.length < 4096) {
             escapedJson(value, out::utf8)
         } else {
@@ -29,7 +30,18 @@ internal fun foldSummaryBytes(graph: Graph): WireBytes {
     return out.finish()
 }
 
-private fun writeFoldSummary(graph: Graph, raw: (String) -> Unit, quads: (() -> Unit)? = null, escaped: (String) -> Unit) {
+private fun writeFoldSummary(
+    graph: Graph,
+    raw: (String) -> Unit,
+    quads: (() -> Unit)? = null,
+    hexadecimal: (ByteString) -> Unit = { raw(hex(it.bytes)) },
+    escaped: (String) -> Unit,
+) {
+    fun quotedHead(value: ByteString) {
+        raw("\"")
+        hexadecimal(value)
+        raw("\"")
+    }
     fun quoted(value: String) {
         raw("\"")
         escaped(value)
@@ -63,13 +75,13 @@ private fun writeFoldSummary(graph: Graph, raw: (String) -> Unit, quads: (() -> 
     raw("],\"profiles\":[")
     fields(graph.profileTexts, ::quotedText)
     raw("],\"quads\":${graph.quads.size},\"segment_heads\":[")
-    fields(graph.segmentHeads) { quoted(hex(it)) }
-    raw("],\"segments\":${graph.segmentHeads.size},\"streamable\":[")
+    fields(graph.storedHeads, ::quotedHead)
+    raw("],\"segments\":${graph.storedHeads.size},\"streamable\":[")
     fields(graph.segmentStreamable) { s ->
         raw("{\"claimed\":${s.claimed},\"covered\":${s.covered},\"tail\":${s.tail}")
-        s.head?.let {
+        s.headBytes?.let {
             raw(",\"head\":")
-            quoted(hex(it))
+            quotedHead(it)
         }
         raw("}")
     }

@@ -10,6 +10,12 @@ import java.io.ByteArrayOutputStream
 
 private const val SHARD_DIGEST_SIZE = 16
 
+/** P5 section 6.3 includes opaque items and damaged regions in the covered stream. */
+internal fun Span.inParityStream(frame: WireFrame?): Boolean {
+    val kind = (this as? Item)?.kind
+    return frame?.transparent != true && kind != ItemKind.OFFSETS && kind != ItemKind.LOCATOR
+}
+
 /** The result of judging a parity frame: a usable span or a finding. */
 sealed interface ParityJudgement
 
@@ -128,6 +134,18 @@ private class CoveredStream {
 /** A judged span with its shard failures and the position and input offset of its parity frame. */
 private class SpanWork(val span: ParitySpan, val failures: ShardFailures, val covered: ByteArray, val position: Int, val parityOffset: Long)
 
+/** A forward fold needs future geometry before the segment's payloads are all admitted. */
+internal fun futureParity(segment: WireSegment): SegmentParity {
+    if ((segment.opener.header?.registryVersion ?: 0uL) <= 1uL) return SegmentParity()
+    val future = segment.frames.filter { frame ->
+        val envelope = frame.envelope
+        frame.frameType == PARITY && frame.link.state != LinkState.BROKEN && envelope is Frame && try {
+            readParityContent(Decoder(envelope.content.bytes, 0)).geometry > 1uL
+        } catch (_: WireError) { false }
+    }
+    return SegmentParity(futureGeometry = future.mapTo(HashSet()) { it.position })
+}
+
 /** Judges parity on the input and verifies the candidate repairs separately; a `forward` read repairs nothing (P7 3.7, R9). */
 fun checkParity(data: WireBytes, segment: WireSegment, budget: PayloadBudget, forward: Boolean = false, readerRegistry: ULong = DEFAULT_READER_REGISTRY): Pair<SegmentParity, List<ParityPatch>> {
     val findings = ArrayList<ParityFinding>()
@@ -203,7 +221,7 @@ fun checkParity(data: WireBytes, segment: WireSegment, budget: PayloadBudget, fo
             }
         }
 
-        if ((frame != null && frame.transparent) || (span is Item && (span.kind == ItemKind.OFFSETS || span.kind == ItemKind.LOCATOR))) continue
+        if (!span.inParityStream(frame)) continue
         stream.starts.add(stream.end)
         stream.offsets.add(span.offset)
         stream.lengths.add(span.end - span.offset)

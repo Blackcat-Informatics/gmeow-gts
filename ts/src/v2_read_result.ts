@@ -5,6 +5,7 @@
 //! `read_result`, their deterministic encoding and their decoding.
 
 import { decodeFirst, encodeCanonical } from "./browser_wire.js";
+import { BUDGET_RESOURCE, type ReadStopped } from "./v2_budget.js";
 
 /** A value of the deterministic CBOR data model that the result records use. */
 type Tree = bigint | boolean | Uint8Array | readonly Tree[];
@@ -997,7 +998,7 @@ function writeLimits(l: Limits): Tree {
     ];
 }
 
-function writeCapacity(c: Capacity): Tree {
+export function writeCapacity(c: Capacity): Tree {
     return [
         c.storedBytesPerFrame,
         c.decodedBytesPerFrame,
@@ -1301,6 +1302,60 @@ export function decodeReadResult(bytes: Uint8Array): ReadResult {
         throw new RangeError("the bytes are not the deterministic encoding");
     }
     return result;
+}
+
+/**
+ * The deterministic encoding of a `read_stopped` (P7 section 1.1): `[1, resource,
+ * stage]` for `budget`, with `budget_resource` coded from `0` (`labelling`) and
+ * `1` (`cryptographic`), and `[2]` for `cancelled`.
+ */
+export function encodeReadStopped(stopped: ReadStopped): Uint8Array {
+    if (stopped.tag === "cancelled") return encodeCanonical([2n]);
+    const resource = BUDGET_RESOURCE.indexOf(stopped.resource);
+    if (resource < 0) {
+        throw new RangeError(`${stopped.resource} is not a budget resource`);
+    }
+    return encodeCanonical([
+        1n,
+        BigInt(resource),
+        uint(stopped.stage, "stage"),
+    ]);
+}
+
+/**
+ * Decodes the deterministic encoding of a `read_stopped`. Throws for any other
+ * variant, for a resource code outside `budget_resource`, and for bytes that are
+ * not exactly the deterministic encoding of the decoded value.
+ */
+export function decodeReadStopped(bytes: Uint8Array): ReadStopped {
+    const { tag, rest } = variant(
+        normalize(decodeFirst(bytes)),
+        "read_stopped",
+    );
+    let stopped: ReadStopped;
+    if (tag === 2n) {
+        items(rest, "read_stopped.cancelled", 0);
+        stopped = { tag: "cancelled" };
+    } else if (tag === 1n) {
+        const [resourceCode, stage] = items(rest, "read_stopped.budget", 2);
+        const code = uint(resourceCode, "read_stopped.resource");
+        if (code >= BigInt(BUDGET_RESOURCE.length)) {
+            throw new RangeError(
+                `budget_resource code ${code} is outside its enumeration`,
+            );
+        }
+        stopped = {
+            tag: "budget",
+            resource: BUDGET_RESOURCE[Number(code)],
+            stage: uint(stage, "read_stopped.stage"),
+        };
+    } else {
+        refuse("read_stopped", tag);
+    }
+    if (!equalBytes(encodeReadStopped(stopped), bytes)) {
+        throw new RangeError("the bytes are not the deterministic encoding");
+    }
+    return stopped;
 }
 
 function equalBytes(left: Uint8Array, right: Uint8Array): boolean {

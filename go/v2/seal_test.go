@@ -122,10 +122,10 @@ func TestSealedInnerAdmission(t *testing.T) {
 			capacity.RegistryVersion = test.reader
 			capacity.DecodedBytesPerRead = uint64(len(payload))
 			budget := payloadBudget{capacity: capacity}
-			if folded, stopped := segment.suppressOutcome(segment.openInner(plaintext(test.kind, test.content, test.storage), &budget), budget.capacity.RegistryVersion); folded || stopped {
+			if folded, stopped := segment.suppressOutcome(segment.Opener.openInner(plaintext(test.kind, test.content, test.storage), &budget), budget.capacity.RegistryVersion); folded || stopped {
 				t.Fatalf("first inner fold = %v, stopped = %v", folded, stopped)
 			}
-			if folded, stopped := segment.suppressOutcome(segment.openInner(plaintext(7, contentOf(1), plain), &budget), budget.capacity.RegistryVersion); folded != test.secondFolds || stopped {
+			if folded, stopped := segment.suppressOutcome(segment.Opener.openInner(plaintext(7, contentOf(1), plain), &budget), budget.capacity.RegistryVersion); folded != test.secondFolds || stopped {
 				t.Fatalf("second inner fold = %v, want %v, stopped = %v", folded, test.secondFolds, stopped)
 			}
 		})

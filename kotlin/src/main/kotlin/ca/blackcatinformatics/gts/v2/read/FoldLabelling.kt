@@ -111,19 +111,6 @@ class FoldLabellingBudget(
      * the walk of L1 with the limit `labellingUnits`.
      */
     var judge: MarkLimits? = null
-    private var canonical = ArrayList<LabelledFold>()
-
-    /** Keeps an own fold whose canonical check ran, to be debited in its phase. */
-    fun deferCanonical(labelled: LabelledFold) {
-        canonical.add(labelled)
-    }
-
-    /** Debits the L1 run of each canonical check, in segment order (P7 3.x). */
-    fun flushCanonical() {
-        val pending = canonical
-        canonical = ArrayList()
-        for (labelled in pending) budget.labelling(CANONICAL_CHECK).replay(labelled.debits)
-    }
 
     /** Uses the folded-frame counts before forming the union of resolved lines. */
     fun checkSize(foldedSize: Long) {

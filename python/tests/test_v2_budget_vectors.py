@@ -15,6 +15,7 @@ import importlib.util
 import json
 import sys
 from collections.abc import Iterator
+from copy import copy
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
@@ -23,6 +24,7 @@ import cbor2
 import pytest
 
 import gts.v2.content as content_module
+import gts.v2.payload as payload_module
 import gts.v2.sealed as sealed_module
 import gts.v2.signatures as signatures_module
 from gts.v2._conversion_output import ConversionCapacity
@@ -44,7 +46,12 @@ from gts.v2.content import ContentCapacity, ContentRead, read_content
 from gts.v2.conversion import convert
 from gts.v2.framing import ItemFramingError, item_end
 from gts.v2.header import decode_header
-from gts.v2.read_result import ReadDeclaration, encode_read_result, read_result
+from gts.v2.read_result import (
+    ReadDeclaration,
+    _admit_declaration,
+    encode_read_result,
+    read_result,
+)
 from gts.v2.sealed import (
     RecipientKey,
     SealingInput,
@@ -477,6 +484,600 @@ def test_forward_checks_a_signed_keys_frame_before_the_next_sealed_opening() -> 
             held_keys=held,
             sealing_input=_sealing(case),
         ) == BudgetRefusal(CRYPTOGRAPHIC, stage)
+
+
+@pytest.mark.parametrize("credit", [640, 708])
+def test_forward_result_and_point_charge_both_subjects_of_a_healed_frame(
+    credit: int,
+) -> None:
+    raw, (trusted, held), readers = gen._p6_inputs("subject-healed-frame")
+    declaration = ReadDeclaration(
+        readers=readers, registry_version=1, trusted_keys=trusted, held_keys=held
+    )
+    capacity = ContentCapacity(
+        access=Access.FORWARD, labelling_units=0, cryptographic_units=credit
+    )
+    for at in (3540, len(raw)):
+        for end in (False, True):
+            budget = WorkBudget(0, credit, record=True)
+            point = stream_point(
+                raw,
+                at,
+                end=end,
+                capacity=capacity,
+                declaration=declaration,
+                budget=budget,
+            )
+            assert budget.spent(CRYPTOGRAPHIC) == min(
+                credit, 640 if at == 3540 else 708
+            )
+            normal = read_result(raw[:at], capacity, declaration)
+            if at == len(raw) and credit == 640:
+                assert point == normal == BudgetRefusal(CRYPTOGRAPHIC, 5)
+            else:
+                assert isinstance(point, StreamPoint)
+                assert point.read_result == normal
+                assert len(point.listing) == (0 if at == 3540 else 6)
+
+
+@pytest.mark.parametrize("credit", [595, 663, 664])
+def test_complete_recovered_prefix_keeps_its_opening_and_signature_debits(
+    credit: int,
+) -> None:
+    case = _case_of("stream-recovered-segment-budget", f"credit-{credit}")
+    data = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    trusted, held = _keys(case)
+    declaration = ReadDeclaration(
+        readers={"second_only": 1, "first_and_second": 2}[case["read"]["readers"]],
+        registry_version=case["read"]["registry_version"],
+        trusted_keys=trusted,
+        held_keys=held,
+    )
+    capacity = ContentCapacity(**(case["capacity"] | {"access": Access.FORWARD}))
+    sealing = _sealing(case)
+    complete = item_end(data, item_end(data))
+    # The scope becomes visible at the complete lost item and is gone at the
+    # following decision. Each direct read includes the same paid operations.
+    for at in (complete, len(data)):
+        normal = read_result(data[:at], capacity, declaration, sealing_input=sealing)
+        for end in (False, True):
+            budget = WorkBudget(0, credit, record=True)
+            point = stream_point(
+                data,
+                at,
+                end=end,
+                capacity=capacity,
+                declaration=declaration,
+                sealing_input=sealing,
+                budget=budget,
+            )
+            assert budget.ledger is not None
+            assert [d.stage for d in budget.ledger] == {
+                595: [9, 9, 9],
+                663: [9, 9, 9, 2],
+                664: [9, 9, 9, 2, 5],
+            }[credit]
+            if credit < 664:
+                assert (
+                    point
+                    == normal
+                    == BudgetRefusal(CRYPTOGRAPHIC, 2 if credit == 595 else 5)
+                )
+            else:
+                assert isinstance(point, StreamPoint) and point.read_result == normal
+                expected = next(
+                    p
+                    for p in case["stream_points"]
+                    if p["at"] == at and p["end"] is end
+                )
+                assert point.listing == expected["listing"]
+                assert (
+                    hashlib.sha256(cbor2.dumps(normal, canonical=True)).hexdigest()
+                    == expected["result_sha256"]
+                )
+
+
+def test_held_successor_preserves_the_source_count_for_resumption() -> None:
+    case = _case_of("stream-recovered-segment-budget", "credit-664")
+    _, held = _keys(case)
+    capacity = ContentCapacity(access=Access.FORWARD, items_per_read=10)
+    admitted = _admit_declaration(
+        ReadDeclaration(held_keys=held), capacity, budget=WorkBudget(0, 664)
+    )
+    data = (_CORPUS / "P1" / "resync-heal-next-item-only.i-forward.bin").read_bytes()
+    wire = admitted.wire(data)
+    assert [
+        (prefix.opener.offset, prefix.boundary, prefix.walk._count)
+        for prefix in wire.recovery_prefixes
+    ] == [(199, 299, 4), (199, 302, 5), (199, 397, 6)]
+
+
+def test_later_boundary_first_exposes_a_recovered_signature() -> None:
+    case = _case_of("stream-recovered-segment-budget", "credit-664")
+    data = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    _, held = _keys(case)
+    budget = WorkBudget(0, 664, record=True)
+    capacity = ContentCapacity(**(case["capacity"] | {"access": Access.FORWARD}))
+    admitted = _admit_declaration(
+        ReadDeclaration(held_keys=held),
+        capacity,
+        budget=budget,
+        sealing_input=_sealing(case),
+    )
+    wire = admitted.wire(data)
+    (complete,) = wire.recovery_prefixes
+    (segment,) = complete.read(data).segments
+    # Schedule the two established boundaries at the end of the authenticated
+    # opening and the end of the signed keys frame, using their original bytes.
+    opening_end = segment.items[segment.frames[1].position].end
+    partial_walk = copy(complete.walk)
+    partial_walk._input = partial_walk._input[:opening_end]
+    first = replace(complete, walk=partial_walk, boundary=opening_end)
+    later_walk = copy(complete.walk)
+    later_walk._count += 1  # One further held item has been delimited.
+    later = replace(complete, walk=later_walk)
+    scheduled = replace(wire, recovery_prefixes=(first, later))
+    recovery = content_module._RecoveryWork(data, admitted, scheduled, {})
+    recovery.advance(opening_end, 0)
+    assert budget.spent(CRYPTOGRAPHIC) == 596
+    recovery.advance(complete.boundary, 0)
+    assert budget.ledger is not None
+    assert [(debit.stage, debit.units) for debit in budget.ledger] == [
+        (9, 254),
+        (9, 312),
+        (9, 10),
+        (2, 20),
+        (5, 68),
+    ]
+
+
+@pytest.mark.parametrize(("registry", "spent"), [(1, 634), (2, 566)])
+def test_projected_signature_list_uses_the_declared_registry(
+    registry: int, spent: int
+) -> None:
+    data = (
+        _CORPUS / "P1" / "resync-item-limit-accepted.unlimited-forward.bin"
+    ).read_bytes()
+    data += (_CORPUS / "P6" / "sig-list-reader-registry.bin").read_bytes()
+    capacity = ContentCapacity(access=Access.FORWARD)
+    declaration = ReadDeclaration(registry_version=registry, held_keys=(_held_key(),))
+    budget = WorkBudget(0, UINT_MAX, record=True)
+    admitted = _admit_declaration(declaration, capacity, budget=budget)
+    wire = admitted.wire(data)
+    recovery = content_module._RecoveryWork(data, admitted, wire, {})
+    recovery.advance(len(data), 0)
+    assert budget.spent(CRYPTOGRAPHIC) == spent
+    for end in (False, True):
+        ledger = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+        point = stream_point(
+            data,
+            len(data),
+            end=end,
+            capacity=capacity,
+            declaration=declaration,
+            budget=ledger,
+        )
+        assert isinstance(point, StreamPoint)
+        assert ledger.spent(CRYPTOGRAPHIC) == spent
+
+
+def test_unsupported_typed_content_stops_recovered_openings_but_keeps_signatures() -> (
+    None
+):
+    import gen_snapshot_recipient_vectors as snapshot
+
+    # An older reader meets a linked terms frame using a future term kind.
+    source = BytesIO((_CORPUS / "P2" / "registry__unknown__term_kind.bin").read_bytes())
+    cbor2.load(source)
+    terms = cbor2.load(source)
+    segment = snapshot.Segment()
+    segment.append(1, terms[4], terms[8])
+    segment.key("A")
+    segment.sealed("A", 1, terms[4], terms[8])
+    # The following ordinary commit authenticates the same subject after the stop.
+    start = len(segment.data)
+    identifier = segment.commit()
+    commit = cbor2.loads(segment.data[start:])
+    signing = gen.FixtureCompositeKey(bytes([0x41]) * 32 + bytes([0x42]) * 32)
+    signer = _held_key()
+    commit[-1] = [
+        [
+            2,
+            signer.key_id,
+            signing.sign(
+                gen.signature_message(2, signer.key_id, snapshot.opener(), identifier)
+            ),
+        ]
+    ]
+    data = (
+        _CORPUS / "P1" / "resync-item-limit-accepted.unlimited-forward.bin"
+    ).read_bytes()
+    data += segment.data[:start] + cbor2.dumps(commit)
+    sealing = SealingInput(
+        segment_keys=(SegmentKey(snapshot.IDS["A"], snapshot.SK["A"]),)
+    )
+    budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+    point = stream_point(
+        data,
+        len(data),
+        end=True,
+        capacity=ContentCapacity(access=Access.FORWARD),
+        declaration=ReadDeclaration(registry_version=2, held_keys=(signer,)),
+        sealing_input=sealing,
+        budget=budget,
+    )
+    assert isinstance(point, StreamPoint)
+    assert budget.ledger is not None
+    assert [(d.stage, d.units) for d in budget.ledger if d.stage != 9] == [(5, 68)]
+
+
+@pytest.mark.parametrize(
+    ("name", "label", "until", "at", "items", "decoded", "operations"),
+    [
+        (
+            "read__budget__signature",
+            "held-only-credit-634",
+            597,
+            4123,
+            22,
+            UINT_MAX,
+            [],
+        ),
+        (
+            "read__budget__signature",
+            "held-only-credit-634",
+            597,
+            4123,
+            23,
+            UINT_MAX,
+            [(5, 68)],
+        ),
+        ("read__budget__sealed-example", "credit-840", 1854, 2083, UINT_MAX, 5558, []),
+        (
+            "read__budget__sealed-example",
+            "credit-840",
+            1854,
+            2083,
+            UINT_MAX,
+            5559,
+            [(1, 38), (2, 22)],
+        ),
+    ],
+)
+def test_late_held_frames_use_their_original_boundary_and_allowance(
+    name: str,
+    label: str,
+    until: int,
+    at: int,
+    items: int,
+    decoded: int,
+    operations: list[tuple[int, int]],
+) -> None:
+    # Both source files remain intact. P1's 206-byte-offset opener finishes at
+    # the ninth held successor. The second file starts at byte 469.
+    data = (
+        _CORPUS / "P1" / "resync-item-limit-accepted.unlimited-forward.bin"
+    ).read_bytes()
+    case = _case_of(name, label)
+    data += (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    trusted, held = _keys(case)
+    declaration = ReadDeclaration(trusted_keys=trusted, held_keys=held)
+    capacity = ContentCapacity(
+        access=Access.FORWARD, items_per_read=items, decoded_bytes_per_read=decoded
+    )
+    sealing = _sealing(case)
+    budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+    admitted = _admit_declaration(
+        declaration, capacity, budget=budget, sealing_input=sealing
+    )
+    wire = admitted.wire(data)
+    recovered = content_module._RecoveryWork(data, admitted, wire, {})
+    for boundary, expected in ((until, []), (at, operations)):
+        # The wire walk supplies every exposure. Verify the scheduler's work
+        # independently of the ordinary final fold, which also sees these frames.
+        recovered.advance(boundary, 0)
+        assert budget.ledger is not None
+        assert [
+            (d.stage, d.units) for d in budget.ledger if d.stage in (1, 2, 5)
+        ] == expected
+        for end in (False, True):
+            ledger = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+            point = stream_point(
+                data,
+                boundary,
+                end=end,
+                capacity=capacity,
+                declaration=declaration,
+                sealing_input=sealing,
+                budget=ledger,
+            )
+            assert isinstance(point, StreamPoint) and len(point.listing) == 4
+            assert ledger.ledger is not None
+            assert [
+                (d.stage, d.units) for d in ledger.ledger if d.stage in (1, 2, 5)
+            ] == expected
+
+
+@pytest.mark.parametrize("access", [Access.WHOLE, Access.FORWARD])
+def test_sealed_ciphertext_and_inner_payload_have_separate_capacity_steps(
+    access: Access,
+) -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    # Read through the first sealed frame. The keys payload uses 1289 bytes,
+    # the ciphertext 112 and the opened inner payload 44 (P7-44).
+    end = item_end(raw, item_end(raw, item_end(raw)))
+    for limit, spent, opens, opaque in (
+        (1400, 1289, [], "exceeds_capacity"),
+        (1401, 1401, [(1, 38), (2, 22)], "exceeds_capacity"),
+        (1445, 1445, [(1, 38), (2, 22)], None),
+    ):
+        budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+        result = read_content(
+            raw[:end],
+            ContentCapacity(access=access, decoded_bytes_per_read=limit),
+            sealing_input=_sealing(case),
+            budget=budget,
+        )
+        assert isinstance(result, ContentRead)
+        assert result.wire.payload_budget.decoded_total == spent
+        assert result.opaque_reasons.get((0, 2)) == opaque
+        assert budget.ledger is not None
+        assert [(d.stage, d.units) for d in budget.ledger if d.stage in (1, 2)] == opens
+
+
+@pytest.mark.parametrize("access", [Access.WHOLE, Access.FORWARD])
+def test_two_segments_charge_the_decoded_allowance_in_access_order(
+    access: Access,
+) -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    end = item_end(raw, item_end(raw, item_end(raw)))
+    data = raw[:end] * 2
+    for limit, spent, refused, opens in (
+        (2802, 2802, {0, 1}, 2) if access is Access.WHOLE else (2802, 2734, {1}, 1),
+        (2845, 2802, {0, 1}, 2) if access is Access.WHOLE else (2845, 2734, {1}, 1),
+        (2846, 2846, {1}, 2),
+        (2890, 2890, set(), 2),
+    ):
+        budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+        result = read_content(
+            data,
+            ContentCapacity(access=access, decoded_bytes_per_read=limit),
+            sealing_input=_sealing(case),
+            budget=budget,
+        )
+        assert isinstance(result, ContentRead)
+        assert result.wire.payload_budget.decoded_total == spent
+        assert {
+            ordinal
+            for ordinal in (0, 1)
+            if result.opaque_reasons.get((ordinal, 2)) == "exceeds_capacity"
+        } == refused
+        assert budget.ledger is not None
+        assert [e.stage for e in budget.ledger if e.stage in (1, 2)] == [1, 2] * opens
+
+
+def test_forward_listing_preserves_the_first_opened_inner_at_a_later_cutoff() -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    end = item_end(raw, item_end(raw, item_end(raw)))
+    data = raw[:end] * 2
+    for declared_end in (False, True):
+        points = [
+            stream_point(
+                data,
+                at,
+                end=declared_end,
+                capacity=ContentCapacity(
+                    access=Access.FORWARD, decoded_bytes_per_read=2802
+                ),
+                declaration=ReadDeclaration(),
+                sealing_input=_sealing(case),
+            )
+            for at in (end, len(data))
+        ]
+        first, second = points
+        assert isinstance(first, StreamPoint) and isinstance(second, StreamPoint)
+        assert len(first.listing) == 3 and len(second.listing) == 5
+        assert second.listing[: len(first.listing)] == first.listing
+
+
+@pytest.mark.parametrize(
+    ("source", "capacity", "per_frame", "count"),
+    [
+        ("zstd-ok", 1701, UINT_MAX, 1745),
+        ("nesting-payload.compressed-1024-accepted", 1444, 1400, 6032),
+    ],
+)
+def test_refused_forward_payload_never_enters_the_decoder(
+    source: str,
+    capacity: int,
+    per_frame: int,
+    count: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    end = item_end(raw, item_end(raw, item_end(raw)))
+    following = (_CORPUS / "P1" / (source + ".bin")).read_bytes()
+
+    def forbidden() -> None:
+        pytest.fail("a refused wire payload entered the Zstandard decoder")
+
+    monkeypatch.setattr(payload_module.zstandard, "ZstdDecompressor", forbidden)
+    result = read_content(
+        raw[:end] + following,
+        ContentCapacity(
+            access=Access.FORWARD,
+            decoded_bytes_per_frame=per_frame,
+            decoded_bytes_per_read=capacity,
+        ),
+        sealing_input=_sealing(case),
+    )
+    assert isinstance(result, ContentRead)
+    check = result.wire.segments[1].frames[0].payload
+    assert (check.state, check.reason, check.count) == (
+        "unchecked",
+        "total_decoded",
+        count,
+    )
+
+
+def test_forward_resync_uses_the_decided_inner_allowance() -> None:
+    from gts.v2.header import Header
+    from gts.v2.resync import ResyncRefusal, encode_resync
+
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    raw = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    end = item_end(raw, item_end(raw, item_end(raw)))
+    damaged = raw[:end] + b"\xff"
+    data = damaged + encode_resync(Header(), offset=len(damaged))
+    for limit in (5540, 5541):
+        budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+        result = read_content(
+            data,
+            ContentCapacity(access=Access.FORWARD, decoded_bytes_per_read=limit),
+            sealing_input=_sealing(case),
+            budget=budget,
+        )
+        assert isinstance(result, ContentRead)
+        if limit == 5540:
+            assert len(result.wire.segments) == 1
+            assert result.wire.segments[0].resync_refusals == (
+                ResyncRefusal(len(damaged), 5541),
+            )
+        else:
+            assert result.wire.segments[1].opener.item.offset == len(damaged)
+        assert budget.ledger is not None
+        assert [d.stage for d in budget.ledger if d.stage != 9] == [1, 2]
+
+
+def test_reexposing_a_sealed_frame_reuses_its_unwrap_and_opening() -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    data = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    budget = WorkBudget(0, UINT_MAX, record=True)
+    capacity = ContentCapacity(access=Access.FORWARD)
+    admitted = _admit_declaration(
+        ReadDeclaration(),
+        capacity,
+        budget=budget,
+        sealing_input=_sealing(case),
+    )
+    shared = sealed_module.SealingReplay(lambda _: True)
+    for _ in range(2):
+        wire = admitted.wire(data)
+        segment = wire.segments[0]
+        opened = sealed_module.begin_opening(
+            segment,
+            budget=budget,
+            sealing=admitted.sealing,
+            failed_openings={},
+            payload_budget=wire.payload_budget,
+            decoded_bytes_per_frame=capacity.decoded_bytes_per_frame,
+            reader_registry=2,
+        )
+        opened.replay = shared
+        for at, frame in enumerate(segment.frames[:2]):
+            opened.judge(at, frame, at)
+        assert opened.inner[2].frame_type == 13
+    assert budget.ledger is not None
+    assert [debit.stage for debit in budget.ledger if debit.stage != 9] == [1, 2]
+
+
+def test_healing_signature_checks_follow_their_witness_opening() -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    stream = BytesIO((_CORPUS / "P7" / case["input_file"]).read_bytes())
+    header, keys, sealed = (cbor2.load(stream) for _ in range(3))
+    trusted, held = _keys(case)
+    # A damaged stored identifier is healed by the existing sealed frame.
+    # Two distinct records with the same key each get their own verification.
+    keys[9] = bytes(32)
+    keys[-1] = [[2, held[0].key_id, bytes([value]) * 3373] for value in (0, 1)]
+    raw = b"".join(cbor2.dumps(item) for item in (header, keys, sealed))
+    budget = WorkBudget(0, UINT_MAX, record=True)
+    assert isinstance(
+        read_content(
+            raw,
+            ContentCapacity(access=Access.FORWARD),
+            trusted_keys=trusted,
+            held_keys=held,
+            sealing_input=_sealing(case),
+            budget=budget,
+        ),
+        ContentRead,
+    )
+    assert budget.ledger is not None
+    assert [d.stage for d in budget.ledger if d.stage != 9] == [5, 5, 1, 2, 5, 5]
+
+
+def test_signed_seal_waits_for_healing_to_open_and_reuses_a_broken_subject() -> None:
+    case = _case_of("read__budget__sealed-example", "credit-840")
+    wire = (_CORPUS / "P7" / case["input_file"]).read_bytes()
+    stream = BytesIO(wire)
+    header, keys, sealed = (cbor2.load(stream) for _ in range(3))
+    through_seal = stream.tell()
+    witness = cbor2.load(stream)
+    trusted, held = _keys(case)
+    declaration = ReadDeclaration(readers=1, trusted_keys=trusted, held_keys=held)
+    keys[-1] = sealed[-1] = [[2, held[0].key_id, bytes(3373)]]
+    sealed[9] = bytes(32)
+    first = cbor2.dumps(header) + cbor2.dumps(keys)
+    pending = first + cbor2.dumps(sealed)
+    for data, stages in (
+        (first, [5]),
+        (pending, [5, 5]),
+        (pending + cbor2.dumps(witness), [5, 5, 1, 2, 5, 5]),
+        (pending + wire[:through_seal], [5, 5, 1, 2]),
+    ):
+        budget = WorkBudget(0, UINT_MAX, record=True)
+        result = read_result(
+            data,
+            ContentCapacity(access=Access.FORWARD, labelling_units=0),
+            declaration,
+            sealing_input=_sealing(case),
+            budget=budget,
+        )
+        assert isinstance(result, list)
+        assert budget.ledger is not None
+        assert [d.stage for d in budget.ledger if d.stage != 9] == stages
+
+
+@pytest.mark.parametrize("access", [Access.WHOLE, Access.FORWARD])
+def test_reader_registry_admits_all_or_none_of_a_signature_list(access: Access) -> None:
+    raw = (_CORPUS / "P6" / "sig-list-reader-registry.bin").read_bytes()
+    stream = BytesIO(raw)
+    header, first, signed = (cbor2.load(stream) for _ in range(3))
+    future = signed[-1][-1]
+    # A malformed stored field precedes the list. A short key follows the algorithm.
+    earlier = signed.copy()
+    earlier[8] = 0
+    later = signed.copy()
+    later[-1] = [[future[0], b"", future[2]]]
+    for frame, old_count, old_reason, known_reason in (
+        (signed, 2, (41, 53), (7, 7)),
+        (earlier, 2, (7, 4), (7, 4)),
+        (later, 0, (7, 5), (7, 7)),
+    ):
+        data = b"".join(
+            cbor2.dumps(item, canonical=True) for item in (header, first, frame)
+        )
+        for version in (1, 2):
+            budget = WorkBudget(UINT_MAX, UINT_MAX, record=True)
+            result = read_result(
+                data,
+                ContentCapacity(access=access),
+                ReadDeclaration(registry_version=version, held_keys=[_held_key()]),
+                budget=budget,
+            )
+            assert isinstance(result, list)
+            last = result[6][1][0][16][-1]
+            assert len(last[7]) == (old_count if version == 1 else 0)
+            reasons = [(f[0], f[1][1]) for f in last[10] if f[1][0] == 2]
+            assert (old_reason if version == 1 else known_reason) in reasons
+            assert budget.spent(CRYPTOGRAPHIC) == 566 + (
+                68 if version == 1 and old_count else 0
+            )
 
 
 def test_the_key_inputs_are_charged_before_the_first_file_byte(

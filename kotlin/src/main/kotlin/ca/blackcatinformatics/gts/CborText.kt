@@ -60,6 +60,48 @@ internal fun CborValue?.knownText(vararg choices: String): String? {
 internal fun CborText.surroundedBy(prefix: String, suffix: String = ""): CborText =
     CborText(buildList { add(prefix); addAll(pieces); add(suffix) })
 
+/** Generation-one diagnostics and non-text metadata keys retain the Kotlin reader's CBOR spelling. */
+internal fun MutableList<String>.appendCborSpelling(value: CborValue?) {
+    when (value) {
+        is CborText -> {
+            add("CborText(value=")
+            addAll(value.pieces)
+            add(")")
+        }
+        is CborBytes -> {
+            add("CborBytes(value=h'")
+            addAll(decodeText(hexadecimalBytes(value.value.view, uppercase = false)).pieces)
+            add("')")
+        }
+        is CborTag -> {
+            add("CborTag(tag=${value.tag}, value=")
+            appendCborSpelling(value.value)
+            add(")")
+        }
+        is CborArray -> {
+            add("CborArray(value=[")
+            for ((index, item) in value.value.withIndex()) {
+                if (index != 0) add(", ")
+                appendCborSpelling(item)
+            }
+            add("])")
+        }
+        is CborMap -> {
+            add("CborMap(value=[")
+            for ((index, entry) in value.value.withIndex()) {
+                if (index != 0) add(", ")
+                add("(")
+                appendCborSpelling(entry.first)
+                add(", ")
+                appendCborSpelling(entry.second)
+                add(")")
+            }
+            add("])")
+        }
+        null, is CborUInt, is CborNInt, is CborBool, is CborSimple, CborNull, CborUndefined -> add(value.toString())
+    }
+}
+
 /** Compare the concatenated UTF-16 code units without constructing a single string. */
 internal fun compareTextParts(left: List<String>, right: List<String>): Int {
     var a = 0

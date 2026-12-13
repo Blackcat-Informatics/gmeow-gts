@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use super::{
-    frame::{decode_frame, Frame, Storage},
+    frame::{decode_frame_for_reader, Frame, Storage},
     framing::item_end_examined,
     parity_repair::{Patch, Repair},
     payload::{PayloadBudget, PayloadFields, PayloadState},
@@ -205,7 +205,13 @@ impl Walk<'_, '_> {
         if self.working.get(cursor..cursor + PARITY_PREFIX.len()) != Some(&PARITY_PREFIX) {
             return None;
         }
-        let frame = decode_frame(self.working, cursor, self.registry).ok()?;
+        let frame = decode_frame_for_reader(
+            self.working,
+            cursor,
+            self.registry,
+            self.budget.reader_version(),
+        )
+        .ok()?;
         if frame.computed_identifier(predecessor) != *frame.identifier
             || !recheck(self.budget, &frame, self.registry)
         {

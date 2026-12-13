@@ -61,6 +61,37 @@ test("each signature of a frame is verified against the held keys, with the corp
     }
 });
 
+test("a known registry rejects the complete mixed list before verification", () => {
+    const entry = JSON.parse(
+        readFileSync(new URL("sig-list-reader-registry.json", P6), "utf8"),
+    ).cases[0];
+    const declared = decodeReadResult(Buffer.from(entry.read_result, "hex"));
+    const data = bytes(entry.input_file);
+    const run = (reader: bigint, credit: bigint) =>
+        readWire(data, undefined, declared.inputs.heldKeys, reader, {
+            cryptographicUnits: credit,
+        });
+    assert.deepEqual(run(1n, 566n), {
+        kind: "budget",
+        resource: "cryptographic",
+        stage: 5,
+    });
+    const older = run(1n, 634n);
+    assert.ok("segments" in older);
+    assert.deepEqual(
+        signatures(older).map((s) => s.algorithm),
+        [2n, 3n],
+    );
+    for (const reader of [2n, 3n]) {
+        const known = run(reader, 566n);
+        assert.ok("segments" in known);
+        const frame = known.segments[0].frames.at(-1)!;
+        assert.ok("error" in frame.envelope);
+        assert.equal(frame.envelope.error.reason, "unregistered_value");
+        assert.deepEqual(frame.signatures, []);
+    }
+});
+
 test("two records of one key in one frame give two results in order", () => {
     assert.deepEqual(results("composite-hedged.both.bin"), [
         ["valid", undefined],

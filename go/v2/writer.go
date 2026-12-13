@@ -10,7 +10,7 @@ import (
 	"math"
 )
 
-// SegmentOptions supplies the optional fields of a registry version 1 header.
+// SegmentOptions supplies the optional fields of a segment header.
 // The caller prepares the segment content for any profile or canonical claim.
 type SegmentOptions struct {
 	Profile   uint64
@@ -22,10 +22,12 @@ type SegmentOptions struct {
 // frames. It derives frame identifiers and commits over the segment prefix.
 // Use the pointer returned by NewSegmentWriter for the life of the segment.
 type SegmentWriter struct {
-	data        []byte
-	head        Digest
-	opener      Digest
-	rangePrefix prefixRange
+	data                 []byte
+	head                 Digest
+	opener               Digest
+	rangePrefix          prefixRange
+	structural           *indexClaims
+	needsStructuralIndex bool
 	// itemEnds holds the end offset of each item written so far, the header first.
 	itemEnds []int
 	// indexStart is the offset of the latest index frame, or -1 when there is none.
@@ -34,7 +36,7 @@ type SegmentWriter struct {
 	segmentStart int
 	// ordinal is the lineage ordinal of the current segment, or 0 when it has no lineage.
 	ordinal uint64
-	// closing is the closing item written last: closingNone, closingOffsets or closingLocator.
+	// closing records the last closing item or an explicit Finish.
 	// Once it is not closingNone, the segment accepts no frame and no further closing item
 	// except a locator after offsets.
 	closing int
@@ -44,15 +46,38 @@ const (
 	closingNone = iota
 	closingOffsets
 	closingLocator
+	closingFinished
 )
 
 // NewSegmentWriter writes a header and starts a segment with its opener as
 // the first leaf of the prefix range.
 func NewSegmentWriter(options SegmentOptions) (*SegmentWriter, error) {
+	return newSegmentWriter(options, 1)
+}
+
+// NewStructuralSegmentWriter starts a registry version 3 segment for
+// AppendStructuralIndex. To satisfy the minimum registry rule, call
+// AppendStructuralIndex before finishing the segment. The constructor
+// rejects canonical claims, which require a full index, and the same
+// invalid profiles and lineages as NewSegmentWriter.
+func NewStructuralSegmentWriter(options SegmentOptions) (*SegmentWriter, error) {
+	if options.Canonical {
+		return nil, fmt.Errorf("canonical segments require a full index")
+	}
+	w, err := newSegmentWriter(options, 3)
+	if err != nil {
+		return nil, err
+	}
+	w.structural = newIndexClaims()
+	w.needsStructuralIndex = true
+	return w, nil
+}
+
+func newSegmentWriter(options SegmentOptions, registry byte) (*SegmentWriter, error) {
 	if options.Profile > 6 {
 		return nil, fmt.Errorf("cannot write GTS v2 profile %d", options.Profile)
 	}
-	data := appendEnumOption([]byte{0x87, 1, 2, 1, 1}, options.Profile)
+	data := appendEnumOption([]byte{0x87, 1, 2, registry, 1}, options.Profile)
 	if options.Canonical {
 		data = appendEnumOption(data, 1)
 	} else {
@@ -90,9 +115,31 @@ func (w *SegmentWriter) Head() Digest {
 	return w.head
 }
 
-// Bytes returns a snapshot of the segment in wire order.
+// Bytes returns a snapshot of the segment in wire order, including an
+// unfinished prefix. Use Finish to obtain a complete segment.
 func (w *SegmentWriter) Bytes() []byte {
 	return bytes.Clone(w.data)
+}
+
+func (w *SegmentWriter) checkRegistryUse() error {
+	if w.needsStructuralIndex {
+		return fmt.Errorf("append a structural index before closing the registry version 3 segment")
+	}
+	return nil
+}
+
+// Finish closes the segment and returns a snapshot in wire order. It
+// rejects an uninitialized writer or a registry version 3 segment without
+// a structural index. After success only Resync can start another segment.
+func (w *SegmentWriter) Finish() ([]byte, error) {
+	if w.rangePrefix.count == 0 {
+		return nil, fmt.Errorf("initialize the segment writer before finishing")
+	}
+	if err := w.checkRegistryUse(); err != nil {
+		return nil, err
+	}
+	w.closing = closingFinished
+	return w.Bytes(), nil
 }
 
 // Append writes a frame with one encoded content record and a decoded payload.
@@ -147,6 +194,24 @@ func (w *SegmentWriter) Commit() (Digest, error) {
 	return w.append(commitType, content, nil, nil)
 }
 
+// AppendStructuralIndex writes the four P5 claims over the ordinary frames
+// of the current segment. It fails without writing if the writer was not
+// started by NewStructuralSegmentWriter, has resynced or is closed.
+func (w *SegmentWriter) AppendStructuralIndex() (Digest, error) {
+	claims := w.structural
+	if claims == nil {
+		return Digest{}, fmt.Errorf("a structural index requires a registry version 3 segment")
+	}
+	root := w.rangePrefix.root()
+	content := encArray(encUint(claims.position), encBytes(w.head[:]))
+	runs := appendHead(nil, 4, uint64(len(claims.runs)))
+	for _, run := range claims.runs {
+		runs = append(runs, encArray(encUint(run.frameType), encUint(run.count))...)
+	}
+	payload := encArray(runs, claims.directory(), encBytes(root[:]), claims.packMembers())
+	return w.append(structuralIndexType, content, payload, nil)
+}
+
 // Resync starts a new segment at the end of the file. It appends a resync opener of registry
 // version 1 with BLAKE3-256, no profile and no canonical claim. Its lineage is present, with
 // previous_head the head of the file and ordinal one more than the ordinal of the previous segment,
@@ -154,8 +219,11 @@ func (w *SegmentWriter) Commit() (Digest, error) {
 // the offset at which the opener lands. Frames written after it are predecessored by the opener's
 // identifier. It writes the opener as a file that is appended to, so the bytes before it are left
 // unchanged. It returns an error, and writes nothing, when the lineage ordinal of the current
-// segment is at its maximum.
+// segment is at its maximum or the segment still requires a structural index.
 func (w *SegmentWriter) Resync() error {
+	if err := w.checkRegistryUse(); err != nil {
+		return err
+	}
 	if w.ordinal == math.MaxUint64 {
 		return fmt.Errorf("the lineage ordinal is at its maximum and no further segment can follow")
 	}
@@ -188,6 +256,7 @@ func (w *SegmentWriter) Resync() error {
 	w.rangePrefix = prefixRange{}
 	w.rangePrefix.push(identifier)
 	w.indexStart = -1
+	w.structural = nil
 	w.closing = closingNone
 	return nil
 }
@@ -195,6 +264,9 @@ func (w *SegmentWriter) Resync() error {
 // WriteOffsets appends the offsets item: the length of the header and of every frame written so
 // far, opener first. It is written after the last frame and before WriteLocator.
 func (w *SegmentWriter) WriteOffsets() error {
+	if err := w.checkRegistryUse(); err != nil {
+		return err
+	}
 	if w.closing != closingNone {
 		return fmt.Errorf("the segment already has its closing items; an offsets item must come once, after the last frame")
 	}
@@ -222,6 +294,12 @@ func (w *SegmentWriter) WriteOffsets() error {
 // itself. It fails when the segment has no index frame, or when a locator is already written.
 // It is the last item of the segment.
 func (w *SegmentWriter) WriteLocator() error {
+	if err := w.checkRegistryUse(); err != nil {
+		return err
+	}
+	if w.closing == closingFinished {
+		return fmt.Errorf("the segment is finished")
+	}
 	if w.closing == closingLocator {
 		return fmt.Errorf("the segment already has a locator")
 	}
@@ -273,7 +351,15 @@ func (w *SegmentWriter) append(frameType uint64, content, payload []byte, sign f
 	frame = appendByteString(frame, payload)
 	frame = appendByteString(frame, id[:])
 	frame = append(frame, signatures...)
-	if frameType == indexType {
+	if w.structural != nil && !transparent {
+		if err := w.structural.observeWritten(frameType, content, payload); err != nil {
+			return Digest{}, err
+		}
+	}
+	if frameType == structuralIndexType {
+		w.needsStructuralIndex = false
+	}
+	if frameType == indexType || frameType == structuralIndexType {
 		w.indexStart = len(w.data)
 	}
 	w.data = append(w.data, frame...)

@@ -6,7 +6,7 @@
 ## 0. Scope
 
 This is an informative document of the specification of format generation `2`. It states no requirement of the format. The
-eighteen normative documents govern, and where this document and they differ, they are right.
+twenty normative documents govern, and where this document and they differ, they are right.
 
 The document says what adoption of the generation needs beyond the text: the measurements to make, the register of the
 evidence, the evidence that programs written apart from one another give, the review of the cryptography, the order of
@@ -258,7 +258,7 @@ smaller stated capacity conforms, and a program publishes its `capacity` in its 
 
 ## 3. The evidence register
 
-The seventeen documents hold rules, definitions, registries and worked examples. They hold no proof, rationale or measurement.
+The twenty documents hold rules, definitions, registries and worked examples. They hold no proof, rationale or measurement.
 The evidence for their claims is kept beside them, with its version, and each record is traceable.
 
 A record of the register has:
@@ -297,7 +297,7 @@ It is the program that builds the corpus and gives the expected result of every 
 
 ### 4.2 Two readers and one writer
 
-- Write two readers, each from the text of the seventeen documents alone. Neither author reads the source of the other
+- Write two readers, each from the text of the twenty documents alone. Neither author reads the source of the other
   program or of the program that builds the corpus.
 - Write one canonical writer (the construction and the compaction of `P7`, "The canonical form") from the text alone, by an
   author who did not write the program that builds the corpus.
@@ -397,17 +397,17 @@ What it informs: whether a consumer can rely on the name of an access for what a
 
 ### 4.8 The values of the worked examples
 
-Compute again every value that a worked example prints, with a program that shares no code with the program that produced
-it: every digest and identifier (BLAKE3 under each context); every byte string of `P1` to `P10` and of the profiles; the
-signatures of `P6`; the conversion of `P9` with its proof; the key schedule, the ciphertext and the padding of `P8`; and one
-complete encapsulation and decapsulation of the key wrap from a recipient seed. Record for each example which program
+Recompute each worked example with an independent program. Check every digest and identifier under its
+own context and every byte string of `P1` through `P12` and of the profiles. Include P6 signatures, P9 conversion
+and proof, P11 certification and P12 image and slot calculations. Check P8 key derivation, ciphertext and
+padding and one complete encapsulation and decapsulation from a recipient seed. Record for each example which program
 computed it again, and list the examples that only one program has produced.
 
 What it informs: whether an author of a program can use an example as a test.
 
 ### 4.9 A complete reading of every part
 
-Have every one of the seventeen documents read in full by a person who did not write it, with the other parts at hand. A
+Have every one of the twenty documents read in full by a person who did not write it, with the other parts at hand. A
 reading by search finds the passages that a question names; it does not find a second statement of one rule in another part.
 The reading records, for each part, that it was read whole and by whom, and each pair of passages that state one rule in two
 ways.
@@ -499,7 +499,7 @@ What it informs: whether the assurances that the text states are those that the 
 ## 6. The order of implementation
 
 The roadmap is derived from the identifiers of the requirements. It is a table with one row for each numbered requirement
-of the seventeen documents. A row holds:
+of the twenty documents. Each row records the following fields.
 
 - the requirement: its identifier;
 - the actor that the requirement names (a reader, a writer, a verifier, a consumer, an implementation and the others);
@@ -526,6 +526,17 @@ The stages follow the dependencies of the parts. A stage is finished when every 
 10. Sealing (`P8`).
 11. The profiles, each after the parts it depends on.
 12. Conversion from the first generation (`P9`).
+13. Snapshot discovery, projection fidelity, native layouts, evidence and release selection
+    ([P10](P10.md)). Compare a proved witness, an incomplete scan and a complete negative answer.
+14. Structural certification checks, then explicit signature, time and renewal verification
+    ([P11](P11.md)). Keep admission results separate from the archival decision.
+15. Working files, private slots, recovery, invocation and frozen observations
+    ([P12](P12.md)). Compare selection and interruption outcomes before dispatching a guest.
+    Record each operation claim independently.
+
+The [implementation handbook](../GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md) links the stages to
+small demonstrations. The [record forms](../companion/records.md) distinguish evidence from
+an individual case, a registry claim and an operation claim.
 
 A requirement with no vector is a gap of the corpus, and a vector with no requirement is a gap of the text. Both are listed
 and closed before the stage ends.
@@ -562,39 +573,27 @@ segment reuses the units that stand before the recipe.
 The rule stays. A resolution of units across segments is a design of its own, for sealed content above all, and its cost is
 not known. The measurement `M15` is the figure that can open the question; it is not opened without that figure.
 
-### 7.3 Reading by range carries no proof
+### 7.3 Local answers from a sparse read
 
-An answer of a read by range is verified frame by frame. It is local: it is bound to no commitment of the file, and `P7`,
-"Reading by range", states in full what it establishes and what it does not. This generation has no answer that a holder who
-is not trusted cannot falsify.
+[P7 §3.9](P7.md#39-reading-by-range) checks the individual frames used to answer
+a graph or unit request. A sparse answer alone cannot show that a holder supplied all
+relevant frames or that the result represents the visible dataset of the complete file.
+Name the answer as local. For an exclusion based on a segment summary apply P7 §3.9a,
+including the required evidence for coverage. For file-wide acceptance use a whole read
+and the applicable [application policy](GUIDE-applications.md).
 
-The specification is kept as it is. An answer that carries a proof needs a new record, a commitment over the index and the
-places of the frames, and vectors of its own; it is a contract of its own and not a change of the procedure of a read by
-range. A caller that needs an authenticated answer reads the file with the access `whole` and applies its acceptance rule,
-as `GUIDE-applications.md` describes. Interfaces name the answer of a read by range as local.
+### 7.4 Evidence for a query on a snapshot
 
-### 7.4 What a later proposal for an authenticated query binds
+[P10](P10.md) defines a separate query result over a bound projection. Record how
+the manifest, source state, variant and audience were admitted. Establish derivation
+by reconstruction or a matching authority statement and grant. Report commitment and
+freshness separately. Measure the cost of discovery, proof and query under the same
+object version and stated limits.
 
-Adoption decides whether authenticated answers from a holder that is not trusted are a goal of deployment. The decision is
-made before adoption, with the measurements `M8` to `M10`.
-
-If they are not a goal, nothing follows but the interface rules of `GUIDE-applications.md`.
-
-If they are, the work is a proposal under the proposal process of the format, as a registry version of its own and with
-vectors of its own, for a query contract in which the answer carries a proof. The proof binds to one commitment that a
-trusted key signed:
-
-- the index used, so that it is the index of the committed segment and the last one;
-- the `offsets` item, and the place of every frame read, so that each frame stands in the chain of that segment and not in a
-  payload or in another segment;
-- the dictionary used to resolve the rows, the `terms` frames included;
-- a statement of completeness: that no other frame of the committed range holds a row, a unit or a suppression entry for
-  the query;
-- the suppression entries that apply, those of other segments included, or the statement that the answer is before
-  suppression.
-
-The proposal defines what "complete" means for a graph and for a blob. The measurement `M9` is evidence for it, since a
-proof that names every `terms` frame costs at least what reading them costs.
+For a positive existence assertion compare the witness. For a negative assertion or
+an exact count require the completeness evidence for that query. Include a missing deciding
+leaf and a changed binding in comparisons. The [snapshot guide](../companion/snapshots.md)
+links these decisions to the range, shard and query cases.
 
 ### 7.5 Design decisions to examine
 

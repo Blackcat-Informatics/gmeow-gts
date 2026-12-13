@@ -9,6 +9,18 @@ give, so that a reader, a writer, a verifier or a converter can be tested agains
 
 ## 1. How to read an entry
 
+The [P12 operation cases](../../vectors/v2/P12/INDEX.md) compare named
+outcomes, image digests and unchanged commit bytes for clear and encrypted
+updates. They include guest and validation judgments. Their inputs specify
+operation contracts. The publication fixtures include clear and encrypted working files, a signed
+observation and a public test key. No case contains guest code.
+
+Compare [reader admission](../../vectors/v2/P7/admission.json),
+[certification grammar](../../vectors/v2/P11/admission.json),
+[nested work](../../vectors/v2/PF-bundle/work.json) and
+[exchange recovery](../../vectors/v2/PF-files/publication.json) at the
+named observation or failure point. Unlisted fields retain the base case.
+
 Each entry has an identifier `FX-nnn`, in one numbering for the whole catalogue. The entries are grouped by the part or
 profile whose rule gives the result. An entry has these lines:
 
@@ -38,6 +50,12 @@ the conversion or the writer request that it tests, together with the capacity, 
 profiles of the read.
 
 ## 2. `P1`: framing, identifiers and growth
+
+The [payload-reference cases](../../vectors/v2/P1/payload-reference.json) exercise P1 §3.1a.
+Two identical 128-byte chunks precede a commit and a structural index. The second chunk can
+name ordinary position zero. Compare the decoded records, ordinary identifiers and root.
+The refusal cases isolate lookup, per-occurrence charging and verification. A parity case
+checks original damage separately from the repaired copy.
 
 ### FX-001 A resumption whose `anchor` is the identifier of the frame that the region took
 
@@ -384,6 +402,11 @@ profiles of the read.
 - Corpus: none is the case; the entry is a measurement.
 
 ## 5. `P5`: commits and proofs
+
+The [segment-summary cases](../../vectors/v2/P5/segment-summary.json) cover a quad with
+predicate `urn:p` and unsigned integer 7. Compare the interval and filter separately,
+then use the recorded keys and tests for P7 §3.9a. The input with the damaged row permits
+neither comparison. The older reader reports an opaque summary and keeps the quad.
 
 In FX-027, `a`, `a'` and `b` are the identifiers of the frames `A`, `A'` and `B` of FX-034. In FX-026 they are those of the frames
 of its own two files.

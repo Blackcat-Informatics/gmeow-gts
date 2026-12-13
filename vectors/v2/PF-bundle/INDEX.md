@@ -1,5 +1,14 @@
 # Vectors of PF-bundle
 
+[work](work.json) tests shared credits and cancellation. The child capacities
+in `nested_results` include both remaining credits before each child's tag 9.
+In read order the labelling costs of `bundle-read-order` are 1230 for the
+outer file, then 24, 636 and 24. For `bundle-signed-file-whole` the two
+trusted and two held keys cost 1664 per invocation. The two signatures
+cost another 136. For `bundle-nested-damaged-untrusted-unopened` the one
+trusted and two held keys cost 1646 per invocation. Each of the first two
+files in traversal order, including the outer file, adds 68 for a signature.
+
 | vector | outcome | notes |
 |---|---|---|
 | `bundle-pass` | built and matches |  |

@@ -6,8 +6,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .compaction import FileEnd, ReadCoverage
+from .frame import _is_index_accelerator
 from .framing import FramingReason
-from .reader import WireRead
+from .reader import WireRead, _segment_registry
 
 _FRAMING_ENDS: dict[FramingReason, FileEnd] = {
     "torn_tail": FileEnd.TORN,
@@ -41,7 +42,9 @@ def _file_end(wire: WireRead, last: SegmentCoverage | None) -> FileEnd:
     if any(
         frame.position > last.last_commit
         and not frame.transparent
-        and frame.frame_type != 15
+        and not _is_index_accelerator(
+            frame.frame_type, _segment_registry(segment, wire.reader_registry)
+        )
         for frame in segment.frames
     ) or any(
         segment.items[position].kind in ("opaque", "damaged_region")

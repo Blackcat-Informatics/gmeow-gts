@@ -23,13 +23,13 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-/** Exercises the complete primary P7 records of readers declaring profile checks, including packed cases. */
-class ReadConformanceTest {
+/** Loads the profile corpus and compares complete recorded reads. */
+abstract class ProfileReadCorpus {
     private val corpus = File(System.getenv("GTS_V2_CORPUS") ?: "../vectors/v2")
     private val documents = HashMap<String, JsonArray>()
     private var current = ""
 
-    private fun cases(file: String): JsonArray =
+    protected fun cases(file: String): JsonArray =
         documents.getOrPut(file) {
             Json.parseToJsonElement(inputBytes(file, file.substringAfter('/')).decodeToString()).jsonObject.getValue("cases").jsonArray
         }
@@ -51,7 +51,7 @@ class ReadConformanceTest {
      * (`PACKED.md`); an input that the repository does not hold (`ABSENT.md`) is read from the extracted archive named by
      * `GTS_V2_ABSENT_INPUTS`. Both are checked against the SHA-256 their table lists.
      */
-    private fun inputBytes(file: String, name: String): ByteArray {
+    protected fun inputBytes(file: String, name: String): ByteArray {
         // An `input_file` is relative to the folder of the part (`P7`), also for a case file in a subfolder of it.
         val resolved = File(corpus, "${file.substringBefore('/')}/$name").toPath().normalize()
         val stored = resolved.toFile()
@@ -76,13 +76,13 @@ class ReadConformanceTest {
         return bytes
     }
 
-    private fun hex(text: String): ByteArray = java.util.HexFormat.of().parseHex(text)
+    protected fun hex(text: String): ByteArray = java.util.HexFormat.of().parseHex(text)
 
-    private fun hex(bytes: ByteArray): String = java.util.HexFormat.of().formatHex(bytes)
+    protected fun hex(bytes: ByteArray): String = java.util.HexFormat.of().formatHex(bytes)
 
-    private fun ulong(element: JsonElement): ULong = element.jsonPrimitive.content.toULong()
+    protected fun ulong(element: JsonElement): ULong = element.jsonPrimitive.content.toULong()
 
-    private fun capacity(case: JsonObject, recorded: List<Any?>?): ContentCapacity {
+    protected fun capacity(case: JsonObject, recorded: List<Any?>?): ContentCapacity {
         val c = case["capacity"]?.jsonObject
         if (c == null) {
             // A case that states no capacity reads at the capacity its recorded `read_result` holds (element 3).
@@ -118,7 +118,7 @@ class ReadConformanceTest {
 
     private fun accessOf(code: ULong): Access = Access.entries.single { it.code.toULong() == code }
 
-    private fun sealing(declared: JsonObject): SealingInput? {
+    protected fun sealing(declared: JsonObject): SealingInput? {
         val value = declared["sealing_input"] ?: return null
         if (value is JsonNull) return null
         if (value is JsonArray) {
@@ -158,7 +158,7 @@ class ReadConformanceTest {
     }
 
     /** A minimal CBOR reader of the recorded `read_result`, keeping the span of each top-level element. */
-    private class Cbor(private val data: ByteArray) {
+    protected class Cbor(private val data: ByteArray) {
         var pos = 0
 
         private fun argument(additional: Int): ULong {
@@ -248,17 +248,7 @@ class ReadConformanceTest {
 
     /** Compares the whole recorded `read_result` with the record [readResult] encodes from the declaration the record holds. */
     private fun judgeRecord(raw: ByteArray, capacity: ContentCapacity, inputs: ReadInputs, want: ByteArray, nested: String? = null): String? {
-        val declaration =
-            ReadDeclaration(
-                readers = inputs.readers,
-                profiles = inputs.profiles,
-                registryVersion = inputs.registryVersion,
-                trustedKeys = inputs.trustedKeys,
-                heldKeys = inputs.heldKeys,
-                marks = inputs.marks,
-            )
-        val run = ReadRun(inputs.holdsReferenceEncoder, inputs.sealingInput, inputs.signalled, inputs.readFailure)
-        return when (val outcome = readResult(raw, capacity, declaration, run)) {
+        return when (val outcome = declaredResult(raw, capacity, inputs)) {
             is ResultOutcome.Stopped -> "expected a read_result but the read stopped: ${hex(outcome.encoding)}"
             is ResultOutcome.Record -> {
                 if (nested != null) {
@@ -299,24 +289,14 @@ class ReadConformanceTest {
         return if (variant?.size == 2 && variant[0] == 1uL && variant[1] is ByteArray && (wantRecord[6] as List<*>)[1] is ByteArray) null else "first_generation variant is not [1, bytes]"
     }
 
-    /** The two recorded edits of PF-stream/stream-parity-misplaced.json move item 4213 after item 4215. */
-    private fun movedParity(input: ByteArray, rewrite: Boolean): ByteArray {
-        var start = 0
-        repeat(4213) { start = itemEnd(input, start) }
-        val end = itemEnd(input, start)
-        val predecessorAt = itemEnd(input, end)
-        val after = itemEnd(input, predecessorAt)
-        val moved = if (rewrite) {
-            val anchor = decodeFrame(input, predecessorAt).identifier.bytes
-            val parity = decodeFrame(input, start)
-            val c = readParityContent(Decoder(parity.content.bytes, 0))
-            encodePlainFrame(anchor, PARITY, listOf(c.geometry, c.first, c.end, anchor, c.tableDigest), parity.storedPayload.bytes)
-        } else input.copyOfRange(start, end)
-        return input.copyOfRange(0, start) + input.copyOfRange(end, after) + moved + input.copyOfRange(after, input.size)
-    }
+    protected fun heldKeys(declared: JsonObject): List<HeldKey> =
+        declared["held_keys"]?.jsonArray.orEmpty().map {
+            val key = if (it is JsonObject) listOf(it.getValue("key_id"), it.getValue("algorithm"), it.getValue("public_key")) else it.jsonArray
+            HeldKey(ByteString(hex(key[0].jsonPrimitive.content)), ulong(key[1]), ByteString(hex(key[2].jsonPrimitive.content)))
+        }
 
     /** Returns null when the case passes, else the reason it fails. */
-    private fun judge(id: String): String? {
+    protected fun judge(id: String): String? {
         current = id
         val file = id.substringBefore('#')
         val index = id.substringAfter('#').substringBefore(':').toInt()
@@ -328,8 +308,11 @@ class ReadConformanceTest {
         val raw =
             if (edit != null) {
                 val base = edit.getValue("file").jsonPrimitive.content
-                check(file == "PF-stream/stream-parity-misplaced.json") { "unknown input edit in $file" }
-                val moved = movedParity(inputBytes(base, base.substringAfter('/')), case["label"]?.jsonPrimitive?.content == "anchor-rewritten")
+                val moved = when (file) {
+                    "PF-stream/stream-parity-misplaced.json" -> movedParity(inputBytes(base, base.substringAfter('/')), case["label"]?.jsonPrimitive?.content == "anchor-rewritten")
+                    "P7/stream-pending-signature-budget.json" -> inputBytes(file, base).let { it.copyOfRange(0, 3540) + it.copyOfRange(0, 11) }
+                    else -> error("unknown input edit in $file")
+                }
                 check(moved.size == edit.getValue("length").jsonPrimitive.content.toInt() && sha256(moved) == edit.getValue("sha256").jsonPrimitive.content)
                 moved
             } else if (cut != null) {
@@ -338,14 +321,10 @@ class ReadConformanceTest {
                 inputBytes(file, (case["observation_result_file"] ?: case.getValue("input_file")).jsonPrimitive.content)
             }
         var profiles: List<Pair<ULong, ULong>> = emptyList()
-        var readers = 2
+        var readers = if (declared["readers"]?.jsonPrimitive?.content == "second_only") 1 else 2
         var trusted = declared["trusted_keys"]?.jsonArray.orEmpty().map { hex(it.jsonPrimitive.content) }
-        var held =
-            declared["held_keys"]?.jsonArray.orEmpty().map {
-                val key = if (it is JsonObject) listOf(it.getValue("key_id"), it.getValue("algorithm"), it.getValue("public_key")) else it.jsonArray
-                HeldKey(ByteString(hex(key[0].jsonPrimitive.content)), ulong(key[1]), ByteString(hex(key[2].jsonPrimitive.content)))
-            }
-        var registry = 2
+        var held = heldKeys(declared)
+        var registry = declared["registry_version"]?.jsonPrimitive?.content?.toInt() ?: 2
         var holdsEncoder = truthy(declared["holds_reference_encoder"])
         var recordedCapacity: List<Any?>? = null
         // A case that records `failed_read_result` records its `read_result` without the failed read.
@@ -398,15 +377,19 @@ class ReadConformanceTest {
             return judgeRecord(raw, capacity, inputs, checkNotNull(recorded), case["nested_results"]?.jsonPrimitive?.content)
                 ?: failedRecord?.let { judgeRecord(raw, capacity, inputs.copy(readFailure = declaredFailure), hex(it)) }
         }
-        val outcome = readFile(raw, capacity, inputs)
+        val outcome = declaredResult(raw, capacity, inputs)
         return when (outcome) {
-            is ReadOutcome.Stopped -> if (hex(outcome.encoding) == stopped) null else diff("read_stopped", hex(stopped), outcome.encoding)
-            is ReadOutcome.Read -> "expected read_stopped $stopped but the read completed"
+            is ResultOutcome.Stopped -> if (hex(outcome.encoding) == stopped) null else diff("read_stopped", hex(stopped), outcome.encoding)
+            is ResultOutcome.Record -> "expected read_stopped $stopped but the read completed"
         }
     }
 
-    private fun profileCases(): List<String> {
+    /** The profiles that recorded reads declare and this reader does not implement; a recorded read is compared only with a reader of the same claims (P7-10). */
+    protected val refusedProfiles = ArrayList<List<Pair<ULong, ULong>>>()
+
+    protected fun profileCases(): List<String> {
         val selected = ArrayList<String>()
+        refusedProfiles.clear()
         val entries = File(corpus, "SHA256SUMS").useLines { lines ->
             lines.map { it.substringAfter("  ") }.filter { it.endsWith(".json") }.toList()
         }
@@ -423,54 +406,51 @@ class ReadConformanceTest {
                 dec.pos = 1
                 dec.value() // readers
                 dec.value() // registry_version
-                if ((dec.value() as List<*>).isNotEmpty()) {
-                    selected.add("$file#$index:${case["label"]?.jsonPrimitive?.content.orEmpty()}")
+                val declared = (dec.value() as List<*>).map { (it as List<*>).let { row -> row[0] as ULong to row[1] as ULong } }
+                if (declared.all { (profile, checks) -> checks in 1uL..(profileCheckCounts[profile] ?: 0uL) }) {
+                    val structural = file.startsWith("P5/structural-index-") || file == "P7/idx-structural-index.json"
+                    if (declared.isNotEmpty() || structural) selected.add("$file#$index:${case["label"]?.jsonPrimitive?.content.orEmpty()}")
+                } else {
+                    refusedProfiles.add(declared)
                 }
             }
         }
         return selected
     }
 
-    @Test
-    fun rebuiltOctetsRemainAvailableToProfilesAndLabelTheEntireHexadecimalLiteral() {
-        val unit = ByteArray(1 shl 18) { 0xab.toByte() }
-        val length = 1uL shl 31
-        val copies = 8192
-        val entry = listOf(unitDigest(unit), unit.size)
-        // Independently computed BLAKE3 derive-key digests of the repeated octets and the L1 record line.
-        val digest = hex("6ad0ea22a00650ad49aedb38a1bfaf4d81f307a519ff2e4c6e377bfdf9b016cd")
-        val writer = V2SegmentWriter()
-        writer.append(8, CborOut.encode(listOf(entry[0])), unit)
-        writer.append(11, CborOut.encode(listOf(digest, length, copies)), CborOut.encode(List(copies) { entry }))
-        val terms = encodeTerms(listOf(TypedValueTerm(ValueReference(digest, length))))
-        writer.append(1, CborOut.encode(terms.content), terms.payload)
-        val bytes = WireBytes.of(writer.toBytes())
-        fun read(capacity: ContentCapacity): ContentRead {
-            val budget = WorkBudget(capacity.labellingUnits, capacity.cryptographicUnits)
-            return readContent(bytes, capacity, ReadInputs(), ReadSetup(budget, SignatureVerifier(budget = budget), ValidatedSealing()))
+    protected fun checkBundleWork(row: JsonObject, base: JsonObject, outcome: ResultOutcome) {
+        val label = row.getValue("label").jsonPrimitive.content
+        if ("stop" in row) {
+            val stopped = assertIs<ResultOutcome.Stopped>(outcome, label)
+            val stop = row.getValue("stop").jsonArray.map(::ulong)
+            assertEquals(stop, Cbor(stopped.encoding).value(), label)
+            val expected = row.getValue("child").takeUnless { it is JsonNull }?.let {
+                val children = Cbor(hex(base.getValue("nested_results").jsonPrimitive.content)).value() as List<*>
+                val child = children[ulong(it).toInt() - 1] as List<*>
+                val name = child[0] as List<*>
+                val stage = row["diagnostic_stage"]?.jsonArray?.last()?.let(::ulong) ?: stop.last()
+                NestedStop(BlobName(name[0] as ULong, ByteString(name[1] as ByteArray)), (child[1] as ULong).toInt(), stage.toInt())
+            }
+            assertEquals(expected, stopped.child, label)
+        } else {
+            val children = assertIs<ResultOutcome.Record>(outcome, label).nestedResults
+            val labelling = "labelling_units" in row
+            val credits = row.getValue(if (labelling) "child_labelling_credits" else "child_cryptographic_credits")
+            assertEquals(credits.jsonArray.map(::ulong), children.map {
+                val record = Cbor(it.result).value() as List<*>
+                (record[3] as List<*>)[if (labelling) 2 else 3] as ULong
+            }, label)
         }
-        val admitted = read(ContentCapacity())
-        val fold = requireNotNull(admitted.fold)
-        val (ref, _) = fold.values.single()
-        assertEquals(length.toLong(), ProfileDataset(fold).octets(ref)?.size)
-        assertContentEquals(hex("4ec51546fbb977b6989e04d413408977413992ddcdd33ecfb13f8d4dbe24043f"), fold.contentDigest?.bytes)
-        assertEquals(length, admitted.usage.rebuilt)
-        val weight = 4294967380uL
-        assertEquals(2uL * weight, admitted.usage.labelled)
-        val refused = read(ContentCapacity(labelledBytesPerRead = weight - 1uL))
-        assertEquals(0uL, refused.usage.labelled)
-        assertEquals(length, refused.usage.rebuilt)
-        assertEquals(listOf("refusal_weight", "refusal_weight"), refused.findings.filter { it.code == "labelling_refused" }.map { it.reason })
     }
+}
 
+/** Exercises complete P7 records, including packed cases. */
+class ReadConformanceTest : ProfileReadCorpus() {
     @Test
-    fun integerOnlyResultArraysFlushTheirEncodedHeadBytes() {
-        val entries = List(150000) { 1 }
-        val encoded = CborOut.encodeView(entries)
-        val spans = ArrayList<Int>()
-        encoded.forEachChunk(0, encoded.size) { _, _, count -> spans.add(count) }
-        kotlin.test.assertTrue(spans.size > 1 && spans.all { it <= 65536 })
-        assertContentEquals(CborOut.encode(entries), encoded.toByteArray())
+    fun refusesEveryRecordedProfileReadItDoesNotImplement() {
+        profileCases()
+        check(refusedProfiles.isNotEmpty()) { "no recorded read declares a profile that this reader does not implement" }
+        refusedProfiles.forEach { declared -> assertFailsWith<IllegalArgumentException> { ReadInputs(profiles = declared) } }
     }
 
     @Test
@@ -584,11 +564,67 @@ class ReadConformanceTest {
     }
 
     @Test
+    fun bundleWorkStopsAndRemainingCreditsMatchTheCorpus() {
+        for (entry in cases("PF-bundle/work.json")) {
+            val row = entry.jsonObject
+            val label = row.getValue("label").jsonPrimitive.content
+            val file = "PF-bundle/${row.getValue("base").jsonPrimitive.content}.json"
+            val base = cases(file).first().jsonObject
+            val raw = inputBytes(file, base.getValue("input_file").jsonPrimitive.content)
+            val original = capacity(base, null)
+            val limits = original.copy(
+                labellingUnits = row["labelling_units"]?.let(::ulong) ?: original.labellingUnits,
+                cryptographicUnits = row["cryptographic_units"]?.let(::ulong) ?: original.cryptographicUnits,
+            )
+            val keys = base.getValue("read").jsonObject
+            val declaration = ReadDeclaration(
+                readers = SECOND_ONLY, registryVersion = 1, profiles = listOf(4uL to 5uL),
+                trustedKeys = keys["trusted_keys"]?.jsonArray.orEmpty().map { hex(it.jsonPrimitive.content) },
+                heldKeys = heldKeys(keys),
+            )
+            var observations = 0
+            fun run(cancelAt: Int = Int.MAX_VALUE): ResultOutcome {
+                observations = 0
+                return readResult(raw, limits, declaration, ReadRun(cancelled = { ++observations == cancelAt }))
+            }
+            val baseline = run()
+            val outcome = when (label) {
+                // The denied debit is the last observation. Key schedule entry immediately precedes the first scan.
+                "cancel-at-entry" -> run(observations - 1)
+                "cancel-at-debit" -> run(observations)
+                else -> baseline
+            }
+            checkBundleWork(row, base, outcome)
+        }
+    }
+
+    @Test
+    fun bundleChargesRepeatedTrustedKeysForEveryFile() {
+        val file = "PF-bundle/bundle-signed-file-whole.json"
+        val base = cases(file).first().jsonObject
+        val raw = inputBytes(file, base.getValue("input_file").jsonPrimitive.content)
+        val keys = base.getValue("read").jsonObject
+        val trusted = keys.getValue("trusted_keys").jsonArray.map { hex(it.jsonPrimitive.content) }
+        val inputs = ReadInputs(
+            readers = SECOND_ONLY, registryVersion = 1, profiles = listOf(4uL to 5uL),
+            trustedKeys = trusted + trusted.first(), heldKeys = heldKeys(keys),
+        )
+        // The third identifier raises scan and ordering work from 24 to 54 units for each of two files.
+        val exact = capacity(base, null).copy(cryptographicUnits = 3524uL)
+        assertIs<TypedRead.Completed>(readTyped(raw, exact, inputs))
+        val short = exact.copy(cryptographicUnits = 3523uL)
+        val refusal = assertIs<TypedRead.Stopped>(readTyped(raw, short, inputs))
+        assertEquals(SIGNATURE_VERIFICATION, refusal.child?.stage)
+        assertEquals(refusal.child, assertIs<ReadOutcome.Stopped>(readFile(raw, short, inputs)).child)
+    }
+
+    @Test
     fun nestedRecipeSpansFourGiBAndPreservesPhysicalOffsets() {
         val capacity = ContentCapacity()
         val inputs = ReadInputs(profiles = listOf(4uL to 5uL))
         val header = CborOut.encode(listOf(1, 2, 2, 1, listOf(1), listOf(1), listOf(1)))
-        val outer = readOneFile(capacity, inputs) { WireBytes.of(header) }
+        val setup = admitKeys(capacity, inputs)
+        val outer = readOneFile(capacity, inputs, setup) { WireBytes.of(header) }
         // Two header items surround one unregistered, well-delimited item. Repeated units supply the
         // byte string body without allocating a 4 GiB array. Its total including both headers is exactly Smax.
         val total = 1L shl 32
@@ -607,7 +643,7 @@ class ReadConformanceTest {
             BlobLocation(0, 1), name, total.toULong(), null, BlobState.COMPLETE, rebuilt = VerifiedRebuild(parts),
         )
         terms.children[name] = 1
-        val completed = assertIs<TypedRead.Completed>(readBundle(BundleNode(outer.read, outer.usage, terms), capacity, inputs))
+        val completed = assertIs<TypedRead.Completed>(readBundle(BundleNode(outer.read, outer.usage, terms), capacity, inputs, setup))
         val nested = completed.nestedResults.single()
         val file = (Cbor(nested.result).array().first[6] as List<*>)
         val segments = file[1] as List<*>
@@ -655,6 +691,36 @@ class ReadConformanceTest {
     }
 
     @Test
+    fun wholeReadSpendsCreditsInSegmentAndFileOrder() {
+        val file = "P7/read__budget__signature.json"
+        val declaration = ReadDeclaration(heldKeys = heldKeys(cases(file).first().jsonObject.getValue("read").jsonObject))
+        val signed = inputBytes(file, "read__budget__signature.bin")
+        val canonical = inputBytes(file, "canonical__check__signature-added.bin")
+        val oneQuad = inputBytes(file, "read__budget__one-quad.bin")
+        // Key admission uses 566 cryptographic units. The two own folds and file fold use
+        // 64 + 79 labelling units for oneQuad/signed, or 397 + 424 for canonical/signed.
+        fun stopped(bytes: ByteArray, labelling: ULong): String {
+            val capacity = ContentCapacity(labellingUnits = labelling, cryptographicUnits = 566uL)
+            return hex(assertIs<ResultOutcome.Stopped>(readResult(bytes, capacity, declaration)).encoding)
+        }
+        val own = BudgetRefusal(LABELLING, OWN_FOLD_LABELLING)
+        val fold = BudgetRefusal(LABELLING, FOLD_LABELLING)
+        val signature = BudgetRefusal(CRYPTOGRAPHIC, SIGNATURE_VERIFICATION)
+        val check = BudgetRefusal(LABELLING, CANONICAL_CHECK)
+        assertEquals(
+            listOf(own, own, fold, signature, check, signature).map { hex(it.encode()) },
+            listOf(
+                stopped(oneQuad + signed, 0uL),
+                stopped(oneQuad + signed, 55uL),
+                stopped(oneQuad + signed, 64uL),
+                stopped(oneQuad + signed, 143uL),
+                stopped(canonical + signed, 821uL),
+                stopped(signed + canonical, 821uL),
+            ),
+        )
+    }
+
+    @Test
     fun exhaustedCreditStopsAnHonouredMarkBeforeItsWalkCanRefuse() {
         val raw = inputBytes("P7/marks-hostile-forged-earlier.json", "marks-hostile-forged-earlier.present.bin")
         val marks = MarkLimits.of(List(8) { ULong.MAX_VALUE }).copy(labellingUnits = 0uL)
@@ -677,6 +743,53 @@ class ReadConformanceTest {
         assertEquals(emptyList(), current.flatMap { it.result.signatures })
         val malformed = current.flatMap { it.findings }.single { it.code == 7 }
         assertEquals(7, malformed.reason)
+
+        val mixed = "P6/sig-list-reader-registry.json"
+        for (index in cases(mixed).indices) {
+            val id = "$mixed#$index"
+            assertEquals(null, judge(id), id)
+        }
+    }
+
+    @Test
+    fun forwardCryptoUsesEachObservedSignatureSubjectAndRecoveredOpening() {
+        for (file in listOf("P7/stream-pending-signature-budget.json", "P7/stream-recovered-segment-budget.json")) {
+            for (index in cases(file).indices) assertEquals(null, judge("$file#$index"), "$file#$index")
+        }
+    }
+
+    @Test
+    fun laterRecoveredOpeningUsesTheOriginalDecodedAllowance() {
+        val file = "P7/read__budget__sealed-example.json"
+        val keys = cases(file).first().jsonObject.getValue("read").jsonObject
+        val start = inputBytes("P1/resync-item-limit-accepted.json", "resync-item-limit-accepted.unlimited-forward.bin")
+        val examples = start + inputBytes(file, "read__budget__sealed-example.bin")
+        val declaration = ReadDeclaration(trustedKeys = keys.getValue("trusted_keys").jsonArray.map { hex(it.jsonPrimitive.content) }, heldKeys = heldKeys(keys))
+        val run = ReadRun(sealingInput = sealing(keys))
+        fun at(decoded: ULong, credit: ULong) = readResult(examples.copyOf(2083), ContentCapacity(access = Access.FORWARD, decodedBytesPerRead = decoded, cryptographicUnits = credit), declaration, run)
+        // The preceding payloads, candidate, keys payload and ciphertext require 5559 bytes before opening.
+        assertIs<ResultOutcome.Record>(at(5558uL, 644uL))
+        assertEquals("83010101", hex(assertIs<ResultOutcome.Stopped>(at(5559uL, 681uL)).encoding))
+        assertEquals("83010102", hex(assertIs<ResultOutcome.Stopped>(at(5559uL, 703uL)).encoding))
+        assertIs<ResultOutcome.Record>(at(5559uL, 704uL))
+    }
+
+    @Test
+    fun forwardCountsAnOpenedInnerBeforeTheNextOuterFrame() {
+        val file = "P7/read__budget__sealed-example.json"
+        val keys = cases(file).first().jsonObject.getValue("read").jsonObject
+        val input = inputBytes(file, "read__budget__sealed-example.bin").copyOf(1614)
+        val supplied = ReadInputs(heldKeys = heldKeys(keys), sealingInput = sealing(keys))
+        checkForwardDecoded(input, inputBytes("P7/read__budget__signature.json", "read__budget__signature.bin"), supplied)
+    }
+
+    @Test
+    fun forwardRecoveryMatchesTheRecordedKeptPrefixBounds() {
+        val file = "P7/resync-stream-prefix-bound.json"
+        for (index in cases(file).indices) {
+            val id = "$file#$index"
+            assertEquals(null, judge(id), id)
+        }
     }
 
     @Test
@@ -698,4 +811,80 @@ class ReadConformanceTest {
         println(summary)
         assertEquals(emptyList<String>(), failures, "$summary\n" + failures.joinToString("\n"))
     }
+}
+
+private fun declaredResult(raw: ByteArray, capacity: ContentCapacity, inputs: ReadInputs): ResultOutcome {
+    val declaration =
+        ReadDeclaration(
+            readers = inputs.readers,
+            profiles = inputs.profiles,
+            registryVersion = inputs.registryVersion,
+            trustedKeys = inputs.trustedKeys,
+            heldKeys = inputs.heldKeys,
+            marks = inputs.marks,
+        )
+    val run = ReadRun(inputs.holdsReferenceEncoder, inputs.sealingInput, inputs.signalled, inputs.readFailure)
+    return readResult(raw, capacity, declaration, run)
+}
+
+/** The two recorded edits of PF-stream/stream-parity-misplaced.json move item 4213 after item 4215. */
+private fun movedParity(input: ByteArray, rewrite: Boolean): ByteArray {
+    var start = 0
+    repeat(4213) { start = itemEnd(input, start) }
+    val end = itemEnd(input, start)
+    val predecessorAt = itemEnd(input, end)
+    val after = itemEnd(input, predecessorAt)
+    val moved = if (rewrite) {
+        val anchor = decodeFrame(input, predecessorAt).identifier.bytes
+        val parity = decodeFrame(input, start)
+        val c = readParityContent(Decoder(parity.content.bytes, 0))
+        encodePlainFrame(anchor, PARITY, listOf(c.geometry, c.first, c.end, anchor, c.tableDigest), parity.storedPayload.bytes)
+    } else input.copyOfRange(start, end)
+    return input.copyOfRange(0, start) + input.copyOfRange(end, after) + moved + input.copyOfRange(after, input.size)
+}
+
+private fun checkForwardDecoded(input: ByteArray, signed: ByteArray, supplied: ReadInputs) {
+    checkDecidedInner(input, supplied)
+    checkLatchedInner(input + signed, supplied)
+    checkRecoveredInner(input, supplied)
+}
+
+private fun checkDecidedInner(input: ByteArray, supplied: ReadInputs) {
+    fun at(decoded: ULong, credit: ULong) = readTyped(input + input, ContentCapacity(access = Access.FORWARD, decodedBytesPerRead = decoded, cryptographicUnits = credit), supplied)
+    fun folds(decoded: ULong, credit: ULong) = assertIs<TypedRead.Completed>(at(decoded, credit)).file.segments.map { it.frames.last().result.fold == FoldedFrame }
+    assertEquals(listOf(true, false), folds(2802uL, 704uL))
+    assertEquals(listOf(true, false), folds(2845uL, 704uL))
+    assertEquals("83010101", java.util.HexFormat.of().formatHex(assertIs<TypedRead.Stopped>(at(2846uL, 704uL)).encoding))
+    assertEquals(listOf(true, false), folds(2846uL, 764uL))
+    assertEquals(listOf(true, true), folds(2890uL, 764uL))
+}
+
+private fun checkLatchedInner(raw: ByteArray, supplied: ReadInputs) {
+    // The inner latches the total, then the final signature list exceeds the per-frame stored limit.
+    val cap = ContentCapacity(access = Access.FORWARD, storedBytesPerFrame = 1400uL, decodedBytesPerRead = 1401uL, cryptographicUnits = 704uL)
+    val record = assertIs<TypedRead.Completed>(readTyped(raw, cap, supplied)).file
+    val refusal = record.segments.last().frames.last().findings.single { it.code == FINDING_CODES.getValue("exceeds_capacity") }
+    assertEquals(REASON_CODES.getValue("total_decoded"), refusal.reason)
+}
+
+private fun checkRecoveredInner(segment: ByteArray, supplied: ReadInputs) {
+    val absent = listOf(1)
+    val opener = listOf(5, 2, RESYNC_PATTERN.drop(4).toByteArray(), 2, 1, absent, absent, segment.size + 3, absent, emptyList<Int>())
+    val fields = CborOut.encode(opener)
+    val hash = blake3Derive("gts2 header") { it.update(fields, 0, fields.size) }
+    val recovery = CborOut.encode(opener + listOf(hash))
+    val raw = segment + CborOut.encode(recovery + segment)
+    fun at(data: ByteArray, decoded: ULong, credit: ULong) = readTyped(data, ContentCapacity(access = Access.FORWARD, storedBytesPerFrame = 4096uL, decodedBytesPerRead = decoded, cryptographicUnits = credit), supplied)
+    // The first segment spends 1401 ciphertext and keys bytes, then 44 inner bytes. Scanning costs 4096.
+    assertEquals(1, assertIs<TypedRead.Completed>(at(raw, 5540uL, 704uL)).file.segments.size)
+    assertEquals(3, assertIs<TypedRead.Completed>(at(raw, 5541uL, 704uL)).file.segments.size)
+    val wrongId = recovery.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+    val torn = segment + byteArrayOf(0x59, 0x20, 0x00) + wrongId
+    val last = assertIs<TypedRead.Completed>(at(torn, 5540uL, 704uL)).file.segments.single()
+    assertEquals(5541uL, last.findings.single { it.code == 20 && it.reason == 86 }.count)
+    // The oversized successor removes the recovered segment after its prefix was visible.
+    val displaced = raw + CborOut.encode(ByteArray(8200))
+    assertIs<TypedRead.Completed>(at(displaced, 6941uL, 704uL))
+    assertEquals("83010101", java.util.HexFormat.of().formatHex(assertIs<TypedRead.Stopped>(at(displaced, 6942uL, 704uL)).encoding))
+    assertIs<TypedRead.Completed>(at(displaced, 6942uL, 764uL))
 }

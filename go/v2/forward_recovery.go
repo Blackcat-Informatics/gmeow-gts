@@ -1,0 +1,459 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+package v2
+
+import (
+	"errors"
+	"github.com/zeebo/blake3"
+	"math"
+	"slices"
+)
+
+// forwardRun accounts for the physical walk between the failed item's end and
+// its P1 §6.7 decision. The bytes after G can be replayed at a new alignment only when
+// the decision point fits the per-item kept prefix.
+type forwardRun struct {
+	failed, before *wireObservation
+	after          []byte
+	at, horizon    uint64
+	lastBoundary   uint64
+	prefixLimit    uint64
+	witnessDone    bool
+	region         bool
+	remaining      uint64
+	next           itemFramer
+	depth          int
+}
+
+func newForwardRun(before, failed *wireObservation, remaining uint64, depth int, prefixLimit uint64) *forwardRun {
+	return &forwardRun{before: before, failed: failed, at: failed.end, lastBoundary: failed.end,
+		horizon: min(failed.end, math.MaxUint64-resyncMax) + resyncMax, remaining: remaining, depth: depth, prefixLimit: prefixLimit}
+}
+
+func (r *forwardRun) decided(end bool) bool {
+	return end || r.remaining == 0 || r.witnessDone && r.at >= r.horizon
+}
+
+// advance returns the input used by the run, leaving bytes after the decision
+// point for the next wire step. Framing losses in held bytes count one region.
+func (r *forwardRun) advance(data []byte) (int, Reason) {
+	start := r.at
+	for len(data) > 0 && !r.decided(false) {
+		part := data
+		if r.witnessDone {
+			part = part[:min(uint64(len(part)), r.horizon-r.at)]
+		}
+		n, reason := len(part), TornTail
+		if !r.region {
+			n, reason = r.next.advance(part, r.depth)
+		}
+		r.after = keepPrefix(r.after, part[:n], r.prefixLimit)
+		r.at += uint64(n)
+		data = data[n:]
+		switch reason {
+		case NestingDepth:
+			return int(r.at - start), reason
+		case UndelimitableInput:
+			r.region = true
+			fallthrough
+		case "":
+			r.lastBoundary = r.at
+			r.witnessDone = true
+			r.remaining--
+			r.next = itemFramer{}
+			return int(r.at - start), ""
+		}
+	}
+	return int(r.at - start), ""
+}
+
+// heldWitness supplies a complete witness already delimited by the healing
+// step. The common item count includes it only once.
+func (r *forwardRun) heldWitness(witness *wireObservation) {
+	r.after = witness.prefix
+	r.at, r.lastBoundary = witness.end, witness.end
+	r.witnessDone = true
+	r.remaining--
+}
+
+// scan refuses a run outside the kept prefix before inspecting or charging a
+// candidate. The scan horizon still bounds the length of an individual opener.
+func (r *forwardRun) scan(scanner *resyncScanner, budget *payloadBudget) (*Segment, *ResyncRefusal) {
+	if r.remaining == 0 || !r.failed.keptWhole() || r.at-r.failed.end > r.prefixLimit {
+		return nil, nil
+	}
+	failed := r.failed
+	start := int(failed.start)
+	var parts []scanPart
+	if before := r.before; before != nil && before.keptWhole() {
+		start = int(before.start) + 1
+		parts = append(parts, scanPart{int(before.start), before.prefix})
+	}
+	parts = append(parts, scanPart{int(failed.start), failed.prefix}, scanPart{int(failed.end), r.after})
+	return scanner.scanParts(start, int(failed.end), parts, budget)
+}
+
+// forwardRecovery retains a complete G and its withheld disposition while the
+// physical walk establishes the P1 decision point. For a witness extending
+// past the kept prefix, witnessCapture observes its body as it passes.
+type forwardRecovery struct {
+	*forwardRun
+	item           Item
+	opener         *Opener
+	witnessed      *pendingLink
+	witnessCapture *wireCapture
+	witness        *wireObservation
+	countAtG       uint64
+	torn           bool
+	afterGHash     *blake3.Hasher
+}
+
+func (r *ForwardReader) startRecovery(before, failed *wireObservation, item Item, opener *Opener, witnessed *pendingLink) {
+	count := r.wire.input.count
+	if failed.end < r.wire.input.start {
+		count--
+	} // its witness was delimited by healing
+	if before != nil && before.healed {
+		before = nil
+	}
+	rec := &forwardRecovery{forwardRun: newForwardRun(before, failed, r.wire.input.limit-count, r.wire.input.depth, r.wire.prefixLimit),
+		item: item, opener: opener, witnessed: witnessed, countAtG: count}
+	if failed.past != nil && failed.keptWhole() {
+		rec.afterGHash = failed.past.Clone()
+		_, _ = rec.afterGHash.Write(failed.prefix)
+	} else if failed.end == r.wire.input.start && r.past != nil {
+		rec.afterGHash = r.past.Clone()
+	}
+	r.run = rec
+}
+
+func (r *ForwardReader) holdWitness(w *wireObservation, batch *forwardBatch) error {
+	run := r.run
+	run.heldWitness(w)
+	if !w.keptWhole() {
+		run.witness = w
+	}
+	return r.finishIfReady(batch)
+}
+
+func (r *ForwardReader) finishIfReady(batch *forwardBatch) error {
+	if r.run != nil && r.run.decided(false) {
+		return r.finishRecovery(batch)
+	}
+	return nil
+}
+
+func (r *ForwardReader) advanceRecovery(data []byte, batch *forwardBatch) (int, bool, error) {
+	run := r.run
+	// Past the kept prefix, only the original alignment can survive. Finish
+	// observing that item once without retaining its remainder for replay.
+	distance := run.at - run.failed.end
+	if !run.witnessDone && distance < run.prefixLimit {
+		data = data[:min(uint64(len(data)), run.prefixLimit-distance)]
+	}
+	if !run.witnessDone && distance == run.prefixLimit && run.witnessCapture == nil {
+		capture := newWireCapture(r.segment.decisions.content.crypto.payloads.capacity)
+		capture.prefixLimit = 0
+		capture.lengths = r.lengths
+		capture.input.at, capture.input.start, capture.input.count = run.failed.end, run.failed.end, run.countAtG
+		run.witnessCapture = &capture
+		r.captureWitness(run, run.after)
+		capture.prefix, capture.prefixLimit = run.after, run.prefixLimit
+	}
+	n, reason := run.advance(data)
+	if r.past != nil {
+		_, _ = r.past.Write(data[:n])
+	}
+	if reason == NestingDepth {
+		r.terminal, r.terminalAt = reason, run.at-1
+		r.run = nil
+		return n, false, nil
+	}
+	if run.witnessCapture != nil {
+		r.captureWitness(run, data[:n])
+	}
+	if !run.decided(false) {
+		batch.at = run.at
+		return n, run.at == run.lastBoundary, nil
+	}
+	fail := r.finishRecovery(batch)
+	batch.at = run.at
+	return n, true, fail
+}
+
+func (r *ForwardReader) captureWitness(run *forwardRecovery, part []byte) {
+	a, b := r.segment.links.predecessors()
+	registry := r.segmentRegistry()
+	for len(part) > 0 {
+		n, o, reason := run.witnessCapture.next(part, registry, a, b)
+		if reason != "" {
+			return
+		}
+		part = part[n:]
+		if o != nil {
+			o.past = run.afterGHash
+			run.witness = o
+		}
+	}
+}
+
+func (r *ForwardReader) finishRecovery(batch *forwardBatch) error {
+	run := r.run
+	physicalPast := r.past
+	r.run = nil
+	payloads := &r.segment.decisions.content.crypto.payloads
+	found, refusal := run.scan(&r.scanner, payloads)
+	r.reportRunRefusal(run, refusal, batch)
+	if run.torn && found == nil {
+		return nil
+	}
+	if p := run.witnessed; p != nil {
+		if found != nil {
+			p.fields.checkLink(p.before, nil)
+		}
+		r.segment.links.head = p.fields.EffectiveID
+		if err := r.release(p.item, false, batch); err != nil {
+			return err
+		}
+	} else if found != nil {
+		r.segment.links.head = run.failed.headBefore
+	}
+	if found == nil {
+		o := run.failed
+		switch {
+		case run.opener != nil:
+			if err := r.open(o, run.item, *run.opener, false, batch); err != nil {
+				return err
+			}
+		case r.ordinal >= 0:
+			if f := run.item.Frame; f != nil && f.EffectiveID != nil {
+				r.segment.links.head = f.EffectiveID
+			}
+			if err := r.release(run.item, run.countAtG == r.wire.input.limit, batch); err != nil {
+				return err
+			}
+			r.remember(o)
+		default:
+			// With no first opener or scanned recovery, dispatch ends this read.
+			r.dispatch = NotThisFormat
+			r.dispatched = true
+			return nil
+		}
+		r.resetWalk(o.end, run.countAtG, run.afterGHash)
+	} else {
+		item := found.Items[0]
+		pos := uint64(item.Offset)
+		r.beforeScanned(run, pos, batch)
+		parts := run.parts()
+		body := candidateBytes(parts, item.Offset, item.End-item.Offset, make([]byte, item.End-item.Offset))
+		prior := run.pastAt(pos)
+		r.resetWalk(uint64(item.End), r.wire.input.limit-run.remaining+1, prior)
+		if r.past != nil {
+			_, _ = r.past.Write(body)
+		}
+		obs := &wireObservation{start: pos, end: uint64(item.End), prefix: slices.Clone(body), past: prior}
+		r.dispatch = SecondGeneration
+		if err := r.open(obs, item, found.Opener, true, batch); err != nil {
+			return err
+		}
+		// All replay through G's end fits its kept prefix, including a
+		// candidate beginning in the earlier physical item.
+		for _, part := range parts[:len(parts)-1] {
+			start := max(item.End-part.start, 0)
+			if start < len(part.data) {
+				if err := r.replay(part.data[start:], batch); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if w := run.witness; w != nil {
+		r.past = physicalPast
+		r.wire.input.count++
+		r.wire.input.at, r.wire.input.start = w.end, w.end
+		if err := r.boundary(w, batch); err != nil {
+			return err
+		}
+		return nil
+	}
+	if run.witnessCapture != nil {
+		// An oversized immediate item proved undelimitable. The physical
+		// capture stopped on its first offending byte, beyond the kept prefix.
+		r.wire = *run.witnessCapture
+		r.pastAtStart, r.past = run.afterGHash, physicalPast
+		return r.beginRegion(batch)
+	}
+	afterStart := max(0, int(r.wire.input.at)-int(run.failed.end))
+	if afterStart > len(run.after) {
+		return errors.New("accepted candidate exceeds recovery input")
+	}
+	return r.replay(run.after[afterStart:], batch)
+}
+
+func (r *ForwardReader) reportRunRefusal(run *forwardRecovery, refusal *ResyncRefusal, batch *forwardBatch) {
+	if refusal != nil {
+		position := r.segment.decisions.position
+		if refusal.Offset < int(run.failed.start) {
+			position--
+		}
+		note := Finding{Code: FindingExceedsCapacity, Reason: ReasonTotalDecoded, Position: uintPointer(uint64(max(0, position))), Offset: uintPointer(uint64(refusal.Offset)), Length: uintPointer(resyncMax), Count: uintPointer(refusal.Count)}
+		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 7}, fileNote: r.ordinal < 0})
+	}
+}
+
+func (r *ForwardReader) beforeScanned(run *forwardRecovery, pos uint64, batch *forwardBatch) {
+	closeAt := pos
+	if pos > run.failed.start {
+		length := pos - run.failed.start
+		_, why := itemEnd(run.failed.prefix[:length], 0)
+		closeAt = run.failed.start
+		code := FindingTornTail
+		if why == UndelimitableInput {
+			code = FindingUndelimitableInput
+			closeAt = pos
+		}
+		finding := Finding{Code: code, Offset: uintPointer(run.failed.start), Length: uintPointer(length)}
+		batch.events = append(batch.events, forwardEvent{note: &stepFinding{finding, 2}, fileNote: true})
+	}
+	if r.ordinal >= 0 {
+		batch.events = append(batch.events, forwardEvent{closeAt: &closeAt})
+	}
+}
+
+func (run *forwardRecovery) pastAt(pos uint64) *blake3.Hasher {
+	gate := run.failed
+	if pos < gate.start {
+		gate = run.before
+	}
+	prior := gate.past
+	if prior != nil {
+		prior = prior.Clone()
+		_, _ = prior.Write(gate.prefix[:pos-gate.start])
+	}
+	return prior
+}
+
+type forwardEndpoint struct {
+	dispatch              Dispatch
+	terminal              Reason
+	terminalAt, start, at uint64
+}
+
+func (r *ForwardReader) endpoint() forwardEndpoint {
+	return forwardEndpoint{r.dispatch, r.terminal, r.terminalAt, r.wire.input.start, r.wire.input.at}
+}
+
+func (r *ForwardReader) tornRun() *forwardRecovery {
+	in := r.wire.input
+	before := r.previous
+	if before != nil && before.healed {
+		before = nil
+	}
+	torn := &wireObservation{start: in.start, end: in.at, prefix: r.wire.prefix,
+		past: r.pastAtStart, headBefore: r.segment.links.head}
+	return &forwardRecovery{forwardRun: newForwardRun(before, torn, in.limit-in.count, in.depth, r.wire.prefixLimit),
+		countAtG: in.count, torn: true}
+}
+
+// projectRun runs the normal recovery and content paths over the unresolved
+// kept prefix. Bytes beyond the last physical boundary contribute only when
+// the end or failure is declared or framing is already irrecoverable.
+func (r *ForwardReader) projectRun(eof, failed bool) (*forwardBatch, forwardEndpoint, error) {
+	run := r.run
+	inFlight := eof && r.terminal == "" && r.wire.input.at > r.wire.input.start
+	if run == nil && r.segment.links.pending == nil && r.segment.decisions.keys == nil && !inFlight {
+		return nil, r.endpoint(), nil
+	}
+	view, restore := r.prefixFork(eof)
+	defer restore()
+	batch := forwardBatch{at: r.wire.input.start}
+	initial := view.segment.progress
+	physical := r.segment.progress
+	batch.deferred = append(batch.deferred, func() error {
+		*initial = *physical
+		initial.commits.prefix.peaks = slices.Clone(physical.commits.prefix.peaks)
+		return nil
+	})
+	if run != nil {
+		projected := *run
+		window := *run.forwardRun
+		projected.forwardRun = &window
+		projected.item = cloneForwardItem(run.item)
+		projected.witnessed = clonePending(run.witnessed)
+		stop := window.lastBoundary
+		if eof || failed || window.region {
+			stop = window.at
+		}
+		window.at = stop
+		window.after = window.after[:min(uint64(len(window.after)), stop-window.failed.end)]
+		projected.witnessCapture = nil
+		if w := run.witness; w != nil && w.end <= stop {
+			projected.witness = cloneOption(w)
+			projected.witness.fields = cloneOption(w.fields)
+		} else {
+			projected.witness = nil
+		}
+		view.run = &projected
+	}
+	for {
+		for view.run != nil {
+			if err := view.finishRecovery(&batch); err != nil {
+				return nil, forwardEndpoint{}, err
+			}
+		}
+		if p := view.segment.links.pending; p != nil {
+			view.segment.links.pending = nil
+			view.segment.links.head = p.fields.EffectiveID
+			if err := view.release(p.item, true, &batch); err != nil {
+				return nil, forwardEndpoint{}, err
+			}
+		}
+		in := view.wire.input
+		if !eof || view.terminal != "" || in.at <= in.start || view.dispatched {
+			break
+		}
+		// A proper prefix enters a scan only for this declared end. A
+		// successful opener can leave a different trailing item in flight.
+		view.run = view.tornRun()
+		if err := view.finishRecovery(&batch); err != nil {
+			return nil, forwardEndpoint{}, err
+		}
+		if view.wire.input.start == in.start {
+			break
+		}
+	}
+	if err := view.segment.endKeys(&batch); err != nil {
+		return nil, forwardEndpoint{}, err
+	}
+	batch.at = view.wire.input.start
+	return &batch, view.endpoint(), nil
+}
+
+func (run *forwardRecovery) parts() []scanPart {
+	var parts []scanPart
+	if run.before != nil && run.before.keptWhole() {
+		parts = append(parts, scanPart{int(run.before.start), run.before.prefix})
+	}
+	return append(parts, scanPart{int(run.failed.start), run.failed.prefix}, scanPart{int(run.failed.end), run.after})
+}
+
+func (r *ForwardReader) resetWalk(at, count uint64, past *blake3.Hasher) {
+	r.wire = newWireCapture(r.segment.decisions.content.crypto.payloads.capacity)
+	r.wire.input.start, r.wire.input.at, r.wire.input.count = at, at, count
+	r.past = past
+	if past != nil {
+		r.past = past.Clone()
+	}
+}
+
+func (r *ForwardReader) replay(data []byte, batch *forwardBatch) error {
+	for len(data) > 0 && (r.terminal == "" || r.region != nil) {
+		n, _, err := r.ingest(data, batch)
+		if err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
+}

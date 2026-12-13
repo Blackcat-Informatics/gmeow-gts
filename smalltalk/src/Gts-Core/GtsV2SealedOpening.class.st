@@ -69,7 +69,6 @@ GtsV2SealedOpening >> openSegmentItems: segmentItems header: h0 newer: isNewer [
 			transparent: (envelope notNil and: [ envelope isTransparent ]).
 		views add: view.
 		envelope ifNotNil: [
-			event payload ifNotNil: [ envelope payload sealedAdmitTo: totalBudget ].
 			envelope frameType = 17 ifTrue: [ self keysFrame: item at: index ordinal: thisOrdinal ].
 			envelope frameType = 18 ifTrue: [
 				self sealedFrame: item at: index ordinal: thisOrdinal.
@@ -420,7 +419,7 @@ GtsV2SealedOpening >> openInner: plain of: frame keyIndex: keyIndex [
 		ifTrue: [ frame malformed: 'out_of_range'. ^ self ].
 	"Step 9: the payload check of P1 5.4, steps 1 to 7, on the inner values."
 	length := record decodedLength.
-	refusal := totalBudget admit: length stored: 0 content: 0 signatures: 0.
+	refusal := totalBudget admitDecoded: length.
 	refusal ifNotNil: [
 		frame add: 20 reason: (GtsV2SealedFinding reasonCodeOf: refusal reason) count: refusal count.
 		frame payloadState: { #unchecked. 2 }.

@@ -9,19 +9,20 @@ import ca.blackcatinformatics.gts.ByteString
 
 /** Validate the grammar of a decoded GTS v2 index (P5 sections 4.1 and 4.3). */
 
-private const val LAST_FRAME_TYPE = 16uL
+internal const val STRUCTURAL_INDEX = 21uL
 
-/** The last frame type of registry version 2 (P8 3.1): the types `keys` and `sealed` (P8-5, P2-57). */
-private const val REGISTRY_2_LAST_FRAME_TYPE = 18uL
+internal fun isIndex(type: ULong?, registry: ULong): Boolean =
+    type == 15uL || (type == STRUCTURAL_INDEX && registry >= 3uL)
+
 private const val PACK_FRAME = 13uL
 private const val DIGEST_SIZE = 32
 
-/** The claims of an index payload: its prefix and digest claims, kept as read. */
+/** The claims as read. A structural index omits [statistics] and [contentDigest]. */
 data class IndexPayload(
     val typeRuns: List<Pair<ULong, ULong>>,
     val graphDirectory: ByteString,
     val graphDirectorySize: Pair<ULong, ULong>,
-    val statistics: ByteString,
+    val statistics: ByteString?,
     val rangeRoot: ByteString,
     val contentDigest: ByteString?,
     val packMembers: ByteString,
@@ -46,17 +47,18 @@ private fun indexGraph(decoder: Decoder, registryVersion: ULong) {
 }
 
 /** Checks the index payload grammar and retains its prefix and digest claims. */
-fun checkIndexPayload(payload: WireBytes, registryVersion: ULong = 1uL, afterStop: Boolean = false): IndexPayload {
+fun checkIndexPayload(payload: WireBytes, registryVersion: ULong = 1uL, afterStop: Boolean = false, structural: Boolean = false): IndexPayload {
+    require(!structural || registryVersion >= 3uL) { "A structural index requires registry version 3" }
     val reader = Decoder(payload, 0, ::ContentError)
 
     fun frameType(): ULong =
         if (afterStop && registryVersion > 1uL) {
             reader.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
         } else {
-            contentCode(reader, if (registryVersion > 1uL) REGISTRY_2_LAST_FRAME_TYPE else LAST_FRAME_TYPE, registryVersion)
+            contentCode(reader, lastFrameType(registryVersion), registryVersion)
         }
 
-    reader.record(6)
+    reader.record(if (structural) 4 else 6)
     val runs = ArrayList<Pair<ULong, ULong>>()
     times(reader.array()) {
         reader.record(2)
@@ -90,20 +92,21 @@ fun checkIndexPayload(payload: WireBytes, registryVersion: ULong = 1uL, afterSto
     }
 
     val directory = reader.data.slice(directoryAt, reader.offset)
-    val statisticsAt = reader.offset
-    reader.record(4)
-    reader.uint()
-    reader.uint()
-    reader.uint()
-    times(reader.array()) {
-        reader.record(2)
+    val statistics = if (structural) null else {
+        val statisticsAt = reader.offset
+        reader.record(4)
         reader.uint()
         reader.uint()
+        reader.uint()
+        times(reader.array()) {
+            reader.record(2)
+            reader.uint()
+            reader.uint()
+        }
+        ByteString(reader.data.slice(statisticsAt, reader.offset))
     }
-
-    val statistics = reader.data.slice(statisticsAt, reader.offset)
     val root = reader.bytes(DIGEST_SIZE)
-    val digest = reader.option { reader.bytes(DIGEST_SIZE) }
+    val digest = if (structural) null else reader.option { reader.bytes(DIGEST_SIZE) }
     val membersAt = reader.offset
     val memberCount = reader.array()
     times(memberCount) {
@@ -117,7 +120,7 @@ fun checkIndexPayload(payload: WireBytes, registryVersion: ULong = 1uL, afterSto
         runs,
         ByteString(directory),
         Pair(graphCount, rangeCount),
-        ByteString(statistics),
+        statistics,
         ByteString(root),
         digest?.let { ByteString(it) },
         ByteString(reader.data.slice(membersAt, reader.data.size)),
@@ -141,7 +144,8 @@ enum class IndexReason {
 data class ClosingIndex(val position: Int, val claim: IndexPayload, val directoryFailed: Boolean) {
     fun disagrees(statistics: IndexStatistics, predicates: List<Pair<Int, Int>>, digest: ByteArray?): List<IndexReason> {
         val reasons = ArrayList<IndexReason>()
-        if (!directoryFailed && claim.statistics.view.compareTo(CborOut.encodeView(statistics.record(predicates))) != 0) {
+        val recorded = claim.statistics ?: return emptyList()
+        if (!directoryFailed && recorded.view.compareTo(CborOut.encodeView(statistics.record(predicates))) != 0) {
             reasons.add(IndexReason.INDEX_DIRECTORY)
         }
         if (claim.contentDigest?.bytes.contentEquals(digest).not()) reasons.add(IndexReason.INDEX_DIGEST)
@@ -211,7 +215,7 @@ fun checkPrefixClaims(
             ) {
                 findings.add(Pair(position, IndexReason.INDEX_MEMBERS))
             }
-            if (position == last && foldAvailable) closing = ClosingIndex(position, payload, directoryFailed)
+            if (position == last && foldAvailable && payload.statistics != null) closing = ClosingIndex(position, payload, directoryFailed)
             if (position == lastIndex) break
         }
         if (!frame.transparent && position in held.opaque) foldAvailable = false

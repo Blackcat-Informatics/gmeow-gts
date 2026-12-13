@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -340,12 +341,111 @@ func TestSignatureOrderPrefix(t *testing.T) {
 		{"sig-order-prefix.byte-3373.bin", ""},
 		{"sig-order-prefix.byte-3374.bin", UnorderedOrRepeated},
 	} {
-		result := ReadWire(vectorBytes(t, tc.name), DefaultReadCapacity())
+		wire := vectorBytes(t, tc.name)
+		result := ReadWire(wire, DefaultReadCapacity())
 		items := result.Segments[0].Items
-		frame := items[len(items)-1].Frame
+		last := items[len(items)-1]
+		frame := last.Frame
 		if frame == nil || frame.Malformed != tc.want {
 			t.Fatalf("%s: got frame %+v, want malformed %q", tc.name, frame, tc.want)
 		}
+		// Grammar precedes capacity. An elided list has the same envelope
+		// verdict even when the order key is split across reused chunks.
+		capacity := DefaultReadCapacity()
+		capacity.StoredBytesPerFrame = 128
+		small := ReadWire(wire, capacity).Segments[0].Items
+		refused := small[len(small)-1].Frame
+		if refused.Malformed != tc.want || refused.signed || len(refused.Signatures) != 0 {
+			t.Fatalf("%s: oversized list has malformed %q, signed %v", tc.name, refused.Malformed, refused.signed)
+		}
+		fields := itemValues{remaining: wire[last.Offset+2 : last.End]}
+		for range 9 {
+			fields.next()
+		}
+		var list signatureList
+		var scratch [7]byte
+		for rest := fields.remaining; len(rest) > 0; {
+			n := copy(scratch[:], rest)
+			list.feed(scratch[:n])
+			clear(scratch[:])
+			rest = rest[n:]
+		}
+		if got := list.verdict(); got != tc.want {
+			t.Errorf("%s: fragmented list has malformed %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDiscardedSignatureRecordsUseBoundedStorage(t *testing.T) {
+	list := arrayHead(512)
+	for algorithm := uint64(2); algorithm < 514; algorithm++ {
+		list = append(list, encArray(encUint(algorithm), encBytes(make([]byte, 32)), encBytes(nil))...)
+	}
+	allocs := testing.AllocsPerRun(3, func() {
+		grammar := signatureList{newer: true}
+		records := grammar.decode(list, false)
+		reason := grammar.verdict()
+		if len(records) != 0 || reason != "" {
+			t.Fatalf("discarded signature list has %d records and malformed %q", len(records), reason)
+		}
+	})
+	if allocs > 2 {
+		t.Fatalf("grammar-only walk allocated %.0f times for 512 records", allocs)
+	}
+}
+
+// P2-57 rejects the entire signature list before R20 when the reader knows
+// the segment registry. The common framing test still judges it at registry 1.
+func TestReaderRegistryGovernsSignatureListAdmission(t *testing.T) {
+	wire := vectorBytes(t, "proc-unknown-algorithm.bin")
+	frames := storedFrames(t, wire)
+	frame := frames[len(frames)-1]
+	known := heldReproductionKeys(t)[0]
+	inputs := ReadInputs{HeldKeys: []HeldKey{known}}
+	ordinary := encArray(encUint(CompositeAlgorithm), encBytes(known.KeyID[:]), encBytes(make([]byte, 3373)))
+	future := frame.signatures[1:] // The fixture has one higher algorithm.
+	prefix := wire[:frame.end-len(frame.signatures)]
+	mixed := slices.Concat(prefix, arrayHead(2), ordinary, future, wire[frame.end:])
+	badKey := encArray(encUint(3), encBytes(nil), encBytes(nil))
+	badLater := slices.Concat(prefix, arrayHead(1), badKey, wire[frame.end:])
+	for _, tc := range []struct {
+		name             string
+		data             []byte
+		futureResults    int
+		futureReason     FindingReason
+		verificationCost uint64
+	}{
+		{"future algorithm", wire, 1, ReasonUnknownSignatureAlgorithm, 0},
+		{"known then future", mixed, 2, ReasonUnknownSignatureAlgorithm, 68},
+		{"future then short key", badLater, 0, ReasonWrongLength, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var futureSpent uint64
+			for _, registry := range []uint64{1, 2, 3} {
+				capacity := DefaultReadCapacity()
+				capacity.RegistryVersion = registry
+				read, spent, err := ReadWhole(t.Context(), tc.data, capacity, inputs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				last := read.File.Segments[0].Frames[len(frames)-1]
+				wantSignatures, wantFinding, wantReason := 0, FindingMalformedValue, ReasonUnregisteredValue
+				if registry == 1 {
+					futureSpent = spent.Cryptographic
+					wantSignatures, wantReason = tc.futureResults, tc.futureReason
+					if wantSignatures > 0 {
+						wantFinding = FindingSignatureUnverified
+					}
+				} else if spent.Cryptographic+tc.verificationCost != futureSpent {
+					t.Errorf("registry %d spent %d; registry 1 spent %d, want difference %d", registry, spent.Cryptographic, futureSpent, tc.verificationCost)
+				}
+				if len(last.Signatures) != wantSignatures || !slices.ContainsFunc(last.Findings, func(f Finding) bool {
+					return f.Code == wantFinding && f.Reason == wantReason
+				}) {
+					t.Errorf("registry %d: signatures %v findings %v", registry, last.Signatures, last.Findings)
+				}
+			}
+		})
 	}
 }
 

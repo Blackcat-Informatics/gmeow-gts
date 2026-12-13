@@ -22,12 +22,13 @@ type graphFrame struct {
 
 // graphContent checks one segment's graph payloads before rebuilding any value.
 type graphContent struct {
-	budget   *formedBudget
-	registry uint64
-	next     idBound
-	byID     map[uint64]uint64
-	written  map[string]uint64
-	previous map[uint64]sourceRow
+	projection *forwardJournal
+	budget     *formedBudget
+	registry   uint64
+	next       idBound
+	byID       map[uint64]uint64
+	written    map[string]uint64
+	previous   map[uint64]sourceRow
 }
 
 func newGraphContent(budget *formedBudget, registry uint64) *graphContent {
@@ -152,7 +153,13 @@ func (g *graphContent) read(frameType uint64, content, decoded []byte, hasDecode
 		index, ok := g.written[key]
 		if !ok {
 			index = uint64(len(g.written))
+			if g.projection != nil {
+				saveMapEntry(g.projection, g.written, key)
+			}
 			g.written[key] = index
+		}
+		if g.projection != nil {
+			saveMapEntry(g.projection, g.byID, g.next.low)
 		}
 		g.byID[g.next.low] = index
 		g.next, _ = g.next.plus(1)

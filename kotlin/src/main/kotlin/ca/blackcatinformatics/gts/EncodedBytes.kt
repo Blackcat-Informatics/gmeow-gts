@@ -4,6 +4,7 @@
 package ca.blackcatinformatics.gts
 
 import java.io.ByteArrayOutputStream
+import java.util.IdentityHashMap
 
 /** Short structural fields share a buffer. Existing large byte strings keep their backing chunks. */
 internal class EncodedBytes : java.io.OutputStream() {
@@ -59,4 +60,35 @@ internal fun EncodedBytes.utf8(text: String, start: Int, end: Int) {
         write(text.encodeToByteArray(at, stop))
         at = stop
     }
+}
+
+private val LOWER_HEX = "0123456789abcdef".encodeToByteArray()
+private val UPPER_HEX = "0123456789ABCDEF".encodeToByteArray()
+
+/** Repeated input spans share their encoded octets. Each output block is bounded even for a large source array. */
+internal fun hexadecimalBytes(data: WireBytes, uppercase: Boolean): WireBytes {
+    val digits = if (uppercase) UPPER_HEX else LOWER_HEX
+    val spans = IdentityHashMap<ByteArray, MutableMap<Pair<Int, Int>, WireBytes>>()
+    val encoded = ArrayList<WireBytes>()
+    data.forEachChunk(0, data.size) { source, start, count ->
+        val ranges = spans.getOrPut(source) { HashMap() }
+        encoded.add(ranges.getOrPut(start to count) {
+            val chunks = ArrayList<ByteArray>()
+            var offset = start
+            val end = start + count
+            while (offset < end) {
+                val length = minOf(end - offset, 65536)
+                val block = ByteArray(length * 2)
+                for (index in 0 until length) {
+                    val value = source[offset + index].toInt() and 255
+                    block[2 * index] = digits[value ushr 4]
+                    block[2 * index + 1] = digits[value and 15]
+                }
+                chunks.add(block)
+                offset += length
+            }
+            WireBytes.of(chunks)
+        })
+    }
+    return WireBytes.join(encoded)
 }

@@ -5,6 +5,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # GTS v2 standards review
 
+For a non-normative [standards crosswalk](../docs/companion/standards.md), implementation
+evidence and conformance examples, see the [adoption companion](../docs/companion/README.md).
+
 The [GTS v2 specification](../docs/GTS-SPEC.md) is the project's normative review text.
 [P1](../docs/v2/P1.md) defines the CBOR wire format, [P2](../docs/v2/P2.md) assigns its codes,
 and [P7](../docs/v2/P7.md) defines reader results and conformance claims. [P3](../docs/v2/P3.md)
@@ -18,6 +21,33 @@ by the part. They add no cipher, key derivation or wrap suite.
 `1025` is refused with the `exceeds_capacity` reason `nesting_depth` (P2 §9b). A refusal in the wire framing ends the read at the
 first byte of that item, so the state a forward reader keeps is bounded independently of the input, and a refusal in a decoded
 payload refuses only its frame.
+
+[P2](../docs/v2/P2.md) §9b assigns registry version `3` the frame type `structural_index` (`21`), a non-critical closing index. It states the type runs, graph directory, range root and pack members of a segment, and it states no `statistics` and no `content_digest`, so writing it needs neither a fold nor a labelling run. [P5](../docs/v2/P5.md) §4.1a states its payload and its rules. A reader that declares registry version `2` meets the frame as an opaque non-critical frame.
+
+Registry version 3 defines direct backward payload references in [P1 §3.1a](../docs/v2/P1.md)
+and disjoint clear-row summaries in [P5 §4.5](../docs/v2/P5.md). A reference preserves the
+identifier chain only with the same opener. A summary can exclude a range only after comparison
+and authentication under [P7 §3.9a](../docs/v2/P7.md). Graph and unit requests remain the only
+core range targets. [P2](../docs/v2/P2.md) assigns no dictionary codec.
+
+[P12](../docs/v2/P12.md) defines the transparent `state_page` (23) and ordinary
+`executable` (24) in registry version 3. Both are noncritical. Fixed-size
+updates alternate decision slots and select a copy per logical page.
+A recovery-only retry requires durable verification. Private slots
+reserve padding and use fresh per-write key material independent of P8 seals.
+Reading a descriptor never runs code. Explicit Wasm and Lua invocations and
+standalone verification of frozen images have separate conformance evidence.
+Direct P6 signatures bind the purpose and audience of revision 2 statements. Currency requires a
+separately trusted head.
+
+Sealed segments prohibit clear closing indexes. Structural indexes emit
+only the three structural forward claims left unchecked. Bundle traversal
+shares the two work credits and five cumulative totals. Generic certification
+admission excludes trust evaluation. Failed exchange recovery with uncertain
+tree identities preserves both trees and reports an indeterminate result.
+
+A forward reader skips the recovery scan when deciding a complete lost item requires more than one kept-prefix length
+of subsequent input. This bounds the bytes needed for replay. A whole reader can reread the file. [P1 §6.7](../docs/v2/P1.md) · [P7 §3.8](../docs/v2/P7.md)
 
 P10 defines scoped planner estimates and progressive count bounds for predicates and object kinds. A count claim binds its graph scope and sampled prefix to the selected snapshot and audience. [P10 §8.6](../docs/v2/P10.md#86-descriptor-catalog)
 
@@ -36,6 +66,8 @@ X-Wing meaning is pinned to the exact pre-standard revision `draft-connolly-cfrg
 not claim completion of the external standards process. A final X-Wing publication triggers an exact operation-and-parameter
 comparison. Equivalence can be recorded without changing existing files; any difference belongs in a new registry version.
 
+[PF-rollset](../docs/v2/PF-rollset.md) defines the profile value `7` of the profile table of [P2](../docs/v2/P2.md): a catalogue of rolled segment files. A catalogue lists its member files in order, with the identity each member binds. Its six checks range over the catalogue's own rows; no check opens another file, and agreement with a member is a holder procedure that no reader runs.
+
 [PF-files](../docs/v2/PF-files.md) section 7 defines safe host-extraction version `1` without narrowing the archived component
 model. It fixes portable exact and reversible name mappings, collision and link preflight, handle-relative no-follow
 construction, conservative metadata defaults and atomic publication or replacement.
@@ -52,3 +84,7 @@ input alone, so no measurement of an engine enters a result and every engine com
 a credit cannot cover ends the read with the typed refusal `budget`, which names the credit and the stage and carries no
 content; the caller's signal ends it with `cancelled`. [L1](../docs/v2/L1.md) fixes the labelling charges and
 [P9](../docs/v2/P9.md) applies them to the converter, which makes no cryptographic debit. P11 applies its own limits to certification and renewal.
+A forward reader pays for each signature subject that a pending frame requires. Repeated observations reuse the
+verification result. Healing that changes the signed subject requires a second verification.
+A complete prefix can expose a recovered segment before its arrivals are released. The reader charges eligible key resolution
+and opening before signature verification at that boundary and retains those charges if the segment later disappears.

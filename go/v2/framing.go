@@ -45,13 +45,6 @@ func readHead(data []byte, offset int) (head, Reason) {
 	return h, ""
 }
 
-type container struct {
-	major      byte
-	count      uint64
-	indefinite bool
-	needsValue bool
-}
-
 // nestingLimit is the greatest depth of an item in any root. The top-level
 // items of a root stand at depth 1; arrays, tags and maps enclose.
 const nestingLimit = 1024
@@ -68,64 +61,16 @@ func itemEnd(data []byte, offset int) (int, Reason) {
 // of that item. The chunks of an indefinite string and the break that closes
 // an enclosure are not items of their own.
 func itemEndWithin(data []byte, offset, depthLimit int) (int, Reason) {
-	open := []container{{count: 1}}
-	for len(open) != 0 {
-		parent := &open[len(open)-1]
-		if !parent.indefinite && parent.count == 0 {
-			open = open[:len(open)-1]
-			continue
-		}
-		if offset == len(data) {
-			return 0, TornTail
-		}
-		first := data[offset]
-		if depthLimit > 0 && (first != 0xff || !parent.indefinite || parent.needsValue) {
-			depth := len(open)
-			if parent.indefinite && (parent.major == 2 || parent.major == 3) {
-				depth--
-			}
-			if depth > depthLimit {
-				return offset, NestingDepth
-			}
-		}
-		if first == 0xff {
-			if !parent.indefinite || parent.needsValue {
-				return 0, UndelimitableInput
-			}
-			open = open[:len(open)-1]
-			offset++
-			continue
-		}
-		if parent.indefinite && (parent.major == 2 || parent.major == 3) &&
-			(first>>5 != parent.major || first&31 == 31) {
-			return 0, UndelimitableInput
-		}
-		h, reason := readHead(data, offset)
-		if reason != "" {
-			return 0, reason
-		}
-		offset = h.end
-		if parent.major == 5 {
-			parent.needsValue = !parent.needsValue
-		}
-		if !parent.indefinite && !parent.needsValue {
-			parent.count--
-		}
-		switch {
-		case h.indefinite:
-			open = append(open, container{major: h.major, indefinite: true})
-		case h.major == 2 || h.major == 3:
-			if h.value > uint64(len(data)-offset) {
-				return 0, TornTail
-			}
-			offset += int(h.value)
-		case h.major == 4 || h.major == 5:
-			open = append(open, container{major: h.major, count: h.value})
-		case h.major == 6:
-			open = append(open, container{count: 1})
-		}
+	var walk itemFramer
+	consumed, reason := walk.advance(data[offset:], depthLimit)
+	switch reason {
+	case "":
+		return offset + consumed, ""
+	case NestingDepth:
+		return offset + consumed - 1, reason
+	default:
+		return 0, reason
 	}
-	return offset, ""
 }
 
 // versionKey compares the decoded text with "v" without concatenating chunks.

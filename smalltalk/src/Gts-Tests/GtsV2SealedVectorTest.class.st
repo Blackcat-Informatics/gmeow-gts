@@ -231,6 +231,33 @@ GtsV2SealedVectorTest >> testAllRecordedVectors [
 ]
 
 { #category : #tests }
+GtsV2SealedVectorTest >> testWholeReadSharesTheDecodedAllowanceAcrossSealedSegments [
+	"The two wire segments spend 2802 decoded bytes before their 44-byte inner payloads."
+	| document example prefix bytes |
+	document := STONJSON fromString: '/workspace/vectors/v2/P7/read__budget__sealed-example.json' asFileReference contents.
+	example := (document at: 'cases') last.
+	prefix := (self inputNamed: (example at: 'input_file')) first: 1614.
+	bytes := prefix, prefix.
+	#((2845 ((3 7) (3 7))) (2846 ((1) (3 7))) (2889 ((1) (3 7))) (2890 ((1) (1)))) do: [ :row |
+		| capacity reader segments |
+		capacity := (example at: 'capacity') copy.
+		capacity at: 'decoded_bytes_per_read' put: row first.
+		reader := GtsV2ContentRead on: bytes.
+		reader readers: 1 registryVersion: 2.
+		reader capacity: (GtsV2ReadCapacity fromDictionary: capacity).
+		GtsV2ReadCorpus sealingOf: (example at: 'read') into: reader.
+		segments := reader result seventh second.
+		self assert: segments size equals: row second size.
+		segments with: row second do: [ :segment :expected |
+			| frame |
+			frame := (segment at: 17) last.
+			self assert: (frame at: 9) equals: expected.
+			expected first = 3 ifTrue: [
+				self assert: ((frame at: 11) anySatisfy: [ :finding |
+					finding first = 20 and: [ finding second = #(2 86) ] ]) ] ] ]
+]
+
+{ #category : #tests }
 GtsV2SealedVectorTest >> testSealedWorkedExampleOfTheCryptographicBudget [
 	"The sealing layer spends 704 units through stage 2. The composite checks account for the remaining 136 of the example's 840 units."
 	| document |

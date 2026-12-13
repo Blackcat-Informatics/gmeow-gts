@@ -8,14 +8,46 @@ import cbor2
 import pytest
 
 from gts.v2 import PayloadBudget, decode_frame, decode_header
+from gts.v2.header import Header
 from gts.v2.index_claims import IndexStatistics
 from gts.v2.items import classify_item
 from gts.v2.rebuild import unit_digest
 from gts.v2.rows import AnnotationRow, EmptyGraphRow, QuadRow, encode_rows
-from gts.v2.writer import SegmentWriter
+from gts.v2.writer import SegmentWriter, filler
 
 P5 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P5"
 P7 = P5.parent / "P7"
+
+
+@pytest.mark.parametrize(
+    ("incomplete", "expected"),
+    [(b"\x43\x01", b"\x00\x00"), (b"\x82\x01", b"\x00")],
+    ids=["byte-string-missing-bytes", "array-missing-element"],
+)
+def test_filler_is_the_shortest_zero_run_that_completes_the_item(
+    incomplete: bytes, expected: bytes
+) -> None:
+    # Offset 0 is a complete first item; the incomplete item stands at offset 1.
+    assert filler(b"\x00" + incomplete, 1) == expected
+
+
+def test_filler_of_an_indefinite_item_does_not_exist() -> None:
+    # Zero bytes are elements of an indefinite array, which needs a break to close.
+    assert filler(b"\x00\x9f\x01", 1) is None
+
+
+def test_filler_longer_than_resync_max_is_refused() -> None:
+    # A byte string declaring 4097 bytes, none present, needs over RESYNC_MAX zeros.
+    assert filler(b"\x00\x59\x10\x01", 1) is None
+
+
+def test_filler_at_resync_max_is_accepted() -> None:
+    # A byte string declaring 4095 bytes, none present, is completed by 4095 zeros.
+    assert filler(b"\x00\x59\x0f\xff", 1) == b"\x00" * 4095
+
+
+def test_first_item_of_a_file_takes_no_filler() -> None:
+    assert filler(b"\x43\x01", 0) is None
 
 
 @pytest.mark.parametrize(
@@ -138,3 +170,22 @@ def test_index_extends_graph_ranges_across_frames_of_the_same_type() -> None:
     ]
     assert counts == [6, 0, 0, [[4, 2], [5, 2]]]
     assert digest == [1]
+
+
+def test_structural_index_states_only_the_fold_free_claims() -> None:
+    # P5 4.1a: the closing structural index states type runs, graph directory,
+    # range root and pack members, and no statistics and no content digest.
+    writer = SegmentWriter(header=Header(registry_version=3), collect_index=True)
+    writer.append(*encode_rows([QuadRow(1, 4, 2), QuadRow(1, 5, 2, 7)]))
+    writer.commit()
+    prefix = writer.to_bytes()
+    writer.append_structural_index()
+
+    frame = decode_frame(writer.to_bytes(), len(prefix), registry_version=3)
+    assert frame.frame_type == 21
+    assert cbor2.loads(frame.content)[0] == 2
+    runs, graphs, root, members = cbor2.loads(frame.stored_payload)
+    assert runs == [[2, 1], [14, 1]]
+    assert graphs == [[[1], [[2, 0, 0, 1]]], [[2, 7], [[2, 0, 1, 1]]]]
+    assert isinstance(root, bytes) and len(root) == 32
+    assert members == []

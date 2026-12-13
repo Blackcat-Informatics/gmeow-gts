@@ -5,6 +5,7 @@ package v2
 
 import (
 	"bytes"
+	"slices"
 	"sort"
 	"unicode/utf8"
 )
@@ -73,6 +74,8 @@ type rowResolution struct {
 }
 
 type dictEntry struct {
+	arrival     ArrivalStatus
+	term        *TermValue
 	wire        wireTerm
 	resolved    int
 	depth       int
@@ -187,6 +190,7 @@ func termOrderKey(term wireTerm, datatypeText func(uint64) ([]byte, bool), depth
 // termDictionary maintains the identifiers of one segment and resolves them into a
 // shared term pool.
 type termDictionary struct {
+	forward     bool
 	pool        *termPool
 	segment     int
 	next        idBound
@@ -453,12 +457,19 @@ func (d *termDictionary) add(batch *decodedTerms, values map[valueRef]valueOctet
 			}
 		}
 		firstSource := id
-		if wire.kind == 4 && resolved >= 0 {
+		var arrival ArrivalStatus
+		var value *TermValue
+		if d.forward {
+			wire.text = slices.Clone(wire.text)
+			wire.value.octets = slices.Clone(wire.value.octets)
+			value, arrival = d.streamTerm(id, wire, resolved, problem, inDoubt, values)
+		}
+		if wire.kind == 4 && (resolved >= 0 || arrival == ArrivalByReference) {
 			for _, component := range wire.triple {
 				firstSource = min(firstSource, d.entry(component).firstSource)
 			}
 		}
-		d.appendEntry(id, dictEntry{wire: wire, resolved: resolved, depth: depth, firstSource: firstSource})
+		d.appendEntry(id, dictEntry{wire: wire, resolved: resolved, depth: depth, firstSource: firstSource, arrival: arrival, term: value})
 		d.next, _ = d.next.plus(1)
 	}
 	d.previous, d.hasPrevious = nil, false
@@ -503,22 +514,8 @@ type rowSlot struct {
 }
 
 func (d *termDictionary) row(row sourceRow, hiddenBefore idBound, inDoubt bool) (lineRow, bool, termFindings) {
-	var slots []rowSlot
-	switch row.kind {
-	case rowQuad:
-		slots = []rowSlot{{row.a, []uint64{1, 3}}, {row.b, []uint64{1}}, {row.c, nil}}
-	case rowReifierBinding:
-		slots = []rowSlot{{row.a, []uint64{1, 3}}, {row.b, []uint64{4}}}
-	case rowAnnotation:
-		slots = []rowSlot{{row.a, []uint64{1, 3}}, {row.b, []uint64{1}}, {row.c, nil}}
-	}
+	slots := row.slots()
 	named := row.hasGraph || row.kind == rowEmptyGraph
-	switch {
-	case row.kind == rowEmptyGraph:
-		slots = append(slots, rowSlot{row.a, []uint64{1, 3}})
-	case row.hasGraph:
-		slots = append(slots, rowSlot{row.graph, []uint64{1, 3}})
-	}
 	for _, slot := range slots {
 		if !d.next.above(slot.id) {
 			return lineRow{}, false, findForwardReference
@@ -550,4 +547,24 @@ func (d *termDictionary) row(row sourceRow, hiddenBefore idBound, inDoubt bool) 
 		resolved.a, resolved.hasGraph, resolved.graph = ids[0], false, 0
 	}
 	return resolved, true, 0
+}
+
+func (row sourceRow) slots() []rowSlot {
+	var slots []rowSlot
+	switch row.kind {
+	case rowQuad:
+		slots = []rowSlot{{row.a, []uint64{1, 3}}, {row.b, []uint64{1}}, {row.c, nil}}
+	case rowReifierBinding:
+		slots = []rowSlot{{row.a, []uint64{1, 3}}, {row.b, []uint64{4}}}
+	case rowAnnotation:
+		slots = []rowSlot{{row.a, []uint64{1, 3}}, {row.b, []uint64{1}}, {row.c, nil}}
+	}
+	switch {
+	case row.kind == rowEmptyGraph:
+		slots = append(slots, rowSlot{row.a, []uint64{1, 3}})
+	case row.hasGraph:
+		slots = append(slots, rowSlot{row.graph, []uint64{1, 3}})
+	}
+
+	return slots
 }

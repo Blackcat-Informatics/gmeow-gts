@@ -10,6 +10,8 @@ The Go producer tests in `go/v2/*_test.go` rebuild stored inputs byte for byte (
 `…DerivedFrom…`). The Python producer `python/scripts/gen_p6_negative_inputs.py` derives the two `sig-order-prefix` inputs
 from `sig-same-key-two-values.bin`. For these one-frame inputs, derive each forward end-result digest by setting the recorded access to `forward`, the file and segment content digests to absent (P7 §3.7), and hashing the deterministic CBOR result with SHA-256. The same producer derives `composite-ed25519-zeroed.bin` from `composite-honest.bin`. The cases `composite-ed25519-key-only` and `composite-key-mismatch-ed25519` are derived by `python/scripts/gen_p6_key_only.py` and `python/scripts/gen_p6_key_mismatch.py`.
 
+The negative-input producer also adds a held composite signature before algorithm 3 in `proc-unknown-algorithm.bin` to build `sig-list-reader-registry.bin`. The two reads declare registry versions 1 and 2.
+
 The derived entries `sign-composite-reproduce`, `key-id-composite`, `subject-composite` and `composite-message-representative` are rebuilt by `go/cmd/genp6derived`. Check them with `go run ./cmd/genp6derived -check` from `go/`. The subject input holds K, H0 and F as 96 bytes in that order. The representative input holds the 32-byte message.
 
 | vector | outcome | notes |
@@ -27,6 +29,7 @@ The derived entries `sign-composite-reproduce`, `key-id-composite`, `subject-com
 | `sig-grammar-value-text` | built and matches | the `signatures` element is the bytes of the entry; the frame is opaque `malformed`, no signature result |
 | `sig-grammar-long-head` | built and matches | the `signatures` element is the bytes of the entry; the frame is opaque `malformed`, no signature result |
 | `sig-transparent-signature` | built and matches | a parity frame with one signature |
+| `sig-list-reader-registry` | built and matches | a registry 1 reader judges the composite signature and reports algorithm 3 as unknown. A registry 2 reader rejects both records before verification. |
 | `sig-list-order` | built and matches | three signatures of one frame in two arrival orders: one list, in ascending bytewise order of the records (P6-52) |
 | `sig-list-unordered` | built and matches | the three signatures with two exchanged: malformed_value, unordered_or_repeated, once; opaque; no signature result |
 | `sig-list-key-id-decides` | built and matches | key_ids that differ in the last byte: ascending is accepted, exchanged is unordered_or_repeated |

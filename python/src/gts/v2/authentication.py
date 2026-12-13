@@ -23,6 +23,7 @@ class AuthenticationFrame:
     transparent: bool = False
     detached: bool = False
     valid_commit: bool = False
+    accelerator: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +77,11 @@ class SegmentAuthenticator:
         self.run_first = 0
         self.last_commit = -1
 
-    def observe(self, frame: AuthenticationFrame) -> None:
+    def observe(
+        self,
+        frame: AuthenticationFrame,
+        outcomes: tuple[SignatureOutcome, ...] | None = None,
+    ) -> None:
         if frame.transparent:
             return
         position = len(self.ordinary)
@@ -89,9 +94,11 @@ class SegmentAuthenticator:
             self.run_first = position
         self.ordinary.append((frame, self.run_first))
         results: list[SignatureResult] = []
-        for signature in frame.signatures:
-            outcome = self.verifier.verify(
-                signature, self.opener, identifier, self.budget
+        for index, signature in enumerate(frame.signatures):
+            outcome = (
+                self.verifier.verify(signature, self.opener, identifier, self.budget)
+                if outcomes is None
+                else outcomes[index]
             )
             covered = holds and outcome.status == "valid"
             trusted = covered and self.verifier.trusts(signature.key_id)
@@ -125,7 +132,7 @@ class SegmentAuthenticator:
             )
             if authenticated:
                 authenticated_positions.add(frame.position)
-            if frame.frame_type != 15:
+            if not frame.accelerator:
                 counted += 1
                 authenticated_frames += authenticated
         authenticity: Authenticity = "unauthenticated"

@@ -5,6 +5,7 @@ package v2
 
 import (
 	"crypto/aes"
+	"crypto/cipher"
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
@@ -24,13 +25,23 @@ func gcmSIVOpen(key, nonce, associated, sealed []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(authKey)
+	defer clear(encryptionKey)
 	block, err := aes.NewCipher(encryptionKey)
 	if err != nil {
 		return nil, err
 	}
 	ciphertext, tag := sealed[:len(sealed)-16], sealed[len(sealed)-16:]
 	plaintext := gcmSIVCounter(block, tag, ciphertext)
-	var expected [16]byte
+	expected := gcmSIVTag(block, authKey, nonce, associated, plaintext)
+	if subtle.ConstantTimeCompare(expected[:], tag) != 1 {
+		clear(plaintext)
+		return nil, errGCMSIVOpen
+	}
+	return plaintext, nil
+}
+
+func gcmSIVTag(block cipher.Block, authKey, nonce, associated, plaintext []byte) (expected [16]byte) {
 	polyval := newPolyval(authKey)
 	polyval.update(associated)
 	polyval.update(plaintext)
@@ -44,10 +55,7 @@ func gcmSIVOpen(key, nonce, associated, sealed []byte) ([]byte, error) {
 	}
 	sum[15] &= 0x7f
 	block.Encrypt(expected[:], sum[:])
-	if subtle.ConstantTimeCompare(expected[:], tag) != 1 {
-		return nil, errGCMSIVOpen
-	}
-	return plaintext, nil
+	return expected
 }
 
 // gcmSIVKeys derives the message-authentication and message-encryption keys

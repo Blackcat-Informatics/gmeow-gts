@@ -66,7 +66,7 @@ def test_unknown_hash_in_newer_registry_preserves_header_fields() -> None:
     "header",
     [
         Header(registry_version=2),
-        Header(profile=7),
+        Header(profile=8),
         Header(canonical=0),
         Header(lineage=Lineage(b"short", 1)),
         Header(lineage=Lineage(bytes(32), 1 << 64)),
