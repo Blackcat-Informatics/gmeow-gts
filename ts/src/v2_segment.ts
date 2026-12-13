@@ -33,6 +33,7 @@ import {
     FrameError,
     COMMIT,
     PARITY,
+    STRUCTURAL_INDEX,
     type Frame,
 } from "./v2_frame.js";
 import {
@@ -370,13 +371,16 @@ function observeFrame(
             ? depthRefusal(payload.state.decoded, NESTING_LIMIT)
             : undefined;
     const typedFailure =
-        refusedAt !== undefined &&
+        (refusedAt !== undefined ||
+            (frameType === STRUCTURAL_INDEX &&
+                budget.readerVersion >= 3n &&
+                registryVersion >= 3n)) &&
         "frame" in envelope &&
         payload.state.kind === "verified"
             ? firstTypedFailure(
                   envelope.frame.frameType,
                   payload.state.decoded,
-                  refusedAt,
+                  refusedAt ?? payload.state.decoded.length,
                   envelope.frame.content,
                   registryVersion,
                   budget.readerVersion,
@@ -594,13 +598,21 @@ function finish(
         position: frame.position,
         frameType: frame.frameType,
     }));
-    segment.closing = checkClosing(data, items, frames);
+    segment.closing = checkClosing(
+        data,
+        items,
+        frames,
+        registryVersion < budget.readerVersion
+            ? registryVersion
+            : budget.readerVersion,
+    );
     verifier.boundary();
     const checked = checkPrefixes(
         identifier,
         segment.frames,
         capacity.storedBytesPerFrame,
         registryVersion,
+        budget.readerVersion,
     );
     if (checked.ok) {
         segment.commits = checked.report;
@@ -811,24 +823,8 @@ export function readWire(
     try {
         const verifier = new WireVerifier(keys, options, readerVersion);
         verifier.boundary();
-        const read = readSegments(data, capacity, readerVersion, verifier);
-        verifier.boundary();
-        for (const segment of read.segments) {
-            verifier.boundary();
-            const { identifier, registryVersion } = headerOf(segment.opener);
-            if (identifier !== undefined)
-                verifySignatures(
-                    segment,
-                    data,
-                    identifier,
-                    capacity.storedBytesPerFrame,
-                    verifier,
-                    registryVersion > readerVersion,
-                );
-        }
-        verifier.boundary();
-        read.repairedCopy = repairedCopy(data, read.segments);
-        verifier.boundary();
+        const read = readWireStructure(data, capacity, readerVersion, verifier);
+        verifyWireSignatures(read, data, capacity, readerVersion, verifier);
         return read;
     } catch (error) {
         if (options !== undefined) {
@@ -847,7 +843,35 @@ export function readWire(
     }
 }
 
-function readSegments(
+/** Run the closing phase once the preceding work has been admitted (P7 R20). */
+export function verifyWireSignatures(
+    read: WireRead,
+    data: Uint8Array,
+    capacity: ReadCapacity,
+    readerVersion: bigint,
+    verifier: WireVerifier,
+): void {
+    verifier.boundary();
+    for (const segment of read.segments) {
+        verifier.boundary();
+        const { identifier, registryVersion } = headerOf(segment.opener);
+        if (identifier !== undefined)
+            verifySignatures(
+                segment,
+                data,
+                identifier,
+                capacity.storedBytesPerFrame,
+                verifier,
+                registryVersion > readerVersion,
+            );
+    }
+    verifier.boundary();
+    read.repairedCopy = repairedCopy(data, read.segments);
+    verifier.boundary();
+}
+
+/** Frame the input without running the later signature phase. */
+export function readWireStructure(
     data: Uint8Array,
     capacity: ReadCapacity,
     readerVersion: bigint,

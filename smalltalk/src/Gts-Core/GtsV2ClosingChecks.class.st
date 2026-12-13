@@ -51,7 +51,7 @@ GtsV2ClosingChecks >> observe: event following: next afterLocator: afterLocator 
 		^ self ].
 	(segmentStart notNil and: [ event kind = #framingGap and: [ event problem = 'undelimitable_input' ] ]) ifTrue: [
 		damagedRegions at: event offset + 1 put: event end + 1 ].
-	event frameType = 15 ifTrue: [ indexOffset := event offset ].
+	event isIndex ifTrue: [ indexOffset := event offset ].
 	event kind = #offsets ifTrue: [
 		^ self checkOffsets: event following: next afterLocator: afterLocator ].
 	event kind = #locator ifTrue: [ self checkLocator: event following: next ]

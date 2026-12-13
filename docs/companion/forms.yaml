@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+---
+# Copy one record per artifact or run. Null means unrecorded.
+release:
+  document_version: "2.0"
+  specification_commit: null
+  registry_status: null
+  corpus_manifest_sha256: null
+  external_inputs: []
+  artifacts:
+    - path: null
+      length: null
+      sha256: null
+      license: null
+  independent_checkpoint: null
+capability:
+  engine: null
+  build_digest: null
+  target: null
+  runtime: null
+  providers: []
+  readers: null
+  registry_version: null
+  profiles: []
+  capacity:
+    stored_bytes_per_frame: null
+    decoded_bytes_per_frame: null
+    labelling_units: null
+    cryptographic_units: null
+    labelled_lines: null
+    decoded_bytes_per_read: null
+    items_per_read: null
+    rebuilt_bytes_per_read: null
+    formed_bytes_per_read: null
+    labelled_bytes_per_read: null
+    access: null
+  writes_canonical: null
+  holds_reference_encoder: null
+  operation_claims: []
+  operation_revisions: []
+  independent_evidence: []
+comparison:
+  subject_build: null
+  peer_build: null
+  shared_dependencies: []
+  suite: null
+  case: null
+  input_sha256: null
+  input_length: null
+  declaration: null
+  marks: []
+  public_key_fixture_refs: []
+  profile_inputs: null
+  sealing_fixture_ref: null
+  query_or_stream_point: null
+  failure_or_cancellation: null
+  expected: null
+  observed: null
+  side_records: []
+  passed: null
+  failed: null
+  unsupported: null
+  unrun: null
+measurement:
+  workload: null
+  host: null
+  repetitions: null
+  cache_state: null
+  elapsed_seconds: null
+  peak_resident_bytes: null
+  peak_temporary_bytes: null
+  requests: null
+  bytes_transferred: null
+  bytes_reserved: null
+  mutable_bytes_written: null
+  physical_bytes_written: null
+  bytes_read: null
+  bytes_hashed: null
+  first_limit: null
+discrepancy:
+  governing_section: null
+  first_difference: null
+  resource: null
+  stage: null
+  public_reproduction: null
+  restricted_evidence_location: null

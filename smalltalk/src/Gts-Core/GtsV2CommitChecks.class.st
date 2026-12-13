@@ -19,7 +19,7 @@ GtsV2CommitChecks class >> openedBy: identifier checkingIndexes: indexes [
 
 { #category : #testing }
 GtsV2CommitChecks class >> needsDecoded: event [
-	^ #(1 2 3 4 5 6 7 8 9 10 11 12 13 15) includes: event frameType
+	^ event isIndex or: [ #(1 2 3 4 5 6 7 8 9 10 11 12 13) includes: event frameType ]
 ]
 
 { #category : #testing }
@@ -112,7 +112,7 @@ GtsV2CommitChecks >> observe: event rowsDo: rows classifiedFindingsDo: aBlock [
 	(checkIndexes and: [ identifier isNotNil and: [ event frameType = 13 ] ]) ifTrue: [
 		packs observe: event position: range leafCount - 1 report: [ :code :reason |
 			aBlock value: code value: reason value: position value: nil ] ].
-	event frameType = 15
+	event isIndex
 		ifTrue: [
 			hasIndex := true.
 			(checkIndexes and: [ event problem isNil and: [ (#(linked healed) includes: event link) and: [
@@ -142,7 +142,7 @@ GtsV2CommitChecks >> checksIndexes [
 { #category : #private }
 GtsV2CommitChecks >> recordType: type [
 	typeRuns ifNil: [ ^ self ].
-	(type isNil or: [ (type between: 1 and: 16) not ]) ifTrue: [
+	(type isNil or: [ (type between: 1 and: 24) not ]) ifTrue: [
 		typeRuns := nil.
 		^ self ].
 	type = runType ifTrue: [ runLength := runLength + 1. ^ self ].
@@ -164,7 +164,7 @@ GtsV2CommitChecks >> expectedTypeRuns [
 { #category : #validating }
 GtsV2CommitChecks >> checkIndex: event findingsDo: aBlock [
 	| reasons |
-	[ [ reasons := GtsV2IndexChecks check: event frame content bytes: event payload decoded
+	[ [ reasons := GtsV2IndexChecks check: event frame bytes: event payload decoded
 			head: head range: range runs: self expectedTypeRuns packs: packs graphs: graphs ]
 		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ] ]
 		on: GtsV2EnvelopeError do: [ :error |

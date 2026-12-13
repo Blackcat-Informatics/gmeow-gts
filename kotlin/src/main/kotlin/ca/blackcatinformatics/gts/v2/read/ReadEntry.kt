@@ -10,7 +10,7 @@ import ca.blackcatinformatics.gts.WireBytes
 /** What a read ended with: the encoded `read_stopped` of a refusal or a cancellation, or the encoded `file_result`. */
 sealed interface ReadOutcome {
     /** The deterministic encoding of the `read_stopped` that ended the read (P7 1.1, 2.2). */
-    class Stopped(val encoding: ByteArray) : ReadOutcome
+    class Stopped @JvmOverloads constructor(val encoding: ByteArray, val child: NestedStop? = null) : ReadOutcome
 
     /** The deterministic encoding of the `file_result` of a completed read. */
     class Read(val fileView: WireBytes, val nestedResults: List<NestedResult> = emptyList()) : ReadOutcome {
@@ -21,8 +21,8 @@ sealed interface ReadOutcome {
 
 /**
  * The inputs of a read other than the bytes and the capacity. `readers` is 1 for a first reader and 2
- * for a first-and-second reader; `registryVersion` is the registry version the reader implements, 1 or
- * 2 (P1 2.7), at which the content is read, whatever a segment header declares. An initial `signalled` or a live
+ * for a first-and-second reader; `registryVersion` is the registry version selected for the read, 1 through
+ * 3 (P1 2.7), at which the content is read, whatever a segment header declares. An initial `signalled` or a live
  * `cancelled` signal stops the read at the next observation point; `marks` is the input `marks` (P7 2): null honours no mark, otherwise the `limits` that an applicable
  * `hostile` mark applies (P7 2.1). `readFailure` is the failed read of the input (P1 6.4), or null when no read failed:
  * the bytes at its `offset` for its `length` could not be read, and the bytes of the input from `offset` on are not
@@ -42,7 +42,7 @@ data class ReadInputs(
     val cancelled: (() -> Boolean)? = null,
 ) {
     init {
-        require(registryVersion in 1..2) { "registry_version $registryVersion is not implemented" }
+        require(registryVersion in 1..3) { "registry_version $registryVersion is not implemented" }
         require(profiles.zipWithNext().all { (a, b) -> a.first < b.first }) { "profiles must ascend by code without repeats" }
         require(profiles.all { (p, count) -> count in 1uL..(profileCheckCounts[p] ?: 0uL) }) { "unimplemented profile or check count" }
     }
@@ -51,7 +51,7 @@ data class ReadInputs(
 /** What a read ended with before encoding: the encoded `read_stopped`, or the typed `file_result`. */
 sealed interface TypedRead {
     /** The deterministic encoding of the `read_stopped` that ended the read. */
-    class Stopped(val encoding: ByteArray) : TypedRead
+    class Stopped @JvmOverloads constructor(val encoding: ByteArray, val child: NestedStop? = null) : TypedRead
 
     /** The typed `file_result` of a completed read. */
     class Completed(val file: FileResult, val keys: AdmittedKeys, val nestedResults: List<NestedResult> = emptyList()) : TypedRead
@@ -84,31 +84,50 @@ internal fun ReadInputs.observeCancellation() {
 
 internal fun <T> runRead(raw: WireBytes, capacity: ContentCapacity, inputs: ReadInputs, result: (TypedRead) -> T): T =
     try {
-        val root = readOneFile(capacity, inputs) {
+        val setup = admitKeys(capacity, inputs)
+        val root = readOneFile(capacity, inputs, setup) {
             raw.slice(0, minOf(raw.size, inputs.readFailure?.offset ?: raw.size))
         }
         inputs.observeCancellation()
-        val read = readBundle(root, capacity, inputs)
-        inputs.observeCancellation()
-        result(read).also { inputs.observeCancellation() }
+        val read = readBundle(root, capacity, inputs, setup)
+        if (read is TypedRead.Stopped) {
+            result(read)
+        } else {
+            inputs.observeCancellation()
+            result(read).also { inputs.observeCancellation() }
+        }
     } catch (stop: BudgetExhausted) {
         result(TypedRead.Stopped(stop.refusal.encode()))
     } catch (stop: ReadCancelled) {
         result(TypedRead.Stopped(stop.encode()))
     }
 
-internal fun readOneFile(capacity: ContentCapacity, inputs: ReadInputs, open: () -> WireBytes): BundleNode {
+internal fun admitKeys(capacity: ContentCapacity, inputs: ReadInputs): ReadSetup {
     val budget = WorkBudget(capacity.labellingUnits, capacity.cryptographicUnits, inputs::cancelRequested)
-    budget.boundary()
+    budget.boundary(KEY_INPUT_VALIDATION)
     require(!inputs.holdsReferenceEncoder || referenceEncoderAvailable()) {
         "holdsReferenceEncoder requires the reference encoder of P7 4.4: libzstd 1.5.7 on x86-64"
     }
+    val capture = !capacity.forward && inputs.profiles.any { it.first == 4uL }
+    val admission = if (capture) ArrayList<ULong>() else null
+    budget.admissionDebits = admission
     val verifier = SignatureVerifier(inputs.heldKeys, inputs.trustedKeys, budget)
     require(inputs.registryVersion >= 2 || inputs.sealingInput == null) { "registry version 1 has no sealing input" }
     val sealing = if (inputs.registryVersion >= 2) validateSealingInput(inputs.sealingInput ?: SealingInput(), budget) else ValidatedSealing()
+    budget.admissionDebits = null
+    return ReadSetup(budget, verifier, sealing, admission.orEmpty())
+}
+
+internal fun readOneFile(
+    capacity: ContentCapacity,
+    inputs: ReadInputs,
+    setup: ReadSetup = admitKeys(capacity, inputs),
+    open: () -> WireBytes,
+): BundleNode {
+    val budget = setup.budget
     budget.boundary()
     val data = open()
-    val read = readContent(data, capacity, inputs, ReadSetup(budget, verifier, sealing))
+    val read = readContent(data, capacity, inputs, setup)
     budget.boundary()
     return if (read.wire.opening.decision == Dispatch.FIRST_GENERATION) {
         BundleNode(TypedRead.FirstGeneration(firstGenerationResult(data), read.admittedKeys), read.usage)
@@ -128,7 +147,7 @@ fun readFile(raw: ByteArray, capacity: ContentCapacity, inputs: ReadInputs): Rea
 fun readFile(raw: WireBytes, capacity: ContentCapacity, inputs: ReadInputs): ReadOutcome =
     runRead(raw, capacity, inputs) { read ->
         when (read) {
-            is TypedRead.Stopped -> ReadOutcome.Stopped(read.encoding)
+            is TypedRead.Stopped -> ReadOutcome.Stopped(read.encoding, read.child)
             is TypedRead.Completed -> ReadOutcome.Read(CborOut.encodeView(encodeFile(read.file)), read.nestedResults)
             is TypedRead.FirstGeneration -> ReadOutcome.Read(CborOut.encodeView(firstGenerationFile(read.resultView)))
         }

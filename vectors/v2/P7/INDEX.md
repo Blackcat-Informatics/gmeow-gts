@@ -1,5 +1,8 @@
 # Vectors of P7
 
+[admission](admission.json) compares forward arrival records, P8 prohibitions,
+P1 fresh runs, P5 coverage, PF-stream parity and PF-evidence tail checks.
+
 | vector | outcome | notes |
 |---|---|---|
 | `canonical/construction` | built and matches | 7.5: the bytes of the pack, terms content, quads, bindings and header payloads, the index fields, positions 7 to 9 and the read-back; the input is the canonical file |
@@ -292,12 +295,13 @@
 | `read/capacity/sixteenth` | built and matches | one file for each limit of a capacity of one sixteenth of the minimum values, each one unit above its limit: the stored size, the decoded size, the total decoded length, the total formed length, the total rebuilt length, the size of a fold and the total labelled weight, each refused by its own limit and by no other |
 | `read/three-accesses-after-region` | derived from the text | one segment whose frame before the parity frame of a full span is taken by a damaged region, read with whole, forward and sparse: whole resumes at the parity frame, the frame after it is linked and detached and anchored_frames is 1; forward reads nothing after the region; sparse returns the row of the frame that the index places, verified with the anchor |
 
+| `forward-zero-labelling` | built and matches | Under P7 3.7 and 3.8 the one-quad input completes a forward read with zero labelling credit and both digests absent. |
 | `read/budget/one-quad` | built and matches | a fold of one quad with a blank subject, read with the labelling credit 0, 54, 55, 109 and 110: its own fold debits 55 units at stage 3 and the fold of the file 55 at stage 4; with 54 the walk of the first run completes at 49 and its canonical line sequence debit of 6 fails with 5 units left, 55 spends the credit on the first run and stops the second at its first debit, 109 stops the second run at its last debit, and 110 reads |
 | `read/budget/signature` | built and matches | a signed commit read with a cryptographic credit at, below and above the debits of its key inputs (stage 9) and of its one verification (stage 5): the trusted key and its held key cost 572 and the signature 68; the held key alone costs 566 and, offered twice, 1328 for the two scans, the ordering and the one identifier, so a credit of 1328 spends itself before the signature and stops at stage 5 |
 | `read/budget/signatures-repeated` | built and matches | two commits signed by two signers: every verification is debited 68 units at stage 5 before it runs, so the read stops at the first verification that the remaining credit cannot cover |
 | `read/budget/cancelled` | built and matches | the caller's signal observed at the first observation point ends the read with cancelled and no result, whatever the credits; the same read without the signal returns its result |
 | `read/budget/sealed-example` | built and matches | the worked example of the cryptographic credit: the keys and sealed frames of the P8 wrap vector, whose recipient entry unwraps with the seed of its recipient key (tag 1, 38 units) and whose sealed pack opens (tag 2, 22 units), with the tag-9 schedule of the held composite key (566 units) and of the recipient entry (78 units), and two terms frames each signed by the held key (68 units each at stage 5); the credit 840 spends the total of 840 exactly, and the credit 839 stops at the second signature with budget, cryptographic, stage 5 |
 | `read/budget/guaranteed-quads` | built and matches | three blank subjects with one predicate and object, so every two are twins and the input is guaranteed: read with the labelling credit 0, total minus 1 and the total; the walk is search-free and every debit is still made, so the total minus 1 stops at the labelling resource and the total reads |
-| `idx-structural-index` | built and matches | a segment closed by a structural index and the same segment closed by an index: each graph and unit target reads by range with the same answer, the whole and forward reads are recorded for both closings, and the structural segment under a registry version 1 opener stops at the index |
+| `idx-structural-index` | built and matches | a segment closed by a structural index and the same segment closed by an index: each graph and unit target reads by range with the same answer, both whole and forward reads classify either closing as `not_content` under P7 1.3, and the structural segment under a registry version 1 opener stops at the index |
 
-Totals: built and matches: 286; derived from the text: 10 (296 entries).
+Totals: built and matches: 287; derived from the text: 10 (297 entries).

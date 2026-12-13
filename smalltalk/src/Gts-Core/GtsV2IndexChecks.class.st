@@ -3,28 +3,29 @@
 Class {
 	#name : #GtsV2IndexChecks,
 	#superclass : #Object,
-	#instVars : [ 'cursor' ],
+	#instVars : [ 'cursor', 'lastType' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #validation }
-GtsV2IndexChecks class >> check: content bytes: bytes head: head range: range runs: expectedRuns packs: packs graphs: graphs [
-	^ self new check: content bytes: bytes head: head range: range runs: expectedRuns packs: packs graphs: graphs
+GtsV2IndexChecks class >> check: frame bytes: bytes head: head range: range runs: expectedRuns packs: packs graphs: graphs [
+	^ self new check: frame bytes: bytes head: head range: range runs: expectedRuns packs: packs graphs: graphs
 ]
 
 { #category : #validation }
-GtsV2IndexChecks >> check: content bytes: bytes head: head range: range runs: expectedRuns packs: packs graphs: graphs [
+GtsV2IndexChecks >> check: frame bytes: bytes head: head range: range runs: expectedRuns packs: packs graphs: graphs [
 	| header frameCount claimedHead typeRunsMatch graphDirectoryMatches rootStart membersMatch failures |
-	header := content fields: 2.
+	lastType := GtsV2UnknownContentCode lastFrameTypeFor: frame heldRegistry.
+	header := frame content fields: 2.
 	frameCount := header next uint.
 	claimedHead := GtsV2RdfColumns body: header next size: 32.
 	cursor := GtsV2PayloadCursor on: bytes.
-	cursor requireArray: 6.
+	cursor requireArray: (frame isStructuralIndex ifTrue: [ 4 ] ifFalse: [ 6 ]).
 	typeRunsMatch := self matchesRuns: expectedRuns.
 	graphDirectoryMatches := self matchesGraphDirectory: graphs.
-	self checkStatistics.
+	frame isStructuralIndex ifFalse: [ self checkStatistics ].
 	rootStart := cursor readDigest.
-	cursor readOptionDo: [ cursor readDigest ].
+	frame isStructuralIndex ifFalse: [ cursor readOptionDo: [ cursor readDigest ] ].
 	membersMatch := self matchesMembers: packs.
 	cursor requireEnd.
 	failures := OrderedCollection new.
@@ -122,6 +123,6 @@ GtsV2IndexChecks >> matchesMembers: packs [
 GtsV2IndexChecks >> readFrameType [
 	| type |
 	type := cursor readHead: 0.
-	(type between: 1 and: 16) ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
+	(type between: 1 and: lastType) ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 	^ type
 ]

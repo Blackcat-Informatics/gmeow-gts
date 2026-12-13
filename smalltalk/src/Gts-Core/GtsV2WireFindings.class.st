@@ -353,7 +353,7 @@ GtsV2WireFindings >> observe: event [
 		transparentPositions := OrderedCollection new.
 		headerIdentifier := event effectiveIdentifier.
 		claimChecks := headerIdentifier ifNotNil: [
-			GtsV2CommitChecks openedBy: headerIdentifier checkingIndexes: (GtsV2CommitChecks supportsOpener: event) ].
+			GtsV2CommitChecks openedBy: headerIdentifier checkingIndexes: ((GtsV2CommitChecks supportsOpener: event) or: [ event opener registry >= 3 and: [ self readerRegistry >= 3 ] ]) ].
 		work boundary.
 		self remember: event.
 		^ self recordOpener: event ].
@@ -429,7 +429,7 @@ GtsV2WireFindings >> observeEndAt: event validCommit: validCommit [
 		ifNil: [
 			(#(opaque framingGap) includes: event kind) ifTrue: [ fileEnd := 3 ] ]
 		ifNotNil: [ :frame |
-			(frame isTransparent not and: [ frame frameType ~= 15 ]) ifTrue: [ fileEnd := 3 ] ]
+			(frame isTransparent not and: [ event isIndex not ]) ifTrue: [ fileEnd := 3 ] ]
 ]
 
 { #category : #private }
@@ -756,7 +756,7 @@ GtsV2WireFindings >> wireFoldStateOf: event findings: findings unsupported: unsu
 		ifTrue: [ ^ #(3 7) ].
 	(event hasUnknownParityGeometry or: [ findings anySatisfy: [ :finding |
 		finding first = 5 and: [ finding second second = 2 ] ] ]) ifTrue: [ ^ #(3 3) ].
-	(event frameType = 14 or: [ event frameType = 15 ]) ifTrue: [ ^ #(2) ].
+	(event frameType = 14 or: [ event isIndex ]) ifTrue: [ ^ #(2) ].
 	^ nil
 ]
 

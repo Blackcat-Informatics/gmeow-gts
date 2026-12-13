@@ -1,0 +1,435 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Decisions made on an ordinary frame as its link becomes final (P7 3.7).
+
+use std::collections::{BTreeSet, HashSet};
+
+use super::{
+    count, fold_state, framing, index, positioned_finding, FoldState, Place, ResultError,
+    SealedFinding, WireFrame, WireItem, WireSegment, Writer, COMMIT, INDEX, KEYS, MALFORMED_VALUE,
+    PARITY, SEALED, STRUCTURAL_INDEX,
+};
+use crate::v2::{
+    attachments::{
+        decode_attachment, decode_pack, unit_digest, Reference, BLOB, CHUNK, PACK, RECIPE, VALUE,
+    },
+    frame::{last_frame_type, Storage},
+    rdf::{decode_terms, LiteralShape, TermsFault, WireTerm},
+    read_result,
+    reader::{LinkState, PayloadDamage, PayloadRefusal, PayloadState},
+    sealing::malformed_code,
+    signature::SignatureReason,
+    sparse::{decode_rows, Dictionary},
+};
+
+#[derive(Default)]
+pub(super) struct Context {
+    stopped: bool,
+    pub(super) integrity: u8,
+    dictionary: Dictionary,
+    hidden_before: u64,
+    opaque: HashSet<u64>,
+    declarations: HashSet<Reference>,
+    pub(super) totals: Totals,
+}
+
+#[derive(Default)]
+pub(super) struct Totals {
+    pub(super) limit: u64,
+    formed: u64,
+    missing: HashSet<Reference>,
+}
+
+#[derive(Default)]
+pub(super) struct Records {
+    pub(super) findings: Vec<(u8, Vec<u8>)>,
+    pub(super) rebuilds: Vec<Option<u64>>,
+}
+
+pub(super) fn subject(
+    position: usize,
+    code: u64,
+    reason: Option<u64>,
+    tag: u64,
+    value: u64,
+) -> Result<Vec<u8>, ResultError> {
+    let mut writer = Writer::default();
+    writer.array(7)?;
+    writer.uint(code);
+    writer.option_uint(reason);
+    writer.present();
+    writer.array(2)?;
+    writer.uint(tag);
+    writer.uint(value);
+    writer.option_uint(Some(count(position)?));
+    for _ in 0..3 {
+        writer.absent();
+    }
+    Ok(writer.0)
+}
+
+pub(super) fn signature_reason(reason: SignatureReason) -> u64 {
+    match reason {
+        SignatureReason::UnknownSignatureAlgorithm => 53,
+        SignatureReason::KeyNotHeld => 54,
+        SignatureReason::KeyMismatch => 57,
+        SignatureReason::ValueLength => 58,
+        SignatureReason::NonCanonicalScalar => 59,
+        SignatureReason::SmallOrderKey => 60,
+        SignatureReason::SmallOrderNonce => 61,
+        SignatureReason::EquationFailed => 62,
+        SignatureReason::CompositeClassicalFailed => 63,
+        SignatureReason::CompositePostQuantumFailed => 64,
+    }
+}
+
+impl Records {
+    fn item(
+        &mut self,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        step: u8,
+        code: u64,
+        reason: Option<u64>,
+        total: Option<u64>,
+    ) -> Result<(), ResultError> {
+        let finding = SealedFinding {
+            item: true,
+            reason,
+            count: total,
+            ..SealedFinding::at_position(frame.position, code)
+        };
+        self.findings
+            .push((step, positioned_finding(&finding, item)?));
+        Ok(())
+    }
+
+    fn payload(
+        &mut self,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+    ) -> Result<Option<u64>, ResultError> {
+        if frame.payload.stored_matches == Some(false) {
+            self.item(frame, item, 6, 14, None, None)?;
+        }
+        match frame.payload.state {
+            PayloadState::Verified(_) => Ok(None),
+            PayloadState::Damaged(PayloadDamage::MalformedFields) => Ok(Some(2)),
+            PayloadState::Damaged(PayloadDamage::CodecConstraint) => {
+                self.item(frame, item, 7, 7, Some(11), None)?;
+                Ok(Some(2))
+            }
+            PayloadState::Damaged(damage) => {
+                let reason = match damage {
+                    PayloadDamage::PayloadDigest => 12,
+                    PayloadDamage::DecodedLength => 13,
+                    _ => 16,
+                };
+                self.item(frame, item, 7, 13, Some(reason), None)?;
+                Ok(Some(1))
+            }
+            PayloadState::Unchecked(PayloadRefusal::UnknownCodec) => {
+                let Ok(Storage::Compressed { codec, .. } | Storage::Unknown { tag: codec, .. }) =
+                    frame.envelope.as_ref().map(|envelope| envelope.storage)
+                else {
+                    return Err(ResultError::Unsupported(
+                        "an unknown codec without a storage code",
+                    ));
+                };
+                self.findings
+                    .push((7, subject(frame.position, 5, Some(1), 1, codec)?));
+                Ok(Some(8))
+            }
+            PayloadState::Unchecked(refusal) => {
+                let (reason, total) = match refusal {
+                    PayloadRefusal::StoredSize(size) => (31, size),
+                    PayloadRefusal::DecodedSize(size) => (30, size),
+                    PayloadRefusal::TotalDecoded(size) => (86, size),
+                    PayloadRefusal::NestingDepth(depth) => (100, depth),
+                    PayloadRefusal::UnknownCodec => unreachable!("handled above"),
+                };
+                self.item(frame, item, 7, 20, Some(reason), Some(total))?;
+                Ok(Some(7))
+            }
+            PayloadState::Deep { .. } => Err(ResultError::Unsupported("an unjudged nesting limit")),
+        }
+    }
+}
+
+impl Context {
+    pub(super) fn judge(
+        &mut self,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        place: Place<'_>,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
+        for finding in &segment.parity_findings {
+            let step = read_result::step(finding.code);
+            if finding.position == Some(frame.position) && step != 9 {
+                records.findings.push((step, framing::parity(finding)?));
+            }
+        }
+        if frame.frame_type == Some(PARITY) && frame.judgement.is_some() {
+            return Ok(FoldState::NotContent);
+        }
+        if frame.link.state == LinkState::Broken && !frame.transparent {
+            self.hidden_before = self.dictionary.next();
+        }
+        let malformed = frame.envelope.as_ref().err();
+        if let Some(error) = malformed {
+            records.item(
+                frame,
+                item,
+                4,
+                MALFORMED_VALUE,
+                Some(malformed_code(error.reason)),
+                None,
+            )?;
+        } else if frame.link.state != LinkState::Linked {
+            let code = if frame.link.state == LinkState::Healed {
+                12
+            } else {
+                11
+            };
+            records.item(frame, item, 5, code, None, None)?;
+        }
+        let payload = records.payload(frame, item)?;
+        let stopped = self.stopped;
+        let unknown = frame
+            .frame_type
+            .filter(|&kind| kind > last_frame_type(place.registry));
+        if let Some(kind) = unknown.filter(|_| malformed.is_none()) {
+            let (code, reason) = if frame.unknown_type_stops_fold {
+                self.stopped = true;
+                (6, None)
+            } else {
+                (5, Some(2))
+            };
+            records
+                .findings
+                .push((4, subject(frame.position, code, reason, 2, kind)?));
+        }
+        // P2-29 gives the precedence of applicable reasons, independently of
+        // the findings reported for the stored and decoded bytes.
+        if malformed.is_some() || payload == Some(2) {
+            return Ok(FoldState::Opaque(2));
+        }
+        if !frame.transparent && frame.link.state == LinkState::Broken {
+            return Ok(FoldState::Opaque(6));
+        }
+        if stopped {
+            return Ok(FoldState::Opaque(5));
+        }
+        if payload == Some(1) {
+            return Ok(FoldState::Opaque(1));
+        }
+        if frame.unknown_type_stops_fold {
+            return Ok(FoldState::Opaque(4));
+        }
+        if let Some(reason) = payload {
+            return Ok(FoldState::Opaque(reason));
+        }
+        if unknown.is_some() {
+            return Ok(FoldState::Opaque(3));
+        }
+        if let Some(error) = frame.payload.typed_failure {
+            records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
+            self.integrity = 3;
+            return Ok(FoldState::Opaque(2));
+        }
+        match frame.frame_type {
+            Some(INDEX | STRUCTURAL_INDEX) => {
+                index::judge(segment, frame, item, place, &mut records.findings)
+            }
+            Some(COMMIT | KEYS | SEALED) => fold_state(frame),
+            Some(kind @ (CHUNK..=VALUE | PACK)) => self.attachment(kind, frame, item, records),
+            Some(kind @ 1..=5) => self.graph(kind, frame, item, records),
+            Some(6 | 7 | 12) => Ok(FoldState::Folded),
+            _ => Err(ResultError::Unsupported(
+                "a frame whose content is undecided",
+            )),
+        }
+    }
+
+    /// A declaration suffices for a forward reference to a value. Its units
+    /// are never rebuilt, and a later declaration cannot change this term.
+    fn term(&mut self, id: u64, term: &WireTerm, codes: &mut BTreeSet<u64>) {
+        let reference = match term {
+            WireTerm::LiteralRef(digest, length, _) | WireTerm::ValueRef(digest, length) => {
+                Some(Reference {
+                    digest: *digest,
+                    length: *length,
+                })
+            }
+            _ => None,
+        };
+        let problem = match term {
+            WireTerm::Iri(text) | WireTerm::Literal(text, _)
+                if std::str::from_utf8(text).is_err() =>
+            {
+                Some(24)
+            }
+            WireTerm::Literal(_, LiteralShape::Typed(dt))
+            | WireTerm::LiteralRef(_, _, LiteralShape::Typed(dt)) => {
+                if *dt >= id {
+                    Some(22)
+                } else if self.dictionary.invalid_position(*dt, &[1]) {
+                    Some(23)
+                } else {
+                    None
+                }
+            }
+            WireTerm::Triple(parts) => {
+                if parts.iter().any(|&part| part >= id) {
+                    Some(22)
+                } else if self.dictionary.invalid_position(parts[0], &[1, 3])
+                    || self.dictionary.invalid_position(parts[1], &[1])
+                {
+                    Some(23)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(problem) = problem {
+            codes.insert(problem);
+            self.opaque.insert(id);
+        } else if let Some(reference) = reference.filter(|value| !self.declarations.contains(value))
+        {
+            self.opaque.insert(id);
+            if self.totals.missing.insert(reference) {
+                codes.insert(19);
+            }
+        } else if let WireTerm::Triple(parts) = term {
+            if parts.iter().any(|part| self.opaque.contains(part)) {
+                self.opaque.insert(id);
+            }
+        }
+    }
+
+    fn graph(
+        &mut self,
+        kind: u64,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
+        let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
+        else {
+            return Err(ResultError::Unsupported("a graph without verified bytes"));
+        };
+        let mut codes = BTreeSet::new();
+        let next = self.dictionary.next();
+        if kind == 1 {
+            let mut formed = self.totals.formed;
+            let terms = match decode_terms(envelope.content, bytes, next, &mut formed, u64::MAX) {
+                Ok(terms) => terms,
+                Err(TermsFault::Malformed) => {
+                    records.item(frame, item, 11, 7, Some(9), None)?;
+                    self.integrity = 3;
+                    return Ok(FoldState::Opaque(2));
+                }
+                Err(TermsFault::Formed) => {
+                    return Err(ResultError::Unsupported(
+                        "an unrepresentable total formed length",
+                    ))
+                }
+            };
+            if formed > self.totals.limit {
+                self.integrity = self.integrity.max(2);
+                records.item(frame, item, 11, 20, Some(90), Some(formed))?;
+                return Ok(FoldState::Opaque(7));
+            }
+            self.totals.formed = formed;
+            for term in terms {
+                self.term(self.dictionary.next(), &term, &mut codes);
+                self.dictionary.add(vec![term]);
+            }
+        } else {
+            let rows = match decode_rows(kind, envelope.content, bytes, &|id| {
+                self.dictionary.alike(id)
+            }) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
+                    self.integrity = 3;
+                    return Ok(FoldState::Opaque(2));
+                }
+            };
+            for row in rows {
+                let ids = row.ids();
+                if ids.iter().any(|&id| id >= next) {
+                    codes.insert(22);
+                } else if ids.iter().any(|&id| {
+                    id < self.hidden_before
+                        || self.opaque.contains(&id)
+                        || self.dictionary.resolved_id(id).is_none()
+                }) {
+                    codes.insert(25);
+                } else if self.dictionary.line(&row, next).is_none() {
+                    codes.insert(23);
+                }
+            }
+        }
+        for code in codes {
+            let finding = if code == 19 {
+                SealedFinding::with_reason(frame.position, 19, 26)
+            } else {
+                SealedFinding::at_position(frame.position, code)
+            };
+            records
+                .findings
+                .push((16, positioned_finding(&finding, item)?));
+        }
+        Ok(FoldState::Folded)
+    }
+
+    fn attachment(
+        &mut self,
+        kind: u64,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
+        let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
+        else {
+            return Err(ResultError::Unsupported(
+                "an attachment without verified bytes",
+            ));
+        };
+        let members = if kind == PACK {
+            decode_pack(envelope.content, bytes)
+        } else {
+            decode_attachment(kind, envelope.content, bytes).map(|unit| vec![unit])
+        };
+        let members = match members {
+            Ok(members) => members,
+            Err(error) => {
+                records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
+                self.integrity = 3;
+                return Ok(FoldState::Opaque(2));
+            }
+        };
+        for (at, member) in members.into_iter().enumerate() {
+            match member.kind {
+                RECIPE | VALUE => {
+                    if member.kind == VALUE {
+                        self.declarations.insert(member.reference);
+                    }
+                    records.rebuilds.push((kind == PACK).then_some(count(at)?));
+                    self.integrity = self.integrity.max(2);
+                }
+                CHUNK | BLOB if unit_digest(member.bytes) != member.reference.digest => {
+                    records.item(frame, item, 14, 13, Some(15), None)?;
+                    self.integrity = 3;
+                }
+                _ => {}
+            }
+        }
+        Ok(FoldState::Folded)
+    }
+}

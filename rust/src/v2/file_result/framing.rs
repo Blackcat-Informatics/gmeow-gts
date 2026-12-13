@@ -1,0 +1,280 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! File boundaries, resync openers and non-frame findings under forward access (P7 1.2).
+
+use super::{bare_finding, count, ResultError, Writer};
+use crate::v2::{
+    read_result::{self, ReadResultError},
+    reader::{
+        Dispatch, FramingFailure, FramingReason, ItemKind, Opener, ParityFinding, ReadCapacity,
+        ReadStop, ResyncRefusal, WireRead, WireSegment,
+    },
+    Decoder, Header,
+};
+
+fn span(
+    code: u64,
+    reason: Option<u64>,
+    position: Option<usize>,
+    offset: usize,
+    length: usize,
+    total: Option<u64>,
+) -> Result<Vec<u8>, ResultError> {
+    let mut writer = Writer::default();
+    writer.array(7)?;
+    writer.uint(code);
+    writer.option_uint(reason);
+    writer.absent();
+    writer.option_uint(position.map(count).transpose()?);
+    writer.option_uint(Some(count(offset)?));
+    writer.option_uint(Some(count(length)?));
+    writer.option_uint(total);
+    Ok(writer.0)
+}
+
+fn refused(refusal: ResyncRefusal) -> Result<Vec<u8>, ResultError> {
+    span(
+        20,
+        Some(86),
+        Some(refusal.position),
+        refusal.offset,
+        refusal.length,
+        Some(refusal.count),
+    )
+}
+
+/// P7 1.4 orders the findings of framing by step and then encoded bytes. A final
+/// framing stop may also be present on the last segment and counts only once.
+#[derive(Default)]
+pub(super) struct Boundaries {
+    pub(super) findings: Vec<Vec<u8>>,
+    pub(super) left_out: u64,
+    pub(super) end: Option<u64>,
+}
+
+impl Boundaries {
+    pub(super) fn forward(
+        read: &WireRead<'_>,
+        capacity: &ReadCapacity,
+    ) -> Result<Self, ResultError> {
+        let mut file = Self::default();
+        match read.dispatch {
+            Some(Dispatch::NotThisFormat) => {
+                file.findings
+                    .push(span(2, None, None, 0, read.first_item_length, None)?);
+            }
+            Some(Dispatch::Empty) => file.findings.push(bare_finding(1, None)?),
+            Some(Dispatch::SecondGeneration) | None => {}
+            _ => return Err(ResultError::Unsupported("a file of another generation")),
+        }
+        let mut framing = Vec::new();
+        let mut torn = std::collections::BTreeSet::new();
+        let mut boundary = |failure: FramingFailure| -> Result<(), ResultError> {
+            let code = match failure.reason {
+                FramingReason::TornTail => {
+                    torn.insert((failure.offset, failure.length));
+                    9
+                }
+                FramingReason::UndelimitableInput => 8,
+            };
+            framing.push(span(
+                code,
+                None,
+                None,
+                failure.offset,
+                failure.length,
+                None,
+            )?);
+            Ok(())
+        };
+        if let Some(prefix) = read.prefix_failure {
+            boundary(prefix)?;
+        }
+        for segment in &read.segments {
+            if let Some(failure) = segment.framing_failure {
+                boundary(failure)?;
+            }
+            for &failure in &segment.resumptions {
+                boundary(failure)?;
+            }
+        }
+        match read.stop {
+            Some(ReadStop::Framing(failure)) => {
+                boundary(failure)?;
+                file.end = Some(match failure.reason {
+                    FramingReason::TornTail => 5,
+                    FramingReason::UndelimitableInput => 6,
+                });
+            }
+            Some(ReadStop::ItemLimit { offset }) => {
+                let length = read
+                    .input_length
+                    .checked_sub(offset)
+                    .ok_or(ResultError::Unsupported("an item beyond the input"))?;
+                framing.push(span(
+                    20,
+                    Some(87),
+                    None,
+                    offset,
+                    length,
+                    Some(capacity.items_per_read.saturating_add(1)),
+                )?);
+                file.end = Some(7);
+            }
+            Some(ReadStop::NestingDepth { offset }) => {
+                framing.push(span(20, Some(100), None, offset, 1, Some(1025))?);
+                file.end = Some(7);
+            }
+            Some(ReadStop::Work(_)) => {
+                return Err(ResultError::Unsupported(
+                    "a work stop instead of a read result",
+                ))
+            }
+            None => {}
+        }
+        framing.sort();
+        framing.dedup();
+        file.left_out = count(torn.len())?;
+        file.findings.extend(framing);
+        if let Some(refusal) = read.resync_refusal {
+            file.findings.push(refused(refusal)?);
+        }
+        Ok(file)
+    }
+}
+
+pub(super) fn header<'a>(segment: &WireSegment<'a>) -> Option<Header<'a>> {
+    match segment.opener {
+        Opener::Header(Ok(value)) => Some(value.header),
+        Opener::Resync(Ok(value)) => Some(value.header),
+        _ => None,
+    }
+}
+
+pub(super) fn opener(writer: &mut Writer, segment: &WireSegment<'_>) -> Result<(), ResultError> {
+    match segment.opener {
+        Opener::Header(_) => {
+            writer.array(1)?;
+            writer.uint(1);
+        }
+        Opener::Resync(Ok(value)) => {
+            writer.array(5)?;
+            writer.uint(2);
+            writer.uint(if segment.scanned { 2 } else { 1 });
+            writer.boolean(
+                value.claimed_offset
+                    != count(
+                        segment
+                            .items
+                            .first()
+                            .ok_or(ResultError::Unsupported("a missing opener"))?
+                            .offset,
+                    )?,
+            );
+            writer.uint(match (value.past, segment.past_matches) {
+                (None, _) => 1,
+                (_, Some(true)) => 2,
+                (_, Some(false)) => 3,
+                (_, None) => 4,
+            });
+            writer.uint(
+                ignored_marks(value.marks, value.claimed_offset)
+                    .map_err(|_error| ResultError::Unsupported("malformed marks"))?,
+            );
+        }
+        Opener::Resync(Err(_)) => {
+            return Err(ResultError::Unsupported("a malformed resync opener"))
+        }
+    }
+    Ok(())
+}
+
+/// An inapplicable advisory mark contributes to the count even when the read
+/// requests no marks of its own (P1 2.4a). The opener checked the closed grammar.
+fn ignored_marks(bytes: &[u8], offset: u64) -> Result<u64, crate::v2::HeaderError> {
+    let mut cursor = Decoder::new(bytes, 0);
+    let mut ignored = 0;
+    for _ in 0..cursor.head(4)? {
+        let start = cursor.offset;
+        cursor.closed_item()?;
+        let mut mark = Decoder::new(&bytes[start..cursor.offset], 0);
+        ignored += u64::from(!applicable(&mut mark, offset).unwrap_or(false));
+    }
+    Ok(ignored)
+}
+
+fn applicable(mark: &mut Decoder<'_>, offset: u64) -> Result<bool, crate::v2::HeaderError> {
+    let arity = mark.head(4)?;
+    let tag = mark.uint()?;
+    if !matches!((tag, arity), (1, 4) | (2, 5) | (3, 2)) {
+        return Ok(false);
+    }
+    match (mark.head(4)?, mark.uint()?) {
+        (1, 1) if tag == 1 => {}
+        (3, 2) => {
+            let start = mark.uint()?;
+            let length = mark.positive()?;
+            if start.checked_add(length).is_none_or(|end| end > offset) {
+                return Ok(false);
+            }
+        }
+        _ => return Ok(false),
+    }
+    match tag {
+        1 => {
+            mark.code(9)?;
+            let mut previous = 0;
+            for _ in 0..mark.head(4)? {
+                mark.record(2)?;
+                let field = mark.code(9)?;
+                if field <= previous {
+                    return Ok(false);
+                }
+                previous = field;
+                mark.uint()?;
+            }
+        }
+        2 => {
+            mark.code(48)?;
+            mark.option(|cursor| cursor.code(92))?;
+            mark.uint()?;
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
+pub(super) fn parity(finding: &ParityFinding) -> Result<Vec<u8>, ResultError> {
+    let mut record = vec![0x87];
+    record.extend(
+        read_result::encode(finding)
+            .map_err(|ReadResultError::OutOfRange { source }| ResultError::OutOfRange(source))?,
+    );
+    Ok(record)
+}
+
+pub(super) fn opaque(item: ItemKind) -> bool {
+    matches!(
+        item,
+        ItemKind::Malformed(_)
+            | ItemKind::DamagedRegion
+            | ItemKind::Unknown(_)
+            | ItemKind::Unchecked
+    )
+}
+
+pub(super) fn item_findings(
+    segment: &WireSegment<'_>,
+    records: &mut Vec<Vec<u8>>,
+) -> Result<(), ResultError> {
+    if let Some(refusal) = segment.resync_refusal {
+        records.push(refused(refusal)?);
+    }
+    for finding in &segment.parity_findings {
+        if finding.position.is_none() && read_result::step(finding.code) != 9 {
+            records.push(parity(finding)?);
+        }
+    }
+    Ok(())
+}

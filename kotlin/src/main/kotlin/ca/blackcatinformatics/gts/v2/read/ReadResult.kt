@@ -17,7 +17,7 @@ const val SECOND_ONLY = 1
 /** The `readers_claim` of P2: a reader of both generations. */
 const val FIRST_AND_SECOND = 2
 
-private val REGISTRY_VERSIONS = setOf(1, 2)
+private val REGISTRY_VERSIONS = setOf(1, 2, 3)
 
 
 /**
@@ -25,7 +25,7 @@ private val REGISTRY_VERSIONS = setOf(1, 2)
  *
  * - `readers`: [SECOND_ONLY] or [FIRST_AND_SECOND]. A reader of both generations reads a first-generation file; the
  *   typed file result of one is not built here.
- * - `registryVersion`: the registry version the reader implements in full, 1 or 2; the read interprets the content at
+ * - `registryVersion`: the registry version selected for the read, 1 through 3; the read interprets the content at
  *   that version (P1 2.7).
  * - `profiles`: the `profile_checks` pairs `(profile, checks)` the reader implements, ascending by profile and
  *   without repeats.
@@ -66,7 +66,7 @@ data class ReadRun(
 /** What a [readResult] ended with: the encoded `read_stopped`, or the encoded seven-element `read_result` record. */
 sealed interface ResultOutcome {
     /** The deterministic encoding of the `read_stopped` that ended the read (P7 1.1, 2.2). */
-    class Stopped(val encoding: ByteArray) : ResultOutcome
+    class Stopped @JvmOverloads constructor(val encoding: ByteArray, val child: NestedStop? = null) : ResultOutcome
 
     /** The deterministic encoding of the `read_result` record of a completed read. */
     class Record(val view: WireBytes, val nestedResults: List<NestedResult> = emptyList()) : ResultOutcome {
@@ -131,7 +131,7 @@ fun readResult(raw: WireBytes, capacity: ContentCapacity, declaration: ReadDecla
         )
     return runRead(raw, capacity, inputs) { read ->
         when (read) {
-            is TypedRead.Stopped -> ResultOutcome.Stopped(read.encoding)
+            is TypedRead.Stopped -> ResultOutcome.Stopped(read.encoding, read.child)
             is TypedRead.Completed -> ResultOutcome.Record(CborOut.encodeView(readRecord(declaration, capacity, encodeFile(read.file), read.keys)), read.nestedResults)
             is TypedRead.FirstGeneration -> ResultOutcome.Record(CborOut.encodeView(readRecord(declaration, capacity, firstGenerationFile(read.resultView), read.keys)))
         }

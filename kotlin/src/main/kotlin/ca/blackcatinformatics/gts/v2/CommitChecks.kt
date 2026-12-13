@@ -38,7 +38,7 @@ internal class CommitChecks(openerId: ByteString) {
     fun observe(item: WireEvent.Item): CommitMismatch? {
         position++
         val id = item.effectiveId
-        if (item.frameType == 15uL) {
+        if (item.index) {
             hasIndex = true
         } else if (id != null) {
             if (tailFrames == 0) tailPosition = position

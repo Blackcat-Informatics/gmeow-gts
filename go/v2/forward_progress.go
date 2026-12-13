@@ -40,7 +40,7 @@ func (p *forwardProgress) observe(item Item, position int, suppress bool, truste
 	if f.Transparent {
 		return mismatch, nil
 	}
-	if p.commits.committed != 0 && f.Type != indexType {
+	if p.commits.committed != 0 && !f.isIndex() {
 		p.end = EndAfterCommit
 	}
 	if f.EffectiveID == nil {
@@ -50,7 +50,7 @@ func (p *forwardProgress) observe(item Item, position int, suppress bool, truste
 	}
 	coverage, authorized := frameCoverage(f, p.runFirst, p.ordinary, valid, trusted)
 	p.ordinary++
-	if f.Type != indexType {
+	if !f.isIndex() {
 		p.nonIndex++
 	}
 	if f.Link == Broken {
@@ -63,7 +63,7 @@ func (p *forwardProgress) observe(item Item, position int, suppress bool, truste
 		p.anchored++
 	}
 	itemCount := coverageCount{}
-	if f.Type != indexType {
+	if !f.isIndex() {
 		itemCount.frames = 1
 	}
 	if suppress {

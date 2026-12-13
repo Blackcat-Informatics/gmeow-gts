@@ -11,14 +11,11 @@ use super::{
     Proc,
 };
 use crate::v2::{
-    frame::{decode_frame, PARITY},
+    frame::{decode_frame_for_reader, is_closing_index, last_frame_type, PARITY},
     framing::{item_end, read_head},
     payload::{PayloadBudget, PayloadFields, PayloadState},
-    REGISTRY_VERSION,
 };
 
-/// The frame type `index` (P1).
-pub(super) const INDEX_TYPE: u64 = 15;
 /// The frame type `keys` and `sealed` (P8).
 pub(super) const KEYS_TYPE: u64 = 17;
 pub(super) const SEALED_TYPE: u64 = 18;
@@ -44,7 +41,7 @@ pub(super) enum TypeCheck {
     /// No judgement.
     Open,
     /// The frame is the index that the locator names.
-    Index,
+    Index(u64),
     /// The frame is a covered frame of type `want` of a reader of registry version `registry`.
     Covered { want: u64, registry: u64 },
 }
@@ -66,12 +63,7 @@ impl Hooks {
 
 /// A frame type that the registry version of a reader holds.
 fn frame_type_known(kind: u64, registry: u64) -> bool {
-    let last = if registry > REGISTRY_VERSION {
-        SEALED_TYPE
-    } else {
-        PARITY
-    };
-    (1..=last).contains(&kind)
+    (1..=last_frame_type(registry)).contains(&kind)
 }
 
 /// The policy of a frame read whole: every string of the head is read.
@@ -156,10 +148,10 @@ impl Reader<'_> {
             1 => {
                 frame.kind = self.value_at(offset, end).ok_or(Fault::NotFrame)?;
                 match hooks.kind {
-                    TypeCheck::Index if frame.kind != INDEX_TYPE => {
+                    TypeCheck::Index(registry) if !is_closing_index(Some(frame.kind), registry) => {
                         return Err(Fault::Stop(RangeReason::IndexItem));
                     }
-                    TypeCheck::Open | TypeCheck::Index => {}
+                    TypeCheck::Open | TypeCheck::Index(_) => {}
                     TypeCheck::Covered { want, registry } => {
                         if !frame_type_known(frame.kind, registry) {
                             return Err(Fault::Stop(RangeReason::FrameType));
@@ -245,7 +237,12 @@ impl Proc<'_, '_> {
         item.extend([0x40, 0x58, 0x20]);
         item.extend([0; 32]);
         item.push(0x80);
-        decode_frame(&item, 0, self.opener_registry).is_ok()
+        let registry = if self.opener_registry == 0 {
+            self.registry
+        } else {
+            self.opener_registry
+        };
+        decode_frame_for_reader(&item, 0, registry, self.registry).is_ok()
     }
 
     /// Judge the declared lengths of a frame whose head has been walked.
@@ -294,7 +291,8 @@ impl Proc<'_, '_> {
         if item_end(&item, 0).ok() != Some(item.len()) {
             return Err(payload);
         }
-        let decoded = decode_frame(&item, 0, self.opener_registry).map_err(|_| payload)?;
+        let decoded = decode_frame_for_reader(&item, 0, self.opener_registry, self.registry)
+            .map_err(|_| payload)?;
         if decoded.computed_identifier(predecessor) != *decoded.identifier {
             return Err(Fault::Stop(RangeReason::Identifier));
         }

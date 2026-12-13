@@ -15,9 +15,12 @@ introduces a signature preimage, profile code or new kind of P3 referent.
 ## State pages
 
 An append log retains every edit and grows with the number of writes. A sidecar
-requires a second object and an atomic association with its release. Two banks
-inside the file bound recovery work and keep one complete generation during a
-write. This costs a second copy and a full bank write even for a single bit.
+requires a second object and an atomic association with its release. Two slots
+per coordinate and two decisions bound recovery work and preserve one
+complete selection during a write. A bitmap costs at most 512 bytes per
+decision. Replacing only changed pages avoids rewriting an entire image
+for one bit. Validation still reads every selected page. A separate flush
+and verification prevents an uncertain retry from acknowledging cached bytes.
 Transparent pages leave ordinary identifiers and [P5](../v2/P5.md) coverage
 stable. Generic readers cannot attest the current values from that coverage.
 
@@ -37,14 +40,16 @@ host conventions. Inspection is inert. Explicit Wasm and Lua invocations
 have separate claims, a bounded transaction and no ambient authority. A
 signature on mutable bytes would cease to verify after an edit. A direct
 signature on a statement about a frozen image retains the exact scope,
-policy and outcome. The verifier checks the grant independently. These
+purpose, audience, policy and outcome. The verifier checks the grant independently. These
 operations require no header profile or change to an existing profile.
 
 ## Compatibility and qualification
 
 Older readers apply the unknown noncritical frame rules. A transparent page
 is outside the fold. An opaque ordinary descriptor can make a commit's
-state unavailable. Existing files retain their interpretation. Initialize
+state unavailable. Read revision 1 pages using their whole-bank directory. Write revision 2
+only. A revision 1 validation statement lacks the required signed purpose
+and audience. Preserve it for historical signature checks. Initialize
 a new working segment from a pinned image and migrate through a frozen
 manifest whenever the definition changes. Preserve original signed bytes
 through export.

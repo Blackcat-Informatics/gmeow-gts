@@ -76,9 +76,18 @@ and a separate byte count. It counts inapplicable advisory marks.
 Use `frameWireFieldsAt:` for each frame's position, byte range, type, link,
 payload, and stored state. Use `anchoredFramesAt:` and `transparentFramesAt:`
 for the anchored prefix count and transparent frame positions by segment.
-For registry version 1, it includes commit and structural index findings
-and exposes the committed frame count through `committedFramesAt:`.
-It checks declared canonical order for quads, reifier bindings, and
+Use `committedFramesAt:` for the committed frame count. With registry 3
+declared by both segment and reader, whole reads check the type runs,
+graph directory, range root and pack members of a structural index.
+The Smalltalk engine has no forward or sparse read interface.
+
+Create a registry 3 writer with `GtsV2SegmentWriter structural`. Append
+ordinary content frames with `appendType:content:payload:`, send `commit`,
+then `closeWithStructuralIndex`. The writer derives the structural index,
+offsets and locator. The `bytes` message requires this closure. The default
+`GtsV2SegmentWriter new` writes registry 1.
+
+The reader checks declared canonical order for quads, reifier bindings, and
 annotations within a frame and across consecutive frames of its type.
 For registry version 1, it reports undefined, unreadable, and out-of-position
 term IDs in rows, including the whole-read rules for broken links and
