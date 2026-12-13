@@ -221,9 +221,12 @@ export function encrypt0(
     return encrypt0WithIv(plaintext, kid, key, iv);
 }
 
-function parseEncrypt0(
-    blob: Uint8Array,
-): { kid: string; protected: Uint8Array; iv: Uint8Array; ciphertext: Uint8Array } | null {
+function parseEncrypt0(blob: Uint8Array): {
+    kid: string;
+    protected: Uint8Array;
+    iv: Uint8Array;
+    ciphertext: Uint8Array;
+} | null {
     try {
         let body = decodeFirst(blob);
         if (body instanceof Tagged) body = body.value;
@@ -257,10 +260,14 @@ export function decrypt0(
     resolve: (kid: string) => Uint8Array | null,
 ): Uint8Array {
     const parsed = parseEncrypt0(blob);
-    if (!parsed) throw new Encrypt0Error("malformed", "malformed COSE_Encrypt0");
+    if (!parsed)
+        throw new Encrypt0Error("malformed", "malformed COSE_Encrypt0");
     const key = resolve(parsed.kid);
     if (!key || key.length !== 32) {
-        throw new Encrypt0Error("missing-key", `no content key for ${parsed.kid}`);
+        throw new Encrypt0Error(
+            "missing-key",
+            `no content key for ${parsed.kid}`,
+        );
     }
     if (parsed.iv.length !== 12) {
         throw new Encrypt0Error("malformed", "bad COSE_Encrypt0 IV length");

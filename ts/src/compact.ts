@@ -369,29 +369,25 @@ export function compactStreamable(
     }
     if (g.reifiers.length > 0) {
         w.addReifies(
-            g.reifiers.map(
-                (r): ReifierEntry => ({
-                    rid: r.rid + base,
-                    spo: {
-                        s: r.spo.s + base,
-                        p: r.spo.p + base,
-                        o: r.spo.o + base,
-                    },
-                    ...(r.g !== undefined ? { g: r.g + base } : {}),
-                }),
-            ),
+            g.reifiers.map((r): ReifierEntry => ({
+                rid: r.rid + base,
+                spo: {
+                    s: r.spo.s + base,
+                    p: r.spo.p + base,
+                    o: r.spo.o + base,
+                },
+                ...(r.g !== undefined ? { g: r.g + base } : {}),
+            })),
         );
     }
     if (g.annotations.length > 0) {
         w.addAnnot(
-            g.annotations.map(
-                (a): AnnotationEntry => ({
-                    s: a.s + base,
-                    p: a.p + base,
-                    o: a.o + base,
-                    ...(a.g !== undefined ? { g: a.g + base } : {}),
-                }),
-            ),
+            g.annotations.map((a): AnnotationEntry => ({
+                s: a.s + base,
+                p: a.p + base,
+                o: a.o + base,
+                ...(a.g !== undefined ? { g: a.g + base } : {}),
+            })),
         );
     }
     for (const sup of shiftedSuppressions(g, base)) {

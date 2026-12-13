@@ -33,10 +33,7 @@ export interface BrowserKeyProvider {
 export type BrowserSigStatus = "valid" | "invalid" | "unverified";
 /** Failure class for browser COSE_Encrypt0 handling. */
 export type BrowserDecrypt0Reason =
-    | "malformed"
-    | "missing-key"
-    | "auth-failed"
-    | "unsupported";
+    "malformed" | "missing-key" | "auth-failed" | "unsupported";
 
 /** Error raised when browser COSE parsing, key lookup, or decryption fails. */
 export class BrowserCoseError extends Error {
