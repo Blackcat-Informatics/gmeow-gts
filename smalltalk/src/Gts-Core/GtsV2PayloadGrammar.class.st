@@ -10,7 +10,7 @@ Class {
 { #category : #decoding }
 GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
 	"The reason of the first failure, in byte order, of the typed grammar of a terms (1), rebuild entry (10,
-	11) or index (15) payload over the bytes before the one-based position, or nil when the walk reaches no
+	11) or index (15 or 21) payload over the bytes before the one-based position, or nil when the walk reaches no
 	failure or stops at a code of a later registry version. The registry is that of the segment that holds
 	the frame and the reader is the registry version that the reader declares: an unknown code is judged by
 	P1 section 2.7 (see GtsV2UnknownContentCode class >> signalCode:segment:reader:introduced:). A failure of the content record stands as it
@@ -30,7 +30,7 @@ GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refuse
 	(type = 10 or: [ type = 11 ]) ifTrue: [ self checkEntriesContent: content type: type ].
 	grammar := self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; reader: reader; yourself.
 	type = 1 ifTrue: [ ^ grammar terms ].
-	type = 15 ifTrue: [ ^ grammar index ].
+	(#(15 21) includes: type) ifTrue: [ ^ grammar indexStructural: type = 21 ].
 	^ grammar entries
 ]
 
@@ -102,7 +102,7 @@ GtsV2PayloadGrammar >> code: last introduced: introduced [
 GtsV2PayloadGrammar >> frameType [
 	| version last |
 	version := registry min: reader.
-	last := version >= 3 ifTrue: [ 20 ] ifFalse: [ version = 2 ifTrue: [ 18 ] ifFalse: [ 16 ] ].
+	last := GtsV2UnknownContentCode lastFrameTypeFor: version.
 	^ self code: last introduced: [ :code | GtsV2UnknownContentCode frameTypeIntroduced: code ]
 ]
 
@@ -208,9 +208,9 @@ GtsV2PayloadGrammar >> entries [
 ]
 
 { #category : #walking }
-GtsV2PayloadGrammar >> index [
+GtsV2PayloadGrammar >> indexStructural: structural [
 	"An index payload (P5 section 4.1), without the claims it makes."
-	cursor requireArray: 6.
+	cursor requireArray: (structural ifTrue: [ 4 ] ifFalse: [ 6 ]).
 	self array: [
 		cursor requireArray: 2.
 		self frameType.
@@ -222,13 +222,14 @@ GtsV2PayloadGrammar >> index [
 			cursor requireArray: 4.
 			self frameType.
 			3 timesRepeat: [ cursor readHead: 0 ] ] ].
-	cursor requireArray: 4.
-	3 timesRepeat: [ cursor readHead: 0 ].
-	self array: [
-		cursor requireArray: 2.
-		2 timesRepeat: [ cursor readHead: 0 ] ].
+	structural ifFalse: [
+		cursor requireArray: 4.
+		3 timesRepeat: [ cursor readHead: 0 ].
+		self array: [
+			cursor requireArray: 2.
+			2 timesRepeat: [ cursor readHead: 0 ] ] ].
 	cursor readDigest.
-	cursor readOptionDo: [ cursor readDigest ].
+	structural ifFalse: [ cursor readOptionDo: [ cursor readDigest ] ].
 	self array: [
 		cursor requireArray: 3.
 		cursor readDigest.

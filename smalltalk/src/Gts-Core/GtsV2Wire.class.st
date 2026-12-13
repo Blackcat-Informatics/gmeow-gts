@@ -597,7 +597,8 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
 						frame := GtsV2FrameEnvelope read: field registry: registry reader: initialBudget registryVersion.
 						problem := frame problem.
 						framingFailure := problem notNil.
-						(problem = 'unregistered_value' and: [ registry > 1 and: [ registry <= initialBudget registryVersion ] ])
+						(problem notNil and: [ frame isStructuralIndex or: [
+							problem = 'unregistered_value' and: [ registry > 1 and: [ registry <= initialBudget registryVersion ] ] ] ])
 							ifTrue: [ framingFailure := (GtsV2FrameEnvelope read: field registry: registry) problem notNil ] ] ] ].
 	^ (GtsV2WireEvent kind: kind from: offset - 1 to: limit - 1 problem: problem)
 		opener: opener frame: frame;

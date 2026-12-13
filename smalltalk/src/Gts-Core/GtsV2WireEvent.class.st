@@ -184,7 +184,7 @@ GtsV2WireEvent >> checkPayloadWith: budget retainDecoded: retain [
 	raw := frame payload.
 	storedMatches := raw storedMatches.
 	payload := raw checkWith: budget retainDecoded: retain
-		nestingTyped: ((budget boundsNesting and: [ #(1 2 3 4 5 6 7 10 11 13 15) includes: self frameType ])
+		nestingTyped: ((budget boundsNesting and: [ self hasTypedPayload ])
 			ifTrue: [ [ :bytes :position | self typedFailureIn: bytes before: position reader: budget registryVersion ] ]).
 	payload typedFailure ifNotNil: [ :reason | problem ifNil: [ problem := reason ] ].
 	payload reason = 'codec_constraint' ifTrue: [
@@ -210,7 +210,7 @@ GtsV2WireEvent >> typedFailureIn: bytes before: position reader: reader [
 	one-based position decide, or nil when the grammar reaches that position first or the frame type has
 	no payload grammar here. An unknown code is judged by P1 section 2.7 against the segment's registry
 	version and the reader's."
-	(problem isNil and: [ #(1 2 3 4 5 6 7 10 11 13 15) includes: self frameType ]) ifFalse: [ ^ nil ].
+	(problem isNil and: [ self hasTypedPayload ]) ifFalse: [ ^ nil ].
 	^ [ [ self frameType = 6
 			ifTrue: [ GtsV2BindingRecords firstFailureIn: bytes refusedAt: position registry: self segmentRegistry reader: reader ]
 			ifFalse: [
@@ -332,4 +332,14 @@ GtsV2WireEvent >> initializeSignatureFrom: event [
 	detached := event detached.
 	effectiveIdentifier := event effectiveIdentifier.
 	^ self
+]
+
+{ #category : #testing }
+GtsV2WireEvent >> isIndex [
+	^ self frameType = 15 or: [ frame notNil and: [ frame isStructuralIndex ] ]
+]
+
+{ #category : #testing }
+GtsV2WireEvent >> hasTypedPayload [
+	^ self isIndex or: [ #(1 2 3 4 5 6 7 10 11 13) includes: self frameType ]
 ]
