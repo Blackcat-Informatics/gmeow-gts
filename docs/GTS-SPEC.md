@@ -43,6 +43,11 @@ over clear P4 units. [Substring selection](v2/P7.md#39b-unit-substring-selection
 can exclude a unit without reading its body again. It requires verified coverage,
 a trusted signature and a negative probe. Check matches across unit boundaries separately.
 
+Registry 3 also requires all six [source index families](v2/P5.md#47-source-indexes).
+Use [source selection](v2/P7.md#39c-source-occurrence-selection) to find
+candidate records in a fold. [Paged snapshot descriptors](v2/P10.md#87-paged-query-descriptors)
+cover the projected dataset under a separate capability claim.
+
 P7 records separate labelling and cryptographic credits in the eleven-field read capacity.
 Zero credit admits zero-cost work. A positive debit exceeding the remaining credit stops the
 read before the operation. A forward reader verifies a pending signature against the stored identifier and charges a second

@@ -24,6 +24,13 @@ Compare whole and forward checks, the occurrence, decision, index and signer, an
 the target-body bytes read during selection. Require a verified exclusion with zero
 such bytes. Compare exact scan offsets separately, including matches across joins.
 
+For registry 3 compare [source selection](v2/P7.md#39c-source-occurrence-selection)
+for every family, including signed omissions, residual postings and
+both encodings. Compare collection probes with individual decisions.
+For a [paged snapshot claim](v2/P10.md#87-paged-query-descriptors)
+identify the supported kinds and revisions and test withheld pages,
+shard mappings and equality with the unaccelerated solution bag.
+
 ## Select the inputs
 
 1. Identify the specification commit and retain the matching [manifest](../vectors/v2/SHA256SUMS).

@@ -67,6 +67,14 @@ il faut un résultat négatif, une couverture vérifiée et une signature de con
 sur le préfixe du même objet (P7 §3.9b). Vérifier séparément les correspondances
 qui franchissent les limites des unités. P8 interdit de dériver un index de données scellées.
 
+Les lecteurs du registre 3 prennent en charge les six familles de
+`source_index` (P5 §4.7), même si leur écriture est facultative.
+La sélection conserve les cas non résolus et exige une comparaison et
+une signature de confiance pour toute exclusion. Les recherches groupées
+préservent chaque décision individuelle (P7 §§3.9c et 3.9d). Les descripteurs
+paginés et les tables inverses de nœuds anonymes concernent la projection
+de l’instantané (P10 §§8.7 et 9).
+
 ## Parties normatives
 
 - [P1 — Modèle et format binaire](../../../v2/P1.md)

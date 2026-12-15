@@ -1577,3 +1577,28 @@ and gives `exclude` at that limit and `unknown` at 14. In the three-unit case
 each one-byte chunk excludes `yak` locally but the joined stream matches at zero.
 Check the [P5 claims](P5.md#46-unit-substring-indexes) independently of the
 [P7 plan](P7.md#39b-unit-substring-selection).
+
+## 23. Source and projected query evidence
+
+### FX-115 Source selection and collection scans
+
+Use the [P5 cases](../../vectors/v2/P5/INDEX.md). The two definitions
+of `urn:s` have ordinals 0 and 4. The outgoing probe on `urn:p` in
+the default graph keeps all four source rows at position 1. The
+duplicate collapses in the fold. The four consecutive ordinals use
+the bitmap `0f`. The term binding probe also retains the foreign
+leaf at position 5, ordinal 1, even for a term with no direct hit.
+Suppressing the annotation leaves its folded count of two.
+A valid signature on an omitted posting still gives reason 105.
+Compare the two naming commits with an earlier reader. For the batch
+`yak` twice in recipe order, every unit excludes an interior match
+and the joined starts are 0 and 3.
+
+### FX-116 Paged projections
+
+In the [P10 cases](../../vectors/v2/P10/INDEX.md) the token `yak`
+spans two leaves. Verify both subjects. The lexical forms `07` and
+`7` denote distinct integer terms. A numeric equality query retains
+the residual and returns both rows. The component containing ranks
+2 and 3 has a cycle and reaches 4. Rank 4 has no positive path back.
+A withheld deciding continuation leaves a required query incomplete.

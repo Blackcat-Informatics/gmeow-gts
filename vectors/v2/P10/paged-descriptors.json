@@ -1,0 +1,687 @@
+{
+  "name": "paged-descriptors",
+  "status": "derived from the text",
+  "section": "P10 §§7–9 and P7 §3.9c",
+  "note": "The binary is a standalone sequence of role 2 blocks for structural tests, with no manifest or authority. Independently derive the records from the supplied projection using one-based ranks. Logical queries assume certification and accelerator mode unless varied. Mutations operate on logical records with enclosing pins rebuilt and valid discovery. Missing leaf numbers are zero based. Compare object bags sorted. Fold cases use the same symbols across segments.",
+  "input_file": "paged-descriptors.bin",
+  "catalog_offset": 4582,
+  "projection": {
+    "dictionary": [
+      [
+        1,
+        "http://www.w3.org/2000/01/rdf-schema#label"
+      ],
+      [
+        1,
+        "urn:a"
+      ],
+      [
+        1,
+        "urn:b"
+      ],
+      [
+        1,
+        "urn:c"
+      ],
+      [
+        1,
+        "urn:p"
+      ],
+      [
+        1,
+        "urn:q"
+      ],
+      [
+        2,
+        "07",
+        1,
+        "http://www.w3.org/2001/XMLSchema#integer"
+      ],
+      [
+        2,
+        "7",
+        1,
+        "http://www.w3.org/2001/XMLSchema#integer"
+      ],
+      [
+        2,
+        "Yak",
+        1,
+        "http://www.w3.org/2001/XMLSchema#string"
+      ]
+    ],
+    "quads": [
+      [
+        2,
+        1,
+        9,
+        0
+      ],
+      [
+        2,
+        5,
+        3,
+        0
+      ],
+      [
+        2,
+        6,
+        8,
+        0
+      ],
+      [
+        3,
+        1,
+        9,
+        0
+      ],
+      [
+        3,
+        5,
+        2,
+        0
+      ],
+      [
+        3,
+        5,
+        4,
+        0
+      ],
+      [
+        3,
+        6,
+        7,
+        0
+      ]
+    ]
+  },
+  "descriptors": [
+    {
+      "kind": 1,
+      "revision": 2,
+      "parameters": [],
+      "records": [
+        [
+          "yak",
+          2,
+          "Yak"
+        ],
+        [
+          "yak",
+          3,
+          "Yak"
+        ]
+      ],
+      "root_offset": 403
+    },
+    {
+      "kind": 2,
+      "revision": 2,
+      "parameters": [],
+      "records": [
+        [
+          "07",
+          3
+        ],
+        [
+          "yak",
+          2
+        ],
+        [
+          "yak",
+          3
+        ]
+      ],
+      "root_offset": 1080
+    },
+    {
+      "kind": 3,
+      "revision": 2,
+      "parameters": [
+        0,
+        5,
+        2
+      ],
+      "records": [
+        [
+          1,
+          3,
+          2,
+          3
+        ],
+        [
+          2,
+          2,
+          1
+        ],
+        [
+          2,
+          3,
+          1
+        ],
+        [
+          3,
+          [
+            1,
+            5,
+            6
+          ],
+          2
+        ]
+      ],
+      "root_offset": 1895
+    },
+    {
+      "kind": 5,
+      "revision": 1,
+      "parameters": [
+        0,
+        5
+      ],
+      "records": [
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          2,
+          2
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          2,
+          4
+        ]
+      ],
+      "root_offset": 2831
+    },
+    {
+      "kind": 6,
+      "revision": 1,
+      "parameters": [
+        0,
+        6,
+        3
+      ],
+      "records": [
+        [
+          "0000000000000000000000000000000000",
+          3,
+          7
+        ],
+        [
+          "0300000000000000010000000000000007",
+          2,
+          8
+        ]
+      ],
+      "root_offset": 3457
+    },
+    {
+      "kind": 7,
+      "revision": 1,
+      "parameters": [
+        0,
+        5
+      ],
+      "records": [
+        [
+          1,
+          2,
+          2
+        ],
+        [
+          1,
+          3,
+          2
+        ],
+        [
+          1,
+          4,
+          4
+        ],
+        [
+          2,
+          2,
+          4
+        ],
+        [
+          3,
+          2
+        ]
+      ],
+      "root_offset": 4435
+    }
+  ],
+  "cases": [
+    {
+      "label": "token-split",
+      "input": {
+        "kind": 2,
+        "token": "yak"
+      },
+      "result": {
+        "subjects": [
+          2,
+          3
+        ],
+        "deciding_leaves": 2
+      }
+    },
+    {
+      "label": "withhold-last-required",
+      "input": {
+        "kind": 2,
+        "token": "yak",
+        "invocation": "required",
+        "requirement": "required",
+        "missing_leaf": 2
+      },
+      "result": {
+        "outcome": "incomplete",
+        "reason": "withheld"
+      }
+    },
+    {
+      "label": "withhold-advisory",
+      "input": {
+        "kind": 2,
+        "token": "yak",
+        "invocation": "accelerator",
+        "missing_leaf": 2
+      },
+      "result": {
+        "outcome": "core",
+        "finding": "withheld"
+      }
+    },
+    {
+      "label": "stale-audience",
+      "input": {
+        "kind": 1,
+        "changed_audience": true
+      },
+      "result": {
+        "outcome": "core",
+        "finding": "binding"
+      }
+    },
+    {
+      "label": "missing-pair",
+      "input": {
+        "kind": 1,
+        "omit_record": 0
+      },
+      "result": {
+        "certified": false,
+        "may_exclude": false
+      }
+    },
+    {
+      "label": "bad-fence",
+      "input": {
+        "kind": 2,
+        "replace_last_fence": [
+          "yak",
+          4
+        ]
+      },
+      "result": {
+        "outcome": "core",
+        "finding": "payload"
+      }
+    },
+    {
+      "label": "absent-object",
+      "input": {
+        "kind": 5,
+        "role": 2,
+        "rank": 6
+      },
+      "result": {
+        "outcome": "absent"
+      }
+    },
+    {
+      "label": "missing-incident-node",
+      "input": {
+        "kind": 7,
+        "edge": [
+          4,
+          2
+        ],
+        "positive_length": true
+      },
+      "result": {
+        "outcome": "absent"
+      }
+    },
+    {
+      "label": "cycle",
+      "input": {
+        "kind": 7,
+        "edge": [
+          2,
+          2
+        ],
+        "positive_length": true
+      },
+      "result": {
+        "candidate": true,
+        "verify_edges": true
+      }
+    },
+    {
+      "label": "zero-step",
+      "input": {
+        "kind": 7,
+        "edge": [
+          4,
+          4
+        ],
+        "positive_length": false
+      },
+      "result": {
+        "candidate": true
+      }
+    },
+    {
+      "label": "integer-alias",
+      "input": {
+        "kind": 6,
+        "integer_equal": 7
+      },
+      "result": {
+        "candidate_subjects": [
+          2,
+          3
+        ],
+        "matching_subjects": [
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "label": "estimate",
+      "input": {
+        "kind": 3,
+        "object": 4
+      },
+      "result": {
+        "can_prune": false
+      }
+    },
+    {
+      "label": "inverse-blank",
+      "input": {
+        "forward": [
+          [
+            0,
+            7
+          ],
+          [
+            1,
+            2
+          ]
+        ],
+        "global_lookup": 7
+      },
+      "result": {
+        "inverse": [
+          [
+            2,
+            1
+          ],
+          [
+            7,
+            0
+          ]
+        ],
+        "local_position": 0
+      }
+    },
+    {
+      "label": "false-transpose",
+      "input": {
+        "forward": [
+          [
+            0,
+            7
+          ],
+          [
+            1,
+            2
+          ]
+        ],
+        "inverse": [
+          [
+            2,
+            0
+          ],
+          [
+            7,
+            1
+          ]
+        ]
+      },
+      "result": {
+        "certified": false
+      }
+    },
+    {
+      "label": "join-across-shards",
+      "input": {
+        "left": [
+          [
+            1,
+            "p",
+            5
+          ]
+        ],
+        "right": [
+          [
+            8,
+            "q",
+            7
+          ]
+        ],
+        "member_local_to_global": [
+          [
+            [
+              1,
+              4
+            ]
+          ],
+          [
+            [
+              8,
+              4
+            ]
+          ]
+        ],
+        "shared_slot": 0
+      },
+      "result": {
+        "global_subjects": [
+          4
+        ]
+      }
+    },
+    {
+      "label": "batch-duplicates",
+      "input": {
+        "drivers": [
+          2,
+          2
+        ],
+        "predicate": 5
+      },
+      "result": {
+        "objects": [
+          3,
+          3
+        ],
+        "count": 2
+      }
+    },
+    {
+      "label": "unbound-driver",
+      "input": {
+        "drivers": [
+          2,
+          null
+        ],
+        "predicate": 5
+      },
+      "result": {
+        "objects": [
+          2,
+          3,
+          3,
+          4
+        ],
+        "count": 4
+      }
+    },
+    {
+      "label": "withheld-negation",
+      "input": {
+        "drivers": [
+          2,
+          3
+        ],
+        "not_exists_predicate": 5,
+        "withheld_subject": 3
+      },
+      "result": {
+        "outcome": "incomplete",
+        "kept": [],
+        "undecided": [
+          3
+        ]
+      }
+    },
+    {
+      "label": "star-across-segments",
+      "input": {
+        "segments": [
+          [
+            [
+              2,
+              5,
+              3,
+              0
+            ]
+          ],
+          [
+            [
+              2,
+              6,
+              8,
+              0
+            ]
+          ]
+        ],
+        "predicates": [
+          5,
+          6
+        ]
+      },
+      "result": {
+        "subjects": [
+          2
+        ]
+      }
+    },
+    {
+      "label": "later-suppression",
+      "input": {
+        "segments": [
+          [
+            [
+              2,
+              5,
+              3,
+              0
+            ]
+          ],
+          [
+            [
+              2,
+              6,
+              8,
+              0
+            ]
+          ]
+        ],
+        "hide_quad": [
+          2,
+          6,
+          8,
+          0
+        ],
+        "predicates": [
+          5,
+          6
+        ]
+      },
+      "result": {
+        "visible_subjects": [],
+        "whole_subjects": [
+          2
+        ]
+      }
+    },
+    {
+      "label": "equivalent-projections",
+      "input": {
+        "annotation_counts": [
+          2,
+          3
+        ],
+        "same_quad": true,
+        "distinct_referents": true
+      },
+      "result": {
+        "equal_projection": true,
+        "equal_fold": false
+      }
+    },
+    {
+      "label": "coalesced-carrier",
+      "input": {
+        "annotation": [
+          2,
+          1,
+          9,
+          0
+        ],
+        "quad": [
+          2,
+          1,
+          9,
+          0
+        ],
+        "hide_annotation": true
+      },
+      "result": {
+        "visible_quads": [
+          [
+            2,
+            1,
+            9,
+            0
+          ]
+        ]
+      }
+    }
+  ]
+}

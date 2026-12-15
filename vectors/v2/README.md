@@ -110,12 +110,16 @@ A case states every further input of its read or judgement:
   that reads a file, a value that the case states and no record holds, in plain values under keys that name it.
   `capacities_read`: the capacities of further reads of the input that the `result` of the case describes, the case's own
   `capacity` among them.
-- For `payload-reference`, `segment-summary` and `string-index`, compare only the named fields of `result`
+- For `payload-reference`, `segment-summary`, `source-index` and `string-index`, compare only the named fields of `result`
   as plain values for the designated frame. Digests and byte strings are hexadecimal.
   When `capacities_read` pairs whole and forward access, every stated field must agree
   under both capacities. End the stream at the last input byte.
   `selection` supplies the sparse test applied to evidence from the indicated read.
   Its `plan` uses the option tags of P2. A frame-local finding omits unrelated findings.
+- For `P5/source-index` apply each `test` to the indicated index item with the stated
+  limits. Compare the plans and the fields named by the case. Use both accesses.
+  For `P5/collection-search` use the stated stream order and an output limit of 65,536 bytes unless specified. A repeated occurrence
+  contributes every time it appears. Compare logical byte offsets after exact checks.
 - In `P5/string-index`, apply each literal and probe limit in `plans` to the target tuple
   in its `plan`. Compare the selection decision and bytes read before any exact scan.
   For `scan_offsets` compare exhaustive matches in query order. For `stream_order`
@@ -162,7 +166,7 @@ Inputs that are not in this directory. The inputs listed in `ABSENT.md` are reco
 expected results, and a case whose input is a prefix or an edit of such a file states it by `input_cut` or `input_edit`. A
 reader of this corpus checks those cases only with the release archive that `ABSENT.md` names.
 
-Values computed a second time. The `string-index` cases give specification-derived
+Values computed a second time. The `string-index`, `collection-search`, `source-index` and P10 paged cases give specification-derived
 expectations for cross-engine comparison. For the other entries a reader independent of
 the program that wrote them checked the values against the text. These values were also computed a second time from the text, with library primitives and code written from the text and
 not with that program, and agree with the recorded values:

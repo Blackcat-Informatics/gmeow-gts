@@ -39,6 +39,15 @@ implement [P7 §3.9b](../docs/v2/P7.md#39b-unit-substring-selection). Exclusion 
 negative probe, verified coverage and an authenticated prefix on the same object.
 A filter discloses guesses about clear bytes. P8 forbids deriving it from sealed data.
 
+Registry 3 assigns `source_index` (frame 26 and reason 105), families
+1 through 6 and posting revision 1. [P5 §4.7](../docs/v2/P5.md#47-source-indexes)
+defines deterministic source occurrence lists. Writers may omit them.
+Readers implement all six and [P7 §§3.9c–d](../docs/v2/P7.md#39c-source-occurrence-selection).
+Prefix signatures and comparison are both necessary for exclusion.
+P8 restricts disclosure of selectors, frequencies and positions.
+[P10 §8.7](../docs/v2/P10.md#87-paged-query-descriptors) and §9 assign
+paged descriptors and inverse maps locally to the snapshot format.
+
 [P12](../docs/v2/P12.md) defines the transparent `state_page` (23) and ordinary
 `executable` (24) in registry version 3. Both are noncritical. Fixed-size
 updates alternate decision slots and select a copy per logical page.

@@ -49,6 +49,8 @@ TypeScript, Kotlin and Smalltalk. Check findings, plans and fetched bytes agains
 exhaustive scans, including the successful zero-body exclusion and cross-unit joins.
 Before freezing the scheme run the [filter comparison](GIP-query-acceleration.md#filter-comparison-before-publication).
 Report the break-even query count against omission and the results for
-short hexadecimal literals. The [collection and join experiments](GIP-query-acceleration.md#searching-many-occurrences)
-preserve the individual occurrence decisions. Applications choose page
+short hexadecimal literals. [P7 §3.9d](../v2/P7.md#39d-collection-and-boundary-selection)
+requires ordered batch decisions equivalent to individual probes. Test
+the [collection and join alternatives](GIP-query-acceleration.md#searching-many-occurrences)
+against this interface. It adds no storage tag. Applications choose page
 sizes and storage policy.

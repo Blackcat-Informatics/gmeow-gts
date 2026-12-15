@@ -696,6 +696,18 @@ current user store and its independently witnessed head unchanged. A failed cand
 leaves the previous table and user store in place. For a release that also migrates
 a writable file see the [draft checkpoint and handoff case](../proposals/GIP-working-state-handoff.md).
 
+### Searching attachments from graph patterns
+
+Select a named state and audience. Use [source postings](P7.md#39c-source-occurrence-selection)
+to find annotation rows, then join by reifier to the target triple.
+Follow a selected term's binding to its qualified blob name. Check
+suppression of the term, binding and declaration independently. Resolve
+the authorized recipe in logical order and use [collection selection](P7.md#39d-collection-and-boundary-selection).
+Confirm candidates and check joins. A match shared by two solution
+mappings contributes to each. When starting from a snapshot, obtain
+the certified source correspondence first. Its projection alone cannot
+identify the attachment.
+
 ## 6. Transport
 
 ### 6.1 Streaming and interrupted writes

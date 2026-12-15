@@ -31,6 +31,7 @@ frames:
   - [3, 23, state_page, false, true]
   - [3, 24, executable, false, false]
   - [3, 25, string_index, false, false]
+  - [3, 26, source_index, false, false]
 # Source productions with inline comments removed. Resolve referenced types in the named part.
 grammar:
   - source: P1

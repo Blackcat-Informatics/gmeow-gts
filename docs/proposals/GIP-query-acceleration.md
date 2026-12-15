@@ -3,11 +3,13 @@
 
 # Qualifying substring, fold and snapshot query accelerators
 
-**Decision status** — `draft` evaluation plan for generation 2. The
-[substring proposal](GIP-string-index.md) calls for the filter comparison
-below before registry 3 closes. The other experiments are independent of
-publication. This plan changes no grammar, assignment, fold, reader claim,
-package interface, profile or corpus expectation. No migration is needed.
+**Decision status** — `proposed` for generation 2. The core additions
+are [unit indexes](GIP-string-index.md), [collection and boundary selection](../v2/P7.md#39d-collection-and-boundary-selection)
+and [source postings](GIP-source-index.md). The
+[paged snapshot proposal](GIP-snapshot-descriptors.md) covers projection
+descriptors. The filter comparison qualifies candidate schemes before
+publication. Only P2 assigns wire codes. The measurements below impose
+no choice of evaluator, writer policy or package interface.
 
 ## Query and evidence
 
@@ -50,8 +52,11 @@ boundaries, storage, trust inputs and query order fixed for paired runs.
   (11, 7 and 3 choices respectively) using the same rank and tie rule.
   Probe only complete windows. A match copies each such window exactly.
 - Compare [sparse grams](https://github.blog/engineering/architecture-optimization/the-technology-behind-githubs-new-code-search/).
-  Specify the selection rule and its context bounds. Probe a key only if
-  its selection is guaranteed for every embedding of the literal, including
+  For the sparse control keep trigrams and include the centre six-byte
+  gram of each complete eight-byte window if its P5 rank and key
+  pair is at most both neighbours. Use exactly the same test inside
+  the query. Each winner depends only on those eight bytes. Probe
+  a key only if its selection is guaranteed for every embedding of the literal, including
   at either end of a unit. Test ties, runs and adversarial surrounding bytes.
 - For short hexadecimal searches try two bitmaps of 65,536 bits per unit.
   Insert every lowercase ASCII hexadecimal four-gram into the bitmap for
@@ -64,7 +69,7 @@ boundaries, storage, trust inputs and query order fixed for paired runs.
 - Evaluate a writer choosing by measured key density, encoded size and
   expected query mix, including omission. Train on separate units and
   freeze the rule before testing. Charge the work of discarded builds.
-  Registry 3's proposed scheme permits only its specified key rule. Never
+  Registry 3 permits only its assigned key rule. Never
   encode an alternative under `binary_fuse16_w11`.
 
 For every alternative prove that a match wholly inside a unit survives.
@@ -154,73 +159,18 @@ literals or missing cache coverage use [P4 §1.1](../v2/P4.md#11-unit-occurrence
 streaming over the necessary bytes. Unchecked joins leave coverage
 incomplete. Keep P7's unit decisions unchanged even for short literals.
 
-## Candidate frames for queries over the fold
+## Source index comparison
 
-Evaluate one optional, ordinary, noncritical `source_index` frame with a
-family and revision per instance. These names are experimental. No code
-is reserved. Compare separate instances with a private index built on the
-first full read. The first question is how many *source frames* a reader
-can avoid fetching again. A row ordinal in a compressed delta column does
-not by itself allow a byte seek.
+For each [source family](../v2/P5.md#47-source-indexes) compare
+a private index built at first read with the embedded postings.
+Measure avoided frame reads separately from avoided row comparisons.
+A row ordinal in a compressed delta column need not allow a byte seek.
 
-The [P5 graph directory](../v2/P5.md#41-the-index-frame) locates graph runs.
-The [segment summary](GIP-segment-summary-frame.md) tests whole top-level
-terms and a restricted range of inline values. Neither distinguishes the
-role of a term in a triple target, locates a typed binding or determines
-which suppression entries to inspect. Test these families in priority order.
-
-| Family | Index keys and targets | Work a verified negative can save |
-| --- | --- | --- |
-| Binding | Term to binding entries and tagged blob, frame or state referent back to entries. Separately map a qualified blob name to declaration positions and pack members. | Skip unrelated bindings and declarations for a selected subject or a reverse lookup from a byte hit. |
-| Statement | Graph and reifier, target triple, or target component and role to reifier rows. Annotation predicate and object to annotation rows. | Skip frames that cannot contain the requested statement or annotation. Intersect components on the same row before joining by reifier. |
-| Suppression | Kind and exact selector to suppression entries. Include keys for graph, reifier, blob, binding, line and term selectors. | Skip unrelated suppression entries when checking a candidate. Probe every applicable kind and every nested term occurrence under P3 §9.2. |
-| Role and adjacency | Graph, predicate and subject to outgoing rows, and graph, predicate and object to incoming rows. Distinguish physical line kinds and the default graph. | Skip unrelated frames for star joins, reverse lookups and single path steps. Include every source kind that can produce the requested projected predicate. |
-| Term dictionary | Term identity to **all** matching definitions, including aliases. For triple definitions also map component and role to parent definitions. | Avoid repeated dictionary searches and find nested targets by walking parent links. A dictionary hit alone says nothing about row use. |
-| Typed value | Typed kind and ordered value to P3 VALUES pairs and their source definitions. Link terms to row occurrences separately. | Narrow exact typed probes beyond the inline quad summary. Keep lexical-only literals eligible for SPARQL filters even when there is no VALUES pair. |
-
-Use a shared coverage and verification rule for the comparison.
-
-- Bind one family and key rule to a half-open interval of earlier ordinary
-  positions in the same segment. Record source frame position and, where
-  applicable, zero-based row, entry or member ordinal. Compare frame
-  bitmaps with sorted, delta-coded ordinal lists. Test tight and sparse
-  intervals. Do not alter either closing index.
-- Derive postings from clear source occurrences before fold reduction.
-  Compare exact postings with every covered occurrence. For probabilistic
-  block filters test every required key. Preserve term aliases, graph
-  scope and blank identity. Bound nested work by visiting shared term
-  definitions once. Reject cycles, out-of-range targets and oversized
-  postings before following them. Limit total postings, decoded bytes,
-  nesting and work across all families. Use disjoint intervals per family.
-- Keep cross-segment references as source locators. Where resolution can
-  depend on another segment or an append, retain an explicit list of
-  entries for separate checking or leave the interval unverified. Always
-  include that list in candidate work. A missing key with incomplete
-  coverage cannot exclude anything outside the verified subset.
-- For exclusion require a successful comparison and the authenticated
-  prefix, trust, immutable extent and retained read conditions of
-  [P7 §3.9a](../v2/P7.md#39a-sparse-selection-by-attested-summary).
-  A signature alone cannot validate a posting. Scan uncovered intervals
-  and recheck candidates against original rows. No index can bypass the
-  original fold, certify a visible row, or turn withheld data into absence.
-  Preserve P3 §9.4 visibility and unauthenticated suppression counts.
-  Never derive public entries from sealed data.
-- Test older readers with the index before and after a naming commit.
-  [P2-58](../v2/P2.md) allows folding to continue past an unknown
-  noncritical frame, but an opaque ordinary frame in a run can make a
-  later named state unavailable under P3 §7.2. Measure placing the index
-  after the selected commit and check subsequent commits too. Include
-  the frame in ordinary chain and signature costs. Compare with a private
-  cache when preserving existing named states is essential.
-
-For example, split a subject's `:p` and `:q` statements across two segments.
-Neither segment contains the whole star. Intersecting the **frame IDs**
-of the two postings would lose the answer. Translate subject keys to a common identity,
-union them across the selected run per predicate, then intersect the
-two domains and verify the rows. Repeat with a later
-suppression of one row. Such a query tests both the acceleration and
-the limit of an interval claim. Keep whole-star statistics, visibility
-masks and transitive closure bound to a complete selected view.
+Split a subject's `:p` and `:q` statements across two segments. Neither
+segment contains the whole star. Intersecting their frame identifiers
+loses the result. Apply [P7 §3.9c](../v2/P7.md#39c-source-occurrence-selection)
+and repeat after suppressing one row. Check commits before and after
+the index with an earlier reader.
 
 ## SPARQL over data and the fold
 
@@ -243,7 +193,7 @@ direct lookup with scanning all statements for each of these probes.
 | Annotation predicate or object | Matching reifiers and their annotation lines | Preserve the folded count and the P3 width outcome. A projected quad carries no count. |
 | Suppression entry or affected term | Affected lines, bindings and declarations, including nested occurrences | Apply each P3 §9.2 rule to its own kind. Keep unmatched entries. |
 
-Compare the [source index families](#candidate-frames-for-queries-over-the-fold)
+Compare the [source index families](#source-index-comparison)
 with local postings. Test every bound component mask against fewer orders
 plus residual tests.
 Measure an annotation-first join back to a triple target and then a blob,
@@ -300,13 +250,21 @@ the graph on each row. Measure storage and read cost for each order.
 [P5 §4.5](../v2/P5.md#45-segment-summaries) covers clear row occurrences
 before folding. Its range kinds alone cannot decide a SPARQL comparison.
 Keep RDF term identity separate from value ordering. Retain every case
-outside a proven comparison domain for the original evaluator. A paged
-posting format needs its own revision. A path shortcut for one predicate
+outside a proven comparison domain for the original evaluator. Apply P10 §8.7 to paged postings. A path shortcut for one predicate
 does not decide an arbitrary path expression. Preserve the distinct
 endpoint semantics of reachability and the bag semantics of sequence
 and alternative evaluation.
 
 ## Qualification and adoption
+
+For the adaptive comparison, discard options exceeding the declared
+per-unit storage or construction budget. For each remaining choice
+estimate total elapsed time as build plus verification plus expected
+query count times mean query time on training data of the same class.
+Include omission with its actual scan cost. Choose the least estimate,
+then fewer encoded bytes, then omission, trigrams, the widest window
+first, sparse grams and finally positional maps. Freeze class boundaries,
+budgets and workload weights before the held-out comparison.
 
 Use paired runs with accelerators disabled and enabled. Publish input
 digests, query lists, seeds, versions, hardware, cache state, capacity,
