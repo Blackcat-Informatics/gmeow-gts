@@ -38,6 +38,11 @@ readers. For RDF interoperability, P3 §10a defines the projection, the informat
 it in an RDF syntax. Report a discrepancy with the document version or commit, the part and requirement or section, and,
 where possible, the smallest input and the two outcomes. [GTS issue tracker](https://github.com/Blackcat-Informatics/gmeow-gts/issues)
 
+Registry 3 readers discover and verify optional [string indexes](v2/P5.md#46-unit-substring-indexes)
+over clear P4 units. [Substring selection](v2/P7.md#39b-unit-substring-selection)
+can exclude a unit without reading its body again. It requires verified coverage,
+a trusted signature and a negative probe. Check matches across unit boundaries separately.
+
 P7 records separate labelling and cryptographic credits in the eleven-field read capacity.
 Zero credit admits zero-cost work. A positive debit exceeding the remaining credit stops the
 read before the operation. A forward reader verifies a pending signature against the stored identifier and charges a second

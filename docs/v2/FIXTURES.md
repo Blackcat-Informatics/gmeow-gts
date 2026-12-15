@@ -1556,3 +1556,24 @@ Check the old head, frozen image, manifest, explicit field mapping and both new 
 The candidate retains the signed record and private draft. A fresh instance passes
 only the clone control. Compare the P12 outcomes and charged work for each mutation.
 This proposed application case adds no reader or operation claim.
+
+## 22. Unit substring selection
+
+### FX-114 Verified negatives and necessary scans
+
+Read [the string index cases](../../vectors/v2/P5/INDEX.md) under both stated
+accesses. For `kayak` use seed 0, L = 4, C = 1. The twelve slots are zero except
+F[1] = `0xca80`, F[3] = `0x47f0` and F[9] = `0xd67d`. For a verified attested
+filter with the supplied trusted signature, `yak` gives `possible` and matches at
+byte 2. The bytes `00 c6 e3` also give `possible` and have no match. The query
+`yam` gives `exclude` with zero target-body bytes fetched. Removing trust changes
+that decision to `unknown`. Recompression preserves the identifier and invalidates
+evidence for the old bytes.
+
+For `0123456789abcdef` the selected six-byte gram is `89abcd`. The source
+`0123456789abcde~def` has all the trigrams but lacks that selected key in
+its filter. The 15-byte prefix matches. The full literal needs 15 probes
+and gives `exclude` at that limit and `unknown` at 14. In the three-unit case
+each one-byte chunk excludes `yak` locally but the joined stream matches at zero.
+Check the [P5 claims](P5.md#46-unit-substring-indexes) independently of the
+[P7 plan](P7.md#39b-unit-substring-selection).

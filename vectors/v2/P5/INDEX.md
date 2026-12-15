@@ -106,5 +106,6 @@
 | `structural-index-statistics-malformed` | built and matches | a structural index payload that carries a statistics field is malformed |
 | `structural-index-unread-by-version-2` | built and matches | a version 3 file read by a reader of registry version 2, which does not hold frame type 21: the frame is an unknown type and an uncommitted tail for it |
 | `segment-summary` | derived from the text | Range and filter comparison, hostile parameters and attested selection under P5 §4.5 |
+| [`string-index`](string-index.json) sha256:29a376bffd5e0313a8fd712baebec1afd73db59ffaa7f241f5cbb4cc4021befb | derived from the text | P5 §4.6 unit keys, occurrence checks and P7 §3.9b plans with exact scans and joins |
 
 Of 104 entries, 96 are built and match and 8 are derived from the text.

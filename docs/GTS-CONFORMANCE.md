@@ -19,6 +19,11 @@ under P7 §5.2. Keep P12 assertions separate by operation under P7 §5.3 and
 [P12 §8](v2/P12.md#8-claims). For example, a verifier can check an observation without
 executing its program. Include independent results from two implementations for P12 claims.
 
+For registry version 3 include [unit substring selection](v2/P7.md#39b-unit-substring-selection).
+Compare whole and forward checks, the occurrence, decision, index and signer, and
+the target-body bytes read during selection. Require a verified exclusion with zero
+such bytes. Compare exact scan offsets separately, including matches across joins.
+
 ## Select the inputs
 
 1. Identify the specification commit and retain the matching [manifest](../vectors/v2/SHA256SUMS).

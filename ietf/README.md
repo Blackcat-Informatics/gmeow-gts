@@ -32,6 +32,13 @@ identifier chain only with the same opener. A summary can exclude a range only a
 and authentication under [P7 §3.9a](../docs/v2/P7.md). Graph and unit requests remain the only
 core range targets. [P2](../docs/v2/P2.md) assigns no dictionary codec.
 
+Registry 3 assigns `string_index` (frame 25), `binary_fuse16_w11` (scheme 1)
+and `string_index` (reason 104). [P5 §4.6](../docs/v2/P5.md#46-unit-substring-indexes)
+defines the portable filter. Writers may omit it. Readers verify all source keys and
+implement [P7 §3.9b](../docs/v2/P7.md#39b-unit-substring-selection). Exclusion needs a
+negative probe, verified coverage and an authenticated prefix on the same object.
+A filter discloses guesses about clear bytes. P8 forbids deriving it from sealed data.
+
 [P12](../docs/v2/P12.md) defines the transparent `state_page` (23) and ordinary
 `executable` (24) in registry version 3. Both are noncritical. Fixed-size
 updates alternate decision slots and select a copy per logical page.

@@ -61,6 +61,12 @@ L’[exemple multisite](../../../v2/GUIDE-applications.md#511-two-sites-and-two-
 sépare les autorisations de chaque origine. La [proposition de transfert](../../../proposals/GIP-working-state-handoff.md)
 vérifie la continuité entre deux fichiers de travail à partir d’un point de contrôle indépendant.
 
+Tout lecteur de la version 3 du registre doit repérer, vérifier et interroger les index
+facultatifs `string_index` (P5 §4.6). Pour écarter une unité en clair sans la relire,
+il faut un résultat négatif, une couverture vérifiée et une signature de confiance
+sur le préfixe du même objet (P7 §3.9b). Vérifier séparément les correspondances
+qui franchissent les limites des unités. P8 interdit de dériver un index de données scellées.
+
 ## Parties normatives
 
 - [P1 — Modèle et format binaire](../../../v2/P1.md)
