@@ -10,8 +10,10 @@ conformance claims in document version 2.0 under [governance](../GTS-GOVERNANCE.
 
 Publish exactly the [P2 §9b assignments](../v2/P2.md#9b-registry-version-3) and
 their §9a log with generation 2, including the [unit substring index](GIP-string-index.md).
-Complete its review and qualification before publication. Preserve all earlier
-codes, labels and meanings. Defer any further core allocation, withdrawal or retirement to the next
+Complete the substring review and [filter comparison](GIP-query-acceleration.md#filter-comparison-before-publication)
+before publication. The [fold and snapshot experiments](GIP-query-acceleration.md#sparql-over-data-and-the-fold)
+are independent of closure. Preserve all earlier codes, labels and meanings.
+Defer any further core allocation, withdrawal or retirement to the next
 registry version. Apply [P7 §5](../v2/P7.md#5-conformance) in full to version 3.
 Snapshot evidence and working state operations remain separate claims. Continuing
 to collect additions in the same version would leave no stable target for these

@@ -47,8 +47,8 @@ source can be decrypted. Withhold exclusion whenever the evidence is insufficien
 Compare the [shared cases](../../vectors/v2/P5/INDEX.md) across Rust, Python, Go,
 TypeScript, Kotlin and Smalltalk. Check findings, plans and fetched bytes against
 exhaustive scans, including the successful zero-body exclusion and cross-unit joins.
-Before freezing the scheme measure index bytes, construction and verification costs
-and candidate bytes on several text corpora. Compare trigram-only filters and denser
-windows on common and rare literals, including short hexadecimal searches, at fixed
-unit boundaries and storage settings. Report omitted builds and false positives.
-Applications choose page sizes and storage policy.
+Before freezing the scheme run the [filter comparison](GIP-query-acceleration.md#filter-comparison-before-publication).
+Report the break-even query count against omission and the results for
+short hexadecimal literals. The [collection and join experiments](GIP-query-acceleration.md#searching-many-occurrences)
+preserve the individual occurrence decisions. Applications choose page
+sizes and storage policy.
