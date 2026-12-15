@@ -10,8 +10,8 @@ comparison another implementation can repeat. A passing sample describes only th
 
 Record the six fields of [P7 §5](v2/P7.md#5-conformance) in order. Include the reader
 generation choice, highest registry implemented in full, ordered profile checks, complete
-capacity, canonical writing claim and reference encoder availability. Record the exact
-revision while registry 3 is open. A registry claim includes all earlier assignments and all
+capacity, canonical writing claim and reference encoder availability. Choose a closed registry
+version (1, 2 or 3) under [P2 §9](v2/P2.md#9-registry-version-2-and-profiles). A registry claim includes all earlier assignments and all
 three accesses. A lower declared capacity changes where a reader refuses work.
 
 Report projection, committed publication, derivation, query evidence and freshness separately

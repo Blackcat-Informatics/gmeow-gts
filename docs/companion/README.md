@@ -29,7 +29,7 @@ You can check the answers before choosing an implementation.
 ## Which edition am I reading?
 
 Use the [specification](../GTS-SPEC.md), [corpus](../../vectors/v2/README.md) and this companion
-from one checkout. The document version is 2.0. Registry 3 is open for review.
+from one checkout. The document version is 2.0. Registry versions 1 through 3 are closed.
 Record the exact commit and the digest of the corpus manifest for reproducible comparisons.
 A released library may predate the features described here.
 

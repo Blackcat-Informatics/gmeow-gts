@@ -11,6 +11,7 @@ The format defines a projection of the fold into quads and empty named graphs, a
 
 **Status:** In review. [Implementer Draft 1](https://github.com/Blackcat-Informatics/gmeow-gts/releases/tag/spec-v2-draft-1)
 identifies the published review snapshot. Cite a commit when reviewing revisions to that snapshot.
+The [registry closure proposal](proposals/GIP-registry-closure.md) covers the version 3 claim.
 Publication of this text invites independent implementations. Changes follow the [GTS proposal process](./GTS-GOVERNANCE.md).
 
 For a guided first read, open [GTS in 15 minutes](companion/start.md) or the
@@ -23,6 +24,9 @@ see [what changes in v2](../DIFFERENCES_IN_v2.md).
 
 A forward reader skips the recovery scan when deciding a complete lost item requires more than one kept-prefix length
 of subsequent input. This bounds the bytes needed for replay. A whole reader can reread the file. [P1 §6.7](v2/P1.md) · [P7 §3.8](v2/P7.md)
+
+[P2 §9](v2/P2.md#9-registry-version-2-and-profiles) closes registry versions 1 through 3 for generation 2.
+A version 3 claim covers all three versions under [P7 §5](v2/P7.md#5-conformance).
 
 Registry version 3 adds [same-segment payload references](v2/P1.md#31a-same-segment-payload-references)
 and [segment summaries](v2/P5.md#45-segment-summaries). References preserve identity under a fixed opener.
@@ -88,6 +92,10 @@ fold outside them has no distribution file and is carried as a core file. The pr
 signed every commit; it does not show which key signed when the commit was written.
 
 ## Informative documents
+
+The [multi-site example](v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
+maps one admitted release to isolated origins. The [draft handoff case](proposals/GIP-working-state-handoff.md)
+checks two working files against an independent source head.
 
 The twenty documents define the format, registries, worked examples and claims.
 The companion and the guides below explain their use. The normative documents govern any discrepancy.

@@ -10,6 +10,9 @@
 
 GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auquel on peut ajouter de nouvelles données. La version 2.0 est publiée pour examen et mise en œuvre. Les textes normatifs sont en anglais.
 
+[P2 §9](../../../v2/P2.md) clôt les versions 1 à 3 du registre. La conformité à la version 3 englobe les trois
+versions (P7 §5). En l’absence de norme X-Wing définitive à la clôture, aucune comparaison ne s’applique.
+
 La version `2` du registre est volontairement prospective. Sa suite X-Wing fixe exactement la révision préstandard
 `draft-connolly-cfrg-xwing-kem-11`; ce choix ne signifie pas que le processus de normalisation externe est terminé. P2 définit
 la comparaison à effectuer lors de la publication d'une spécification X-Wing finale et préserve le sens exact des fichiers
@@ -53,6 +56,10 @@ vérifiées. Les fichiers imbriqués partagent sept budgets cumulés. La lecture
 ordinaire vérifie la structure du certificat. Une opération distincte vérifie
 les preuves. Si l’annulation d’un échange reste incertaine, l’extraction
 conserve les deux arborescences et signale un résultat indéterminé.
+
+L’[exemple multisite](../../../v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
+sépare les autorisations de chaque origine. La [proposition de transfert](../../../proposals/GIP-working-state-handoff.md)
+vérifie la continuité entre deux fichiers de travail à partir d’un point de contrôle indépendant.
 
 ## Parties normatives
 

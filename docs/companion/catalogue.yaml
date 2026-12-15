@@ -3,7 +3,7 @@
 ---
 # Informative selections. Resolve inputs against vectors/v2 at this document's commit.
 document_version: "2.0"
-registry_status: "3 open"
+registry_status: "3 closed"
 frame_columns: [introduced_in, code, label, critical, transparent]
 frames:
   - [1, 1, terms, true, false]

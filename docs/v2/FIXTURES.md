@@ -1538,3 +1538,21 @@ other side. The second shows that the rule refuses no more than it says.
   cryptographically valid and trusted but its checkpoint differs.
 - Rule: `P7`, "Secure acceptance of an authenticated checkpoint".
 - Corpus: `P7/secure-acceptance` is the case.
+
+### FX-112 Multi-site release
+
+Use the [site manifests and byte table](GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
+with the [external grants and controls](GUIDE-applications.md#75-mount-admission-and-output).
+Compare the two readers’ selected state and entry pins, including the editor update.
+Only the six authorized routes deliver bytes. Missing and hidden bindings give distinct
+application diagnostics. Keep profile findings and application decisions separate.
+This is a worked application fixture under P3, P4, PF-files and P7-42.
+
+### FX-113 Checkpoint and handoff
+
+Use the [draft pair and controls](../proposals/GIP-working-state-handoff.md#worked-pair)
+with the signed observation from the [P12 suite](../../vectors/v2/P12/INDEX.md).
+Check the old head, frozen image, manifest, explicit field mapping and both new banks.
+The candidate retains the signed record and private draft. A fresh instance passes
+only the clone control. Compare the P12 outcomes and charged work for each mutation.
+This proposed application case adds no reader or operation claim.

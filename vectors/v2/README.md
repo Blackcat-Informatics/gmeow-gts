@@ -2,6 +2,10 @@
 
 This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPEC.md).
 
+The corpus uses the closed registry versions 1, 2 and 3 of [P2 §9](../../docs/v2/P2.md).
+Use each case’s declared reader version, even when the segment declares another version.
+Closure changes no input bytes or expected reader results.
+
 ## What it holds
 
 One directory for each part that has vectors (`P1` to `P12`) and one for each of the seven profile documents. The vectors of the

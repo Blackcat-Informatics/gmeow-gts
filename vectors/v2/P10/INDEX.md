@@ -3,7 +3,7 @@
 
 # Queryable snapshots
 
-The public suites exercise the open registry 3 revision of [P10](../../../docs/v2/P10.md).
+The public suites exercise the registry version 3 assignments of [P10](../../../docs/v2/P10.md).
 Resolve an input filename relative to its suite unless its case specifies another base.
 For a range operation, compare the selected identity, physical reads, verified blocks, rows and outcome under the recorded limits.
 

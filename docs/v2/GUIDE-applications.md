@@ -98,6 +98,23 @@ earlier file as a blob. A compacted release is selected by its own commit.
 The audience for which an acceptance holds is part of the acceptance. A public recipient accepts a selected state that the
 public can read in full, not "the file". Section 4.2 says which states a reader without keys can name.
 
+### 3.5 Selecting a site or browser application
+
+For the multi-site example in §5.11 the host admits a tuple of release IRI, effective P5 commit
+identifier, exact file checkpoint, publisher key and intended audience independently of the file.
+Check the checkpoint, the publisher's P6 coverage and the selected commit's validity before using
+its [P3 state](P3.md#72-graph-states). Require the manifest and all dependencies in that state.
+A later binding, an equal path in another release or a matching digest in an unrelated run cannot
+supply a missing role.
+
+Each manifest row names one logical origin, a directory entry IRI, an entry point IRI, a client
+descriptor IRI, requested privileges and a finite list of file IRIs with media types and pins.
+The descriptor has its own pin. Resolve each file and descriptor through exactly one visible P3
+`blob` binding. Match the algorithm and digest, require COMPLETE bytes from [P4](P4.md), then
+check their length and recompute the name over the entire decoded object. Compare the media
+type, descriptor and requested privileges with the admitted row. Authority to serve comes from
+the independent table in §7.5. An archived request cannot add an origin or a privilege.
+
 ## 4. Selective disclosure with sealed frames
 
 ### 4.1 The audience layout
@@ -607,6 +624,78 @@ whether each typed literal is in the lexical space of its datatype, which the fo
 The original bytes. Rows of a database do not rebuild the frames, the commits or the signatures. Where a signature has to be
 verified again, or the artifact examined, the artifact itself is kept, and the `source` table names it by its whole-byte digest.
 
+### 5.11 Two sites and two isolated browser applications
+
+Use this worked input for [FX-112](FIXTURES.md#fx-112-multi-site-release). Start with one
+immutable segment declaring only `files`, registry version 3. Its default graph holds the
+following application manifest for `urn:sites:r1`. Expand a short name `x` to `urn:sites:x`.
+For each origin x write a `mount` triple from the release IRI to `mount/x`.
+On that subject use `origin` and `request` with string literals, `root`, `entry` and
+`client` with the respective IRIs, and one `file` per listed file IRI. On each file
+and client IRI give `media` as a string, `algorithm` and `length` as P3 unsigned values
+and `digest` as P3 octets. Expand these application predicates like the short names.
+Require one value per property except the two set-valued predicates `mount` and `file`.
+Each root is a distinct
+[PF-files](PF-files.md) directory whose single path component is its logical origin.
+Each file below is a regular entry at the two-component path (origin, leaf). Its entry IRI
+uses the short name `origin/leaf`. Encode every path as a fresh RDF list of P3 octets
+literals of the ASCII components. The entry point is the listed file IRI within that root.
+
+| logical origin | root | entry leaf | allowed leaves and asset labels | client | request |
+|---|---|---|---|---|---|
+| a | root-a | index.html | index.html A, style.css S | T | public |
+| b | root-b | index.html | index.html B, style.css S | T | public |
+| edit | root-edit | edit.wasm | edit.wasm E | U | editor |
+| admin | root-admin | admin.wasm | admin.wasm M | V | administrator |
+| off | root-off | off.txt | off.txt D | T | disabled |
+
+Every asset label supplies the following manifest values. Bind the file entries and the
+client IRIs `T`, `U` and `V` to the indicated names. Store each distinct object once.
+A pin is `[[1, digest], length]` with a 32-byte digest. Use the bytes of the Wasm rows
+in hexadecimal and all other values as exact ASCII without a trailing line break.
+The shared stylesheet has two bindings. The browser modules have different Wasm custom sections.
+Reserve F for the update.
+
+| label | bytes | length | P4 unit digest in hex | media type |
+|---|---|---:|---|---|
+| `A` | `<title>A</title>` | 16 | `939296a468ee89e0fbaf687fcf537b42db49d63f20052482827157b29bcbcbd7` | `text/html` |
+| `B` | `<title>B</title>` | 16 | `3c9af5207b56b4e1363aa9b1231bf439ad3428aba2654dfb69a5b0d081580c0b` | `text/html` |
+| `S` | `body{}` | 6 | `a82fa584f0eca1ec9fa049bc32b2605157fff308fdf5111ab089b49aafb01a13` | `text/css` |
+| `E` | `0061736d0100000000020165` | 12 | `614e408cdf6fe136f0c68c39900e3fe9185b02f88614f59045a3fd6100f5e8bc` | `application/wasm` |
+| `M` | `0061736d010000000002016d` | 12 | `0c430d97f79e037a5875063d027f927e77752b785aecf0f4db360dfc9a07c5d8` | `application/wasm` |
+| `D` | `disabled` | 8 | `a7da1111026668ba6d748ca3af389d9173d06f0fc9f855cf043b1e96851f81e5` | `text/plain` |
+| `T` | `static` | 6 | `0532787bfc21d84b094b12535d447ccc225cdeab604763c6bb3d2d241fe2a0f1` | `application/octet-stream` |
+| `U` | `browser-edit` | 12 | `8767bb29c1f9cb1f28889aeb44d0375a31d015533014a8957a2b61a6e3ceed66` | `application/octet-stream` |
+| `V` | `browser-admin` | 13 | `e8fdbf790492f9d170d2c35a43a61da636f6aaf27bf9bea3818bdaed3f32bfae` | `application/octet-stream` |
+| `F` | `0061736d0100000000020166` | 12 | `96e154f85373e91f6c9924fbd1ad81fbc738add5f8a368301d43054107463ed1` | `application/wasm` |
+
+Include a private regular entry `private/draft` below the directory `private`.
+Seal its metadata and binding under P8. Store the five ASCII bytes `draft` as a
+blob member of a sealed pack with its sealed member index. Include a separate
+inert [P12 §5](P12.md) operation as controls. For the operation use the descriptor and
+dependencies of the Wasm case in the [P12 suite](../../vectors/v2/P12/INDEX.md),
+recomputing frame identifiers and the operation binding for this release. Place the
+descriptor and binding before the signed commit. Give neither control a mount.
+Keep the original container and all private data inside the host boundary.
+
+Use one `whole` read of the exact candidate, at most 1 MiB, with registry 3,
+`second_only`, `profiles = [[5,11]]`, absent marks, no reference encoder, the P7 §2
+minimum for each bounded size and count, and 1,000,000,000 units of each work credit.
+Use one held and trusted synthetic publisher key, one admitted segment key for the
+draft and no other keys. Require intact history, complete visibility, no omissions,
+all eleven checks satisfied and publisher authentication of the selected content.
+Check at most five rows, seven manifest file bindings and three distinct client bindings.
+Stage at most 128 bytes of distinct site and client payloads. Stop on a refusal or
+an exceeded bound. No external fetch or guest call is permitted.
+
+For release `urn:sites:r2` build a separate immutable candidate replacing E by F at
+the same entry IRI. Bind it to F's new name and sign and admit the new commit and
+checkpoint. Recheck every mount before switching. Both sites retain A, B and S,
+administration retains M and the protected draft still reads `draft`. Keep the
+current user store and its independently witnessed head unchanged. A failed candidate
+leaves the previous table and user store in place. For a release that also migrates
+a writable file see the [draft checkpoint and handoff case](../proposals/GIP-working-state-handoff.md).
+
 ## 6. Transport
 
 ### 6.1 Streaming and interrupted writes
@@ -839,3 +928,53 @@ no acceptance of a child. A consumer judges a nested file by the `result` of its
 a nested file that has no `nested_result` as not read: its bytes were unavailable, above the size ceiling or beyond the depth
 (`PF-bundle`, "What a reader reports about nested content"). What a consumer asks of the child's result (signers, visibility, a
 profile of the child) is the contract of section 7.2.
+
+### 7.5 Mount admission and output
+
+For §5.11 admit exactly these routes from a separate host configuration. Compare the
+selected release, logical origin, root, entry point, client pin, media types, requested
+role and file pins before installing a route. Match the root by entry IRI and exact path,
+then compare each entry path component by component with the directory prefix and its
+single allowed leaf. Require unique routes after the host's URL normalization. Reject
+aliases, links, special files, unexpected components and duplicate destinations.
+Treat the listed audiences as separate grants with no implicit inheritance. For this
+fixture compare ASCII host and path spellings exactly, reject percent escapes, dot
+segments, repeated separators and embedded slash or backslash bytes in a component.
+Allow no redirects, default documents or alternate spellings.
+
+| audience | real origin | paths and exact response bodies |
+|---|---|---|
+| public | `https://a.example` | `/index.html` A and `/style.css` S |
+| public | `https://b.example` | `/index.html` B and `/style.css` S |
+| editor | `https://edit.example` | `/edit.wasm` E in the first release, F in the second |
+| administrator | `https://admin.example` | `/admin.wasm` M |
+
+Serve only the listed bytes with their listed types. Every other request yields no
+archived bytes. Exclude the disabled origin, draft, descriptors, keys, guest assets,
+container, directory listings and arbitrary digest lookups. The browser modules are
+inert files. Serving them grants neither invocation nor key access. The application
+owns URL handling, HTTP policy, SHACL validation and execution decisions. These
+checks add no profile or profile check ([P7-42](P7.md#6-the-profile-mechanism)).
+
+Compare two independent readers on the same candidate and admission inputs. Compare
+the selected commit, mounts in table order, entry pins A, B, E, M and output
+bytes before the update, then A, B, F, M afterwards. Repeat with one change at a time.
+For content edits rebuild the enclosing commitments and supply the matching trusted
+candidate checkpoint. Retain all core findings separately from these application results.
+
+| change or request | application result |
+|---|---|
+| Request the draft, disabled tree, guest code or admin module as public | Refused, zero asset bytes |
+| Remove the binding for U in a complete view | Incomplete, missing binding |
+| Hide the binding for U by P3 binding suppression | Incomplete, inaccessible binding. The hidden binding remains in the fold |
+| Withhold the draft key | Incomplete, unavailable selected state. Absence is unproved |
+| Replace E with an external declaration alone | Incomplete, required bytes unavailable even if the referent resolves |
+| Change a required length, digest, media type or client | Refused, pin or metadata mismatch |
+| Name a directory, absent file or another root's file as entry point | Refused, invalid entry point |
+| Offer a second spelling that maps to `/index.html`, or one component containing a slash | Refused, path alias |
+| Assign both logical sites the same real origin and route | Refused, conflicting mount |
+| Exhaust a read credit or exceed the host byte limit | Incomplete, retain the specific stop or limit |
+
+Require all four enabled mounts together. On any failed admission publish no candidate
+route, even when another mount passes. A request outside the active table affects only
+that request.

@@ -3,7 +3,7 @@
 
 # GIP — A structural closing index without a content digest or statistics
 
-**Decision status** — `accepted`, in the alternative form the proposal names: a lighter index frame type under the open registry version `3`. The request to state `content_digest` and `statistics` as not computed in the existing `index` is declined. Change class: core (registry version `3` assignment of `P2`, frame grammar of `P5`, reader requirements of `P5-19` and `P7`).
+**Decision status** — `accepted`, in the alternative form the proposal names: a lighter index frame type under registry version `3`. The request to state `content_digest` and `statistics` as not computed in the existing `index` is declined. Change class: core (registry version `3` assignment of `P2`, frame grammar of `P5`, reader requirements of `P5-19` and `P7`).
 
 ## Summary
 
@@ -15,7 +15,7 @@ A writer that appends continuously closes its segment with an index so that `spa
 
 ## Normative change
 
-1. `P2`, registry version `3`, assigns a new frame type `structural_index` with the next code of the frame-type table, `critical` `false` and `transparent` `false`. Its code is assigned by section 9a, and it is provisional while version `3` is open.
+1. `P2`, registry version `3`, assigns a new frame type `structural_index` with the next code of the frame-type table, `critical` `false` and `transparent` `false`. Section 9b records its permanent code.
 2. A writer MAY write a `structural_index` frame in place of an `index` frame. Its content is `[ frame_count: uint, head: digest ]`, as for `index`, and its payload is the list below. Every list states its complete contents, in the order of the `index` payload.
 
    ```text

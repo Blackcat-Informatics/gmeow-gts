@@ -12,7 +12,9 @@ The [GTS v2 specification](../docs/GTS-SPEC.md) is the project's normative revie
 [P1](../docs/v2/P1.md) defines the CBOR wire format, [P2](../docs/v2/P2.md) assigns its codes,
 and [P7](../docs/v2/P7.md) defines reader results and conformance claims. [P3](../docs/v2/P3.md)
 defines the RDF dataset projection. [P10](../docs/v2/P10.md) defines native publication, bounded range access
-and the evidence for answers about a selected state. Registry version 3 is open under P2 §9a.
+and the evidence for answers about a selected state. P2 §§9–9b close registry versions 1 through 3.
+A P7 claim of version 3 includes every earlier assignment. At closure the X-Wing specification remains
+an Internet-Draft, so the version 2 record retains revision 11 without a final-standard comparison.
 [P8](../docs/v2/P8.md) §6.8 to §6.10 and §10.3 define, under registry version 3, the sealed snapshot inner type: a private
 publication answers range queries for one audience with disclosure authority, authenticated setup and cache confinement stated
 by the part. They add no cipher, key derivation or wrap suite.
@@ -39,6 +41,10 @@ Reading a descriptor never runs code. Explicit Wasm and Lua invocations and
 standalone verification of frozen images have separate conformance evidence.
 Direct P6 signatures bind the purpose and audience of revision 2 statements. Currency requires a
 separately trusted head.
+
+The [multi-site example](../docs/v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
+keeps route authorization outside PF-files. The [draft handoff case](../docs/proposals/GIP-working-state-handoff.md)
+composes existing P12 checks across two files. Neither example assigns a code or adds a conformance claim.
 
 Sealed segments prohibit clear closing indexes. Structural indexes emit
 only the three structural forward claims left unchecked. Bundle traversal
