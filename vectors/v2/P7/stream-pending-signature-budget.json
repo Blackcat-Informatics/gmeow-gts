@@ -547,7 +547,17 @@
     "file": "../P6/subject-healed-frame.bin",
     "edit": "Keep bytes [0, 3540), then append the opener from bytes [0, 11) of the same file.",
     "length": 3551,
-    "sha256": "9409d4528f8274aecd7d136b3ab359f3e7f636692fd986dd3148ef752ce213e5"
+    "sha256": "9409d4528f8274aecd7d136b3ab359f3e7f636692fd986dd3148ef752ce213e5",
+    "slices": [
+     [
+      0,
+      3540
+     ],
+     [
+      0,
+      11
+     ]
+    ]
    },
    "capacity": {
     "stored_bytes_per_frame": 67108864,

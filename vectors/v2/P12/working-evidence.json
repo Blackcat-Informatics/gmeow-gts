@@ -1,0 +1,185 @@
+{
+  "name": "working-evidence",
+  "section": "P12-18 through P12-21",
+  "status": "derived from the text",
+  "note": "Compare each named result field under the working evidence assumptions in the suite index.",
+  "cases": [
+    {
+      "label": "authority-file_only",
+      "input_file": "clear-1.gts",
+      "operation": "page",
+      "given": {
+        "authority": "file_only"
+      },
+      "result": {
+        "outcome": "untrusted",
+        "released_bytes": 0
+      }
+    },
+    {
+      "label": "disclosure_grant-false",
+      "input_file": "clear-1.gts",
+      "operation": "page",
+      "given": {
+        "disclosure_grant": false
+      },
+      "result": {
+        "outcome": "denied",
+        "released_bytes": 0
+      }
+    },
+    {
+      "label": "strong_validator-changed",
+      "input_file": "clear-1.gts",
+      "operation": "page",
+      "given": {
+        "strong_validator": "changed"
+      },
+      "result": {
+        "outcome": "unavailable",
+        "released_bytes": 0
+      }
+    },
+    {
+      "label": "proof_revision-2",
+      "input_file": "clear-1.gts",
+      "operation": "page",
+      "given": {
+        "proof_revision": 2
+      },
+      "result": {
+        "outcome": "unsupported",
+        "released_bytes": 0
+      }
+    },
+    {
+      "label": "extra_sibling-0000000000000000000000000000000000000000000000000000000000000000",
+      "input_file": "clear-1.gts",
+      "operation": "page",
+      "given": {
+        "extra_sibling": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "result": {
+        "outcome": "invalid",
+        "released_bytes": 0
+      }
+    },
+    {
+      "label": "coordinate-0",
+      "input_file": "clear-1.gts",
+      "operation": "page",
+      "given": {
+        "coordinate": 0
+      },
+      "result": {
+        "directory_bytes": 65,
+        "chunk_bytes": 65,
+        "siblings": [],
+        "released_bytes": 64
+      }
+    },
+    {
+      "label": "storage_evidence-mtime_only",
+      "input_file": "clear-1.gts",
+      "operation": "reuse",
+      "given": {
+        "storage_evidence": "mtime_only"
+      },
+      "result": {
+        "full_checks": true
+      }
+    },
+    {
+      "label": "operation-freeze",
+      "input_file": "clear-1.gts",
+      "operation": "reuse",
+      "given": {
+        "operation": "freeze"
+      },
+      "result": {
+        "full_checks": true
+      }
+    },
+    {
+      "label": "decision_witness-absent",
+      "input_file": "clear-1.gts",
+      "operation": "receipt",
+      "given": {
+        "decision_witness": "absent"
+      },
+      "result": {
+        "transaction_currency": "unknown"
+      }
+    },
+    {
+      "label": "decision_witness-contradictory",
+      "input_file": "clear-1.gts",
+      "operation": "receipt",
+      "given": {
+        "decision_witness": "contradictory"
+      },
+      "result": {
+        "transaction_currency": "invalid"
+      }
+    },
+    {
+      "label": "original_request-different_invocation",
+      "input_file": "clear-1.gts",
+      "operation": "receipt",
+      "given": {
+        "original_request": "different_invocation"
+      },
+      "result": {
+        "request": "mismatch"
+      }
+    },
+    {
+      "label": "original_request-same_invocation_different_digest",
+      "input_file": "clear-1.gts",
+      "operation": "receipt",
+      "given": {
+        "original_request": "same_invocation_different_digest"
+      },
+      "result": {
+        "request": "conflict"
+      }
+    },
+    {
+      "label": "fence-lease_timeout_only",
+      "input_file": "clear-1.gts",
+      "operation": "publish",
+      "given": {
+        "fence": "lease_timeout_only"
+      },
+      "result": {
+        "outcome": "unsupported",
+        "writes": 0
+      }
+    },
+    {
+      "label": "fence-lost_after_first_write",
+      "input_file": "clear-1.gts",
+      "operation": "publish",
+      "given": {
+        "fence": "lost_after_first_write"
+      },
+      "result": {
+        "outcome": "indeterminate",
+        "publication_fenced": true
+      }
+    },
+    {
+      "label": "reservation-unresolved",
+      "input_file": "clear-1.gts",
+      "operation": "handoff",
+      "given": {
+        "reservation": "unresolved"
+      },
+      "result": {
+        "outcome": "indeterminate",
+        "retain_both": true,
+        "publication_fenced": true
+      }
+    }
+  ]
+}

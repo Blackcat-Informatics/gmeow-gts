@@ -10,7 +10,25 @@
     "file": "PF-stream/stream-pass.bin",
     "edit": "the item at position 4213, the parity frame of span 0, moved with its bytes unchanged to stand after the item at position 4215",
     "length": 12568601,
-    "sha256": "c687af6d114ad19fd1285f7ccfd329c3630d7f65f7e9cef5b9fcafafb5d32933"
+    "sha256": "c687af6d114ad19fd1285f7ccfd329c3630d7f65f7e9cef5b9fcafafb5d32933",
+    "slices": [
+     [
+      0,
+      4194331
+     ],
+     [
+      4475144,
+      4477144
+     ],
+     [
+      4194331,
+      4475144
+     ],
+     [
+      4477144,
+      12568601
+     ]
+    ]
    },
    "read_result_file": "stream-parity-misplaced.result.bin",
    "capacity": {
@@ -46,7 +64,35 @@
     "file": "PF-stream/stream-pass.bin",
     "edit": "the item at position 4213, the parity frame of span 0, moved with its bytes unchanged to stand after the item at position 4215, and its anchor and its identifier made over the identifier of the item at position 4215, its new predecessor",
     "length": 12568601,
-    "sha256": "0956d62e0dd2893afa52ca3266e496a74a9a9830bf7561933df7951d8cd984b5"
+    "sha256": "0956d62e0dd2893afa52ca3266e496a74a9a9830bf7561933df7951d8cd984b5",
+    "slices": [
+     [
+      0,
+      4194331
+     ],
+     [
+      4475144,
+      4477144
+     ],
+     [
+      4194331,
+      4475144
+     ],
+     [
+      4477144,
+      12568601
+     ]
+    ],
+    "patches": [
+     [
+      4196346,
+      "e8ef83a36808b92693995f7390d7a9b0a08e2d37130c6c7b79d2229dab7eed6d"
+     ],
+     [
+      4477111,
+      "1db327504e0f376a91310a80f0278fa0347a29975381c063d3796198da6c3171"
+     ]
+    ]
    },
    "read_result_file": "stream-parity-misplaced.anchor-rewritten.result.bin",
    "capacity": {

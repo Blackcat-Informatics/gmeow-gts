@@ -68,66 +68,104 @@ Never turn an out-of-memory termination into a format finding.
 
 ## Compare recorded results
 
-Run the [comparison tool](../scripts/check_v2_conformance.py) from the repository root
-with Python 3.10 or later. Install the `zstd` command for compressed descriptions.
-Keep the specification commit, engine revision and implementation claim with the run.
+The [suite index](../vectors/v2/SUITE.json) binds the expanded manifest,
+counts by part and one witness per part, including L1 under P3. The full
+selection contains 4,959 jobs across 2,200 descriptions. Three supporting
+documents supply authority and recipient materials and Unicode data.
+They contribute no passes. Examples and proposal directories have separate
+manifests. Use the same checkout for the specification, suite and adapter inputs.
+
+Run the [checker](../scripts/check_v2_conformance.py) from the repository
+root with Python 3.11 or later and the `zstd` command. Follow the
+[archive instructions](../vectors/v2/ABSENT.md) to download and authenticate
+the archive. Extract it under `.stage/expanded` so that the directory
+contains `vectors/v2`. Omit `--inputs` if the expanded files are already
+in the checkout.
 
 ```sh
-python3 scripts/check_v2_conformance.py
-python3 scripts/check_v2_conformance.py --list > jobs.jsonl
-python3 scripts/check_v2_conformance.py --compare observed.jsonl
+python3 scripts/check_v2_conformance.py --verify --inputs .stage/expanded
+python3 scripts/check_v2_conformance.py --list > .stage/jobs.jsonl
+python3 scripts/check_v2_conformance.py --input 'P11/negative.json#0' > .stage/negative.gts
 ```
 
-The repository contract job and `just check-v2-conformance` run the inventory
-and comparator tests. Neither command executes an engine.
+The first command checks every expanded SHA-256, nested manifest in the
+inventory and derived input. The second writes the job list. The third
+shows how to obtain one job's primary bytes. Run an adapter for the engine
+under test on the selected jobs. Use the part indexes for the operation,
+parameters, caller grants, limits, mutations and order of events. Record
+the engine revision and implementation claim alongside the observations.
+Then run the comparison, which repeats input verification.
 
-The first command above inventories the manifest by part. The second emits one job per
-selected case. Between the second and third commands, run the reader under test
-on the jobs and write its observations to `observed.jsonl`. For a focused run,
-add the same `--entry P7/read__sealed-snapshot.json` to both commands.
-Omitting `--entry` selects every direct record described below.
+```sh
+python3 scripts/check_v2_conformance.py --compare .stage/observed.jsonl --inputs .stage/expanded
+```
+
+For a focused run add the same `--entry P7/read__sealed-snapshot.json`
+to listing and comparison. This limits verification to the selected
+description, file references and shared material for the relevant operation
+suite. Only the unfiltered run authenticates the entire corpus.
+The default command inventories the suite without requiring the archive.
+The repository contract job and `just check-v2-conformance` exercise
+selection, comparison and rejection using stored controls. CI also checks
+the expanded corpus. These checks provide no engine result.
 
 ### Job and observation format
 
-Each line is one UTF-8 JSON object. Parse integers without rounding. A job identifies
-one invocation even when several jobs share identical bytes.
+Each line is one UTF-8 JSON object. Parse integers without rounding.
+Inputs and observed outputs use the case's representation. Keep the order
+of arrays, including repeated stream points. Use lowercase hexadecimal for
+encoded records.
 
 | Job field | How to run it |
 |---|---|
-| `id` | Split at the last `#`. Open the manifest path relative to `vectors/v2` and select the zero-based index in `cases`. Read the entry and case notes. |
-| `suite_sha256` | Pin the raw bytes of the [manifest](../vectors/v2/SHA256SUMS) with SHA-256. The index is stable within this revision. |
-| `input_file`, `input_sha256` | Resolve the job path from `vectors/v2`. Expand the input and compute SHA-256 on the exact bytes supplied to the reader. |
-| `access` | Apply the case capacity and read inputs under this access. Recover implicit declarations as specified in the [corpus instructions](../vectors/v2/README.md). |
-| `fields` | Return the observed values of these fields using the case's representation. Keep arrays in order, including repeated stream points. |
+| `id` | Split at the last `#`. Open that path under `vectors/v2`. A numeric suffix selects a zero-based row in `cases`. A trailing access selects a separate run. For grouped cases use the group and row below. |
+| `suite_sha256` | Pin the raw [manifest](../vectors/v2/SHA256SUMS) with SHA-256. |
+| `input_file`, `input_sha256` | Expand the named source, apply any recipe and measure the SHA-256 of the resulting bytes. Where the description supplies the operation instead of a single file, hash the description itself. |
+| `references` | Resolve these additional paths from the corpus root. Use output files only for comparison. Load shared material and nested inputs from the suite index. |
+| `recipe` | Concatenate half-open byte slices in order, append hex bytes or the replacement carrier, overwrite each patch at its byte offset in order and truncate to the given length. Apply only supplied steps. |
+| `access` | Use the stated access, recover the implicit declaration from the encoded `record`, or run the named `operation` according to the [corpus instructions](../vectors/v2/README.md). |
+| `fields` | Produce all named observations. For example, compare the ordered ranges and charge alongside a sparse answer. |
 
-Return exactly `id`, `suite_sha256`, the measured `input_sha256` and each named
-output field at the top level. Use lowercase hexadecimal for encoded records.
-For example, a whole read with no recorded companions returns those three
-identifiers and `read_result`. Use the engine's actual output. The comparator
-verifies description digests and compares submitted observations. It cannot
-attest which bytes an engine consumed.
+Return exactly `id`, `suite_sha256`, the measured `input_sha256` and the
+fields named by the job at the top level. The minimal P7 case returns
+those identifiers, `read_result` and `result` with the same bytes under `result_hex`. For generated files return the
+SHA-256 of the actual expanded bytes under the file field with `_file`
+replaced by `_sha256`. For compaction return `compaction_outcome` from
+the operation. For a P9 delegated read, also run the implementation's
+first-generation reader independently on the same bytes. Return its
+encoded bytes as `first_generation_result`. The checker compares the
+enclosing record with these bytes embedded unchanged under P9-3.
 
-Row order is free. A mismatch or missing row exits 1. Invalid reports, repeated
-or unknown identifiers, an empty selection and unreadable suite data exit 2.
-Only a complete match exits 0 in comparison mode. Keep a missing input, unsupported
-operation or host failure in the run log and omit that observation so the run
-fails. Never substitute an expected value.
+### Grouped operations
+
+The [field map](../scripts/v2_cases.py) gives the result names for each
+form. For positional rows the output fields correspond in order to the
+last columns of the row. For example, `derivations/0` returns `integrity`,
+`derivation` and `reason` from the first authority derivation.
+
+| Description | Selection and observation |
+|---|---|
+| P8 recipient | Select a source, output candidate, private query, visibility reuse or cache row. Apply the key and release policy tables. |
+| P10 authority and budget | Select a row within the named authority group in `cases`. For the budget table use `columns` and return the last five values. |
+| P10 descriptor witnesses | Select the named group and row. Row zero identifies each single entries or postings object. |
+| P10 native layout | Use the certification, query or lookup row. For `graph_scoped` use its nested queries. Return the observed lookup fields inside `lookup_result`. For `layout` return the named layout structures. |
+| P10 shards | Compare each scenario separately. For `inventory` include the join's `projected_rows` alongside the named inventories and blank queries. |
+| P10 publication | Use each discovery key as its own result field. For locator suffixes run both accesses. |
+| P11 | Check successful certification, including `valid` set to true and the named facts. For a negative case apply its source and mutations before reporting `expect` from the observed judgment. |
 
 ### What a match establishes
 
-The selection requires a named input file, explicit access in the capacity and
-a primary `read_result`, `answer` or `read_stopped`. Stopped reads have their
-own count. Compare recorded stream points, nested bundle results, graph lines,
-blob sets, fold line counts, sparse items, unit values, ranges and charges
-where supplied. A final forward record alone establishes no intermediate arrival.
+Row order is free. Missing or different observations exit 1. Invalid
+reports, repeated or unknown identifiers, an empty selection and unreadable
+suite data exit 2. Only a complete match exits 0 in comparison mode.
+Record unsupported, failed and unrun operations separately and omit their
+observations so the comparison fails. Never substitute an expected value.
 
-The inventory counts cuts, edits and implicit capacities under `indirect_inputs`.
-P9 conversion and delegated reads require their own comparison under P9-3.
-Other cases and documents include operation judgments, P10 through P12 evidence
-and auxiliary inputs. These counts describe the selection boundary. Compare
-separate operations, unrecorded deliveries and application judgments under their
-own rules. Even a complete match of the selected records cannot establish a
-full P7-10 comparison or a conformance claim by itself.
+The checker compares submitted observations. It cannot attest which bytes
+an engine consumed. A full match covers every recorded assertion, including
+partial operation judgments. Keep independent evidence for unrecorded
+deliveries, writer behavior, implementation claims and application decisions.
+A final forward record alone establishes no intermediate arrival.
 
 ## Compare one change at a time
 

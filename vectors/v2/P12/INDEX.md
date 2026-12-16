@@ -152,3 +152,24 @@ unless the case removes one. Verify the exact original carrier, including after
 private packaging. A substitution is tested against the original admitted pin
 or requested scope. Compare the affected dimension independently of the others.
 The two-statement case uses distinct authorized signers and the same claimed time.
+
+## Working evidence
+
+Use [working evidence](working-evidence.json) for the separate decisions of
+[P12 §9](../../../docs/v2/P12.md#9-evidence-for-revision-2-working-state).
+Apply each change independently to the successful default update in the
+clear file. Assume full recovery under a continuous lock, a storage fence,
+an immutable view with one strong validator, valid grants, sufficient limits
+and a witnessed current head. Compare only the named judgments.
+
+For a page, use coordinate zero and a compact proof from the recovered
+decision. Its directory has one selection byte and two identifiers.
+Count logical page bytes disclosed to the caller. Change the validator
+between the decision and page reads in the continuity test.
+For reuse, test eligibility to skip unchanged page checks. For receipts,
+start with a verified signature and grant, matching request, image and
+current manifest. Vary the independent decision witness at the same
+coordinates or the supplied request. For handoff, simulate restart after
+installation with an outstanding reservation and no authority to finish.
+Keep both files fenced. These decisions alone establish neither the
+cryptographic validity of a receipt nor a storage guarantee.
