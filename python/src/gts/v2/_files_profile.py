@@ -136,7 +136,9 @@ class _Tree:
         self.rest = self.iri(_RDF + "rest")
         self.kind_id = {name: self.iri(_F + name) for name in _KINDS}
         self.permission_ids = {
-            id_ for id_ in (self.iri(_F + name) for name in _PERMISSIONS) if id_
+            id_
+            for id_ in (self.iri(_F + name) for name in _PERMISSIONS)
+            if id_ is not None
         }
         type_id, entry_id = self.iri(_RDF + "type"), self.iri(_F + "Entry")
         self.entries = sorted(
@@ -170,6 +172,9 @@ class _Tree:
         """Return the kind of `node` if it has exactly one `f:kind` of the eight."""
         found = self.objects(node, "kind")
         if len(found) != 1:
+            return None
+        path = self.objects(node, "path")
+        if path == [self.nil] and found[0] != self.kind_id["Directory"]:
             return None
         for name, id_ in self.kind_id.items():
             if id_ is not None and id_ == found[0]:
@@ -397,8 +402,9 @@ def _hard_link(tree: _Tree) -> int:
         if tree.kind_name(node) != "HardLink":
             continue
         found = tree.objects(node, "hardLinkOf")
-        if len(found) == 1 and not (
-            found[0] in tree.entry_set and tree.kind_name(found[0]) == "RegularFile"
+        if any(
+            target not in tree.entry_set or tree.kind_name(target) != "RegularFile"
+            for target in found
         ):
             count += 1
     return count

@@ -80,14 +80,14 @@ def _violations(statements: list[_Statement], checks: int = 11) -> list[int]:
     for statement in statements:
         for term in statement:
             ids.setdefault(term, len(ids))
-    writer = SegmentWriter(Header(registry_version=1, profile=5))
+    writer = SegmentWriter(Header(registry_version=3, profile=5))
     writer.append(1, *encode_terms(list(ids)))
     writer.append(
         *encode_rows([QuadRow(ids[s], ids[p], ids[o]) for s, p, o in statements])
     )
     writer.commit()
     raw = writer.to_bytes()
-    declaration = ReadDeclaration(registry_version=1, profiles=((5, checks),))
+    declaration = ReadDeclaration(registry_version=3, profiles=((5, checks),))
     admitted = _admit_declaration(declaration, _CAPACITY)
     read = _fold_content(raw, admitted, admitted.wire(raw), None)
     assert all(f.code == "profile_violation" for f in read.findings)
@@ -144,6 +144,10 @@ def test_a_tree_that_breaks_one_condition_fails_that_check_alone(check: int) -> 
     assert _violations(_CASES[check]) == [check]
     if check > 1:
         assert _violations(_CASES[check], checks=check - 1) == []
+
+
+def test_non_directory_root_has_no_valid_kind() -> None:
+    assert _violations(_entry("urn:t:root", "RegularFile")) == [5]
 
 
 def test_two_attribute_records_of_one_name_fail_check_eleven() -> None:
