@@ -184,10 +184,9 @@ def delegated_result(record, first):
     return raw[:87].hex() + head.hex() + first
 
 
-def compare(jobs, lines):
-    """Check a complete selection. A missing or failed observation cannot pass."""
+def comparisons(jobs, lines):
+    """Yield each observed job and its differing fields, then the missing jobs."""
     remaining = dict(jobs)
-    failures = 0
     for number, line in enumerate(lines, 1):
         try:
             row = json.loads(
@@ -212,7 +211,19 @@ def compare(jobs, lines):
                 wanted[key], sort_keys=True
             ):
                 different.append(key)
-        if different:
+        yield ident, different
+    for ident in remaining:
+        yield ident, None
+
+
+def compare(jobs, lines):
+    """Check a complete selection. A missing or failed observation cannot pass."""
+    remaining = []
+    failures = 0
+    for ident, different in comparisons(jobs, lines):
+        if different is None:
+            remaining.append(ident)
+        elif different:
             print(f"{ident}: mismatch in {', '.join(different)}", file=sys.stderr)
             failures += 1
     if remaining:

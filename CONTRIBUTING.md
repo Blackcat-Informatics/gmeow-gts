@@ -33,14 +33,24 @@ Run `just check` for repository hygiene, Rust lints, benchmark compilation, cens
 dependency audits. The Rust checks use Clippy, rustfmt, cargo-deny, cargo-audit and, on Linux,
 the cargo-raf-census version pinned in `rust/Cargo.toml`. The hooks require Python 3.13.
 
-Run `just merge-check` to run the checks followed by all six engine test suites. It requires Cargo,
-Go, Node.js and npm, uv, Gradle with JDK 21, and Docker for the Smalltalk suite.
+Run `just merge-check` to run the checks, six engine suites and eight wrapper smoke tests. It requires Cargo,
+Go, Node.js and npm, uv, a C++17 compiler, Gradle with JDK 21 and Docker for the container suites.
 Install the DuckDB CLI for the Rust database cases and put an OpenSSL executable that supports
 both P11 signature algorithms on `PATH`. CI provisions OpenSSL 4.1.1. To use the same provider,
 run `pixi exec --channel conda-forge --spec "openssl=4.1.1" -- just merge-check`.
 A failing command stops the gate and returns a nonzero exit status.
 
-Each implementation builds and tests independently from its own directory:
+### Language coverage
+
+Use the [conformance handbook](docs/GTS-CONFORMANCE.md) and the same pinned corpus for
+all fourteen languages. Each reader and writer must pass every applicable shared vector
+and worked fixture, including all assigned frame and storage forms and all eleven
+`files` checks. Report missing capabilities and failed or unrun cases separately.
+Run each language through its own public interface. The C ABI wrappers share Rust
+code, so agreement between wrappers cannot establish independent implementation.
+
+The six independent engines are Rust, Go, TypeScript, Python, Kotlin and Smalltalk.
+Their test commands follow.
 
 ```bash
 cd rust   && cargo test                              # unit + CLI + conformance
@@ -53,6 +63,45 @@ docker build -t gmeow-gts-smalltalk smalltalk && \
   'sh /workspace/smalltalk/scripts/run-tests.sh'      # Pharo bootstrap tests
 ```
 
+The eight C ABI wrappers are C++ (`cpp`), .NET (`dotnet`), Julia (`julia`), Lua
+(`lua`), PHP (`php`), R (`r`), Ruby (`ruby`) and Swift (`swift`). Run
+`just test-wrappers` from the repository root or run `bash cpp/scripts/smoke.sh`
+with the relevant directory name. The Linux Rust job runs each wrapper script.
+These scripts exercise the [shared smoke inputs](scripts/wrapper_smoke_matrix.sh).
+A smoke pass establishes only the operations and inputs it exercises.
+Record v2 results separately for each language, including the wrapper calls.
+
+### Compare language results
+
+Create a fresh directory under `.stage/` for each revision of the code and corpus.
+Within it, use one directory per tested language, named by the
+[roster](docs/documentation-roster.json). Store the handbook's JSON Lines in
+`observations.jsonl`. Use the Python project environment for the following
+whole-file comparison from the repository root.
+
+```sh
+mkdir -p .stage/results/python
+python scripts/observe_python_reads.py P7/read__minimal.json P7/read__empty.json > .stage/results/python/observations.jsonl
+python scripts/report_v2_matrix.py .stage/results > .stage/results.csv
+```
+
+The Python adapter handles whole reads with no extra read inputs and a complete
+encoded result. It refuses other operations. Supply a language's own observations
+for its column. For a worked fixture, save the runner's JUnit XML alongside the
+observations as `SECTION-FX-NNN.xml`, using the numbered section of the
+[fixture catalogue](docs/v2/FIXTURES.md) to distinguish repeated numbers.
+Set the JUnit suite name to `LANGUAGE/SECTION-FX-NNN/SHA256`, using the
+output of `python scripts/report_v2_matrix.py --fixture-pin` for the digest.
+This command checks the example files and binds the report to their manifest,
+the core corpus manifest and the fixture catalogue. Include only tests of that
+fixture. Supply JUnit test cases with explicit skip or disabled markers and
+consistent counts on each suite.
+
+The CSV reports matches and mismatches per job, totals per part and actual
+test counts per fixture. Missing evidence appears as `not run`. A mismatch
+or failed test exits 1. A malformed report exits 2. A successful report may
+cover only a subset. Use the handbook's full comparison for qualification.
+
 ## Before you open a pull request
 
 - Run the relevant engine's test suite (above) and make sure it is green.
@@ -62,8 +111,6 @@ docker build -t gmeow-gts-smalltalk smalltalk && \
   `npm run lint`, `ruff check` + `mypy`.
 - Every eligible first-party source file must carry an SPDX `MIT OR Apache-2.0 OR MulanPSL-2.0` license header.
 - Keep changes focused; describe **what** changed and **why** in the PR description.
-
-CI runs the Rust, Python, Go, TypeScript, Smalltalk/Pharo and Kotlin/JVM engine lanes and the repository lint checks.
 
 ## Licensing of contributions
 
