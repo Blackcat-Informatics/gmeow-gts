@@ -3,12 +3,12 @@
 
 # Publish registry version 3 with generation 2
 
-**Decision status** — `proposed`. This proposal fixes the registry boundary for
+**Decision status** — `accepted`. This decision fixes the registry boundary for
 conformance claims in document version 2.0 under [governance](../GTS-GOVERNANCE.md).
 
-## Decision for publication
+## Registry assignments
 
-Publish exactly the [P2 §9b assignments](../v2/P2.md#9b-registry-version-3) and
+Use exactly the [P2 §9b assignments](../v2/P2.md#9b-registry-version-3) and
 their §9a log with generation 2, including the [unit substring index](GIP-string-index.md)
 and the six [source index families](GIP-source-index.md).
 Complete the substring review and [filter comparison](GIP-query-acceleration.md#filter-comparison-before-publication)
@@ -36,7 +36,7 @@ Compare historical canonical input against its original construction. Test a mix
 append, ordinary and resync openers, clear and sealed output, conversion, canonical
 idempotence and a future header. Compare all recorded reader results under registry
 3 and separate historical comparisons from the current conformance schedule.
-Only claim conformance after qualification. Remove obsolete registry settings from
+Only claim conformance against a published revision after qualification. Remove obsolete registry settings from
 unreleased interfaces and follow the governance policy for released APIs.
 
 ## Reader decisions at the version boundary

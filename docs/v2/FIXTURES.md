@@ -672,6 +672,9 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
   `cube-credit-zero`; its cases `paley13-credit-total` and `paley13-credit-large` read the input of the first and stop
   nothing. `P3/labelling-limit-not-guaranteed` and `P3/labelling-limit-guaranteed` state the same reads of one input each, and
   `P7/read/budget/one-quad` the credits `54` and `55` of the worked example.
+  For the Paley graph and cube use the cases ending in `-registry-3` for current
+  comparisons. Each uses the original input and credit. A stopped read has no
+  result record. A successful read reports registry 3 even under an earlier opener.
 
 ### FX-109 The labelling debits of a read, at their boundaries
 

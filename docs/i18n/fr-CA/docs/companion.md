@@ -8,7 +8,7 @@
 
 Ce guide accompagne la [spécification](GTS-SPEC.md). Les vingt parties normatives
 en anglais font autorité. Utilisez le texte et les exemples de la même révision.
-Le registre 3 est encore à l’étude. Le [guide complet en anglais](../../../companion/README.md)
+La version 3 du registre est close. Le [guide complet en anglais](../../../companion/README.md)
 regroupe les exercices et les documents de référence.
 
 ## Première lecture en 15 minutes

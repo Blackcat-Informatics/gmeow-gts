@@ -38,7 +38,7 @@ interoperability results against a particular revision.
 
 ## Publication and packages
 
-GTS v2 is published for implementation and review. [Implementer Draft 1](https://github.com/Blackcat-Informatics/gmeow-gts/releases/tag/spec-v2-draft-1)
+The [GTS v2 specification](docs/GTS-SPEC.md) fixes registry 3 for all implementations. [Implementer Draft 1](https://github.com/Blackcat-Informatics/gmeow-gts/releases/tag/spec-v2-draft-1)
 identifies the first review snapshot. Cite the commit when reporting a finding against the current text.
 
 The released packages predate v2. The repository contains **six interoperable full engines** (Rust, Python, Go, TypeScript,

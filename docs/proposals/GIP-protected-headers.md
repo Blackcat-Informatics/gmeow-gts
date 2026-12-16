@@ -3,8 +3,8 @@
 
 # First-generation COSE protected headers
 
-**Decision status** — `proposed` for the first-generation reader used by
-[P9](../v2/P9.md) at generation 2 publication.
+**Decision status** — `accepted` for the first-generation reader used by
+[P9](../v2/P9.md).
 
 ## Contract and compatibility
 

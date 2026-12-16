@@ -18,7 +18,7 @@ under P7 §5.2. Keep P12 assertions separate by operation under P7 §5.3 and
 [P12 §8](v2/P12.md#8-claims). For example, a verifier can check an observation without
 executing its program. Include independent results from two implementations for P12 claims.
 
-Before publication, identify the exact review commit and report comparisons without claiming conformance.
+Until signed publication, identify the exact specification commit and report comparisons without claiming conformance.
 For registry version 3 include [unit substring selection](v2/P7.md#39b-unit-substring-selection).
 Compare whole and forward checks, the occurrence, decision, index and signer, and
 the target-body bytes read during selection. Require a verified exclusion with zero
@@ -69,7 +69,7 @@ Never turn an out-of-memory termination into a format finding.
 
 The [suite index](v2/SUITE.json) binds the expanded manifest,
 counts by part and one witness per part, including L1 under P3. The full
-selection contains 5,023 jobs across 2,204 descriptions. Three supporting
+inventory contains 5,034 jobs across 2,204 descriptions. Three supporting
 documents supply authority and recipient materials and Unicode data.
 They contribute no passes. Examples and proposal directories have separate
 manifests. Use the same checkout for the specification, suite and adapter inputs.
@@ -79,6 +79,17 @@ its reader declaration under [P2 §3](v2/P2.md#3-registry-versions). A read
 declaring 3 belongs to the current comparison even if its input contains
 only version 1 segments. Keep reads declaring 1 or 2 in a separate historical
 report. Never ask a current engine to reproduce a lower reader declaration.
+
+Use `--scope current` for the 4,397 jobs without an earlier reader requirement,
+including operations independent of a reader declaration. Use `--scope historical`
+to inspect the 637 historical controls. The default `all` includes both for auditing
+the inventory. A job stays together with its delivery points, nested reads and
+other outputs. A historical declaration in any required reading keeps the whole
+job historical. A file header alone never selects the comparison scope.
+The scope is a property of the job, never an engine setting.
+
+Report gaps by part. For example, every PF-container job requires a historical
+reader. A successful current comparison supplies no PF-container evidence.
 
 For each historical case identify the corresponding registry 3 run on the
 same bytes with the same capacity, keys, marks, profile checks and access.
@@ -95,12 +106,12 @@ in the checkout.
 
 ```sh
 python3 scripts/check_v2_conformance.py --verify --inputs .stage/expanded
-python3 scripts/check_v2_conformance.py --list > .stage/jobs.jsonl
+python3 scripts/check_v2_conformance.py --scope current --list > .stage/jobs.jsonl
 python3 scripts/check_v2_conformance.py --input 'P11/negative.json#0' > .stage/negative.gts
 ```
 
 The first command checks every expanded SHA-256, nested manifest in the
-inventory and derived input. The second writes the job list. The third
+inventory and derived input. The second lists current jobs. The third
 shows how to obtain one job's primary bytes. Run an adapter for the engine
 under test on the selected jobs. Use the part indexes for the operation,
 parameters, caller grants, limits, mutations and order of events. Record
@@ -108,7 +119,7 @@ the engine revision and implementation claim alongside the observations.
 Then run the comparison, which repeats input verification.
 
 ```sh
-python3 scripts/check_v2_conformance.py --compare .stage/observed.jsonl --inputs .stage/expanded
+python3 scripts/check_v2_conformance.py --scope current --compare .stage/observed.jsonl --inputs .stage/expanded
 ```
 
 For a focused run add the same `--entry P7/read__sealed-snapshot.json`
@@ -130,6 +141,7 @@ encoded records.
 | Job field | How to run it |
 |---|---|
 | `id` | Split at the last `#`. Open that path under `vectors/v2`. A numeric suffix selects a zero-based row in `cases`. A trailing access selects a separate run. For grouped cases use the group and row below. |
+| `scope` | Run `current` jobs against the implementation. Keep `historical` controls in their own report. |
 | `suite_sha256` | Pin the raw [manifest](../vectors/v2/SHA256SUMS) with SHA-256. |
 | `input_file`, `input_sha256` | Expand the named source, apply any recipe and measure the SHA-256 of the resulting bytes. Where the description supplies the operation instead of a single file, hash the description itself. |
 | `references` | Resolve these additional paths from the corpus root. Use output files only for comparison. Load shared material and nested inputs from the suite index. |

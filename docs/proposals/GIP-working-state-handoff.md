@@ -3,8 +3,8 @@
 
 # Verifying a checkpoint and handoff between two working files
 
-**Decision status** — `proposed`. This proposal adds a worked conformance case for
-[P12 §§2–4, 7–8](../v2/P12.md) and [P7 §5.3](../v2/P7.md#53-working-state-and-observation-assertions).
+**Decision status** — `accepted`. The worked conformance case covers
+[P12 §§2–4, 7–8 and 10](../v2/P12.md) and [P7 §5.3](../v2/P7.md#53-working-state-and-observation-assertions).
 It defines no new wire value,
 profile, reader requirement or implementation claim.
 

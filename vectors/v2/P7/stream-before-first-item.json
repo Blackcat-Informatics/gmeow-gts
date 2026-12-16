@@ -2,7 +2,7 @@
  "name": "stream-before-first-item",
  "section": "P7",
  "status": "built and matches",
- "note": "a file whose first item is cut: end false: no segment and no finding; end true: torn_tail alone; a first-generation file: an empty listing at every point, end false the result for b 0, end true the result of whole but for capacity.access",
+ "note": "a file whose first item is cut: end false: no segment and no finding; end true: torn_tail alone. The initial ff byte cannot delimit a header. Report undelimitable_input and an empty listing at both points.",
  "cases": [
   {
    "label": "torn-first-item",
@@ -27,7 +27,7 @@
   {
    "label": "first-generation",
    "input_file": "stream-before-first-item.first-generation.bin",
-   "note": "empty listing at every point; end false the result for b = 0; end true the result of whole but for capacity.access",
+   "note": "The initial ff byte cannot delimit a header. Report undelimitable_input and an empty listing at both points.",
    "stream_points": [
     {
      "at": 72,
@@ -65,7 +65,84 @@
      "segments": [],
      "listing": []
     }
-   ]
+   ],
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "forward"
+   },
+   "read": {
+    "registry_version": 1,
+    "readers": "first_and_second"
+   }
+  },
+  {
+   "label": "undelimitable-registry-3",
+   "input_file": "stream-before-first-item.first-generation.bin",
+   "note": "The initial ff byte cannot delimit a header. Report undelimitable_input and an empty listing at both points.",
+   "stream_points": [
+    {
+     "at": 72,
+     "end": false,
+     "tag": "second_generation",
+     "result_sha256": "42b400fab3203f37970304205220ad9cba757946289ab510a54b384e6bdefc8b",
+     "file_findings": [
+      [
+       "undelimitable_input",
+       null,
+       null,
+       null,
+       0,
+       72
+      ]
+     ],
+     "segments": [],
+     "listing": []
+    },
+    {
+     "at": 72,
+     "end": true,
+     "tag": "second_generation",
+     "result_sha256": "42b400fab3203f37970304205220ad9cba757946289ab510a54b384e6bdefc8b",
+     "file_findings": [
+      [
+       "undelimitable_input",
+       null,
+       null,
+       null,
+       0,
+       72
+      ]
+     ],
+     "segments": [],
+     "listing": []
+    }
+   ],
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "forward"
+   },
+   "read": {
+    "registry_version": 3,
+    "readers": "first_and_second"
+   }
   }
  ]
 }

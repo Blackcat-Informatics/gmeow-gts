@@ -2,7 +2,7 @@
 
 This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPEC.md).
 
-The corpus uses the registry assignments of [P2 §9](../../docs/v2/P2.md). Publication of generation 2 closes version 3.
+The corpus uses the registry assignments of [P2 §9](../../docs/v2/P2.md). Registry 3 is closed.
 Preserve the version in each stored opener. Compare current reads with the registry 3
 records described below. In the P7 claim examples
 encode all eleven capacity fields, with both credits in P7 §1.1 order. A ten-field
@@ -17,7 +17,7 @@ The [suite index](../../docs/v2/SUITE.json) pins the manifest and comparison sch
 When changing a case, review the inventory and update the part counts and witnesses.
 Compute `schedule_sha256` with `schedule_digest` in the [checker](../../scripts/check_v2_conformance.py).
 It hashes a compact JSON array in ascending job ID order. Each row holds
-the ID, access and sorted list of output fields. Use ASCII escapes and no whitespace.
+the ID, comparison scope, access and sorted list of output fields. Use ASCII escapes and no whitespace.
 Keep the index outside the manifest to avoid a circular digest.
 
 ## What it holds
@@ -59,6 +59,9 @@ mode or report such a comparison as registry 3 qualification. The header on
 the input and the implementation registry are separate fields. A change to
 the latter requires replay of the full result, including any stream points,
 profile records, budget outcomes and output files.
+Select `--scope current` when comparing an implementation. Use
+`--scope historical` to inspect earlier declarations and the default
+`all` to audit the complete inventory. The schedule binds each job to its scope.
 
 Match the reader's claims and read inputs to the case before comparing results (P7-10). For example,
 `P7/canonical/check/verified-and-no-encoder` uses the same file twice and changes only `holds_reference_encoder`.

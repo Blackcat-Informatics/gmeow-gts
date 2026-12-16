@@ -27,7 +27,11 @@ class ComparisonTests(unittest.TestCase):
     def test_registry_log_matches_the_assignments_and_cumulative_tables(self):
         part = (suite.ROOT.parents[1] / "docs/v2/P2.md").read_text()
         tables = json.loads((suite.ROOT / "P2/registry__tables.bin").read_bytes())
-        self.assertEqual(tables["registry_version"], 3)
+        roster = json.loads(
+            (suite.ROOT.parents[1] / "docs/documentation-roster.json").read_bytes()
+        )
+        self.assertEqual(roster["implementation_registry"], 3)
+        self.assertEqual(tables["registry_version"], roster["implementation_registry"])
         log = part.split("## 9a.", 1)[1].split("CONCURRENT PROPOSALS.", 1)[0]
         rows = []
         assigned = []
@@ -45,6 +49,10 @@ class ComparisonTests(unittest.TestCase):
                     for code in range(int(bounds[0]), int(bounds[-1]) + 1):
                         assigned.append((name, str(code)))
         self.assertEqual(rows, tables["assignment_log"])
+        self.assertEqual(
+            sorted({int(row[1]) for row in rows if row[1].isdecimal()}),
+            roster["closed_registries"],
+        )
         additions = part.split("## 9b.", 1)[1].split("The `summary` entry", 1)[0]
         entries = re.findall(
             r"^\| `(\w+)` \| (\d+) \| `(\w+)` \|", additions, re.MULTILINE
@@ -65,6 +73,26 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(
                 case["claim_hex"][:6], f"86{case['record']['readers']['value']:02x}03"
             )
+
+    def test_scope_follows_the_reader_and_includes_companions(self):
+        jobs, _ = suite.plan(suite.ROOT, "P7/read__sealed-snapshot.json")
+        self.assertEqual(
+            [job["scope"] for job, _ in jobs.values()],
+            ["current", "current", "historical", "historical"],
+        )
+        for entry in (
+            "P8/p8-members-layout-cut.json",
+            "P2/finding__proof_malformed__count.json",
+        ):
+            with self.subTest(entry=entry):
+                jobs, _ = suite.plan(suite.ROOT, entry)
+                self.assertEqual({j["scope"] for j, _ in jobs.values()}, {"historical"})
+
+        jobs, _ = suite.plan(suite.ROOT, "P7/stream-read-failed.json")
+        self.assertEqual(
+            [j["scope"] for j, _ in jobs.values()],
+            ["historical", "historical", "current"],
+        )
 
     def test_handoff_requires_both_files_and_an_independent_witness(self):
         jobs, _ = suite.plan(suite.ROOT, "P12/working-state-handoff/pair.json")
