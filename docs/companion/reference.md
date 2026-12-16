@@ -18,6 +18,8 @@ finding table. Keep the table name with the number in a diagnostic.
 | 3 | 19 snapshot, 20 certification | [P10](../v2/P10.md), [P11](../v2/P11.md) |
 | 3 | 21 structural_index, 22 summary | [P5](../v2/P5.md) |
 | 3 | 23 state_page, 24 executable | [P12](../v2/P12.md) |
+| 3 | 25 string_index | [P5](../v2/P5.md#46-unit-substring-indexes) |
+| 3 | 26 source_index | [P5](../v2/P5.md#47-source-indexes) |
 
 Parity and state pages are transparent. A `snapshot_locator` is an item kind.
 A `sealed_members` record is an inner type. Neither occupies a row in the frame table.

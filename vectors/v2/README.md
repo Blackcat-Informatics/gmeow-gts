@@ -2,6 +2,15 @@
 
 This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPEC.md).
 
+The corpus uses the registry assignments of [P2 §9](../../docs/v2/P2.md). Publication of generation 2 closes version 3.
+Use each case’s declared reader version, even when the segment declares another version.
+Closure changes no input bytes or expected reader results. In the P7 claim examples
+encode all eleven capacity fields, with both credits in P7 §1.1 order. A ten-field
+encoding omits a credit and cannot represent either documented record.
+
+The [application examples](examples/INDEX.md) have their own checksums. They describe
+host decisions under existing rules and are outside the conformance manifest.
+
 ## What it holds
 
 One directory for each part that has vectors (`P1` to `P12`) and one for each of the seven profile documents. The vectors of the
@@ -106,12 +115,22 @@ A case states every further input of its read or judgement:
   that reads a file, a value that the case states and no record holds, in plain values under keys that name it.
   `capacities_read`: the capacities of further reads of the input that the `result` of the case describes, the case's own
   `capacity` among them.
-- For `payload-reference` and `segment-summary`, compare only the named fields of `result`
+- For `payload-reference`, `segment-summary`, `source-index` and `string-index`, compare only the named fields of `result`
   as plain values for the designated frame. Digests and byte strings are hexadecimal.
   When `capacities_read` pairs whole and forward access, every stated field must agree
   under both capacities. End the stream at the last input byte.
   `selection` supplies the sparse test applied to evidence from the indicated read.
   Its `plan` uses the option tags of P2. A frame-local finding omits unrelated findings.
+- For `P5/source-index` apply each `test` to the indicated index item with the stated
+  limits. Compare the plans and the fields named by the case. Use both accesses.
+  For `P5/collection-search` use the stated stream order and an output limit of 65,536 bytes unless specified. A repeated occurrence
+  contributes every time it appears. Compare logical byte offsets after exact checks.
+- In `P5/string-index`, apply each literal and probe limit in `plans` to the target tuple
+  in its `plan`. Compare the selection decision and bytes read before any exact scan.
+  For `scan_offsets` compare exhaustive matches in query order. For `stream_order`
+  concatenate the units at those ordinary positions before the exhaustive scan.
+  `evidence_file` supplies previously verified bytes for the stale-evidence control.
+  Use the same authorized clear audience throughout. The key cases operate on raw bytes.
 - `read_stopped`: in place of `read_result`, the hexadecimal of the deterministic encoding of the `read_stopped` of a read that a
   debit of the work budget or the caller's signal ended (`docs/v2/P7.md`, "The work budget"); such a read has no
   `read_result`, and a conversion case states it in the entry of `conversions` in place of `stopped`. The `capacity` of
@@ -121,11 +140,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of all 6,488 files of the corpus in its expanded form.
+`SHA256SUMS` lists the SHA-256 of all 6,504 files of the corpus in its expanded form.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is. There are 6,400 such files.
+A file of at most 1 MiB stands here as it is. There are 6,416 such files.
 
 Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
 [PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.
@@ -152,8 +171,9 @@ Inputs that are not in this directory. The inputs listed in `ABSENT.md` are reco
 expected results, and a case whose input is a prefix or an edit of such a file states it by `input_cut` or `input_edit`. A
 reader of this corpus checks those cases only with the release archive that `ABSENT.md` names.
 
-Values computed a second time. Every entry was checked against the text by a reader independent of the program that wrote
-it. These values were also computed a second time from the text, with library primitives and code written from the text and
+Values computed a second time. The `string-index`, `collection-search`, `source-index` and P10 paged cases give specification-derived
+expectations for cross-engine comparison. For the other entries a reader independent of
+the program that wrote them checked the values against the text. These values were also computed a second time from the text, with library primitives and code written from the text and
 not with that program, and agree with the recorded values:
 
 - the content digests and refusals of every fold whose canonical labelling needs the search of `docs/v2/L1.md`, with the unit
@@ -185,3 +205,5 @@ check the proposal and its reading; they are not entries of this corpus and no c
 
 - [External-layout experiments](proposals/queryable-snapshots/INDEX.md) supply public source inputs and historical comparison cases for the [native snapshot GIP](../../docs/proposals/GIP-queryable-snapshots.md).
 - [Sealed member indexes](proposals/sealed-member-partial-reads/INDEX.md) hold the logical traces and the physical sealed segments of the [sealed member index GIP](../../docs/proposals/GIP-sealed-member-partial-reads.md). They state findings by access and stay here as an explicit exception to the move-on-acceptance rule: deriving full typed results for them is costly, and no independent producer exists to check such results; the two corpus entries that carry the rule in typed form are in `P8`.
+- [Working state evidence](proposals/working-state-evidence/INDEX.md) compares cold page proofs, incremental digests, signed receipts and lifecycle controls.
+- [Working-file handoff](proposals/working-state-handoff/INDEX.md) pairs two encrypted P12 inputs with independent pins, a mapping and expected outcomes.

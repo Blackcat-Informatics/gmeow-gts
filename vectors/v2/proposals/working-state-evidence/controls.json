@@ -1,0 +1,315 @@
+{
+  "name": "working-state-controls",
+  "section": "P12 sections 3, 4 and 9",
+  "status": "derived from the text",
+  "note": "Use a separate copy for each case. Instructions in INDEX.md fix the keys, witnesses and base inputs.",
+  "damaged": {
+    "input_file": "failed-open.gts",
+    "length": 4716,
+    "sha256": "ea5dc9bfac082c189adb86d3d90a279bfe443ad40cfaf6fb0692420c99053f4e"
+  },
+  "cases": [
+    {
+      "label": "interrupted-clear-1",
+      "input": "clear-1.gts",
+      "edit": "Persist the second edit of page zero alone. Leave the two decision frames intact.",
+      "result": {
+        "input_file": "interrupted-clear-1.gts",
+        "length": 3216,
+        "sha256": "ffd9b45a723ee45318a1fa2f66c44fa14de91d05c2cb351b7f8554daefbc35ee",
+        "generation": 1,
+        "exposure": 46,
+        "selected": [
+          1,
+          0
+        ],
+        "image": [
+          [
+            1,
+            "d3c7d298ba4d3d9b06b9ceca9a8d15573fc9862aa3ce01225bda97eb2c9ac49a"
+          ],
+          132
+        ],
+        "inactive_page_generation": 2
+      }
+    },
+    {
+      "label": "interrupted-private-1",
+      "input": "private-1.gts",
+      "edit": "Persist the second edit of page zero alone. Leave the two decision frames intact.",
+      "result": {
+        "input_file": "interrupted-private-1.gts",
+        "length": 4716,
+        "sha256": "e30ae12f0109aea433bde4086537325d6ef98e6424967a43840dd28941527876",
+        "generation": 1,
+        "exposure": 46,
+        "selected": [
+          1,
+          0
+        ],
+        "image": [
+          [
+            1,
+            "d3c7d298ba4d3d9b06b9ceca9a8d15573fc9862aa3ce01225bda97eb2c9ac49a"
+          ],
+          132
+        ],
+        "inactive_page_generation": 2
+      }
+    },
+    {
+      "label": "rotate",
+      "input": "failed-open.gts",
+      "edit": "Set 1020 failed opens and warning threshold 4. Under the current generation-one witness run two full selections for a freeze.",
+      "result": {
+        "generation": 1,
+        "warning": true,
+        "remaining": 2,
+        "freeze": "verified",
+        "rotated_secret": "fresh"
+      }
+    },
+    {
+      "label": "exhaust",
+      "input": "failed-open.gts",
+      "edit": "Start at 1023 failed opens. Attempt one selection in physical decision order.",
+      "result": {
+        "remaining": 0,
+        "attempts": 1,
+        "status": "capacity",
+        "image": null
+      }
+    },
+    {
+      "label": "outer-damage",
+      "input": "failed-open.gts",
+      "edit": "Start at 1023 and flip the last payload byte of decision zero without refreshing P1. Recover once.",
+      "result": {
+        "generation": 1,
+        "remaining": 1,
+        "private_attempts_for_damaged_slot": 0
+      }
+    },
+    {
+      "label": "wrong-coordinate",
+      "input": "page-31",
+      "edit": "Request 30 instead of 31",
+      "result": {
+        "status": "invalid",
+        "page": null
+      }
+    },
+    {
+      "label": "cut",
+      "input": "page-31",
+      "edit": "Remove the last byte of chunks",
+      "result": {
+        "status": "invalid",
+        "page": null
+      }
+    },
+    {
+      "label": "reorder",
+      "input": "page-0",
+      "edit": "Swap siblings",
+      "result": {
+        "status": "invalid",
+        "page": null
+      }
+    },
+    {
+      "label": "extra",
+      "input": "page-64",
+      "edit": "Append one zero chaining value",
+      "result": {
+        "status": "invalid",
+        "page": null
+      }
+    },
+    {
+      "label": "substitution",
+      "input": "page-31",
+      "edit": "Substitute the bank zero page at that coordinate",
+      "result": {
+        "status": "invalid",
+        "page": null
+      }
+    },
+    {
+      "label": "bad-neighbour",
+      "input": "page-64",
+      "edit": "Flip bit zero of the first byte in chunks",
+      "result": {
+        "status": "invalid",
+        "page": null
+      }
+    },
+    {
+      "label": "wrong-decision",
+      "input": "page-31",
+      "edit": "Use the alternate decision frame under the first decision identifier",
+      "result": {
+        "status": "invalid",
+        "page": null
+      }
+    },
+    {
+      "label": "lost-range",
+      "input": "page-31",
+      "edit": "Change the strong validator before the page fetch",
+      "result": {
+        "status": "unavailable",
+        "page": null
+      }
+    },
+    {
+      "label": "private-missing",
+      "input": "private-1.gts-0",
+      "edit": "Withhold the page key under an otherwise valid disclosure grant",
+      "result": {
+        "status": "opaque",
+        "page": null
+      }
+    },
+    {
+      "label": "wrong-audience",
+      "input": "page-0",
+      "edit": "Remove the grant for neighbouring identifiers",
+      "result": {
+        "status": "denied",
+        "page": null
+      }
+    },
+    {
+      "label": "first-match",
+      "input": "first",
+      "edit": "Check the first request with both matching witnesses",
+      "result": {
+        "request": "verified",
+        "signature": "verified",
+        "image": "verified",
+        "decision": "verified",
+        "freshness": "current"
+      }
+    },
+    {
+      "label": "no-decision-head",
+      "input": "first",
+      "edit": "Keep the manifest witness alone",
+      "result": {
+        "request": "verified",
+        "signature": "verified",
+        "image": "verified",
+        "decision": "verified",
+        "freshness": "unknown"
+      }
+    },
+    {
+      "label": "diverged",
+      "input": "first",
+      "edit": "Supply the alternate decision witness at the same head",
+      "result": {
+        "request": "verified",
+        "signature": "verified",
+        "image": "verified",
+        "decision": "verified",
+        "freshness": "invalid"
+      }
+    },
+    {
+      "label": "alternate-request",
+      "input": "first",
+      "edit": "Supply the alternate request to the first receipt",
+      "result": {
+        "request": "mismatch",
+        "signature": "verified"
+      }
+    },
+    {
+      "label": "changed-request",
+      "input": "first",
+      "edit": "Use the original invocation but change its first value byte",
+      "result": {
+        "request": "conflict",
+        "signature": "verified"
+      }
+    },
+    {
+      "label": "displaced-retry",
+      "input": "alternate",
+      "edit": "Run recovery-only for the first request on alternate.gts with a successful barrier",
+      "result": {
+        "status": "indeterminate",
+        "writes": 0,
+        "dispatches": 0,
+        "outputs": 0,
+        "effects": 0
+      }
+    },
+    {
+      "label": "stale-writer",
+      "input": "first",
+      "edit": "Submit the alternate request after the first commits, still expecting generation zero",
+      "result": {
+        "status": "stale",
+        "writes": 0
+      }
+    },
+    {
+      "label": "lost-fence",
+      "input": "first",
+      "edit": "Revoke the writer fence after page publication and before the decision write",
+      "result": {
+        "status": "indeterminate",
+        "effects": 0
+      }
+    },
+    {
+      "label": "growth",
+      "input": "first",
+      "edit": "Freeze and add a final 64-byte page and element in epoch one, with an explicit zero default. Preserve all 65 existing elements.",
+      "result": {
+        "epoch": 1,
+        "generation": 0,
+        "pages": 66,
+        "image": [
+          [
+            1,
+            "d6669dc19ef8e8bf48a6f1a542127645e00e28664aaee8dcdf5da0c3ba799596"
+          ],
+          4224
+        ],
+        "freshness": "unknown"
+      }
+    },
+    {
+      "label": "growth-missing-map",
+      "input": "first",
+      "edit": "Increase the element count with no default or mapping for the new element",
+      "result": {
+        "status": "invalid",
+        "switch": false
+      }
+    },
+    {
+      "label": "unknown-protection",
+      "input": "first",
+      "edit": "Admit a new definition revision with an unsupported protection construction",
+      "result": {
+        "status": "unsupported",
+        "opens": 0,
+        "writes": 0
+      }
+    },
+    {
+      "label": "cleared",
+      "input": "first",
+      "edit": "Replace element 31 with 64 zero bytes at generation two. Check the other bank before another edit.",
+      "result": {
+        "logical_bytes": "zero",
+        "historical_copy": "readable",
+        "erasure_proved": false
+      }
+    }
+  ]
+}

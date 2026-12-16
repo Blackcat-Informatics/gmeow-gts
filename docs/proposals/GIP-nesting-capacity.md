@@ -40,14 +40,14 @@ GIP governs CBOR item nesting inside one read.
 
 ## Normative change
 
-**Registry and applicability.** This change is adopted into registry version `3`, the open version of P2, section 9a. The reason
+**Registry and applicability.** This change is adopted into registry version `3`, as specified in P2, section 9b. The reason
 `nesting_depth` is a reason of the enumeration of P2 (section 6.1) for the code `exceeds_capacity` (`20`) only. Its numeric code
 is assigned at adoption as the next unused reason code of registry version `3`, after the codes section 9a has already assigned.
 This text uses the label only.
 
 The bound applies to a read exactly when the reader declares registry version `3` or later. Under that declaration it applies to
 every item that the read decodes, including the items of segments written under an older registry version. A reader that declares
-a closed version (`1` or `2`) applies the rules of that version: it does not apply the bound, it has no `nesting_depth` reason, and
+an earlier version (`1` or `2`) applies the rules of that version: it does not apply the bound, it has no `nesting_depth` reason, and
 its result for an item deeper than `NESTING_LIMIT` is the result that its version gives. Such a reader does not claim this capability.
 
 **Depth and roots.** A CBOR root is one sequence of items that the grammar interprets as CBOR: the wire items of the file, and

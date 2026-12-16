@@ -1,20 +1,175 @@
 {
  "assignment_log": [
   [
-   "none: the values of sections 4 to 6 and 8",
+   "none: the values of sections 4 to 6 and 8 but the profile table",
    "1",
-   "every enumeration of those sections",
+   "every enumeration of those sections but profile",
    "as listed",
    "assigned"
   ],
   [
-   "none: the values that `P8` lists",
+   "none: the values of the profile table",
+   "profile",
+   "profile",
+   "as listed",
+   "assigned"
+  ],
+  [
+   "none: the values that P8 lists and sealing_refusal_reason of section 9",
    "2",
-   "as `P8` lists",
-   "as `P8` lists",
+   "as P8 and section 9 list",
+   "as P8 and section 9 list",
+   "assigned"
+  ],
+  [
+   "Queryable snapshots",
+   "3",
+   "frame_type",
+   "19",
+   "assigned"
+  ],
+  [
+   "Exact-byte certification",
+   "3",
+   "frame_type",
+   "20",
+   "assigned"
+  ],
+  [
+   "Structural closing index",
+   "3",
+   "frame_type",
+   "21",
+   "assigned"
+  ],
+  [
+   "Segment summary",
+   "3",
+   "frame_type",
+   "22",
+   "assigned"
+  ],
+  [
+   "Segment summary",
+   "3",
+   "summary_kind, summary_law",
+   "1–2 each",
+   "assigned"
+  ],
+  [
+   "Segment summary",
+   "3",
+   "reason",
+   "101–102",
+   "assigned"
+  ],
+  [
+   "Working state",
+   "3",
+   "frame_type",
+   "23–24",
+   "assigned"
+  ],
+  [
+   "Payload references",
+   "3",
+   "storage_kind",
+   "3",
+   "assigned"
+  ],
+  [
+   "Payload references",
+   "3",
+   "reason",
+   "103",
+   "assigned"
+  ],
+  [
+   "Queryable snapshots",
+   "3",
+   "item_kind",
+   "6",
+   "assigned"
+  ],
+  [
+   "Queryable snapshots",
+   "3",
+   "reason",
+   "99",
+   "assigned"
+  ],
+  [
+   "Bounded nesting capacity",
+   "3",
+   "reason",
+   "100",
+   "assigned"
+  ],
+  [
+   "Recipient-confined snapshots",
+   "3",
+   "sealed_inner_type",
+   "11",
+   "assigned"
+  ],
+  [
+   "Unit substring indexes",
+   "3",
+   "frame_type",
+   "25",
+   "assigned"
+  ],
+  [
+   "Unit substring indexes",
+   "3",
+   "string_index_scheme",
+   "1",
+   "assigned"
+  ],
+  [
+   "Unit substring indexes",
+   "3",
+   "reason",
+   "104",
+   "assigned"
+  ],
+  [
+   "Source indexes",
+   "3",
+   "frame_type",
+   "26",
+   "assigned"
+  ],
+  [
+   "Source indexes",
+   "3",
+   "source_index_family",
+   "1–6",
+   "assigned"
+  ],
+  [
+   "Source indexes",
+   "3",
+   "source_index_revision",
+   "1",
+   "assigned"
+  ],
+  [
+   "Source indexes",
+   "3",
+   "reason",
+   "105",
    "assigned"
   ]
  ],
+ "conditional_fields": {
+  "exceeds_capacity": {
+   "p": "P2-82"
+  },
+  "profile_violation": {
+   "polc": "P2-48"
+  }
+ },
  "enumerations": {
   "access": {
    "1": "whole",
@@ -58,6 +213,10 @@
    "1": "present",
    "2": "external"
   },
+  "budget_resource": {
+   "0": "labelling",
+   "1": "cryptographic"
+  },
   "canonical_check": {
    "1": "header",
    "10": "index",
@@ -74,17 +233,6 @@
   },
   "canonical_form": {
    "1": "canonical_form_v1"
-  },
-  "capacity": {
-   "1": "stored_bytes_per_frame",
-   "2": "decoded_bytes_per_frame",
-   "3": "labelling_units",
-   "4": "labelled_lines",
-   "5": "decoded_bytes_per_read",
-   "6": "items_per_read",
-   "7": "rebuilt_bytes_per_read",
-   "8": "formed_bytes_per_read",
-   "9": "labelled_bytes_per_read"
   },
   "capacity_field": {
    "1": "stored_bytes_per_frame",
@@ -185,61 +333,6 @@
    "8": "undelimitable_input",
    "9": "torn_tail"
   },
-  "finding_severity": {
-   "1": "fatal",
-   "10": "fatal",
-   "11": "error",
-   "12": "warning",
-   "13": "error",
-   "14": "warning",
-   "15": "error",
-   "16": "error",
-   "17": "information",
-   "18": "warning",
-   "19": "warning",
-   "2": "fatal",
-   "20": "warning",
-   "21": "error",
-   "22": "error",
-   "23": "error",
-   "24": "error",
-   "25": "warning",
-   "26": "warning",
-   "27": "error",
-   "28": "information",
-   "29": "information",
-   "3": "fatal",
-   "30": "warning",
-   "31": "error",
-   "32": "warning",
-   "33": "warning",
-   "34": "error",
-   "35": "information",
-   "36": "information",
-   "37": "error",
-   "38": "error",
-   "39": "information",
-   "4": "error",
-   "40": "error",
-   "41": "warning",
-   "42": "information",
-   "43": "warning",
-   "44": "information",
-   "45": "error",
-   "46": "error",
-   "47": "fatal",
-   "48": "information",
-   "49": "warning",
-   "5": "warning",
-   "50": "warning",
-   "51": "error",
-   "52": "error",
-   "53": "warning",
-   "6": "error",
-   "7": "error",
-   "8": "fatal",
-   "9": "warning"
-  },
   "fold_state": {
    "1": "folded",
    "2": "not_content",
@@ -254,27 +347,17 @@
    "14": "commit",
    "15": "index",
    "16": "parity",
-   "2": "quads",
-   "3": "reifier_bindings",
-   "4": "annotations",
-   "5": "empty_graphs",
-   "6": "bindings",
-   "7": "suppress",
-   "8": "chunk",
-   "9": "blob"
-  },
-  "frame_type_v2": {
-   "1": "terms",
-   "10": "recipe",
-   "11": "value",
-   "12": "external",
-   "13": "pack",
-   "14": "commit",
-   "15": "index",
-   "16": "parity",
    "17": "keys",
    "18": "sealed",
+   "19": "snapshot",
    "2": "quads",
+   "20": "certification",
+   "21": "structural_index",
+   "22": "summary",
+   "23": "state_page",
+   "24": "executable",
+   "25": "string_index",
+   "26": "source_index",
    "3": "reifier_bindings",
    "4": "annotations",
    "5": "empty_graphs",
@@ -310,7 +393,8 @@
    "2": "frame",
    "3": "locator",
    "4": "offsets",
-   "5": "resync"
+   "5": "resync",
+   "6": "snapshot_locator"
   },
   "item_visibility": {
    "1": "visible",
@@ -401,7 +485,8 @@
    "3": "stream",
    "4": "bundle",
    "5": "files",
-   "6": "container"
+   "6": "container",
+   "7": "rollset"
   },
   "query_target": {
    "1": "graph",
@@ -424,6 +509,10 @@
    "8": "sealed",
    "9": "frame_type"
   },
+  "read_stopped": {
+   "1": "budget",
+   "2": "cancelled"
+  },
   "reader_advisory_mark": {
    "1": "hostile",
    "2": "observed_defect",
@@ -436,6 +525,12 @@
   "reason": {
    "1": "unknown_codec",
    "10": "forbidden_combination",
+   "100": "nesting_depth",
+   "101": "summary_range",
+   "102": "summary_membership",
+   "103": "reference_target",
+   "104": "string_index",
+   "105": "source_index",
    "11": "codec_constraint",
    "12": "payload_digest",
    "13": "decoded_length",
@@ -531,7 +626,8 @@
    "95": "sealed_members",
    "96": "failed_openings",
    "97": "aead",
-   "98": "commitment"
+   "98": "commitment",
+   "99": "snapshot_locator"
   },
   "rebuild_state": {
    "1": "verified",
@@ -566,6 +662,7 @@
   "sealed_inner_type": {
    "1": "terms",
    "10": "sealed_members",
+   "11": "snapshot",
    "2": "quads",
    "3": "reifier_bindings",
    "4": "annotations",
@@ -590,7 +687,6 @@
    "4": "fatal"
   },
   "signature_algorithm": {
-   "1": "ed25519",
    "2": "mldsa65_ed25519"
   },
   "signature_status": {
@@ -603,6 +699,17 @@
    "2": "unnamed",
    "3": "triple"
   },
+  "source_index_family": {
+   "1": "binding",
+   "2": "statement",
+   "3": "suppression",
+   "4": "adjacency",
+   "5": "dictionary",
+   "6": "typed_value"
+  },
+  "source_index_revision": {
+   "1": "postings"
+  },
   "storage_check_state": {
    "1": "verified",
    "2": "unchecked",
@@ -610,11 +717,15 @@
   },
   "storage_kind": {
    "1": "stored_plain",
-   "2": "stored_compressed"
+   "2": "stored_compressed",
+   "3": "stored_reference"
   },
   "stored_state": {
    "1": "matches",
    "2": "mismatch"
+  },
+  "string_index_scheme": {
+   "1": "binary_fuse16_w11"
   },
   "subject_kind": {
    "1": "codec",
@@ -622,6 +733,14 @@
    "3": "signature_algorithm",
    "4": "profile",
    "5": "item_kind"
+  },
+  "summary_kind": {
+   "1": "value_range",
+   "2": "membership"
+  },
+  "summary_law": {
+   "1": "candidate",
+   "2": "exclusion_attested"
   },
   "suppression_kind": {
    "1": "term",
@@ -652,7 +771,8 @@
    "3": "labelling_refused",
    "4": "encoder_not_held",
    "5": "not_claimed",
-   "6": "access"
+   "6": "access",
+   "7": "read_failed"
   },
   "value_kind": {
    "1": "bool",
@@ -677,7 +797,7 @@
   "damaged_frame": "rpol",
   "declared_order_violated": "p",
   "empty_input": "",
-  "exceeds_capacity": "rpolc",
+  "exceeds_capacity": "rolc",
   "forward_reference": "p",
   "healed_link": "pol",
   "ill_formed_term": "p",
@@ -986,9 +1106,49 @@
    "label": "sealed",
    "transparent": false
   },
+  "19": {
+   "critical": false,
+   "label": "snapshot",
+   "transparent": false
+  },
   "2": {
    "critical": true,
    "label": "quads",
+   "transparent": false
+  },
+  "20": {
+   "critical": false,
+   "label": "certification",
+   "transparent": false
+  },
+  "21": {
+   "critical": false,
+   "label": "structural_index",
+   "transparent": false
+  },
+  "22": {
+   "critical": false,
+   "label": "summary",
+   "transparent": false
+  },
+  "23": {
+   "critical": false,
+   "label": "state_page",
+   "transparent": true
+  },
+  "24": {
+   "critical": false,
+   "label": "executable",
+   "transparent": false
+  },
+  "25": {
+   "critical": false,
+   "label": "string_index",
+   "transparent": false
+  },
+  "26": {
+   "critical": false,
+   "label": "source_index",
    "transparent": false
   },
   "3": {
@@ -1126,6 +1286,12 @@
  "reasons": {
   "1": "unknown_codec",
   "10": "forbidden_combination",
+  "100": "nesting_depth",
+  "101": "summary_range",
+  "102": "summary_membership",
+  "103": "reference_target",
+  "104": "string_index",
+  "105": "source_index",
   "11": "codec_constraint",
   "12": "payload_digest",
   "13": "decoded_length",
@@ -1221,7 +1387,8 @@
   "95": "sealed_members",
   "96": "failed_openings",
   "97": "aead",
-  "98": "commitment"
+  "98": "commitment",
+  "99": "snapshot_locator"
  },
  "reasons_allowed": {
   "canonical_violated": [
@@ -1252,7 +1419,8 @@
    "decoded_length",
    "blob_length",
    "blob_digest",
-   "decode_failed"
+   "decode_failed",
+   "reference_target"
   ],
   "exceeds_capacity": [
    "decoded_size",
@@ -1261,7 +1429,8 @@
    "item_count",
    "total_rebuilt",
    "total_formed",
-   "failed_openings"
+   "failed_openings",
+   "nesting_depth"
   ],
   "index_claim_failed": [
    "index_head",
@@ -1271,7 +1440,12 @@
    "index_members",
    "index_directory",
    "index_locator",
-   "sealed_members"
+   "sealed_members",
+   "snapshot_locator",
+   "summary_range",
+   "summary_membership",
+   "string_index",
+   "source_index"
   ],
   "labelling_refused": [
    "refusal_width",
@@ -1337,10 +1511,6 @@
   "signature_invalid": [
    "key_mismatch",
    "value_length",
-   "non_canonical_scalar",
-   "small_order_key",
-   "small_order_nonce",
-   "equation_failed",
    "composite_classical_failed",
    "composite_post_quantum_failed"
   ],
@@ -1364,7 +1534,7 @@
    "unknown_item_kind"
   ]
  },
- "registry_version_of_the_engine": 2,
+ "registry_version": 3,
  "suppression_kind_reason_code": {
   "1": 25,
   "2": 34,
@@ -1374,5 +1544,111 @@
   "6": 37,
   "7": 38,
   "8": 39
+ },
+ "version_2_additions": {
+  "finding_code": {
+   "49": "segment_key_not_held",
+   "50": "unwrap_failed",
+   "51": "key_conflict",
+   "52": "seal_failed",
+   "53": "seal_scope_violated"
+  },
+  "frame_type": {
+   "17": "keys",
+   "18": "sealed"
+  },
+  "hash_context": {
+   "16": "recipient_key_id"
+  },
+  "key_wrap_suite": {
+   "1": "hpke_base_xwing"
+  },
+  "opaque_reason": {
+   "9": "missing_key"
+  },
+  "reason": {
+   "93": "padding",
+   "94": "sealed_ordinal",
+   "95": "sealed_members",
+   "96": "failed_openings",
+   "97": "aead",
+   "98": "commitment"
+  },
+  "seal_key_purpose": {
+   "1": "aead",
+   "2": "commit"
+  },
+  "sealed_inner_type": {
+   "1": "terms",
+   "10": "sealed_members",
+   "2": "quads",
+   "3": "reifier_bindings",
+   "4": "annotations",
+   "5": "empty_graphs",
+   "6": "bindings",
+   "7": "suppress",
+   "8": "external",
+   "9": "pack"
+  },
+  "sealing_cipher": {
+   "1": "aes256_gcm_siv"
+  },
+  "sealing_refusal_reason": {
+   "1": "duplicate_segment_key",
+   "2": "duplicate_recipient_key",
+   "3": "recipient_key_mismatch"
+  }
+ },
+ "version_3_additions": {
+  "frame_type": {
+   "19": "snapshot",
+   "20": "certification",
+   "21": "structural_index",
+   "22": "summary",
+   "23": "state_page",
+   "24": "executable",
+   "25": "string_index",
+   "26": "source_index"
+  },
+  "item_kind": {
+   "6": "snapshot_locator"
+  },
+  "reason": {
+   "100": "nesting_depth",
+   "101": "summary_range",
+   "102": "summary_membership",
+   "103": "reference_target",
+   "104": "string_index",
+   "105": "source_index",
+   "99": "snapshot_locator"
+  },
+  "sealed_inner_type": {
+   "11": "snapshot"
+  },
+  "source_index_family": {
+   "1": "binding",
+   "2": "statement",
+   "3": "suppression",
+   "4": "adjacency",
+   "5": "dictionary",
+   "6": "typed_value"
+  },
+  "source_index_revision": {
+   "1": "postings"
+  },
+  "storage_kind": {
+   "3": "stored_reference"
+  },
+  "string_index_scheme": {
+   "1": "binary_fuse16_w11"
+  },
+  "summary_kind": {
+   "1": "value_range",
+   "2": "membership"
+  },
+  "summary_law": {
+   "1": "candidate",
+   "2": "exclusion_attested"
+  }
  }
 }

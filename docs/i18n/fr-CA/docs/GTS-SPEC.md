@@ -10,6 +10,26 @@
 
 GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auquel on peut ajouter de nouvelles données. La version 2.0 est publiée pour examen et mise en œuvre. Les textes normatifs sont en anglais.
 
+Le [fichier minimal de 125 octets](../../../v2/P7.md#71-a-minimal-valid-file-one-header-and-one-commit)
+contient un en-tête de 11 octets et un engagement valide sans signature. Le fichier relève
+de la génération 2, mais son segment utilise la version 1 du registre. Seule la version
+du document désigne le texte à consulter. Pendant l’examen, préciser aussi la révision Git.
+
+Les [cas de comparaison](../../../GTS-CONFORMANCE.md#compare-one-change-at-a-time)
+distinguent une signature valide de la confiance accordée à la clé. Sans clé de segment,
+un instantané scellé reste opaque. Avec la clé, un lecteur du registre 2 arrête le cumul
+au premier type interne critique inconnu après vérification de la charge utile.
+Un lecteur du registre 3 accepte les trames conformes. La vérification des assertions
+de l’instantané relève de P10.
+
+La publication de la génération 2 clôt la version 3 du registre selon [P2 §9](../../../v2/P2.md). La conformité à la version 3 englobe les trois
+versions (P7 §5). En l’absence de norme X-Wing définitive, aucune comparaison ne s’applique.
+
+Les [exemples](../../../../vectors/v2/examples/INDEX.md) portent sur les sites isolés,
+les justificatifs scellés, la perte d’accès aux clés et les preuves de requêtes privées.
+La [migration proposée](../../../../vectors/v2/proposals/working-state-handoff/INDEX.md)
+relie deux fichiers de travail P12 sans modifier le format.
+
 La version `2` du registre est volontairement prospective. Sa suite X-Wing fixe exactement la révision préstandard
 `draft-connolly-cfrg-xwing-kem-11`; ce choix ne signifie pas que le processus de normalisation externe est terminé. P2 définit
 la comparaison à effectuer lors de la publication d'une spécification X-Wing finale et préserve le sens exact des fichiers
@@ -46,6 +66,10 @@ La révision 2 écrit uniquement les pages modifiées et publie la sélection
 complète après vérification de la persistance. Une reprise ne relance aucun
 programme. La lecture d’un descripteur reste passive. La déclaration signée
 lie les valeurs et la politique à une finalité et à un destinataire précis.
+La [proposition relative aux preuves](../../../proposals/GIP-working-state-evidence.md)
+décrit la vérification d’une page, la réutilisation des calculs vérifiés et les reçus
+signés qui distinguent des transactions produisant la même image. Elle précise
+les règles de reprise, de migration et de conservation sans modifier les emplacements.
 
 Les segments scellés interdisent les deux index de clôture en clair.
 En lecture séquentielle, l’index structurel fournit trois assertions non
@@ -53,6 +77,24 @@ vérifiées. Les fichiers imbriqués partagent sept budgets cumulés. La lecture
 ordinaire vérifie la structure du certificat. Une opération distincte vérifie
 les preuves. Si l’annulation d’un échange reste incertaine, l’extraction
 conserve les deux arborescences et signale un résultat indéterminé.
+
+L’[exemple multisite](../../../v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
+sépare les autorisations de chaque origine. La [proposition de transfert](../../../proposals/GIP-working-state-handoff.md)
+vérifie la continuité entre deux fichiers de travail à partir d’un point de contrôle indépendant.
+
+Tout lecteur de la version 3 du registre doit repérer, vérifier et interroger les index
+facultatifs `string_index` (P5 §4.6). Pour écarter une unité en clair sans la relire,
+il faut un résultat négatif, une couverture vérifiée et une signature de confiance
+sur le préfixe du même objet (P7 §3.9b). Vérifier séparément les correspondances
+qui franchissent les limites des unités. P8 interdit de dériver un index de données scellées.
+
+Les lecteurs du registre 3 prennent en charge les six familles de
+`source_index` (P5 §4.7), même si leur écriture est facultative.
+La sélection conserve les cas non résolus et exige une comparaison et
+une signature de confiance pour toute exclusion. Les recherches groupées
+préservent chaque décision individuelle (P7 §§3.9c et 3.9d). Les descripteurs
+paginés et les tables inverses de nœuds anonymes concernent la projection
+de l’instantané (P10 §§8.7 et 9).
 
 ## Parties normatives
 

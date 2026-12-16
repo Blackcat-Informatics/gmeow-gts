@@ -24,4 +24,4 @@ The [summary cases](../../vectors/v2/P5/segment-summary.json) cover the two comp
 older readers, unverified and false claims, bounds and authenticated selection. Independent
 engines qualify admission and comparison before enabling selection, then exchange
 writer output and compare plans under the same trust inputs. These are requirements for
-implementation claims. The registry remains open until specification publication.
+implementation claims.

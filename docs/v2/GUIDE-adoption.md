@@ -293,7 +293,11 @@ sealed frame (`P8`, "The procedure"), for the walk of `L1` with its accounting, 
 (`P7`, "The construction, from a fold to the item sequence"). Each function names the identifiers of the requirements that
 it carries out, so the executable form is indexed by requirement.
 
-It is the program that builds the corpus and gives the expected result of every entry.
+Use the executable form to reproduce complete recorded reads. For each derived case,
+check the named judgments against the cited requirements and record the inputs, any
+mutation and the observed fields. A partial judgment leaves other fields untested.
+Keep the provenance of each result with the [corpus](../../vectors/v2/README.md).
+Independent comparisons use the text to settle discrepancies.
 
 ### 4.2 Two readers and one writer
 

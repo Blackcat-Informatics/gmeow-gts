@@ -3,7 +3,7 @@
 ---
 # Informative selections. Resolve inputs against vectors/v2 at this document's commit.
 document_version: "2.0"
-registry_status: "3 open"
+registry_status: "3 closes on publication of generation 2"
 frame_columns: [introduced_in, code, label, critical, transparent]
 frames:
   - [1, 1, terms, true, false]
@@ -30,6 +30,8 @@ frames:
   - [3, 22, summary, false, false]
   - [3, 23, state_page, false, true]
   - [3, 24, executable, false, false]
+  - [3, 25, string_index, false, false]
+  - [3, 26, source_index, false, false]
 # Source productions with inline comments removed. Resolve referenced types in the named part.
 grammar:
   - source: P1

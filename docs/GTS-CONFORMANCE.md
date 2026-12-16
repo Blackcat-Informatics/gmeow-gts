@@ -10,14 +10,27 @@ comparison another implementation can repeat. A passing sample describes only th
 
 Record the six fields of [P7 §5](v2/P7.md#5-conformance) in order. Include the reader
 generation choice, highest registry implemented in full, ordered profile checks, complete
-capacity, canonical writing claim and reference encoder availability. Record the exact
-revision while registry 3 is open. A registry claim includes all earlier assignments and all
+capacity, canonical writing claim and reference encoder availability. Choose a published registry
+version under [P2 §9](v2/P2.md#9-registry-version-2-and-profiles). A registry claim includes all earlier assignments and all
 three accesses. A lower declared capacity changes where a reader refuses work.
 
 Report projection, committed publication, derivation, query evidence and freshness separately
 under P7 §5.2. Keep P12 assertions separate by operation under P7 §5.3 and
 [P12 §8](v2/P12.md#8-claims). For example, a verifier can check an observation without
 executing its program. Include independent results from two implementations for P12 claims.
+
+Before publication, identify the exact review commit and report comparisons without claiming conformance.
+For registry version 3 include [unit substring selection](v2/P7.md#39b-unit-substring-selection).
+Compare whole and forward checks, the occurrence, decision, index and signer, and
+the target-body bytes read during selection. Require a verified exclusion with zero
+such bytes. Compare exact scan offsets separately, including matches across joins.
+
+For registry 3 compare [source selection](v2/P7.md#39c-source-occurrence-selection)
+for every family, including signed omissions, residual postings and
+both encodings. Compare collection probes with individual decisions.
+For a [paged snapshot claim](v2/P10.md#87-paged-query-descriptors)
+identify the supported kinds and revisions and test withheld pages,
+shard mappings and equality with the unaccelerated solution bag.
 
 ## Select the inputs
 
@@ -52,6 +65,19 @@ executing its program. Include independent results from two implementations for 
 [P7-10](v2/P7.md) governs comparison. Preserve typed values where no encoding is specified.
 For a read stopped by the host outside P7, record the host failure separately.
 Never turn an out-of-memory termination into a format finding.
+
+## Compare one change at a time
+
+| Shared cases | Difference to isolate | Expected boundary |
+|---|---|---|
+| [Wire depth](../vectors/v2/P1/nesting-wire.json) and [payload depth](../vectors/v2/P1/nesting-payload.json) | Compare `array-1025-refused-with-tail` with `plain-1025-refused`. | The wire refusal gives `not_read` and an absent file digest. The payload refusal affects one frame. The file can still end at a valid commit and have a digest for a partial fold. Check `left_out` before comparing content. |
+| [Trusted](../vectors/v2/P6/auth-commit-valid.json) and [untrusted](../vectors/v2/P6/auth-untrusted.json) | Keep the public key available and change trust. | Both signatures verify. Only the trusted case ends at an authenticated commit. |
+| [Signature floor](../vectors/v2/P7/admission.json) | Replace algorithm 0 with 1 at the indicated byte under a newer header. | Both codes are below 2. Report the malformed field and produce no signature result for it. |
+| [Sealed snapshot](../vectors/v2/P7/admission.json) | Keep the publication fixed. Vary the segment key and reader registry. | Without the key, three frames remain unopened. With the key, a version 3 reader folds all three outer frames. Version 2 stops the fold at the first unknown critical inner type after checking its payload. |
+
+For the snapshot comparison, inspect the generic P7 result before requesting any P10
+operation. A successful query through a separate interface cannot establish the generic
+reader's fold states or visibility counts.
 
 ## Example of a failed comparison
 

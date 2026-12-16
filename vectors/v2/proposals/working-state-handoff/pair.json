@@ -1,0 +1,313 @@
+{
+  "name": "checkpoint-and-handoff",
+  "status": "derived from the text",
+  "instance": "4141414141414141414141414141414141414141414141414141414141414141",
+  "publisher_public_key": "../../P12/validator.bin",
+  "publisher_key_id": "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113",
+  "source_witness": [
+    "4141414141414141414141414141414141414141414141414141414141414141",
+    7,
+    14,
+    [
+      [
+        1,
+        "09924c2cdaddc3acd23ac5d3cc1ab5cfcd69137e0b5bbfa80ca51532d5fc33ca"
+      ],
+      250
+    ]
+  ],
+  "record": [
+    [
+      1,
+      "ef2ffaf23acd8d9c093f54cc770cc34c3fbb1cfe88410867aaa4d2906a43df66"
+    ],
+    5832
+  ],
+  "cases": [
+    {
+      "input_file": "source.gts",
+      "length": 25726,
+      "sha256": "bc00248a0a298359194f92a0dd04587745707a7dc34072101aa9f458697cc5a4",
+      "immutable_length": 12345,
+      "release": "843f4390613ef8c33e5968735bf7c89ec00812042a4b50a74a98dcf371f7bab0",
+      "external_segment_key": [
+        "b288390751e73add49dbd67cd951392db2aea4cae42008f0ac51ed8003c28afe",
+        "fa7daef283ac0de996fb8faa108c28b7e45df23903bcff8e5571a22ed292c059"
+      ],
+      "external_page_key": [
+        "2c2a984ddee1bef221e972b8cc3b3c70dad198e303df85c3a630447ce4c5a25d",
+        "96e06f0b35122306c27e49661f34be561bb8e1ecb2bec2a77e2627953db8b620"
+      ],
+      "epoch": 7,
+      "generation": 14,
+      "predecessor": [
+        [
+          [
+            1,
+            "1afad27cac85b197fe3a3b24da5dc3ef01dc8882dfb2f20b3cae0e2684419140"
+          ],
+          255
+        ],
+        [
+          [
+            1,
+            "27a7d0b9253b1c31f9643eeb977838916b4f25ffce93c30c20217646376dec91"
+          ],
+          250
+        ]
+      ],
+      "assets": {
+        "schema": [
+          [
+            1,
+            "aafb4173af1301fa5c3084c5639f14c20a7ca74d42ae9d95ad6c50fb61483d0e"
+          ],
+          52
+        ],
+        "layout": [
+          [
+            1,
+            "2de9c1e9337090f7ce1ee689ab597e17b545c707e49cba04080482edae0fb2eb"
+          ],
+          23
+        ],
+        "initial": [
+          [
+            1,
+            "3175fd5c06805627bd5e409f5d20635df565021d6cce0ff73dc426355c6c5da8"
+          ],
+          5837
+        ],
+        "previous": [
+          [
+            1,
+            "1afad27cac85b197fe3a3b24da5dc3ef01dc8882dfb2f20b3cae0e2684419140"
+          ],
+          255
+        ],
+        "frozen": [
+          [
+            1,
+            "3175fd5c06805627bd5e409f5d20635df565021d6cce0ff73dc426355c6c5da8"
+          ],
+          5837
+        ],
+        "manifest": [
+          [
+            1,
+            "27a7d0b9253b1c31f9643eeb977838916b4f25ffce93c30c20217646376dec91"
+          ],
+          250
+        ],
+        "migration": [
+          [
+            1,
+            "8f7ed277029b336ee703ce84bd7793197bf76ed08d1020fcf98413e17aed9fbb"
+          ],
+          119
+        ],
+        "definition": [
+          [
+            1,
+            "8ea62892c6f70e5fd58a89581b14f6bf8a3792d5e77b9930a471afb891a4257e"
+          ],
+          255
+        ]
+      },
+      "selected_image": [
+        [
+          1,
+          "58e281dbf453a6455f9717cd526382efa494fb8957b9bcedeedeba2da49e893b"
+        ],
+        5837
+      ],
+      "manifest": [
+        [
+          1,
+          "09924c2cdaddc3acd23ac5d3cc1ab5cfcd69137e0b5bbfa80ca51532d5fc33ca"
+        ],
+        250
+      ],
+      "slots": [
+        {
+          "offset": 12356,
+          "length": 6130,
+          "identifier": "e9345b632826f395a7eca04c6dc871b75488a7b83dac41069b5cfc6d0fd037b1",
+          "generation": 0
+        },
+        {
+          "offset": 18486,
+          "length": 498,
+          "identifier": "8e991b0c8dcb6f0214830b54bf58940ef301c88ff50da961395b58fb8669382d",
+          "generation": 14
+        },
+        {
+          "offset": 18984,
+          "length": 6130,
+          "identifier": "f2844b1dd361c2110e4f98df5db313f45bbbe82c97b627814ae9a1fcd862c2ea",
+          "generation": 1
+        },
+        {
+          "offset": 25114,
+          "length": 498,
+          "identifier": "bec71300bb81445a6e5267aef8d666c40ce3ded2398e6a1fb9d34de875e9d6d5",
+          "generation": 13
+        }
+      ],
+      "terminal_commit": "b87027cca1ffa5d87fccd5e0b5cb03a277a852b204fa530f94ab8092f4055414",
+      "encryptions": 19
+    },
+    {
+      "input_file": "successor.gts",
+      "length": 20734,
+      "sha256": "5281350631311f0ce2a85d7cd4d4137e3e461d9b8a6466e051b2ea086380d405",
+      "immutable_length": 18617,
+      "release": "8fafac56a17b2586f3d75285e58a5dfe8c9095ff2dfaac9de0432e3edd5b6520",
+      "external_segment_key": [
+        "929a31d2bece52869d3200784d992b75153c934c0be55da6c6d4a5c1383fcb57",
+        "6e335a86d87652ae47ea9efb1b410db51b539abdb3038baeb65330e094f4fef9"
+      ],
+      "external_page_key": [
+        "cabbeb400cdb4071dd1d57455f0b3d7777efdf458de2ea1318af950cfb409eaa",
+        "645fbd895beb03b37091a404e6cecc16555c7bfac5491657881a141466c93e07"
+      ],
+      "epoch": 8,
+      "generation": 0,
+      "predecessor": [
+        [
+          [
+            1,
+            "8ea62892c6f70e5fd58a89581b14f6bf8a3792d5e77b9930a471afb891a4257e"
+          ],
+          255
+        ],
+        [
+          [
+            1,
+            "09924c2cdaddc3acd23ac5d3cc1ab5cfcd69137e0b5bbfa80ca51532d5fc33ca"
+          ],
+          250
+        ]
+      ],
+      "assets": {
+        "schema": [
+          [
+            1,
+            "fea1760930e78ef511d3605ca0a386fd68cc17582e2353580db7ecf8eba2b9a1"
+          ],
+          53
+        ],
+        "layout": [
+          [
+            1,
+            "9d3e2aa2ac2b55f5daf006540516815e8203c6a5acfc46e57c093d4277e90d3f"
+          ],
+          23
+        ],
+        "initial": [
+          [
+            1,
+            "5dad5cb3cfbc87256104e29e6a0b10ecbcd6302212e06d80096dcbdb7dcd03dc"
+          ],
+          37
+        ],
+        "previous": [
+          [
+            1,
+            "8ea62892c6f70e5fd58a89581b14f6bf8a3792d5e77b9930a471afb891a4257e"
+          ],
+          255
+        ],
+        "frozen": [
+          [
+            1,
+            "58e281dbf453a6455f9717cd526382efa494fb8957b9bcedeedeba2da49e893b"
+          ],
+          5837
+        ],
+        "manifest": [
+          [
+            1,
+            "09924c2cdaddc3acd23ac5d3cc1ab5cfcd69137e0b5bbfa80ca51532d5fc33ca"
+          ],
+          250
+        ],
+        "migration": [
+          [
+            1,
+            "7128036dc117ac6ee4d7ca626e721048ce0c870864c928b5227ff9c167d8bd29"
+          ],
+          118
+        ],
+        "record": [
+          [
+            1,
+            "ef2ffaf23acd8d9c093f54cc770cc34c3fbb1cfe88410867aaa4d2906a43df66"
+          ],
+          5832
+        ],
+        "definition": [
+          [
+            1,
+            "70ed9b3b2dd243a384686c0ecff186f5f51ede248b8b4cb264c564bad8a27073"
+          ],
+          253
+        ]
+      },
+      "selected_image": [
+        [
+          1,
+          "5dad5cb3cfbc87256104e29e6a0b10ecbcd6302212e06d80096dcbdb7dcd03dc"
+        ],
+        37
+      ],
+      "manifest": [
+        [
+          1,
+          "daebe150f20428d06fa70f4371949cd08cb76e79d5f75d3f07be5d8a6c42d76c"
+        ],
+        249
+      ],
+      "slots": [
+        {
+          "offset": 18628,
+          "length": 498,
+          "identifier": "bf60b0301b8724073e031f0061603368242dd7b76cf6ced048cacc490b4ab6a8",
+          "generation": 0
+        },
+        {
+          "offset": 19126,
+          "length": 498,
+          "identifier": "6d94c8bb087a0b9fa99aec9269bc0a389c13c7031df2642aa29456143ff8f7b2",
+          "generation": 0
+        },
+        {
+          "offset": 19624,
+          "length": 498,
+          "identifier": "ff06ee7883a2bfb26d5fce744ea0f6b9aec6ad081206c9d535b0e601b5c7028c",
+          "generation": 0
+        },
+        {
+          "offset": 20122,
+          "length": 498,
+          "identifier": "536d3392b8d89abe042bdd92433c10c0a0fabda63330edabd945c7f366d3bedd",
+          "generation": 0
+        }
+      ],
+      "terminal_commit": "b87027cca1ffa5d87fccd5e0b5cb03a277a852b204fa530f94ab8092f4055414",
+      "encryptions": 4
+    }
+  ],
+  "result": {
+    "source": "current",
+    "mapping": "verified",
+    "initialization": "verified",
+    "successor_freshness": "unknown",
+    "selected_bank": [
+      1,
+      0
+    ],
+    "working_bytes_written": 0,
+    "guest_invocations": 0
+  }
+}

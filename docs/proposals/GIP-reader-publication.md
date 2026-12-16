@@ -10,7 +10,7 @@ results](../v2/P7.md), [sealing](../v2/P8.md), [certification](../v2/P11.md)
 and [working state](GIP-working-state.md). It keeps the generation,
 frame codes, P3 fold, P6 subject, P7 stop variants and profile numbers.
 Use the exact specification commit and matching corpus when comparing
-implementations. Registry version 3 remains open.
+implementations.
 
 ## Reading
 

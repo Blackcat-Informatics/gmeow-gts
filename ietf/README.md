@@ -12,10 +12,20 @@ The [GTS v2 specification](../docs/GTS-SPEC.md) is the project's normative revie
 [P1](../docs/v2/P1.md) defines the CBOR wire format, [P2](../docs/v2/P2.md) assigns its codes,
 and [P7](../docs/v2/P7.md) defines reader results and conformance claims. [P3](../docs/v2/P3.md)
 defines the RDF dataset projection. [P10](../docs/v2/P10.md) defines native publication, bounded range access
-and the evidence for answers about a selected state. Registry version 3 is open under P2 §9a.
+and the evidence for answers about a selected state. Publication of generation 2 closes registry version 3 under P2 §§9–9b.
+A P7 claim of version 3 includes every earlier assignment. The X-Wing specification remains
+an Internet-Draft, so the version 2 record retains revision 11 without a final-standard comparison.
 [P8](../docs/v2/P8.md) §6.8 to §6.10 and §10.3 define, under registry version 3, the sealed snapshot inner type: a private
 publication answers range queries for one audience with disclosure authority, authenticated setup and cache confinement stated
 by the part. They add no cipher, key derivation or wrap suite.
+
+For the same registry 3 publication, a reader without a key leaves the sealed frames
+opaque. After opening and checking the inner payload, a registry 2 reader encounters
+an unknown critical inner type and stops the segment fold. A registry 3 reader
+admits the snapshot grammar and folds the outer frame. P10 separately verifies
+the requested assertion. The [comparison cases](../vectors/v2/P7/admission.json)
+isolate the key and version inputs. P6 authenticates ordinary frames under the supplied
+trust rules. P11 checks exact prefix bytes, including any transparent frames within them.
 
 [P1](../docs/v2/P1.md) §6.3a bounds CBOR nesting at `1024` for a reader of registry version 3 or later. The first item at depth
 `1025` is refused with the `exceeds_capacity` reason `nesting_depth` (P2 §9b). A refusal in the wire framing ends the read at the
@@ -30,6 +40,22 @@ identifier chain only with the same opener. A summary can exclude a range only a
 and authentication under [P7 §3.9a](../docs/v2/P7.md). Graph and unit requests remain the only
 core range targets. [P2](../docs/v2/P2.md) assigns no dictionary codec.
 
+Registry 3 assigns `string_index` (frame 25), `binary_fuse16_w11` (scheme 1)
+and `string_index` (reason 104). [P5 §4.6](../docs/v2/P5.md#46-unit-substring-indexes)
+defines the portable filter. Writers may omit it. Readers verify all source keys and
+implement [P7 §3.9b](../docs/v2/P7.md#39b-unit-substring-selection). Exclusion needs a
+negative probe, verified coverage and an authenticated prefix on the same object.
+A filter discloses guesses about clear bytes. P8 forbids deriving it from sealed data.
+
+Registry 3 assigns `source_index` (frame 26 and reason 105), families
+1 through 6 and posting revision 1. [P5 §4.7](../docs/v2/P5.md#47-source-indexes)
+defines deterministic source occurrence lists. Writers may omit them.
+Readers implement all six and [P7 §§3.9c–d](../docs/v2/P7.md#39c-source-occurrence-selection).
+Prefix signatures and comparison are both necessary for exclusion.
+P8 restricts disclosure of selectors, frequencies and positions.
+[P10 §8.7](../docs/v2/P10.md#87-paged-query-descriptors) and §9 assign
+paged descriptors and inverse maps locally to the snapshot format.
+
 [P12](../docs/v2/P12.md) defines the transparent `state_page` (23) and ordinary
 `executable` (24) in registry version 3. Both are noncritical. Fixed-size
 updates alternate decision slots and select a copy per logical page.
@@ -39,6 +65,15 @@ Reading a descriptor never runs code. Explicit Wasm and Lua invocations and
 standalone verification of frozen images have separate conformance evidence.
 Direct P6 signatures bind the purpose and audience of revision 2 statements. Currency requires a
 separately trusted head.
+The [P12 evidence proposal](../docs/proposals/GIP-working-state-evidence.md)
+uses BLAKE3 subtree chaining values to verify a selected identifier
+against an admitted revision 2 decision. It keeps the full P4 image name,
+bounds reuse of verified pages and identifies transactions through
+directly signed receipt blobs. No new wire code or signature input is required.
+
+The [multi-site example](../docs/v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
+keeps route authorization outside PF-files. The [draft handoff case](../docs/proposals/GIP-working-state-handoff.md)
+composes existing P12 checks across two files. Neither example assigns a code or adds a conformance claim.
 
 Sealed segments prohibit clear closing indexes. Structural indexes emit
 only the three structural forward claims left unchecked. Bundle traversal
@@ -88,3 +123,8 @@ A forward reader pays for each signature subject that a pending frame requires. 
 verification result. Healing that changes the signed subject requires a second verification.
 A complete prefix can expose a recovered segment before its arrivals are released. The reader charges eligible key resolution
 and opening before signature verification at that boundary and retains those charges if the segment later disappears.
+
+The [application examples](../vectors/v2/examples/INDEX.md) exercise release admission, sealed
+credentials, historical access after key loss and the boundary between P10 answers and
+external proofs. The [proposed handoff](../vectors/v2/proposals/working-state-handoff/INDEX.md)
+compares two separate P12 working files. These cases add no wire assignment or reader claim.

@@ -139,4 +139,4 @@ The derived entries `sign-composite-reproduce`, `key-id-composite`, `subject-com
 | `composite-hedged` | built and matches | a composite signature whose ML-DSA half was made with a `rnd` that is not zero: valid, as the deterministic one; and both records of the key in one list: two results |
 | `cosign-remove-signature` | built and matches | a commit that carries two signatures, and a copy from which the second was removed: one result fewer, no finding, every identifier equal. The file `cosign-remove-signature.two-signatures.bin` has the bytes of `cosign-add-signature.bin`, written by `TestCosignAddSignatureIsWrittenByteForByte` in `go/v2/cosign_add_test.go`. The file `cosign-remove-signature.second-removed.bin` is written by `TestCosignRemoveSecondRemovedIsWrittenByteForByte` in `go/v2/cosign_remove_test.go`. |
 
-Totals: built and matches: 154; derived from the text: 3 (157 entries).
+The table lists 122 entries. Of these, 119 were built and matched and 3 were derived from the text.

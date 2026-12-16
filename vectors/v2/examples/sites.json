@@ -1,0 +1,190 @@
+{
+  "name": "multi-site",
+  "status": "derived from the text",
+  "cases": [
+    {
+      "input_file": "sites-r1.gts",
+      "length": 12201,
+      "sha256": "254a7d607745c9ca09eaf9ee4f9288f6723811259f504b32a1ec7187e94d6432",
+      "release_iri": "urn:sites:r1",
+      "commit": "3b4fae74d9fce55bd40c6b67df44f9a654c3fa073e47e1736228ef1a2148f994",
+      "segment_key": [
+        "1e33cad7eb1534fcdf9a30c5d78fb39b3b72791b48b147f8024593236e62fa7c",
+        "2edd2a945d9d351174de03adbaf36ee8402f351ad9c991f0c50c5135c1096d2d"
+      ],
+      "inert_descriptor": "3fab818cbec41adf5ff90f76566339e0a50080ff2f7ef167a0539d0d43112db2",
+      "routes": [
+        [
+          "public",
+          "https://a.example/index.html",
+          "urn:sites:a/index.html",
+          "text/html",
+          [
+            [
+              1,
+              "939296a468ee89e0fbaf687fcf537b42db49d63f20052482827157b29bcbcbd7"
+            ],
+            16
+          ]
+        ],
+        [
+          "public",
+          "https://a.example/style.css",
+          "urn:sites:a/style.css",
+          "text/css",
+          [
+            [
+              1,
+              "a82fa584f0eca1ec9fa049bc32b2605157fff308fdf5111ab089b49aafb01a13"
+            ],
+            6
+          ]
+        ],
+        [
+          "public",
+          "https://b.example/index.html",
+          "urn:sites:b/index.html",
+          "text/html",
+          [
+            [
+              1,
+              "3c9af5207b56b4e1363aa9b1231bf439ad3428aba2654dfb69a5b0d081580c0b"
+            ],
+            16
+          ]
+        ],
+        [
+          "public",
+          "https://b.example/style.css",
+          "urn:sites:b/style.css",
+          "text/css",
+          [
+            [
+              1,
+              "a82fa584f0eca1ec9fa049bc32b2605157fff308fdf5111ab089b49aafb01a13"
+            ],
+            6
+          ]
+        ],
+        [
+          "editor",
+          "https://edit.example/edit.wasm",
+          "urn:sites:edit/edit.wasm",
+          "application/wasm",
+          [
+            [
+              1,
+              "614e408cdf6fe136f0c68c39900e3fe9185b02f88614f59045a3fd6100f5e8bc"
+            ],
+            12
+          ]
+        ],
+        [
+          "administrator",
+          "https://admin.example/admin.wasm",
+          "urn:sites:admin/admin.wasm",
+          "application/wasm",
+          [
+            [
+              1,
+              "0c430d97f79e037a5875063d027f927e77752b785aecf0f4db360dfc9a07c5d8"
+            ],
+            12
+          ]
+        ]
+      ]
+    },
+    {
+      "input_file": "sites-r2.gts",
+      "length": 12201,
+      "sha256": "ef5c19c35b04fc3b74a1f4699e0b9ed39ffff6b09392f1b2343d851c77b09bd6",
+      "release_iri": "urn:sites:r2",
+      "commit": "245c10f63c10233ea3b886fadd4e394f962f07a42622e0f0bb3039c17398573f",
+      "segment_key": [
+        "51fb775bf799b58d2b428050b1df05ae7b2109cf1a248bd783f7da1a72efa218",
+        "05b8daa3f748199ccbc6aaf104d5fa01a4d853495a279ac31e5bac10b4de2d03"
+      ],
+      "inert_descriptor": "3fab818cbec41adf5ff90f76566339e0a50080ff2f7ef167a0539d0d43112db2",
+      "routes": [
+        [
+          "public",
+          "https://a.example/index.html",
+          "urn:sites:a/index.html",
+          "text/html",
+          [
+            [
+              1,
+              "939296a468ee89e0fbaf687fcf537b42db49d63f20052482827157b29bcbcbd7"
+            ],
+            16
+          ]
+        ],
+        [
+          "public",
+          "https://a.example/style.css",
+          "urn:sites:a/style.css",
+          "text/css",
+          [
+            [
+              1,
+              "a82fa584f0eca1ec9fa049bc32b2605157fff308fdf5111ab089b49aafb01a13"
+            ],
+            6
+          ]
+        ],
+        [
+          "public",
+          "https://b.example/index.html",
+          "urn:sites:b/index.html",
+          "text/html",
+          [
+            [
+              1,
+              "3c9af5207b56b4e1363aa9b1231bf439ad3428aba2654dfb69a5b0d081580c0b"
+            ],
+            16
+          ]
+        ],
+        [
+          "public",
+          "https://b.example/style.css",
+          "urn:sites:b/style.css",
+          "text/css",
+          [
+            [
+              1,
+              "a82fa584f0eca1ec9fa049bc32b2605157fff308fdf5111ab089b49aafb01a13"
+            ],
+            6
+          ]
+        ],
+        [
+          "editor",
+          "https://edit.example/edit.wasm",
+          "urn:sites:edit/edit.wasm",
+          "application/wasm",
+          [
+            [
+              1,
+              "96e154f85373e91f6c9924fbd1ad81fbc738add5f8a368301d43054107463ed1"
+            ],
+            12
+          ]
+        ],
+        [
+          "administrator",
+          "https://admin.example/admin.wasm",
+          "urn:sites:admin/admin.wasm",
+          "application/wasm",
+          [
+            [
+              1,
+              "0c430d97f79e037a5875063d027f927e77752b785aecf0f4db360dfc9a07c5d8"
+            ],
+            12
+          ]
+        ]
+      ]
+    }
+  ]
+}

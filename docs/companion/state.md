@@ -67,6 +67,21 @@ the directory, slot and identity hashes and all verification work under [P12 Â§Â
 | Fresh request changes no bytes | Publish a new decision. Only 201 mutable bytes change in the clear example's write accounting. |
 | A revision 1 file needs another update | Recover and freeze the verified selection, then migrate into a separate revision 2 file. |
 
+## Verify a page or a transaction
+
+The [working state evidence cases](../../vectors/v2/proposals/working-state-evidence/INDEX.md)
+include a proof for each page of the updated shipment. Start from an
+independently trusted decision. The directory comprises one selection
+byte and two identifiers. Page zero comes from bank one. The presence map
+remains in bank zero on page one. To interpret temperature at index 7,
+verify both pages under the same decision. Exposure at index 7 needs only
+page zero. Neither check establishes that a shipment is current.
+
+Two other files reach the same frozen image through different requests.
+Compare their signed receipts. Only the receipt naming the requested
+invocation and digest can attest that transaction. A receipt conveys
+no permission to release the shipment.
+
 ## Manage the private key
 
 Reserve the whole transaction's encryption allowance atomically across holders of the

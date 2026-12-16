@@ -3,7 +3,7 @@
 
 # Queryable snapshots
 
-The public suites exercise the open registry 3 revision of [P10](../../../docs/v2/P10.md).
+The public suites exercise the registry version 3 assignments of [P10](../../../docs/v2/P10.md).
 Resolve an input filename relative to its suite unless its case specifies another base.
 For a range operation, compare the selected identity, physical reads, verified blocks, rows and outcome under the recorded limits.
 
@@ -18,6 +18,7 @@ For a range operation, compare the selected identity, physical reads, verified b
 | [Immutable shard sets](snapshot-shards/cases.json) | Global and member bindings, translated blank positions, gaps, overlaps, joins, partial rows and verified absence. |
 | [Derivation and release checkpoints](snapshot-authority/INDEX.md) | Local reconstruction, grants scoped to the offered layout, signed statements, historical and conflicting releases. |
 | [Compound query evidence](snapshot-query-evidence/INDEX.md) | Multiplicity, correlated scans, count bounds, witnesses and deciding absence proofs. |
+| [Paged query descriptors](paged-descriptors.json) sha256:de413508bfb4b113704f20c268292c2060946460a648802ace91400add7fe2d6 | Role 2 trees, source controls, graph queries, inverse maps and withheld continuations under P10 §§7–9. |
 | [Snapshot descriptors](snapshot-descriptors/INDEX.md) | Paged catalog discovery, stale bindings, core scans, scoped planner estimates and progressive count bounds checked against the selected dataset. |
 
 The publication, native layout, shard and descriptor generators in `python/scripts/` record their inputs and derived identities.
