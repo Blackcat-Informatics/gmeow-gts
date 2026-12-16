@@ -189,6 +189,19 @@ class ComparisonTests(unittest.TestCase):
         ):
             suite.plan(suite.ROOT, "P8/snapshot-recipient/cases.json", verify=True)
 
+    def test_snapshot_query_rejects_stale_discovery_pin(self):
+        name = "P10/snapshot-query-evidence/invocations.json"
+        files = suite.manifest(suite.ROOT)[1]
+        doc = suite.description(suite.ROOT / name, files[name])
+        row = next(c for c in doc["cases"] if c["name"] == "publication-standalone")
+        corpus = suite.Corpus(suite.ROOT, files)
+        source = "P10/snapshot-publication/discovery.json"
+        self.assertEqual(
+            corpus.bind(name, doc, row, {}, False)["references"]["source"], source
+        )
+        with self.assertRaisesRegex(ValueError, "discovery.json: checksum mismatch"):
+            corpus.bind(name, doc, dict(row, source_sha256="00" * 32), {}, False)
+
     def test_derived_carrier_and_cut(self):
         jobs, _ = suite.plan(suite.ROOT, "P11/negative.json", verify=True)
         self.assertTrue(
