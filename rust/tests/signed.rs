@@ -204,5 +204,5 @@ fn signature_algorithm_dispatch_vectors() {
         }
         count += 1;
     }
-    assert_eq!(count, 68, "expected the sigalg vectors");
+    assert_eq!(count, 77, "expected the sigalg vectors");
 }

@@ -111,6 +111,93 @@ function scanItem(
     }
 }
 
+/** The countersignature `[bstr, map, bstr]` at `pos`: the position after it, or null. */
+function countersignature(buf: Uint8Array, pos: number, depth: number): number | null {
+    const head = scanHead(buf, pos);
+    if (head === null || head.major !== 4 || head.arg !== 3n) return null;
+    let at = head.next;
+    const majors: number[] = [];
+    for (let i = 0; i < 3; i++) {
+        const item = scanHead(buf, at);
+        if (item === null) return null;
+        majors.push(item.major);
+        const after = scanItem(buf, at, depth + 1, false);
+        if (after === null) return null;
+        at = after;
+    }
+    return majors[0] === 2 && majors[1] === 5 && majors[2] === 2 ? at : null;
+}
+
+/** Whether `pos` holds a nonempty array of countersignature structures. */
+function countersignatureList(buf: Uint8Array, pos: number): boolean {
+    const head = scanHead(buf, pos);
+    if (head === null || head.major !== 4 || head.arg === 0n) return false;
+    let at = head.next;
+    for (let i = 0n; i < head.arg; i++) {
+        const after = countersignature(buf, at, 3);
+        if (after === null) return false;
+        at = after;
+    }
+    return true;
+}
+
+/** Whether `pos` holds a nonempty array whose items are labels: an integer or a text string. */
+function labelsArray(buf: Uint8Array, pos: number): boolean {
+    const head = scanHead(buf, pos);
+    if (head === null || head.major !== 4 || head.arg === 0n) return false;
+    let at = head.next;
+    for (let i = 0n; i < head.arg; i++) {
+        const item = scanHead(buf, at);
+        if (item === null || (item.major !== 0 && item.major !== 1 && item.major !== 3)) {
+            return false;
+        }
+        const after = scanItem(buf, at, 3, false);
+        if (after === null) return false;
+        at = after;
+    }
+    return true;
+}
+
+/** Whether the value at `pos` has the type that the registered header `label` requires (S1 §9.2). */
+function registeredValueTyped(buf: Uint8Array, label: bigint, pos: number): boolean {
+    const head = scanHead(buf, pos);
+    if (head === null) return false;
+    switch (label) {
+        case 2n:
+            return labelsArray(buf, pos);
+        case 3n:
+            return head.major === 0 || head.major === 3;
+        case 4n:
+        case 5n:
+        case 6n:
+            return head.major === 2;
+        case 7n:
+            return countersignature(buf, pos, 2) !== null || countersignatureList(buf, pos);
+        default:
+            return true;
+    }
+}
+
+/**
+ * Check the registered labels of the header map's `count` entries, starting at
+ * `start`, at the top level of the map only (S1 §9.2). Nested maps are not checked.
+ */
+function registeredParametersTyped(prot: Uint8Array, count: bigint, start: number): boolean {
+    let at = start;
+    for (let i = 0n; i < count; i++) {
+        const keyEnd = scanItem(prot, at, 2, true);
+        if (keyEnd === null) return false;
+        const valueEnd = scanItem(prot, keyEnd, 2, false);
+        if (valueEnd === null) return false;
+        const key = scanHead(prot, at);
+        if (key !== null && key.major === 0 && !registeredValueTyped(prot, key.arg, keyEnd)) {
+            return false;
+        }
+        at = valueEnd;
+    }
+    return true;
+}
+
 /**
  * The `alg` (label 1) of a protected header (RFC 9052 §3.1).
  *
@@ -137,6 +224,7 @@ export function declaredAlgorithm(
         if (scanItem(prot, 0, 1, false) !== prot.length) return null;
         const root = scanHead(prot, 0);
         if (root === null) return null;
+        if (!registeredParametersTyped(prot, root.arg, root.next)) return null;
         let at = root.next;
         for (let i = 0n; i < root.arg; i++) {
             const keyEnd = scanItem(prot, at, 2, true);

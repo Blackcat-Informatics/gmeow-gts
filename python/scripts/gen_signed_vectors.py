@@ -564,6 +564,53 @@ for _name, _text, _hex, _ok in (
     )
 
 
+# Registered header parameters keep their RFC 9052 types at the header boundary
+# (S1 §9.2): labels 5 and 6 are byte strings, label 7 is a countersignature
+# structure. Each case names the single rule it exercises.
+_REGISTERED_CASES: tuple[tuple[str, str, dict[int, object], bool], ...] = (
+    ("label-5-bstr", "label 5 (IV) is a byte string", {1: _ALG_EDDSA, 5: b"iv"}, True),
+    ("label-5-text", "label 5 (IV) is a text string", {1: _ALG_EDDSA, 5: "iv"}, False),
+    (
+        "label-6-bstr",
+        "label 6 (Partial IV) is a byte string",
+        {1: _ALG_EDDSA, 6: b"partial"},
+        True,
+    ),
+    ("label-6-int", "label 6 (Partial IV) is an integer", {1: _ALG_EDDSA, 6: 1}, False),
+    (
+        "label-7-countersignature",
+        "label 7 is one countersignature structure",
+        {1: _ALG_EDDSA, 7: [b"", {}, b"signature"]},
+        True,
+    ),
+    (
+        "label-7-countersignature-list",
+        "label 7 is a list of countersignature structures",
+        {1: _ALG_EDDSA, 7: [[b"", {}, b"signature"]]},
+        True,
+    ),
+    ("label-7-empty-array", "label 7 is an empty array", {1: _ALG_EDDSA, 7: []}, False),
+    (
+        "label-7-bad-entry",
+        "label 7 has an integer where the signature belongs",
+        {1: _ALG_EDDSA, 7: [b"", {}, 0]},
+        False,
+    ),
+    (
+        "private-label-registered-names",
+        "a private label holds a map reusing labels 5, 6 and 7 for unrelated values",
+        {1: _ALG_EDDSA, -65537: {5: False, 6: 1, 7: []}},
+        True,
+    ),
+)
+for _name, _text, _header, _ok in _REGISTERED_CASES:
+    _ALG_CASES["sigalg-" + _name] = _header_case(
+        "Header parameter: " + _text + (": accepted." if _ok else ": malformed."),
+        cbor2.dumps(_header).hex(),
+        _ok,
+    )
+
+
 def _alg_file(sk: Ed25519PrivateKey, kid: str, build: _CoseBuilder) -> bytes:
     """The ``basic`` file with every frame signature replaced by ``build``'s COSE.
 
