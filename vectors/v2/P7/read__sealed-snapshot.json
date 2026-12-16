@@ -1,0 +1,142 @@
+{
+ "name": "read/sealed-snapshot",
+ "status": "derived from the text",
+ "section": "P2-56, P2-59, P2-62, P7 sections 1.3 and 3.6, P8-33 and P8-66",
+ "note": "Compare the entire generic whole-read record. The publication has one key entry, three sealed snapshot frames and a valid unsigned commit. Every read has the empty fold. The supplied key is the test key R of the recipient fixture. No snapshot operation is requested.",
+ "cases": [
+  {
+   "label": "registry-3-keyless",
+   "input_file": "../P8/snapshot-recipient/publication.bin",
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read": {
+    "readers": "first_and_second",
+    "registry_version": 3,
+    "profiles": [],
+    "holds_reference_encoder": true,
+    "marks": null,
+    "held_keys": [],
+    "trusted_keys": [],
+    "sealing_input": {
+     "segment_keys": [],
+     "recipient_keys": []
+    }
+   },
+   "read_result": "870203808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001914798101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810101030505008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e858b010b1887820211018101810180810180808b021892190177820212018101810180820309808187183181018101820202810181018202038b0319020919100782021201810181018082030980808b041912101901f782021201810181018082030980808b05191407187282020e01810181018081028080808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e84020003000203"
+  },
+  {
+   "label": "registry-3-key-R",
+   "input_file": "../P8/snapshot-recipient/publication.bin",
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read": {
+    "readers": "first_and_second",
+    "registry_version": 3,
+    "profiles": [],
+    "holds_reference_encoder": true,
+    "marks": null,
+    "held_keys": [],
+    "trusted_keys": [],
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1313131313131313131313131313131313131313131313131313131313131313",
+       "segment_key": "0303030303030303030303030303030303030303030303030303030303030303"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "read_result": "870203808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001914798101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810101030505008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e858b010b1887820211018101810180810180808b021892190177820212018101810180810180808b03190209191007820212018101810180810180808b041912101901f7820212018101810180810180808b05191407187282020e01810181018081028080808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000200"
+  },
+  {
+   "label": "registry-2-keyless",
+   "input_file": "../P8/snapshot-recipient/publication.bin",
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read": {
+    "readers": "first_and_second",
+    "registry_version": 2,
+    "profiles": [],
+    "holds_reference_encoder": true,
+    "marks": null,
+    "held_keys": [],
+    "trusted_keys": [],
+    "sealing_input": {
+     "segment_keys": [],
+     "recipient_keys": []
+    }
+   },
+   "read_result": "870202808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001914798101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810101030505008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e858b010b1887820211018101810180810180808b021892190177820212018101810180820309808187183181018101820202810181018202038b0319020919100782021201810181018082030980808b041912101901f782021201810181018082030980808b05191407187282020e018101810180810280808187048101810181018101810181018082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e84020003000203"
+  },
+  {
+   "label": "registry-2-key-R",
+   "input_file": "../P8/snapshot-recipient/publication.bin",
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read": {
+    "readers": "first_and_second",
+    "registry_version": 2,
+    "profiles": [],
+    "holds_reference_encoder": true,
+    "marks": null,
+    "held_keys": [],
+    "trusted_keys": [],
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1313131313131313131313131313131313131313131313131313131313131313",
+       "segment_key": "0303030303030303030303030303030303030303030303030303030303030303"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "read_result": "870202808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001914798101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810101030505008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e858b010b1887820211018101810180810180808b02189219017782021201810181018082030480818706810182028202128202028101810181018b0319020919100782021201810181018082030580808b041912101901f782021201810181018082030580808b05191407187282020e01810181018082030580808187048101810181018101810181018082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e84020003000204"
+  }
+ ]
+}

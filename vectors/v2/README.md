@@ -11,6 +11,10 @@ encoding omits a credit and cannot represent either documented record.
 The [application examples](examples/INDEX.md) have their own checksums. They describe
 host decisions under existing rules and are outside the conformance manifest.
 
+Use the [record comparison procedure](../../docs/GTS-CONFORMANCE.md#compare-recorded-results)
+to enumerate the directly comparable reads, check a report and identify coverage outside
+the comparison.
+
 ## What it holds
 
 One directory for each part that has vectors (`P1` to `P12`) and one for each of the seven profile documents. The vectors of the
@@ -140,7 +144,7 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of all 6,504 files of the corpus in its expanded form.
+`SHA256SUMS` lists the SHA-256 of all 6,505 files of the corpus in its expanded form.
 
 ## Large inputs
 
@@ -171,7 +175,7 @@ Inputs that are not in this directory. The inputs listed in `ABSENT.md` are reco
 expected results, and a case whose input is a prefix or an edit of such a file states it by `input_cut` or `input_edit`. A
 reader of this corpus checks those cases only with the release archive that `ABSENT.md` names.
 
-Values computed a second time. The `string-index`, `collection-search`, `source-index` and P10 paged cases give specification-derived
+Values computed a second time. The [sealed snapshot reads](P7/read__sealed-snapshot.json), `string-index`, `collection-search`, `source-index` and P10 paged cases give specification-derived
 expectations for cross-engine comparison. For the other entries a reader independent of
 the program that wrote them checked the values against the text. These values were also computed a second time from the text, with library primitives and code written from the text and
 not with that program, and agree with the recorded values:

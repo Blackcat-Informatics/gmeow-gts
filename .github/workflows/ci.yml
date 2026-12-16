@@ -66,6 +66,8 @@ jobs:
           python scripts/check_quality_budget.py
           python scripts/check_vector_manifest.py
           python scripts/check_vector_manifest.py --self-test
+          python scripts/check_v2_conformance.py
+          python scripts/test_v2_conformance.py
 
       - name: Cache pre-commit hook environments
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

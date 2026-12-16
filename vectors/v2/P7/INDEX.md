@@ -10,6 +10,7 @@ and a failed payload check before dispatch of an unknown inner type. Compare onl
 | vector | outcome | notes |
 |---|---|---|
 | `canonical/construction` | built and matches | 7.5: the bytes of the pack, terms content, quads, bindings and header payloads, the index fields, positions 7 to 9 and the read-back; the input is the canonical file |
+| [read/sealed-snapshot](read__sealed-snapshot.json) | derived from the text | Four complete P7 whole-read records for the same sealed publication. Compare key access and reader version independently. |
 | `read/minimal` | built and matches | 7.1: a header and a commit (125 bytes) and the 256 bytes of its encoded result, recorded in result.result_hex; the torn-tail form of 7.2 is the entry read/torn-tail |
 | `canonical/constants/terms-budget` | built and matches | the canonical file cuts the dictionary into terms frames by the budget of 4194304 bytes, a term counting its text length plus 8: four terms that count exactly the budget stay in one frame and the next term starts a frame; a fourth term that brings the sum above the budget by one starts a frame; a term that alone counts above the budget forms a frame by itself, and the term before it ends its frame |
 | `canonical/constants/rows` | built and matches | the canonical file of a fold of 1048577 quads, one more than the row frame size, holds two quads frames, the first of 1048576 rows and the second of the one row left |
@@ -307,4 +308,4 @@ and a failed payload check before dispatch of an unknown inner type. Compare onl
 | `read/budget/guaranteed-quads` | built and matches | three blank subjects with one predicate and object, so every two are twins and the input is guaranteed: read with the labelling credit 0, total minus 1 and the total; the walk is search-free and every debit is still made, so the total minus 1 stops at the labelling resource and the total reads |
 | `idx-structural-index` | built and matches | a segment closed by a structural index and the same segment closed by an index: each graph and unit target reads by range with the same answer, both whole and forward reads classify either closing as `not_content` under P7 1.3, and the structural segment under a registry version 1 opener stops at the index |
 
-The table lists 297 entries. Of these, 287 were built and matched and 10 were derived from the text.
+The table lists 298 entries. Of these, 287 were built and matched and 11 were derived from the text.

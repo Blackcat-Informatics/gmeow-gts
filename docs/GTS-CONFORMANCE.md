@@ -66,6 +66,69 @@ shard mappings and equality with the unaccelerated solution bag.
 For a read stopped by the host outside P7, record the host failure separately.
 Never turn an out-of-memory termination into a format finding.
 
+## Compare recorded results
+
+Run the [comparison tool](../scripts/check_v2_conformance.py) from the repository root
+with Python 3.10 or later. Install the `zstd` command for compressed descriptions.
+Keep the specification commit, engine revision and implementation claim with the run.
+
+```sh
+python3 scripts/check_v2_conformance.py
+python3 scripts/check_v2_conformance.py --list > jobs.jsonl
+python3 scripts/check_v2_conformance.py --compare observed.jsonl
+```
+
+The repository contract job and `just check-v2-conformance` run the inventory
+and comparator tests. Neither command executes an engine.
+
+The first command above inventories the manifest by part. The second emits one job per
+selected case. Between the second and third commands, run the reader under test
+on the jobs and write its observations to `observed.jsonl`. For a focused run,
+add the same `--entry P7/read__sealed-snapshot.json` to both commands.
+Omitting `--entry` selects every direct record described below.
+
+### Job and observation format
+
+Each line is one UTF-8 JSON object. Parse integers without rounding. A job identifies
+one invocation even when several jobs share identical bytes.
+
+| Job field | How to run it |
+|---|---|
+| `id` | Split at the last `#`. Open the manifest path relative to `vectors/v2` and select the zero-based index in `cases`. Read the entry and case notes. |
+| `suite_sha256` | Pin the raw bytes of the [manifest](../vectors/v2/SHA256SUMS) with SHA-256. The index is stable within this revision. |
+| `input_file`, `input_sha256` | Resolve the job path from `vectors/v2`. Expand the input and compute SHA-256 on the exact bytes supplied to the reader. |
+| `access` | Apply the case capacity and read inputs under this access. Recover implicit declarations as specified in the [corpus instructions](../vectors/v2/README.md). |
+| `fields` | Return the observed values of these fields using the case's representation. Keep arrays in order, including repeated stream points. |
+
+Return exactly `id`, `suite_sha256`, the measured `input_sha256` and each named
+output field at the top level. Use lowercase hexadecimal for encoded records.
+For example, a whole read with no recorded companions returns those three
+identifiers and `read_result`. Use the engine's actual output. The comparator
+verifies description digests and compares submitted observations. It cannot
+attest which bytes an engine consumed.
+
+Row order is free. A mismatch or missing row exits 1. Invalid reports, repeated
+or unknown identifiers, an empty selection and unreadable suite data exit 2.
+Only a complete match exits 0 in comparison mode. Keep a missing input, unsupported
+operation or host failure in the run log and omit that observation so the run
+fails. Never substitute an expected value.
+
+### What a match establishes
+
+The selection requires a named input file, explicit access in the capacity and
+a primary `read_result`, `answer` or `read_stopped`. Stopped reads have their
+own count. Compare recorded stream points, nested bundle results, graph lines,
+blob sets, fold line counts, sparse items, unit values, ranges and charges
+where supplied. A final forward record alone establishes no intermediate arrival.
+
+The inventory counts cuts, edits and implicit capacities under `indirect_inputs`.
+P9 conversion and delegated reads require their own comparison under P9-3.
+Other cases and documents include operation judgments, P10 through P12 evidence
+and auxiliary inputs. These counts describe the selection boundary. Compare
+separate operations, unrecorded deliveries and application judgments under their
+own rules. Even a complete match of the selected records cannot establish a
+full P7-10 comparison or a conformance claim by itself.
+
 ## Compare one change at a time
 
 | Shared cases | Difference to isolate | Expected boundary |
@@ -73,10 +136,14 @@ Never turn an out-of-memory termination into a format finding.
 | [Wire depth](../vectors/v2/P1/nesting-wire.json) and [payload depth](../vectors/v2/P1/nesting-payload.json) | Compare `array-1025-refused-with-tail` with `plain-1025-refused`. | The wire refusal gives `not_read` and an absent file digest. The payload refusal affects one frame. The file can still end at a valid commit and have a digest for a partial fold. Check `left_out` before comparing content. |
 | [Trusted](../vectors/v2/P6/auth-commit-valid.json) and [untrusted](../vectors/v2/P6/auth-untrusted.json) | Keep the public key available and change trust. | Both signatures verify. Only the trusted case ends at an authenticated commit. |
 | [Signature floor](../vectors/v2/P7/admission.json) | Replace algorithm 0 with 1 at the indicated byte under a newer header. | Both codes are below 2. Report the malformed field and produce no signature result for it. |
-| [Sealed snapshot](../vectors/v2/P7/admission.json) | Keep the publication fixed. Vary the segment key and reader registry. | Without the key, three frames remain unopened. With the key, a version 3 reader folds all three outer frames. Version 2 stops the fold at the first unknown critical inner type after checking its payload. |
+| [Sealed snapshot](../vectors/v2/P7/read__sealed-snapshot.json) | Keep the publication fixed. Vary the segment key and reader registry. | Without the key, three frames remain unopened. With the key, a version 3 reader folds all three outer frames. Version 2 stops the fold at the first unknown critical inner type after checking its payload. |
 
 For the snapshot comparison, inspect the generic P7 result before requesting any P10
-operation. A successful query through a separate interface cannot establish the generic
+operation. The version 2 keyed read leaves four frames out of the fold.
+The three sealed frames and the subsequent commit are opaque. R13 still verifies
+the commit, so the file ends at a valid commit. Both keyless reads leave three
+frames out. The version 3 keyed read leaves none out. All four reads have the
+same empty content digest. A successful query through a separate interface cannot establish the generic
 reader's fold states or visibility counts.
 
 ## Example of a failed comparison
