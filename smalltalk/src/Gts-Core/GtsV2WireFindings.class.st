@@ -438,7 +438,9 @@ GtsV2WireFindings >> recordWireFoldStateOf: event [
 	findings := frameFindings at: event offset ifAbsent: [ #() ].
 	unsupported := findings anySatisfy: [ :finding | finding first = 6 ].
 	state := self wireFoldStateOf: event findings: findings unsupported: unsupported.
-	unsupported ifTrue: [ foldStopped := true ].
+	(unsupported or: [ event frameType = 18 and: [
+		(self sealedFrameAt: segmentOrdinal position: position) ifNil: [ false ] ifNotNil: [ :frame | frame opaqueReason = 4 ] ] ])
+		ifTrue: [ foldStopped := true ].
 	state ifNotNil: [
 		frameFoldStates at: event offset put: state.
 		state first = 3 ifTrue: [ leftOut := leftOut + 1 ] ]
@@ -927,6 +929,7 @@ GtsV2WireFindings >> typedPayload: result [
 { #category : #private }
 GtsV2WireFindings >> recordUnknownFrame: event into: records [
 	(newerRegistry and: [ event frame hasUnknownType ]) ifFalse: [ ^ self ].
+	(self readerRegistry >= 2 and: [ #(17 18) includes: event frameType ]) ifTrue: [ ^ self ].
 	event frame hasUnknownCriticalType
 		ifTrue: [ records add: (self unsupportedCritical: event frameType) ]
 		ifFalse: [ records add: (self unknown: 2 subject: { 2. event frameType }) ]

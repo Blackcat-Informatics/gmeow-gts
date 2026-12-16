@@ -167,6 +167,11 @@ check-vectors: gen-vectors
 check-vector-manifest:
     python scripts/check_vector_manifest.py --self-test
 
+# Inventory v2 records and exercise comparison failures without invoking an engine.
+check-v2-conformance:
+    python3 scripts/check_v2_conformance.py
+    python3 scripts/test_v2_conformance.py
+
 # Fail if the CLI parity contract drifts from implementation or README docs.
 check-cli-parity:
     python scripts/check_cli_parity.py

@@ -46,7 +46,8 @@ GtsV2SealedOpening >> readerRegistry: version [
 { #category : #opening }
 GtsV2SealedOpening >> openSegmentItems: segmentItems header: h0 newer: isNewer [
 	"Apply the keys frames of a segment and open its sealed frames (P8 4.3, 7.2). segmentItems holds position -> wire event in item order; h0 is the header identifier. Answers the GtsV2SealedFrame of each keys and sealed frame by position, in order."
-	| ordinal |
+	| ordinal stopped |
+	stopped := false.
 	items := segmentItems.
 	headerIdentifier := h0.
 	newer := isNewer.
@@ -69,12 +70,29 @@ GtsV2SealedOpening >> openSegmentItems: segmentItems header: h0 newer: isNewer [
 			transparent: (envelope notNil and: [ envelope isTransparent ]).
 		views add: view.
 		envelope ifNotNil: [
-			envelope frameType = 17 ifTrue: [ self keysFrame: item at: index ordinal: thisOrdinal ].
-			envelope frameType = 18 ifTrue: [
-				self sealedFrame: item at: index ordinal: thisOrdinal.
-				self describe: view as: frames last of: event ] ] ].
+			(stopped and: [ #(17 18) includes: envelope frameType ])
+				ifTrue: [ self stoppedFrame: item ordinal: thisOrdinal ]
+				ifFalse: [
+					envelope frameType = 17 ifTrue: [ self keysFrame: item at: index ordinal: thisOrdinal ].
+					envelope frameType = 18 ifTrue: [
+						self sealedFrame: item at: index ordinal: thisOrdinal.
+						stopped := frames last isUnsupported.
+						self describe: view as: frames last of: event ] ] ] ].
 	self judgeMemberIndexes.
 	^ frames
+]
+
+{ #category : #private }
+GtsV2SealedOpening >> stoppedFrame: item ordinal: ordinal [
+	"After P8-33 the outer checks still apply. Never resolve a key or charge an opening for this frame."
+	| frame event |
+	event := item value.
+	frame := self newFrameFor: item ordinal: ordinal.
+	(self envelopeFindingsOf: frame event: event) ifTrue: [ ^ self ].
+	event frame problem ifNotNil: [ :reason | frame malformed: reason. ^ self ].
+	frame opaqueReason: (event link = #broken ifTrue: [ 6 ] ifFalse: [ 5 ]).
+	event payload state = #damaged ifTrue: [ frame payloadState: #damaged ].
+	event payload state = #unchecked ifTrue: [ frame payloadState: { #unchecked. event payload reason } ]
 ]
 
 { #category : #'member indexes' }

@@ -1,7 +1,7 @@
 {
  "name": "p8-input-precedence",
- "status": "built and matches",
- "note": "a repeat is judged before the mismatch of the identifier at one entry (4.4)",
+ "status": "derived from the text",
+ "note": "P8 §4.4 tests the duplicate recipient identifier before deriving the second public key. The first entry is the X-Wing known answer. The second keeps its identifier and changes its seed. No file byte is read.",
  "cases": [
   {
    "label": "",
@@ -18,6 +18,32 @@
     "formed_bytes_per_read": 137438953472,
     "labelled_bytes_per_read": 137438953472,
     "access": "whole"
+   },
+   "read": {
+    "registry_version": 2,
+    "readers": "second_only",
+    "sealing_input": {
+     "segment_keys": [],
+     "recipient_keys": [
+      {
+       "suite": 1,
+       "recipient_key_id": "b41a50fe2b2775c5d6860b3a49bee768e2618fa3ad194274c9871e5f2c98810d",
+       "seed": "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26"
+      },
+      {
+       "suite": 1,
+       "recipient_key_id": "b41a50fe2b2775c5d6860b3a49bee768e2618fa3ad194274c9871e5f2c98810d",
+       "seed": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ]
+    }
+   },
+   "result": {
+    "sealing_input_refused": {
+     "reason": "duplicate_recipient_key",
+     "index": 1
+    },
+    "bytes_read": 0
    }
   }
  ]

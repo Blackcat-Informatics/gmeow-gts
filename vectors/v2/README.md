@@ -11,6 +11,15 @@ encoding omits a credit and cannot represent either documented record.
 The [application examples](examples/INDEX.md) have their own checksums. They describe
 host decisions under existing rules and are outside the conformance manifest.
 
+Use the [record comparison procedure](../../docs/GTS-CONFORMANCE.md#compare-recorded-results)
+to enumerate all jobs, authenticate their inputs and compare observations.
+The [suite index](../../docs/v2/SUITE.json) pins the manifest and comparison schedule.
+When changing a case, review the inventory and update the part counts and witnesses.
+Compute `schedule_sha256` with `schedule_digest` in the [checker](../../scripts/check_v2_conformance.py).
+It hashes a compact JSON array in ascending job ID order. Each row holds
+the ID, access and sorted list of output fields. Use ASCII escapes and no whitespace.
+Keep the index outside the manifest to avoid a circular digest.
+
 ## What it holds
 
 One directory for each part that has vectors (`P1` to `P12`) and one for each of the seven profile documents. The vectors of the
@@ -64,7 +73,8 @@ A case states every further input of its read or judgement:
 - `input_cut`, in place of `input_file`: an input that is a prefix of a corpus file and is not stored, stated as the
   `file`, the `length` of the prefix and its `sha256`.
 - `input_edit`, in place of `input_file`: an input that is a corpus file changed by an edit and is not stored, stated as
-  the `file`, the `edit` in words, and the `length` and `sha256` of the result.
+  the `file`, the `edit` in words, ordered half-open `slices`, optional overwrite `patches`
+  and the `length` and `sha256` of the result.
 - `output_read_result`: the read of the file that a compaction of the case's input writes; `later_read_result`: the read
   of the later file of a file proof.
 - An entry that reads no file states its known answer in plain values, under keys that name them (`key`, `nonce`,
@@ -140,11 +150,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of all 6,504 files of the corpus in its expanded form.
+`SHA256SUMS` lists the SHA-256 of all 6,506 files of the corpus in its expanded form.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is. There are 6,416 such files.
+A file of at most 1 MiB stands here as it is. There are 6,418 such files.
 
 Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
 [PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.
@@ -171,7 +181,7 @@ Inputs that are not in this directory. The inputs listed in `ABSENT.md` are reco
 expected results, and a case whose input is a prefix or an edit of such a file states it by `input_cut` or `input_edit`. A
 reader of this corpus checks those cases only with the release archive that `ABSENT.md` names.
 
-Values computed a second time. The `string-index`, `collection-search`, `source-index` and P10 paged cases give specification-derived
+Values computed a second time. The [sealed snapshot reads](P7/read__sealed-snapshot.json), `string-index`, `collection-search`, `source-index` and P10 paged cases give specification-derived
 expectations for cross-engine comparison. For the other entries a reader independent of
 the program that wrote them checked the values against the text. These values were also computed a second time from the text, with library primitives and code written from the text and
 not with that program, and agree with the recorded values:

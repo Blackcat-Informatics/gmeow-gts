@@ -1,0 +1,106 @@
+{
+  "suite_sha256": "db3ca4920c26937250ec29eb12af3c90f693da10fa242e239eabbe631d23ed19",
+  "parts": {
+    "P1": {
+      "descriptions": 486,
+      "jobs": 1902
+    },
+    "P10": {
+      "descriptions": 16,
+      "jobs": 336,
+      "support": 2
+    },
+    "P11": {
+      "descriptions": 3,
+      "jobs": 61
+    },
+    "P12": {
+      "descriptions": 5,
+      "jobs": 130
+    },
+    "P2": {
+      "descriptions": 230,
+      "jobs": 233
+    },
+    "P3": {
+      "descriptions": 412,
+      "jobs": 573
+    },
+    "P4": {
+      "descriptions": 96,
+      "jobs": 130
+    },
+    "P5": {
+      "descriptions": 107,
+      "jobs": 290
+    },
+    "P6": {
+      "descriptions": 122,
+      "jobs": 130
+    },
+    "P7": {
+      "descriptions": 299,
+      "jobs": 549
+    },
+    "P8": {
+      "descriptions": 87,
+      "jobs": 171,
+      "support": 1
+    },
+    "P9": {
+      "descriptions": 121,
+      "jobs": 128
+    },
+    "PF-bundle": {
+      "descriptions": 29,
+      "jobs": 39
+    },
+    "PF-container": {
+      "descriptions": 60,
+      "jobs": 61
+    },
+    "PF-dist": {
+      "descriptions": 27,
+      "jobs": 39
+    },
+    "PF-evidence": {
+      "descriptions": 26,
+      "jobs": 28
+    },
+    "PF-files": {
+      "descriptions": 48,
+      "jobs": 81
+    },
+    "PF-rollset": {
+      "descriptions": 9,
+      "jobs": 15
+    },
+    "PF-stream": {
+      "descriptions": 17,
+      "jobs": 63
+    }
+  },
+  "witnesses": {
+    "P1": "P1/append-after-canonical.json#0",
+    "P10": "P10/snapshot-authority/cases.json#derivations/0",
+    "P11": "P11/negative.json#0",
+    "P12": "P12/working-evidence.json#0",
+    "P2": "P2/finding__binding_unanchored.json#0",
+    "P3": "P3/annotations-count-overflow.json#0",
+    "P4": "P4/blob-empty.json#0",
+    "P5": "P5/accelerators-false.json#0",
+    "P6": "P6/auth-all.json#0",
+    "P7": "P7/read__sealed-snapshot.json#1",
+    "P8": "P8/xwing-kat.json#0",
+    "P9": "P9/reader__mixed.json#0",
+    "PF-bundle": "PF-bundle/bundle-binding-frame.json#0",
+    "PF-container": "PF-container/container-blank-graph-mentioned.json#0",
+    "PF-dist": "PF-dist/dist-decoded-size-checks-prefix.json#0",
+    "PF-evidence": "PF-evidence/evidence-algorithm-only.json#0",
+    "PF-files": "PF-files/files-cardinality-link.json#0",
+    "PF-rollset": "PF-rollset/rollset-check-1-order-datatype.json#0",
+    "PF-stream": "PF-stream/pf-example-bytes.json#0",
+    "L1": "P3/labelling-limit-guaranteed.json#0"
+  },
+  "schedule_sha256": "1ad33157b07678eea00325f13efaee43dd68a569c88f7da0d7856253ccc43425"
+}

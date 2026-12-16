@@ -1,10 +1,10 @@
 {
  "name": "dist-inconclusive-read-failed",
- "status": "built and matches",
- "note": "dist-pass read through a source whose read fails at offset 12: read_failed in the file's findings, no segment, both content digests absent; INCONCLUSIVE, although the result has no segment; the same file with the read failing at offset 13: INCONCLUSIVE",
+ "status": "derived from the text",
+ "note": "Fail the one-byte read at the given offset. Check the distribution judgment even when no complete header precedes the failure. The two reads are independent.",
  "cases": [
   {
-   "label": "",
+   "label": "offset-12",
    "input_file": "dist-inconclusive-read-failed.bin",
    "capacity": {
     "stored_bytes_per_frame": 67108864,
@@ -18,6 +18,63 @@
     "formed_bytes_per_read": 137438953472,
     "labelled_bytes_per_read": 137438953472,
     "access": "whole"
+   },
+   "read": {
+    "registry_version": 1,
+    "readers": "first_and_second",
+    "profiles": [
+     [
+      1,
+      5
+     ]
+    ],
+    "read_failure": {
+     "offset": 12,
+     "length": 1
+    }
+   },
+   "result": {
+    "finding": "read_failed",
+    "content_digest": null,
+    "distribution": "inconclusive",
+    "segments": 0
+   }
+  },
+  {
+   "label": "offset-13",
+   "input_file": "dist-inconclusive-read-failed.bin",
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read": {
+    "registry_version": 1,
+    "readers": "first_and_second",
+    "profiles": [
+     [
+      1,
+      5
+     ]
+    ],
+    "read_failure": {
+     "offset": 13,
+     "length": 1
+    }
+   },
+   "result": {
+    "finding": "read_failed",
+    "content_digest": null,
+    "distribution": "inconclusive",
+    "segments": 1
    }
   }
  ]
