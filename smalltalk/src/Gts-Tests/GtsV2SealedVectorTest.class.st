@@ -189,7 +189,7 @@ GtsV2SealedVectorTest >> runVectorNamed: name [
 	| document problems |
 	document := self vectorNamed: name.
 	problems := OrderedCollection new.
-	(document at: 'cases') do: [ :case | | label outcome |
+	(document at: 'cases') do: [ :case | | label outcome refusal |
 		label := name, ':', (case at: 'label' ifAbsent: [ '' ]).
 		(case includesKey: 'input_file')
 			ifFalse: [ problems add: label, ' SKIPPED no input file: a known-answer or writer case, covered by GtsV2SealedPrimitivesTest' ]
@@ -198,7 +198,12 @@ GtsV2SealedVectorTest >> runVectorNamed: name [
 					ifFalse: [ problems add: label, ' SKIPPED input file absent' ]
 					ifTrue: [
 						outcome := self readCase: case.
-						(case includesKey: 'read_stopped')
+						refusal := (case at: 'result' ifAbsent: [ Dictionary new ]) at: 'sealing_input_refused' ifAbsent: [ nil ].
+						refusal ifNotNil: [
+							((outcome isKindOf: GtsV2SealedInputRefused) and: [
+								outcome reason = (refusal at: 'reason') and: [ outcome index = (refusal at: 'index') ] ])
+								ifFalse: [ problems add: label, ' expected sealing input refusal ', refusal printString ] ]
+						ifNil: [ (case includesKey: 'read_stopped')
 							ifTrue: [
 								(outcome isKindOf: GtsV2BudgetExhausted) | (outcome isKindOf: GtsV2ReadCancelled)
 									ifTrue: [
@@ -210,7 +215,7 @@ GtsV2SealedVectorTest >> runVectorNamed: name [
 									ifTrue: [ problems add: label, ' signalled ', outcome messageText printString ]
 									ifFalse: [
 										((case includesKey: 'read_result') or: [ case includesKey: 'read_result_file' ])
-											ifTrue: [ problems addAll: (self compareCase: case reader: outcome label: label) ] ] ] ] ] ].
+											ifTrue: [ problems addAll: (self compareCase: case reader: outcome label: label) ] ] ] ] ] ] ].
 	^ problems
 ]
 
@@ -278,4 +283,15 @@ GtsV2SealedVectorTest >> testSealedWorkedExampleOfTheCryptographicBudget [
 			ifFalse: [
 				self assert: (outcome isKindOf: GtsV2BudgetExhausted) description: label, ' stops'.
 				self assert: (GtsHex encode: outcome encoding) equals: stopped ] ]
+]
+
+{ #category : #tests }
+GtsV2SealedVectorTest >> testUnsupportedInnerStopsFurtherOpeningDebits [
+	"Under P8-33 only the first unknown inner type is opened before the fold stops."
+	| document case reader |
+	document := STONJSON fromString: '/workspace/vectors/v2/P7/read__sealed-snapshot.json' asFileReference contents.
+	case := (document at: 'cases') detect: [ :each | (each at: 'label') = 'registry-2-key-R' ].
+	reader := self readCase: case.
+	self assert: (reader isKindOf: GtsV2SealedReader).
+	self assert: (lastWork ledger count: [ :debit | debit third = 'sealed_opening' ]) equals: 1
 ]
