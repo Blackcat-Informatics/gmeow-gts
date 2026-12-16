@@ -10,6 +10,7 @@ elements are what the caller of the read declares, held by `ReadDeclaration`.
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from ._files_profile import FILES_CHECKS, FILES_PROFILE
 from ._rollset_profile import ROLLSET_CHECKS, ROLLSET_PROFILE
 from ._stream_profile import STREAM_PROFILE
 from .access import UnsupportedReadCapability
@@ -36,6 +37,7 @@ _REGISTRY_VERSIONS = (1, 2, 3)
 # The profiles this engine implements, with the numbers of checks it runs for each.
 _IMPLEMENTED_PROFILES = {
     STREAM_PROFILE: (1, 2),
+    FILES_PROFILE: tuple(range(1, FILES_CHECKS + 1)),
     ROLLSET_PROFILE: tuple(range(1, ROLLSET_CHECKS + 1)),
 }
 
@@ -201,7 +203,8 @@ def read_result(
 
     Return the `read_stopped` that ends the read, as `read_content` does, when a debit
     fails or the caller's signal is observed. Raise `UnsupportedReadCapability` for a
-    profile declaration outside PF-stream checks 1 and 2 and PF-rollset checks 1 to 6,
+    profile declaration outside PF-stream checks 1 and 2, PF-files checks 1 to 11
+    and PF-rollset checks 1 to 6,
     or for an honoured mark.
     Raise `UnsupportedReadCapability` for the access `sparse` and `ValueError` for a
     first-generation file, as `read_content` and `file_result` do. A `declaration` of
