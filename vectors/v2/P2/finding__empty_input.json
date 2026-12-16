@@ -6,7 +6,7 @@
   {
    "label": "",
    "input_file": "finding__empty_input.bin",
-   "read_result": "870101808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001810182808087028081870181018101810181018101810181018201000400",
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001810182808087028081870181018101810181018101810181018201000400",
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
@@ -28,7 +28,7 @@
      {
       "input_hex": "",
       "input_length": 0,
-      "reader_registry_version": 1,
+      "reader_registry_version": 3,
       "findings": [
        {
         "code": "empty_input"

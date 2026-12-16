@@ -45,8 +45,7 @@ MUST NOT, and no other.
 ## 1. The profile value and its checks
 
 The value of this profile in the profile table of `P2` is `4` `bundle`. A profile is not a registry version: a header that
-declares this profile has the `registry_version` that the core content of its segment needs and no more, and the profile never
-raises it. A reader states the profiles it implements. A reader that does not implement this profile reads a segment that
+declares this profile follows P2-15. The profile does not change the registry. A reader states the profiles it implements. A reader that does not implement this profile reads a segment that
 declares it in full, runs none of its checks and reports the one information finding `profile_not_checked` with subject
 `[4, 4, absent]` (`P2`, "The finding table").
 
@@ -67,7 +66,7 @@ the check. The profile adds no value to `reason` or to any other enumeration of 
 renumbered, and
 a later revision of this document appends a check with the next number.
 
-**PF-bundle-2.** A writer MUST NOT raise the `registry_version` of a header because the segment declares this profile.
+**PF-bundle-2.** A writer MUST set `registry_version` to `3` under P2-15, independently of the profile.
 
 ## 2. How a blob is declared to be a nested file
 

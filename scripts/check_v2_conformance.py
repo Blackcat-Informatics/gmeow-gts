@@ -63,6 +63,64 @@ def description(path, digest):
     )
 
 
+def comparison_scope(case, expected, binding, corpus):
+    """Keep a historical reader observation and all its companions together."""
+    versions = set()
+    read = case.get("read")
+    if isinstance(read, dict) and "registry_version" in read:
+        versions.add(read["registry_version"])
+    for key in ("reader_registry_version", "reader_registry"):
+        if key in case:
+            versions.add(case[key])
+
+    # P7 encodes a seven-field record. The reader claim and registry use
+    # one-byte integers. A sparse answer starts with the registry instead.
+    def record(prefix):
+        if len(prefix) != 3 or prefix[0] != 0x87 or prefix[1] not in (1, 2):
+            raise ValueError(f"{binding['input_file']}: invalid read record")
+        return prefix[2]
+
+    for key, value in expected.items():
+        if key.endswith("read_result"):
+            versions.add(record(bytes.fromhex(value[:6])))
+    if "answer" in expected:
+        answer = bytes.fromhex(expected["answer"][:4])
+        if len(answer) != 2 or answer[0] != 0x87:
+            raise ValueError(f"{binding['input_file']}: invalid sparse answer")
+        versions.add(answer[1])
+    if "read_result_file" in binding["references"]:
+        versions.add(record(corpus.read(binding["references"]["read_result_file"])[:3]))
+    result = expected.get("result")
+    if isinstance(result, dict):
+        if "readers" in result and "registry_version" in result:
+            versions.add(result["registry_version"])
+        for event in result.get("work_at_boundaries", []):
+            if "read_result" not in event:
+                continue
+            raw = bytes.fromhex(event["read_result"])
+            versions.add(record(raw[:3]))
+            digests = {
+                point["result_sha256"]
+                for point in expected["stream_points"]
+                if point["at"] == event["at"] and not point["end"]
+            }
+            if digests != {hashlib.sha256(raw).hexdigest()}:
+                raise ValueError(
+                    f"{binding['input_file']}: stream point digest mismatch"
+                )
+    if len(versions) > 1:
+        raise ValueError(f"{binding['input_file']}: inconsistent reader registries")
+    if isinstance(result, dict):
+        for reading in result.get("readings", []):
+            if "reader_registry_version" in reading:
+                versions.add(reading["reader_registry_version"])
+    if "stream_points" in expected and not versions:
+        raise ValueError(f"{binding['input_file']}: missing stream reader registry")
+    if not versions <= {1, 2, 3}:
+        raise ValueError(f"{binding['input_file']}: unrecognized reader registry")
+    return "historical" if versions & {1, 2} else "current"
+
+
 def plan(root, entry=None, *, inputs=None, verify=False):
     """Enumerate one description or the complete versioned suite."""
     revision, files = manifest(root)
@@ -122,6 +180,7 @@ def plan(root, entry=None, *, inputs=None, verify=False):
                 "suite_sha256": revision,
                 **binding,
                 "access": access,
+                "scope": comparison_scope(case, expected, binding, corpus),
                 "fields": fields,
             }
             jobs[ident] = (job, expected)
@@ -139,7 +198,7 @@ def plan(root, entry=None, *, inputs=None, verify=False):
 
 def schedule_digest(jobs):
     schedule = [
-        [key, job["access"], sorted(job["fields"])]
+        [key, job["scope"], job["access"], sorted(job["fields"])]
         for key, (job, _) in sorted(jobs.items())
     ]
     return hashlib.sha256(
@@ -247,6 +306,12 @@ def main():
     mode.add_argument(
         "--input", help="write the authenticated primary bytes of one job ID to stdout"
     )
+    parser.add_argument(
+        "--scope",
+        choices=("current", "historical", "all"),
+        default="all",
+        help="select registry 3 comparisons, historical controls or the entire inventory",
+    )
     args = parser.parse_args()
     if args.input is not None:
         if args.entry is not None:
@@ -259,6 +324,12 @@ def main():
             inputs=args.inputs,
             verify=args.verify or bool(args.compare),
         )
+        if args.scope != "all":
+            jobs = {k: v for k, v in jobs.items() if v[0]["scope"] == args.scope}
+            if not jobs:
+                raise ValueError(f"no {args.scope} comparisons selected")
+            counts = Counter(key.split("/")[0] for key in jobs)
+            counts = {part: {"jobs": count} for part, count in counts.items()}
         if args.input is not None:
             if args.input not in jobs:
                 raise ValueError("unknown job ID")
@@ -272,7 +343,9 @@ def main():
             for job, _ in jobs.values():
                 print(json.dumps(job))
         elif args.compare:
-            print(f"Selection {args.entry or 'full suite'} at {manifest(ROOT)[0]}")
+            print(
+                f"Selection {args.entry or 'full suite'} ({args.scope}) at {manifest(ROOT)[0]}"
+            )
             with args.compare.open(encoding="utf-8") as lines:
                 return 0 if compare(jobs, lines) else 1
         else:
@@ -281,6 +354,7 @@ def main():
                     {
                         "suite_sha256": manifest(ROOT)[0],
                         "entry": args.entry,
+                        "scope": args.scope,
                         "verified": args.verify,
                         "selected_records": len(jobs),
                         "parts": counts,

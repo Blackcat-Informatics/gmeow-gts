@@ -3,10 +3,10 @@
 
 # Page proofs, incremental verification and decision receipts
 
-**Decision status** — proposed for generation 2 review under
+**Decision status** — `accepted` for generation 2 under
 [governance](../GTS-GOVERNANCE.md). This change covers P12 working
 operations and their claims. [P12 §9](../v2/P12.md#9-evidence-for-revision-2-working-state)
-contains the proposed contract. P12-7 also clarifies which directory
+defines the contract. P12-7 also clarifies which directory
 survives an interrupted second edit.
 
 ## Decision
@@ -51,7 +51,7 @@ acceptance. No alternate suite or downgrade is allocated.
 
 ## Qualification
 
-Use the [static examples](../../vectors/v2/proposals/working-state-evidence/INDEX.md)
+Use the [static examples](../../vectors/v2/P12/working-state-evidence/INDEX.md)
 for the same clear and private comparisons in Rust, Python, Go, TypeScript,
 Kotlin and Smalltalk. Report each supported operation independently.
 Compare against full P12 recovery and whole-message BLAKE3, including

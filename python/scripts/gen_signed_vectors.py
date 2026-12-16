@@ -39,6 +39,10 @@ _ALG_EDDSA = -8
 # so the vectors stay valid when an engine adds a registered algorithm.
 _ALG_PRIVATE_USE = -65537
 
+# The unrelated parameter uses a private header label. Keep malformed values
+# as raw bytes so the encoder cannot normalize them before signing.
+_PRIVATE_HEADER = "a20127" + cbor2.dumps(-65537).hex()
+
 _CoseBuilder = Callable[[Ed25519PrivateKey, str, bytes], bytes]
 
 
@@ -192,7 +196,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-float16": (
         "Header rule: a half-precision float value under an unrelated key: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a2012705f93c00"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "f93c00"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -202,7 +206,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
         "Header rule: a double-precision float value under an "
         "unrelated key: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a2012705fb3ff0000000000000"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "fb3ff0000000000000"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -210,7 +214,9 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     ),
     "sigalg-header-tag": (
         "Header rule: a tagged value under an unrelated key: malformed.",
-        lambda sk, kid, fid: _ed25519_cose(sk, bytes.fromhex("a2012705c100"), kid, fid),
+        lambda sk, kid, fid: _ed25519_cose(
+            sk, bytes.fromhex(_PRIVATE_HEADER + "c100"), kid, fid
+        ),
         "invalid",
         "invalid",
         False,
@@ -218,7 +224,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-bignum": (
         "Header rule: a bignum under an unrelated key: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a2012705c249010000000000000000"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "c249010000000000000000"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -226,7 +232,9 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     ),
     "sigalg-header-undefined": (
         "Header rule: the simple value undefined under an unrelated key: malformed.",
-        lambda sk, kid, fid: _ed25519_cose(sk, bytes.fromhex("a2012705f7"), kid, fid),
+        lambda sk, kid, fid: _ed25519_cose(
+            sk, bytes.fromhex(_PRIVATE_HEADER + "f7"), kid, fid
+        ),
         "invalid",
         "invalid",
         False,
@@ -234,7 +242,9 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-simple-16": (
         "Header rule: an unassigned simple value (16) under an "
         "unrelated key: malformed.",
-        lambda sk, kid, fid: _ed25519_cose(sk, bytes.fromhex("a2012705f0"), kid, fid),
+        lambda sk, kid, fid: _ed25519_cose(
+            sk, bytes.fromhex(_PRIVATE_HEADER + "f0"), kid, fid
+        ),
         "invalid",
         "invalid",
         False,
@@ -242,7 +252,9 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-simple-32": (
         "Header rule: an unassigned one-byte simple value (32) under "
         "an unrelated key: malformed.",
-        lambda sk, kid, fid: _ed25519_cose(sk, bytes.fromhex("a2012705f820"), kid, fid),
+        lambda sk, kid, fid: _ed25519_cose(
+            sk, bytes.fromhex(_PRIVATE_HEADER + "f820"), kid, fid
+        ),
         "invalid",
         "invalid",
         False,
@@ -250,7 +262,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-nested-unsorted": (
         "Header rule: a nested map with unsorted keys: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a2012705a202000100"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "a202000100"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -259,7 +271,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-nested-duplicate": (
         "Header rule: a nested map with a repeated key: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a2012705a201000101"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "a201000101"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -268,7 +280,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-nested-indefinite-array": (
         "Header rule: a nested indefinite-length array: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a20127059f00ff"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "9f00ff"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -288,7 +300,10 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
         "Header rule: null, true and false under unrelated keys are "
         "acceptable: accepted.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a4012705f606f507f4"), kid, fid
+            sk,
+            cbor2.dumps({1: -8, -65537: None, -65538: True, -65539: False}),
+            kid,
+            fid,
         ),
         "valid",
         "unverified",
@@ -444,10 +459,15 @@ _I64_OVER = "1b8000000000000000"
 _I64_MIN = "3b7fffffffffffffff"
 _I64_UNDER = "3b8000000000000000"
 for _name, _text, _hex, _ok in (
-    ("int-max-value", "integer value 2^63-1", "a2012705" + _I64_MAX, True),
-    ("int-over-max-value", "integer value 2^63", "a2012705" + _I64_OVER, False),
-    ("int-min-value", "integer value -2^63", "a2012705" + _I64_MIN, True),
-    ("int-under-min-value", "integer value -2^63-1", "a2012705" + _I64_UNDER, False),
+    ("int-max-value", "integer value 2^63-1", _PRIVATE_HEADER + _I64_MAX, True),
+    ("int-over-max-value", "integer value 2^63", _PRIVATE_HEADER + _I64_OVER, False),
+    ("int-min-value", "integer value -2^63", _PRIVATE_HEADER + _I64_MIN, True),
+    (
+        "int-under-min-value",
+        "integer value -2^63-1",
+        _PRIVATE_HEADER + _I64_UNDER,
+        False,
+    ),
     ("int-max-key", "integer key 2^63-1", "a20127" + _I64_MAX + "00", True),
     ("int-over-max-key", "integer key 2^63", "a20127" + _I64_OVER + "00", False),
     ("int-min-key", "integer key -2^63", "a20127" + _I64_MIN + "00", True),
@@ -460,49 +480,49 @@ for _name, _text, _hex, _ok in (
     (
         "text-invalid-utf8",
         "text value that is not valid UTF-8",
-        "a20127" + "0561ff",
+        _PRIVATE_HEADER + "61ff",
         False,
     ),
     (
         "text-overlong-2",
         "text value with the overlong encoding C0 80",
-        "a2012705" + "62c080",
+        _PRIVATE_HEADER + "62c080",
         False,
     ),
     (
         "text-overlong-3",
         "text value with the overlong encoding E0 80 80",
-        "a2012705" + "63e08080",
+        _PRIVATE_HEADER + "63e08080",
         False,
     ),
     (
         "text-surrogate",
         "text value with the encoded surrogate ED A0 80",
-        "a2012705" + "63eda080",
+        _PRIVATE_HEADER + "63eda080",
         False,
     ),
     (
         "text-above-max",
         "text value with the code point F4 90 80 80 (above U+10FFFF)",
-        "a2012705" + "64f4908080",
+        _PRIVATE_HEADER + "64f4908080",
         False,
     ),
     (
         "text-f5-lead",
         "text value with the F5 lead byte",
-        "a2012705" + "64f5808080",
+        _PRIVATE_HEADER + "64f5808080",
         False,
     ),
     (
         "text-truncated",
         "text value ending in a truncated sequence E2 82",
-        "a2012705" + "62e282",
+        _PRIVATE_HEADER + "62e282",
         False,
     ),
     (
         "text-stray-continuation",
         "text value with a continuation byte and no lead",
-        "a2012705" + "6180",
+        _PRIVATE_HEADER + "6180",
         False,
     ),
     (
@@ -514,7 +534,7 @@ for _name, _text, _hex, _ok in (
     (
         "text-valid-multibyte",
         "text value with 2-, 3- and 4-byte sequences, including U+10FFFF, U+FFFD",
-        "a2012705" + "70" + "c39f" + "e282ac" + "f09f9080" + "f48fbfbf" + "efbfbd",
+        _PRIVATE_HEADER + "70" + "c39f" + "e282ac" + "f09f9080" + "f48fbfbf" + "efbfbd",
         True,
     ),
     ("alg-null", "alg is null, not an integer or text string", "a101f6", False),
@@ -525,15 +545,15 @@ for _name, _text, _hex, _ok in (
     (
         "text-length-nonminimal",
         "text length 1 written in two bytes",
-        "a2012705" + "780161",
+        _PRIVATE_HEADER + "780161",
         False,
     ),
-    ("depth-8", "nesting of exactly 8 levels", "a2012705" + _nested(8, "m"), True),
-    ("depth-9", "nesting of 9 levels", "a2012705" + _nested(9, "m"), False),
+    ("depth-8", "nesting of exactly 8 levels", _PRIVATE_HEADER + _nested(8, "m"), True),
+    ("depth-9", "nesting of 9 levels", _PRIVATE_HEADER + _nested(9, "m"), False),
     (
         "depth-9-arrays",
         "nesting of 9 levels, arrays only",
-        "a2012705" + _nested(9, "a"),
+        _PRIVATE_HEADER + _nested(9, "a"),
         False,
     ),
 ):

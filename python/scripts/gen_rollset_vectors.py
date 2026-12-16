@@ -86,7 +86,7 @@ _CAPACITY = ContentCapacity(
     formed_bytes_per_read=_COUNTS["formed_bytes_per_read"],
     labelled_bytes_per_read=_COUNTS["labelled_bytes_per_read"],
 )
-_REGISTRY_VERSION = 1
+_REGISTRY_VERSION = 3
 _IMPLEMENTS = ReadDeclaration(
     readers=SECOND_ONLY,
     registry_version=_REGISTRY_VERSION,

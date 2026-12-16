@@ -299,12 +299,14 @@ private fun compareFold(comparison: Comparison, source: StructureFold, opener: B
  * the own fold. Throws [IllegalArgumentException] when the own fold is needed and absent.
  */
 fun checkStructure(header: Header, items: List<StructureItem>, source: StructureFold?): StructureDifference? {
-    val expected = Header(profile = header.profile, canonical = 1uL)
+    // P7 section 4 compares historical claims against the original header constant.
+    val registry = if (header.registryVersion < 3uL) 1uL else 3uL
+    val expected = Header(registryVersion = registry, profile = header.profile, canonical = 1uL)
     if (header != expected || items.isEmpty() || items[0].kind != StructureKind.HEADER) return StructureDifference(0, StructureCheck.HEADER)
     val opener =
         try {
             // The profile is judged by the profile table alone (P2-21): a value that table does not hold is read as it stands.
-            decodeHeader(encodeHeader(expected, assignedProfileOnly = false)).identifier
+            decodeHeader(headerBytes(expected, assignedProfileOnly = false)).identifier
         } catch (_: WireError) {
             return StructureDifference(0, StructureCheck.HEADER)
         } catch (_: IllegalArgumentException) {

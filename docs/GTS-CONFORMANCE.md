@@ -9,9 +9,8 @@ comparison another implementation can repeat. A passing sample describes only th
 ## State the claim first
 
 Record the six fields of [P7 §5](v2/P7.md#5-conformance) in order. Include the reader
-generation choice, highest registry implemented in full, ordered profile checks, complete
-capacity, canonical writing claim and reference encoder availability. Choose a published registry
-version under [P2 §9](v2/P2.md#9-registry-version-2-and-profiles). A registry claim includes all earlier assignments and all
+generation choice, registry 3 implemented in full, ordered profile checks, complete
+capacity, canonical writing claim and reference encoder availability. Use only registry 3 under [P2 §9](v2/P2.md#9-registry-version-2-and-profiles). A registry claim includes all earlier assignments and all
 three accesses. A lower declared capacity changes where a reader refuses work.
 
 Report projection, committed publication, derivation, query evidence and freshness separately
@@ -19,7 +18,7 @@ under P7 §5.2. Keep P12 assertions separate by operation under P7 §5.3 and
 [P12 §8](v2/P12.md#8-claims). For example, a verifier can check an observation without
 executing its program. Include independent results from two implementations for P12 claims.
 
-Before publication, identify the exact review commit and report comparisons without claiming conformance.
+Until signed publication, identify the exact specification commit and report comparisons without claiming conformance.
 For registry version 3 include [unit substring selection](v2/P7.md#39b-unit-substring-selection).
 Compare whole and forward checks, the occurrence, decision, index and signer, and
 the target-body bytes read during selection. Require a verified exclusion with zero
@@ -70,10 +69,33 @@ Never turn an out-of-memory termination into a format finding.
 
 The [suite index](v2/SUITE.json) binds the expanded manifest,
 counts by part and one witness per part, including L1 under P3. The full
-selection contains 4,959 jobs across 2,200 descriptions. Three supporting
+inventory contains 5,034 jobs across 2,204 descriptions. Three supporting
 documents supply authority and recipient materials and Unicode data.
 They contribute no passes. Examples and proposal directories have separate
 manifests. Use the same checkout for the specification, suite and adapter inputs.
+
+The inventory includes historical comparisons. Classify a recorded read by
+its reader declaration under [P2 §3](v2/P2.md#3-registry-versions). A read
+declaring 3 belongs to the current comparison even if its input contains
+only version 1 segments. Keep reads declaring 1 or 2 in a separate historical
+report. Never ask a current engine to reproduce a lower reader declaration.
+
+Use `--scope current` for the 4,397 jobs without an earlier reader requirement,
+including operations independent of a reader declaration. Use `--scope historical`
+to inspect the 637 historical controls. The default `all` includes both for auditing
+the inventory. A job stays together with its delivery points, nested reads and
+other outputs. A historical declaration in any required reading keeps the whole
+job historical. A file header alone never selects the comparison scope.
+The scope is a property of the job, never an engine setting.
+
+Report gaps by part. For example, every PF-container job requires a historical
+reader. A successful current comparison supplies no PF-container evidence.
+
+For each historical case identify the corresponding registry 3 run on the
+same bytes with the same capacity, keys, marks, profile checks and access.
+Compare the full observation including nested results, delivery points and
+companion outputs. Record a missing counterpart as a coverage gap. Neither
+a historical match nor a full inventory check closes that gap.
 
 Run the [checker](../scripts/check_v2_conformance.py) from the repository
 root with Python 3.11 or later and the `zstd` command. Follow the
@@ -84,12 +106,12 @@ in the checkout.
 
 ```sh
 python3 scripts/check_v2_conformance.py --verify --inputs .stage/expanded
-python3 scripts/check_v2_conformance.py --list > .stage/jobs.jsonl
+python3 scripts/check_v2_conformance.py --scope current --list > .stage/jobs.jsonl
 python3 scripts/check_v2_conformance.py --input 'P11/negative.json#0' > .stage/negative.gts
 ```
 
 The first command checks every expanded SHA-256, nested manifest in the
-inventory and derived input. The second writes the job list. The third
+inventory and derived input. The second lists current jobs. The third
 shows how to obtain one job's primary bytes. Run an adapter for the engine
 under test on the selected jobs. Use the part indexes for the operation,
 parameters, caller grants, limits, mutations and order of events. Record
@@ -97,7 +119,7 @@ the engine revision and implementation claim alongside the observations.
 Then run the comparison, which repeats input verification.
 
 ```sh
-python3 scripts/check_v2_conformance.py --compare .stage/observed.jsonl --inputs .stage/expanded
+python3 scripts/check_v2_conformance.py --scope current --compare .stage/observed.jsonl --inputs .stage/expanded
 ```
 
 For a focused run add the same `--entry P7/read__sealed-snapshot.json`
@@ -119,6 +141,7 @@ encoded records.
 | Job field | How to run it |
 |---|---|
 | `id` | Split at the last `#`. Open that path under `vectors/v2`. A numeric suffix selects a zero-based row in `cases`. A trailing access selects a separate run. For grouped cases use the group and row below. |
+| `scope` | Run `current` jobs against the implementation. Keep `historical` controls in their own report. |
 | `suite_sha256` | Pin the raw [manifest](../vectors/v2/SHA256SUMS) with SHA-256. |
 | `input_file`, `input_sha256` | Expand the named source, apply any recipe and measure the SHA-256 of the resulting bytes. Where the description supplies the operation instead of a single file, hash the description itself. |
 | `references` | Resolve these additional paths from the corpus root. Use output files only for comparison. Load shared material and nested inputs from the suite index. |
@@ -135,6 +158,19 @@ the operation. For a P9 delegated read, also run the implementation's
 first-generation reader independently on the same bytes. Return its
 encoded bytes as `first_generation_result`. The checker compares the
 enclosing record with these bytes embedded unchanged under P9-3.
+
+### Working state comparisons
+
+Use the [P12 index](../vectors/v2/P12/INDEX.md) for grants, metering and checks.
+For handoff, read the primary source and the referenced successor independently.
+The suffix `pair` uses the unmodified inputs. A `controls/i` suffix applies edit
+`i` to a fresh pair. A source witness cannot make the successor current.
+
+For state evidence, a numeric row selects the publication, boundary or control
+at that position. The `proofs/i` and `incremental/i` suffixes select page proofs
+and tree updates. The latter use the initial and first published states. For
+interrupted writes, hash the actual output and compare the recovered state.
+Treat a receipt as input to verification and compare its computed pin.
 
 ### Grouped operations
 
@@ -174,7 +210,7 @@ A final forward record alone establishes no intermediate arrival.
 | [Wire depth](../vectors/v2/P1/nesting-wire.json) and [payload depth](../vectors/v2/P1/nesting-payload.json) | Compare `array-1025-refused-with-tail` with `plain-1025-refused`. | The wire refusal gives `not_read` and an absent file digest. The payload refusal affects one frame. The file can still end at a valid commit and have a digest for a partial fold. Check `left_out` before comparing content. |
 | [Trusted](../vectors/v2/P6/auth-commit-valid.json) and [untrusted](../vectors/v2/P6/auth-untrusted.json) | Keep the public key available and change trust. | Both signatures verify. Only the trusted case ends at an authenticated commit. |
 | [Signature floor](../vectors/v2/P7/admission.json) | Replace algorithm 0 with 1 at the indicated byte under a newer header. | Both codes are below 2. Report the malformed field and produce no signature result for it. |
-| [Sealed snapshot](../vectors/v2/P7/read__sealed-snapshot.json) | Keep the publication fixed. Vary the segment key and reader registry. | Without the key, three frames remain unopened. With the key, a version 3 reader folds all three outer frames. Version 2 stops the fold at the first unknown critical inner type after checking its payload. |
+| [Sealed snapshot](../vectors/v2/P7/read__sealed-snapshot.json) | Keep the publication fixed. Vary the segment key. Use the historical version 2 records only for comparison. | Without the key, three frames remain unopened. With the key, a version 3 reader folds all three outer frames. Version 2 stops the fold at the first unknown critical inner type after checking its payload. |
 
 For the snapshot comparison, inspect the generic P7 result before requesting any P10
 operation. The version 2 keyed read leaves four frames out of the fold.

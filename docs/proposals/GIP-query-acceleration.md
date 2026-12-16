@@ -3,7 +3,7 @@
 
 # Qualifying substring, fold and snapshot query accelerators
 
-**Decision status** — `proposed` for generation 2. The core additions
+**Decision status** — `accepted` for the selection rules and qualification procedure of generation 2. The core additions
 are [unit indexes](GIP-string-index.md), [collection and boundary selection](../v2/P7.md#39d-collection-and-boundary-selection)
 and [source postings](GIP-source-index.md). The
 [paged snapshot proposal](GIP-snapshot-descriptors.md) covers projection

@@ -36,7 +36,7 @@ profile whose rule gives the result. An entry has these lines:
   That corpus is `vectors/v2/`; its `README.md` says what an entry records.
 
 THE DEFAULT READ. Unless an entry says otherwise, the read has the access `whole`, every field of `capacity` that has a
-minimum value at that value, `marks` `absent`, an empty `profiles`, the registry version that the file needs, and empty
+minimum value at that value, `marks` `absent`, an empty `profiles`, reader registry 3 unless explicitly reproducing a historical result, and empty
 `trusted_keys`, `held_keys` and `sealing_input`. Where an entry puts a key in `trusted_keys`, or calls a signer trusted,
 `trusted_keys` holds that key, and `held_keys` holds the key of every signature of the file, unless the entry says otherwise.
 
@@ -639,8 +639,8 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
 - Result: the first and the third claim the minimum capacity. The second does not, and it conforms. The reader of the first
   claim reads the frame with the payload state `verified` and no `exceeds_capacity`.
 - Rule: `P7`, "Capacity", MINIMUM CAPACITY.
-- Corpus: [Claim records](../../vectors/v2/P7/conformance__claim.json) sha256:0474dbcaa17027d7e5f8aec26646584990f8e5cdab0f53b5d6c7d659740aa021
-  give the first capacity twice, once with registry 1 and five profiles and once with registry 3 and no profiles.
+- Corpus: [Claim records](../../vectors/v2/P7/conformance__claim.json) sha256:0bed342736501474ab9e7068d4e2de2b42d904cf6772f2d202687983c6dbf359
+  give the first capacity twice, both under registry 3, once with five profiles and once without profiles.
   The reduced and increased capacities are separate comparison inputs.
   `P7/read/capacity/minimum` is the read of a frame whose `decoded_length` is `67108864`.
 
@@ -672,6 +672,9 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
   `cube-credit-zero`; its cases `paley13-credit-total` and `paley13-credit-large` read the input of the first and stop
   nothing. `P3/labelling-limit-not-guaranteed` and `P3/labelling-limit-guaranteed` state the same reads of one input each, and
   `P7/read/budget/one-quad` the credits `54` and `55` of the worked example.
+  For the Paley graph and cube use the cases ending in `-registry-3` for current
+  comparisons. Each uses the original input and credit. A stopped read has no
+  result record. A successful read reports registry 3 even under an earlier opener.
 
 ### FX-109 The labelling debits of a read, at their boundaries
 
@@ -1554,13 +1557,13 @@ This is a worked application fixture under P3, P4, PF-files and P7-42.
 
 ### FX-113 Checkpoint and handoff
 
-Read the [two working files and oracle](../../vectors/v2/proposals/working-state-handoff/INDEX.md).
-Use the [draft pair and controls](../proposals/GIP-working-state-handoff.md#worked-pair)
+Read the [two working files and oracle](../../vectors/v2/P12/working-state-handoff/INDEX.md).
+Use the [pair and controls](../proposals/GIP-working-state-handoff.md#worked-pair)
 with the signed observation from the [P12 suite](../../vectors/v2/P12/INDEX.md).
 Check the old head, frozen image, manifest, explicit field mapping and both new banks.
 The candidate retains the signed record and private draft. A fresh instance passes
 only the clone control. Compare the P12 outcomes and charged work for each mutation.
-This proposed application case adds no reader or operation claim.
+This handoff case adds no reader or operation claim.
 
 ## 22. Unit substring selection
 
@@ -1644,7 +1647,7 @@ Reject replay and substitution even if the visible result is unchanged.
 
 ## 25. Working state evidence
 
-Use the [proposal inputs](../../vectors/v2/proposals/working-state-evidence/INDEX.md)
+Use the [working state inputs](../../vectors/v2/P12/working-state-evidence/INDEX.md)
 with the grants, immutable extents and operation limits in that index.
 Compare each result separately under [P12 §9](P12.md#9-evidence-for-revision-2-working-state).
 

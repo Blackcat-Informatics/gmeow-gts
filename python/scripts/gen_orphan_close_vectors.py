@@ -31,6 +31,7 @@ from pathlib import Path
 import cbor2
 
 from gts.v2.content import ContentCapacity, _read_content_raising
+from gts.v2.header import Header
 from gts.v2.index_claims import IndexStatistics
 from gts.v2.read_encoding import encode_file
 from gts.v2.rebuild import unit_digest
@@ -69,7 +70,7 @@ _CAPACITY = ContentCapacity(
     labelled_bytes_per_read=_COUNTS["labelled_bytes_per_read"],
 )
 _CAPACITY_RECORD = [*_COUNTS.values(), 1]
-_REGISTRY_VERSION = 1
+_REGISTRY_VERSION = 3
 
 
 def _read_hex(raw: bytes) -> str:
@@ -111,7 +112,9 @@ def _closing(writer: SegmentWriter, statistics: IndexStatistics) -> bytes:
 
 
 def _quads() -> SegmentWriter:
-    writer = SegmentWriter(collect_index=True)
+    writer = SegmentWriter(
+        Header(registry_version=_REGISTRY_VERSION), collect_index=True
+    )
     writer.append(1, *encode_terms([IriTerm(b"urn:%d" % i) for i in range(8)]))
     writer.append(*encode_rows([QuadRow(1, 4, 2), QuadRow(1, 5, 2, 7)]))
     writer.append(*encode_rows([QuadRow(2, 4, 1, 7)]))
@@ -213,7 +216,7 @@ def _index(rows: list[str]) -> bytes:
     kept = [
         line
         for line in lines
-        if not line.startswith(("Totals:", *(f"| `{n}` |" for n in _NAMES)))
+        if not line.startswith(("Of ", "Totals:", *(f"| `{n}` |" for n in _NAMES)))
     ]
     while kept and not kept[-1]:
         kept.pop()
@@ -232,8 +235,8 @@ def _index(rows: list[str]) -> bytes:
     kept.extend(
         [
             "",
-            f"Totals: built and matches: {built}; derived from the text: {derived} "
-            f"({built + derived} entries).",
+            f"Of {built + derived} entries, {built} are built and match and "
+            f"{derived} are derived from the text.",
         ]
     )
     return ("\n".join(kept) + "\n").encode()

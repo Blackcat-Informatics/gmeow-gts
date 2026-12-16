@@ -2,7 +2,7 @@
  "name": "conformance/claim",
  "status": "derived from the text",
  "section": "P7",
- "note": "Two six-field documentation records with eleven capacity fields and both work credits set to the maximum uint. Registry 1 with five profiles encodes in 97 bytes. Registry 3 with no profiles encodes in 82 bytes. A claim requires publication under P2 section 9a and full implementation under P7 section 5. Neither example identifies an implementation.",
+ "note": "Two six-field documentation records with eleven capacity fields and both work credits set to the maximum uint. Registry 3 with five profiles encodes in 97 bytes. Registry 3 with no profiles encodes in 82 bytes. A claim requires publication under P2 section 9a and full implementation under P7 section 5. Neither example identifies an implementation.",
  "cases": [
   {
    "label": "",
@@ -12,7 +12,7 @@
      "value": 2,
      "name": "first_and_second"
     },
-    "registry_version": 1,
+    "registry_version": 3,
     "profiles": [
      {
       "profile": 1,
@@ -56,7 +56,7 @@
     "writes_canonical": true,
     "holds_reference_encoder": true
    },
-   "claim_hex": "8602018582010582030282040582050b8206118b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001f5f5",
+   "claim_hex": "8602038582010582030282040582050b8206118b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001f5f5",
    "length": 97
   },
   {

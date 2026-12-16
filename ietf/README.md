@@ -5,14 +5,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # GTS v2 standards review
 
+[P2 §3](../docs/v2/P2.md#3-registry-versions) fixes every new opener and the
+implementation claim at registry 3. Historical segment headers retain their original
+interpretation. First-generation signature verification follows the
+[COSE protected header grammar](../archive/v1/docs/GTS-SPEC.md#92-signatures-optional-algorithm-agile)
+and registered parameter types. P9 carries no COSE signature into generation 2.
+
 For a non-normative [standards crosswalk](../docs/companion/standards.md), implementation
 evidence and conformance examples, see the [adoption companion](../docs/companion/README.md).
 
-The [GTS v2 specification](../docs/GTS-SPEC.md) is the project's normative review text.
+The [GTS v2 specification](../docs/GTS-SPEC.md) is the project's normative text.
 [P1](../docs/v2/P1.md) defines the CBOR wire format, [P2](../docs/v2/P2.md) assigns its codes,
 and [P7](../docs/v2/P7.md) defines reader results and conformance claims. [P3](../docs/v2/P3.md)
 defines the RDF dataset projection. [P10](../docs/v2/P10.md) defines native publication, bounded range access
-and the evidence for answers about a selected state. Publication of generation 2 closes registry version 3 under P2 §§9–9b.
+and the evidence for answers about a selected state. P2 §§9–9b close registry version 3.
 A P7 claim of version 3 includes every earlier assignment. The X-Wing specification remains
 an Internet-Draft, so the version 2 record retains revision 11 without a final-standard comparison.
 [P8](../docs/v2/P8.md) §6.8 to §6.10 and §10.3 define, under registry version 3, the sealed snapshot inner type: a private
@@ -20,7 +26,7 @@ publication answers range queries for one audience with disclosure authority, au
 by the part. They add no cipher, key derivation or wrap suite.
 
 For the same registry 3 publication, a reader without a key leaves the sealed frames
-opaque. After opening and checking the inner payload, a registry 2 reader encounters
+opaque. After opening and checking the inner payload, a historical registry 2 reader encounters
 an unknown critical inner type and stops the segment fold. A registry 3 reader
 admits the snapshot grammar and folds the outer frame. P10 separately verifies
 the requested assertion. The [comparison cases](../vectors/v2/P7/admission.json)
@@ -32,7 +38,7 @@ trust rules. P11 checks exact prefix bytes, including any transparent frames wit
 first byte of that item, so the state a forward reader keeps is bounded independently of the input, and a refusal in a decoded
 payload refuses only its frame.
 
-[P2](../docs/v2/P2.md) §9b assigns registry version `3` the frame type `structural_index` (`21`), a non-critical closing index. It states the type runs, graph directory, range root and pack members of a segment, and it states no `statistics` and no `content_digest`, so writing it needs neither a fold nor a labelling run. [P5](../docs/v2/P5.md) §4.1a states its payload and its rules. A reader that declares registry version `2` meets the frame as an opaque non-critical frame.
+[P2](../docs/v2/P2.md) §9b assigns registry version `3` the frame type `structural_index` (`21`), a non-critical closing index. It states the type runs, graph directory, range root and pack members of a segment, and it states no `statistics` and no `content_digest`, so writing it needs neither a fold nor a labelling run. [P5](../docs/v2/P5.md) §4.1a states its payload and its rules. A historical reader that declares registry version `2` meets the frame as an opaque non-critical frame.
 
 Registry version 3 defines direct backward payload references in [P1 §3.1a](../docs/v2/P1.md)
 and disjoint clear-row summaries in [P5 §4.5](../docs/v2/P5.md). A reference preserves the
@@ -72,7 +78,7 @@ bounds reuse of verified pages and identifies transactions through
 directly signed receipt blobs. No new wire code or signature input is required.
 
 The [multi-site example](../docs/v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
-keeps route authorization outside PF-files. The [draft handoff case](../docs/proposals/GIP-working-state-handoff.md)
+keeps route authorization outside PF-files. The [handoff procedure](../docs/v2/P12.md#10-checkpoint-and-handoff)
 composes existing P12 checks across two files. Neither example assigns a code or adds a conformance claim.
 
 Sealed segments prohibit clear closing indexes. Structural indexes emit
@@ -126,5 +132,5 @@ and opening before signature verification at that boundary and retains those cha
 
 The [application examples](../vectors/v2/examples/INDEX.md) exercise release admission, sealed
 credentials, historical access after key loss and the boundary between P10 answers and
-external proofs. The [proposed handoff](../vectors/v2/proposals/working-state-handoff/INDEX.md)
+external proofs. The [handoff pair](../vectors/v2/P12/working-state-handoff/INDEX.md)
 compares two separate P12 working files. These cases add no wire assignment or reader claim.

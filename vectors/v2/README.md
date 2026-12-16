@@ -2,9 +2,9 @@
 
 This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPEC.md).
 
-The corpus uses the registry assignments of [P2 §9](../../docs/v2/P2.md). Publication of generation 2 closes version 3.
-Use each case’s declared reader version, even when the segment declares another version.
-Closure changes no input bytes or expected reader results. In the P7 claim examples
+The corpus uses the registry assignments of [P2 §9](../../docs/v2/P2.md). Registry 3 is closed.
+Preserve the version in each stored opener. Compare current reads with the registry 3
+records described below. In the P7 claim examples
 encode all eleven capacity fields, with both credits in P7 §1.1 order. A ten-field
 encoding omits a credit and cannot represent either documented record.
 
@@ -17,7 +17,7 @@ The [suite index](../../docs/v2/SUITE.json) pins the manifest and comparison sch
 When changing a case, review the inventory and update the part counts and witnesses.
 Compute `schedule_sha256` with `schedule_digest` in the [checker](../../scripts/check_v2_conformance.py).
 It hashes a compact JSON array in ascending job ID order. Each row holds
-the ID, access and sorted list of output fields. Use ASCII escapes and no whitespace.
+the ID, comparison scope, access and sorted list of output fields. Use ASCII escapes and no whitespace.
 Keep the index outside the manifest to avoid a circular digest.
 
 ## What it holds
@@ -27,6 +27,10 @@ labelling text `L1` stand in `P3`. Each directory has an `INDEX.md` that lists i
 
 To enumerate the entries, read every path ending in `.json` in `SHA256SUMS`, expanding any packed file as described below.
 For P11, use the [certification suite index](P11/INDEX.md) for signed files, trust grants and negative cases.
+
+- [Working state evidence](P12/working-state-evidence/INDEX.md) compares cold page proofs, incremental digests, signed receipts and lifecycle controls.
+- [Working-file handoff](P12/working-state-handoff/INDEX.md) pairs two encrypted P12 inputs with independent pins, a mapping and expected outcomes.
+
 For P12, use the [state operation index](P12/INDEX.md) for the shared inputs,
 working files, public test material, signed carrier and operation judgments.
 For cross-part admission, work and publication cases compare the fields
@@ -48,6 +52,16 @@ A description has these keys:
 A case names its input (`input_file`), states the `capacity` of the read, and records the expected typed value as the
 hexadecimal of its deterministic encoding (`read_result`, or the record that the case names). The typed records are those of
 `docs/v2/P7.md`, "The typed result of reading", and of the part that the entry belongs to.
+
+For a current implementation use registry 3. A stored declaration of reader
+version 1 or 2 identifies a historical comparison. Do not offer a lower reader
+mode or report such a comparison as registry 3 qualification. The header on
+the input and the implementation registry are separate fields. A change to
+the latter requires replay of the full result, including any stream points,
+profile records, budget outcomes and output files.
+Select `--scope current` when comparing an implementation. Use
+`--scope historical` to inspect earlier declarations and the default
+`all` to audit the complete inventory. The schedule binds each job to its scope.
 
 Match the reader's claims and read inputs to the case before comparing results (P7-10). For example,
 `P7/canonical/check/verified-and-no-encoder` uses the same file twice and changes only `holds_reference_encoder`.
@@ -150,7 +164,7 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of all 6,506 files of the corpus in its expanded form.
+`SHA256SUMS` lists the SHA-256 of all 6,532 files of the corpus in its expanded form.
 
 ## Large inputs
 
@@ -215,5 +229,3 @@ check the proposal and its reading; they are not entries of this corpus and no c
 
 - [External-layout experiments](proposals/queryable-snapshots/INDEX.md) supply public source inputs and historical comparison cases for the [native snapshot GIP](../../docs/proposals/GIP-queryable-snapshots.md).
 - [Sealed member indexes](proposals/sealed-member-partial-reads/INDEX.md) hold the logical traces and the physical sealed segments of the [sealed member index GIP](../../docs/proposals/GIP-sealed-member-partial-reads.md). They state findings by access and stay here as an explicit exception to the move-on-acceptance rule: deriving full typed results for them is costly, and no independent producer exists to check such results; the two corpus entries that carry the rule in typed form are in `P8`.
-- [Working state evidence](proposals/working-state-evidence/INDEX.md) compares cold page proofs, incremental digests, signed receipts and lifecycle controls.
-- [Working-file handoff](proposals/working-state-handoff/INDEX.md) pairs two encrypted P12 inputs with independent pins, a mapping and expected outcomes.

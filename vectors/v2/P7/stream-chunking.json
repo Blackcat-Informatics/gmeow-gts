@@ -20,14 +20,14 @@
     "labelled_bytes_per_read": 137438953472,
     "access": "forward"
    },
-   "read_result": "870101808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000281018280808702819200001906bd8101820258206c19be0fed72079771f9c8e0006a1f2ef9050d710ba4ff5b5f8ac044ddf5acc082020182020181010103060500810785f582020682020682020681018101878b010c188c82020d018101810180810180808b02189818b5820201018101810180810180808b0319014d186d820202018101810180810180808b041901ba187d820206018101810180810180808b05190237187282020e018101810180810280808b061902a919011082020f018101810180810280808b071903b91902e582021001810181018081028080808081018201000200",
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000281018280808702819200001906bd8101820258206c19be0fed72079771f9c8e0006a1f2ef9050d710ba4ff5b5f8ac044ddf5acc082020182020181010103060500810785f582020682020682020681018101878b010c188c82020d018101810180810180808b02189818b5820201018101810180810180808b0319014d186d820202018101810180810180808b041901ba187d820206018101810180810180808b05190237187282020e018101810180810280808b061902a919011082020f018101810180810280808b071903b91902e582021001810181018081028080808081018201000200",
    "note": "the stream points at the 10 boundaries equal in every chunking (30 comparisons)",
    "stream_points": [
     {
      "at": 12,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "71821b60d60476f2b2b5710fc103f213416bafd7a0c9c884d4ac598f29bf841e",
+     "result_sha256": "ec853328e1c84214b4158d314d525aa94fb369bdbd2876a7c8323d034c41c8dc",
      "file_findings": [],
      "segments": [
       {
@@ -42,7 +42,7 @@
      "at": 152,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "587899f4e2457d9ed8be54776831c48ec7170281844e00b830094dee01a45a01",
+     "result_sha256": "a3a9dbf8ac6908eff74e5fb3cafb38497eff3e2043b2fa52769bfea717c6e6da",
      "file_findings": [],
      "segments": [
       {
@@ -110,7 +110,7 @@
      "at": 333,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "0f641a48aaace879b04676aadd0f9a7ee1539dd507cd1f7bf0f6b48ad34f244c",
+     "result_sha256": "4e85fd9dbb2500a0bb2cba7bde92136f41d926f98ccde5766be8cfc5d7ad978e",
      "file_findings": [],
      "segments": [
       {
@@ -276,7 +276,7 @@
      "at": 442,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "629e45f73c1a53768d327122ac1e54ab12c262553ee6d312fbe2f1b42292e142",
+     "result_sha256": "906ec5d819e8d83d856833754b6374afbcef75a303d0a258cec691d95273f199",
      "file_findings": [],
      "segments": [
       {
@@ -499,7 +499,7 @@
      "at": 567,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "477f7969fc4b7f18333dfb272171d73b071ab84b3c41f4e0468c32e4c70e9e31",
+     "result_sha256": "08737fe067342f65ececb9a9d284da57a3d711a2ea6a4592d4a3a5124ec3cc87",
      "file_findings": [],
      "segments": [
       {
@@ -754,7 +754,7 @@
      "at": 681,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "bb00dac58c3318943aa56ac281fd0ca6203c869c4ac5711cce4aad4533f214f6",
+     "result_sha256": "f7ffa1ba7855660233d89d6674c255f20c953d09a01aa5ab3353572b27bba861",
      "file_findings": [],
      "segments": [
       {
@@ -1018,7 +1018,7 @@
      "at": 953,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "3c38f63b3d97d72501a427d81322a74eed297d266e74c6ec3f0c72558e789bf9",
+     "result_sha256": "fec91b82d4a0edfc3dc356712d165b941891634a330c0af36debe33beae0f9cf",
      "file_findings": [],
      "segments": [
       {
@@ -1350,7 +1350,7 @@
      "at": 1694,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "5d4f14114a2de575ccfc893ef4d333966d127e139df8bb4d1c2bf170089de8ea",
+     "result_sha256": "5cb15489aaf81962b62e225cd3cf19e20edb053084fe1ecd5f60fa54ee1225a6",
      "file_findings": [],
      "segments": [
       {
@@ -1690,7 +1690,7 @@
      "at": 1714,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "36c77d6c0b79d8430ad7e56dba8e84a4e55086e2e8ce37835228419f35b49c3c",
+     "result_sha256": "20efc363c1ee49c345a57446320405371db3c1bc96d096cd5b673c481008d13c",
      "file_findings": [],
      "segments": [
       {
@@ -2030,7 +2030,7 @@
      "at": 1725,
      "end": false,
      "tag": "second_generation",
-     "result_sha256": "f4494216b01f17f925f57695f5ec88de15975704ae0b029c39a049204a6dfdeb",
+     "result_sha256": "d2e1c2a6f2704b033077d83e41f40b1bad7cc784247bcc8e05d0966b751515a7",
      "file_findings": [],
      "segments": [
       {
@@ -2370,7 +2370,7 @@
      "at": 1725,
      "end": true,
      "tag": "second_generation",
-     "result_sha256": "f4494216b01f17f925f57695f5ec88de15975704ae0b029c39a049204a6dfdeb",
+     "result_sha256": "d2e1c2a6f2704b033077d83e41f40b1bad7cc784247bcc8e05d0966b751515a7",
      "file_findings": [],
      "segments": [
       {
