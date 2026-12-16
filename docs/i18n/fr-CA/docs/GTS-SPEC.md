@@ -10,8 +10,13 @@
 
 GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auquel on peut ajouter de nouvelles données. La version 2.0 est publiée pour examen et mise en œuvre. Les textes normatifs sont en anglais.
 
-[P2 §9](../../../v2/P2.md) clôt les versions 1 à 3 du registre. La conformité à la version 3 englobe les trois
-versions (P7 §5). En l’absence de norme X-Wing définitive à la clôture, aucune comparaison ne s’applique.
+La publication de la génération 2 clôt la version 3 du registre selon [P2 §9](../../../v2/P2.md). La conformité à la version 3 englobe les trois
+versions (P7 §5). En l’absence de norme X-Wing définitive, aucune comparaison ne s’applique.
+
+Les [exemples](../../../../vectors/v2/examples/INDEX.md) portent sur les sites isolés,
+les justificatifs scellés, la perte d’accès aux clés et les preuves de requêtes privées.
+La [migration proposée](../../../../vectors/v2/proposals/working-state-handoff/INDEX.md)
+relie deux fichiers de travail P12 sans modifier le format.
 
 La version `2` du registre est volontairement prospective. Sa suite X-Wing fixe exactement la révision préstandard
 `draft-connolly-cfrg-xwing-kem-11`; ce choix ne signifie pas que le processus de normalisation externe est terminé. P2 définit

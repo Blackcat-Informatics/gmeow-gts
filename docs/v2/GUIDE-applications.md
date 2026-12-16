@@ -626,7 +626,7 @@ verified again, or the artifact examined, the artifact itself is kept, and the `
 
 ### 5.11 Two sites and two isolated browser applications
 
-Use this worked input for [FX-112](FIXTURES.md#fx-112-multi-site-release). Start with one
+Use the [two signed releases](../../vectors/v2/examples/INDEX.md#site-release) for [FX-112](FIXTURES.md#fx-112-multi-site-release). Start with one
 immutable segment declaring only `files`, registry version 3. Its default graph holds the
 following application manifest for `urn:sites:r1`. Expand a short name `x` to `urn:sites:x`.
 For each origin x write a `mount` triple from the release IRI to `mount/x`.
@@ -684,7 +684,7 @@ minimum for each bounded size and count, and 1,000,000,000 units of each work cr
 Use one held and trusted synthetic publisher key, one admitted segment key for the
 draft and no other keys. Require intact history, complete visibility, no omissions,
 all eleven checks satisfied and publisher authentication of the selected content.
-Check at most five rows, seven manifest file bindings and three distinct client bindings.
+Check at most five mount rows, seven manifest file bindings and three distinct client bindings.
 Stage at most 128 bytes of distinct site and client payloads. Stop on a refusal or
 an exceeded bound. No external fetch or guest call is permitted.
 
@@ -696,7 +696,169 @@ current user store and its independently witnessed head unchanged. A failed cand
 leaves the previous table and user store in place. For a release that also migrates
 a writable file see the [draft checkpoint and handoff case](../proposals/GIP-working-state-handoff.md).
 
-### Searching attachments from graph patterns
+### 5.12 Sealed credentials and private decisions
+
+A holder needs the exact issuer bytes. A verifier may need only a decision.
+Keep the two stores separate, even when a wallet serves both roles.
+The [credential example](../../vectors/v2/examples/INDEX.md#sealed-credentials)
+uses a synthetic SD-JWT VC and mdoc. It defines an application policy.
+A GTS reader need not recognize either credential format.
+
+| Role | Permitted persistent output in the example |
+|---|---|
+| Issuer | Its own issuance and status records under its retention policy |
+| Holder | Original credential bytes, disclosures and necessary metadata in an authorized sealed view. Private keys stay with the key service |
+| Relying party | Authorized decision, policy version, purpose and expiry. Retain a separate receipt only when permitted |
+| Wallet acting as verifier | No received credential, disclosure or attribute value. A protected audit record may list requested and presented attribute identifiers |
+
+**Store and retrieve.** Use a P8 pack for one audience with its sealed member index.
+Keep private manifests, P3 bindings and member names inside that boundary.
+Resolve a P4 name and length in the admitted view, reconstruct every byte,
+then check the native issuer signature, holder or device proof when required,
+audience, challenge, validity and status under independent policy. Preserve the
+original encoding through export and repacking. A missing key leaves the pack
+opaque. A wrong audience prevents release even when decryption succeeds.
+A substituted member fails the admitted pin. Stale status withholds a current
+decision even when the signature verifies. Neither sample grants a live presentation.
+
+**Record an observation only when permitted.** Freeze an eligible local generation
+under [P12 §7](P12.md#7-frozen-generations-and-validation). Sign a revision 2
+statement for the exact manifest, field scope, purpose, audience and policy.
+Check the signer's independent grant. For private delivery wrap the entire original
+signed carrier once as a sealed member. Bound the inner read by the remaining
+allowances. Rebuilding the inner frames requires fresh evidence. In the accompanying
+observation case use the exact generation-zero head to obtain `current`, the
+generation-one witness against the restored image to obtain `stale`, and no
+witness to obtain `unknown`. Check P6 signature validity, native proof, P11 time
+evidence and current authority separately. Use the [validation inputs](../../vectors/v2/P12/INDEX.md#independent-time-and-private-delivery)
+with the separate grant for role `validator`, purpose `accept cargo`, policy
+`urn:x:d` version `1` and audience byte `43` in hex repeated 32 times.
+The observation covers exposure at index 7 in the sample state. It grants
+no credential decision. A verifier cannot retain a prohibited
+value by including it in a frozen image or signed receipt.
+
+**Control every output.** Export only the admitted public routes of §7.5 when
+sharing a release with websites. Omit credential bytes, key handles, guesses,
+digests and private bindings from public metadata, logs, search results and
+indexes. Do not derive a clear substring filter or source posting from sealed
+bytes. Discard verifier inputs, transient indexes, caches and recovery copies
+after the decision. Check platform retention separately. P8 §10 leaves envelope
+lengths, ordering, public key identifiers and access patterns observable. Reusing
+identifiers, ciphertext or public receipts can link activities across releases.
+
+### 5.13 Restoring one record after withdrawing access to another
+
+Use the [two-scope example](../../vectors/v2/examples/INDEX.md#loss-of-a-key).
+Give each scope an independently random segment key, opaque independent
+identifier, distinct pack, private inventory and sealed member index. The same
+low-entropy attribute occurs in both. Resolve repeated references only within
+their own scope. Avoid shared plaintext caches, clear equality tokens, clear
+indexes and recipes crossing the boundary. Apply the disclosure limits of §5.12.
+
+For each original, checkpoint, predecessor and restored view, admit that view's
+own digest, then open both scopes. Withdraw all external inputs for A and retry
+on unchanged bytes. Require one `segment_key_not_held` at the first sealed frame
+under A with count two. Both frames are opaque with `missing_key`. Report two
+unopened seals and incomplete visibility. Verify the exact original B members.
+Compare outer P6 checks before and after withdrawal. Apply any P11 certification
+to the identical covered prefix with the same trust and time inputs. The sample
+itself carries no P11 certification. A restored predecessor requires an independent
+currency check even when all its signatures verify.
+
+| Surviving path | Recovery control and conclusion |
+|---|---|
+| Recipient wrap | Keep one recipient's decapsulation input for a variant with A wrapped to that recipient. The retained wrap recovers A without its direct key |
+| Key service backup | Restore the archived A key pair. Both members open again |
+| Shared pack key | In a variant sealed under one secret for both scopes, retaining B's secret also opens A with A's original identifier and context |
+| Derivation root | In a variant using derived keys, retain the root and derivation inputs. Recompute A's key and open the historical pack |
+
+Run the [three recovery controls](../../vectors/v2/examples/INDEX.md#surviving-access)
+on the supplied files with those key arrangements. Changing
+an identifier on the base ciphertext cannot manufacture a surviving wrap.
+Recipient rotation and P3 suppression leave older bytes usable. Treat a successful
+recovery through any path as evidence of continued access.
+
+Inventory both P12 banks and decisions, redo and retry records, protected
+initial and frozen images, predecessor files, snapshot derivatives and backups.
+Keep only opaque handles on a page whose lifetime exceeds A's. Apply the
+[handoff controls](../../vectors/v2/proposals/working-state-handoff/INDEX.md)
+after a crash and with a stale key generation. Withhold dependent effects until
+the selected generation is durably verified against its witness. Keep a custodian's
+signed receipt, coverage of that inventory and reader outcomes separate. Missing
+inputs demonstrate loss of access under those inputs. No file observation proves
+that every independent recipient destroyed every copy.
+
+### 5.14 Private answers over snapshots
+
+The [private query cases](../../vectors/v2/examples/INDEX.md#private-query-evidence)
+apply [P10 §§6–7](P10.md#7-compound-query-evidence) with a versioned external
+statement. They require no new GTS verifier. Store approved proof bytes as an
+opaque P4 asset only when policy permits. A reader unaware of the proof suite
+can transport the asset without granting it verification status.
+
+**Bind the intended data.** The verifier independently admits the certifier,
+dataset selection, derivation grant, query policy and current authority.
+The certifier checks the selected snapshot and coverage before authorizing a
+commitment for this request. A prover choosing its own root cannot establish
+the intended dataset. Trust the certifier to check that association. Use a
+fresh independent 32-byte opening for every statement. In the synthetic case
+use P1 deterministic encoding and the following ordered arrays.
+
+```text
+binding = [source_state, projection_law, variant, audience, dataset_digest,
+           graph_scope, derivation, certified_coverage]
+commitment = SHA-256(E(["example.p10.binding", 1, opening, binding]))
+grant = ["example.p10.grant", 1, commitment, query, purpose, audience, challenge, expiry]
+statement = ["example.p10.answer", 1, suite, verification_key_id, commitment,
+             query, authorized_result, purpose, audience, challenge, expiry]
+```
+
+Use byte strings for state, digest, derivation pin, opening, commitment and
+challenge. Revision 1 fixes the P10 state hash algorithm to `blake3_256`.
+As in the native scan examples, state, dataset and derivation identifiers
+are opaque test labels. Each stands for an independently admitted input.
+The commitment uses SHA-256 separately. Expiry is an exclusive Unix second. Verify the Ed25519 signature
+over `E(grant)` with the independently supplied test key. The verifier selects
+the suite and verification key, checks every public field against the request,
+requires a fresh challenge and consumes it on acceptance. Require a proof over
+the entire statement that opens this commitment, checks the authorized binding
+and derives the result under P10 from the certified evidence. Keep openings,
+private roots, rows, paths, credentials and proof randomness private. The
+fixture publishes synthetic witness data for comparison only. Its suite and
+key labels are test inputs. Without a supported proof and verification key
+report verification unavailable. Neither a valid grant nor a P6 or P12 signature
+proves hidden computation.
+
+**Compare native outcomes first.** Each ASK uses its own admitted state.
+One verified witness decides true even with a missing page. Complete absence
+decides false. A missing decisive page without a witness leaves the answer
+incomplete. For the join interpret L as pairs `(?x, ?l)` and R as `(?x, ?r)`
+in the default graph. Project only `?x`. Two left rows and two right rows
+give four solutions and one distinct binding. Withhold the second right row
+and its completeness evidence. The observed bag count two and distinct count
+one are lower bounds, even though the distinct bound equals the complete count.
+
+Repeat each comparison with one change at a time.
+
+| Change | Expected result |
+|---|---|
+| Change only the right scan's source, projection or audience | P10 `unsupported` with reason `binding` and no rows |
+| Substitute another scope or digest under the original opening | Commitment mismatch |
+| Substitute a challenge, expiry or query in the grant | Signature failure |
+| Withdraw the certifier's authority, reuse a consumed challenge or evaluate at expiry | Deny acceptance even if the signature verifies |
+| Substitute a result, suite or verification key | Reject the proof for the changed statement |
+| Request an unsupported operator | Report `unsupported` without an answer |
+
+A withheld shard changes
+an answer only if it removes decisive evidence. Never turn an incomplete
+scan into proven absence. Permit at most four input rows, four joined solutions,
+two scans and 64 KiB of encoded statement and grant per example. A real suite
+also needs independent proof-size and verification-work limits before use.
+Query shape, proof size, policy, result and timing remain potential disclosures.
+Compare the external prover and verifier with two independent native results
+before making an interoperability claim.
+
+### 5.15 Searching attachments from graph patterns
 
 Select a named state and audience. Use [source postings](P7.md#39c-source-occurrence-selection)
 to find annotation rows, then join by reifier to the target triple.

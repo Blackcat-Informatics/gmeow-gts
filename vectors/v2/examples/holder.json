@@ -1,0 +1,79 @@
+{
+  "name": "holder-assets",
+  "status": "derived from the text",
+  "input_file": "holder.gts",
+  "length": 5745,
+  "sha256": "90850a689edfcc6a9a4fe931d0e3f13b1da945edf54f0ae432db8be1400d0e66",
+  "commit": "16c62d0d9d1e5a8ead274587723bb230ff292299474a7792cba5e0d6d9e77511",
+  "external_segment_key": [
+    "64d046cf8544be983b1dbfd0f8bda216a6d30ef7b1df928e2d25dad020821c36",
+    "16ce06ac53ea38ab755a155db56f5747f85f98b86555d5fbb143825a1ad57522"
+  ],
+  "issuer": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "jSbYZnFq64LgAWmDfS_KzMEnlPiNiTSApylX7OWsLMI",
+    "y": "WG3Hl4Cs0v8Dwcl5QeMq1BEEJnoMm2IacRgGm5CBTEI"
+  },
+  "evaluation_time": "2027-01-01T00:00:00Z",
+  "private_comparisons": [
+    {
+      "member": 0,
+      "format": "SD-JWT VC",
+      "length": 639,
+      "sha256": "436c2ab879398a8249a0b4d5cefcf795cdeee5cdf7f5af7261e89ee4ed6b3a22",
+      "pin": [
+        [
+          1,
+          "c2ade96c4a719fddaeffe1a64b1b704e24a8d64b95d843b4442c4e31fd6a7217"
+        ],
+        639
+      ]
+    },
+    {
+      "member": 1,
+      "format": "mdoc IssuerSigned",
+      "length": 848,
+      "sha256": "c8ac8fffe95a369181ccfe396fadc703a177e1dec34fb0d7447770b17f68d5bf",
+      "pin": [
+        [
+          1,
+          "105c0e52ae94d4883144e98846c8365a99a6f46da13c66ed9b27090b2ba356a4"
+        ],
+        848
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "view": "holder",
+      "complete_members": [
+        0,
+        1
+      ]
+    },
+    {
+      "view": "no-key",
+      "opaque_items": [
+        2,
+        3
+      ],
+      "finding": [
+        "segment_key_not_held",
+        2,
+        2
+      ]
+    },
+    {
+      "view": "verifier-wallet",
+      "persistent_received_values": [],
+      "persistent_received_credentials": []
+    },
+    {
+      "view": "public-export",
+      "assets": [],
+      "indexes": [],
+      "bindings": []
+    }
+  ]
+}

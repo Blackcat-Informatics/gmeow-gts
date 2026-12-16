@@ -10,8 +10,8 @@ comparison another implementation can repeat. A passing sample describes only th
 
 Record the six fields of [P7 §5](v2/P7.md#5-conformance) in order. Include the reader
 generation choice, highest registry implemented in full, ordered profile checks, complete
-capacity, canonical writing claim and reference encoder availability. Choose a closed registry
-version (1, 2 or 3) under [P2 §9](v2/P2.md#9-registry-version-2-and-profiles). A registry claim includes all earlier assignments and all
+capacity, canonical writing claim and reference encoder availability. Choose a published registry
+version under [P2 §9](v2/P2.md#9-registry-version-2-and-profiles). A registry claim includes all earlier assignments and all
 three accesses. A lower declared capacity changes where a reader refuses work.
 
 Report projection, committed publication, derivation, query evidence and freshness separately
@@ -19,6 +19,7 @@ under P7 §5.2. Keep P12 assertions separate by operation under P7 §5.3 and
 [P12 §8](v2/P12.md#8-claims). For example, a verifier can check an observation without
 executing its program. Include independent results from two implementations for P12 claims.
 
+Before publication, identify the exact review commit and report comparisons without claiming conformance.
 For registry version 3 include [unit substring selection](v2/P7.md#39b-unit-substring-selection).
 Compare whole and forward checks, the occurrence, decision, index and signer, and
 the target-body bytes read during selection. Require a verified exclusion with zero

@@ -25,7 +25,8 @@ see [what changes in v2](../DIFFERENCES_IN_v2.md).
 A forward reader skips the recovery scan when deciding a complete lost item requires more than one kept-prefix length
 of subsequent input. This bounds the bytes needed for replay. A whole reader can reread the file. [P1 §6.7](v2/P1.md) · [P7 §3.8](v2/P7.md)
 
-[P2 §9](v2/P2.md#9-registry-version-2-and-profiles) closes registry versions 1 through 3 for generation 2.
+Publication of generation 2 closes registry version 3 under [P2 §9](v2/P2.md#9-registry-version-2-and-profiles).
+The review text and its examples grant no conformance claim before publication.
 A version 3 claim covers all three versions under [P7 §5](v2/P7.md#5-conformance).
 
 Registry version 3 adds [same-segment payload references](v2/P1.md#31a-same-segment-payload-references)
@@ -108,7 +109,9 @@ maps one admitted release to isolated origins. The [draft handoff case](proposal
 checks two working files against an independent source head.
 
 The twenty documents define the format, registries, worked examples and claims.
-The companion and the guides below explain their use. The normative documents govern any discrepancy.
+The [application examples](../vectors/v2/examples/INDEX.md) cover isolated sites, sealed
+credentials, loss of key access and private query evidence. The [working-file pair](../vectors/v2/proposals/working-state-handoff/INDEX.md)
+illustrates a proposed handoff under P12. The companion and the guides below explain their use. The normative documents govern any discrepancy.
 
 | document | holds |
 |---|---|

@@ -2,7 +2,7 @@
  "name": "conformance/claim",
  "status": "derived from the text",
  "section": "P7",
- "note": "the implementation_claim of an implementation that reads both generations, implements registry version 1 in full and the profiles dist (5 checks), stream (2), bundle (5), files (11) and container (17), has the minimum capacity, writes the canonical form and holds the reference encoder: a record of the documentation of an implementation, never of a file, so the entry has no input; its deterministic encoding is the 80 bytes given. The second case is a PROSPECTIVE encoding of registry version 3 with an empty profile list, 65 bytes, conditional on that version's closure by a specification release under P2 section 9a. Version 3 is open and not closed: this case states no present conformance and authorizes no release. The profile list is possibly empty (section 5); the capacity, readers and canonical claims are those of the first case.",
+ "note": "Two six-field documentation records with eleven capacity fields and both work credits set to the maximum uint. Registry 1 with five profiles encodes in 97 bytes. Registry 3 with no profiles encodes in 82 bytes. A claim requires publication under P2 section 9a and full implementation under P7 section 5. Neither example identifies an implementation.",
  "cases": [
   {
    "label": "",
@@ -56,8 +56,8 @@
     "writes_canonical": true,
     "holds_reference_encoder": true
    },
-   "claim_hex": "8602018582010582030282040582050b8206118a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001f5f5",
-   "length": 80
+   "claim_hex": "8602018582010582030282040582050b8206118b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001f5f5",
+   "length": 97
   },
   {
    "label": "registry-3-no-profiles",
@@ -85,8 +85,8 @@
     "writes_canonical": true,
     "holds_reference_encoder": true
    },
-   "claim_hex": "860203808a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001f5f5",
-   "length": 65
+   "claim_hex": "860203808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001f5f5",
+   "length": 82
   }
  ]
 }

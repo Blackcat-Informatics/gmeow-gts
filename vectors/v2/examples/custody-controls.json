@@ -1,0 +1,75 @@
+{
+  "name": "surviving-access",
+  "status": "derived from the text",
+  "cases": [
+    {
+      "path": "wrap",
+      "input_file": "custody-wrap.gts",
+      "length": 6350,
+      "sha256": "b86d245e9117de4ff0e3155d3baedb2f344acb6e78e084597f6902903b8cd9ae",
+      "commit": "ac601a232708469c9f93c6bc958e1fd298091ab6ee64d5697e4f488bcb949d61",
+      "b_key": [
+        "0b6251d6238dd308516d985b6991a84f0584d21715b267deb5ebe12a30bc499d",
+        "dec24d349423e19b486b477a1752a622e7e22a99456fb63aca531a536293895e"
+      ],
+      "retained": {
+        "a_id": "0de5008473c45da0263a6393e9b0e291b3b96ce18278ad7e47276119bf97da9a",
+        "recipient": [
+          1,
+          "10a5971a53680061e273006fa5f3060a21055e92e240e8f60bd804347680fe66",
+          "427ac0d442c7ab7667990f10466eabd6775b7264d06a705650fe82378ca76bc3"
+        ]
+      },
+      "readable_before": [
+        "B"
+      ],
+      "readable_after": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "shared",
+      "input_file": "custody-shared.gts",
+      "length": 5105,
+      "sha256": "2826db0477ca1909793a7780e4abb3d4b1c67cd2eb96935dbe4ed66a5c50500c",
+      "commit": "cd2529e394d1d24487304e25ca017d77d19bf518359ba86ee907c997bbfcf823",
+      "b_key": [
+        "75443459e6c684906f390a4879cfc8a266126df254167ec456db2ed76248827d",
+        "3f8a3795f7e5de36c6625826d07f0a736935c3b0cdef145412126e74cf7886ef"
+      ],
+      "retained": {
+        "a_id": "cf889431f950c15b450c501c68ca705b48cc5daf4d3e52a789c2f85360edb872"
+      },
+      "readable_before": [
+        "B"
+      ],
+      "readable_after": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "derived",
+      "input_file": "custody-derived.gts",
+      "length": 5105,
+      "sha256": "b9825a4f81a3acb45b333c352b42ef3accc7ee2e5e3d0f66091481084d945a1f",
+      "commit": "4d410d8a0ed9c49a8aaa170b0d04c4422081e099bb50839958b451131d1bec33",
+      "b_key": [
+        "16c8ac0b5cfbb8a34070413c29a0787a544004350219d0b6d152963ed2a28783",
+        "d39efda0845b56927dce77132121c8c0ab995b84032342a4dea23a7c4ab05a92"
+      ],
+      "retained": {
+        "a_id": "6fef12c4f09e2fa5ad779ed76e5219dac365d459df7db4b351c6cf8ace2d0698",
+        "root": "3dd6cd701573125a282e0267df85838365a8d8c00ca387653ba482db868e2b5c"
+      },
+      "readable_before": [
+        "B"
+      ],
+      "readable_after": [
+        "A",
+        "B"
+      ]
+    }
+  ]
+}

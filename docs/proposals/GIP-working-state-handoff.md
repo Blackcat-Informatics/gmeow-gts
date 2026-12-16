@@ -64,10 +64,12 @@ no secrets, drafts, private pins or field values in public indexes or diagnostic
 ## Worked pair
 
 Use these logical inputs for [FX-113](../v2/FIXTURES.md#fx-113-checkpoint-and-handoff).
-They specify two working files and an oracle independently of physical packing.
+The [byte fixtures and oracle](../../vectors/v2/proposals/working-state-handoff/INDEX.md)
+fix one physical packing. Other packings require independently admitted pins.
 Use private protection, synthetic keys and fresh distinct salts throughout. Set A to 32
-octets `41` in hexadecimal and B to 32 octets `42`. Use the public synthetic trust inputs of
-the [P12 suite](../../vectors/v2/P12/INDEX.md) for the embedded record only. Independently
+octets `41` in hexadecimal and B to 32 octets `42`. Use the public synthetic key of
+the [P12 suite](../../vectors/v2/P12/INDEX.md) under separate grants for the
+embedded observation and for the two publisher signatures. Independently
 admit the two releases and their synthetic publisher. For a byte string `x`, write `U(x)`
 for the P4 unit digest, and `pin(x)` for `[[1,U(x)], length(x)]`.
 

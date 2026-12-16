@@ -631,14 +631,17 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
 
 ### FX-045 The claim of the minimum capacity, and its boundary
 
-- Input: three `implementation_claim` records. The first has every field at its minimum value. The second has
+- Input: three `implementation_claim` records. For each, set both work credits to `2^64 - 1`. Neither has a minimum.
+  The first uses the minimum of each bounded field. The second has
   `decoded_bytes_per_read` `2^30` and the other fields at their minimum values. The third has every field above its minimum
   value. For the first, a file with one frame whose `decoded_length` is exactly `67108864`.
 - Built: the records by hand; the file by the writer of the corpus.
 - Result: the first and the third claim the minimum capacity. The second does not, and it conforms. The reader of the first
   claim reads the frame with the payload state `verified` and no `exceeds_capacity`.
 - Rule: `P7`, "Capacity", MINIMUM CAPACITY.
-- Corpus: `P7/conformance/claim` is the first claim record; the second and the third are not in the corpus.
+- Corpus: [Claim records](../../vectors/v2/P7/conformance__claim.json) sha256:0474dbcaa17027d7e5f8aec26646584990f8e5cdab0f53b5d6c7d659740aa021
+  give the first capacity twice, once with registry 1 and five profiles and once with registry 3 and no profiles.
+  The reduced and increased capacities are separate comparison inputs.
   `P7/read/capacity/minimum` is the read of a frame whose `decoded_length` is `67108864`.
 
 ### FX-046 A `guaranteed` input and the labelling size limit of a small reader
@@ -1541,6 +1544,7 @@ other side. The second shows that the rule refuses no more than it says.
 
 ### FX-112 Multi-site release
 
+Read the [two signed releases](../../vectors/v2/examples/INDEX.md#site-release).
 Use the [site manifests and byte table](GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
 with the [external grants and controls](GUIDE-applications.md#75-mount-admission-and-output).
 Compare the two readers’ selected state and entry pins, including the editor update.
@@ -1550,6 +1554,7 @@ This is a worked application fixture under P3, P4, PF-files and P7-42.
 
 ### FX-113 Checkpoint and handoff
 
+Read the [two working files and oracle](../../vectors/v2/proposals/working-state-handoff/INDEX.md).
 Use the [draft pair and controls](../proposals/GIP-working-state-handoff.md#worked-pair)
 with the signed observation from the [P12 suite](../../vectors/v2/P12/INDEX.md).
 Check the old head, frozen image, manifest, explicit field mapping and both new banks.
@@ -1568,7 +1573,11 @@ filter with the supplied trusted signature, `yak` gives `possible` and matches a
 byte 2. The bytes `00 c6 e3` also give `possible` and have no match. The query
 `yam` gives `exclude` with zero target-body bytes fetched. Removing trust changes
 that decision to `unknown`. Recompression preserves the identifier and invalidates
-evidence for the old bytes.
+evidence for the old bytes. Repeat the plain `yam` probe with an authorized
+audience B and the retained evidence for audience A. Keep the bytes, signature
+and trust inputs fixed. Expect `[unknown, target, absent, absent]` under
+[P7 §3.9b](P7.md#39b-unit-substring-selection). If B lacks access to the
+deciding bytes the search is incomplete. Return no data to an unauthorized caller.
 
 For `0123456789abcdef` the selected six-byte gram is `89abcd`. The source
 `0123456789abcde~def` has all the trigrams but lacks that selected key in
@@ -1602,3 +1611,33 @@ spans two leaves. Verify both subjects. The lexical forms `07` and
 the residual and returns both rows. The component containing ranks
 2 and 3 has a cycle and reaches 4. Rank 4 has no positive path back.
 A withheld deciding continuation leaves a required query incomplete.
+
+## 24. Private application examples
+
+These [supplementary cases](../../vectors/v2/examples/INDEX.md) compare
+application decisions separately from P7 results. Use their local manifests
+and synthetic grants. Do not include private comparisons in public output.
+
+### FX-117 Holder and verifier
+
+For [both credentials](../../vectors/v2/examples/INDEX.md#sealed-credentials)
+check each member against its pin and original bytes. Compare key loss and
+the authorized read. Apply the [role inventory](GUIDE-applications.md#512-sealed-credentials-and-private-decisions)
+to the same presentation. The verifier retains no received value.
+Check stale and missing heads independently of signature validity.
+
+### FX-118 Historical key loss
+
+Read the [four views](../../vectors/v2/examples/INDEX.md#loss-of-a-key)
+with both keys and then with B alone. Compare the one missing-key finding,
+both opaque frames, the exact B inventory and the intact signed commitments.
+Apply [each surviving path](GUIDE-applications.md#513-restoring-one-record-after-withdrawing-access-to-another)
+separately. Custody conclusions require external evidence.
+
+### FX-119 Private query statements
+
+Use the [seven statements](../../vectors/v2/examples/INDEX.md#private-query-evidence)
+under [the external proof contract](GUIDE-applications.md#514-private-answers-over-snapshots).
+Compare the three existence outcomes and the two counts under full and partial
+coverage. Check openings and grants independently of proof verification.
+Reject replay and substitution even if the visible result is unchanged.

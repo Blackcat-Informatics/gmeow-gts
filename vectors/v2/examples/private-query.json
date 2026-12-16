@@ -1,0 +1,352 @@
+{
+  "name": "private-query",
+  "status": "derived from the text",
+  "native_input": "../P10/snapshot-query-evidence/cases.json",
+  "native_sha256": "f39d1575b15b8bd7f4116d9c7bb91a48a8f19340bb679e6cea0dcd1ef1785a8c",
+  "evaluation_time": 1800000000,
+  "certifier_ed25519": "d954b9e2240784a8bc2c59b4fb23c88a882d01629715385a91370c26554d8ee1",
+  "join_inputs": {
+    "L": [
+      [
+        "x",
+        "a"
+      ],
+      [
+        "x",
+        "b"
+      ]
+    ],
+    "R": [
+      [
+        "x",
+        "c"
+      ],
+      [
+        "x",
+        "d"
+      ]
+    ],
+    "withheld": [
+      "x",
+      "d"
+    ]
+  },
+  "cases": [
+    {
+      "name": "ask-witness-under-partial-scan",
+      "private_input": {
+        "binding": [
+          "792f2ccdc3e1f636209f9474c2c4915cfe7dc1be4aed8b261e8b507591efcc5d",
+          1,
+          "visible",
+          "urn:example:verifier",
+          "de2457fb5fbe2401bc992fd282888515caad5b06073a9a4ed5defa1d6b403934",
+          "default",
+          "de4373a4be426db176cfc0e178f0423db39e185fbd0fd6e1f394fecae6d83a1c",
+          [
+            "knows",
+            "prefix"
+          ]
+        ],
+        "opening": "620f9bebe18e900ddcdc83fa90ec2da56e1edd7a8a0cc87f0c3182fa7c0e543a"
+      },
+      "public_statement": [
+        "example.p10.answer",
+        1,
+        "example-suite",
+        "example-vk",
+        "8d56d190c6e955e532f71ac0f1fe1c4cedf88bf50f2473c7bb81037781d07896",
+        [
+          "ask",
+          "knows"
+        ],
+        [
+          "exact",
+          true
+        ],
+        "eligibility",
+        "urn:example:verifier",
+        "cef0153c7ec73c170bccd9b700d12d30d331f1588c7d4f0ff63f37a6a84c8c96",
+        1800000120
+      ],
+      "grant_signature": "f405063e50c5e5db4d3d2db30068e2591ffb348e59062d8f2d8043639d2eaf9bb2d6a9feb8d013264374f6424251ef584ce86d2f352e9262edbbba9a0a6b3b0c"
+    },
+    {
+      "name": "ask-false-from-complete-scan",
+      "private_input": {
+        "binding": [
+          "d5f60260c4b79f90dcd70c7e4021e718155bd85daaf5b3540c6522a6cbb41c02",
+          1,
+          "visible",
+          "urn:example:verifier",
+          "7cab55743b3aac2307b624cfbe0dc339d7c00f3abf1388d5911493a7a5d0de8a",
+          "default",
+          "df98b6046c89734f43368ca7a06c7da50d063864ecb91026b02f565bff250d92",
+          [
+            "knows",
+            "complete"
+          ]
+        ],
+        "opening": "150b54263d52be911bf80ef728569e9fbb227cfaaf5711b5dd3fbacaa2795f21"
+      },
+      "public_statement": [
+        "example.p10.answer",
+        1,
+        "example-suite",
+        "example-vk",
+        "96d78db92ef01a2aa0021af93845f9418a420a9468289ca784d29b5249ebd28d",
+        [
+          "ask",
+          "knows"
+        ],
+        [
+          "exact",
+          false
+        ],
+        "eligibility",
+        "urn:example:verifier",
+        "c8460e69e8a2d23ce9bb58a592718105ff8424b92997f53f7cac1928e89db65b",
+        1800000120
+      ],
+      "grant_signature": "02d7fa43c2548cc6ae46a0a32283b25d06b8db1c6825caeba6e1230fb4c7576e58a097a5eb3c94bbec6ef226e41366d91edfe70ef651af39b75b476ea97fb301"
+    },
+    {
+      "name": "ask-partial-scan-without-witness",
+      "private_input": {
+        "binding": [
+          "9a9d192e0df95cde19c13d947ae5fc846d073aee42030bc93334d4e72d64b5a2",
+          1,
+          "visible",
+          "urn:example:verifier",
+          "8350729a7606460a4130f09b38e290cd74c9bc022c9e2e4977a6a001cb444a15",
+          "default",
+          "d4ce3805596da27b72137b3bfb7ba1ebd5c805ebdaa8f321dcb6eba262299362",
+          [
+            "knows",
+            "prefix"
+          ]
+        ],
+        "opening": "b39e0ef45024c9a6147f9029a908797a3e52f29a4ef43f0d69b90aecc997ca14"
+      },
+      "public_statement": [
+        "example.p10.answer",
+        1,
+        "example-suite",
+        "example-vk",
+        "9e51f856ee3356d44b3605c7af00d5c554cf57b27128160b44a90727ab9ccd75",
+        [
+          "ask",
+          "knows"
+        ],
+        [
+          "incomplete"
+        ],
+        "eligibility",
+        "urn:example:verifier",
+        "91732b198650616db6fb7437c9c0391f102e4249ad5461469dd37813447d3c49",
+        1800000120
+      ],
+      "grant_signature": "1c45597f46ba224a6bb5f091bdc9661d2b048627f67e406a309718af254878cff0493e09afd3330cc1454585951dd82ac976242be2988ec3f873ffa33ff14500"
+    },
+    {
+      "name": "join-bag",
+      "private_input": {
+        "binding": [
+          "63dedf6e97c60445a9baa7d5c29ab637e46b377819e40b34b5dbc7970fa9b3ab",
+          1,
+          "visible",
+          "urn:example:verifier",
+          "ab7312e0055bfd0f70fe1a27896afcdc8bf742f44f7dd8179f933b0e82e188d0",
+          "default",
+          "cdf7790eb2f0176ea6e22f64dfac1a02fd874caf75d8f2c9bcc1d6c890ba7162",
+          [
+            "L",
+            "complete",
+            "R",
+            "complete"
+          ]
+        ],
+        "opening": "d0f6871f70ba2370cc68aef024777388120ceef1eaf16656045db7b838f64174"
+      },
+      "public_statement": [
+        "example.p10.answer",
+        1,
+        "example-suite",
+        "example-vk",
+        "5937bfe7504c316ed003d0b69c2f8f8b98f94e3712299fac0e3a78b2e1313c47",
+        [
+          "count",
+          "bag",
+          [
+            "project",
+            "?x",
+            [
+              "join",
+              "L",
+              "R"
+            ]
+          ]
+        ],
+        [
+          "exact",
+          4
+        ],
+        "eligibility",
+        "urn:example:verifier",
+        "57bc9262f00756b19c659302f1a00d31d4d7ad07f5b8292f28b93f0e44ddb69f",
+        1800000120
+      ],
+      "grant_signature": "b8a38e16535d56ea8a05653b7302d9e7c848cd8c59de34c577b5adc351a7202bcdcfc840e4950a6c996cb9db5eb3fd1ba16ee089b1422c86b1027ef6b8c77f09"
+    },
+    {
+      "name": "join-distinct",
+      "private_input": {
+        "binding": [
+          "63dedf6e97c60445a9baa7d5c29ab637e46b377819e40b34b5dbc7970fa9b3ab",
+          1,
+          "visible",
+          "urn:example:verifier",
+          "ab7312e0055bfd0f70fe1a27896afcdc8bf742f44f7dd8179f933b0e82e188d0",
+          "default",
+          "cdf7790eb2f0176ea6e22f64dfac1a02fd874caf75d8f2c9bcc1d6c890ba7162",
+          [
+            "L",
+            "complete",
+            "R",
+            "complete"
+          ]
+        ],
+        "opening": "8019feafaac2460348d9df527125e28ceb4978b39ece934badaeb16fe1d71d59"
+      },
+      "public_statement": [
+        "example.p10.answer",
+        1,
+        "example-suite",
+        "example-vk",
+        "96bd9cc1517165ac61cc389c766ae2960f6e0cafe680cdc30d03e6766bf4568e",
+        [
+          "count",
+          "distinct",
+          [
+            "project",
+            "?x",
+            [
+              "join",
+              "L",
+              "R"
+            ]
+          ]
+        ],
+        [
+          "exact",
+          1
+        ],
+        "eligibility",
+        "urn:example:verifier",
+        "c21271c15d13e820fcbca7cb629ad950dbca08223c87f3defa4c2bd3559eccee",
+        1800000120
+      ],
+      "grant_signature": "cb3ab98aaef026196b11ae38b35f8142ef7a2ccc7c38ec3c82b1a9846032272688cba062a928e1388586e7e471197c6e29115f2596e45bd69cd46c91c3e9a00c"
+    },
+    {
+      "name": "join-bag-withheld",
+      "private_input": {
+        "binding": [
+          "63dedf6e97c60445a9baa7d5c29ab637e46b377819e40b34b5dbc7970fa9b3ab",
+          1,
+          "visible",
+          "urn:example:verifier",
+          "ab7312e0055bfd0f70fe1a27896afcdc8bf742f44f7dd8179f933b0e82e188d0",
+          "default",
+          "cdf7790eb2f0176ea6e22f64dfac1a02fd874caf75d8f2c9bcc1d6c890ba7162",
+          [
+            "L",
+            "complete",
+            "R",
+            "prefix"
+          ]
+        ],
+        "opening": "3acae631b64a029db486fc5551faa1ceb86e49348559492b56be3358ccfc3e33"
+      },
+      "public_statement": [
+        "example.p10.answer",
+        1,
+        "example-suite",
+        "example-vk",
+        "e2b12ba8cf394fc512a52491f7ff135ae1247480ce4f6eb388d89f4754a61ee6",
+        [
+          "count",
+          "bag",
+          [
+            "project",
+            "?x",
+            [
+              "join",
+              "L",
+              "R"
+            ]
+          ]
+        ],
+        [
+          "lower-bound",
+          2
+        ],
+        "eligibility",
+        "urn:example:verifier",
+        "5fc36e00271550a10aa8bd1206a60cd7d5b4774384147ffe46931c1f265537e0",
+        1800000120
+      ],
+      "grant_signature": "aada774d17eab73cf5295857d6367f37abffa9507f6310f491e922c010678986202998717790176e1a1464b10e15992cd00b0845b759da1c64d108c2e9818708"
+    },
+    {
+      "name": "join-distinct-withheld",
+      "private_input": {
+        "binding": [
+          "63dedf6e97c60445a9baa7d5c29ab637e46b377819e40b34b5dbc7970fa9b3ab",
+          1,
+          "visible",
+          "urn:example:verifier",
+          "ab7312e0055bfd0f70fe1a27896afcdc8bf742f44f7dd8179f933b0e82e188d0",
+          "default",
+          "cdf7790eb2f0176ea6e22f64dfac1a02fd874caf75d8f2c9bcc1d6c890ba7162",
+          [
+            "L",
+            "complete",
+            "R",
+            "prefix"
+          ]
+        ],
+        "opening": "a0fa0b60d171a967e715fe635f42dd81fd84635b54772e1698bb1e96112efb21"
+      },
+      "public_statement": [
+        "example.p10.answer",
+        1,
+        "example-suite",
+        "example-vk",
+        "d8491c8a6f68ff9696da384584031dd43265238523833cf3429943a110c783fb",
+        [
+          "count",
+          "distinct",
+          [
+            "project",
+            "?x",
+            [
+              "join",
+              "L",
+              "R"
+            ]
+          ]
+        ],
+        [
+          "lower-bound",
+          1
+        ],
+        "eligibility",
+        "urn:example:verifier",
+        "6617729b7def2b2a50a1cc82294c68b50693b600682272a2845f477a1aaf37a6",
+        1800000120
+      ],
+      "grant_signature": "bf0000d7f2a36d545d769eb92a7d787101e65aa7835998799e2a8965209121fc1532b3e181d45f5e005d04cfa86b6dda62b7f901f1e5d30956a72ac6885b0d03"
+    }
+  ]
+}

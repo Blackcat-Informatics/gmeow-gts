@@ -12,8 +12,8 @@ The [GTS v2 specification](../docs/GTS-SPEC.md) is the project's normative revie
 [P1](../docs/v2/P1.md) defines the CBOR wire format, [P2](../docs/v2/P2.md) assigns its codes,
 and [P7](../docs/v2/P7.md) defines reader results and conformance claims. [P3](../docs/v2/P3.md)
 defines the RDF dataset projection. [P10](../docs/v2/P10.md) defines native publication, bounded range access
-and the evidence for answers about a selected state. P2 §§9–9b close registry versions 1 through 3.
-A P7 claim of version 3 includes every earlier assignment. At closure the X-Wing specification remains
+and the evidence for answers about a selected state. Publication of generation 2 closes registry version 3 under P2 §§9–9b.
+A P7 claim of version 3 includes every earlier assignment. The X-Wing specification remains
 an Internet-Draft, so the version 2 record retains revision 11 without a final-standard comparison.
 [P8](../docs/v2/P8.md) §6.8 to §6.10 and §10.3 define, under registry version 3, the sealed snapshot inner type: a private
 publication answers range queries for one audience with disclosure authority, authenticated setup and cache confinement stated
@@ -110,3 +110,8 @@ A forward reader pays for each signature subject that a pending frame requires. 
 verification result. Healing that changes the signed subject requires a second verification.
 A complete prefix can expose a recovered segment before its arrivals are released. The reader charges eligible key resolution
 and opening before signature verification at that boundary and retains those charges if the segment later disappears.
+
+The [application examples](../vectors/v2/examples/INDEX.md) exercise release admission, sealed
+credentials, historical access after key loss and the boundary between P10 answers and
+external proofs. The [proposed handoff](../vectors/v2/proposals/working-state-handoff/INDEX.md)
+compares two separate P12 working files. These cases add no wire assignment or reader claim.

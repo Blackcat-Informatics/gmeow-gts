@@ -2,9 +2,14 @@
 
 This is the conformance corpus for the [GTS v2 specification](../../docs/GTS-SPEC.md).
 
-The corpus uses the closed registry versions 1, 2 and 3 of [P2 §9](../../docs/v2/P2.md).
+The corpus uses the registry assignments of [P2 §9](../../docs/v2/P2.md). Publication of generation 2 closes version 3.
 Use each case’s declared reader version, even when the segment declares another version.
-Closure changes no input bytes or expected reader results.
+Closure changes no input bytes or expected reader results. In the P7 claim examples
+encode all eleven capacity fields, with both credits in P7 §1.1 order. A ten-field
+encoding omits a credit and cannot represent either documented record.
+
+The [application examples](examples/INDEX.md) have their own checksums. They describe
+host decisions under existing rules and are outside the conformance manifest.
 
 ## What it holds
 
@@ -135,11 +140,11 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of all 6,488 files of the corpus in its expanded form.
+`SHA256SUMS` lists the SHA-256 of all 6,504 files of the corpus in its expanded form.
 
 ## Large inputs
 
-A file of at most 1 MiB stands here as it is. There are 6,400 such files.
+A file of at most 1 MiB stands here as it is. There are 6,416 such files.
 
 Another 53 files are stored as `<name>.zst`, each a self-contained Zstandard frame of at most 1 MiB.
 [PACKED.md](PACKED.md) lists their expanded sizes and SHA-256 digests. Expand one with `zstd -d` before use.
@@ -200,3 +205,4 @@ check the proposal and its reading; they are not entries of this corpus and no c
 
 - [External-layout experiments](proposals/queryable-snapshots/INDEX.md) supply public source inputs and historical comparison cases for the [native snapshot GIP](../../docs/proposals/GIP-queryable-snapshots.md).
 - [Sealed member indexes](proposals/sealed-member-partial-reads/INDEX.md) hold the logical traces and the physical sealed segments of the [sealed member index GIP](../../docs/proposals/GIP-sealed-member-partial-reads.md). They state findings by access and stay here as an explicit exception to the move-on-acceptance rule: deriving full typed results for them is costly, and no independent producer exists to check such results; the two corpus entries that carry the rule in typed form are in `P8`.
+- [Working-file handoff](proposals/working-state-handoff/INDEX.md) pairs two encrypted P12 inputs with independent pins, a mapping and expected outcomes.

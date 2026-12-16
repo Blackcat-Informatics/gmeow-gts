@@ -1,0 +1,97 @@
+{
+  "name": "selective-key-loss",
+  "status": "derived from the text",
+  "input_file": "custody.gts",
+  "scopes": [
+    {
+      "scope": "A",
+      "external_segment_key": [
+        "77a327fec90e25e4ef6079cd9b6d6b9ce169454079e98ea28d38b8be05d0f468",
+        "b74dbae367d21ee9a210ae3fb582066707a5cd5024d90474b0cf4bfce4e58e06"
+      ],
+      "record": [
+        [
+          1,
+          "281f347497193e1b1bc84e655d400870deffbcff8717c93bf1736dd297122edd"
+        ],
+        16
+      ],
+      "manifest": [
+        [
+          1,
+          "35a74c661831b8b1898fd7525ba93061b920be51ea7e1cd86e2e55b262244cac"
+        ],
+        89
+      ]
+    },
+    {
+      "scope": "B",
+      "external_segment_key": [
+        "7032683eeb1925007c86dab380ce1700d525eca32177780fb135d5c6c1cdb849",
+        "3508df75fd6ee5b1c3fb193d18cf8b869ebd56038d0954c2055683a85335f24d"
+      ],
+      "record": [
+        [
+          1,
+          "889eaacf8c12cc10a0d4dd4a6394f48358df0a638522ca377cfbba3f3e1b23b9"
+        ],
+        16
+      ],
+      "manifest": [
+        [
+          1,
+          "60c3ffc018ff52928aa3902abeee7d046987b04ae6d9d6dc6f726ad5dee978f8"
+        ],
+        89
+      ]
+    }
+  ],
+  "views": {
+    "predecessor": {
+      "length": 5105,
+      "sha256": "b1bbc9f2e2728490e6827bdd211264a2660b3cbcda51080ef7d2ab4c8c158ef0",
+      "commit": "c62f01bf3f04133f88672a1d0c19f94dcb366b65b10f914a029b5dc3cdd503b2"
+    },
+    "original": {
+      "length": 8631,
+      "sha256": "f6e0283b7aa77c41fd954bdc5960884494b2bf7dba9271b2c2b0b658e515d5fa",
+      "commit": "9fc834ccf9a13909081419184e03cadd9cbc20d2ded33b408a5b9bcddec3f14c"
+    },
+    "checkpoint": "original",
+    "restored": "predecessor"
+  },
+  "cases": [
+    {
+      "held": [
+        "A",
+        "B"
+      ],
+      "readable": [
+        "A",
+        "B"
+      ],
+      "opaque_items": [],
+      "unopened_sealed": 0
+    },
+    {
+      "held": [
+        "B"
+      ],
+      "readable": [
+        "B"
+      ],
+      "opaque_items": [
+        2,
+        3
+      ],
+      "opaque_reason": "missing_key",
+      "unopened_sealed": 2,
+      "finding": {
+        "code": "segment_key_not_held",
+        "position": 2,
+        "count": 2,
+        "reason": null
+      }
+    }
+  ]
+}
