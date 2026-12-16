@@ -10,6 +10,18 @@
 
 GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auquel on peut ajouter de nouvelles données. La version 2.0 est publiée pour examen et mise en œuvre. Les textes normatifs sont en anglais.
 
+Le [fichier minimal de 125 octets](../../../v2/P7.md#71-a-minimal-valid-file-one-header-and-one-commit)
+contient un en-tête de 11 octets et un engagement valide sans signature. Le fichier relève
+de la génération 2, mais son segment utilise la version 1 du registre. Seule la version
+du document désigne le texte à consulter. Pendant l’examen, préciser aussi la révision Git.
+
+Les [cas de comparaison](../../../GTS-CONFORMANCE.md#compare-one-change-at-a-time)
+distinguent une signature valide de la confiance accordée à la clé. Sans clé de segment,
+un instantané scellé reste opaque. Avec la clé, un lecteur du registre 2 arrête le cumul
+au premier type interne critique inconnu après vérification de la charge utile.
+Un lecteur du registre 3 accepte les trames conformes. La vérification des assertions
+de l’instantané relève de P10.
+
 La publication de la génération 2 clôt la version 3 du registre selon [P2 §9](../../../v2/P2.md). La conformité à la version 3 englobe les trois
 versions (P7 §5). En l’absence de norme X-Wing définitive, aucune comparaison ne s’applique.
 

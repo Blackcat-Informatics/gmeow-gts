@@ -47,7 +47,7 @@ source can be decrypted. Withhold exclusion whenever the evidence is insufficien
 Compare the [shared cases](../../vectors/v2/P5/INDEX.md) across Rust, Python, Go,
 TypeScript, Kotlin and Smalltalk. Check findings, plans and fetched bytes against
 exhaustive scans, including the successful zero-body exclusion and cross-unit joins.
-Before freezing the scheme run the [filter comparison](GIP-query-acceleration.md#filter-comparison-before-publication).
+Before publication, qualify the sole assigned scheme, `binary_fuse16_w11`, through the [filter comparison](GIP-query-acceleration.md#filter-comparison-before-publication).
 Report the break-even query count against omission and the results for
 short hexadecimal literals. [P7 §3.9d](../v2/P7.md#39d-collection-and-boundary-selection)
 requires ordered batch decisions equivalent to individual probes. Test

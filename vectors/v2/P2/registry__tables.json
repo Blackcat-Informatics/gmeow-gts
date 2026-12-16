@@ -1,7 +1,7 @@
 {
  "name": "registry/tables",
  "status": "built and matches",
- "note": "the registry written as data (the input file, 28306 bytes): every enumeration of section 4 (64 tables), the severity of the 48 codes, the 92 reasons, the 15 contexts with the digest of 61 62 63, the reasons each code allows, the fields of 5.2 and the assignment log of 9a; the result records the number of rows compared with the tables of P2 and the values of registry version 2 listed apart",
+ "note": "Compare the cumulative registry 3 tables with P2 and P8, including both earlier versions, the independent profile table and all hash contexts on the three octets 61 62 63. Require exactly the specified codes, labels, flags, permitted finding reasons and field presence. Reject extra rows.",
  "cases": [
   {
    "label": "",
@@ -20,40 +20,55 @@
     "access": "whole"
    },
    "result": {
-    "data_bytes": 28306,
+    "data_bytes": 32688,
     "compared": {
-     "enumeration_tables": 64,
-     "hash_contexts": 15,
-     "hash_context_digests_equal": 15,
-     "severities": 48,
-     "reasons": 92,
-     "allowed_lists": 48,
-     "field_rows": 48,
-     "opaque_precedence": 8,
-     "assignment_log_rows": 2
+     "enumeration_tables": 77,
+     "hash_contexts": 16,
+     "hash_context_digests_equal": 16,
+     "severities": 53,
+     "reasons": 105,
+     "allowed_lists": 53,
+     "field_rows": 53,
+     "opaque_precedence": 9,
+     "assignment_log_rows": 23,
+     "version_3_assignments": 30,
+     "frame_types": 26,
+     "profiles": 7
     },
-    "values_of_registry_version_2": [
-     "4 opaque_reason: the data holds 9 `missing_key` (registry version 2, `P8`)",
-     "4.2 frame_type: the data holds 17 {'label': 'keys', 'critical': False, 'transparent': False} (registry version 2, `P8`)",
-     "4.2 frame_type: the data holds 18 {'label': 'sealed', 'critical': True, 'transparent': False} (registry version 2, `P8`)",
-     "4.6 context 16: the data holds `recipient_key_id` (registry version 2, `P8`)",
-     "5.1 finding 49: the data holds `segment_key_not_held` warning (registry version 2, `P8`)",
-     "5.1 finding 50: the data holds `unwrap_failed` warning (registry version 2, `P8`)",
-     "5.1 finding 51: the data holds `key_conflict` error (registry version 2, `P8`)",
-     "5.1 finding 52: the data holds `seal_failed` error (registry version 2, `P8`)",
-     "5.1 finding 53: the data holds `seal_scope_violated` warning (registry version 2, `P8`)",
-     "6.1 reason 93: the data holds `padding` (registry version 2, `P8`)",
-     "6.1 reason 94: the data holds `sealed_ordinal` (registry version 2, `P8`)",
-     "6.1 reason 95: the data holds `sealed_members` (registry version 2, `P8`)",
-     "6.1 reason 96: the data holds `failed_openings` (registry version 2, `P8`)",
-     "6.1 reason 97: the data holds `aead` (registry version 2, `P8`)",
-     "6.1 reason 98: the data holds `commitment` (registry version 2, `P8`)",
-     "5.1 allowed reasons of 7 `malformed_value`: the data adds ['padding', 'sealed_ordinal'] (registry version 2, `P8`)",
-     "5.1 allowed reasons of 18 `index_claim_failed`: the data adds ['sealed_members'] (registry version 2, `P8`)",
-     "5.1 allowed reasons of 20 `exceeds_capacity`: the data adds ['failed_openings'] (registry version 2, `P8`)",
-     "P2-30: the data places the opaque reason `missing_key` of registry version 2 in the order (P8)"
-    ],
-    "differences": 0
+    "differences": 0,
+    "version_2_additions": {
+     "frame_type": 2,
+     "sealing_cipher": 1,
+     "seal_key_purpose": 2,
+     "key_wrap_suite": 1,
+     "sealed_inner_type": 10,
+     "finding_code": 5,
+     "reason": 6,
+     "opaque_reason": 1,
+     "sealing_refusal_reason": 3,
+     "hash_context": 1
+    },
+    "version_3_additions": {
+     "frame_type": 8,
+     "summary_kind": 2,
+     "summary_law": 2,
+     "reason": 7,
+     "storage_kind": 1,
+     "item_kind": 1,
+     "sealed_inner_type": 1,
+     "string_index_scheme": 1,
+     "source_index_family": 6,
+     "source_index_revision": 1
+    },
+    "signature_algorithm": {
+     "2": "mldsa65_ed25519"
+    },
+    "signature_invalid_reasons": [
+     57,
+     58,
+     63,
+     64
+    ]
    }
   }
  ]

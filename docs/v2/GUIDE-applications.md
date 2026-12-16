@@ -266,7 +266,7 @@ qualification are statements of their own, with their reasons. Suppression chang
 explains nothing, so a decision is never expressed by a suppression alone.
 
 Who may change the accepted view. A folded suppression hides content whether or not it is authenticated; the count
-`unauthenticated_suppress` says how many are not (`P3`, "The visible dataset and visibility"). A suppression authenticated by a
+`unauthenticated_suppress` counts the unauthenticated ones (`P3`, "The visible dataset and visibility"). A suppression authenticated by a
 trusted model key is authenticated, and that does not make the model entitled to hide the reviewer's decision. `PF-evidence`
 checks authentication. The application holds the table of which role may issue which kind of statement and which suppression,
 and computes its accepted view from the fold and the suppression record with that table. The fold keeps hidden content for that
@@ -543,7 +543,7 @@ segment or a file of their own; the layer concatenates them, or one owner serial
 
 The model. A belief is an ASSERTION OCCURRENCE: a reifier term of its own (an IRI minted for the occurrence) with a
 `reifier_binding` line to the triple term it asserts, and annotation lines on that reifier for the actor, the reason, the
-evidence, the cause (the occurrence it supersedes or derives from) and the claimed time. Two occurrences of one proposition are
+evidence, the cause (the earlier occurrence it revises or draws on) and the claimed time. Two occurrences of one proposition are
 two reifiers. A revision is a new occurrence that names the earlier one, signed by its author; the earlier occurrence is hidden
 only where the application wants it out of the visible dataset.
 

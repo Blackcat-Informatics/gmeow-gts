@@ -102,6 +102,11 @@ Even two bytes per key exceed the size of that unit.
 
 ### Ribbon decision
 
+Registry version 3 assigns only `binary_fuse16_w11` for unit substring search.
+The comparison tests whether the assigned scheme warrants publication. A result
+against that scheme blocks publication for review. It cannot change the meaning
+of scheme 1 or authorize another encoding.
+
 Compare [Binary Fuse](https://arxiv.org/abs/2201.01174),
 [Ribbon](https://arxiv.org/abs/2103.02515) and
 [bumped Ribbon](https://arxiv.org/abs/2109.01892) on identical distinct

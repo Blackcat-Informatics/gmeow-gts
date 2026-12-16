@@ -43,7 +43,7 @@ minimum value at that value, `marks` `absent`, an empty `profiles`, the registry
 WORDS. KEYLESS is a read with an empty `sealing_input`. A POSITION is the position of an item in its segment, the header at
 `0`. An ORDINARY POSITION counts the ordinary frames of a segment from `0`. A STORAGE REWRITE changes `storage`, a stored payload
 or a `signatures` list, and with them the `offsets` item and the locator, and no identifier. Terms are IRIs unless
-the entry says otherwise. An entry that says "two readers" means two readers written independently.
+the entry says otherwise. A comparison between two readers requires independent implementations.
 
 WHAT AN ENTRY RECORDS. An entry of the corpus records the encoded `read_result`, or the outcome of the proof, the compaction,
 the conversion or the writer request that it tests, together with the capacity, the access, the keys, the marks and the

@@ -34,9 +34,9 @@ The keywords MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174
 
 ## 1. The profile value and its checks
 
-The profile is the value `7`, label `rollset`, of the profile table of `P2`. A reader that implements it runs the checks `1` to
-`6` of this document at PROFILE CHECKS (`P7`, section 6, item 2). A reader that does not implement it reads the file in full
-and reports `profile_not_checked` for each segment that declares the profile (`P7`, section 6, item 3, and `P7-31`).
+The profile is the value `7`, label `rollset`, of the profile table of `P2`. The six checks run
+under `whole` through the count declared by the reader (P2-94). Apply [P7 §6](P7.md#6-the-profile-mechanism)
+for an unsupported profile and for other accesses.
 
 A check is one of a rule of presence, a rule of type, a rule of count, or a rule of equality of whole values (`P7-42`). No
 check opens another file, reads a blob of the fold as a file, or compares two ordering values. A catalogue therefore cannot

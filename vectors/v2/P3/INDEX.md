@@ -415,4 +415,4 @@
 | `two-licence-statements` | built and matches | a licence statement for a bound image, and an appended statement that replaces it, both signed by the curator: both statements stand in the fold and are visible, and no finding is reported |
 | `artwork-revisions-sealed-notes` | built and matches | an artwork with two revisions of its licence and catalogue record hidden by reifier entries and conservation notes in sealed frames of a segment of registry version 2, read without a sealing key: the earlier occurrences are hidden and their audit links visible, and the state is incomplete by the unopened sealed frames |
 
-Totals: built and matches: 409; derived from the text: 2 (411 entries).
+The table lists 412 entries. Of these, 409 were built and matched and 3 were derived from the text.

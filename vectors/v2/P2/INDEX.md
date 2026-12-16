@@ -1,8 +1,20 @@
 # Vectors of P2
 
+The registry input is UTF-8 JSON. Compare its cumulative tables at the named
+revision. To obtain an earlier version subtract the later additions by table
+and code, including the corresponding qualified reasons, frame columns and
+context rows. Profiles have independent numbering. The assignment log uses
+link titles as proposal names. Each context hashes the same three test bytes
+in the P1 derive-key mode.
+
+In the field masks, r, s, p, o, l and c denote reason, subject, position,
+offset, length and count. Apply conditional fields separately. A finding
+absent from the allowed reason lists carries no reason. Internal component
+diagnostics never qualify a signature finding.
+
 | vector | outcome | notes |
 |---|---|---|
-| `registry/tables` | built and matches | the registry written as data (the input file, 28306 bytes): every enumeration of section 4 (64 tables), the severity of the 48 codes, the 92 reasons, the 15 contexts with the digest of 61 62 63, the reasons each code allows, the fields of 5.2 and the assignment log of 9a; the result records the number of rows compared with the tables of P2 and the values of registry version 2 listed apart |
+| `registry/tables` | built and matches | Compare the cumulative registry 3 tables with P2 and P8, including both earlier versions, the independent profile table and all hash contexts on the three octets 61 62 63. Require exactly the specified codes, labels, flags, permitted finding reasons and field presence. Reject extra rows. |
 | `finding/empty_input` | built and matches |  |
 | `finding/not_this_format` | built and matches |  |
 | `finding/unsupported_generation` | built and matches |  |
@@ -233,4 +245,4 @@
 | `registry/retired/hash-trust` | built and matches | read by a reader of registry version 2, whose table (P2 section 8) retires no hash algorithm: both valid signatures under trusted keys authenticate, coverage [0, 2), segment authenticity authenticated; a registry version that retires a hash algorithm is not defined, so no entry reads one |
 | `registry/retired/reader-below` | built and matches | the file of registry/retired/signature-trust read by a reader of registry version 1, in whose table the algorithm is not retired: authenticated true; the two results differ in registry_version |
 
-Totals: built and matches: 232; derived from the text: 1 (233 entries).
+The table lists 230 entries. Of these, 229 were built and matched and 1 were derived from the text.

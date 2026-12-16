@@ -66,6 +66,19 @@ shard mappings and equality with the unaccelerated solution bag.
 For a read stopped by the host outside P7, record the host failure separately.
 Never turn an out-of-memory termination into a format finding.
 
+## Compare one change at a time
+
+| Shared cases | Difference to isolate | Expected boundary |
+|---|---|---|
+| [Wire depth](../vectors/v2/P1/nesting-wire.json) and [payload depth](../vectors/v2/P1/nesting-payload.json) | Compare `array-1025-refused-with-tail` with `plain-1025-refused`. | The wire refusal gives `not_read` and an absent file digest. The payload refusal affects one frame. The file can still end at a valid commit and have a digest for a partial fold. Check `left_out` before comparing content. |
+| [Trusted](../vectors/v2/P6/auth-commit-valid.json) and [untrusted](../vectors/v2/P6/auth-untrusted.json) | Keep the public key available and change trust. | Both signatures verify. Only the trusted case ends at an authenticated commit. |
+| [Signature floor](../vectors/v2/P7/admission.json) | Replace algorithm 0 with 1 at the indicated byte under a newer header. | Both codes are below 2. Report the malformed field and produce no signature result for it. |
+| [Sealed snapshot](../vectors/v2/P7/admission.json) | Keep the publication fixed. Vary the segment key and reader registry. | Without the key, three frames remain unopened. With the key, a version 3 reader folds all three outer frames. Version 2 stops the fold at the first unknown critical inner type after checking its payload. |
+
+For the snapshot comparison, inspect the generic P7 result before requesting any P10
+operation. A successful query through a separate interface cannot establish the generic
+reader's fold states or visibility counts.
+
 ## Example of a failed comparison
 
 In [bundle-read-order](../vectors/v2/PF-bundle/work.json), start with 1,914 labelling

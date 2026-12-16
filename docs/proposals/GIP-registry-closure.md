@@ -14,11 +14,35 @@ and the six [source index families](GIP-source-index.md).
 Complete the substring review and [filter comparison](GIP-query-acceleration.md#filter-comparison-before-publication)
 before publication. Review all source postings, covered intervals and
 reader plans. P10-local descriptors have a separate capability claim. Preserve all earlier codes, labels and meanings.
-Defer any further core allocation, withdrawal or retirement to the next
-registry version. Apply [P7 §5](../v2/P7.md#5-conformance) in full to version 3.
+Version 3 permits no other allocation, withdrawal or retirement. A change to the closed
+set requires a new registry version under P2 §9. Apply [P7 §5](../v2/P7.md#5-conformance) in full to version 3.
 Snapshot evidence and working state operations remain separate claims. Continuing
 to collect additions in the same version would leave no stable target for these
 readers. A partial registry claim would prevent comparison across implementations.
+
+## Reader decisions at the version boundary
+
+Use the [cross-part controls](../../vectors/v2/P7/admission.json) alongside the
+[complete read examples](../GTS-CONFORMANCE.md#compare-one-change-at-a-time).
+
+- Apply registry lower bounds before handling unknown codes. Algorithms 0 and 1
+  fail the P6 field check even under a newer header. Keep the original P2 assignments.
+- Apply the P1 nesting limit by reader version. A wire refusal ends the read.
+  A decoded payload refusal leaves the remaining framing available.
+- For the [sealed snapshot](GIP-snapshot-recipient.md), apply P8 §§6.6–6.8 and 7.2.
+  Reject a known snapshot under a version 2 header and reject reference storage
+  inside a seal. A reader recognizing the snapshot rejects compression before
+  decoding. A reader encountering an unknown inner type under a newer header
+  checks the payload before stopping the fold. A successful opening contributes
+  no snapshot authority.
+- Distinguish P6 coverage of ordinary frames from P11 certification of the exact
+  byte prefix. Preserve the access restrictions and claimed profile check counts
+  of P7 §§3.7 and 6.
+
+These judgments use existing findings and change no preimage, cipher, wire layout
+or profile number. Compare generic reader results independently of higher-level
+operations. Require security review of admission and failure precedence alongside
+the key access and disclosure checks.
 
 ## Compatibility and review
 
