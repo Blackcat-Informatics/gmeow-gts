@@ -65,6 +65,10 @@ only changed pages and publishes a complete selection after durable verification
 Recovery-only retries never execute the guest. An executable descriptor is inert until an authorized
 invocation. A signed observation identifies the frozen image, purpose,
 audience, scope and policy independently of later updates.
+The [working state proposal](proposals/GIP-working-state-evidence.md)
+specifies page proofs, reuse of verified state, transaction receipts
+and lifecycle rules in [P12 §9](v2/P12.md#9-evidence-for-revision-2-working-state).
+It preserves the revision 2 layout and both existing digests.
 
 Both closing indexes are forbidden in segments containing keys or sealed frames.
 A structural index has three unverified forward claims. Bundle reads share all

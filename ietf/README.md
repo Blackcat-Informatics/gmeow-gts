@@ -57,6 +57,11 @@ Reading a descriptor never runs code. Explicit Wasm and Lua invocations and
 standalone verification of frozen images have separate conformance evidence.
 Direct P6 signatures bind the purpose and audience of revision 2 statements. Currency requires a
 separately trusted head.
+The [P12 evidence proposal](../docs/proposals/GIP-working-state-evidence.md)
+uses BLAKE3 subtree chaining values to verify a selected identifier
+against an admitted revision 2 decision. It keeps the full P4 image name,
+bounds reuse of verified pages and identifies transactions through
+directly signed receipt blobs. No new wire code or signature input is required.
 
 The [multi-site example](../docs/v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
 keeps route authorization outside PF-files. The [draft handoff case](../docs/proposals/GIP-working-state-handoff.md)

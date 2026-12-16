@@ -61,6 +61,17 @@ success. Never copy or reset the source counters. Protect sensitive definitions,
 manifests as P8 assets and keep any materialized clear prefix in protected storage. Publish
 no secrets, drafts, private pins or field values in public indexes or diagnostics.
 
+## Continuity through replacement
+
+Apply the [storage and growth rules](../v2/P12.md#94-storage-growth-and-key-lifetime)
+to the authorized mapping. Include any independently admitted
+[decision receipts](../v2/P12.md#93-a-receipt-for-a-committed-request)
+as original immutable carriers when retention is authorized. Keep their
+source coordinates. Rebinding a receipt to the successor would identify
+a different publication. Before switching, test a delayed writer using
+the old fence, a candidate installed without witness advancement and
+a conflicting reservation. No case allows an unverified new head to serve.
+
 ## Worked pair
 
 Use these logical inputs for [FX-113](../v2/FIXTURES.md#fx-113-checkpoint-and-handoff).

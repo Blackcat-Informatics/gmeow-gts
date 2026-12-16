@@ -205,4 +205,5 @@ check the proposal and its reading; they are not entries of this corpus and no c
 
 - [External-layout experiments](proposals/queryable-snapshots/INDEX.md) supply public source inputs and historical comparison cases for the [native snapshot GIP](../../docs/proposals/GIP-queryable-snapshots.md).
 - [Sealed member indexes](proposals/sealed-member-partial-reads/INDEX.md) hold the logical traces and the physical sealed segments of the [sealed member index GIP](../../docs/proposals/GIP-sealed-member-partial-reads.md). They state findings by access and stay here as an explicit exception to the move-on-acceptance rule: deriving full typed results for them is costly, and no independent producer exists to check such results; the two corpus entries that carry the rule in typed form are in `P8`.
+- [Working state evidence](proposals/working-state-evidence/INDEX.md) compares cold page proofs, incremental digests, signed receipts and lifecycle controls.
 - [Working-file handoff](proposals/working-state-handoff/INDEX.md) pairs two encrypted P12 inputs with independent pins, a mapping and expected outcomes.

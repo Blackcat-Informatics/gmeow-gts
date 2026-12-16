@@ -1,0 +1,93 @@
+{
+  "name": "directory-boundaries",
+  "status": "derived from the text",
+  "section": "P12 section 9.1",
+  "note": "Hash inputs only. S is all zero. Identifier j is the little-endian encoding of j in 32 bytes. No frames or authority are implied.",
+  "cases": [
+    {
+      "label": "directory-31",
+      "page_count": 31,
+      "coordinate": 30,
+      "directory_length": 996,
+      "directory_digest": "8ef8f329e146c30d801e7b83c22ea373389b4211152d6a747bfc32a08d5ce31b",
+      "identifier": "1e00000000000000000000000000000000000000000000000000000000000000",
+      "proof": {
+        "input_file": "directory-31.bin",
+        "length": 1020,
+        "sha256": "6277de5a72f8228b893f086c248100a54302bdf01f4ccc65874c45a4cb7ab618"
+      },
+      "result": {
+        "chunks_length": 996,
+        "siblings": 0
+      }
+    },
+    {
+      "label": "directory-32",
+      "page_count": 32,
+      "coordinate": 31,
+      "directory_length": 1028,
+      "directory_digest": "69aa41f2dd9270c4598c136f7823594cf50b107a145fc677ecacbaf6745112b1",
+      "identifier": "1f00000000000000000000000000000000000000000000000000000000000000",
+      "proof": {
+        "input_file": "directory-32.bin",
+        "length": 1052,
+        "sha256": "441d75b8370434968d177cd9a927e4fbfb1e2656d1a6072a60212b6f14474313"
+      },
+      "result": {
+        "chunks_length": 1028,
+        "siblings": 0
+      }
+    },
+    {
+      "label": "directory-4088",
+      "page_count": 4088,
+      "coordinate": 2032,
+      "directory_length": 131327,
+      "directory_digest": "938846e2d4c6b00211dc3c549a1ed60a190877fe36ca1a4ef16f19d51d0eb2fa",
+      "identifier": "f007000000000000000000000000000000000000000000000000000000000000",
+      "proof": {
+        "input_file": "directory-4088.bin",
+        "length": 2515,
+        "sha256": "a0e797b7583df12d0068130811134048c2a476d4fac1aa83c2bfc358fd97d8d6"
+      },
+      "result": {
+        "chunks_length": 2048,
+        "siblings": 13
+      }
+    },
+    {
+      "label": "directory-4095",
+      "page_count": 4095,
+      "coordinate": 2031,
+      "directory_length": 131552,
+      "directory_digest": "4544c77f9386b4e0ab008eb5b4ea4fff6d9e43beac62779f11b03d279135398d",
+      "identifier": "ef07000000000000000000000000000000000000000000000000000000000000",
+      "proof": {
+        "input_file": "directory-4095.bin",
+        "length": 1321,
+        "sha256": "8de08098c524e21097da9e9283c262d709f4da997c3ec99950eb4071a8013bb7"
+      },
+      "result": {
+        "chunks_length": 1024,
+        "siblings": 8
+      }
+    },
+    {
+      "label": "directory-4096",
+      "page_count": 4096,
+      "coordinate": 4095,
+      "directory_length": 131584,
+      "directory_digest": "0bda3fb1e25c706dec4961fafecf053738da706fd5064069675a11bcdbc92d22",
+      "identifier": "ff0f000000000000000000000000000000000000000000000000000000000000",
+      "proof": {
+        "input_file": "directory-4096.bin",
+        "length": 571,
+        "sha256": "8e0b931662c6c38aa6b4a774f282cc8dfa8a618220952cadb3414d303c5d4c58"
+      },
+      "result": {
+        "chunks_length": 512,
+        "siblings": 1
+      }
+    }
+  ]
+}

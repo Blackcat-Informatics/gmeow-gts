@@ -13,7 +13,7 @@ The [P12 operation cases](../../vectors/v2/P12/INDEX.md) compare named
 outcomes, image digests and unchanged commit bytes for clear and encrypted
 updates. They include guest and validation judgments. Their inputs specify
 operation contracts. The publication fixtures include clear and encrypted working files, a signed
-observation and a public test key. No case contains guest code.
+observation and a public test key. The executable release cases carry guest programs for explicit invocation.
 
 Compare [reader admission](../../vectors/v2/P7/admission.json),
 [certification grammar](../../vectors/v2/P11/admission.json),
@@ -1641,3 +1641,33 @@ under [the external proof contract](GUIDE-applications.md#514-private-answers-ov
 Compare the three existence outcomes and the two counts under full and partial
 coverage. Check openings and grants independently of proof verification.
 Reject replay and substitution even if the visible result is unchanged.
+
+## 25. Working state evidence
+
+Use the [proposal inputs](../../vectors/v2/proposals/working-state-evidence/INDEX.md)
+with the grants, immutable extents and operation limits in that index.
+Compare each result separately under [P12 §9](P12.md#9-evidence-for-revision-2-working-state).
+
+### FX-120 A page without a prior image read
+
+Verify coordinates 0, 31 and 64 under the first admitted decision.
+Compare the entire directory with each compact proof. At 31 the target
+identifier crosses a chunk boundary. Repeat with the two shipment pages
+under clear and private protection. A damaged neighbour in a proof fails
+even when the requested frame is intact. No other data payload is needed.
+
+### FX-121 Two requests and one image
+
+Apply each request to the initial 65-page file separately. Compare
+incremental and complete digests. Both publications write 345 mutable
+bytes each and produce equal frozen manifests. Their signed receipts
+identify different decisions. Keep request identity, signature and
+freshness separate. A retry on the alternate history is indeterminate.
+
+### FX-122 Second edit and recovery limits
+
+Recover both interrupted files with the inactive page already replaced.
+Only the selected decision's directory must reconstruct. Contrast the
+private authentication failure with damage caught by P1. Compare the
+last available reservation, successful rotation, refused downgrade,
+stale writer, growth mapping and surviving copy after logical clearing.

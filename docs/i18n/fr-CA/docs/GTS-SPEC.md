@@ -54,6 +54,10 @@ La révision 2 écrit uniquement les pages modifiées et publie la sélection
 complète après vérification de la persistance. Une reprise ne relance aucun
 programme. La lecture d’un descripteur reste passive. La déclaration signée
 lie les valeurs et la politique à une finalité et à un destinataire précis.
+La [proposition relative aux preuves](../../../proposals/GIP-working-state-evidence.md)
+décrit la vérification d’une page, la réutilisation des calculs vérifiés et les reçus
+signés qui distinguent des transactions produisant la même image. Elle précise
+les règles de reprise, de migration et de conservation sans modifier les emplacements.
 
 Les segments scellés interdisent les deux index de clôture en clair.
 En lecture séquentielle, l’index structurel fournit trois assertions non
