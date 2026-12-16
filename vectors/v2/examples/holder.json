@@ -50,7 +50,12 @@
       "complete_members": [
         0,
         1
-      ]
+      ],
+      "observation": {
+        "read_sha256": "c528271bf6855aee3893b6794d75571c315d5b7da05ebaf585c5773c070363ca",
+        "labelling": 72,
+        "cryptographic": 893
+      }
     },
     {
       "view": "no-key",
@@ -62,10 +67,19 @@
         "segment_key_not_held",
         2,
         2
-      ]
+      ],
+      "observation": {
+        "read_sha256": "7915f42645c290cae88ff4acabb176ef941aa287f3429dfc72e67f38f76f76c8",
+        "labelling": 0,
+        "cryptographic": 640
+      }
     },
     {
       "view": "verifier-wallet",
+      "protected_log": {
+        "requested": ["over_18"],
+        "presented": ["over_18"]
+      },
       "persistent_received_values": [],
       "persistent_received_credentials": []
     },

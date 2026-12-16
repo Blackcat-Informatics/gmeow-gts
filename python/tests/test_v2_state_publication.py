@@ -6,12 +6,14 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import cbor2
 import pytest
 
 from gts.v2.content import ContentCapacity
+from gts.v2.header import decode_header
 from gts.v2.state_file import StateFile
 from gts.v2.state_image import Field, InvalidState, Pin, UnsupportedState
 from gts.v2.state_publication import (
@@ -21,8 +23,9 @@ from gts.v2.state_publication import (
     publish,
     recover,
 )
-from gts.v2.state_recovery import admit_layout
-from gts.v2.state_slots import Meter, Protection, Resources
+from gts.v2.state_recovery import HEADER, admit_layout
+from gts.v2.state_slots import Meter, Protection, Resources, Slot
+from gts.v2.validation import Head
 
 ROOT = Path(__file__).resolve().parents[2] / "vectors/v2/P12"
 CASES = json.loads((ROOT / "publication.json").read_bytes())["cases"]
@@ -209,6 +212,71 @@ def test_barrier_failure_never_replays(step, generation):
     assert run(disk, layout, request, recovery_only=True) == expected
     assert recover(disk, layout, meter()).generation == generation
     assert disk.written == written
+
+
+def test_interrupted_private_handoff():
+    """Open both candidate banks after a crash before witness advancement."""
+    directory = ROOT.parent / "proposals/working-state-handoff"
+    pair = json.loads((directory / "pair.json").read_bytes())
+    source, candidate = pair["cases"]
+    data = (directory / candidate["input_file"]).read_bytes()
+    assert sha256(data).hexdigest() == candidate["sha256"]
+
+    def pin(value):
+        (_, digest), size = value
+        return Pin(bytes.fromhex(digest), size)
+
+    def credential(case):
+        ledger = Ledger()
+        ledger.encryptions = case["encryptions"]
+        return Protection(*map(bytes.fromhex, case["external_page_key"]), ledger)
+
+    stale, key = credential(source), credential(candidate)
+
+    def open_slot(slot, supplied):
+        if supplied.key_id != key.key_id:
+            raise PermissionError("stale page credential")
+        return slot.open(data, supplied, usage)
+
+    offset = candidate["immutable_length"]
+    assert data[offset : offset + len(HEADER)] == HEADER
+    opener = decode_header(HEADER).identifier
+    definition = pin(candidate["assets"]["definition"])
+    release = bytes.fromhex(candidate["release"])
+    usage = meter()
+    for i, expected in enumerate(candidate["slots"]):
+        bank, index = divmod(i, 2)
+        size = 137 if index else 8 + candidate["selected_image"][1]
+        slot = Slot.at(
+            expected["offset"], opener, release, definition, 2, bank, index, size, key
+        )
+        slot.check_shape(data)
+        assert slot.end - slot.offset == expected["length"]
+        if i == 0:
+            with pytest.raises(PermissionError, match="stale page credential"):
+                open_slot(slot, stale)
+            assert stale.ledger.failures == 0
+            # Even relabelling the previous secret cannot open the new page.
+            assert open_slot(slot, replace(stale, key_id=key.key_id)) is None
+            assert stale.ledger.failures == 1
+        body, identifier = open_slot(slot, key)
+        assert identifier.hex() == expected["identifier"]
+        assert int.from_bytes(body[:8], "little") == expected["generation"] == 0
+        if not index:
+            assert Pin.of(body[8:]) == pin(candidate["selected_image"])
+    assert key.ledger.failures == 0
+    instance, epoch, generation, manifest = pair["source_witness"]
+    witness = Head(bytes.fromhex(instance), epoch, generation, pin(manifest))
+    restored = Head(
+        bytes.fromhex(pair["instance"]),
+        candidate["epoch"],
+        candidate["generation"],
+        pin(candidate["manifest"]),
+    )
+    assert (
+        restored.compare(witness) == pair["result"]["successor_freshness"] == "unknown"
+    )
+    assert usage.write == 0
 
 
 def test_refuse_before_overwrite():

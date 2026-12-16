@@ -50,12 +50,32 @@
     "predecessor": {
       "length": 5105,
       "sha256": "b1bbc9f2e2728490e6827bdd211264a2660b3cbcda51080ef7d2ab4c8c158ef0",
-      "commit": "c62f01bf3f04133f88672a1d0c19f94dcb366b65b10f914a029b5dc3cdd503b2"
+      "commit": "c62f01bf3f04133f88672a1d0c19f94dcb366b65b10f914a029b5dc3cdd503b2",
+      "b_only": {
+        "read_sha256": "7a4963ff8700e7d7d4950e121b3290f9d629db830049d56e1500383a10cbf389",
+        "labelling": 72,
+        "cryptographic": 715
+      },
+      "both": {
+        "read_sha256": "c4acdcc08161e74b8c378aa69319eced0d13b9313162ac1f1a41575cd8305a60",
+        "labelling": 216,
+        "cryptographic": 810
+      }
     },
     "original": {
       "length": 8631,
       "sha256": "f6e0283b7aa77c41fd954bdc5960884494b2bf7dba9271b2c2b0b658e515d5fa",
-      "commit": "9fc834ccf9a13909081419184e03cadd9cbc20d2ded33b408a5b9bcddec3f14c"
+      "commit": "9fc834ccf9a13909081419184e03cadd9cbc20d2ded33b408a5b9bcddec3f14c",
+      "b_only": {
+        "read_sha256": "7b83ca57c6fc1a657b13f1109f3bb8daf0ca99a24a87afe1bf7eee03590de08f",
+        "labelling": 72,
+        "cryptographic": 783
+      },
+      "both": {
+        "read_sha256": "6a82071166a25aec7bc4e7bad0e90261423ce1bb514278397d33c69494816bc3",
+        "labelling": 216,
+        "cryptographic": 878
+      }
     },
     "checkpoint": "original",
     "restored": "predecessor"
