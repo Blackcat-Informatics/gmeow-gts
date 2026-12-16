@@ -1,15 +1,14 @@
 # Two working files and a checkpoint
 
-Use the [handoff procedure](../../../../docs/proposals/GIP-working-state-handoff.md)
-and [pair.json](pair.json) sha256:add8d3a0b476180926528520721fedf1ddd9c22d5a5058616491d974ce8617c0 together. This draft exercises existing P12 operations.
+Use the [handoff procedure](../../../../docs/v2/P12.md#10-checkpoint-and-handoff)
+and [pair.json](pair.json) sha256:c91919266148e7d5bc44f85660b347070c9b1ea5fa9f1b5fcb2ea97aff14b262 together. This pair exercises existing P12 operations.
 It adds no reader claim. Verify the files against [SHA256SUMS](SHA256SUMS).
 The keys, grants and contents are public test inputs. Never reuse them.
 
 1. Take [source.gts](source.gts) sha256:bc00248a0a298359194f92a0dd04587745707a7dc34072101aa9f458697cc5a4 and [successor.gts](successor.gts) sha256:5281350631311f0ce2a85d7cd4d4137e3e461d9b8a6466e051b2ea086380d405 independently.
    Check the file lengths and SHA-256 values. Admit the supplied release identifiers,
    immutable lengths, predecessor pin pairs and source witness from the test harness.
-   Never infer this authority from either file. Use the limits and negative controls
-   in the procedure. All binary values in JSON are hexadecimal.
+   Never infer this authority from either file. Use the [limits and negative controls](../../../../docs/proposals/GIP-working-state-handoff.md#meter-and-controls). All binary values in JSON are hexadecimal.
 2. Read exactly the first `immutable_length` bytes of each file as its release.
    Each prefix uses registry 2 with one segment key supplied as
    `[key_id, segment_key]`. Hold the indicated P6 public key and trust its identifier
@@ -46,3 +45,10 @@ case permits plaintext recovery or resetting the old ledger.
 Compare the procedure's outcomes and byte counts separately from measured
 implementation costs. The witness establishes currency of the source alone.
 The fixtures provide no evidence of filesystem durability or exclusive custody.
+
+Run `pair` as the positive case and `controls/i` on separate copies of the same
+pair. Apply only the named edit. For a change to inner data rebuild dependent
+commitments, pins and outer encodings unless the edit targets the commitment
+itself. Keep the independent grants and witness fixed unless explicitly changed.
+Compare the fields in `result` and report the metered totals separately.
+Instance B uses 32 bytes of hexadecimal `42`. R denotes the immutable record.

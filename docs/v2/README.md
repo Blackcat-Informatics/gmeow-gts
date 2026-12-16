@@ -8,6 +8,9 @@ Start with [model and wire](P1.md) to read the bytes or [canonical form and read
 See [working state](P12.md) for fixed-size clear or encrypted updates, explicit
 invocation and verification of signed observations.
 
+Registry 3 is the only implementation and writer target. Interpret each historical
+opener under its own version. [P2 §3](P2.md#3-registry-versions) governs this distinction.
+
 Registry version `2` is intentionally forward-looking. Its X-Wing suite pins the exact pre-standard revision
 `draft-connolly-cfrg-xwing-kem-11`; this gives implementations stable bytes and parameters without claiming that the external
 document completed the IETF standards process. [P2](P2.md) defines the lifecycle when a final specification is published or the

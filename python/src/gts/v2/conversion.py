@@ -144,6 +144,7 @@ def _read_result(
             cryptographic_units=capacity.cryptographic_units,
         ),
         budget=budget,
+        registry_version=3,
     )
     refused = _capacity_refused(read)
     if refused or read.wire.opening.decision == "first_generation":

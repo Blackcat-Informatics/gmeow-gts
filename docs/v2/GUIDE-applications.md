@@ -694,7 +694,7 @@ checkpoint. Recheck every mount before switching. Both sites retain A, B and S,
 administration retains M and the protected draft still reads `draft`. Keep the
 current user store and its independently witnessed head unchanged. A failed candidate
 leaves the previous table and user store in place. For a release that also migrates
-a writable file see the [draft checkpoint and handoff case](../proposals/GIP-working-state-handoff.md).
+a writable file see the [checkpoint and handoff procedure](P12.md#10-checkpoint-and-handoff).
 
 ### 5.12 Sealed credentials and private decisions
 
@@ -781,7 +781,7 @@ recovery through any path as evidence of continued access.
 Inventory both P12 banks and decisions, redo and retry records, protected
 initial and frozen images, predecessor files, snapshot derivatives and backups.
 Keep only opaque handles on a page whose lifetime exceeds A's. Apply the
-[handoff controls](../../vectors/v2/proposals/working-state-handoff/INDEX.md)
+[handoff controls](../../vectors/v2/P12/working-state-handoff/INDEX.md)
 after a crash and with a stale key generation. Withhold dependent effects until
 the selected generation is durably verified against its witness. Keep a custodian's
 signed receipt, coverage of that inventory and reader outcomes separate. Missing

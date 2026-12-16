@@ -51,7 +51,7 @@ acceptance. No alternate suite or downgrade is allocated.
 
 ## Qualification
 
-Use the [static examples](../../vectors/v2/proposals/working-state-evidence/INDEX.md)
+Use the [static examples](../../vectors/v2/P12/working-state-evidence/INDEX.md)
 for the same clear and private comparisons in Rust, Python, Go, TypeScript,
 Kotlin and Smalltalk. Report each supported operation independently.
 Compare against full P12 recovery and whole-message BLAKE3, including

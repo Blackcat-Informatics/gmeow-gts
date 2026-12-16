@@ -42,8 +42,8 @@ links the [implementer handbook](GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md),
 |---|---|
 | Which text governs the comparison? | Document version 2.0 covers P1–P12 and the seven profiles. L1 has its own version 1. Pin the review commit. |
 | Which reader opens these bytes? | P1 identifies the format generation. P9 defines delegation and conversion for first-generation data. |
-| Which values can this segment use? | Its header selects a registry version under P2-15. Check each segment separately, including the rule for elected [payload references](v2/P1.md#31a-same-segment-payload-references). |
-| What does the reader implement? | [P7 §5](v2/P7.md#5-conformance) records generation support, the highest complete registry, profile checks, capacity, canonical writing and reference encoder availability. A version 3 claim covers versions 1 through 3. |
+| Which values can this segment use? | Every new opener declares registry 3 under P2-15. Check each segment separately, including the rule for elected [payload references](v2/P1.md#31a-same-segment-payload-references). |
+| What does the reader implement? | [P7 §5](v2/P7.md#5-conformance) records generation support, registry 3, profile checks, capacity, canonical writing and reference encoder availability. Only registry 3 qualifies. Read historical segments under their own headers, including in mixed files. |
 | Which operations have separate evidence? | P7 §§5.2–5.3 distinguish snapshot and working state assertions. P11 defines verification of an exact prefix and archival renewal. |
 
 Publication of generation 2 closes registry version 3 under [P2 §§9–9b](v2/P2.md#9b-registry-version-3).
@@ -129,12 +129,12 @@ signed every commit; it does not show which key signed when the commit was writt
 ## Informative documents
 
 The [multi-site example](v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
-maps one admitted release to isolated origins. The [draft handoff case](proposals/GIP-working-state-handoff.md)
+maps one admitted release to isolated origins. The [handoff procedure](v2/P12.md#10-checkpoint-and-handoff)
 checks two working files against an independent source head.
 
 The [application examples](../vectors/v2/examples/INDEX.md) cover isolated sites, sealed
-credentials, loss of key access and private query evidence. The [working-file pair](../vectors/v2/proposals/working-state-handoff/INDEX.md)
-illustrates a proposed handoff under P12. The companion and the guides below explain their use. The normative documents govern any discrepancy.
+credentials, loss of key access and private query evidence. The [working-file pair](../vectors/v2/P12/working-state-handoff/INDEX.md)
+illustrates a verified handoff under P12. The companion and the guides below explain their use. The normative documents govern any discrepancy.
 
 | document | holds |
 |---|---|

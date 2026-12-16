@@ -125,7 +125,7 @@ def finding_reading(raw: bytes, result: FileResult) -> dict:
     return {
         "input_hex": raw.hex(),
         "input_length": len(raw),
-        "reader_registry_version": 1,
+        "reader_registry_version": 3,
         "findings": descriptions,
         "expected_finding_bytes": [cbor2.dumps(_finding(violation)).hex()],
     }
@@ -160,7 +160,7 @@ def paley() -> dict[Path, bytes]:
             "capacity": {**declaration, "labelling_units": credit},
         }
         capacity = _capacity(case)
-        read = read_content(body, capacity, first_and_second=False, registry_version=1)
+        read = read_content(body, capacity, first_and_second=False, registry_version=3)
         if label == "markless-zero":
             assert isinstance(read, BudgetRefusal) and read.stage == 3
             case["read_stopped"] = read.encode().hex()
@@ -206,7 +206,7 @@ def paley() -> dict[Path, bytes]:
                         {
                             "input_hex": body.hex(),
                             "input_length": len(body),
-                            "reader_registry_version": 1,
+                            "reader_registry_version": 3,
                             "findings": [
                                 {"code": "labelling_refused", "reason": "refusal_limit"}
                             ]
@@ -220,7 +220,7 @@ def paley() -> dict[Path, bytes]:
                 }
             counts = [case["capacity"][field] for field in _CAPACITY_ORDER]
             case["read_result"] = cbor2.dumps(
-                [1, 1, [], [*counts, 1], marks, [[], []], encode_file(result)],
+                [1, 3, [], [*counts, 1], marks, [[], []], encode_file(result)],
                 canonical=True,
             ).hex()
         cases.append(case)
@@ -255,6 +255,8 @@ def rebuild() -> dict[Path, bytes]:
         # These declarations are the inputs of the read, including the P2 profile claim.
         canonical_index = name in (INDEX, TIE)
         readers = 2 if canonical_index else 1
+        # The stopped-index control reproduces a historical reader.
+        registry = 1 if name == STOPPED else 3
         profiles = [[1, 5]] if canonical_index else []
         counts = [case["capacity"][field] for field in _CAPACITY_ORDER]
         assert case["capacity"]["access"] == "whole"
@@ -266,7 +268,7 @@ def rebuild() -> dict[Path, bytes]:
                 raw,
                 capacity,
                 first_and_second=readers == 2,
-                registry_version=1,
+                registry_version=registry,
                 holds_reference_encoder=case.get("read", {}).get(
                     "holds_reference_encoder", False
                 ),
@@ -275,7 +277,7 @@ def rebuild() -> dict[Path, bytes]:
             result = file_result(read, raw, capacity)
         record = [
             readers,
-            1,
+            registry,
             profiles,
             [*counts, 1],
             [1],

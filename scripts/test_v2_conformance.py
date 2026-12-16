@@ -5,6 +5,7 @@
 import hashlib
 import io
 import json
+import re
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
@@ -23,6 +24,77 @@ def matches(jobs, rows):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_registry_log_matches_the_assignments_and_cumulative_tables(self):
+        part = (suite.ROOT.parents[1] / "docs/v2/P2.md").read_text()
+        tables = json.loads((suite.ROOT / "P2/registry__tables.bin").read_bytes())
+        self.assertEqual(tables["registry_version"], 3)
+        log = part.split("## 9a.", 1)[1].split("CONCURRENT PROPOSALS.", 1)[0]
+        rows = []
+        assigned = []
+        for line in log.splitlines():
+            if not line.startswith("| ") or line.startswith("| proposal |"):
+                continue
+            plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line).replace("`", "")
+            row = [field.strip() for field in plain.strip("|").split("|")]
+            rows.append(row)
+            _, version, names, codes, status = row
+            if version == "3":
+                self.assertEqual(status, "assigned")
+                bounds = codes.removesuffix(" each").split("–")
+                for name in names.split(", "):
+                    for code in range(int(bounds[0]), int(bounds[-1]) + 1):
+                        assigned.append((name, str(code)))
+        self.assertEqual(rows, tables["assignment_log"])
+        additions = part.split("## 9b.", 1)[1].split("The `summary` entry", 1)[0]
+        entries = re.findall(
+            r"^\| `(\w+)` \| (\d+) \| `(\w+)` \|", additions, re.MULTILINE
+        )
+        self.assertEqual(len(entries), 30)
+        self.assertCountEqual(assigned, [(name, code) for name, code, _ in entries])
+        expected = tables["version_3_additions"]
+        self.assertCountEqual(
+            entries,
+            [(n, k, v) for n, values in expected.items() for k, v in values.items()],
+        )
+        for name, code, label in entries:
+            self.assertEqual(tables["enumerations"][name][code], label)
+        for case in json.loads(
+            (suite.ROOT / "P7/conformance__claim.json").read_bytes()
+        )["cases"]:
+            self.assertEqual(case["record"]["registry_version"], 3)
+            self.assertEqual(
+                case["claim_hex"][:6], f"86{case['record']['readers']['value']:02x}03"
+            )
+
+    def test_handoff_requires_both_files_and_an_independent_witness(self):
+        jobs, _ = suite.plan(suite.ROOT, "P12/working-state-handoff/pair.json")
+        job, expected = next(iter(jobs.values()))
+        self.assertTrue(job["input_file"].endswith("/source.gts"))
+        self.assertTrue(job["references"]["successor_file"].endswith("/successor.gts"))
+        self.assertEqual(expected["result"]["successor_freshness"], "unknown")
+        rows = list(reports(jobs))
+        rows[0]["result"] = rows[0]["result"] | {"successor_freshness": "current"}
+        self.assertFalse(matches(jobs, rows))
+
+    def test_publication_compares_generated_bytes_from_initial_state(self):
+        jobs, _ = suite.plan(suite.ROOT, "P12/working-state-evidence/cases.json")
+        job, _ = next(iter(jobs.values()))
+        self.assertTrue(job["input_file"].endswith("/initial.gts"))
+        rows = list(reports(jobs))
+        rows[0]["output_sha256"] = job["input_sha256"]
+        self.assertFalse(matches(jobs, rows))
+
+    def test_state_evidence_checks_page_proofs_and_changed_nodes(self):
+        jobs, _ = suite.plan(suite.ROOT, "P12/working-state-evidence/cases.json")
+        rows = list(reports(jobs))
+        self.assertTrue(matches(jobs, rows))
+        proof = next(row for row in rows if "#proofs/" in row["id"])
+        proof["result"] = "invalid"
+        self.assertFalse(matches(jobs, rows))
+        rows = list(reports(jobs))
+        del rows[-1]["changed_nodes"]
+        self.assertFalse(matches(jobs, rows))
+
     def test_same_bytes_different_claim_and_key(self):
         jobs, _ = suite.plan(suite.ROOT, "P7/read__sealed-snapshot.json")
         rows = list(reports(jobs))

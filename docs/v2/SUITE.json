@@ -1,5 +1,5 @@
 {
-  "suite_sha256": "db3ca4920c26937250ec29eb12af3c90f693da10fa242e239eabbe631d23ed19",
+  "suite_sha256": "228d79d6c8828f868f9c737ff0d11260177e2e4b6162c42ae95715ecce66096c",
   "parts": {
     "P1": {
       "descriptions": 486,
@@ -15,8 +15,8 @@
       "jobs": 61
     },
     "P12": {
-      "descriptions": 5,
-      "jobs": 130
+      "descriptions": 9,
+      "jobs": 194
     },
     "P2": {
       "descriptions": 230,
@@ -102,5 +102,5 @@
     "PF-stream": "PF-stream/pf-example-bytes.json#0",
     "L1": "P3/labelling-limit-guaranteed.json#0"
   },
-  "schedule_sha256": "1ad33157b07678eea00325f13efaee43dd68a569c88f7da0d7856253ccc43425"
+  "schedule_sha256": "9fa5d11f74070571ecd4d8d8810bce5af766c80defc581d328061460527f4b9b"
 }

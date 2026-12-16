@@ -9,9 +9,8 @@ comparison another implementation can repeat. A passing sample describes only th
 ## State the claim first
 
 Record the six fields of [P7 §5](v2/P7.md#5-conformance) in order. Include the reader
-generation choice, highest registry implemented in full, ordered profile checks, complete
-capacity, canonical writing claim and reference encoder availability. Choose a published registry
-version under [P2 §9](v2/P2.md#9-registry-version-2-and-profiles). A registry claim includes all earlier assignments and all
+generation choice, registry 3 implemented in full, ordered profile checks, complete
+capacity, canonical writing claim and reference encoder availability. Use only registry 3 under [P2 §9](v2/P2.md#9-registry-version-2-and-profiles). A registry claim includes all earlier assignments and all
 three accesses. A lower declared capacity changes where a reader refuses work.
 
 Report projection, committed publication, derivation, query evidence and freshness separately
@@ -70,7 +69,7 @@ Never turn an out-of-memory termination into a format finding.
 
 The [suite index](v2/SUITE.json) binds the expanded manifest,
 counts by part and one witness per part, including L1 under P3. The full
-selection contains 4,959 jobs across 2,200 descriptions. Three supporting
+selection contains 5,023 jobs across 2,204 descriptions. Three supporting
 documents supply authority and recipient materials and Unicode data.
 They contribute no passes. Examples and proposal directories have separate
 manifests. Use the same checkout for the specification, suite and adapter inputs.
@@ -136,6 +135,19 @@ first-generation reader independently on the same bytes. Return its
 encoded bytes as `first_generation_result`. The checker compares the
 enclosing record with these bytes embedded unchanged under P9-3.
 
+### Working state comparisons
+
+Use the [P12 index](../vectors/v2/P12/INDEX.md) for grants, metering and checks.
+For handoff, read the primary source and the referenced successor independently.
+The suffix `pair` uses the unmodified inputs. A `controls/i` suffix applies edit
+`i` to a fresh pair. A source witness cannot make the successor current.
+
+For state evidence, a numeric row selects the publication, boundary or control
+at that position. The `proofs/i` and `incremental/i` suffixes select page proofs
+and tree updates. The latter use the initial and first published states. For
+interrupted writes, hash the actual output and compare the recovered state.
+Treat a receipt as input to verification and compare its computed pin.
+
 ### Grouped operations
 
 The [field map](../scripts/v2_cases.py) gives the result names for each
@@ -174,7 +186,7 @@ A final forward record alone establishes no intermediate arrival.
 | [Wire depth](../vectors/v2/P1/nesting-wire.json) and [payload depth](../vectors/v2/P1/nesting-payload.json) | Compare `array-1025-refused-with-tail` with `plain-1025-refused`. | The wire refusal gives `not_read` and an absent file digest. The payload refusal affects one frame. The file can still end at a valid commit and have a digest for a partial fold. Check `left_out` before comparing content. |
 | [Trusted](../vectors/v2/P6/auth-commit-valid.json) and [untrusted](../vectors/v2/P6/auth-untrusted.json) | Keep the public key available and change trust. | Both signatures verify. Only the trusted case ends at an authenticated commit. |
 | [Signature floor](../vectors/v2/P7/admission.json) | Replace algorithm 0 with 1 at the indicated byte under a newer header. | Both codes are below 2. Report the malformed field and produce no signature result for it. |
-| [Sealed snapshot](../vectors/v2/P7/read__sealed-snapshot.json) | Keep the publication fixed. Vary the segment key and reader registry. | Without the key, three frames remain unopened. With the key, a version 3 reader folds all three outer frames. Version 2 stops the fold at the first unknown critical inner type after checking its payload. |
+| [Sealed snapshot](../vectors/v2/P7/read__sealed-snapshot.json) | Keep the publication fixed. Vary the segment key. Use the historical version 2 records only for comparison. | Without the key, three frames remain unopened. With the key, a version 3 reader folds all three outer frames. Version 2 stops the fold at the first unknown critical inner type after checking its payload. |
 
 For the snapshot comparison, inspect the generic P7 result before requesting any P10
 operation. The version 2 keyed read leaves four frames out of the fold.

@@ -5,6 +5,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # GTS v2 standards review
 
+[P2 §3](../docs/v2/P2.md#3-registry-versions) fixes every new opener and the
+implementation claim at registry 3. Historical segment headers retain their original
+interpretation. First-generation signature verification follows the
+[COSE protected header grammar](../archive/v1/docs/GTS-SPEC.md#92-signatures-optional-algorithm-agile)
+and registered parameter types. P9 carries no COSE signature into generation 2.
+
 For a non-normative [standards crosswalk](../docs/companion/standards.md), implementation
 evidence and conformance examples, see the [adoption companion](../docs/companion/README.md).
 
@@ -72,7 +78,7 @@ bounds reuse of verified pages and identifies transactions through
 directly signed receipt blobs. No new wire code or signature input is required.
 
 The [multi-site example](../docs/v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
-keeps route authorization outside PF-files. The [draft handoff case](../docs/proposals/GIP-working-state-handoff.md)
+keeps route authorization outside PF-files. The [handoff procedure](../docs/v2/P12.md#10-checkpoint-and-handoff)
 composes existing P12 checks across two files. Neither example assigns a code or adds a conformance claim.
 
 Sealed segments prohibit clear closing indexes. Structural indexes emit
@@ -126,5 +132,5 @@ and opening before signature verification at that boundary and retains those cha
 
 The [application examples](../vectors/v2/examples/INDEX.md) exercise release admission, sealed
 credentials, historical access after key loss and the boundary between P10 answers and
-external proofs. The [proposed handoff](../vectors/v2/proposals/working-state-handoff/INDEX.md)
+external proofs. The [handoff pair](../vectors/v2/P12/working-state-handoff/INDEX.md)
 compares two separate P12 working files. These cases add no wire assignment or reader claim.

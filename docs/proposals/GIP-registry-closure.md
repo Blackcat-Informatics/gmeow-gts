@@ -20,6 +20,25 @@ Snapshot evidence and working state operations remain separate claims. Continuin
 to collect additions in the same version would leave no stable target for these
 readers. A partial registry claim would prevent comparison across implementations.
 
+## Implementation target and output
+
+Use registry 3 for the complete implementation claim and every new opener under
+[P2-15](../v2/P2.md#3-registry-versions). Selecting a minimum version per segment
+would give equivalent writer calls different compatibility and canonical targets.
+One fixed opener also lets a streaming writer choose storage without anticipating
+later frames. Keep assignment introduction versions for checking historical inputs.
+Preserve each historical prefix when appending. New canonical files, compactions
+and conversions use 3 even for an empty fold. Recompute all dependent identifiers,
+roots, signatures, proofs and seals. Never transfer an exact-byte claim across that
+change. No change to the hash functions, preimage grammar or header shape is needed.
+
+Compare historical canonical input against its original construction. Test a mixed
+append, ordinary and resync openers, clear and sealed output, conversion, canonical
+idempotence and a future header. Compare all recorded reader results under registry
+3 and separate historical comparisons from the current conformance schedule.
+Only claim conformance after qualification. Remove obsolete registry settings from
+unreleased interfaces and follow the governance policy for released APIs.
+
 ## Reader decisions at the version boundary
 
 Use the [cross-part controls](../../vectors/v2/P7/admission.json) alongside the
@@ -46,7 +65,7 @@ the key access and disclosure checks.
 
 ## Compatibility and review
 
-Closure itself changes no encoded value. The two query index proposals add optional
+Assignments keep their values. New output can differ from earlier drafts. The two query index proposals add optional
 frames, mandatory reader support and shared corpus cases. Existing files require no conversion. Retain the archived
 reader contract for draft files with standalone Ed25519. Recheck the X-Wing publication
 record at release under P2 §9. Closure grants no trust in a signer, a snapshot, a

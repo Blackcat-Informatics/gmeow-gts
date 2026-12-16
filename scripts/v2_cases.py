@@ -136,7 +136,91 @@ def grouped(name, doc):
         raise ValueError(f"{name}: unknown description form")
 
 
+def working_state(name, doc):
+    """Bind each P12 operation to its own inputs, including paired files."""
+    if name.endswith("/pair.json"):
+        source, target = doc["cases"]
+        inputs = {
+            "input_file": source["input_file"],
+            "successor_file": target["input_file"],
+            "validator_file": doc["publisher_public_key"],
+        }
+        yield "pair", inputs, {"result": doc["result"]}
+        for i, row in enumerate(doc["controls"]):
+            yield f"controls/{i}", inputs, {"result": row["result"]}
+    elif name.endswith("/boundaries.json"):
+        for i, row in enumerate(doc["cases"]):
+            yield str(i), row["proof"], select(row, "directory_digest result")
+    elif name.endswith("/cases.json"):
+        initial = doc["initial"]["input_file"]
+        for i, row in enumerate(doc["cases"]):
+            inputs = {
+                "input_file": initial,
+                "output_file": row["input_file"],
+                "carrier_file": row["carrier"]["input_file"],
+                "validator_file": "validator.bin",
+            }
+            yield (
+                str(i),
+                inputs,
+                select(
+                    row,
+                    "request_digest manifest image directory decision_id receipt result",
+                ),
+            )
+        for i, row in enumerate(doc["proofs"]):
+            inputs = {
+                "input_file": row.get("input_file", row["file"]),
+                "state_file": row["file"],
+            }
+            yield (
+                f"proofs/{i}",
+                inputs,
+                select(
+                    row,
+                    "decision_id coordinate bank generation page identifier chunk_bytes siblings result",
+                ),
+            )
+        for i, row in enumerate(doc["incremental"]):
+            inputs = {
+                "input_file": initial,
+                "updated_file": doc["cases"][0]["input_file"],
+            }
+            yield f"incremental/{i}", inputs, select(row, "before after changed_nodes")
+    elif name.endswith("/controls.json"):
+        for i, row in enumerate(doc["cases"]):
+            source = row["input"]
+            inputs = {"material_file": "cases.json"}
+            if source.endswith(".gts"):
+                inputs["input_file"] = source
+            elif source.startswith("page-"):
+                inputs["input_file"] = source + ".bin"
+                inputs["state_file"] = "first.gts"
+                if row["label"] == "wrong-decision":
+                    inputs["alternate_file"] = "alternate.gts"
+            elif source in ("first", "alternate"):
+                inputs["input_file"] = source + ".gts"
+                inputs["carrier_file"] = source + "-receipt.gts"
+                inputs["validator_file"] = "validator.bin"
+                if row["label"] in ("diverged", "alternate-request", "stale-writer"):
+                    inputs["alternate_file"] = "alternate.gts"
+            elif source == "private-1.gts-0":
+                inputs["input_file"] = "private-1.gts"
+            else:
+                raise ValueError(f"{name}: unknown control source {source}")
+            result = row["result"].copy()
+            if "input_file" in result:
+                inputs["output_file"] = result.pop("input_file")
+                del result["sha256"]
+            yield str(i), inputs, {"result": result}
+    else:
+        raise ValueError(f"{name}: unknown working state description")
+
+
 def observations(name, doc):
+    if name.startswith(("P12/working-state-evidence/", "P12/working-state-handoff/")):
+        yield from working_state(name, doc)
+        return
     if not isinstance(doc.get("cases"), list):
         yield from grouped(name, doc)
         return

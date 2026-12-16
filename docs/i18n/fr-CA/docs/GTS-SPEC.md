@@ -22,12 +22,17 @@ au premier type interne critique inconnu après vérification de la charge utile
 Un lecteur du registre 3 accepte les trames conformes. La vérification des assertions
 de l’instantané relève de P10.
 
+Seule la version 3 du registre est admise pour une mise en œuvre et pour tout nouveau
+segment, y compris la conversion, la reprise et la forme canonique. Lire chaque segment
+antérieur selon son en-tête, même dans un fichier mixte. Pour les signatures de première
+génération, appliquer la grammaire COSE de la section 9.2 de S1.
+
 La publication de la génération 2 clôt la version 3 du registre selon [P2 §9](../../../v2/P2.md). La conformité à la version 3 englobe les trois
 versions (P7 §5). En l’absence de norme X-Wing définitive, aucune comparaison ne s’applique.
 
 Les [exemples](../../../../vectors/v2/examples/INDEX.md) portent sur les sites isolés,
 les justificatifs scellés, la perte d’accès aux clés et les preuves de requêtes privées.
-La [migration proposée](../../../../vectors/v2/proposals/working-state-handoff/INDEX.md)
+La [migration vérifiée](../../../../vectors/v2/P12/working-state-handoff/INDEX.md)
 relie deux fichiers de travail P12 sans modifier le format.
 
 La version `2` du registre est volontairement prospective. Sa suite X-Wing fixe exactement la révision préstandard
@@ -79,7 +84,7 @@ les preuves. Si l’annulation d’un échange reste incertaine, l’extraction
 conserve les deux arborescences et signale un résultat indéterminé.
 
 L’[exemple multisite](../../../v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
-sépare les autorisations de chaque origine. La [proposition de transfert](../../../proposals/GIP-working-state-handoff.md)
+sépare les autorisations de chaque origine. La [procédure de transfert](../../../v2/P12.md#10-checkpoint-and-handoff)
 vérifie la continuité entre deux fichiers de travail à partir d’un point de contrôle indépendant.
 
 Tout lecteur de la version 3 du registre doit repérer, vérifier et interroger les index

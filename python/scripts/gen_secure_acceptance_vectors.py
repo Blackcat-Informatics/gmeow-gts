@@ -65,6 +65,7 @@ def _counted_positions(
         decoded_bytes_per_frame=capacity[1],
         decoded_bytes_per_read=capacity[5],
         first_and_second=read_result[0] == 2,
+        registry_version=read_result[1],
     )
     result: list[tuple[int, ...]] = []
     for segment in wire.segments:

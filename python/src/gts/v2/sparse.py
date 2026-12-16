@@ -19,6 +19,7 @@ from typing import Any
 import cbor2
 import zstandard
 
+from ._content import UnknownContentCode
 from ._decode import WireError
 from ._zstd import ZSTD_CODEC, zstd_header
 from .content import ContentCapacity, ContentRead, _sealing_binding
@@ -26,7 +27,7 @@ from .dictionary import Iri, RowResolution, TermDictionary, TermPool
 from .frame import CompressedStorage, Frame, decode_frame
 from .graph import GraphContent, GraphFold, GraphFrame
 from .header import DecodedHeader, decode_header
-from .index import check_index_payload
+from .index import check_index_payload, last_indexed_frame_type
 from .lines import LineFold
 from .pack import MemberKind, PackMember, decode_pack
 from .rebuild import unit_digest as rebuild_unit_digest
@@ -428,10 +429,8 @@ _TYPE_COMMIT = 14
 _TYPE_TERMS = 1
 # The frame types of registry version 2 that a reader of version 1 does not hold (P8-5).
 _KEYS_AND_SEALED = (17, 18)
-_LAST_REGISTRY_1_TYPE = 16
 # The span of a parity frame (P5, "The stream and the spans").
 _SPAN = 4194304
-_LAST_REGISTRY_2_TYPE = 18
 
 
 @dataclass(frozen=True, slots=True)
@@ -702,19 +701,17 @@ class _Reader:
         if index_frame.computed_identifier(before) != index_frame.identifier:
             raise RangeStop("identifier")
         payload = self._index_payload(index_frame)
-        value = self._index_value(payload, fields)
-        runs = [(kind, count) for kind, count in value[fields.type_runs]]
-        if self.registry < 2 and any(kind > _LAST_REGISTRY_1_TYPE for kind, _ in runs):
-            # A reader of version 1 does not hold these types: check 4 fails (P7 3.9).
-            raise RangeStop("payload")
         try:
-            check_index_payload(
+            index = check_index_payload(
                 payload,
-                registry_version=self.registry,
+                registry_version=self.segment_registry,
                 structural=index_frame.frame_type == _TYPE_STRUCTURAL_INDEX,
             )
-        except WireError as error:
-            raise RangeStop("index_claims") from error
+        except (WireError, UnknownContentCode) as error:
+            # The index must pass local payload verification before its claims.
+            raise RangeStop("payload") from error
+        value = self._index_value(payload, fields)
+        runs = index.type_runs
         frame_count = sum(count for _, count in runs)
         self.scope.frame_count = frame_count
         self._claims(value, fields)
@@ -1019,7 +1016,7 @@ class _Reader:
         frame_type = self._value_at(starts, 1)
         if type(frame_type) is not int:
             raise RangeStop("placement")
-        last = _LAST_REGISTRY_2_TYPE if self.registry >= 2 else _LAST_REGISTRY_1_TYPE
+        last = last_indexed_frame_type(self.registry)
         if not 1 <= frame_type <= last:
             raise RangeStop("frame_type")
         if frame_type != kind:
