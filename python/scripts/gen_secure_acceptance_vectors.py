@@ -55,6 +55,9 @@ class Source:
 def _counted_positions(
     data: bytes, read_result: list[object]
 ) -> tuple[tuple[int, ...], ...]:
+    registry = read_result[1]
+    if type(registry) is not int or registry != 3:
+        raise ValueError("secure acceptance requires a registry 3 read")
     capacity = read_result[3]
     if not isinstance(capacity, list):
         raise ValueError("source read_result has no capacity record")
@@ -65,7 +68,7 @@ def _counted_positions(
         decoded_bytes_per_frame=capacity[1],
         decoded_bytes_per_read=capacity[5],
         first_and_second=read_result[0] == 2,
-        registry_version=read_result[1],
+        registry_version=registry,
     )
     result: list[tuple[int, ...]] = []
     for segment in wire.segments:

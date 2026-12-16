@@ -15,6 +15,7 @@ import { gcmsiv } from "@noble/ciphers/aes.js";
 import { encodeCanonical } from "./browser_wire.js";
 import { contextHash } from "./v2_integrity.js";
 import { decodeZstd, zstdHeader } from "./v2_integrity.js";
+import { READER_REGISTRY_VERSION } from "./v2_scope.js";
 import { Decoder, HeaderError, type HeaderReason } from "./v2_decoder.js";
 import { frameContent } from "./v2_frame.js";
 
@@ -321,8 +322,6 @@ export function sealPlaintext(args: {
     };
 }
 
-/** The `inner_type` codes that this reader holds (P8 3.2): `terms` (1) to `sealed_members` (10). */
-export const HELD_INNER_TYPES = 10n;
 /** The `inner_type` of the sealed member index (P8 3.2). */
 export const INNER_SEALED_MEMBERS = 10n;
 /** The `inner_type` of a snapshot, a value of registry version 3 (P8 3.2, 6.8). */
@@ -343,7 +342,11 @@ const INNER_FRAME_TYPE: Record<number, bigint> = {
 
 /** The reasons P8 6.6 to 6.8 and 8 give to a malformed sealed inner record (P8 3.5). */
 export type InnerReason =
-    HeaderReason | "padding" | "sealed_ordinal" | "sealed_members";
+    | HeaderReason
+    | "forbidden_combination"
+    | "padding"
+    | "sealed_ordinal"
+    | "sealed_members";
 
 /**
  * A sealed inner record of P8 6.6, judged by its grammar: the inner type, the content record,
@@ -365,7 +368,7 @@ export interface InnerRecord {
  * `sealed_inner` (P8-32), the bytes after it are exactly `padme(n) - n` zeros (P8-31), and the
  * field rules that read the envelope alone hold (P8-33).
  *
- * `newer` is set when the segment's registry version is above the reader's. Then an inner
+ * When the segment declares a registry above the reader's, an inner
  * type the reader does not hold is `unknown` and gives no violation (P8-32); its content is
  * skipped as an item.
  */
@@ -376,7 +379,7 @@ export type InnerParse =
 
 export function parseSealedInner(
     plaintext: Uint8Array,
-    newer: boolean,
+    registryVersion: bigint,
 ): InnerParse {
     const decoder = new Decoder(plaintext, 0);
     let record: InnerRecord;
@@ -391,9 +394,13 @@ export function parseSealedInner(
             decoder.record(2);
             decoder.uint();
             decoder.uint();
+        } else if (innerType === INNER_SNAPSHOT) {
+            if (registryVersion < 3n)
+                return { tag: "malformed", reason: "forbidden_combination" };
+            decoder.record(0);
         } else if (
             innerType === 0n ||
-            (innerType > HELD_INNER_TYPES && !newer)
+            registryVersion <= READER_REGISTRY_VERSION
         ) {
             throw decoder.error("unregistered_value");
         } else {
@@ -410,8 +417,10 @@ export function parseSealedInner(
             if (decoder.uint() !== 1n)
                 throw decoder.error("unregistered_value");
         } else if (storageLength === 2n) {
-            if (decoder.uint() !== 2n)
-                throw decoder.error("unregistered_value");
+            const tag = decoder.uint();
+            if (tag === 3n)
+                return { tag: "malformed", reason: "forbidden_combination" };
+            if (tag !== 2n) throw decoder.error("unregistered_value");
             codec = decoder.uint();
         } else {
             throw decoder.error("wrong_length");
@@ -438,6 +447,8 @@ export function parseSealedInner(
         return { tag: "malformed", reason: "padding" };
     }
     if (unknown) return { tag: "unknown", record };
+    if (record.innerType === INNER_SNAPSHOT && record.codec !== undefined)
+        return { tag: "malformed", reason: "forbidden_combination" };
     if (record.innerType === 8n && record.decodedLength !== 0n) {
         return { tag: "malformed", reason: "out_of_range" };
     }

@@ -21,8 +21,10 @@ Open the [minimal file](../vectors/v2/P7/read__minimal.bin) beside
 [the worked read](v2/P7.md#71-a-minimal-valid-file-one-header-and-one-commit)
 and its [expected result](../vectors/v2/P7/read__minimal.json).
 
-1. Read the first 11 bytes as `[1, 2, 1, 1, [1], [1], [1]]`. This header selects
-   generation 2 and registry version 1. Hash the encoded header as P1 specifies.
+1. Read the first 11 bytes as `[1, 2, 1, 1, [1], [1], [1]]`. This historical
+   header selects generation 2 and registry version 1. Hash it unchanged as P1
+   specifies. Report registry 3 in the read result. A new writer emits 3 in
+   the header and computes the identifier and commit from those new bytes.
 2. Read the 114-byte commit at offset 11. Its count is zero because no ordinary
    frame precedes it. Its range root still has one leaf, the header identifier.
 3. Check the link, empty payload and commit. The valid commit itself counts, so

@@ -74,6 +74,18 @@ documents supply authority and recipient materials and Unicode data.
 They contribute no passes. Examples and proposal directories have separate
 manifests. Use the same checkout for the specification, suite and adapter inputs.
 
+The inventory includes historical comparisons. Classify a recorded read by
+its reader declaration under [P2 §3](v2/P2.md#3-registry-versions). A read
+declaring 3 belongs to the current comparison even if its input contains
+only version 1 segments. Keep reads declaring 1 or 2 in a separate historical
+report. Never ask a current engine to reproduce a lower reader declaration.
+
+For each historical case identify the corresponding registry 3 run on the
+same bytes with the same capacity, keys, marks, profile checks and access.
+Compare the full observation including nested results, delivery points and
+companion outputs. Record a missing counterpart as a coverage gap. Neither
+a historical match nor a full inventory check closes that gap.
+
 Run the [checker](../scripts/check_v2_conformance.py) from the repository
 root with Python 3.11 or later and the `zstd` command. Follow the
 [archive instructions](../vectors/v2/ABSENT.md) to download and authenticate
