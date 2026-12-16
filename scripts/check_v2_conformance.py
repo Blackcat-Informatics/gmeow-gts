@@ -90,12 +90,27 @@ def comparison_scope(case, expected, binding, corpus):
         versions.add(answer[1])
     if "read_result_file" in binding["references"]:
         versions.add(record(corpus.read(binding["references"]["read_result_file"])[:3]))
-    if len(versions) > 1:
-        raise ValueError(f"{binding['input_file']}: inconsistent reader registries")
     result = expected.get("result")
     if isinstance(result, dict):
         if "readers" in result and "registry_version" in result:
             versions.add(result["registry_version"])
+        for event in result.get("work_at_boundaries", []):
+            if "read_result" not in event:
+                continue
+            raw = bytes.fromhex(event["read_result"])
+            versions.add(record(raw[:3]))
+            digests = {
+                point["result_sha256"]
+                for point in expected["stream_points"]
+                if point["at"] == event["at"] and not point["end"]
+            }
+            if digests != {hashlib.sha256(raw).hexdigest()}:
+                raise ValueError(
+                    f"{binding['input_file']}: stream point digest mismatch"
+                )
+    if len(versions) > 1:
+        raise ValueError(f"{binding['input_file']}: inconsistent reader registries")
+    if isinstance(result, dict):
         for reading in result.get("readings", []):
             if "reader_registry_version" in reading:
                 versions.add(reading["reader_registry_version"])

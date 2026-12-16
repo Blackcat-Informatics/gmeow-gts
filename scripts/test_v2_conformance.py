@@ -94,6 +94,17 @@ class ComparisonTests(unittest.TestCase):
             ["historical", "historical", "current"],
         )
 
+    def test_stream_work_record_matches_the_nonfinal_point(self):
+        name = "P7/stream-pending-signature-budget.json"
+        jobs, _ = suite.plan(suite.ROOT, name)
+        job, expected = next(
+            row for row in jobs.values() if row[0]["scope"] == "current"
+        )
+        event = expected["result"]["work_at_boundaries"][0]
+        event["read_result"] = "870101" + event["read_result"][6:]
+        with self.assertRaisesRegex(ValueError, "stream point digest"):
+            suite.comparison_scope({}, expected, job, None)
+
     def test_handoff_requires_both_files_and_an_independent_witness(self):
         jobs, _ = suite.plan(suite.ROOT, "P12/working-state-handoff/pair.json")
         job, expected = next(iter(jobs.values()))

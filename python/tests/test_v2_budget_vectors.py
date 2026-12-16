@@ -235,9 +235,7 @@ def test_a_vector_read_stops_or_returns_as_recorded(part: str, case: dict) -> No
     else:
         assert stop == b""
         assert result is not None
-        if case.get("read", {}).get("registry_version") == 3 or (
-            part == "P7" and case["input_file"].startswith("read__budget__")
-        ):
+        if cbor2.loads(bytes.fromhex(case["read_result"]))[1] == 3:
             assert result.hex() == case["read_result"]
 
 
