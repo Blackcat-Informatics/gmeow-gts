@@ -216,10 +216,10 @@ def test_barrier_failure_never_replays(step, generation):
 
 def test_interrupted_private_handoff():
     """Open both candidate banks after a crash before witness advancement."""
-    directory = ROOT.parent / "proposals/working-state-handoff"
-    pair = json.loads((directory / "pair.json").read_bytes())
+    (pair_path,) = ROOT.parent.glob("*/working-state-handoff/pair.json")
+    pair = json.loads(pair_path.read_bytes())
     source, candidate = pair["cases"]
-    data = (directory / candidate["input_file"]).read_bytes()
+    data = (pair_path.parent / candidate["input_file"]).read_bytes()
     assert sha256(data).hexdigest() == candidate["sha256"]
 
     def pin(value):
