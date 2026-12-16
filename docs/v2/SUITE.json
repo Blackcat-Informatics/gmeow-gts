@@ -1,5 +1,5 @@
 {
-  "suite_sha256": "e6c2ae6f8254e0123a88fdedb1b58ba258b9dd79a5eecaaa18e53ecfe09f6ca8",
+  "suite_sha256": "e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13",
   "parts": {
     "P1": {
       "descriptions": 486,
@@ -102,5 +102,5 @@
     "PF-stream": "PF-stream/pf-example-bytes.json#0",
     "L1": "P3/labelling-limit-guaranteed.json#0"
   },
-  "schedule_sha256": "b50d83199f7ac896809eefde9fb805e62633642b28a548ea6390db42f79b77dc"
+  "schedule_sha256": "c53d201343e482e24e8f92e7fa514bb49e676745df14cb2834736eebe81846de"
 }
