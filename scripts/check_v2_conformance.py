@@ -149,7 +149,7 @@ def schedule_digest(jobs):
 
 def check_coverage(root, revision, counts, jobs):
     coverage = json.loads(
-        (root / "SUITE.json").read_text(),
+        (root.parents[1] / "docs/v2/SUITE.json").read_text(),
         object_pairs_hook=unique_object,
         parse_constant=invalid_constant,
     )

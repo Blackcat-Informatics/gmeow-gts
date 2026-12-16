@@ -13,7 +13,7 @@ host decisions under existing rules and are outside the conformance manifest.
 
 Use the [record comparison procedure](../../docs/GTS-CONFORMANCE.md#compare-recorded-results)
 to enumerate all jobs, authenticate their inputs and compare observations.
-The [suite index](SUITE.json) pins the manifest and comparison schedule.
+The [suite index](../../docs/v2/SUITE.json) pins the manifest and comparison schedule.
 When changing a case, review the inventory and update the part counts and witnesses.
 Compute `schedule_sha256` with `schedule_digest` in the [checker](../../scripts/check_v2_conformance.py).
 It hashes a compact JSON array in ascending job ID order. Each row holds

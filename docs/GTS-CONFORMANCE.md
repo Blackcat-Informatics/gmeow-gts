@@ -68,7 +68,7 @@ Never turn an out-of-memory termination into a format finding.
 
 ## Compare recorded results
 
-The [suite index](../vectors/v2/SUITE.json) binds the expanded manifest,
+The [suite index](v2/SUITE.json) binds the expanded manifest,
 counts by part and one witness per part, including L1 under P3. The full
 selection contains 4,959 jobs across 2,200 descriptions. Three supporting
 documents supply authority and recipient materials and Unicode data.
