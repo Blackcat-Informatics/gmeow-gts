@@ -771,13 +771,13 @@ fn scenario(label: Option<&str>, doc: &Json) -> (Handoff, Vec<(&'static str, Jso
             head = head.map(|head| Head {
                 generation: 15,
                 ..head
-            })
+            });
         }
         Some("behind") => {
             head = head.map(|head| Head {
                 generation: 13,
                 ..head
-            })
+            });
         }
         Some("unwitnessed") => head = None,
         Some(name @ ("hidden" | "missing" | "denied")) => {

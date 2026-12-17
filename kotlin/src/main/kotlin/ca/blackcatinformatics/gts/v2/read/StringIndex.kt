@@ -25,6 +25,7 @@ private const val PACK_FRAME_TYPE = 13uL
 private const val LAST_KNOWN_FRAME = 26uL
 private const val FILTER_COUNT_BOUND = 0xFFFFFFFFuL
 
+@Suppress("LongParameterList")
 private fun mix(value: ULong, first: Int, second: Int, third: Int, left: ULong, right: ULong): ULong {
     var x = value
     x = (x xor (x shr first)) * left
@@ -135,6 +136,7 @@ fun checkStringIndexPayload(payload: WireBytes): UnitFilter {
 }
 
 /** The content values of a `string_index` frame (P1 3.2): the target tuple, the filter scheme and the exclusion law. */
+@Suppress("LongParameterList")
 class StringIndexContent(
     val targetPosition: ULong,
     val member: ULong?,
@@ -171,6 +173,7 @@ enum class StringIndexStatus {
 }
 
 /** One admitted index with the verdict of its P5-23f comparison. `ordinary` is the number of ordinary frames before it. */
+@Suppress("LongParameterList")
 class StringIndex(
     val segment: Int,
     val position: Int,
@@ -315,6 +318,7 @@ private fun sameInputs(evidence: ReadEvidence, data: WireBytes, capacity: Conten
  * identifiers when the evidence is not a read of exactly these inputs. No target body is read, no signature is checked
  * and no key outside the evidence is used.
  */
+@Suppress("LongParameterList")
 fun selectStringIndex(
     data: ByteArray,
     evidence: ContentRead?,

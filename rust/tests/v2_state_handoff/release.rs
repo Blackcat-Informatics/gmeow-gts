@@ -336,6 +336,10 @@ impl Segment {
 /// # Errors
 ///
 /// Returns a message for a repeated name, an empty body, an unknown registry or a refused seal.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the release writer lays out one ordered sequence of assets, slots and frames"
+)]
 pub(crate) fn write_release(
     assets: &[(String, Vec<u8>)],
     segment_key_id: [u8; 32],

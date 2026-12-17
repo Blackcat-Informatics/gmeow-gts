@@ -138,6 +138,7 @@ class StringIndexCorpusTest : ProfileReadCorpus() {
         if (code == "index_claim_failed") assertEquals(REASON_CODES.getValue("string_index"), findingRecord(findings[0], read).reason, label)
     }
 
+    @Suppress("LongParameterList")
     private fun checkPlans(label: String, data: ByteArray, read: ContentRead, expected: JsonObject, capacity: ContentCapacity, inputs: ReadInputs) {
         val scans = ArrayList<List<Int>>()
         for ((number, row) in expected["plans"]?.jsonArray.orEmpty().withIndex()) {

@@ -474,8 +474,12 @@ fn a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment() {
         let expected = &case["result"];
         for limits in capacities(case) {
             let wire = read(&data, case, limits);
-            let segment = expected["segment"].as_u64().map_or(0, |at| at as usize);
-            let item = expected["item"].as_u64().map_or(2, |at| at as usize);
+            let segment = expected["segment"]
+                .as_u64()
+                .map_or(0, |at| usize::try_from(at).expect("a small segment"));
+            let item = expected["item"]
+                .as_u64()
+                .map_or(2, |at| usize::try_from(at).expect("a small item"));
             let frame = frame_at(&wire, segment, item);
             let label = format!("{label}/{}", limits["access"]);
             match (&expected["payload"], &frame.payload.state) {
