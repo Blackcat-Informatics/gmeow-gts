@@ -77,7 +77,7 @@ func NewForwardReader(ctx context.Context, capacity ReadCapacity, inputs ReadInp
 	}
 	for _, p := range inputs.Profiles {
 		if !slices.ContainsFunc(ImplementedProfiles(), func(implemented ProfileChecks) bool {
-			return p.Profile != ProfileStream && p.Profile == implemented.Profile && p.Checks <= implemented.Checks
+			return p.Profile != ProfileStream && p.Profile == implemented.Profile && p.Checks > 0 && p.Checks <= implemented.Checks
 		}) {
 			return nil, nil, fmt.Errorf("%w: forward reader profile %d with %d checks", errors.ErrUnsupported, p.Profile, p.Checks)
 		}

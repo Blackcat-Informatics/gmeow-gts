@@ -12,6 +12,8 @@ from typing import Literal, cast
 
 from ._content import ContentError, UnknownContentCode, judged
 from ._decode import WireError, _Decoder
+from ._files_profile import FILES_PROFILE
+from ._files_profile import violations as files_violations
 from ._fold_record_lines import record_bodies
 from ._labelling_result import ComponentStatistics, InputStatistics
 from ._labelling_structure import Diagnostic
@@ -2059,7 +2061,10 @@ class _AdmittedRead:
         A profile whose checks judge the whole file does not run under the access
         `forward` and is reported `profile_not_checked` (P2-21, P7 3.7).
         """
-        if profile == ROLLSET_PROFILE and self.capacity.access is Access.FORWARD:
+        if (
+            profile in (ROLLSET_PROFILE, FILES_PROFILE)
+            and self.capacity.access is Access.FORWARD
+        ):
             return 0
         return dict(self.profiles).get(profile, 0)
 
@@ -2154,19 +2159,20 @@ def _admit_read(
     )
 
 
-def _rollset_findings(
+def _whole_file_findings(
     wire: WireRead,
     definitive: Mapping[int, WireSegment],
     fold: ContentFold,
     admitted: _AdmittedRead,
+    profile: int,
+    violations: Callable[[ContentFold, int], Iterable[tuple[int, int]]],
 ) -> Iterator[ContentFinding]:
-    """Run PF-rollset once for the file, at the last segment that declares it.
+    """Run a whole-file profile once, at the last segment that declares it.
 
     The reporting segment is the last whose header is readable and declares the
-    profile (P7 R21). Each failing check is one finding with the number of judged
-    nodes for which it is the first failing check (PF-rollset 3).
+    profile (P7 R21). Each failing check is one finding with its count of subjects.
     """
-    checks = admitted.checks_run(ROLLSET_PROFILE)
+    checks = admitted.checks_run(profile)
     if not checks:
         return
     reporting = None
@@ -2175,18 +2181,18 @@ def _rollset_findings(
         if (
             not isinstance(opener, WireError)
             and opener.identifier is not None
-            and opener.header.profile == ROLLSET_PROFILE
+            and opener.header.profile == profile
         ):
             reporting = ordinal
     if reporting is None:
         return
-    for check, count in rollset_violations(fold, checks):
+    for check, count in violations(fold, checks):
         yield ContentFinding(
             reporting,
             None,
             "profile_violation",
             count=count,
-            subject=(4, ROLLSET_PROFILE, check),
+            subject=(4, profile, check),
         )
 
 
@@ -3291,7 +3297,13 @@ def _fold_file(
     budget.boundary()
     coverage = close_file()
     fold = graph.with_records(blobs, records, declarations, labelled)
-    findings.extend(_rollset_findings(wire, definitive, fold, admitted))
+    for profile, violations in (
+        (ROLLSET_PROFILE, rollset_violations),
+        (FILES_PROFILE, files_violations),
+    ):
+        findings.extend(
+            _whole_file_findings(wire, definitive, fold, admitted, profile, violations)
+        )
     summaries = tuple(s for segment in segments.values() for s in segment.summaries)
     string_indexes = tuple(
         s for segment in segments.values() for s in segment.string_indexes
