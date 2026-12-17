@@ -268,22 +268,26 @@ def _duplicate_path(tree: _Tree) -> int:
 def _missing_parent(tree: _Tree) -> int:
     """Check 4: a proper non-empty prefix that is the path of no directory entry."""
     paths = _paths(tree)
-    directories = {
-        path for node, path in paths.items() if tree.kind_name(node) == "Directory"
-    }
-    # Each proper prefix is checked once: a prefix already found to be a directory
-    # is not rebuilt for the paths below it.
-    confirmed: set[tuple[bytes, ...]] = set()
+    # Directory paths are interned as a trie keyed by (parent prefix, component), so
+    # each step of a path is one lookup and no prefix is copied or hashed whole.
+    trie: dict[tuple[int, bytes], int] = {}
+    directories: set[int] = set()
+    for node, path in paths.items():
+        if tree.kind_name(node) != "Directory":
+            continue
+        prefix = 0
+        for component in path:
+            prefix = trie.setdefault((prefix, component), len(trie) + 1)
+        directories.add(prefix)
     missing = 0
     for path in paths.values():
-        for n in range(1, len(path)):
-            prefix = path[:n]
-            if prefix in confirmed:
-                continue
-            if prefix not in directories:
+        prefix = 0
+        for component in path[:-1]:
+            found = trie.get((prefix, component))
+            if found is None or found not in directories:
                 missing += 1
                 break
-            confirmed.add(prefix)
+            prefix = found
     return missing
 
 

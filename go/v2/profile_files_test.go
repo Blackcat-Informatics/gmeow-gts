@@ -242,3 +242,56 @@ func checkSiteAsset(t *testing.T, fold *contentFold, tree *filesTree, term int, 
 		t.Fatalf("term %d resolved %d times", term, matches)
 	}
 }
+
+// TestSiteRefusalCheckpoint reads the refused release as a second reader: the
+// checkpoint is admitted by length and digest and authenticates to the recorded
+// commit under its own signer. Refusing the release stays in the application.
+func TestSiteRefusalCheckpoint(t *testing.T) {
+	const root = "../../vectors/v2/examples/"
+	var fixture struct {
+		Refusals []struct {
+			Input      string `json:"input_file"`
+			Length     int
+			SHA256     string
+			Commit     string
+			SegmentKey [2]string `json:"segment_key"`
+			PublicKey  string    `json:"public_key"`
+		}
+	}
+	if err := json.Unmarshal(filesInput(t, root+"sites.json"), &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.Refusals) == 0 {
+		t.Fatal("missing refused release")
+	}
+	for _, c := range fixture.Refusals {
+		t.Run(c.Input, func(t *testing.T) {
+			raw := filesInput(t, root+c.Input)
+			sum := sha256.Sum256(raw)
+			if len(raw) != c.Length || hex.EncodeToString(sum[:]) != c.SHA256 {
+				t.Fatal("unadmitted checkpoint")
+			}
+			pub, err := hex.DecodeString(c.PublicKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var key SegmentKey
+			decodeKey(t, c.SegmentKey[0], key.KeyID[:])
+			decodeKey(t, c.SegmentKey[1], key.Key[:])
+			id := KeyIdentifier(2, pub)
+			cap := DefaultReadCapacity()
+			cap.RegistryVersion = 3
+			cap.LabellingUnits, cap.CryptographicUnits = 1_000_000_000, 1_000_000_000
+			inputs := ReadInputs{Profiles: []ProfileChecks{{ProfileFiles, filesChecks}}, HeldKeys: []HeldKey{{KeyID: id, Algorithm: 2, PublicKey: pub}}, TrustedKeys: []Digest{id}, Sealing: SealingInput{SegmentKeys: []SegmentKey{key}}}
+			work := newWork(t.Context(), cap)
+			result, build, err := readWhole(t.Context(), raw, cap, inputs, &work, availableEncoder())
+			if err != nil {
+				t.Fatal(err)
+			}
+			head := build.wire.Segments[0].Head
+			if head == nil || hex.EncodeToString(head[:]) != c.Commit || result.File.End != EndAtAuthenticatedCommit {
+				t.Fatal("refused release does not authenticate to its recorded commit")
+			}
+		})
+	}
+}
