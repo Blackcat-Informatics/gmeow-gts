@@ -44,6 +44,7 @@ type profileFound struct {
 func profileRegistry() []profileSpec {
 	return []profileSpec{
 		{ProfileEvidence, 8, (*resultBuild).checkEvidenceProfile},
+		{ProfileFiles, filesChecks, (*resultBuild).checkFilesProfile},
 	}
 }
 

@@ -546,11 +546,9 @@ impl Projector {
                     for value in values.project() {
                         let (lexical, datatype) = value?;
                         let datatype = self.intern(Term::Iri(Arc::from(datatype)));
-                        dictionary.push(
-                            kind,
-                            self.intern(Term::Literal { lexical, datatype }),
-                            None,
-                        );
+                        let rdf = self.intern(Term::Literal { lexical, datatype });
+                        self.projection.value_terms.insert(rdf);
+                        dictionary.push(kind, rdf, None);
                     }
                 }
                 Block::Reference(columns) => {
@@ -603,6 +601,9 @@ impl Projector {
             };
             let (value, lexical) = rebuild.lexical(reference, octets)?;
             let rdf = self.intern(style.term(lexical));
+            if octets {
+                self.projection.value_terms.insert(rdf);
+            }
             dictionary.push_key(WrittenKey {
                 kind: if octets { 7 } else { 5 },
                 rdf,

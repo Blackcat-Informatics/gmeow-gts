@@ -87,6 +87,17 @@ pub struct RdfProjection {
     empty_graphs: BTreeSet<usize>,
     fold_rows: Vec<FoldRow>,
     fold_counts: FoldCounts,
+    value_terms: BTreeSet<usize>,
+    bindings: Vec<Binding>,
+}
+
+/// A binding of a term to a referent, as a `bindings` frame states it (P3 section 7).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Binding {
+    /// The index of the bound term in the projection's term table.
+    pub term: usize,
+    /// Whether the referent is a `blob` referent rather than a frame or a state.
+    pub blob: bool,
 }
 
 /// A row of a graph frame over the term indices of its projection, with the fields that the
@@ -426,7 +437,10 @@ pub(crate) fn project_segments<'w>(
                 CHUNK | BLOB | RECIPE | VALUE | PACK => rebuild
                     .frame(kind, content, payload)
                     .map_err(FrameIssue::from),
-                6 | 12 | COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED => Ok(()),
+                6 => projector
+                    .read_bindings(&dictionary, payload)
+                    .map_err(FrameIssue::from),
+                12 | COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED => Ok(()),
                 kind => Err(FrameIssue::UnsupportedFrameType(kind)),
             };
             if let Some(refused) = refused_at {
