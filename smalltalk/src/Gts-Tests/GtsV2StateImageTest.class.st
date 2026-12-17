@@ -25,7 +25,7 @@ GtsV2StateImageTest >> layoutKey: key start: start [
 GtsV2StateImageTest >> validate: image pages: pages schema: schema layout: layout [
 	^ GtsV2StateImage
 		validate: image pages: pages schema: schema layout: layout
-		asset: [ :pin | self error: 'no asset expected' ]
+		asset: [ :pin | self assert: false description: 'no asset expected'. nil ]
 		objects: Set new maxElements: 16 debit: [ :resource :count | ]
 ]
 

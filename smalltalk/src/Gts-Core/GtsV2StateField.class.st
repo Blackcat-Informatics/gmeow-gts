@@ -30,8 +30,8 @@ GtsV2StateField class >> schema: schema layout: layout asset: asset [
 	GtsV2StateRecord require: kindName isString.
 	(kindName = 'object' or: [ kindName = 'bytes' ]) ifTrue: [
 		GtsV2StateRecord require: (lower isNil and: [ upper isNil and: [ dictionary isNil ] ]).
-		GtsV2StateRecord require: (field start \ 8 = 0 and: [ field width \ 8 = 0
-			and: [ field count = 1 or: [ field stride \ 8 = 0 ] ] ]).
+		GtsV2StateRecord require: (field start \\ 8 = 0 and: [ field width \\ 8 = 0
+			and: [ field count = 1 or: [ field stride \\ 8 = 0 ] ] ]).
 		GtsV2StateRecord require: (kindName = 'object'
 			ifTrue: [ field width = 256 ]
 			ifFalse: [ field width <= (65536 * 8) ]).
@@ -141,7 +141,7 @@ GtsV2StateField >> decode: image at: index [
 	"The element index of image: nil for an absent element, a ByteArray for bytes and object, an integer otherwise. Signals GtsV2StateInvalid when the element lies outside the image, an absent element is not zero, or a present value is outside the permitted range or the codes."
 	| first shift raw value bit held |
 	first := self address: index.
-	shift := first \ 8.
+	shift := first \\ 8.
 	GtsV2StateRecord require: (first + width + 7) // 8 <= image size.
 	raw := image copyFrom: first // 8 + 1 to: (first + width + 7) // 8.
 	(kind = #bytes or: [ kind = #object ])
@@ -156,7 +156,7 @@ GtsV2StateField >> decode: image at: index [
 		bit := presence + index.
 		GtsV2StateRecord require: bit // 8 < image size.
 		held := image at: bit // 8 + 1.
-		(held bitAnd: (1 bitShift: bit \ 8)) = 0 ifTrue: [
+		(held bitAnd: (1 bitShift: bit \\ 8)) = 0 ifTrue: [
 			GtsV2StateRecord require: (value isInteger ifTrue: [ value = 0 ] ifFalse: [ value allSatisfy: [ :byte | byte = 0 ] ]).
 			^ nil ] ].
 	value isInteger ifTrue: [
