@@ -5,6 +5,8 @@
 // It scans the raw bytes and imports nothing from the wire codec.
 
 const MAX_DEPTH = 8;
+/** Nesting the lenient scanner follows in unprotected values; deeper values fail closed. */
+const MAX_LENIENT_DEPTH = 1024;
 const MAX_INT = (1n << 63n) - 1n;
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -308,7 +310,7 @@ export function unprotectedParametersTyped(
         if (typeof contentType !== "string" && !unsigned) return false;
         // A decoder turns the float 0.0 into the number 0; the encoded item
         // type is what the label rule judges.
-        if (labelThreeIsFloat(cose)) return false;
+        if (labelThreeIsFloat(cose) !== false) return false;
     }
     for (const label of [4, 5, 6]) {
         if (header.has(label) && !isBytes(header.get(label))) return false;
@@ -323,13 +325,13 @@ export function unprotectedParametersTyped(
     );
 }
 
-/** One item's end offset, tolerating any well-formed encoding; null if truncated or nested past 64 levels. */
+/** One item's end offset, tolerating any well-formed encoding; null if truncated or nested past MAX_LENIENT_DEPTH levels. */
 function skipLenient(
     buf: Uint8Array,
     pos: number,
     depth: number,
 ): number | null {
-    if (depth > 64) return null;
+    if (depth > MAX_LENIENT_DEPTH) return null;
     const children = childrenLenient(buf, pos, depth);
     return children === null ? null : children[children.length - 1];
 }
@@ -416,20 +418,25 @@ function peelTags(buf: Uint8Array, pos: number): number | null {
     return at < buf.length ? at : null;
 }
 
-/** Whether the unprotected map of a COSE_Sign1 encodes label 3 as a float (the last such entry wins). */
-function labelThreeIsFloat(cose: Uint8Array): boolean {
+/**
+ * Whether the unprotected map of a COSE_Sign1 encodes label 3 as a float (the last such entry wins).
+ * Returns null when the scan cannot classify the map or the label-3 entry (malformed or too deep);
+ * the caller rejects the header then, so a scan failure never reads as "not a float".
+ */
+function labelThreeIsFloat(cose: Uint8Array): boolean | null {
     const body = peelTags(cose, 0);
-    if (body === null) return false;
+    if (body === null) return null;
     const items = childrenLenient(cose, body, 0);
-    if (items === null || items.length < 3) return false;
+    if (items === null || items.length < 3) return null;
     const entries = childrenLenient(cose, items[1], 0);
-    if (entries === null) return false;
+    if (entries === null) return null;
     let value: number | null = null;
     for (let i = 0; i + 1 < entries.length - 1; i += 2) {
         const key = peelTags(cose, entries[i]);
-        if (key === null || cose[key] >> 5 !== 0) continue;
+        if (key === null) return null;
+        if (cose[key] >> 5 !== 0) continue;
         const head = childrenLenient(cose, key, 0);
-        if (head === null) continue;
+        if (head === null) return null;
         const width = cose[key] & 0x1f;
         let label = BigInt(width);
         if (width >= 24 && width <= 27) {
@@ -441,5 +448,6 @@ function labelThreeIsFloat(cose: Uint8Array): boolean {
     }
     if (value === null) return false;
     const item = peelTags(cose, value);
-    return item !== null && cose[item] >> 5 === 7;
+    if (item === null) return null;
+    return cose[item] >> 5 === 7;
 }
