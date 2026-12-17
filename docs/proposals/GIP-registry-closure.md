@@ -3,12 +3,12 @@
 
 # Publish registry version 3 with generation 2
 
-**Decision status** — `proposed`. This proposal fixes the registry boundary for
+**Decision status** — `accepted`. This decision fixes the registry boundary for
 conformance claims in document version 2.0 under [governance](../GTS-GOVERNANCE.md).
 
-## Decision for publication
+## Registry assignments
 
-Publish exactly the [P2 §9b assignments](../v2/P2.md#9b-registry-version-3) and
+Use exactly the [P2 §9b assignments](../v2/P2.md#9b-registry-version-3) and
 their §9a log with generation 2, including the [unit substring index](GIP-string-index.md)
 and the six [source index families](GIP-source-index.md).
 Complete the substring review and [filter comparison](GIP-query-acceleration.md#filter-comparison-before-publication)
@@ -19,6 +19,25 @@ set requires a new registry version under P2 §9. Apply [P7 §5](../v2/P7.md#5-c
 Snapshot evidence and working state operations remain separate claims. Continuing
 to collect additions in the same version would leave no stable target for these
 readers. A partial registry claim would prevent comparison across implementations.
+
+## Implementation target and output
+
+Use registry 3 for the complete implementation claim and every new opener under
+[P2-15](../v2/P2.md#3-registry-versions). Selecting a minimum version per segment
+would give equivalent writer calls different compatibility and canonical targets.
+One fixed opener also lets a streaming writer choose storage without anticipating
+later frames. Keep assignment introduction versions for checking historical inputs.
+Preserve each historical prefix when appending. New canonical files, compactions
+and conversions use 3 even for an empty fold. Recompute all dependent identifiers,
+roots, signatures, proofs and seals. Never transfer an exact-byte claim across that
+change. No change to the hash functions, preimage grammar or header shape is needed.
+
+Compare historical canonical input against its original construction. Test a mixed
+append, ordinary and resync openers, clear and sealed output, conversion, canonical
+idempotence and a future header. Compare all recorded reader results under registry
+3 and separate historical comparisons from the current conformance schedule.
+Only claim conformance against a published revision after qualification. Remove obsolete registry settings from
+unreleased interfaces and follow the governance policy for released APIs.
 
 ## Reader decisions at the version boundary
 
@@ -46,7 +65,7 @@ the key access and disclosure checks.
 
 ## Compatibility and review
 
-Closure itself changes no encoded value. The two query index proposals add optional
+Assignments keep their values. New output can differ from earlier drafts. The two query index proposals add optional
 frames, mandatory reader support and shared corpus cases. Existing files require no conversion. Retain the archived
 reader contract for draft files with standalone Ed25519. Recheck the X-Wing publication
 record at release under P2 §9. Closure grants no trust in a signer, a snapshot, a

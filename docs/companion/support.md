@@ -3,7 +3,7 @@
 
 # Implementation evidence
 
-Use the source documentation at the **same revision** as the review text. Released
+Use the source documentation at the **same revision** as the specification. Released
 packages and their interoperability results have a different scope. A command name
 can remain the same while its generation support changes.
 

@@ -270,7 +270,9 @@ GtsV2CanonicalCheck >> structureLevel [
 	self buildItems.
 	structure := GtsV2CanonicalStructure items: items.
 	header := [ GtsCborReader decode: (bytes copyFrom: events first offset + 1 to: events first end) ] on: Error do: [ :error | nil ].
-	encodedHeader := header isArray ifTrue: [ { 1. 2. 1. 1. header fifth. #(2 1). #(1) } ].
+	"P7 section 4 compares historical claims with the original canonical opener."
+	encodedHeader := header isArray ifTrue: [
+		{ 1. 2. (header third < 3 ifTrue: [ 1 ] ifFalse: [ 3 ]). 1. header fifth. #(2 1). #(1) } ].
 	(header isNil or: [ header ~= encodedHeader or: [ items first kind ~~ #header ] ]) ifTrue: [
 		self offerDifference: #header position: 0.
 		^ #(3) ].

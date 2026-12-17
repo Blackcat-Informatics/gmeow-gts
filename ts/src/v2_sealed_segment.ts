@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The sealed frames of one segment of registry version 2 (P8 sections 4.3, 7.2 and 9.4): the
+//! The sealed frames of one segment of registry version 2 or later (P8 sections 4.3, 7.2 and 9.4): the
 //! key table built from the `keys` frames, the resolution of each key entry, and the opening of
 //! each sealed frame by the steps of P8 7.2, in file order, under the work budget of P7 2.2.
 //!
@@ -15,6 +15,7 @@ import {
     primitiveCharge,
     type WorkBudget,
 } from "./v2_budget.js";
+import { notImplemented, READER_REGISTRY_VERSION } from "./v2_scope.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
 import {
     judgeKeysFrame,
@@ -29,6 +30,7 @@ import {
     checkInnerPayload,
     decodeSealedContent,
     INNER_SEALED_MEMBERS,
+    INNER_SNAPSHOT,
     judgeMemberIndex,
     MAX_FAILED_OPENINGS,
     MAX_SEALED_PAYLOAD,
@@ -48,8 +50,8 @@ import {
 const KEYS_FRAME = 17n;
 /** The frame type of a `sealed` frame (P8 3.1). */
 const SEALED_FRAME = 18n;
-/** The registry version of this reader's sealing (P8 3.1). */
-const READER_REGISTRY_VERSION = 2n;
+/** First registry assigning keys and sealed frames (P8 3.1). */
+const FIRST_SEALED_REGISTRY = 2n;
 /** The inner type of a pack (P8 3.2). */
 const PACK_INNER = 9n;
 
@@ -182,10 +184,10 @@ function keyIndexOf(frame: WireFrame): bigint | undefined {
 }
 
 /**
- * Opens the sealed frames of one segment of registry version 2 and applies its `keys` frames
+ * Opens the sealed frames of one segment of registry version 2 or later and applies its `keys` frames
  * (P8 4.3, 7.2, 9.4).
  *
- * A segment of another registry version, and a segment whose opener cannot be read, has no
+ * A registry 1 segment, and a segment whose opener cannot be read, has no
  * sealed frame judged here. The debits of P7 2.2 are made in the order of the frames: the
  * resolution of a key entry (tag 1) before the first opening under it, and each opening (tag 2)
  * at step 6, after steps 1 to 5 pass.
@@ -201,7 +203,7 @@ export function openSealedSegment(
     if (
         opener.kind !== "header" ||
         opener.identifier === undefined ||
-        opener.header.registryVersion < READER_REGISTRY_VERSION
+        opener.header.registryVersion < FIRST_SEALED_REGISTRY
     ) {
         return {
             frames: [],
@@ -356,7 +358,7 @@ export function openSealedSegment(
             frame,
             ordinal: thisOrdinal,
             table,
-            newer,
+            registryVersion: opener.header.registryVersion,
             header,
             input,
             resolve,
@@ -390,7 +392,7 @@ interface OpenFrameArgs {
     /** The frame's own ordinal, which its clear content must state (P8-21). */
     ordinal: bigint;
     table: KeyTableEntry[];
-    newer: boolean;
+    registryVersion: bigint;
     header: Uint8Array;
     input: SealedSegmentInput;
     resolve: (index: bigint) => Uint8Array | undefined;
@@ -517,7 +519,7 @@ function openFrame(args: OpenFrameArgs): FrameResult {
     }
 
     // Step 8: the inner record, its padding and its shape (P8-31 to P8-33).
-    const parsed = parseSealedInner(opened.plaintext, args.newer);
+    const parsed = parseSealedInner(opened.plaintext, args.registryVersion);
     if (parsed.tag === "malformed") return malformed(parsed.reason);
 
     // Step 9: the inner payload (P1 5.4, steps 1, 5 and 7).
@@ -540,6 +542,9 @@ function openFrame(args: OpenFrameArgs): FrameResult {
     }
 
     // Step 10: the rules of the inner type that its fold judges.
+    if (parsed.record.innerType === INNER_SNAPSHOT) {
+        throw notImplemented("sealed snapshot body admission (P10 4.1)");
+    }
     return foldInner(
         parsed.record,
         payload.decoded,

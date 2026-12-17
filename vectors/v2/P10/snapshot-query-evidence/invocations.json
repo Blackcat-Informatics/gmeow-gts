@@ -370,7 +370,7 @@
     {
       "name": "publication-standalone",
       "source": "snapshot-publication/discovery.json",
-      "source_sha256": "f9f32d518822613a6753c7a20d3c28d9b212d93cbd400a1946e18215411fb924",
+      "source_sha256": "aae0cea63c84a06665133ad3daed130c6777b86c5436e6dc7efbf347a78497be",
       "source_row": {
         "case": "standalone"
       },
@@ -403,7 +403,7 @@
     {
       "name": "publication-after-append",
       "source": "snapshot-publication/discovery.json",
-      "source_sha256": "f9f32d518822613a6753c7a20d3c28d9b212d93cbd400a1946e18215411fb924",
+      "source_sha256": "aae0cea63c84a06665133ad3daed130c6777b86c5436e6dc7efbf347a78497be",
       "source_row": {
         "case": "after_append"
       },

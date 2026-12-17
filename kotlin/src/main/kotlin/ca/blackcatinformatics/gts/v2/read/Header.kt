@@ -12,10 +12,10 @@ import ca.blackcatinformatics.gts.WireBytes
  * belong to the file reader.
  */
 
-private const val REGISTRY_VERSION = 1uL
+private const val REGISTRY_VERSION = DEFAULT_READER_REGISTRY
 private const val BLAKE3_256 = 1uL
 private const val CANONICAL_FORM = 1uL
-private const val LAST_PROFILE = 6uL
+private const val LAST_PROFILE = 7uL
 private const val DIGEST_SIZE = 32
 
 /** A P1 header rejection reason and absolute byte offset; a truncated argument or string reports where it begins. */
@@ -94,7 +94,11 @@ data class EncodedOpenerFields(
 )
 
 fun encodeOpenerFields(header: Header, assignedProfileOnly: Boolean = true): EncodedOpenerFields {
-    require(header.registryVersion == REGISTRY_VERSION) { "only registry version 1 can be written" }
+    require(header.registryVersion == REGISTRY_VERSION) { "new openers require registry version 3" }
+    return openerFields(header, assignedProfileOnly)
+}
+
+private fun openerFields(header: Header, assignedProfileOnly: Boolean): EncodedOpenerFields {
     require(header.hashAlgorithm == BLAKE3_256) { "only BLAKE3-256 can be written" }
     val profileCode = header.profile
     require(!assignedProfileOnly || profileCode == null || profileCode in 1uL..LAST_PROFILE) { "profile must be assigned in the profile table" }
@@ -110,13 +114,19 @@ fun encodeOpenerFields(header: Header, assignedProfileOnly: Boolean = true): Enc
 }
 
 /**
- * Encodes a registry version 1 header for a segment writer. A caller sets lineage from the preceding
+ * Encodes a registry 3 header for writing. A caller sets lineage from the preceding
  * segment and sets the canonical claim only when it has produced the corresponding canonical file.
  */
 fun encodeHeader(header: Header, assignedProfileOnly: Boolean = true): ByteArray {
-    val fields = encodeOpenerFields(header, assignedProfileOnly)
+    require(header.registryVersion == REGISTRY_VERSION) { "new openers require registry version 3" }
+    return headerBytes(header, assignedProfileOnly)
+}
+
+internal fun headerBytes(header: Header, assignedProfileOnly: Boolean): ByteArray {
+    require(header.registryVersion == REGISTRY_VERSION || header.registryVersion == 1uL) { "invalid canonical registry" }
+    val fields = openerFields(header, assignedProfileOnly)
     val canonical = header.canonical
-    require(canonical == null || canonical == CANONICAL_FORM) { "canonical form must be assigned in registry version 1" }
+    require(canonical == null || canonical == CANONICAL_FORM) { "unassigned canonical form" }
     return CborOut.encode(
         listOf(
             1,

@@ -308,6 +308,158 @@
       0
     ],
     "working_bytes_written": 0,
-    "guest_invocations": 0
-  }
+    "guest_invocations": 0,
+    "source_admitted": true,
+    "successor_admitted": true
+  },
+  "section": "P12 section 10",
+  "controls": [
+    {
+      "label": "substituted-manifest",
+      "edit": "Substitute a different frozen manifest at the same instance, epoch and generation.",
+      "result": {
+        "mapping": "invalid"
+      }
+    },
+    {
+      "label": "skipped-epoch",
+      "edit": "Set successor epoch to 9.",
+      "result": {
+        "continuation": "invalid"
+      }
+    },
+    {
+      "label": "wrong-instance",
+      "edit": "Use instance B at epoch 8 with migration.",
+      "result": {
+        "continuation": "invalid"
+      }
+    },
+    {
+      "label": "stale",
+      "edit": "Supply a trusted source head at generation 15.",
+      "result": {
+        "source": "stale"
+      }
+    },
+    {
+      "label": "behind",
+      "edit": "Supply a trusted source head at generation 13.",
+      "result": {
+        "source": "unknown"
+      }
+    },
+    {
+      "label": "unwitnessed",
+      "edit": "Omit the source head.",
+      "result": {
+        "source": "unknown"
+      }
+    },
+    {
+      "label": "hidden",
+      "edit": "Hide record R from the authorized view.",
+      "result": {
+        "record": "opaque"
+      }
+    },
+    {
+      "label": "missing",
+      "edit": "Omit record R.",
+      "result": {
+        "record": "incomplete"
+      }
+    },
+    {
+      "label": "denied",
+      "edit": "Deny the fetch of R.",
+      "result": {
+        "record": "unavailable"
+      }
+    },
+    {
+      "label": "changed-value",
+      "edit": "Change the retained draft and recompute successor pins.",
+      "result": {
+        "mapping": "invalid"
+      }
+    },
+    {
+      "label": "missing-map",
+      "edit": "Omit the authorized mapping.",
+      "result": {
+        "mapping": "invalid"
+      }
+    },
+    {
+      "label": "bad-bank",
+      "edit": "Damage only the unselected initial page in bank one.",
+      "result": {
+        "initialization": "invalid"
+      }
+    },
+    {
+      "label": "bad-decision",
+      "edit": "Damage only the unselected initial decision.",
+      "result": {
+        "initialization": "invalid"
+      }
+    },
+    {
+      "label": "barrier",
+      "edit": "Fail the source durability barrier.",
+      "result": {
+        "source": "indeterminate",
+        "export": false
+      }
+    },
+    {
+      "label": "certified",
+      "edit": "Attempt a write in the certified prefix.",
+      "result": {
+        "write": "denied",
+        "changed_bytes": 0
+      }
+    },
+    {
+      "label": "reuse",
+      "edit": "Reuse the old secret under a fresh identifier.",
+      "result": {
+        "key_rotation": "invalid"
+      }
+    },
+    {
+      "label": "lost-ledger",
+      "edit": "Omit prior key counter evidence.",
+      "result": {
+        "status": "capacity",
+        "key_uses": 0
+      }
+    },
+    {
+      "label": "no-credit",
+      "edit": "Set the source cryptographic allowance to zero.",
+      "result": {
+        "status": "capacity",
+        "requested": 1,
+        "image": null
+      }
+    },
+    {
+      "label": "interrupted",
+      "edit": "Interrupt replacement before advancing the external witness.",
+      "result": {
+        "successor_freshness": "unknown",
+        "dependent_effects": 0
+      }
+    },
+    {
+      "label": "clone",
+      "edit": "Create B at epoch and generation zero with fresh keys and no migration.",
+      "result": {
+        "clone": "valid",
+        "continuation": false
+      }
+    }
+  ]
 }

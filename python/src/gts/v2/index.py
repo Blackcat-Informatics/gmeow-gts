@@ -13,7 +13,6 @@ from ._decode import _Decoder
 from .frame import (
     _LAST_FRAME_TYPE,
     _REGISTRY_2_LAST_FRAME_TYPE,
-    _REGISTRY_3_LAST_FRAME_TYPE,
     Frame,
 )
 from .index_claims import IndexStatistics, _IndexClaims
@@ -37,7 +36,19 @@ class IndexPayload:
 
 
 # Frame types that registry versions 2 and 3 add (P8 3.1, P2 9b).
-_FRAME_TYPE_INTRODUCED = {17: 2, 18: 2, 19: 3, 20: 3, 21: 3, 22: 3, 23: 3, 24: 3}
+_LAST_INDEXED_FRAME_TYPE = 26  # P2 §9b, source_index
+_FRAME_TYPE_INTRODUCED = {
+    17: 2,
+    18: 2,
+    **dict.fromkeys(range(19, _LAST_INDEXED_FRAME_TYPE + 1), 3),
+}
+
+
+def last_indexed_frame_type(registry_version: int) -> int:
+    """Return the highest assigned frame type in a P5 index or sparse frame head."""
+    if registry_version >= 3:
+        return _LAST_INDEXED_FRAME_TYPE
+    return _REGISTRY_2_LAST_FRAME_TYPE if registry_version == 2 else _LAST_FRAME_TYPE
 
 
 def check_index_payload(
@@ -60,9 +71,7 @@ def check_index_payload(
             return reader.uint(minimum=1, reason="unregistered_value")
         # Registry version 2 adds the types `keys` and `sealed` (P8-5, P2-57). A code
         # above the last type of the version is judged by P1 2.7.
-        last = _REGISTRY_2_LAST_FRAME_TYPE if registry_version > 1 else _LAST_FRAME_TYPE
-        if registry_version >= 3:
-            last = _REGISTRY_3_LAST_FRAME_TYPE
+        last = last_indexed_frame_type(registry_version)
         return content_code(reader, last, registry_version, _FRAME_TYPE_INTRODUCED)
 
     reader.record(4 if structural else 6)
