@@ -13,9 +13,8 @@ GtsV2PayloadReferenceTest >> defaultTimeLimit [
 
 { #category : #private }
 GtsV2PayloadReferenceTest >> cases [
-	"The shared cases of P1 3.1a. The parity and repair cases need a recovery of the span that this engine reads only for the wire checks."
-	^ (GtsV2ReadCorpus casesOf: GtsV2ReadCorpus root / 'P1' / 'payload-reference.json')
-		reject: [ :aCase | #('parity' 'repair') includes: (aCase at: 'label') ]
+	"The shared cases of P1 3.1a, including the parity case, which verifies a referring frame, and the repair case, whose damaged reference the repair writes again."
+	^ GtsV2ReadCorpus casesOf: GtsV2ReadCorpus root / 'P1' / 'payload-reference.json'
 ]
 
 { #category : #private }
@@ -84,10 +83,31 @@ GtsV2PayloadReferenceTest >> testReferencesResolveWithinTheirSegmentOrDamageTheP
 	"P1-40b and P1-40c: a reference takes the decoded bytes of an earlier direct frame of its own segment and charges its declared length; a missing, later, self, chained, foreign or mismatched target damages the payload with the recorded reason. The forward access is not implemented by this engine."
 	| failures |
 	failures := OrderedCollection new.
-	self assert: self cases size equals: 12.
+	self assert: self cases size equals: 14.
 	self cases do: [ :aCase |
 		(self failuresOfCase: aCase) do: [ :failure | failures add: (aCase at: 'label'), ': ', failure ] ].
 	self assert: failures isEmpty description: failures printString
+]
+
+{ #category : #tests }
+GtsV2PayloadReferenceTest >> testRepairCaseWritesTheVectorsRepairedCopyAndItsReferenceVerifies [
+	"P5 7.2: the repair of the repair case hashes to the vector's repaired_sha256, and the reference reads verified in the repaired copy."
+	| aCase bytes plan repaired read frame |
+	aCase := self cases detect: [ :each | (each at: 'label') = 'repair' ].
+	bytes := (GtsV2ReadCorpus root / 'P1' / (aCase at: 'input_file')) binaryReadStreamDo: [ :stream | stream upToEnd ].
+	plan := GtsV2ParityRepair on: bytes.
+	(GtsV2Wire inspect: bytes) eventsDo: [ :event | ] decodedWhen: [ :event | false ]
+		unprotectedTailsDo: [ :offset :length | ] repairing: plan.
+	plan finish.
+	repaired := plan repairedBytes.
+	self assert: repaired notNil description: 'a repaired copy'.
+	self assert: (GtsHex encode: (GtsV2SealedHash sha256: repaired)) equals: ((aCase at: 'result') at: 'repaired_sha256').
+	read := GtsV2ContentRead on: repaired.
+	read capacity: (GtsV2ReadCapacity fromDictionary: (aCase at: 'capacity')).
+	read readers: 2 registryVersion: ((aCase at: 'read') at: 'registry_version').
+	read holdsReferenceEncoder: false.
+	frame := ((read result seventh at: 2) first at: 17) detect: [ :each | each first = 2 ].
+	self assert: (frame at: 6) equals: #(1)
 ]
 
 { #category : #tests }
