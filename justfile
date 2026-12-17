@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 #
-# Developer shortcuts across the six engines. Run `just` to list recipes.
+# Developer shortcuts across the six engines and eight language wrappers. Run `just` to list recipes.
 # Requires the per-engine toolchains: cargo, go, node/npm, uv, Gradle/JDK, and Docker.
 
 set shell := ["bash", "-cu"]
@@ -21,7 +21,15 @@ test-rust: census-receipt
     cd rust && cargo test --workspace --all-features --locked
 
 # Run the checks and behavioral tests for a merge, in order.
-merge-check: check test
+merge-check: check test test-wrappers
+
+# Exercise every C ABI wrapper with the same smoke cases as the Linux job.
+test-wrappers:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for wrapper in cpp dotnet julia lua php r ruby swift; do
+        bash "$wrapper/scripts/smoke.sh"
+    done
 
 # Run all repository hygiene and Rust static checks.
 check: check-files clippy-all bench-build census workplan audit-rust

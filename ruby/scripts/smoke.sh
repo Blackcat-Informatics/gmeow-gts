@@ -75,10 +75,11 @@ else
   fi
   docker build -t "${RUBY_IMAGE}" ruby
   docker run --rm \
-    -e GTS_LIBGTS=/workspace/rust/target/debug/libgts.so \
-    -e LD_LIBRARY_PATH=/workspace/rust/target/debug \
+    -e GTS_LIBGTS=/gts-capi-target/libgts.so \
+    -e LD_LIBRARY_PATH=/gts-capi-target \
     -e GTS_WRAPPER_BAD_NQUADS="${GTS_WRAPPER_BAD_NQUADS}" \
     -v "${ROOT}:/workspace" \
+    -v "$(readlink -f "${CAPI_TARGET}"):/gts-capi-target" \
     -w /workspace \
     "${RUBY_IMAGE}" \
     bash -lc 'set -euo pipefail
