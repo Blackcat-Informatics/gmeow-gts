@@ -32,7 +32,7 @@ GtsFromNQuadsTest >> testV2ImportCommitsAndDeduplicatesSimpleLiterals [
 					self assert: event payload state equals: #verified.
 					types add: event frameType.
 					checks observe: event findingsDo: [ :reason :position :count | self fail: reason ] ] ] ].
-	self assert: types asArray equals: #(1 2 14 21).
+	self assert: types asArray equals: #(1 2 14).
 	self assert: checks committedFrames equals: 3
 ]
 
@@ -256,7 +256,7 @@ GtsFromNQuadsTest >> testWriterAllowsMultipleReifiersForSameStatement [
 	writer addReifiers: {
 		Dictionary newFromPairs: { 'rid'. 0. 'spo'. #(2 3 4) }.
 		Dictionary newFromPairs: { 'rid'. 1. 'spo'. #(2 3 4) } }.
-	graph := GtsReader read: writer prefixBytes.
+	graph := GtsReader read: writer bytes.
 	self assert: graph reifiers size equals: 2
 ]
 

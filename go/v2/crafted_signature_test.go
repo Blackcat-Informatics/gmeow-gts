@@ -521,7 +521,8 @@ func TestCraftedSignatureFilesAreDerivedFromWrittenSegments(t *testing.T) {
 	})
 }
 
-// compareDerived fails the test unless derived is the stored P6 file name.
+// compareDerived fails the test unless derived has the item layout of the stored P6 file name
+// (it checks layout, not bytes).
 func compareDerived(t *testing.T, derived []byte, name string) {
 	t.Helper()
 	stored := vectorBytes(t, name)

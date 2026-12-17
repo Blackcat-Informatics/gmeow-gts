@@ -22,7 +22,7 @@ var frameNamesV2 = [...]string{
 }
 
 func inspectFile(path string, data []byte) bool {
-	result := v2.InspectWire(data, v2.DefaultReadCapacity())
+	result := v2.InspectWire(data, v2.ReaderCapacity())
 	recoveryClean := reportRecoveryV2(result.PrefixGap, result.ResyncRefusal, func(offset int, message string) {
 		fmt.Printf("  byte %d: %s\n", offset, message)
 	})

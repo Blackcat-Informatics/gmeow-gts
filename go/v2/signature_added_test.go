@@ -7,13 +7,13 @@ import (
 	"testing"
 )
 
-// TestSignatureAddedOtherKeyTrustedIsWrittenByteForByte rebuilds the two files of
+// TestSignatureAddedOtherKeyTrustedIsWrittenWithLayout rebuilds the two files of
 // P6/signature-added-other-key-trusted. Each holds a blob, a commit and an index frame, then the
 // offsets item and the locator. The commit of the first file is signed by composite key B
 // alone; the commit of the second file is signed by composite keys A and B, the
 // key of the added signature being the one that is trusted in the read. The writer produces the
 // commit, the index frame as stored, and the closing items.
-func TestSignatureAddedOtherKeyTrustedIsWrittenByteForByte(t *testing.T) {
+func TestSignatureAddedOtherKeyTrustedIsWrittenWithLayout(t *testing.T) {
 	keyA, keyB := recoveredKeys()
 	cases := []struct {
 		name   string

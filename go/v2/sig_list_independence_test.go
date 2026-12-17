@@ -8,11 +8,12 @@ import (
 	"testing"
 )
 
-// TestSigListIndependenceIsWrittenByteForByte rebuilds P6/sig-list-independence.bin. The frame is
+// TestSigListIndependenceIsWrittenWithLayout rebuilds P6/sig-list-independence.bin. The frame is
 // signed by the writer with composite keys A and B. The first signature value
 // is then byte-edited to 64 zero bytes, which is not a signature. The second is the writer's
-// valid signature, so one result is invalid beside one valid result: each is judged as if alone.
-func TestSigListIndependenceIsWrittenByteForByte(t *testing.T) {
+// valid signature, so one result is invalid beside one valid result: each is judged as if alone. The test checks the item layout of the edited bytes against the
+// stored file, not byte equality.
+func TestSigListIndependenceIsWrittenWithLayout(t *testing.T) {
 	stored := vectorBytes(t, "sig-list-independence.bin")
 	frames := storedFrames(t, stored)
 	if len(frames) != 1 {

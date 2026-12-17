@@ -11,7 +11,7 @@ import ca.blackcatinformatics.gts.v2.WireInspection
 import ca.blackcatinformatics.gts.v2.inspectWire
 
 internal fun printV2Info(path: String, data: ByteArray): Boolean? =
-    when (val wire = inspectWire(data)) {
+    when (val wire = inspectWire(data, registryVersion = READER_REGISTRY)) {
         WireInspection.Legacy -> null
         WireInspection.Empty -> {
             println("$path: empty input, 0 segments")

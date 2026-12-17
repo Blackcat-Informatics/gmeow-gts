@@ -149,18 +149,18 @@ func writeAppendSegment(t *testing.T, stored []byte) []byte {
 	return writer.Bytes()
 }
 
-// TestCosignAppendCommitIsWrittenByteForByte rebuilds P6/cosign-append-commit.bin.
-func TestCosignAppendCommitIsWrittenByteForByte(t *testing.T) {
+// TestCosignAppendCommitIsWrittenWithLayout rebuilds P6/cosign-append-commit.bin.
+func TestCosignAppendCommitIsWrittenWithLayout(t *testing.T) {
 	stored := vectorBytes(t, "cosign-append-commit.bin")
 	got := writeAppendSegment(t, stored)
 	requireFixtureLayout(t, got, stored)
 }
 
-// TestCosignCapacityFilesAreWrittenByteForByte rebuilds P6/cosign-capacity-spent.bin and
+// TestCosignCapacityFilesAreWrittenWithLayout rebuilds P6/cosign-capacity-spent.bin and
 // P6/cosign-item-limit.bin. The two files hold the same bytes: two ordinary frames, then one
 // commit signed with the key of seed 01 x32. The cases differ in the limit they set on the
 // co-signer, which is recorded in their case files and not in the segment.
-func TestCosignCapacityFilesAreWrittenByteForByte(t *testing.T) {
+func TestCosignCapacityFilesAreWrittenWithLayout(t *testing.T) {
 	for _, name := range []string{"cosign-capacity-spent.bin", "cosign-item-limit.bin"} {
 		t.Run(name, func(t *testing.T) {
 			stored := vectorBytes(t, name)

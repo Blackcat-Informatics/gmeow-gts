@@ -162,7 +162,7 @@ func TestFrozenCarrierChanges(t *testing.T) {
 	statement := obs[1].payload
 	// The carrier segment of the file declares registry version 1, and the writer declares
 	// registry version 3, so the bytes differ. The file is read as reader input and the written
-	// carrier has its item layout.
+	// carrier has its item layout (the check is of layout, not bytes).
 	if j := frozenCheck(t, data, r); !j.Accepted {
 		t.Fatalf("the corpus carrier is not accepted: %+v", j)
 	}

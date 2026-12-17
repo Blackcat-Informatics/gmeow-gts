@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-// TestCosignRemoveSecondRemovedIsWrittenByteForByte rebuilds
+// TestCosignRemoveSecondRemovedIsWrittenWithLayout rebuilds
 // P6/cosign-remove-signature.second-removed.bin: the ordinary frames of the stored file, then one
 // commit signed by composite key A alone. The commit has one signature, the copy from
 // which the second signature of the two-signature commit was removed.
-func TestCosignRemoveSecondRemovedIsWrittenByteForByte(t *testing.T) {
+func TestCosignRemoveSecondRemovedIsWrittenWithLayout(t *testing.T) {
 	stored := vectorBytes(t, "cosign-remove-signature.second-removed.bin")
 	frames := storedFrames(t, stored)
 	if len(frames) < 2 {

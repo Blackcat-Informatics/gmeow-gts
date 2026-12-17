@@ -24,8 +24,9 @@ func itemEnds(data []byte) []int {
 	return ends
 }
 
-// requireFixtureLayout relates a derived segment to a corpus file. A file derived from the
-// bytes of another corpus file keeps that file's opener and must equal the corpus file. A
+// requireFixtureLayout relates a derived segment to a corpus file by item layout; it accepts
+// byte equality but does not require it. A file derived from the
+// bytes of another corpus file keeps that file's opener and may equal the corpus file. A
 // file that the writer produced declares registry version 3 (P2-15), so it cannot equal a
 // corpus file of registry version 1. The test then reads the corpus file as reader input, a
 // second generation file whose opener the reader accepts, and checks that the written bytes
@@ -37,7 +38,7 @@ func requireFixtureLayout(t *testing.T, written, stored []byte) {
 	requireLayout(t, written, stored, 3)
 }
 
-// requireDerivedLayout relates a file that a test builds by editing either a writer's output or
+// requireDerivedLayout checks item layout, not byte equality, of a derived file against a corpus file. It relates a file that a test builds by editing either a writer's output or
 // a registry 1 corpus file. Such a file keeps the opener of its source, so it may open under
 // registry 1 or 3; the test checks that it reads as a second generation file with the item
 // layout of the corpus file. Writer output is checked by requireFixtureLayout, which requires

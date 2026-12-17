@@ -155,7 +155,6 @@ class SegmentWriterTest {
         assertContentEquals(expected.toBytes(), writer.toBytes())
     }
 
-    /** The registry 1 fixtures are reader input; a writer opens every segment at registry 3 (P2-15). */
     /** The item kinds and byte lengths of [data] read under [registryVersion], in file order. */
     private fun layout(data: ByteArray, registryVersion: ULong, name: String): List<Pair<ItemKind, Int>> {
         val wire = assertIs<WireInspection.VersionTwo>(inspectWire(data, registryVersion = registryVersion), name)
@@ -165,6 +164,7 @@ class SegmentWriterTest {
         }
     }
 
+    /** The registry 1 fixtures are reader input; a writer opens every segment at registry 3 (P2-15). */
     private fun assertRegistryThree(data: ByteArray, name: String) {
         val wire = assertIs<WireInspection.VersionTwo>(inspectWire(data, registryVersion = 3uL), name)
         val first = assertIs<WireEvent.Item>(wire.events.first(), name)

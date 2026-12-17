@@ -272,7 +272,7 @@ GtsCLI class >> runInfo: args [
 	args do: [ :path |
 		| data wire clean |
 		data := self readFile: path.
-		wire := GtsV2Wire inspect: data.
+		wire := GtsV2Wire inspect: data budget: (GtsV2PayloadBudget new registryVersion: 3; yourself).
 		clean := wire format = #legacy
 			ifTrue: [
 				| graph |
@@ -659,7 +659,7 @@ GtsCLI class >> runVerify: args [
 	paths do: [ :path |
 		| bytes wire clean |
 		bytes := self readFile: path.
-		wire := GtsV2Wire inspect: bytes.
+		wire := GtsV2Wire inspect: bytes budget: (GtsV2PayloadBudget new registryVersion: 3; yourself).
 		clean := wire format = #legacy
 			ifTrue: [
 				trusted isNotEmpty ifTrue: [ GtsArchiveError signal: '--trust requires GTS v2' ].
