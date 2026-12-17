@@ -23,12 +23,14 @@ const (
 	shapeOption
 	shapeOptionTag
 	shapeText
+	shapeOptionU
 	shapeArray0
 	shapeArray1
 	shapeArray2
 	shapeArray3
 	shapeArray4
 	shapeArray5
+	shapeArray6
 )
 
 var shapeByType = [...][]shapeField{
@@ -50,12 +52,17 @@ var shapeByType = [...][]shapeField{
 	16: {shapeArray5, shapeUint, shapeUint, shapeUint, shapeDigest, shapeDigest},
 }
 
+// stringIndexShape is the envelope shape of the content record of a string index
+// frame: position, option(member), name, length, scheme and law.
+var stringIndexShape = []shapeField{shapeArray6, shapeUint, shapeOptionU, shapeOptionTag, shapeArray2, shapeNameAlgorithm, shapeNameDigest, shapeUint, shapeUint, shapeUint}
+
 type contentShape struct {
-	fields                []shapeField
-	runs                  uint64
-	runAt                 int
-	option, nameAlgorithm uint64
-	optionText            bool
+	uintOption, optionNumber bool
+	fields                   []shapeField
+	runs                     uint64
+	runAt                    int
+	option, nameAlgorithm    uint64
+	optionText               bool
 	// Up to 2^64 - 1 children of each enclosed generic array may be
 	// outstanding. A 64-bit input offset bounds the number of such arrays.
 	anyLow, anyHigh uint64
@@ -65,6 +72,13 @@ type contentShape struct {
 	rune            [utf8.UTFMax]byte
 	runeBytes       int
 	reason          Reason
+}
+
+// checkStringIndexContent judges the shape of the content record of a string index.
+func checkStringIndexContent(item []byte) Reason {
+	shape := contentShape{fields: stringIndexShape}
+	shape.feed(item)
+	return shape.verdict()
 }
 
 func shapeOf(kind uint64) contentShape {
@@ -93,6 +107,9 @@ func (s *contentShape) nextField() (shapeField, bool) {
 	case s.optionText:
 		s.optionText = false
 		return shapeText, true
+	case s.optionNumber:
+		s.optionNumber = false
+		return shapeUint, true
 	case len(s.fields) != 0:
 		field := s.fields[0]
 		s.fields = s.fields[1:]
@@ -123,18 +140,20 @@ func (s *contentShape) token(h head) Reason {
 		}
 	case field == shapeRuns && h.major == 4:
 		s.runs = h.value
-	case field == shapeOption && h.major == 4:
+	case (field == shapeOption || field == shapeOptionU) && h.major == 4:
 		if h.value == 0 {
 			return WrongLength
 		}
 		s.option = h.value
+		s.uintOption = field == shapeOptionU
 	case field == shapeOptionTag && h.major == 0:
 		switch h.value {
 		case 1, 2:
 			if s.option != h.value {
 				return WrongLength
 			}
-			s.optionText = h.value == 2
+			s.optionText = h.value == 2 && !s.uintOption
+			s.optionNumber = h.value == 2 && s.uintOption
 		default:
 			s.anyLow = s.option - 1
 		}
@@ -219,7 +238,7 @@ func (s *contentShape) verdict() Reason {
 	if s.reason != "" {
 		return s.reason
 	}
-	if s.head.have != 0 || s.body != 0 || len(s.fields) != 0 || s.runs != 0 || s.optionText || s.anyLow != 0 || s.anyHigh != 0 {
+	if s.head.have != 0 || s.body != 0 || len(s.fields) != 0 || s.runs != 0 || s.optionText || s.optionNumber || s.anyLow != 0 || s.anyHigh != 0 {
 		return WrongLength
 	}
 	return ""

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """P12 fixed-address recovery over a locked, complete file snapshot."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from itertools import accumulate
 from types import MappingProxyType
@@ -19,6 +19,8 @@ from .rebuild import unit_digest
 from .records import BlobReference
 from .state_image import (
     Field,
+    InvalidContinuation,
+    InvalidMigration,
     InvalidState,
     Pin,
     UnsupportedState,
@@ -30,7 +32,7 @@ from .state_image import (
     require,
     validate_image,
 )
-from .state_slots import Meter, Protection, Slot
+from .state_slots import Meter, Protection, Slot, pin_record
 
 HEADER = cbor2.dumps([1, 2, 3, 1, [1], [1], [1]])
 ZERO = bytes(32)
@@ -53,6 +55,8 @@ class State:
     identifiers: tuple[bytes, ...]
     page_generations: tuple[int, ...]
     image: bytes = field(repr=False)
+    # Generation, invocation and request of every intact decision, oldest first.
+    decisions: tuple[tuple[int, bytes, bytes], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +76,7 @@ class Layout:
     banks: tuple[tuple[Slot, ...], ...]
     terminal: bytes
     key: Protection | None
+    epoch: int = 0
 
     @property
     def size(self) -> int:
@@ -142,6 +147,7 @@ class Layout:
         if not choices:
             raise InvalidState("no intact decision")
         choices.sort()
+        all_choices = tuple(choices)
         if len(choices) == 2:
             a, b = choices
             if a[0] == b[0]:
@@ -182,6 +188,7 @@ class Layout:
             tuple(ids),
             tuple(generations),
             image,
+            tuple((c[0], c[2][40:72], c[2][72:104]) for c in all_choices),
         )
 
 
@@ -194,30 +201,41 @@ def admit_layout(
     max_elements: int,
     key: Protection | None = None,
     revision: int = 2,
+    predecessor: tuple[Pin, Pin] | None = None,
 ) -> Layout:
-    """Admit an independently pinned, single-segment epoch zero release."""
+    """Admit an independently pinned, single-segment release.
+
+    Epoch zero needs no predecessor. A later epoch requires the independently
+    admitted pins of the immediately preceding definition and frozen manifest.
+    Raise `InvalidContinuation` when the definition does not continue that
+    predecessor and `InvalidState` for any other contradiction.
+    """
     require(type(prefix) is bytes and capacity.access == Access.WHOLE)
-    require(revision in (1, 2))
     read = read_content(prefix, capacity, registry_version=3)
     if not isinstance(read, ContentRead):
         raise OverflowError("release capacity")
+    return layout_from_read(
+        read,
+        prefix,
+        release,
+        definition,
+        max_elements=max_elements,
+        key=key,
+        revision=revision,
+        predecessor=predecessor,
+    )
+
+
+def release_assets(read: ContentRead, release: bytes) -> dict[Pin, bytes]:
+    """Return every bound complete P4 asset that precedes the release commit."""
     if read.fold is None or len(read.wire.segments) != 1:
         raise InvalidState("invalid release")
     segment = read.wire.segments[0]
-    require(segment.end_offset == len(prefix) and segment.frames)
-    require(not read.findings and segment.framing_failure is None)
     commit = next(
         (f for f in segment.frames if f.position == read.last_commits.get(0)), None
     )
     if commit is None or commit.link.effective_identifier != octets(release):
         raise InvalidState("release mismatch")
-    require(
-        all(
-            f.frame_type in (15, 21)
-            for f in segment.frames
-            if f.position > commit.position
-        )
-    )
     view = read.fold.visible_dataset
     names: dict[str, set[bytes]] = {}
     for binding in view.bindings:
@@ -242,16 +260,60 @@ def admit_layout(
             body = b.bytes()
             if body is not None:
                 assets[Pin(b.name[1], len(body))] = body
+    return assets
+
+
+def layout_from_read(
+    read: ContentRead,
+    prefix: bytes,
+    release: bytes,
+    definition: Pin,
+    *,
+    max_elements: int,
+    key: Protection | None,
+    revision: int,
+    predecessor: tuple[Pin, Pin] | None,
+    assets: Mapping[Pin, bytes] | None = None,
+    debit: Callable[[str, int], None] | None = None,
+) -> Layout:
+    """Build the layout of a release that `read` folded from exactly `prefix`.
+
+    `assets` replaces the release's bound assets when the caller has already
+    resolved them under its own authority. `debit` receives each field charge.
+    """
+    require(revision in (1, 2))
+    if read.fold is None or len(read.wire.segments) != 1:
+        raise InvalidState("invalid release")
+    segment = read.wire.segments[0]
+    require(segment.end_offset == len(prefix) and segment.frames)
+    require(not read.findings and segment.framing_failure is None)
+    commit = next(
+        (f for f in segment.frames if f.position == read.last_commits.get(0)), None
+    )
+    if commit is None or commit.link.effective_identifier != octets(release):
+        raise InvalidState("release mismatch")
+    require(
+        all(
+            f.frame_type in (15, 21)
+            for f in segment.frames
+            if f.position > commit.position
+        )
+    )
+    bound = release_assets(read, release) if assets is None else dict(assets)
 
     def get(pin: Pin) -> bytes:
-        if pin not in assets:
+        if pin not in bound:
             raise InvalidState("unbound state asset")
-        return assets[pin]
+        return bound[pin]
 
     d = fields(record(get(definition)), 10)
     require(d[0] == "gts2 state" and number(d[1]) == 1)
-    if number(d[3]) != 0 or cbor2.dumps(d[9]) != b"\x81\x01":
-        raise UnsupportedState("migrated state")
+    epoch = number(d[3])
+    if epoch == 0 and predecessor is None:
+        require(cbor2.dumps(d[9]) == b"\x81\x01")
+    else:
+        check_lineage(d, predecessor, get)
+        check_migration(d, predecessor, get)
     if d[8] == ["clear", [1]]:
         require(key is None)
         require(cbor2.dumps(d[8]) == cbor2.dumps(["clear", [1]]))
@@ -263,7 +325,7 @@ def admit_layout(
         if key is None or key_id != key.key_id:
             raise PermissionError("opaque")
     initial = get(Pin.parse(d[6]))
-    objects = {p.digest for p in assets}
+    objects = {p.digest for p in bound}
     table = validate_image(
         initial,
         d[7],
@@ -272,7 +334,7 @@ def admit_layout(
         get,
         objects,
         max_elements=max_elements,
-        debit=lambda resource, n: require(n <= max_elements),
+        debit=debit or (lambda resource, n: require(n <= max_elements)),
     )
     pages = tuple(d[7])
     opener = decode_header(HEADER).identifier
@@ -308,4 +370,52 @@ def admit_layout(
         tuple(banks),
         terminal,
         key,
+        epoch,
     )
+
+
+def check_lineage(
+    d: list[object],
+    predecessor: tuple[Pin, Pin] | None,
+    get: Callable[[Pin], bytes],
+) -> None:
+    """Require the same instance and exactly the next epoch (P12-3).
+
+    Check the immediate predecessor only, without recursing through migrations.
+    Raise `InvalidContinuation` when the definition cannot continue it. Epoch
+    zero never continues anything.
+    """
+    if predecessor is None:
+        raise UnsupportedState("migrated state needs an admitted predecessor")
+    epoch = number(d[3])
+    if epoch == 0:
+        raise InvalidContinuation("epoch zero has no predecessor")
+    try:
+        previous = fields(record(get(predecessor[0])), 10)
+        require(previous[0] == "gts2 state" and number(previous[1]) == 1)
+        same = octets(previous[2]) == octets(d[2])
+        before = number(previous[3])
+    except InvalidState as error:
+        raise InvalidContinuation("predecessor definition") from error
+    if not same or before + 1 != epoch:
+        raise InvalidContinuation("instance or epoch")
+
+
+def check_migration(
+    d: list[object],
+    predecessor: tuple[Pin, Pin] | None,
+    get: Callable[[Pin], bytes],
+) -> None:
+    """Require the migration to bind the predecessor pins and the initial image."""
+    if predecessor is None:
+        raise UnsupportedState("migrated state needs an admitted predecessor")
+    old_definition, old_manifest = predecessor
+    try:
+        tag, pin = fields(d[9], 2)
+        require(number(tag) == 2)
+        migration = fields(record(get(Pin.parse(pin))), 3)
+    except InvalidState as error:
+        raise InvalidMigration("migration record") from error
+    expected = [pin_record(old_definition), pin_record(old_manifest), d[6]]
+    if cbor2.dumps(migration) != cbor2.dumps(expected):
+        raise InvalidMigration("migration pins")

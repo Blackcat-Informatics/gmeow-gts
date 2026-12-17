@@ -63,7 +63,7 @@ func (p *forwardProgress) describe(h frameHandover, segment int, trusted map[Dig
 		fold = FoldRecord{Tag: FoldTagOpaque, Reason: reason}
 	} else {
 		switch wire.Type {
-		case commitType, indexType, parityType, 19, 20, structuralIndexType, statePageType, executableType:
+		case commitType, indexType, parityType, 19, 20, structuralIndexType, statePageType, executableType, stringIndexType:
 			fold.Tag = FoldTagNotContent
 		}
 	}

@@ -55,7 +55,7 @@ fun checkIndexPayload(payload: WireBytes, registryVersion: ULong = 1uL, afterSto
         if (afterStop && registryVersion > 1uL) {
             reader.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
         } else {
-            contentCode(reader, lastFrameType(registryVersion), registryVersion)
+            contentCode(reader, lastIndexedFrameType(registryVersion), registryVersion)
         }
 
     reader.record(if (structural) 4 else 6)

@@ -153,6 +153,10 @@ data class ContentRead(
     val suppressFrames: Int = 0,
     val usage: ReadUsage = ReadUsage(),
     val admittedKeys: AdmittedKeys = AdmittedKeys(emptyList(), emptyList()),
+    /** The `string_index` frames of the read, in segment and frame order, each with the verdict of its comparison (P5 4.6). */
+    val stringIndexes: List<StringIndex> = emptyList(),
+    /** The inputs of this read, which a probe of its string indexes requires unchanged (P7 3.9b). */
+    val evidence: ReadEvidence? = null,
 ) {
     /** The input with every accepted parity repair applied. */
     val repairedCopy: ByteString? get() = wire.repairedCopy
@@ -172,6 +176,7 @@ class SegmentContent {
     val indexDigests: MutableMap<Int, ByteString?> = LinkedHashMap()
     var closingIndex: ClosingIndex? = null
     val opaqueReasons: MutableMap<Int, OpaqueReason> = LinkedHashMap()
+    val stringIndexes: MutableList<StringIndex> = ArrayList()
 }
 
 /** The segments `firstSegment` up to the commit, and the commit that ends the prefix of a graph state. */

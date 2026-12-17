@@ -75,11 +75,14 @@ type storage struct {
 	codec        uint64
 	encodedCodec []byte
 	check        []byte
+	// reference is true for a stored_reference, which names the ordinary position target.
+	reference bool
+	target    uint64
 }
 
-func decodeStorage(item []byte, newer bool) (storage, Reason) {
-	s, reason := storagePrefix(item, newer)
-	if reason == "" && s.tag > 2 {
+func decodeStorage(item []byte, newer, reference bool) (storage, Reason) {
+	s, reason := storagePrefix(item, newer, reference)
+	if reason == "" && s.tag > 2 && !s.reference {
 		reason = grammar(item)
 	}
 	return s, reason
@@ -88,7 +91,7 @@ func decodeStorage(item []byte, newer bool) (storage, Reason) {
 // storagePrefix judges the fixed fields of storage. Their longest valid
 // encoding fits within the bounded field prefix. An unrecognized storage tag
 // in a newer registry also requires checking the grammar of the full record.
-func storagePrefix(item []byte, newer bool) (storage, Reason) {
+func storagePrefix(item []byte, newer, reference bool) (storage, Reason) {
 	var s storage
 	h, reason := typedHead(item, 4)
 	if reason != "" {
@@ -104,10 +107,20 @@ func storagePrefix(item []byte, newer bool) (storage, Reason) {
 	}
 	s.tag = tag.value
 	switch {
-	case s.tag == 0 || (!newer && s.tag > 2):
+	case s.tag == 0 || (!newer && s.tag > 2 && !(s.tag == 3 && reference)):
 		return s, UnregisteredValue
 	case s.tag == 1 && h.value != 1, s.tag == 2 && h.value != 3:
 		return s, WrongLength
+	case s.tag == 3 && reference:
+		if h.value != 2 {
+			return s, WrongLength
+		}
+		target, reason := typedHead(next[tag.end:], 0)
+		if reason != "" {
+			return s, reason
+		}
+		s.reference, s.target = true, target.value
+		return s, ""
 	case s.tag != 2:
 		return s, ""
 	}
@@ -210,6 +223,16 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	}
 	decoded := f.storedPayload
 	switch {
+	case f.storage.reference:
+		target, found := s.referenced(f)
+		if found != nil {
+			f.inherited = found.State == Unchecked
+			return *found
+		}
+		decoded = target
+		if uint64(len(decoded)) != f.DecodedLength {
+			return Payload{State: Damaged, Reason: DecodedLength}
+		}
 	case f.storage.tag == 1:
 		if uint64(len(decoded)) != f.DecodedLength {
 			return Payload{State: Damaged, Reason: DecodedLength}
@@ -255,11 +278,53 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	return Payload{State: Verified, Decoded: decoded}
 }
 
+// ordinaryFrame is an ordinary frame of a registry 3 segment in delimiting order, the
+// lookup table of P1-40c. decoded is kept for a verified payload even when the read
+// releases decoded payloads.
+type ordinaryFrame struct {
+	frame   *Frame
+	decoded []byte
+}
+
+// noteOrdinary appends a delimited ordinary frame to the reference table.
+func (s *Segment) noteOrdinary(f *Frame, decoded []byte) {
+	s.ordinary = append(s.ordinary, ordinaryFrame{f, decoded})
+}
+
+// referenced looks up the target of a stored_reference among the ordinary frames
+// already delimited in this segment (P1-40c). It returns the verified decoded bytes of
+// the target, or the payload that the reference takes: damaged for any lookup
+// failure, unchecked with the target's reason for a refused target.
+func (s *Segment) referenced(f *frameFields) ([]byte, *Payload) {
+	damaged := &Payload{State: Damaged, Reason: ReferenceTarget}
+	if f.referenceTarget >= uint64(len(s.ordinary)) {
+		return nil, damaged
+	}
+	entry := s.ordinary[f.referenceTarget]
+	target := entry.frame
+	if target.Type != f.Type || target.reference || !envelopeSound(target) || target.Link != Linked && target.Link != Healed {
+		return nil, damaged
+	}
+	switch target.Payload.State {
+	case Unchecked:
+		return nil, &Payload{State: Unchecked, Reason: target.Payload.Reason, Count: target.Payload.Count}
+	case Verified:
+		return entry.decoded, nil
+	}
+	return nil, damaged
+}
+
+// envelopeSound reports whether the envelope decoded: a typed failure of the payload
+// grammar is a failure of the content, not of the envelope.
+func envelopeSound(f *Frame) bool {
+	return envelopeHolds(f) || f.PayloadFailure != nil && f.Malformed == f.PayloadFailure.Reason
+}
+
 // cborPayload reports whether the decoded payload of a frame type is a CBOR
 // root. Chunk, blob and external payloads are not.
 func cborPayload(frameType uint64) bool {
 	switch frameType {
-	case 1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15:
+	case 1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15, stringIndexType:
 		return true
 	}
 	return false

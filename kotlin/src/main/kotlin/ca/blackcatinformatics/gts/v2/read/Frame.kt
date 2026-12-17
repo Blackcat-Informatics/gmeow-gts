@@ -17,11 +17,26 @@ private const val LAST_FRAME_TYPE = LAST_FRAME_TYPE_V1
 /** The last frame type of registry version 2 (P8 3.1), which this reader implements. */
 internal const val READER_LAST_FRAME_TYPE = 18uL
 
+/** The `string_index` frame of registry version 3 (P2 9b, P5 4.6). */
+internal const val STRING_INDEX_FRAME = 25uL
+
+/** The last assigned frame type that an index or sparse frame head can name at registry version 3 (P2 9b). */
+private const val LAST_INDEXED_FRAME_TYPE = 26uL
+
+/** The tag of `stored_reference` in `storage_form` (P1 3.1a). */
+internal const val STORED_REFERENCE = 3uL
+
 internal fun lastFrameType(version: ULong): ULong = when {
-    version >= 3uL -> 24uL
+    version >= 3uL -> STRING_INDEX_FRAME
     version >= 2uL -> READER_LAST_FRAME_TYPE
     else -> LAST_FRAME_TYPE_V1
 }
+
+/** The highest assigned frame type in a P5 index frame head at a registry version. */
+internal fun lastIndexedFrameType(version: ULong): ULong = if (version >= 3uL) LAST_INDEXED_FRAME_TYPE else lastFrameType(version)
+
+/** Whether a frame type may refer to an earlier payload of its segment (P1-40a). */
+internal fun referenceEligible(frameType: ULong): Boolean = frameType in 1uL..11uL || frameType == PACK_TYPE
 
 internal fun requireSupportedFrame(type: ULong?, registry: ULong) {
     if (registry >= 3uL && type != null && type in 19uL..24uL && type != STRUCTURAL_INDEX) {
@@ -30,6 +45,7 @@ internal fun requireSupportedFrame(type: ULong?, registry: ULong) {
 }
 
 private const val CHUNK = 8uL
+private const val PACK_TYPE = 13uL
 private const val EXTERNAL = 12uL
 const val COMMIT: ULong = 14uL
 const val PARITY: ULong = 16uL
@@ -44,6 +60,9 @@ sealed interface Storage
 data class CompressedStorage(val codec: ULong, val check: ByteString) : Storage
 
 data class UnknownStorage(val tag: ULong, val encoded: ByteString) : Storage
+
+/** `stored_reference`: the payload of the ordinary frame `target` of the same segment (P1 3.1a). */
+data class ReferenceStorage(val target: ULong) : Storage
 
 data class Signature(val algorithm: ULong, val keyId: ByteString, val value: ByteString)
 
@@ -142,6 +161,18 @@ private val SHAPES = arrayOf("uu", "uu", "uu", "u", "u", "u", "d", "dm", "dumu",
 
 /** P1 section 3.2 checks the shape here and leaves values to the part that owns the type. */
 private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
+    if (frameType == STRING_INDEX_FRAME && known >= frameType) {
+        decoder.record(6)
+        decoder.uint()
+        decoder.option { decoder.uint() }
+        decoder.record(2)
+        val algorithm = decoder.uint()
+        decoder.byteView(if (algorithm == 1uL) DIGEST_SIZE else null)
+        decoder.uint()
+        decoder.uint()
+        decoder.uint()
+        return
+    }
     if (frameType < 1uL || frameType > known || frameType > STRUCTURAL_INDEX) {
         decoder.closedItem()
         return
@@ -202,11 +233,21 @@ private fun closeItems(decoder: Decoder, count: ULong) {
     }
 }
 
-fun decodeStorage(decoder: Decoder, newer: Boolean): Storage? {
+/**
+ * Decodes `storage_form`. `reference` is whether the reader holds the tag `stored_reference`; a reader that does not
+ * treats it as any tag above the registry (P1 2.7).
+ */
+fun decodeStorage(decoder: Decoder, newer: Boolean, reference: Boolean = false): Storage? {
     val start = decoder.offset
     val size = decoder.array()
     if (size == 0uL) throw FrameError(WireReason.WRONG_LENGTH, start)
-    val tag = registryCode(decoder, 2uL, newer)
+    val tagAt = decoder.offset
+    val tag = decoder.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
+    if (tag == STORED_REFERENCE && reference) {
+        if (size != 2uL) throw FrameError(WireReason.WRONG_LENGTH, start)
+        return ReferenceStorage(decoder.uint())
+    }
+    if (tag > 2uL && !newer) throw FrameError(WireReason.UNREGISTERED_VALUE, tagAt)
     if (tag > 2uL) {
         closeItems(decoder, size - 1uL)
         return UnknownStorage(tag, ByteString(decoder.data.slice(start, decoder.offset)))
@@ -301,11 +342,23 @@ fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong 
     val identityFields = data.slice(identityStart, decoder.offset)
 
     var mark = decoder.offset
-    val storage = decodeStorage(decoder, newer)
-    if (storage != null && (identity.frameType == PARITY || (storage is CompressedStorage && identity.decodedLength == 0uL))) {
+    val known = lastFrameType(reader)
+    val storage = decodeStorage(decoder, newer, reference = known >= STRING_INDEX_FRAME)
+    if (storage is ReferenceStorage && (registry < 3uL || !referenceEligible(identity.frameType) || identity.decodedLength == 0uL)) {
         throw FrameError(WireReason.FORBIDDEN_COMBINATION, mark)
     }
+    if (storage != null &&
+        (
+            identity.frameType == PARITY ||
+                (identity.frameType == STRING_INDEX_FRAME && known >= STRING_INDEX_FRAME) ||
+                (storage is CompressedStorage && identity.decodedLength == 0uL)
+            )
+    ) {
+        throw FrameError(WireReason.FORBIDDEN_COMBINATION, mark)
+    }
+    val payloadAt = decoder.offset
     val payload = decoder.byteView()
+    if (storage is ReferenceStorage && payload.size != 0L) throw FrameError(WireReason.FORBIDDEN_COMBINATION, payloadAt)
     val identifier = decoder.bytes(DIGEST_SIZE)
     mark = decoder.offset
     val signatures = decodeSignatures(decoder, newer)
@@ -341,12 +394,12 @@ fun frameFieldOffsets(data: WireBytes, offset: Long): List<Long> {
 }
 
 /** Reads the payload inputs independently of earlier envelope errors; the second value is the stored check when known. */
-fun readPayloadFields(data: WireBytes, starts: List<Long>, newer: Boolean): Pair<PayloadFields?, Boolean?> {
+fun readPayloadFields(data: WireBytes, starts: List<Long>, newer: Boolean, reference: Boolean = false): Pair<PayloadFields?, Boolean?> {
     val decoded = Decoder(data, starts[4], ::FrameError)
     val stored = Decoder(data, starts[6], ::FrameError)
     val storage =
         try {
-            decodeStorage(stored, newer)
+            decodeStorage(stored, newer, reference)
         } catch (_: FrameError) {
             return Pair(null, null)
         }

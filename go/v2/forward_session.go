@@ -406,7 +406,7 @@ func (r *ForwardReader) release(item Item, atLimit bool, batch *forwardBatch) er
 		if f.Type == parityType {
 			return fmt.Errorf("%w: forward parity checks at byte %d", errors.ErrUnsupported, item.Offset)
 		}
-		if frameTypeSince(f.Type) == 3 && !f.structural && f.Type != statePageType && f.Type != executableType && min(r.segmentRegistry(), r.segment.decisions.content.crypto.payloads.capacity.RegistryVersion) >= 3 {
+		if frameTypeSince(f.Type) == 3 && !f.structural && !f.stringIndex && f.Type != statePageType && f.Type != executableType && min(r.segmentRegistry(), r.segment.decisions.content.crypto.payloads.capacity.RegistryVersion) >= 3 {
 			return fmt.Errorf("%w: forward frame type %d at byte %d", errors.ErrUnsupported, f.Type, item.Offset)
 		}
 	}
@@ -534,6 +534,11 @@ func (r *ForwardReader) Point(end bool, h *ForwardHistory) (StreamPoint, error) 
 		return StreamPoint{}, err
 	}
 	projection.apply(&p, h)
+	if r.past != nil {
+		var digest Digest
+		r.past.Clone().Sum(digest[:0])
+		p.Result.strings = collectStringEvidence(r.segment.decisions.content.stores, p.Result.Capacity, nil, &digest)
+	}
 	if end && r.dispatch == FirstGeneration && r.legacy != nil {
 		legacy, err := r.legacy(r.ctx, r.at, nil)
 		if err != nil {

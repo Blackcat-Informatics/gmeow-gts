@@ -80,6 +80,12 @@ Use `committedFramesAt:` for the committed frame count. With registry 3
 declared by both segment and reader, whole reads check the type runs,
 graph directory, range root and pack members of a structural index.
 The Smalltalk engine has no forward or sparse read interface.
+A reader of registry 3 reads the `string_index` frame of P5 section 4.6 and the
+`stored_reference` payload storage of P1 section 3.1a. `GtsV2ContentRead>>stringIndexesAt:`
+gives the admitted indexes of a segment with the verdict of the comparison with their
+target unit. `selectStringIndexInSegment:target:literal:probeLimit:bytes:capacity:trusted:held:`
+runs the substring selection of P7 section 3.9b over the evidence of a whole read.
+`GtsV2UnitFilter class>>unitKeys:` generates the keys of P5-23e.
 
 Create a registry 3 writer with `GtsV2SegmentWriter structural`. Append
 ordinary content frames with `appendType:content:payload:`, send `commit`,

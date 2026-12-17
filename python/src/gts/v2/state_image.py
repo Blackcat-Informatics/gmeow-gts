@@ -18,6 +18,14 @@ class InvalidState(ValueError):
     """An invalid state field, record or image."""
 
 
+class InvalidContinuation(InvalidState):
+    """A definition that does not continue its admitted predecessor."""
+
+
+class InvalidMigration(InvalidState):
+    """A migration record that does not bind the admitted predecessor pins."""
+
+
 class UnsupportedState(ValueError):
     """An operation outside the supported view."""
 

@@ -132,6 +132,7 @@ from .sealed import (
 )
 from .sealed_members import FrameView, judge_member_indexes
 from .signatures import HeldKey, SignatureOutcome, SignatureVerifier
+from .string_index import StringIndex, StringIndexStore
 from .summary import Summary, SummaryStore
 from .terms import (
     BlankTerm,
@@ -147,6 +148,7 @@ from .terms import (
 
 _LAST_FRAME = 16
 _STRUCTURAL_FRAME = 21
+_STRING_INDEX_FRAME = 25
 # The frame types of registry version 2 that the sealed frames of P8 introduce.
 _KEYS_FRAME = 17
 _SEALED_FRAME = 18
@@ -347,6 +349,7 @@ class ContentRead:
     # The `(profile, checks)` pairs whose checks this read ran, by its access.
     profiles: tuple[tuple[int, int], ...] = ()
     summaries: tuple[Summary, ...] = ()
+    string_indexes: tuple[StringIndex, ...] = ()
     _summary_binding: _SummaryBinding | None = field(default=None, repr=False)
 
     def checks_run(self, profile: int) -> int:
@@ -427,6 +430,7 @@ class _SegmentContent:
     # The positions of the index frames that were checked (P5), in ascending order.
     checked: tuple[int, ...] = ()
     summaries: tuple[Summary, ...] = ()
+    string_indexes: tuple[StringIndex, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -603,7 +607,7 @@ def _blocks_state_prefix(frame: WireFrame, registry: int) -> bool:
         or frame.payload.state != "verified"
         or (
             not 1 <= frame.envelope.frame_type < _LAST_FRAME
-            and not (registry >= 3 and frame.frame_type in (22, 24))
+            and not (registry >= 3 and frame.frame_type in (22, 24, 25))
         )
     )
 
@@ -747,6 +751,7 @@ def _read_segment_content(
     index_digests: dict[int, bytes | None] = {}
     checked_indexes: dict[int, IndexPayload] = {}
     summaries = SummaryStore(ordinal) if registry >= 3 else None
+    string_indexes = StringIndexStore(ordinal) if registry >= 3 else None
     # P8-28: a segment that holds a `keys` or `sealed` frame has no `index` frame. The
     # header's `canonical` is then a finding at position 0; each index frame is a
     # malformed_value of forbidden_combination and is opaque with malformed.
@@ -818,6 +823,18 @@ def _read_segment_content(
                 after_frame(waiting)
                 waiting = None
             yield listed
+            if (
+                string_indexes is not None
+                and not listed.transparent
+                and listed.link.effective_identifier is not None
+            ):
+                string_indexes.observe(
+                    listed.frame_type,
+                    blob_frames[-1][1]
+                    if blob_frames and blob_frames[-1][0] == listed.position
+                    else None,
+                    listed.position >= doubt_at,
+                )
             if (
                 summaries is not None
                 and not listed.transparent
@@ -945,6 +962,42 @@ def _read_segment_content(
                                 ordinal, position, "index_claim_failed", claim_reason
                             )
                         )
+            continue
+        if kind == _STRING_INDEX_FRAME and reader_registry >= 3:
+            if string_indexes is None or decoded is None or stopped:
+                continue
+            assert isinstance(frame.envelope, Frame)
+            identifier = frame.link.effective_identifier
+            assert identifier is not None
+            try:
+                string_index = string_indexes.admit(
+                    position, identifier, frame.envelope.content, decoded
+                )
+            except (ContentError, UnknownContentCode) as error:
+                problem = judge(error)
+                if isinstance(problem, UnknownContentCode):
+                    findings.append(
+                        ContentFinding(
+                            ordinal,
+                            position,
+                            "unknown_enumeration_value",
+                            "unknown_frame_type",
+                        )
+                    )
+                    applies.setdefault(position, set()).add("unknown_frame_type")
+                else:
+                    _record_content_error(problem, ordinal, position, findings)
+                    applies.setdefault(position, set()).add("malformed")
+                if first_ineligible is None and not frame.transparent:
+                    first_ineligible = position
+            else:
+                opaque_positions.remove(position)
+                if string_index.status == "contradicted":
+                    findings.append(
+                        ContentFinding(
+                            ordinal, position, "index_claim_failed", "string_index"
+                        )
+                    )
             continue
         if kind == 15 or (kind == _STRUCTURAL_FRAME and registry >= 3):
             if sealed_segment:
@@ -1173,6 +1226,9 @@ def _read_segment_content(
         opaque_reasons,
         checked=tuple(sorted(checked_indexes)),
         summaries=tuple(summaries.summaries) if summaries is not None else (),
+        string_indexes=tuple(string_indexes.indexes)
+        if string_indexes is not None
+        else (),
     )
 
 
@@ -1971,7 +2027,7 @@ def _read_content_raising(
     if registry_version >= 3 and not isinstance(data, bytes):
         raise TypeError("registry version 3 requires immutable bytes")
     result = _fold_content(data, admitted, admitted.wire(data), arrival)
-    if result.summaries:
+    if result.summaries or result.string_indexes:
         assert admitted.verifier.offers is not None
         binding = _SummaryBinding(
             data,
@@ -3237,6 +3293,9 @@ def _fold_file(
     fold = graph.with_records(blobs, records, declarations, labelled)
     findings.extend(_rollset_findings(wire, definitive, fold, admitted))
     summaries = tuple(s for segment in segments.values() for s in segment.summaries)
+    string_indexes = tuple(
+        s for segment in segments.values() for s in segment.string_indexes
+    )
     result = ContentRead(
         wire,
         lineages,
@@ -3254,6 +3313,7 @@ def _fold_file(
         profiles=admitted.profiles_run,
         sealed_payloads=sealed_payloads,
         summaries=summaries,
+        string_indexes=string_indexes,
     )
     budget.boundary()
     return result

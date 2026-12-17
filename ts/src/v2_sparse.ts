@@ -46,6 +46,7 @@ import {
 } from "./v2_sparse_suppress.js";
 import { encodeCanonical } from "./browser_wire.js";
 import { writeCapacity, type Capacity } from "./v2_read_result.js";
+import { notImplemented } from "./v2_scope.js";
 import {
     BudgetExhausted,
     ReadCancelled,
@@ -1015,6 +1016,11 @@ function sparsePayload(
     ranges: Ranges,
     registry: bigint,
 ) {
+    if (frame.storage.kind === "reference") {
+        throw notImplemented(
+            "a stored_reference payload in a read by range (P1 section 3.1a)",
+        );
+    }
     if (storedMatches(frame.storage, [frame.storedPayload]) === false)
         throw new SparseStop("payload");
     if (frame.storage.kind === "compressed") ranges.charge(frame.decodedLength);

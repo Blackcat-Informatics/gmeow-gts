@@ -12,6 +12,8 @@ type forwardContent struct {
 	crypto *forwardCrypto
 	formed *formedBudget
 	fold   segmentFold
+	// stores are the string indexes of every segment of the stream, in order.
+	stores []*stringIndexStore
 }
 
 func (r *forwardContent) segment(ordinal int, item Item, opener Opener) {
@@ -30,6 +32,10 @@ func (r *forwardContent) segment(ordinal int, item Item, opener Opener) {
 		build:   &resultBuild{capacity: r.crypto.payloads.capacity, registry: reader, work: r.crypto.work},
 		segment: segment, ordinal: ordinal, docDoubt: math.MaxInt, stoppedAt: -1,
 		graph: newGraphContent(r.formed, opener.Registry),
+	}
+	if min(opener.Registry, reader) >= 3 {
+		r.fold.strings = &stringIndexStore{segment: ordinal}
+		r.stores = append(r.stores, r.fold.strings)
 	}
 }
 

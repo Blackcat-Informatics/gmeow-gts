@@ -36,6 +36,7 @@ const (
 	DecodeFailed         Reason = "decode_failed"
 	DecodedLength        Reason = "decoded_length"
 	PayloadDigest        Reason = "payload_digest"
+	ReferenceTarget      Reason = "reference_target"
 )
 
 // Grammar identifies the grammar that supplied the first item's generation.
@@ -102,6 +103,8 @@ type Segment struct {
 	Scanned             bool
 	FramingGap          *FramingGap
 	ResyncRefusal       *ResyncRefusal
+	// ordinary is the reference table of a registry 3 segment (P1-40c).
+	ordinary []ordinaryFrame
 }
 
 // FramingGap identifies the bytes between a framing failure and a recovered opener.
@@ -529,6 +532,9 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 // observePayload performs R6/R7 and retains ordinary signatures eligible for R20.
 func (f *frameFields) observePayload(s *Segment, budget *payloadBudget, retainPayload bool) {
 	f.Payload = budget.check(f, s)
+	if s.Opener.Registry >= 3 && budget.capacity.RegistryVersion >= 3 && !f.Transparent && f.EffectiveID != nil {
+		s.noteOrdinary(&f.Frame, f.Payload.Decoded)
+	}
 	if !retainPayload {
 		f.Payload.Decoded = nil
 	}
