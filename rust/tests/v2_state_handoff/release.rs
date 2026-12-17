@@ -46,20 +46,15 @@ pub(crate) struct Written {
     pub(crate) assets: Vec<(String, PinParts)>,
 }
 
-fn bytes(value: &[u8]) -> Value {
-    Value::Bytes(value.to_vec())
-}
-
-fn uint(value: u64) -> Value {
-    Value::from(value)
-}
-
 fn list(items: Vec<Value>) -> Value {
     Value::Array(items)
 }
 
 fn pin_record(pin: PinParts) -> Value {
-    list(vec![list(vec![uint(1), bytes(&pin.0)]), uint(pin.1)])
+    list(vec![
+        list(vec![Value::from(1), Value::Bytes(Vec::from(&pin.0))]),
+        Value::from(pin.1),
+    ])
 }
 
 /// The unit digest of a blob or value body.
@@ -82,25 +77,28 @@ pub(crate) fn definition_record(
     migration: Option<PinParts>,
 ) -> Vec<u8> {
     let protection = match key_id {
-        None => list(vec![Value::Text("clear".into()), list(vec![uint(1)])]),
+        None => list(vec![
+            Value::Text("clear".into()),
+            list(vec![Value::from(1)]),
+        ]),
         Some(id) => list(vec![
             Value::Text("private".into()),
-            list(vec![uint(2), bytes(&id)]),
+            list(vec![Value::from(2), Value::Bytes(Vec::from(&id))]),
         ]),
     };
     let migration = match migration {
-        None => list(vec![uint(1)]),
-        Some(pin) => list(vec![uint(2), pin_record(pin)]),
+        None => list(vec![Value::from(1)]),
+        Some(pin) => list(vec![Value::from(2), pin_record(pin)]),
     };
     wire::encode(&list(vec![
         Value::Text("gts2 state".into()),
-        uint(1),
-        bytes(&instance),
-        uint(epoch),
+        Value::from(1),
+        Value::Bytes(Vec::from(&instance)),
+        Value::from(epoch),
         pin_record(schema),
         pin_record(layout),
         pin_record(initial),
-        list(pages.iter().map(|&n| uint(n)).collect()),
+        list(pages.iter().map(|&n| Value::from(n)).collect()),
         protection,
         migration,
     ]))
@@ -180,7 +178,7 @@ struct Peaks {
 fn leaf(identifier: &[u8; 32]) -> [u8; 32] {
     blake3::derive_key(
         "gts2 range leaf",
-        &wire::encode(&list(vec![bytes(identifier)])),
+        &wire::encode(&list(vec![Value::Bytes(Vec::from(identifier))])),
     )
 }
 
@@ -202,7 +200,10 @@ impl Peaks {
             self.stack.pop();
             digest = blake3::derive_key(
                 "gts2 range node",
-                &wire::encode(&list(vec![bytes(&left), bytes(&digest)])),
+                &wire::encode(&list(vec![
+                    Value::Bytes(Vec::from(&left)),
+                    Value::Bytes(Vec::from(&digest)),
+                ])),
             );
             height += 1;
         }
@@ -211,10 +212,14 @@ impl Peaks {
     }
 
     fn root(&self) -> [u8; 32] {
-        let peaks = self.stack.iter().map(|(_, d)| bytes(d)).collect();
+        let peaks = self
+            .stack
+            .iter()
+            .map(|(_, d)| Value::Bytes(Vec::from(d)))
+            .collect();
         blake3::derive_key(
             "gts2 range root",
-            &wire::encode(&list(vec![uint(self.count), list(peaks)])),
+            &wire::encode(&list(vec![Value::from(self.count), list(peaks)])),
         )
     }
 }
@@ -238,13 +243,13 @@ impl Segment {
         registry: u64,
     ) -> Result<Self, String> {
         let header = wire::encode(&list(vec![
-            uint(1),
-            uint(2),
-            uint(registry),
-            uint(1),
-            list(vec![uint(1)]),
-            list(vec![uint(1)]),
-            list(vec![uint(1)]),
+            Value::from(1),
+            Value::from(2),
+            Value::from(registry),
+            Value::from(1),
+            list(vec![Value::from(1)]),
+            list(vec![Value::from(1)]),
+            list(vec![Value::from(1)]),
         ]));
         let opener = decode_header(&header, 0)
             .map_err(|error| format!("header: {error:?}"))?
@@ -270,12 +275,12 @@ impl Segment {
         sign: Signer<'_>,
     ) -> [u8; 32] {
         let fields = [
-            uint(kind),
+            Value::from(kind),
             Value::Bool(kind < 14 || kind == 18),
             Value::Bool(false),
             list(content),
-            uint(payload.len() as u64),
-            bytes(&blake3::derive_key("gts2 payload", payload)),
+            Value::from(payload.len() as u64),
+            Value::Bytes(Vec::from(&blake3::derive_key("gts2 payload", payload))),
         ];
         let mut joined = Vec::new();
         for field in &fields {
@@ -287,12 +292,12 @@ impl Segment {
         hasher.update(&joined);
         let identifier: [u8; 32] = *hasher.finalize().as_bytes();
         let signatures = sign.map_or_else(Vec::new, |f| vec![f(&identifier)]);
-        let mut frame = vec![uint(2)];
+        let mut frame = vec![Value::from(2)];
         frame.extend(fields);
         frame.extend([
-            list(vec![uint(1)]),
-            bytes(payload),
-            bytes(&identifier),
+            list(vec![Value::from(1)]),
+            Value::Bytes(Vec::from(payload)),
+            Value::Bytes(Vec::from(&identifier)),
             list(signatures),
         ]);
         self.data.extend(wire::encode(&list(frame)));
@@ -304,12 +309,12 @@ impl Segment {
 
     fn seal(&mut self, inner_type: u64, content: Vec<Value>, payload: &[u8]) -> Result<(), String> {
         let inner = list(vec![
-            uint(inner_type),
+            Value::from(inner_type),
             list(content),
-            uint(payload.len() as u64),
-            bytes(&blake3::derive_key("gts2 payload", payload)),
-            list(vec![uint(1)]),
-            bytes(payload),
+            Value::from(payload.len() as u64),
+            Value::Bytes(Vec::from(&blake3::derive_key("gts2 payload", payload))),
+            list(vec![Value::from(1)]),
+            Value::Bytes(Vec::from(payload)),
         ]);
         let plain = pad(wire::encode(&inner));
         let ad = associated_data(&self.opener, &self.key_id, &self.context, 0, self.ordinal);
@@ -320,7 +325,11 @@ impl Segment {
         let ordinal = self.ordinal;
         self.put(
             18,
-            vec![uint(0), uint(ordinal), bytes(&verifier)],
+            vec![
+                Value::from(0),
+                Value::from(ordinal),
+                Value::Bytes(Vec::from(&verifier)),
+            ],
             &sealed,
             None,
         );
@@ -362,12 +371,12 @@ pub(crate) fn write_release(
     let mut segment = Segment::new(segment_key_id, &segment_key, context, registry)?;
     segment.put(
         17,
-        vec![uint(1), uint(0)],
+        vec![Value::from(1), Value::from(0)],
         &wire::encode(&list(vec![
             list(vec![list(vec![
-                bytes(&segment_key_id),
-                uint(1),
-                bytes(&context),
+                Value::Bytes(Vec::from(&segment_key_id)),
+                Value::from(1),
+                Value::Bytes(Vec::from(&context)),
             ])]),
             list(vec![]),
         ])),
@@ -385,9 +394,9 @@ pub(crate) fn write_release(
         .iter()
         .map(|(d, b)| {
             list(vec![
-                uint(2),
-                list(vec![bytes(d), list(vec![uint(1)])]),
-                uint(b.len() as u64),
+                Value::from(2),
+                list(vec![Value::Bytes(Vec::from(d)), list(vec![Value::from(1)])]),
+                Value::from(b.len() as u64),
             ])
         })
         .collect();
@@ -398,8 +407,14 @@ pub(crate) fn write_release(
     let pack = segment.ordinal;
     segment.seal(
         PACK,
-        vec![uint(members.len() as u64), uint(joined.len() as u64)],
-        &wire::encode(&list(vec![list(directory), bytes(&joined)])),
+        vec![
+            Value::from(members.len() as u64),
+            Value::from(joined.len() as u64),
+        ],
+        &wire::encode(&list(vec![
+            list(directory),
+            Value::Bytes(Vec::from(&joined[..])),
+        ])),
     )?;
     let mut entries: Vec<([u8; 32], u64)> = members
         .iter()
@@ -409,11 +424,17 @@ pub(crate) fn write_release(
     entries.sort_unstable();
     let entry_values: Vec<Value> = entries
         .iter()
-        .map(|(d, i)| list(vec![bytes(d), uint(pack), uint(*i)]))
+        .map(|(d, i)| {
+            list(vec![
+                Value::Bytes(Vec::from(d)),
+                Value::from(pack),
+                Value::from(*i),
+            ])
+        })
         .collect();
     segment.seal(
         MEMBERS,
-        vec![uint(0), uint(entry_values.len() as u64)],
+        vec![Value::from(0), Value::from(entry_values.len() as u64)],
         &wire::encode(&list(entry_values)),
     )?;
     // Every IRI restarts its own front-coding group, so no name shares a prefix with another.
@@ -422,18 +443,21 @@ pub(crate) fn write_release(
         .map(|(n, _)| format!("{NAMESPACE}{n}").into_bytes())
         .collect();
     let block = list(vec![
-        uint(1),
-        list(names.iter().map(|_| uint(0)).collect()),
-        list(names.iter().map(|n| uint(n.len() as u64)).collect()),
-        bytes(&names.concat()),
+        Value::from(1),
+        list(names.iter().map(|_| Value::from(0)).collect()),
+        list(names.iter().map(|n| Value::from(n.len() as u64)).collect()),
+        Value::Bytes(Vec::from(&names.concat()[..])),
     ]);
     segment.seal(
         TERMS,
         vec![
-            uint(0),
-            list(vec![list(vec![uint(1), uint(names.len() as u64)])]),
-            uint(2),
-            uint(1),
+            Value::from(0),
+            list(vec![list(vec![
+                Value::from(1),
+                Value::from(names.len() as u64),
+            ])]),
+            Value::from(2),
+            Value::from(1),
         ],
         &wire::encode(&list(vec![list(vec![block]), list(vec![])])),
     )?;
@@ -442,17 +466,20 @@ pub(crate) fn write_release(
         .enumerate()
         .map(|(i, (_, body))| {
             list(vec![
-                list(vec![uint(1), uint(i as u64)]),
+                list(vec![Value::from(1), Value::from(i as u64)]),
                 list(vec![
-                    uint(1),
-                    list(vec![uint(1), bytes(&unit_digest(body))]),
+                    Value::from(1),
+                    list(vec![
+                        Value::from(1),
+                        Value::Bytes(Vec::from(&unit_digest(body))),
+                    ]),
                 ]),
             ])
         })
         .collect();
     segment.seal(
         BINDINGS,
-        vec![uint(bindings.len() as u64)],
+        vec![Value::from(bindings.len() as u64)],
         &wire::encode(&list(bindings)),
     )?;
     let opener = segment.opener;
@@ -460,19 +487,24 @@ pub(crate) fn write_release(
     let ordinal = segment.ordinal;
     let sign = |identifier: &[u8; 32]| {
         let subject = wire::encode(&list(vec![
-            uint(COMPOSITE),
-            bytes(&signer_key_id),
-            bytes(&opener),
-            bytes(identifier),
+            Value::from(COMPOSITE),
+            Value::Bytes(Vec::from(&signer_key_id)),
+            Value::Bytes(Vec::from(&opener)),
+            Value::Bytes(Vec::from(identifier)),
         ]));
         let message = blake3::derive_key("gts2 signature subject", &subject);
         list(vec![
-            uint(COMPOSITE),
-            bytes(&signer_key_id),
-            bytes(&signer.sign(&message)),
+            Value::from(COMPOSITE),
+            Value::Bytes(Vec::from(&signer_key_id)),
+            Value::Bytes(Vec::from(&signer.sign(&message)[..])),
         ])
     };
-    let release = segment.put(14, vec![uint(ordinal), bytes(&root)], &[], Some(&sign));
+    let release = segment.put(
+        14,
+        vec![Value::from(ordinal), Value::Bytes(Vec::from(&root))],
+        &[],
+        Some(&sign),
+    );
     Ok(Written {
         prefix: segment.data,
         release,

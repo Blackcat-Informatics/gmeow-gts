@@ -80,21 +80,21 @@ class StringIndexCorpusTest : ProfileReadCorpus() {
     private fun scan(data: ByteArray, literal: ByteArray): List<Int> =
         data.indices.filter { at -> at + literal.size <= data.size && literal.indices.all { data[at + it] == literal[it] } }
 
-    private fun claims(read: ContentRead): List<Triple<Int, String, String>> {
-        val rows = LinkedHashSet<Triple<Int, String, String>>()
+    private fun claims(read: ContentRead): List<kotlin.Triple<Int, String, String>> {
+        val rows = LinkedHashSet<kotlin.Triple<Int, String, String>>()
         for (finding in read.findings) {
             if (finding.code == "index_claim_failed" || finding.code == "malformed_value") {
-                rows.add(Triple(checkNotNull(finding.position), finding.code, checkNotNull(finding.reason)))
+                rows.add(kotlin.Triple(checkNotNull(finding.position), finding.code, checkNotNull(finding.reason)))
             }
         }
         val malformed = FINDING_CODES.getValue("malformed_value")
         val reasons = REASON_CODES.entries.associate { it.value to it.key }
         for (frame in read.wire.segments[0].frames) {
             for (record in frameFindings(read, 0, frame)) {
-                if (record.code == malformed) rows.add(Triple(checkNotNull(record.position), "malformed_value", reasons.getValue(checkNotNull(record.reason))))
+                if (record.code == malformed) rows.add(kotlin.Triple(checkNotNull(record.position), "malformed_value", reasons.getValue(checkNotNull(record.reason))))
             }
         }
-        return rows.sortedWith(compareBy<Triple<Int, String, String>> { it.first }.thenBy { it.second }.thenBy { it.third })
+        return rows.sortedWith(compareBy<kotlin.Triple<Int, String, String>> { it.first }.thenBy { it.second }.thenBy { it.third })
     }
 
     private fun checkItem(label: String, read: ContentRead, expected: JsonObject) {
@@ -183,7 +183,7 @@ class StringIndexCorpusTest : ProfileReadCorpus() {
                     assertEquals(items.jsonArray.map { it.jsonPrimitive.content.toInt() }, verified, label)
                 }
                 expected["findings_by_item"]?.let { rows ->
-                    val wanted = rows.jsonArray.map { row -> Triple(row.jsonArray[0].jsonPrimitive.content.toInt(), row.jsonArray[1].jsonPrimitive.content, row.jsonArray[2].jsonPrimitive.content) }
+                    val wanted = rows.jsonArray.map { row -> kotlin.Triple(row.jsonArray[0].jsonPrimitive.content.toInt(), row.jsonArray[1].jsonPrimitive.content, row.jsonArray[2].jsonPrimitive.content) }
                     assertEquals(wanted, claims(read), label)
                 }
                 checkPlans(label, data, evidence, expected, capacity, inputs)

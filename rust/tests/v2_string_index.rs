@@ -55,15 +55,14 @@ fn capacities(case: &Value) -> Vec<&Value> {
     }
 }
 
-fn identifier(hex: &Value) -> [u8; 32] {
-    bytes(hex.as_str().expect("a hex key identifier"))
-        .try_into()
-        .expect("a 32-byte key identifier")
-}
-
 /// The trusted keys and held keys that a case offers.
 fn keys(case: &Value) -> (Vec<[u8; 32]>, Vec<HeldKey>) {
     let read = &case["read"];
+    let identifier = |hex: &Value| -> [u8; 32] {
+        bytes(hex.as_str().expect("a hex key identifier"))
+            .try_into()
+            .expect("a 32-byte key identifier")
+    };
     let trusted = read["trusted_keys"]
         .as_array()
         .into_iter()

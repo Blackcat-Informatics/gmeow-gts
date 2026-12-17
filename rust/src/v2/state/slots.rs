@@ -233,14 +233,6 @@ fn nonce(material: &[u8; 76]) -> Result<Nonce> {
     Ok(Nonce::from(bytes))
 }
 
-fn bytes(value: &Value) -> Vec<u8> {
-    wire::encode(value)
-}
-
-fn uint(value: u64) -> Vec<u8> {
-    wire::encode(&Value::from(value))
-}
-
 /// The digest, protected payload and identifier of a prepared slot.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SlotParts {
@@ -303,15 +295,15 @@ impl Slot {
             Value::from(wide),
         ]);
         let mut prefix = vec![0x8b, 0x02, 0x17, 0xf4, 0xf5];
-        prefix.extend(bytes(&content));
-        prefix.extend(uint(wide));
+        prefix.extend(wire::encode(&content));
+        prefix.extend(wire::encode(&Value::from(wide)));
         prefix.extend([0x58, 0x20]);
-        let mut head = uint(wide);
+        let mut head = wire::encode(&Value::from(wide));
         head[0] |= 0x40;
         let mut middle = vec![0x81, 0x01];
         middle.extend(head);
         let aad = protection.map_or_else(Vec::new, |key| {
-            bytes(&Value::Array(vec![
+            wire::encode(&Value::Array(vec![
                 Value::Text("gts2 private page".to_owned()),
                 Value::Bytes(opener.to_vec()),
                 content.clone(),

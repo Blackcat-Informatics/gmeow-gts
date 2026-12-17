@@ -16,6 +16,12 @@
 
 #![cfg(unix)]
 
+#[expect(
+    dead_code,
+    reason = "the helpers are shared by several vector tests and this one uses a subset"
+)]
+mod common;
+
 #[path = "v2_state_handoff/release.rs"]
 mod release;
 
@@ -82,10 +88,7 @@ fn unhex<const N: usize>(text: &str) -> [u8; N] {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        write!(text, "{byte:02x}").expect("writing to a string");
-        text
-    })
+    common::hex(bytes)
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -678,15 +681,25 @@ fn clone_check(
 }
 
 /// Run one job on fresh copies. Return the engine result and the scenario facts.
+fn scenario(label: Option<&str>, doc: &Json) -> (Handoff, Vec<(&'static str, Json)>) {
+    scenario_in(label.unwrap_or("pair"), label, doc)
+}
+
+/// Runs the scenario in the scratch folder `folder`, so that tests that run in parallel never share
+/// an input file.
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario of the procedure reads top to bottom"
 )]
-fn scenario(label: Option<&str>, doc: &Json) -> (Handoff, Vec<(&'static str, Json)>) {
+fn scenario_in(
+    folder: &str,
+    label: Option<&str>,
+    doc: &Json,
+) -> (Handoff, Vec<(&'static str, Json)>) {
     let [old_case, new_case] = doc["cases"].as_array().expect("cases").as_slice() else {
         panic!("two cases")
     };
-    let directory = scratch().join(label.unwrap_or("pair"));
+    let directory = scratch().join(folder);
     fs::create_dir_all(&directory).expect("a scratch directory");
     for case in [old_case, new_case] {
         let name = case["input_file"].as_str().expect("an input file");
@@ -968,7 +981,7 @@ fn report(
 fn the_pair_charges_match_the_stated_subcounts() {
     let doc: Json =
         serde_json::from_slice(&fs::read(corpus().join(PAIR)).expect("the pair")).expect("JSON");
-    let (result, _) = scenario(None, &doc);
+    let (result, _) = scenario_in("charges", None, &doc);
     assert_eq!(result.selection_opens, (13280, 6));
     assert_eq!(result.candidate_opens, (1344, 4));
     assert_eq!(result.working_bytes_written, 0);
