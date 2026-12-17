@@ -172,6 +172,97 @@ fn scan_header_item(buf: &[u8], pos: usize, depth: usize, is_key: bool) -> Optio
     }
 }
 
+/// Check one `COSE_Signature` countersignature at `pos`: `[bstr, map, bstr]`.
+/// Returns the position after it.
+fn countersignature(buf: &[u8], pos: usize, depth: usize) -> Option<usize> {
+    let Some((4, _, 3, mut at)) = scan_head(buf, pos) else {
+        return None;
+    };
+    let mut majors = [0u8; 3];
+    for slot in &mut majors {
+        let (major, _, _, _) = scan_head(buf, at)?;
+        *slot = major;
+        at = scan_header_item(buf, at, depth + 1, false)?;
+    }
+    (majors == [2, 5, 2]).then_some(at)
+}
+
+/// Whether `pos` holds a nonempty array of countersignature structures.
+fn countersignature_list(buf: &[u8], pos: usize) -> bool {
+    let Some((4, _, count, mut at)) = scan_head(buf, pos) else {
+        return false;
+    };
+    if count == 0 {
+        return false;
+    }
+    for _ in 0..count {
+        let Some(next) = countersignature(buf, at, 3) else {
+            return false;
+        };
+        at = next;
+    }
+    true
+}
+
+/// Whether `pos` holds a nonempty array whose items are labels: an integer or a text string.
+fn labels_array(buf: &[u8], pos: usize) -> bool {
+    let Some((4, _, count, mut at)) = scan_head(buf, pos) else {
+        return false;
+    };
+    if count == 0 {
+        return false;
+    }
+    for _ in 0..count {
+        let Some((major, _, _, _)) = scan_head(buf, at) else {
+            return false;
+        };
+        if !matches!(major, 0 | 1 | 3) {
+            return false;
+        }
+        let Some(next) = scan_header_item(buf, at, 3, false) else {
+            return false;
+        };
+        at = next;
+    }
+    true
+}
+
+/// Whether the value at `pos` has the type that RFC 9052 §3.1 and S1 §9.2 give
+/// the registered header `label`. Labels without a stated type always pass.
+fn registered_value_typed(buf: &[u8], label: u64, pos: usize) -> bool {
+    let Some((major, _, _, _)) = scan_head(buf, pos) else {
+        return false;
+    };
+    match label {
+        2 => labels_array(buf, pos),
+        3 => matches!(major, 0 | 3),
+        4..=6 => major == 2,
+        7 => countersignature(buf, pos, 2).is_some() || countersignature_list(buf, pos),
+        _ => true,
+    }
+}
+
+/// Check the registered labels of the header map's `count` entries, starting at
+/// `at`, when each is at the top level of the map (S1 §9.2). A value of the wrong
+/// type makes the header malformed. Nested maps are not checked.
+fn registered_parameters_typed(protected: &[u8], count: u64, mut at: usize) -> bool {
+    for _ in 0..count {
+        let Some(key_end) = scan_header_item(protected, at, 2, true) else {
+            return false;
+        };
+        let Some(value_end) = scan_header_item(protected, key_end, 2, false) else {
+            return false;
+        };
+        if let Some((0, _, label, _)) = scan_head(protected, at) {
+            if !registered_value_typed(protected, label, key_end) {
+                return false;
+            }
+        }
+        at = value_end;
+    }
+    true
+}
+
 /// The `alg` (label 1) of a protected header (RFC 9052 §3.1).
 ///
 /// The protected header is a byte string whose content is deterministically
@@ -193,8 +284,11 @@ fn declared_algorithm(protected: &[u8]) -> Option<Algorithm> {
     {
         return None;
     }
-    // Valid by construction: find the entry whose key is the integer 1.
     let (_, _, count, mut at) = scan_head(protected, 0)?;
+    if !registered_parameters_typed(protected, count, at) {
+        return None;
+    }
+    // Valid by construction: find the entry whose key is the integer 1.
     for _ in 0..count {
         let key_end = scan_header_item(protected, at, 2, true)?;
         let value_end = scan_header_item(protected, key_end, 2, false)?;
@@ -223,6 +317,42 @@ fn declared_algorithm(protected: &[u8]) -> Option<Algorithm> {
     None
 }
 
+/// Whether a decoded value is a countersignature structure `[bstr, map, bstr]`.
+fn is_countersignature(value: &Value) -> bool {
+    matches!(
+        value.as_array().map(Vec::as_slice),
+        Some([Value::Bytes(_), Value::Map(_), Value::Bytes(_)])
+    )
+}
+
+/// Whether every registered label in a decoded unprotected header map keeps its
+/// type (S1 §9.2): label 2 is absent (protected map only), label 3 is a text
+/// string or an unsigned integer, labels 4, 5 and 6 are byte strings and label 7
+/// is a countersignature or a nonempty array of them.
+fn unprotected_parameters_typed(header: &[(Value, Value)]) -> bool {
+    header.iter().all(|(key, value)| {
+        let Value::Integer(label) = key else {
+            return true;
+        };
+        match i128::from(*label) {
+            2 => false,
+            3 => match value {
+                Value::Text(_) => true,
+                Value::Integer(n) => i128::from(*n) >= 0,
+                _ => false,
+            },
+            4..=6 => matches!(value, Value::Bytes(_)),
+            7 => {
+                is_countersignature(value)
+                    || value.as_array().is_some_and(|list| {
+                        !list.is_empty() && list.iter().all(is_countersignature)
+                    })
+            }
+            _ => true,
+        }
+    })
+}
+
 /// Parse a `COSE_Sign1`, or `None` if malformed: not a four-element array, a
 /// protected header that is not a bstr holding a map declaring an `alg`, a
 /// non-bstr signature, or no `kid` in the unprotected header.
@@ -240,6 +370,9 @@ fn parse(sig: &[u8]) -> Option<Sign1> {
     let algorithm = declared_algorithm(&protected)?;
     let unprotected = array[1].as_map()?;
     let signature = array[3].as_bytes()?.clone();
+    if !unprotected_parameters_typed(unprotected) {
+        return None;
+    }
     let kid_target = Integer::from(KID);
     let kid = unprotected.iter().find_map(|(k, v)| match (k, v) {
         (Value::Integer(i), Value::Bytes(b)) if *i == kid_target => {

@@ -237,7 +237,7 @@ test("browser stream fold honours the declared COSE algorithm (§9.2)", async ()
     const names = readdirSync(dir).filter(
         (n) => n.startsWith("sigalg-") && n.endsWith(".json"),
     );
-    assert.ok(names.length === 68, `expected the sigalg vectors, found ${names.length}`);
+    assert.ok(names.length === 98, `expected the sigalg vectors, found ${names.length}`);
     for (const name of names) {
         const vector = JSON.parse(readFileSync(join(dir, name), "utf-8"));
         const bytes = unhex(vector.gts);
@@ -251,9 +251,8 @@ test("browser stream fold honours the declared COSE algorithm (§9.2)", async ()
         assert.equal(keyed.signatures.length, 2, name);
         for (const sig of keyed.signatures) {
             assert.equal(sig.status, vector.status_with_key, name);
-            if (vector.reported_kid !== undefined) {
-                assert.equal(sig.kid, vector.reported_kid, name);
-            }
+            assert.notEqual(vector.reported_kid, undefined, name);
+            assert.equal(sig.kid || null, vector.reported_kid, name);
         }
         const unkeyed = await readStream(chunkedStream(bytes, 13), {
             allowSegments: false,
@@ -261,9 +260,8 @@ test("browser stream fold honours the declared COSE algorithm (§9.2)", async ()
         });
         for (const sig of unkeyed.signatures) {
             assert.equal(sig.status, vector.status_without_key, name);
-            if (vector.reported_kid !== undefined) {
-                assert.equal(sig.kid, vector.reported_kid, name);
-            }
+            assert.notEqual(vector.reported_kid, undefined, name);
+            assert.equal(sig.kid || null, vector.reported_kid, name);
         }
     }
 });
