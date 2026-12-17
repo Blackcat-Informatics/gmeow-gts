@@ -13,7 +13,10 @@ import { sha512 } from "@noble/hashes/sha2.js";
 import { gcm } from "@noble/ciphers/aes.js";
 
 import { encode, decodeFirst } from "./wire.js";
-import { declaredAlgorithm } from "./cose_header.js";
+import {
+    declaredAlgorithm,
+    unprotectedParametersTyped,
+} from "./cose_header.js";
 import type { Signature } from "./model.js";
 
 // Enable @noble's synchronous sign/verify (it needs a sync SHA-512).
@@ -81,8 +84,7 @@ export function parse(sig: Uint8Array): {
         if (!prot || !signature || !(unprotected instanceof Map)) return null;
         const algorithm = declaredAlgorithm(prot);
         if (algorithm === null) return null;
-        // Label 2 (crit) is allowed in the protected map only (S1 §9.2).
-        if (unprotected.has(2)) return null;
+        if (!unprotectedParametersTyped(unprotected)) return null;
         const kidVal = asBytes(unprotected.get(KID));
         if (!kidVal) return null;
         return {

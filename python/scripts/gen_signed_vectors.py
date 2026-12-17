@@ -691,31 +691,58 @@ for _name, _text, _header, _ok in _REGISTERED_CASES:
     )
 
 
-# The same rules at the unprotected map: the key identifier must be a byte
-# string, and label 2 is allowed in the protected map only.
-for _name, _text, _unprotected, _ok in (
+# The same rules at the unprotected map: every registered label keeps its type,
+# and label 2 is allowed in the protected map only. Each case carries a valid
+# kid beside the single offending parameter.
+def _unprotected_case(
+    text: str, unprotected: dict[int, object]
+) -> tuple[str, _CoseBuilder, str, str, bool]:
+    def build(sk: Ed25519PrivateKey, kid: str, fid: bytes) -> bytes:
+        return _ed25519_cose(sk, _protected({_ALG: _ALG_EDDSA}), kid, fid, unprotected)
+
+    return (
+        "Header parameter: " + text + ": malformed.",
+        build,
+        "invalid",
+        "invalid",
+        False,
+    )
+
+
+_UNPROTECTED_CASES: tuple[tuple[str, str, dict[int, object]], ...] = (
     (
         "unprotected-kid-text",
         "unprotected kid is a text string",
         {_KID: "test-kid"},
-        False,
     ),
     (
         "unprotected-label-2",
         "label 2 appears in the unprotected map",
         {_KID: b"test-kid", 2: [1]},
-        False,
     ),
-):
-    _ALG_CASES["sigalg-" + _name] = (
-        "Header parameter: " + _text + (": accepted." if _ok else ": malformed."),
-        lambda sk, kid, fid, _u=_unprotected: _ed25519_cose(
-            sk, _protected({_ALG: _ALG_EDDSA}), kid, fid, _u
-        ),
-        "valid" if _ok else "invalid",
-        "unverified" if _ok else "invalid",
-        _ok,
-    )
+    (
+        "unprotected-label-3-array",
+        "label 3 (content type) is an array in the unprotected map",
+        {_KID: b"test-kid", 3: [1]},
+    ),
+    (
+        "unprotected-label-5-text",
+        "label 5 (IV) is a text string in the unprotected map",
+        {_KID: b"test-kid", 5: "iv"},
+    ),
+    (
+        "unprotected-label-6-int",
+        "label 6 (Partial IV) is an integer in the unprotected map",
+        {_KID: b"test-kid", 6: 1},
+    ),
+    (
+        "unprotected-label-7-empty-array",
+        "label 7 is an empty array in the unprotected map",
+        {_KID: b"test-kid", 7: []},
+    ),
+)
+for _name, _text, _unprotected in _UNPROTECTED_CASES:
+    _ALG_CASES["sigalg-" + _name] = _unprotected_case(_text, _unprotected)
 
 
 def _alg_file(sk: Ed25519PrivateKey, kid: str, build: _CoseBuilder) -> bytes:

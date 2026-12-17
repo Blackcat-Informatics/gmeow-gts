@@ -312,6 +312,55 @@ func declaredAlgorithm(protected []byte) (algorithm interface{}, ok bool) {
 	return nil, false
 }
 
+// decodedCountersignature reports whether v is a decoded [bstr, map, bstr].
+func decodedCountersignature(v interface{}) bool {
+	arr, ok := v.([]interface{})
+	if !ok || len(arr) != 3 {
+		return false
+	}
+	_, first := arr[0].([]byte)
+	_, second := arr[1].(map[interface{}]interface{})
+	_, third := arr[2].([]byte)
+	return first && second && third
+}
+
+// unprotectedValueTyped reports whether the decoded unprotected parameter
+// value has the type its registered label requires (S1 §9.2): label 3 is a
+// text string or an unsigned integer, labels 4, 5 and 6 are byte strings and
+// label 7 is a countersignature or a nonempty array of them.
+func unprotectedValueTyped(label int64, v interface{}) bool {
+	switch label {
+	case 3:
+		switch n := v.(type) {
+		case string, uint64:
+			return true
+		case int64:
+			return n >= 0
+		case int:
+			return n >= 0
+		}
+		return false
+	case kidLabel, 5, 6:
+		_, ok := v.([]byte)
+		return ok
+	case 7:
+		if decodedCountersignature(v) {
+			return true
+		}
+		list, ok := v.([]interface{})
+		if !ok || len(list) == 0 {
+			return false
+		}
+		for _, entry := range list {
+			if !decodedCountersignature(entry) {
+				return false
+			}
+		}
+		return true
+	}
+	return true
+}
+
 // Parse extracts (kid, algorithm, protected, signature) from a COSE_Sign1,
 // ok=false if malformed: not a four-element array, a protected header that is
 // not a bstr holding a map that declares an alg, a non-bstr signature, or no
@@ -359,6 +408,9 @@ func Parse(sig []byte) (kid string, algorithm interface{}, protected, signature 
 		// Label 2 (crit) is allowed in the protected map only (S1 §9.2); it
 		// invalidates the header whatever order the map is walked in.
 		if key == 2 {
+			return "", nil, nil, nil, false
+		}
+		if !unprotectedValueTyped(key, v) {
 			return "", nil, nil, nil, false
 		}
 		if key == kidLabel {

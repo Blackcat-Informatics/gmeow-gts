@@ -112,7 +112,11 @@ function scanItem(
 }
 
 /** The countersignature `[bstr, map, bstr]` at `pos`: the position after it, or null. */
-function countersignature(buf: Uint8Array, pos: number, depth: number): number | null {
+function countersignature(
+    buf: Uint8Array,
+    pos: number,
+    depth: number,
+): number | null {
     const head = scanHead(buf, pos);
     if (head === null || head.major !== 4 || head.arg !== 3n) return null;
     let at = head.next;
@@ -148,7 +152,10 @@ function labelsArray(buf: Uint8Array, pos: number): boolean {
     let at = head.next;
     for (let i = 0n; i < head.arg; i++) {
         const item = scanHead(buf, at);
-        if (item === null || (item.major !== 0 && item.major !== 1 && item.major !== 3)) {
+        if (
+            item === null ||
+            (item.major !== 0 && item.major !== 1 && item.major !== 3)
+        ) {
             return false;
         }
         const after = scanItem(buf, at, 3, false);
@@ -159,7 +166,11 @@ function labelsArray(buf: Uint8Array, pos: number): boolean {
 }
 
 /** Whether the value at `pos` has the type that the registered header `label` requires (S1 §9.2). */
-function registeredValueTyped(buf: Uint8Array, label: bigint, pos: number): boolean {
+function registeredValueTyped(
+    buf: Uint8Array,
+    label: bigint,
+    pos: number,
+): boolean {
     const head = scanHead(buf, pos);
     if (head === null) return false;
     switch (label) {
@@ -172,7 +183,10 @@ function registeredValueTyped(buf: Uint8Array, label: bigint, pos: number): bool
         case 6n:
             return head.major === 2;
         case 7n:
-            return countersignature(buf, pos, 2) !== null || countersignatureList(buf, pos);
+            return (
+                countersignature(buf, pos, 2) !== null ||
+                countersignatureList(buf, pos)
+            );
         default:
             return true;
     }
@@ -182,7 +196,11 @@ function registeredValueTyped(buf: Uint8Array, label: bigint, pos: number): bool
  * Check the registered labels of the header map's `count` entries, starting at
  * `start`, at the top level of the map only (S1 §9.2). Nested maps are not checked.
  */
-function registeredParametersTyped(prot: Uint8Array, count: bigint, start: number): boolean {
+function registeredParametersTyped(
+    prot: Uint8Array,
+    count: bigint,
+    start: number,
+): boolean {
     let at = start;
     for (let i = 0n; i < count; i++) {
         const keyEnd = scanItem(prot, at, 2, true);
@@ -190,7 +208,11 @@ function registeredParametersTyped(prot: Uint8Array, count: bigint, start: numbe
         const valueEnd = scanItem(prot, keyEnd, 2, false);
         if (valueEnd === null) return false;
         const key = scanHead(prot, at);
-        if (key !== null && key.major === 0 && !registeredValueTyped(prot, key.arg, keyEnd)) {
+        if (
+            key !== null &&
+            key.major === 0 &&
+            !registeredValueTyped(prot, key.arg, keyEnd)
+        ) {
             return false;
         }
         at = valueEnd;
@@ -249,4 +271,50 @@ export function declaredAlgorithm(
     } catch {
         return null;
     }
+}
+
+function isBytes(value: unknown): boolean {
+    return value instanceof Uint8Array;
+}
+
+function isCountersignature(value: unknown): boolean {
+    return (
+        Array.isArray(value) &&
+        value.length === 3 &&
+        isBytes(value[0]) &&
+        value[1] instanceof Map &&
+        isBytes(value[2])
+    );
+}
+
+/**
+ * Whether a decoded unprotected header map keeps the registered parameter types
+ * (S1 §9.2): label 2 is absent (protected map only), label 3 is a text string
+ * or an unsigned integer, labels 4, 5 and 6 are byte strings and label 7 is a
+ * countersignature structure or a nonempty array of them.
+ */
+export function unprotectedParametersTyped(
+    header: Map<unknown, unknown>,
+): boolean {
+    if (header.has(2)) return false;
+    if (header.has(3)) {
+        const contentType = header.get(3);
+        const unsigned =
+            (typeof contentType === "number" &&
+                Number.isInteger(contentType) &&
+                contentType >= 0) ||
+            (typeof contentType === "bigint" && contentType >= 0n);
+        if (typeof contentType !== "string" && !unsigned) return false;
+    }
+    for (const label of [4, 5, 6]) {
+        if (header.has(label) && !isBytes(header.get(label))) return false;
+    }
+    if (!header.has(7)) return true;
+    const counter = header.get(7);
+    return (
+        isCountersignature(counter) ||
+        (Array.isArray(counter) &&
+            counter.length > 0 &&
+            counter.every(isCountersignature))
+    );
 }

@@ -307,6 +307,39 @@ GtsCose class >> eddsaAlgorithm [
 	^ -8
 ]
 
+{ #category : #private }
+GtsCose class >> isCountersignature: value [
+	"Whether a decoded value is a countersignature structure [bstr, map, bstr]."
+
+	^ value isArray and: [ value size = 3 and: [
+		((value at: 1) isKindOf: ByteArray) and: [
+			(value at: 2) isDictionary and: [ (value at: 3) isKindOf: ByteArray ] ] ] ]
+]
+
+{ #category : #private }
+GtsCose class >> unprotectedParametersTyped: header [
+	"Whether a decoded unprotected header map keeps the registered parameter types
+	(S1 section 9.2): label 2 is absent (protected map only), label 3 is a text
+	string or an unsigned integer, labels 4, 5 and 6 are byte strings and label 7
+	is a countersignature or a nonempty array of them."
+
+	| value |
+	(header includesKey: 2) ifTrue: [ ^ false ].
+	value := header at: 3 ifAbsent: [ nil ].
+	(header includesKey: 3) ifTrue: [
+		((value isString and: [ (value isKindOf: ByteArray) not ])
+			or: [ value isInteger and: [ value >= 0 ] ])
+			ifFalse: [ ^ false ] ].
+	#(4 5 6) do: [ :label |
+		(header includesKey: label) ifTrue: [
+			((header at: label) isKindOf: ByteArray) ifFalse: [ ^ false ] ] ].
+	(header includesKey: 7) ifFalse: [ ^ true ].
+	value := header at: 7.
+	^ (self isCountersignature: value) or: [
+		value isArray and: [ value notEmpty and: [
+			value allSatisfy: [ :entry | self isCountersignature: entry ] ] ] ]
+]
+
 { #category : #sign1 }
 GtsCose class >> parseSign1: coseBytes [
 	"Answer kid, alg, protected and signature. alg is the declared COSE algorithm
@@ -323,8 +356,8 @@ GtsCose class >> parseSign1: coseBytes [
 	((arr at: 4) isKindOf: ByteArray) ifFalse: [ GtsCryptoError signal: 'malformed COSE_Sign1' ].
 	unprotected := arr at: 2.
 	unprotected isDictionary ifFalse: [ GtsCryptoError signal: 'malformed COSE_Sign1' ].
-	"Label 2 (crit) is allowed in the protected map only (S1 §9.2)."
-	(unprotected includesKey: 2) ifTrue: [ GtsCryptoError signal: 'malformed COSE_Sign1' ].
+	(self unprotectedParametersTyped: unprotected)
+		ifFalse: [ GtsCryptoError signal: 'malformed COSE_Sign1' ].
 	kid := unprotected at: 4 ifAbsent: [ GtsCryptoError signal: 'malformed COSE_Sign1' ].
 	^ Dictionary newFromPairs: {
 		'kid'. kid utf8Decoded.

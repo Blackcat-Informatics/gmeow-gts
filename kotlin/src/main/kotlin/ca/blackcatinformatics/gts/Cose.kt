@@ -101,8 +101,32 @@ fun parseSign1(cose: ByteArray): Sign1Parts? {
     val algorithm = declaredAlgorithm(protected) ?: return null
     val unprotected = body.value[1] as? CborMap ?: return null
     val signature = body.value[3].asBytes() ?: return null
+    if (!unprotectedParametersTyped(unprotected)) return null
     val kid = unprotected.getIntKey(COSE_KID_LABEL)?.asBytes()?.decodeToString() ?: return null
     return Sign1Parts(kid, algorithm, protected, signature)
+}
+
+private fun isCountersignature(value: CborValue?): Boolean =
+    value is CborArray &&
+        value.value.size == 3 &&
+        value.value[0] is CborBytes &&
+        value.value[1] is CborMap &&
+        value.value[2] is CborBytes
+
+/**
+ * Whether a decoded unprotected header map keeps the registered parameter types (S1 §9.2): label 2 is absent
+ * (protected map only), label 3 is a text string or an unsigned integer, labels 4, 5 and 6 are byte strings and
+ * label 7 is a countersignature structure or a nonempty array of them.
+ */
+private fun unprotectedParametersTyped(header: CborMap): Boolean {
+    if (header.getIntKey(2) != null) return false
+    header.getIntKey(3)?.let { if (it !is CborText && it !is CborUInt) return false }
+    for (label in longArrayOf(COSE_KID_LABEL, 5, 6)) {
+        header.getIntKey(label)?.let { if (it !is CborBytes) return false }
+    }
+    val counter = header.getIntKey(7) ?: return true
+    return isCountersignature(counter) ||
+        (counter is CborArray && counter.value.isNotEmpty() && counter.value.all { isCountersignature(it) })
 }
 
 private const val MAX_HEADER_DEPTH = 8

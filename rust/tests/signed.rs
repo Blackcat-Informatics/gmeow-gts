@@ -160,11 +160,10 @@ fn signature_algorithm_dispatch_vectors() {
         let kid = json["kid"].as_str().unwrap();
         let data = unhex(json["gts"].as_str().unwrap());
         let vk = VerifyingKey::from_bytes(&pub32).unwrap();
-        // An explicit null means the engine reports no kid; absence is a vector defect.
         let reported = match &json["reported_kid"] {
             serde_json::Value::Null => None,
             serde_json::Value::String(kid) => Some(kid.as_str()),
-            other => panic!("{name}: reported_kid must be a string or null, got {other}"),
+            other => panic!("{name}: reported_kid {other} is neither a kid nor null (no kid)"),
         };
 
         let mut g = read(&data, false, None);
@@ -205,5 +204,5 @@ fn signature_algorithm_dispatch_vectors() {
         }
         count += 1;
     }
-    assert_eq!(count, 93, "expected the sigalg vectors");
+    assert_eq!(count, 97, "expected the sigalg vectors");
 }

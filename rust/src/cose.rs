@@ -317,6 +317,42 @@ fn declared_algorithm(protected: &[u8]) -> Option<Algorithm> {
     None
 }
 
+/// Whether a decoded value is a countersignature structure `[bstr, map, bstr]`.
+fn is_countersignature(value: &Value) -> bool {
+    matches!(
+        value.as_array().map(Vec::as_slice),
+        Some([Value::Bytes(_), Value::Map(_), Value::Bytes(_)])
+    )
+}
+
+/// Whether every registered label in a decoded unprotected header map keeps its
+/// type (S1 §9.2): label 2 is absent (protected map only), label 3 is a text
+/// string or an unsigned integer, labels 4, 5 and 6 are byte strings and label 7
+/// is a countersignature or a nonempty array of them.
+fn unprotected_parameters_typed(header: &[(Value, Value)]) -> bool {
+    header.iter().all(|(key, value)| {
+        let Value::Integer(label) = key else {
+            return true;
+        };
+        match i128::from(*label) {
+            2 => false,
+            3 => match value {
+                Value::Text(_) => true,
+                Value::Integer(n) => i128::from(*n) >= 0,
+                _ => false,
+            },
+            4..=6 => matches!(value, Value::Bytes(_)),
+            7 => {
+                is_countersignature(value)
+                    || value.as_array().is_some_and(|list| {
+                        !list.is_empty() && list.iter().all(is_countersignature)
+                    })
+            }
+            _ => true,
+        }
+    })
+}
+
 /// Parse a `COSE_Sign1`, or `None` if malformed: not a four-element array, a
 /// protected header that is not a bstr holding a map declaring an `alg`, a
 /// non-bstr signature, or no `kid` in the unprotected header.
@@ -334,12 +370,7 @@ fn parse(sig: &[u8]) -> Option<Sign1> {
     let algorithm = declared_algorithm(&protected)?;
     let unprotected = array[1].as_map()?;
     let signature = array[3].as_bytes()?.clone();
-    // Label 2 (crit) is allowed in the protected map only (S1 §9.2).
-    let crit_label = Integer::from(2);
-    if unprotected
-        .iter()
-        .any(|(k, _)| matches!(k, Value::Integer(i) if *i == crit_label))
-    {
+    if !unprotected_parameters_typed(unprotected) {
         return None;
     }
     let kid_target = Integer::from(KID);
