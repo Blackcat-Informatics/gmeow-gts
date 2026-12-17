@@ -25,7 +25,7 @@ from gts.v2.read_result import (
     _admit_declaration,
     encode_read_result,
 )
-from gts.v2.rows import QuadRow
+from gts.v2.rows import QuadRow, decode_rows, encode_rows
 from gts.v2.sealed import SealingInput, SegmentKey
 from gts.v2.signatures import HeldKey, key_identifier, signature_message
 from gts.v2.typed_file import file_result
@@ -151,10 +151,12 @@ def project(case, result):
     def asset(node):
         ref = binding(node)
         name = (ref.algorithm, ref.digest)
+        if name not in blobs:
+            raise LookupError("required bytes unavailable")
         raw = blobs[name]
         assert typed(node, NS + "algorithm", 2) == name[0] == 1
-        assert typed(node, NS + "digest", 5) == ref.digest
-        assert typed(node, NS + "length", 2) == len(raw)
+        assert typed(node, NS + "digest", 5) == ref.digest, "digest mismatch"
+        assert typed(node, NS + "length", 2) == len(raw), "length mismatch"
         assert blake3(raw, derive_key_context="gts2 unit").digest() == ref.digest
         staged[name] = raw
         return text(node, "media"), raw, [[1, ref.digest.hex()], len(raw)]
@@ -172,9 +174,11 @@ def project(case, result):
         root = Iri(NS + "root-" + site)
         assert text(mount, "origin") == site
         assert one(mount, NS + "root") == root
-        assert one(mount, NS + "entry") == Iri(NS + site + "/" + start)
+        assert one(mount, NS + "entry") == Iri(NS + site + "/" + start), (
+            "invalid entry point"
+        )
         assert text(mount, "request") == role
-        assert one(mount, NS + "client") == Iri(NS + client)
+        assert one(mount, NS + "client") == Iri(NS + client), "client mismatch"
         assert asset(Iri(NS + client))[:2] == (
             "application/octet-stream",
             clients[client],
@@ -193,7 +197,7 @@ def project(case, result):
             outputs[role, url] = raw
             routes.append([role, url, node.text, media, pin])
     assert sum(map(len, staged.values())) <= 128
-    assert routes == case["routes"]
+    assert routes == case["routes"], "route mismatch"
     return outputs
 
 
@@ -217,28 +221,75 @@ def test_isolated_site_update():
     )
 
 
-def hide_editor_client(case):
-    """Extend the authenticated prefix with a signed suppression of client U."""
+def signed_candidate(case, change):
+    """Rebuild one release with a single change and an independent test signer."""
     data = (ROOT / case["input_file"]).read_bytes()
     opener = decode_header(data)
     acc = RangeAccumulator(opener.identifier)
+    head = opener.identifier
+    prefix = bytearray(data[: opener.next_offset])
     at = opener.next_offset
-    bindings = []
+    changed = False
     while at < len(data):
         frame = decode_frame(data, at, registry_version=3)
-        if frame.frame_type == 6:
-            bindings.extend(cbor2.loads(frame.stored_payload))
-        if frame.frame_type == 14:
+        kind = frame.frame_type
+        if kind == 14:
             break
-        head = frame.identifier
+        content = cbor2.loads(frame.content)
+        payload = bytes(frame.stored_payload)
+        if kind == 6 and change in ("missing", "hidden"):
+            bindings = cbor2.loads(payload)
+            unit = blake3(b"browser-edit", derive_key_context="gts2 unit").digest()
+            clients = [b for b in bindings if b[1] == [1, [1, unit]]]
+            if clients:
+                (client,) = clients
+                if change == "missing":
+                    bindings.remove(client)
+                    content = [len(bindings)]
+                    payload = cbor2.dumps(bindings)
+                changed = True
+        if (
+            kind == 9
+            and change == "external"
+            and payload == bytes.fromhex("0061736d0100000000020166")
+        ):
+            kind, content, payload = 12, [[1, content[0]], len(payload), [1]], b""
+            changed = True
+        if kind == 2 and isinstance(change, tuple):
+            # The public dictionary of this fixture assigns one ID per term.
+            pool = read(case).fold.terms
+            subject, predicate, source, field = (
+                pool.lookup(Iri(NS + name)) for name in change
+            )
+            rows = list(decode_rows(2, frame.content, payload, registry_version=3).rows)
+            (original,) = (
+                r for r in rows if (r.subject, r.predicate) == (subject, predicate)
+            )
+            (replacement,) = (
+                r.object for r in rows if (r.subject, r.predicate) == (source, field)
+            )
+            assert replacement != original.object
+            rows[rows.index(original)] = QuadRow(subject, predicate, replacement)
+            kind, content, payload = encode_rows(rows)
+            changed = True
+        if payload != frame.stored_payload:
+            encoded = encode_plain_frame(head, kind, content, payload)
+            head = decode_frame(encoded, registry_version=3).identifier
+        else:
+            # Preserve sealed ciphertext, ordinal and identity fields exactly.
+            envelope = cbor2.loads(data[at : frame.next_offset])
+            head = frame.computed_identifier(head)
+            envelope[-2] = head
+            encoded = cbor2.dumps(envelope)
+        prefix.extend(encoded)
         acc.append(head)
         at = frame.next_offset
-    assert frame.identifier.hex() == case["commit"]
-    unit = blake3(b"browser-edit", derive_key_context="gts2 unit").digest()
-    (client,) = (b for b in bindings if b[1] == [1, [1, unit]])
-    suppression = encode_plain_frame(head, 7, [1], cbor2.dumps([[8, client]]))
-    head = decode_frame(suppression, registry_version=3).identifier
-    acc.append(head)
+    assert changed and frame.identifier.hex() == case["commit"]
+    if change == "hidden":
+        suppression = encode_plain_frame(head, 7, [1], cbor2.dumps([[8, client]]))
+        prefix.extend(suppression)
+        head = decode_frame(suppression, registry_version=3).identifier
+        acc.append(head)
     root = acc.root()
     commit = encode_plain_frame(head, 14, [root.count - 1, root.digest], b"")
     identifier = decode_frame(commit, registry_version=3).identifier
@@ -251,19 +302,57 @@ def hide_editor_client(case):
         b"CompositeAlgorithmSignatures2025" + context + b"\0" + sha512(subject).digest()
     )
     signatures = [[2, signer, ml.sign(message, context) + ed.sign(message)]]
-    raw = data[:at] + suppression + commit[:-1] + cbor2.dumps(signatures)
+    raw = bytes(prefix) + commit[:-1] + cbor2.dumps(signatures)
     changed = dict(
         case, length=len(raw), sha256=sha256(raw).hexdigest(), commit=identifier.hex()
     )
     return changed, raw, public
 
 
-def test_suppressed_client_blocks_the_entire_update():
+@pytest.mark.parametrize(
+    ("change", "error", "reason"),
+    [
+        ("hidden", PermissionError, "inaccessible binding"),
+        ("missing", LookupError, "missing binding"),
+        ("external", LookupError, "required bytes unavailable"),
+        (
+            ("mount/edit", "entry", "mount/edit", "root"),
+            AssertionError,
+            "invalid entry point",
+        ),
+        (
+            ("mount/edit", "entry", "mount/b", "entry"),
+            AssertionError,
+            "invalid entry point",
+        ),
+        (
+            ("mount/edit", "client", "mount/admin", "client"),
+            AssertionError,
+            "client mismatch",
+        ),
+        (
+            ("edit/edit.wasm", "digest", "admin/admin.wasm", "digest"),
+            AssertionError,
+            "digest mismatch",
+        ),
+        (
+            ("edit/edit.wasm", "length", "a/index.html", "length"),
+            AssertionError,
+            "length mismatch",
+        ),
+        (
+            ("edit/edit.wasm", "media", "a/index.html", "media"),
+            AssertionError,
+            "route mismatch",
+        ),
+    ],
+)
+def test_invalid_candidate_blocks_the_entire_update(change, error, reason):
     active = project(CASES[0], read(CASES[0]))
-    changed, raw, public = hide_editor_client(CASES[1])
+    changed, raw, public = signed_candidate(CASES[1], change)
     result = read(changed, candidate=(raw, public))
     assert not result.findings
-    with pytest.raises(PermissionError, match="inaccessible binding"):
+    with pytest.raises(error, match=reason):
         active = project(changed, result)
     assert active["editor", "https://edit.example/edit.wasm"].endswith(b"e")
 
