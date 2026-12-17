@@ -152,7 +152,7 @@ function parseSign1(cose: Uint8Array): ParsedSign1 | null {
         if (!prot || !signature || !(unprotected instanceof Map)) return null;
         const algorithm = declaredAlgorithm(prot);
         if (algorithm === null) return null;
-        if (!unprotectedParametersTyped(unprotected)) return null;
+        if (!unprotectedParametersTyped(unprotected, cose)) return null;
         const kidVal = asBytes(unprotected.get(KID));
         if (!kidVal) return null;
         return {

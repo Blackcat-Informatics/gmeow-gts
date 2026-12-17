@@ -295,6 +295,7 @@ function isCountersignature(value: unknown): boolean {
  */
 export function unprotectedParametersTyped(
     header: Map<unknown, unknown>,
+    cose: Uint8Array,
 ): boolean {
     if (header.has(2)) return false;
     if (header.has(3)) {
@@ -305,6 +306,9 @@ export function unprotectedParametersTyped(
                 contentType >= 0) ||
             (typeof contentType === "bigint" && contentType >= 0n);
         if (typeof contentType !== "string" && !unsigned) return false;
+        // A decoder turns the float 0.0 into the number 0; the encoded item
+        // type is what the label rule judges.
+        if (labelThreeIsFloat(cose)) return false;
     }
     for (const label of [4, 5, 6]) {
         if (header.has(label) && !isBytes(header.get(label))) return false;
@@ -317,4 +321,125 @@ export function unprotectedParametersTyped(
             counter.length > 0 &&
             counter.every(isCountersignature))
     );
+}
+
+/** One item's end offset, tolerating any well-formed encoding; null if truncated or nested past 64 levels. */
+function skipLenient(
+    buf: Uint8Array,
+    pos: number,
+    depth: number,
+): number | null {
+    if (depth > 64) return null;
+    const children = childrenLenient(buf, pos, depth);
+    return children === null ? null : children[children.length - 1];
+}
+
+/**
+ * The start offsets of an item's children followed by the item's end offset.
+ * A scalar has no children. Accepts indefinite lengths and non-shortest heads:
+ * the unprotected map has no deterministic-encoding requirement (S1 §9.2).
+ */
+function childrenLenient(
+    buf: Uint8Array,
+    pos: number,
+    depth: number,
+): number[] | null {
+    if (pos >= buf.length) return null;
+    const major = buf[pos] >> 5;
+    const info = buf[pos] & 0x1f;
+    let at = pos + 1;
+    let arg = BigInt(info);
+    if (info >= 24 && info <= 27) {
+        const width = 1 << (info - 24);
+        if (buf.length - at < width) return null;
+        arg = 0n;
+        for (let i = 0; i < width; i++) arg = (arg << 8n) | BigInt(buf[at + i]);
+        at += width;
+    } else if (info > 27 && !(info === 31 && major >= 2 && major <= 5)) {
+        return null;
+    }
+    const indefinite = info === 31;
+    if (major === 0 || major === 1 || major === 7) {
+        return indefinite ? null : [at];
+    }
+    if (major === 6) {
+        const inner = skipLenient(buf, at, depth + 1);
+        return inner === null ? null : [at, inner];
+    }
+    if (major === 2 || major === 3) {
+        if (!indefinite) {
+            if (arg > BigInt(buf.length - at)) return null;
+            return [at + Number(arg)];
+        }
+        for (;;) {
+            if (at >= buf.length) return null;
+            if (buf[at] === 0xff) return [at + 1];
+            const chunk = skipLenient(buf, at, depth + 1);
+            if (chunk === null) return null;
+            at = chunk;
+        }
+    }
+    const starts: number[] = [];
+    const total = major === 5 ? 2n : 1n;
+    if (!indefinite) {
+        if (arg * total > BigInt(buf.length - at)) return null;
+        for (let i = 0n; i < arg * total; i++) {
+            starts.push(at);
+            const end = skipLenient(buf, at, depth + 1);
+            if (end === null) return null;
+            at = end;
+        }
+        starts.push(at);
+        return starts;
+    }
+    for (;;) {
+        if (at >= buf.length) return null;
+        if (buf[at] === 0xff) {
+            starts.push(at + 1);
+            return starts;
+        }
+        starts.push(at);
+        const end = skipLenient(buf, at, depth + 1);
+        if (end === null) return null;
+        at = end;
+    }
+}
+
+/** Skip tag heads; the offset of the first non-tag item. */
+function peelTags(buf: Uint8Array, pos: number): number | null {
+    let at = pos;
+    while (at < buf.length && buf[at] >> 5 === 6) {
+        const kids = childrenLenient(buf, at, 0);
+        if (kids === null) return null;
+        at = kids[0];
+    }
+    return at < buf.length ? at : null;
+}
+
+/** Whether the unprotected map of a COSE_Sign1 encodes label 3 as a float (the last such entry wins). */
+function labelThreeIsFloat(cose: Uint8Array): boolean {
+    const body = peelTags(cose, 0);
+    if (body === null) return false;
+    const items = childrenLenient(cose, body, 0);
+    if (items === null || items.length < 3) return false;
+    const entries = childrenLenient(cose, items[1], 0);
+    if (entries === null) return false;
+    let value: number | null = null;
+    for (let i = 0; i + 1 < entries.length - 1; i += 2) {
+        const key = peelTags(cose, entries[i]);
+        if (key === null || cose[key] >> 5 !== 0) continue;
+        const head = childrenLenient(cose, key, 0);
+        if (head === null) continue;
+        const width = cose[key] & 0x1f;
+        let label = BigInt(width);
+        if (width >= 24 && width <= 27) {
+            label = 0n;
+            for (let j = key + 1; j < head[0]; j++)
+                label = (label << 8n) | BigInt(cose[j]);
+        }
+        if (label === 3n) value = entries[i + 1];
+    }
+    if (value === null) return false;
+    const item = peelTags(cose, value);
+    return item !== null && cose[item] >> 5 === 7;
 }

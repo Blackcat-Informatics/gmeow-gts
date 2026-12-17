@@ -726,6 +726,11 @@ _UNPROTECTED_CASES: tuple[tuple[str, str, dict[int, object]], ...] = (
         {_KID: b"test-kid", 3: [1]},
     ),
     (
+        "unprotected-label-3-float",
+        "label 3 (content type) is the float 0.0 in the unprotected map",
+        {_KID: b"test-kid", 3: 0.0},
+    ),
+    (
         "unprotected-label-5-text",
         "label 5 (IV) is a text string in the unprotected map",
         {_KID: b"test-kid", 5: "iv"},
