@@ -50,3 +50,9 @@ test("an unsigned integer label 3 behind the same deep value is still accepted",
     assert.equal(new TextDecoder().decode(parsed.signature), "");
     assert.equal(parsed.kid, "test-kid");
 });
+
+test("a tag-2 bignum label 3 is rejected: it is not an untagged unsigned integer", () => {
+    // c2 (tag 2) 49 (bstr, 9 bytes) 01 00..00: the bignum 2^64 as tagged bytes.
+    const bignum = [0xc2, 0x49, 0x01, 0, 0, 0, 0, 0, 0, 0, 0];
+    assert.equal(parse(sign1(0, bignum)), null);
+});

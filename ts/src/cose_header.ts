@@ -308,9 +308,10 @@ export function unprotectedParametersTyped(
                 contentType >= 0) ||
             (typeof contentType === "bigint" && contentType >= 0n);
         if (typeof contentType !== "string" && !unsigned) return false;
-        // A decoder turns the float 0.0 into the number 0; the encoded item
-        // type is what the label rule judges.
-        if (labelThreeIsFloat(cose) !== false) return false;
+        // The encoded item type is what the label rule judges: a decoder turns a float
+        // 0.0 into the number 0, and a tag-2 bignum into a bigint. Only an untagged
+        // text string or unsigned integer is accepted.
+        if (labelThreeTyped(cose) !== true) return false;
     }
     for (const label of [4, 5, 6]) {
         if (header.has(label) && !isBytes(header.get(label))) return false;
@@ -419,11 +420,12 @@ function peelTags(buf: Uint8Array, pos: number): number | null {
 }
 
 /**
- * Whether the unprotected map of a COSE_Sign1 encodes label 3 as a float (the last such entry wins).
- * Returns null when the scan cannot classify the map or the label-3 entry (malformed or too deep);
- * the caller rejects the header then, so a scan failure never reads as "not a float".
+ * Whether the last label-3 entry of the unprotected map of a COSE_Sign1 is an untagged CBOR
+ * text string (major 3) or unsigned integer (major 0), judged on the encoded item. Returns
+ * null when the scan cannot classify the map or the entry (malformed or too deep); the caller
+ * rejects the header then, so a scan failure never reads as a valid type.
  */
-function labelThreeIsFloat(cose: Uint8Array): boolean | null {
+function labelThreeTyped(cose: Uint8Array): boolean | null {
     const body = peelTags(cose, 0);
     if (body === null) return null;
     const items = childrenLenient(cose, body, 0);
@@ -446,8 +448,8 @@ function labelThreeIsFloat(cose: Uint8Array): boolean | null {
         }
         if (label === 3n) value = entries[i + 1];
     }
-    if (value === null) return false;
-    const item = peelTags(cose, value);
-    if (item === null) return null;
-    return cose[item] >> 5 === 7;
+    if (value === null) return true;
+    if (value >= cose.length) return null;
+    const major = cose[value] >> 5;
+    return major === 0 || major === 3;
 }
