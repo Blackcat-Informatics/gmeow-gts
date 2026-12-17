@@ -29,6 +29,7 @@ bindings:
     - gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_checks_the_wire_prefix_and_leaves_the_directory_unverified
     - gmeow_gts::test_crate::v2_wire_reader::covering_a_frame_without_a_type_rejects_the_type_runs
     - gmeow_gts::test_crate::v2_wire_reader::a_directory_claim_over_a_damaged_covered_frame_is_unverified
+    - gmeow_gts::test_crate::v2_string_index::a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment
     - gmeow_gts::v2::index::tests::a_frame_type_of_a_later_version_is_forbidden_by_both_checkers
     - gmeow_gts::v2::index::tests::the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges
     - gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run
@@ -47,6 +48,9 @@ A caller that holds the bytes of a file needs to know which format generation wr
 
 **Dispatch by generation.** The reader decides the generation from the typed generation field of the opening item. A first-generation file and a header of an unsupported generation each give a dispatch result and no segments, with no read stop, so the caller can refuse the file by name instead of misreading it.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::dispatches_by_the_typed_generation_field -->
+
+**Stored reference.** A frame stored as a reference takes the payload of an earlier ordinary frame of its segment: the target has the same frame type, carries its own payload and is linked or healed. A target that is missing, of another type, itself a reference or unlinked leaves the payload of the referring frame damaged, and a target payload that is unchecked leaves it unchecked for the same reason.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_string_index::a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment -->
 
 ## Usage
 
@@ -112,6 +116,7 @@ The tests check dispatch, framing stops, nesting refusals and registry boundarie
 | `gmeow_gts::test_crate::v2_index_writer::a_structural_index_that_covers_an_earlier_closing_index_verifies` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_index_writer::a_version_1_writer_refuses_a_structural_index` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_index_writer::closing_indexes_of_a_version_3_segment_match_the_published_frames` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_string_index::a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_directory_claim_over_a_damaged_covered_frame_is_unverified` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_unknown_below_registry_version_3` | test | [Constraints](#constraints) |

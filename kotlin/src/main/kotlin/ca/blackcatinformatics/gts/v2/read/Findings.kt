@@ -167,6 +167,9 @@ val REASON_CODES: Map<String, Int> =
         "failed_openings" to 96,
         "aead" to 97,
         "commitment" to 98,
+        // The reasons of registry version 3 that a payload reference and a string index give (P1 3.1a, P5 4.6).
+        "reference_target" to 103,
+        "string_index" to 104,
     )
 
 /**
@@ -369,7 +372,7 @@ fun findingRecord(finding: ContentFinding, read: ContentRead? = null): FindingRe
 // A refused labelling is produced by OWN FOLD (R15) for the list of a segment and by LABELLING (R18) for the file's list.
 private fun ownFoldStep(finding: ContentFinding): Int? = if (finding.code == "labelling_refused" && finding.segment != null) 15 else null
 
-private val PAYLOAD_DAMAGE = setOf("decode_failed", "decoded_length", "payload_digest")
+private val PAYLOAD_DAMAGE = setOf("decode_failed", "decoded_length", "payload_digest", "reference_target")
 
 // The payload checks that a size limit refuses; each is an `exceeds_capacity` reason.
 private val PAYLOAD_SIZE = setOf("stored_size", "decoded_size", "total_decoded")

@@ -19,7 +19,7 @@ GtsV2CommitChecks class >> openedBy: identifier checkingIndexes: indexes [
 
 { #category : #testing }
 GtsV2CommitChecks class >> needsDecoded: event [
-	^ event isIndex or: [ #(1 2 3 4 5 6 7 8 9 10 11 12 13) includes: event frameType ]
+	^ event isIndex or: [ (event frame notNil and: [ event frame isStringIndex ]) or: [ #(1 2 3 4 5 6 7 8 9 10 11 12 13) includes: event frameType ] ]
 ]
 
 { #category : #testing }

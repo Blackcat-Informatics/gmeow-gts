@@ -174,6 +174,9 @@ data class WireLimits(
 private fun scopeBudget(opener: Opener, marks: MarkLimits?): PayloadBudget? =
     if (marks != null && scopeMarked(opener)) PayloadBudget(marks.storedBytesPerFrame, marks.decodedBytesPerFrame, marks.decodedBytesPerRead) else null
 
+/** An ordinary frame delimited so far: the lookup table of P1 3.1a, with the link state it had when it was read. */
+private class OrdinaryFrame(val frame: WireFrame, val direct: Boolean, val linkState: LinkState)
+
 private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBudget, marks: MarkLimits?, private val reader: ULong) {
     val scope: PayloadBudget? = scopeBudget(opener, marks)
     var head: ByteString? = null
@@ -182,6 +185,7 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
     val parity: ParityScanner?
     val items = ArrayList<Span>()
     val frames = ArrayList<WireFrame>()
+    val ordinary = ArrayList<OrdinaryFrame>()
     val refusals = ArrayList<ResyncRefusal>()
     val parityRefusals = ArrayList<ParityRefusal>()
     var pending: Pair<WireFrame, FrameLink>? = null
@@ -533,7 +537,7 @@ private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: P
             try {
                 decodeFrameAt(data, offset, segment.registryVersion, readerRegistry)
             } catch (error: FrameError) {
-                val check = budget.prepareInvalidEnvelope(data, starts, newer, segment.scope)
+                val check = budget.prepareInvalidEnvelope(data, starts, newer, segment.scope, known >= STRING_INDEX_FRAME)
                 val frameType =
                     try {
                         Decoder(data, starts[0], ::FrameError).uint()
@@ -542,11 +546,44 @@ private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: P
                     }
                 val frame = WireFrame(segment.items.size, frameType, fields.transparent, error, link, unchecked, detached,
                     isIndex(frameType, minOf(readerRegistry, segment.registryVersion)))
-                return Pair(checked(frame, check), withoutWitness)
+                return Pair(checked(frame, check).also { remember(segment, it, false) }, withoutWitness)
             }
+        val storage = decoded.storage
+        val target = if (storage is ReferenceStorage) referenceTarget(segment, storage.target, decoded.frameType) else null
         val frame = WireFrame(segment.items.size, decoded.frameType, fields.transparent, decoded, link, unchecked, detached,
             isIndex(decoded.frameType, minOf(readerRegistry, segment.registryVersion)))
-        return Pair(checked(frame, budget.prepare(decoded, segment.scope)), withoutWitness)
+        return Pair(checked(frame, budget.prepare(decoded, segment.scope, target)).also { remember(segment, it, storage !is ReferenceStorage) }, withoutWitness)
+    }
+
+    /** Records an ordinary frame as a target that a later `stored_reference` of the segment may name (P1-40c). */
+    private fun remember(segment: OpenSegment, frame: WireFrame, direct: Boolean) {
+        if (!frame.transparent && frame.link.effectiveIdentifier != null) segment.ordinary.add(OrdinaryFrame(frame, direct, frame.link.state))
+    }
+
+    /**
+     * Looks up the target of a `stored_reference` among the ordinary frames delimited before the referring frame
+     * (P1-40c). The target must be a direct frame of the same type whose link holds or is healed.
+     */
+    private fun referenceTarget(segment: OpenSegment, target: ULong, frameType: ULong): () -> ReferenceTarget {
+        val delimited = segment.ordinary.size
+        return {
+            if (target >= delimited.toULong()) {
+                ReferenceTarget.Damaged
+            } else {
+                val entry = segment.ordinary[target.toInt()]
+                if (entry.frame.frameType != frameType || !entry.direct || entry.linkState == LinkState.BROKEN) {
+                    ReferenceTarget.Damaged
+                } else {
+                    entry.frame.finishPayload()
+                    val payload = entry.frame.payload
+                    when {
+                        payload.state == PayloadState.UNCHECKED -> ReferenceTarget.Unchecked(payload.reason, payload.count, payload.codec)
+                        payload.state == PayloadState.DAMAGED || payload.decoded == null -> ReferenceTarget.Damaged
+                        else -> ReferenceTarget.Verified(checkNotNull(payload.decoded))
+                    }
+                }
+            }
+        }
     }
 
     private val unchecked = PayloadCheck(PayloadState.UNCHECKED, null)

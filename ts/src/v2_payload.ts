@@ -61,13 +61,24 @@ export type PayloadDamage =
     | "decode_failed"
     | "decoded_length"
     | "payload_digest"
-    | "malformed_fields";
+    | "malformed_fields"
+    | "reference_target";
 
 /** The outcome of a payload check. */
 export type PayloadState =
     | { kind: "verified"; decoded: Uint8Array }
     | { kind: "damaged"; damage: PayloadDamage }
     | { kind: "unchecked"; refusal: PayloadRefusal };
+
+/**
+ * The result of the lookup of the target of a `stored_reference` (P1 section 3.1a): the decoded
+ * bytes of a verified target, the refusal of an unchecked one that the referring frame repeats,
+ * or damage.
+ */
+export type ReferenceTarget =
+    | { kind: "verified"; decoded: Uint8Array }
+    | { kind: "unchecked"; refusal: PayloadRefusal }
+    | { kind: "damaged" };
 
 /** The payload check of one frame: the stored-check outcome, and the payload outcome. */
 export interface PayloadCheck {
@@ -141,6 +152,7 @@ export function checkPayload(
     frame: PayloadFields,
     readerVersion: bigint,
     registryVersion: bigint,
+    target?: ReferenceTarget,
 ): PayloadState {
     const stored = frame.storedPayload;
     const length = frame.decodedLength;
@@ -161,6 +173,17 @@ export function checkPayload(
             return { kind: "damaged", damage: "decode_failed" };
         }
         decoded = output;
+    } else if (storage.kind === "reference") {
+        if (target === undefined || target.kind === "damaged") {
+            return { kind: "damaged", damage: "reference_target" };
+        }
+        if (target.kind === "unchecked") {
+            return { kind: "unchecked", refusal: target.refusal };
+        }
+        decoded = target.decoded;
+        if (BigInt(decoded.length) !== length) {
+            return { kind: "damaged", damage: "decoded_length" };
+        }
     } else {
         return { kind: "unchecked", refusal: { kind: "unknown_codec" } };
     }
@@ -277,11 +300,17 @@ export class PayloadBudget {
         frame: PayloadFields,
         storedMatches: boolean | undefined,
         registryVersion: bigint = REGISTRY_VERSION,
+        target?: ReferenceTarget,
     ): PayloadCheck {
         const refusal = this.admit(frame);
         const state =
             refusal === undefined
-                ? checkPayload(frame, this.readerVersion, registryVersion)
+                ? checkPayload(
+                      frame,
+                      this.readerVersion,
+                      registryVersion,
+                      target,
+                  )
                 : { kind: "unchecked" as const, refusal };
         return { storedMatches, state };
     }

@@ -31,6 +31,7 @@ GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refuse
 	grammar := self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; reader: reader; yourself.
 	type = 1 ifTrue: [ ^ grammar terms ].
 	(#(15 21) includes: type) ifTrue: [ ^ grammar indexStructural: type = 21 ].
+	type = 25 ifTrue: [ ^ grammar stringIndex ].
 	^ grammar entries
 ]
 
@@ -204,6 +205,24 @@ GtsV2PayloadGrammar >> entries [
 		cursor requireArray: 2.
 		cursor readDigest.
 		cursor readHead: 0 ].
+	cursor requireEnd
+]
+
+{ #category : #walking }
+GtsV2PayloadGrammar >> stringIndex [
+	"The payload of a string_index (P5-23d): seed, segment length, segment count and the fingerprints. No count is trusted for an allocation: the fingerprints are skipped."
+	| length count size |
+	cursor requireArray: 4.
+	cursor readHead: 0.
+	length := cursor readHead: 0.
+	((length between: 4 and: 262144) and: [ (length bitAnd: length - 1) = 0 ])
+		ifFalse: [ GtsV2EnvelopeError signal: 'out_of_range' ].
+	count := cursor readHead: 0.
+	(count >= 1 and: [ count <= (4294967295 // length - 2) ])
+		ifFalse: [ GtsV2EnvelopeError signal: 'out_of_range' ].
+	size := cursor readHead: 2.
+	size = (2 * (count + 2) * length) ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	cursor skip: size.
 	cursor requireEnd
 ]
 

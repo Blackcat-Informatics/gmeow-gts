@@ -37,6 +37,7 @@ from .resync import DecodedResync, decode_resync
 from .rows import DecodedRows, Row, remap_row
 from .sealed import SealingInput
 from .signatures import HeldKey
+from .string_index import probe_string_index
 from .summary import excludes
 from .terms import FormedBudget, FormedCapacityError
 
@@ -1335,3 +1336,110 @@ def select_summary(
                         return [True, *match, [2, signature.key_id]]
         return [False, *match, [1]]
     return full
+
+
+def _string_index_target(
+    target: object,
+) -> tuple[int, int | None, tuple[int, bytes], int]:
+    """Return a P7 §3.9b target tuple as `(position, member, name, length)`."""
+    match target:
+        case [
+            int(position),
+            [1] | [2, int()] as option,
+            [int(algorithm), bytes(digest)],
+            int(length),
+        ] if position >= 0 and length >= 0 and (len(option) == 1 or option[1] >= 0):
+            member = option[1] if len(option) == 2 else None
+            return position, member, (algorithm, digest), length
+    raise ValueError("invalid string index target tuple")
+
+
+def select_string_index(
+    data: bytes,
+    read: ContentRead | None,
+    segment: int,
+    target: list[object],
+    literal: bytes,
+    probe_limit: int,
+    *,
+    capacity: ContentCapacity = _SUMMARY_CAPACITY,
+    registry_version: int = 3,
+    trusted_keys: Iterable[bytes] = (),
+    held_keys: Iterable[HeldKey] = (),
+    sealing_input: SealingInput | None = None,
+    credits: tuple[int, int] | None = None,
+    first_and_second: bool = True,
+    holds_reference_encoder: bool = False,
+) -> list[object]:
+    """Probe one occurrence with retained whole or forward evidence (P7 §3.9b).
+
+    Supply the immutable bytes, the current read inputs, the segment ordinal, the
+    target `[target_position, member, [algorithm, digest], length]` with `member`
+    as the P2 option `[1]` or `[2, index]`, the literal and the probe limit. The
+    sealing input stands for the authorized audience. Return
+    `[decision, target, index_id, signer]` with `decision` one of `exclude`,
+    `possible` and `unknown` and both identifiers as P2 options. No target body
+    is read, no signature is checked and no key outside the evidence is used.
+    Raise `ValueError` for a target that is not a well-formed tuple.
+    """
+    position, member, name, length = _string_index_target(target)
+    absent: list[object] = [1]
+    unknown: list[object] = ["unknown", target, absent, absent]
+    if (
+        not isinstance(read, ContentRead)
+        or not isinstance(data, bytes)
+        or not isinstance(literal, bytes)
+        or read._summary_binding is None
+        or read.wire.reader_registry != registry_version
+        or type(segment) is not int
+        or segment < 0
+    ):
+        return unknown
+    binding = read._summary_binding
+    if credits is None:
+        credits = (capacity.labelling_units, capacity.cryptographic_units)
+    if (
+        data != binding.data
+        or capacity != binding.capacity
+        or credits != binding.credits
+        or first_and_second != binding.first_and_second
+        or holds_reference_encoder != binding.holds_reference_encoder
+        or not _same_offers(trusted_keys, binding.offers[0])
+        or not _same_offers(held_keys, binding.offers[1])
+        or _sealing_binding(sealing_input) != binding.sealing
+    ):
+        return unknown
+    for index in read.string_indexes:
+        if (
+            index.segment != segment
+            or index.content.target_position != position
+            or index.content.member != member
+        ):
+            continue
+        if (index.content.name, index.content.length) != (name, length):
+            return unknown
+        signer = next(
+            (
+                signature.key_id
+                for _, results in read.authentication[segment].signatures
+                for signature in results
+                if signature.authenticated
+                and signature.coverage_first == 0
+                and signature.coverage_end > index.ordinary
+            ),
+            None,
+        )
+        decision, reported = probe_string_index(
+            index,
+            literal,
+            probe_limit,
+            literal_limit=capacity.decoded_bytes_per_frame,
+            signer=signer,
+        )
+        return [
+            decision,
+            target,
+            [2, index.identifier] if reported else absent,
+            [2, signer] if decision == "exclude" and signer is not None else absent,
+        ]
+    return unknown

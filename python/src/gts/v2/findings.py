@@ -180,6 +180,8 @@ REASON_CODES = {
     "nesting_depth": 100,
     "summary_range": 101,
     "summary_membership": 102,
+    "string_index": 104,
+    "reference_target": 103,
 }
 
 
@@ -399,7 +401,9 @@ def finding_record(
     )
 
 
-_PAYLOAD_DAMAGE = frozenset(("decode_failed", "decoded_length", "payload_digest"))
+_PAYLOAD_DAMAGE = frozenset(
+    ("decode_failed", "decoded_length", "payload_digest", "reference_target")
+)
 
 
 # The payload checks that a size limit refuses; each is an `exceeds_capacity` reason.

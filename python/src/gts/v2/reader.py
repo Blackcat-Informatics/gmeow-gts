@@ -16,9 +16,11 @@ from ._parity_repair import _Patch
 from ._parity_verify import SegmentParity, check_parity
 from .frame import (
     _PARITY,
+    _REGISTRY_3_LAST_FRAME_TYPE,
     _SEALED,
     Frame,
     FrameError,
+    ReferenceStorage,
     Signature,
     _decode_frame_at,
     _frame_field_offsets,
@@ -44,7 +46,7 @@ from .items import (
 )
 from .link import FrameLink, _inspect_frame_link, check_frame_link
 from .parity import ParityCandidate, ParityRefusal, RecoveryResult, _ParityScanner
-from .payload import PayloadBudget, PayloadCheck, WireDebits
+from .payload import PayloadBudget, PayloadCheck, ReferenceTarget, WireDebits
 from .resync import (
     RESYNC_MAX,
     RESYNC_PATTERN,
@@ -323,6 +325,14 @@ class WireRead:
     end_declared: bool = True
 
 
+@dataclass(frozen=True, slots=True)
+class _Ordinary:
+    frame_type: int | None
+    direct: bool
+    link_state: str
+    payload: PayloadCheck
+
+
 @dataclass(slots=True)
 class _Segment:
     opener: _Opener
@@ -335,6 +345,8 @@ class _Segment:
     parity: _ParityScanner | None = field(init=False)
     items: list[Item | DamagedRegion] = field(init=False)
     frames: list[WireFrame] = field(default_factory=list)
+    # The ordinary frames delimited so far, the lookup table of P1 §3.1a.
+    ordinary: list[_Ordinary] = field(default_factory=list)
     refusals: list[ResyncRefusal] = field(default_factory=list)
     parity_refusals: list[ParityRefusal] = field(default_factory=list)
     pending: tuple[WireFrame, FrameLink] | None = None
@@ -938,6 +950,27 @@ def _open_input(
     )
 
 
+def _resolve_reference(
+    segment: _Segment, target: int, frame_type: int
+) -> ReferenceTarget:
+    """Look up a `stored_reference` target among the ordinary frames (P1-40c)."""
+    if target >= len(segment.ordinary):
+        return ReferenceTarget("damaged")
+    entry = segment.ordinary[target]
+    if (
+        entry.frame_type != frame_type
+        or not entry.direct
+        or entry.link_state not in ("linked", "healed")
+    ):
+        return ReferenceTarget("damaged")
+    payload = entry.payload.finish()
+    if payload.state == "unchecked":
+        return ReferenceTarget("unchecked", None, payload.reason, payload.count)
+    if payload.state == "damaged" or payload.decoded is None:
+        return ReferenceTarget("damaged")
+    return ReferenceTarget("verified", payload.decoded)
+
+
 def _read_frame(
     data: bytes,
     walk: _ItemWalk,
@@ -981,14 +1014,21 @@ def _read_frame(
     except FrameError as error:
         envelope = error
         budget.segment_version = segment.registry_version
-        payload = budget._check_invalid_envelope(data, starts, newer=newer)
+        payload = budget._check_invalid_envelope(
+            data, starts, newer=newer, reference=known >= _REGISTRY_3_LAST_FRAME_TYPE
+        )
         try:
             frame_type = _Decoder(data, starts[0], FrameError).uint()
         except FrameError:
             frame_type = None
     else:
         budget.segment_version = segment.registry_version
-        payload = budget.check(decoded)
+        payload = budget.check(
+            decoded,
+            _resolve_reference(segment, decoded.storage.target, decoded.frame_type)
+            if isinstance(decoded.storage, ReferenceStorage)
+            else None,
+        )
         frame_type = decoded.frame_type
     key_index = None
     if frame_type == _SEALED and newer and known >= _SEALED:
@@ -1009,6 +1049,16 @@ def _read_frame(
         sealed_key_index=key_index,
         wire_slot=budget.slot,
     )
+    if not fields.transparent and link.effective_identifier is not None:
+        segment.ordinary.append(
+            _Ordinary(
+                frame_type,
+                isinstance(envelope, Frame)
+                and not isinstance(envelope.storage, ReferenceStorage),
+                link.state,
+                payload,
+            )
+        )
     return frame, without_witness
 
 

@@ -217,8 +217,10 @@ func frameWireFindings(item Item, position int) []stepFinding {
 		}
 		payload := frame.Payload
 		switch {
-		case payload.State == Damaged && slices.Contains([]Reason{DecodeFailed, DecodedLength, PayloadDigest}, payload.Reason):
+		case payload.State == Damaged && slices.Contains([]Reason{DecodeFailed, DecodedLength, PayloadDigest, ReferenceTarget}, payload.Reason):
 			out = append(out, at(FindingDamagedFrame, reasonCode(payload.Reason), position, item.Offset, item.End, 7))
+		case frame.inherited:
+			// The original target finding identifies the refusal (P1-40c).
 		case payload.State == Unchecked && slices.Contains([]Reason{StoredSize, DecodedSize, TotalDecoded, NestingDepth}, payload.Reason):
 			found := at(FindingExceedsCapacity, reasonCode(payload.Reason), position, item.Offset, item.End, 7)
 			found.Count = uintPointer(payload.Count)

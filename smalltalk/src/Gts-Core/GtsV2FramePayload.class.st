@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2FramePayload,
 	#superclass : #Object,
-	#instVars : [ 'decodedLength', 'digest', 'storage', 'stored', 'bodyStart', 'contentSize', 'signaturesSize' ],
+	#instVars : [ 'decodedLength', 'digest', 'storage', 'stored', 'bodyStart', 'contentSize', 'signaturesSize', 'referenceFault' ],
 	#category : #'Gts-Core'
 }
 
@@ -22,6 +22,17 @@ GtsV2FramePayload >> initializeLength: length digest: aDigest storage: aStorage 
 	contentSize := contentBytes.
 	signaturesSize := signatureBytes.
 	^ self
+]
+
+{ #category : #accessing }
+GtsV2FramePayload >> referenceFault: aBoolean [
+	"Whether the envelope breaks a rule of stored_reference (P1-40b), which leaves the payload damaged at step 0 of P1 5.4."
+	referenceFault := aBoolean
+]
+
+{ #category : #testing }
+GtsV2FramePayload >> isReference [
+	^ storage notNil and: [ storage isReference ]
 ]
 
 { #category : #validation }
@@ -53,18 +64,24 @@ GtsV2FramePayload >> checkWith: budget retainDecoded: retain [
 
 { #category : #validation }
 GtsV2FramePayload >> checkWith: budget retainDecoded: retain nestingTyped: typed [
-	"A nil typed block applies no nesting bound. Otherwise the decoded bytes are a CBOR root: once the digest
+	^ self checkWith: budget retainDecoded: retain nestingTyped: typed references: nil
+]
+
+{ #category : #validation }
+GtsV2FramePayload >> checkWith: budget retainDecoded: retain nestingTyped: typed references: lookup [
+	"A stored_reference (P1 3.1a) takes the decoded bytes of its target from the lookup block, which answers the payload result of the ordinary position it is given, or nil where no position is eligible; without a lookup the reference is unresolved. A nil typed block applies no nesting bound. Otherwise the decoded bytes are a CBOR root: once the digest
 	holds, the typed grammar runs over the bytes in order. The block takes the decoded bytes and the
 	one-based position of the first item deeper than the bound, and answers the reason of a typed failure
 	that the bytes before that position decide, or nil. That failure stands, without a depth refusal;
 	otherwise the payload is unchecked for the reason nesting_depth."
 	| storedSize refusal computed keep |
-	(decodedLength isNil or: [ digest isNil or: [ storage isNil or: [ bodyStart isNil ] ] ])
+	(decodedLength isNil or: [ digest isNil or: [ storage isNil or: [ bodyStart isNil or: [ referenceFault = true ] ] ] ])
 		ifTrue: [ ^ self damaged: nil ].
 	storedSize := stored end - bodyStart.
 	refusal := budget admit: decodedLength stored: storedSize content: contentSize signatures: signaturesSize.
 	refusal ifNotNil: [ ^ refusal ].
 	keep := retain or: [ typed notNil ].
+	storage isReference ifTrue: [ ^ self checkReference: lookup retaining: retain nestingTyped: typed ].
 	storage tag = 1 ifTrue: [
 		storedSize = decodedLength ifFalse: [ ^ self damaged: 'decoded_length' ].
 		computed := stored deriveWith: 'gts2 payload' prefix: #[] from: bodyStart to: stored end.
@@ -72,6 +89,21 @@ GtsV2FramePayload >> checkWith: budget retainDecoded: retain nestingTyped: typed
 			keep ifTrue: [ stored bytesStartingAt: bodyStart ] ] ].
 	storage isZstd ifTrue: [ ^ self checkZstdRetaining: retain nestingTyped: typed ].
 	^ GtsV2PayloadResult state: #unchecked reason: 'unknown_codec' count: nil
+]
+
+{ #category : #validation }
+GtsV2FramePayload >> checkReference: lookup retaining: retain nestingTyped: typed [
+	"P1-40c, steps 1 to 3: only the verified bytes of a direct target stand; the length and the digest are then judged over them as for a plain payload."
+	| target decoded |
+	target := lookup ifNotNil: [ lookup value: storage target ].
+	(target isNil or: [ target state = #damaged ]) ifTrue: [ ^ self damaged: 'reference_target' ].
+	target state = #unchecked ifTrue: [
+		^ (GtsV2PayloadResult state: #unchecked reason: target reason count: target count) markInherited ].
+	decoded := target decoded.
+	decoded size = decodedLength ifFalse: [ ^ self damaged: 'decoded_length' ].
+	^ self
+		resultForDigest: (GtsBlake3 deriveWith: 'gts2 payload' prefix: #[] bytes: decoded from: 1 to: decoded size + 1)
+		nestingTyped: typed retaining: retain decoded: [ decoded ]
 ]
 
 { #category : #validation }

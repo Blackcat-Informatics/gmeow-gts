@@ -77,7 +77,7 @@ private fun canonicalFrame(frame: WireFrame, envelope: Frame, raw: WireBytes, la
             if (storage.codec != ZSTD_CODEC || frame.payload.storedMatches != true) return false
             envelope.storedPayload.view
         }
-        is UnknownStorage -> return false
+        is UnknownStorage, is ReferenceStorage -> return false
     }
     if (!matchesReferenceStorage(decoded.view, compressed)) return false
     val descriptor = if (storage is CompressedStorage) listOf(2, ZSTD_CODEC, storage.check.view) else listOf(1)

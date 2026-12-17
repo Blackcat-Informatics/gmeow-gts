@@ -94,7 +94,7 @@ func blocksStatePrefix(f *Frame, kind uint64) bool {
 	case kind == lastRegisteredFrame:
 		return false
 	}
-	return !envelopeHolds(f) || f.Payload.State != Verified || f.Type < 1 || f.Type >= lastRegisteredFrame && !f.structural
+	return !envelopeHolds(f) || f.Payload.State != Verified || f.Type < 1 || f.Type >= lastRegisteredFrame && !f.structural && !f.stringIndex
 }
 
 // frameFinding builds a finding of the item at position of segment ordinal, with the
@@ -141,6 +141,8 @@ type segmentFold struct {
 	stopped              bool
 	stoppedAt            int
 	sealedSegment        bool
+	// strings admits the string indexes of the segment; it is nil below registry 3.
+	strings *stringIndexStore
 }
 
 func newSegmentContent(registry uint64) *segmentContent {
@@ -177,6 +179,10 @@ func (b *resultBuild) readSegmentContent(ordinal int, formed *formedBudget, last
 		build: b, segment: s, ordinal: ordinal, lastCommit: lastCommit, docDoubt: docDoubt,
 		graph: graph, out: out, findings: findings, opened: opened, table: s.keyTable(b.registry), stoppedAt: -1, sealedSegment: sealedSegment,
 	}
+	if min(registry, b.registry) >= 3 {
+		r.strings = &stringIndexStore{segment: ordinal}
+	}
+	b.strings = append(b.strings, &r)
 	for position, item := range s.Items {
 		if item.Frame == nil {
 			continue
@@ -225,10 +231,25 @@ func (r *segmentFold) foldDecided(wireFrame frameAt) error {
 	}
 	var reasons reasonSet
 	r.foldFrame(listed, &reasons)
+	r.observeOccurrence(wireFrame)
 	if _, opaque := r.out.opaque[listed.position]; !opaque {
 		return nil
 	}
 	return r.finishOpaque(wireFrame, reasons)
+}
+
+// observeOccurrence retains an ordinary frame as an occurrence a later string index can
+// name (P5-23f), after the frame itself was folded.
+func (r *segmentFold) observeOccurrence(wireFrame frameAt) {
+	f := wireFrame.frame
+	if r.strings == nil || f.Transparent || f.EffectiveID == nil {
+		return
+	}
+	var unit *blobContent
+	if n := len(r.out.blobs); n != 0 && r.out.blobs[n-1].position == wireFrame.position {
+		unit = r.out.blobs[n-1].content
+	}
+	r.strings.observe(f.Type, f.typeKnown, unit, wireFrame.position >= r.docDoubt)
 }
 
 func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
@@ -297,6 +318,24 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 			if reason == OpaqueUnsupportedCritical && !r.stopped {
 				r.stopped = true
 				r.stoppedAt = position
+			}
+		}
+		return
+	case f.stringIndex:
+		if hasDecoded && !r.stopped && r.strings != nil && f.EffectiveID != nil {
+			index, failure := r.strings.admit(position, *f.EffectiveID, f.Content, decoded)
+			switch {
+			case failure != nil:
+				note(OpaqueMalformed)
+				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(failure.reason)))
+				if out.firstIneligible < 0 && !f.Transparent {
+					out.firstIneligible = position
+				}
+			default:
+				delete(out.opaque, position)
+				if index.status == StringIndexContradicts {
+					*findings = append(*findings, b.frameFinding(ordinal, position, FindingIndexClaimFailed, ReasonStringIndex))
+				}
 			}
 		}
 		return

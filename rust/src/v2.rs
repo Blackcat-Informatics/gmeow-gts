@@ -38,6 +38,8 @@ pub mod signature;
 mod signature_coverage;
 mod signature_work;
 pub mod sparse;
+pub mod state;
+pub mod string_index;
 mod typed_judge;
 pub mod writer;
 

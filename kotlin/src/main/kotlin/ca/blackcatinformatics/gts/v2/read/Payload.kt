@@ -27,9 +27,23 @@ enum class PayloadReason {
     DECODE_FAILED,
     DECODED_LENGTH,
     PAYLOAD_DIGEST,
+    REFERENCE_TARGET,
     ;
 
     val text: String get() = name.lowercase()
+}
+
+/**
+ * The result of looking up the target of a `stored_reference` (P1 3.1a). A [Verified] target carries its decoded bytes.
+ * An [Unchecked] target carries its own reason, count and codec, which the referring frame repeats. Any other outcome of
+ * the lookup is [Damaged].
+ */
+internal sealed interface ReferenceTarget {
+    class Verified(val decoded: ByteString) : ReferenceTarget
+
+    class Unchecked(val reason: PayloadReason?, val count: ULong?, val codec: ULong?) : ReferenceTarget
+
+    data object Damaged : ReferenceTarget
 }
 
 /**
@@ -110,7 +124,12 @@ class PayloadBudget(
      */
     fun check(frame: Frame, scope: PayloadBudget? = null): PayloadCheck = prepare(frame, scope)()
 
-    internal fun prepare(frame: Frame, scope: PayloadBudget?): () -> PayloadCheck = prepareFields(frame.payloadFields(), frame.checkStorage(), frame, scope)
+    /**
+     * Admits a frame against the capacity now and returns the decoding of its payload. `target` looks up the payload of
+     * the frame that a `stored_reference` names, when the frame has one (P1 3.1a).
+     */
+    internal fun prepare(frame: Frame, scope: PayloadBudget?, target: (() -> ReferenceTarget)? = null): () -> PayloadCheck =
+        prepareFields(frame.payloadFields(), frame.checkStorage(), frame, scope, target)
 
     /** Requires a matching stored check before charging a repair's payload. */
     fun recheck(frame: Frame): Boolean {
@@ -120,9 +139,17 @@ class PayloadBudget(
         return checked.state == PayloadState.VERIFIED || (frame.storage is CompressedStorage && checked.state == PayloadState.UNCHECKED)
     }
 
-    internal fun prepareInvalidEnvelope(data: WireBytes, starts: List<Long>, newer: Boolean, scope: PayloadBudget?): () -> PayloadCheck {
-        val (fields, stored) = readPayloadFields(data, starts, newer)
+    internal fun prepareInvalidEnvelope(
+        data: WireBytes,
+        starts: List<Long>,
+        newer: Boolean,
+        scope: PayloadBudget?,
+        reference: Boolean = false,
+    ): () -> PayloadCheck {
+        val (fields, stored) = readPayloadFields(data, starts, newer, reference)
         if (fields == null) return { PayloadCheck(PayloadState.DAMAGED, stored) }
+        // P1-40b: an envelope fault on a reference leaves its payload damaged.
+        if (fields.storage is ReferenceStorage) return { PayloadCheck(PayloadState.DAMAGED, null) }
         val check = prepareFields(fields, storageMatches(fields.storage, fields.storedPayload.view), null, scope)
         return {
             val result = check()
@@ -130,8 +157,8 @@ class PayloadBudget(
         }
     }
 
-    fun checkInvalidEnvelope(data: WireBytes, starts: List<Long>, newer: Boolean, scope: PayloadBudget? = null): PayloadCheck =
-        prepareInvalidEnvelope(data, starts, newer, scope)()
+    fun checkInvalidEnvelope(data: WireBytes, starts: List<Long>, newer: Boolean, scope: PayloadBudget? = null, reference: Boolean = false): PayloadCheck =
+        prepareInvalidEnvelope(data, starts, newer, scope, reference)()
 
     /**
      * The stored size, the decoded size and the total, in that order: the refusal of a frame that exceeds this budget, or
@@ -157,17 +184,32 @@ class PayloadBudget(
     fun checkFields(frame: PayloadFields, stored: Boolean?, whole: Frame? = null, scope: PayloadBudget? = null): PayloadCheck =
         prepareFields(frame, stored, whole, scope)()
 
-    private fun prepareFields(frame: PayloadFields, stored: Boolean?, whole: Frame?, scope: PayloadBudget?): () -> PayloadCheck {
+    private fun prepareFields(
+        frame: PayloadFields,
+        stored: Boolean?,
+        whole: Frame?,
+        scope: PayloadBudget?,
+        target: (() -> ReferenceTarget)? = null,
+    ): () -> PayloadCheck {
         val refused = admit(frame, stored) ?: scope?.admit(frame, stored)
         if (refused != null) return { refused }
-        return { verifyFields(frame, stored, whole) }
+        return { verifyFields(frame, stored, whole, target) }
     }
 
-    private fun verifyFields(frame: PayloadFields, stored: Boolean?, whole: Frame?): PayloadCheck {
+    private fun verifyFields(frame: PayloadFields, stored: Boolean?, whole: Frame?, target: (() -> ReferenceTarget)? = null): PayloadCheck {
         val length = frame.decodedLength
         val payload = frame.storedPayload.view
         val storage = frame.storage
-        val decoded = if (storage == null || whole?.frameType == 18uL) {
+        val decoded = if (storage is ReferenceStorage) {
+            when (val resolved = target?.invoke() ?: ReferenceTarget.Damaged) {
+                is ReferenceTarget.Damaged -> return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.REFERENCE_TARGET)
+                is ReferenceTarget.Unchecked -> return PayloadCheck(PayloadState.UNCHECKED, stored, resolved.reason, resolved.count, codec = resolved.codec)
+                is ReferenceTarget.Verified -> {
+                    if (resolved.decoded.view.size.toULong() != length) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.DECODED_LENGTH)
+                    resolved.decoded
+                }
+            }
+        } else if (storage == null || whole?.frameType == 18uL) {
             if (payload.size.toULong() != length) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.DECODED_LENGTH)
             frame.storedPayload
         } else {

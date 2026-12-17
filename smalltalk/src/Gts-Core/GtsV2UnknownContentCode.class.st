@@ -31,5 +31,5 @@ GtsV2UnknownContentCode class >> frameTypeIntroduced: code [
 
 { #category : #judging }
 GtsV2UnknownContentCode class >> lastFrameTypeFor: version [
-	^ version >= 3 ifTrue: [ 24 ] ifFalse: [ version = 2 ifTrue: [ 18 ] ifFalse: [ 16 ] ]
+	^ version >= 3 ifTrue: [ 25 ] ifFalse: [ version = 2 ifTrue: [ 18 ] ifFalse: [ 16 ] ]
 ]

@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2FrameEnvelope,
 	#superclass : #Object,
-	#instVars : [ 'frameType', 'problem', 'identityStart', 'identityEnd', 'critical', 'transparent', 'storedIdentifier', 'payload', 'content', 'signatureRecords', 'heldRegistry' ],
+	#instVars : [ 'frameType', 'problem', 'identityStart', 'identityEnd', 'critical', 'transparent', 'storedIdentifier', 'payload', 'content', 'signatureRecords', 'heldRegistry', 'referenceFault' ],
 	#category : #'Gts-Core'
 }
 
@@ -59,7 +59,7 @@ GtsV2FrameEnvelope >> hasUnknownCriticalType [
 
 { #category : #testing }
 GtsV2FrameEnvelope >> hasUnknownType [
-	^ self isStructuralIndex not and: [ frameType notNil and: [ frameType > 16 and: [ critical notNil and: [ transparent notNil ] ] ] ]
+	^ self isStructuralIndex not and: [ self isStringIndex not and: [ frameType notNil and: [ frameType > 16 and: [ critical notNil and: [ transparent notNil ] ] ] ] ]
 ]
 
 { #category : #hashing }
@@ -88,12 +88,12 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 	fields next uint.
 	identityStart := fields offset.
 	frameType := self observe: [ fields next uint ].
-	(frameType = 21 and: [ registry < 3 and: [ futureSignatures not ] ])
+	((frameType = 21 and: [ registry < 3 and: [ futureSignatures not ] ]) or: [ frameType = 25 and: [ registry < 3 and: [ reader >= 3 ] ] ])
 		ifTrue: [ self recordProblem: (reader >= 3 ifTrue: [ 'forbidden_combination' ] ifFalse: [ 'unregistered_value' ]) ]
 		ifFalse: [
 			(frameType isNotNil and: [ frameType = 0 or: [ newer not and: [ frameType > 16 ] ] ])
 				ifTrue: [ self recordProblem: 'unregistered_value' ] ].
-	known := self isStructuralIndex or: [ frameType isNotNil and: [ frameType between: 1 and: 16 ] ].
+	known := self isStructuralIndex or: [ self isStringIndex or: [ frameType isNotNil and: [ frameType between: 1 and: 16 ] ] ].
 	parity := frameType = 16.
 	critical := self observe: [ fields next flag ].
 	(known and: [ critical ~= (frameType < 14) ])
@@ -103,6 +103,7 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 		ifTrue: [ self recordProblem: 'forbidden_combination' ].
 	content := fields next.
 	contentWellTyped := self observe: [ self checkContent: content. true ].
+	self isStringIndex ifTrue: [ contentWellTyped := self observe: [ self checkStringIndexContent: content. true ] ].
 	self isStructuralIndex ifTrue: [
 		"The preimage uses the common grammar. Registry 3 adds the index field checks."
 		self observe: [
@@ -118,12 +119,22 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 	(frameType isNotNil and: [ critical isNotNil and: [ transparent isNotNil and: [
 		contentWellTyped = true and: [ length isNotNil and: [ digest isNotNil ] ] ] ] ])
 		ifTrue: [ identityEnd := fields offset ].
-	storage := self observe: [ GtsV2Storage read: fields next newer: newer ].
+	storage := [ GtsV2Storage read: fields next newer: newer reference: reader >= 3 ]
+		on: GtsV2EnvelopeError
+		do: [ :error |
+			self recordProblem: error messageText.
+			error messageText = 'forbidden_combination' ifTrue: [ referenceFault := true ].
+			nil ].
 	(storage isNotNil and: [
-		(storage tag = 2 and: [ length = 0 ]) or: [ parity and: [ storage tag ~= 1 ] ] ])
+		(storage tag = 2 and: [ length = 0 ]) or: [ (parity or: [ self isStringIndex ]) and: [ storage tag ~= 1 ] ] ])
 		ifTrue: [ self recordProblem: 'forbidden_combination' ].
+	(storage isNotNil and: [ storage isReference and: [
+		registry < 3 or: [ (self isReferenceEligible and: [ length notNil and: [ length > 0 ] ]) not ] ] ])
+		ifTrue: [ self recordProblem: 'forbidden_combination'. referenceFault := true ].
 	stored := fields next.
 	bodyStart := self observe: [ stored byteBodyOfSize: nil ].
+	(storage isNotNil and: [ storage isReference and: [ bodyStart notNil and: [ stored end - bodyStart > 0 ] ] ])
+		ifTrue: [ self recordProblem: 'forbidden_combination'. referenceFault := true ].
 	identifier := fields next.
 	self observe: [ identifier byteBodyOfSize: 32 ].
 	storedIdentifier := identifier observedIdentifier.
@@ -134,8 +145,10 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 	(length isNotNil and: [ (frameType = 8 and: [ length = 0 ])
 		or: [ (#(12 14) includes: frameType) and: [ length ~= 0 ] ] ])
 		ifTrue: [ self recordProblem: 'out_of_range' ].
-	payload := GtsV2FramePayload length: length digest: digest storage: storage stored: stored
-		bodyStart: bodyStart contentSize: content size signaturesSize: signatures size
+	payload := (GtsV2FramePayload length: length digest: digest storage: storage stored: stored
+		bodyStart: bodyStart contentSize: content size signaturesSize: signatures size)
+		referenceFault: referenceFault = true;
+		yourself
 ]
 
 { #category : #validation }
@@ -164,6 +177,21 @@ GtsV2FrameEnvelope >> checkContent: item [
 	shape ifNil: [ ^ item checkGrammarUpTo: item end ].
 	fields := item fields: shape size.
 	shape do: [ :role | self checkField: fields next role: role ]
+]
+
+{ #category : #validation }
+GtsV2FrameEnvelope >> checkStringIndexContent: item [
+	"P1 3.2: the content record of a string_index, whose values are judged after the link check."
+	| fields algorithm name |
+	fields := item fields: 6.
+	fields next uint.
+	fields next optionUpTo: item end do: [ :member | member uint ].
+	name := fields next fields: 2.
+	algorithm := name next uint.
+	name next byteBodyOfSize: (algorithm = 1 ifTrue: [ 32 ] ifFalse: [ nil ]).
+	fields next uint.
+	fields next uint.
+	fields next uint
 ]
 
 { #category : #validation }
@@ -257,6 +285,24 @@ GtsV2FrameEnvelope >> sealedAdoptType: type critical: flag content: field [
 { #category : #testing }
 GtsV2FrameEnvelope >> isStructuralIndex [
 	^ frameType = 21 and: [ heldRegistry >= 3 ]
+]
+
+{ #category : #testing }
+GtsV2FrameEnvelope >> isStringIndex [
+	"The string_index frame of P5 4.6, a frame of registry 3 that a reader of registry 3 holds."
+	^ frameType = 25 and: [ heldRegistry >= 3 ]
+]
+
+{ #category : #testing }
+GtsV2FrameEnvelope >> isReferenceEligible [
+	"P1-40a: the types 1 through 11 and 13 may refer to an earlier payload of the segment."
+	^ frameType notNil and: [ (frameType between: 1 and: 11) or: [ frameType = 13 ] ]
+]
+
+{ #category : #testing }
+GtsV2FrameEnvelope >> usesRegistry3Rules [
+	"Whether a problem of the frame rests on a rule that only a reader of registry 3 holds, so that the loss of framing (P1 6.7) is judged without it."
+	^ self isStructuralIndex or: [ frameType = 25 or: [ referenceFault = true or: [ payload notNil and: [ payload isReference ] ] ] ]
 ]
 
 { #category : #accessing }

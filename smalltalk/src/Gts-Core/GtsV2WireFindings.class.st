@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireFindings,
 	#superclass : #Object,
-	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy' ],
+	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy', 'stringIndexes', 'allStringIndexes' ],
 	#category : #'Gts-Core'
 }
 
@@ -342,6 +342,10 @@ GtsV2WireFindings >> observe: event [
 		blobFrames := OrderedCollection new.
 		unitBodies := Set new.
 		segmentOrdinal := segmentFacts size - 1.
+		stringIndexes := (event opener notNil and: [ event effectiveIdentifier notNil and: [
+			event opener registry >= 3 and: [ self readerRegistry >= 3 ] ] ])
+			ifTrue: [ GtsV2StringIndexStore segment: segmentOrdinal ].
+		stringIndexes ifNotNil: [ (allStringIndexes ifNil: [ allStringIndexes := OrderedCollection new ]) add: stringIndexes ].
 		graphFrames := OrderedCollection new.
 		contents add: (Dictionary new at: #graph put: graphFrames; at: #blobs put: blobFrames; at: #values put: #(); at: #rebuilds put: Dictionary new; yourself).
 		(segmentFacts last at: #claimsCanonical) ifTrue: [ contents last at: #events put: (OrderedCollection with: event) ].
@@ -385,6 +389,7 @@ GtsV2WireFindings >> observe: event [
 		self recordTermsOf: event.
 		termChecks markReservedUnreadable ].
 	(event frameType notNil and: [ event frameType between: 8 and: 13 ]) ifTrue: [ self recordBlobOf: event ].
+	self recordStringIndexOf: event.
 	(event frameType = 6 or: [ event frameType = 7 ]) ifTrue: [ self recordRecordsOf: event ].
 	validCommit := claimChecks ifNil: [ false ] ifNotNil: [ self checkClaimsOf: event ].
 	validCommit ifTrue: [
@@ -505,6 +510,40 @@ GtsV2WireFindings >> recordBlobOf: event [
 			declarations add: { member second. member third. position. event offset }.
 			blobNames add: member second ] ].
 	blobFrames add: { position. members. event frameType = 13. event offset. event end - event offset }
+]
+
+{ #category : #private }
+GtsV2WireFindings >> recordStringIndexOf: event [
+	"P5 4.6: admit a string_index that the wire checks leave readable and compare it with the occurrences before it, then retain the occurrence of every ordinary frame, with the unit that a blob, chunk or pack frame decoded."
+	| unit blob |
+	stringIndexes ifNil: [ ^ self ].
+	(event frame notNil and: [ event frame isTransparent not and: [ event effectiveIdentifier notNil ] ]) ifFalse: [ ^ self ].
+	(event frame isStringIndex and: [ foldStopped not and: [ event problem isNil and: [
+		event link ~= #broken and: [ event payload state = #verified and: [ event payload decoded notNil ] ] ] ] ])
+		ifTrue: [ self admitStringIndex: event ].
+	blob := blobFrames isEmpty ifFalse: [ blobFrames last ].
+	unit := (blob notNil and: [ blob first = position ]) ifTrue: [ { blob third. blob second } ].
+	stringIndexes observeType: event frameType unit: unit doubt: dictionaryInDoubt
+]
+
+{ #category : #private }
+GtsV2WireFindings >> admitStringIndex: event [
+	| index |
+	index := [ stringIndexes admitAt: position identifier: event effectiveIdentifier
+		content: event frame content payload: event payload decoded ]
+		on: GtsV2EnvelopeError
+		do: [ :error |
+			self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: error messageText) event: event count: nil) to: event.
+			^ self ].
+	(index at: #status) = #contradicted ifTrue: [
+		(frameFindings at: event offset ifAbsentPut: [ OrderedCollection new ])
+			add: (self indexClaimFinding: 104 at: position) ]
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> stringIndexesAt: ordinal [
+	"The admitted string indexes of a segment with the verdict of the comparison of each, in item order."
+	^ (allStringIndexes ifNil: [ #() ]) detect: [ :store | store segment = ordinal ] ifFound: [ :store | store indexes ] ifNone: [ #() ]
 ]
 
 { #category : #private }
@@ -758,7 +797,7 @@ GtsV2WireFindings >> wireFoldStateOf: event findings: findings unsupported: unsu
 		ifTrue: [ ^ #(3 7) ].
 	(event hasUnknownParityGeometry or: [ findings anySatisfy: [ :finding |
 		finding first = 5 and: [ finding second second = 2 ] ] ]) ifTrue: [ ^ #(3 3) ].
-	(event frameType = 14 or: [ event isIndex ]) ifTrue: [ ^ #(2) ].
+	(event frameType = 14 or: [ event isIndex or: [ event frame notNil and: [ event frame isStringIndex ] ] ]) ifTrue: [ ^ #(2) ].
 	^ nil
 ]
 
@@ -963,13 +1002,15 @@ GtsV2WireFindings >> recordPayload: event into: records [
 	result := event payload.
 	reason := result reason.
 	reason ifNil: [ ^ self ].
+	result isInherited ifTrue: [ ^ self ].
 	reason = 'unknown_codec' ifTrue: [
 		records add: (self unknown: 1 subject: { 1. event frame payload codecCode }).
 		^ self ].
-	index := #('payload_digest' 'decoded_length' 'decode_failed') indexOf: reason.
+	index := #('payload_digest' 'decoded_length' 'decode_failed' 'reference_target') indexOf: reason.
 	index > 0 ifTrue: [
-		records add: (self rangedCode: 13 reason: (#(12 13 16) at: index) event: event count: nil).
+		records add: (self rangedCode: 13 reason: (#(12 13 16 103) at: index) event: event count: nil).
 		^ self ].
+
 	index := #('decoded_size' 'stored_size' 'total_decoded' 'nesting_depth') indexOf: reason.
 	index > 0 ifTrue: [
 		records add: (self rangedCode: 20 reason: (#(30 31 86 100) at: index) event: event count: result count) ]

@@ -8,6 +8,8 @@ import "github.com/zeebo/blake3"
 const (
 	commitType = 14
 	parityType = 16
+	// stringIndexType is the unit substring index frame of registry version 3.
+	stringIndexType = 25
 )
 
 // Digest is a GTS v2 BLAKE3 identifier.
@@ -37,20 +39,26 @@ const (
 type Frame struct {
 	typeKnown, flagsKnown bool
 	structural            bool // The segment and the reader both register this structural index.
-	codecSubject          uint64
-	wireKeyIndex          *uint64
-	Findings              []Finding
-	Type                  uint64 // The typed uint value, or zero if the field is ill typed.
-	Critical              bool
-	Transparent           bool
-	Content               []byte
-	DecodedLength         uint64
-	StoredID              *Digest
-	ComputedID            *Digest
-	EffectiveID           *Digest
-	Link                  Link
-	StoredMatches         *bool
-	Payload               Payload
+	stringIndex           bool // The segment and the reader both register this string index.
+	// reference is true for a stored_reference payload; referenceTarget is its
+	// ordinary position and inherited is true when its unchecked state is the target's.
+	reference       bool
+	referenceTarget uint64
+	inherited       bool
+	codecSubject    uint64
+	wireKeyIndex    *uint64
+	Findings        []Finding
+	Type            uint64 // The typed uint value, or zero if the field is ill typed.
+	Critical        bool
+	Transparent     bool
+	Content         []byte
+	DecodedLength   uint64
+	StoredID        *Digest
+	ComputedID      *Digest
+	EffectiveID     *Digest
+	Link            Link
+	StoredMatches   *bool
+	Payload         Payload
 	// Signatures holds the result of each signature of the frame, in envelope
 	// order. It is empty when the frame is transparent, has no effective
 	// identifier, or its signatures element is outside the grammar or the capacity.
@@ -132,7 +140,7 @@ func decodeFrame(item []byte, segment, reader, signatureLimit uint64) frameField
 	v := itemValues{remaining: item[2:]}
 	r := f.readIdentity(&v)
 	var storageReason, payloadReason Reason
-	f.storage, storageReason = decodeStorage(v.next(), segment > 1)
+	f.storage, storageReason = decodeStorage(v.next(), segment > 1, reader >= 3)
 	f.storedPlain = storageReason == "" && f.storage.tag == 1
 	f.encodedPayload = v.next()
 	f.storedPayload, payloadReason = byteValue(f.encodedPayload, -1)
@@ -156,6 +164,16 @@ type frameReasons struct {
 
 func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sawUnassigned bool, r frameReasons) {
 	newer := segment > 1
+	if f.storage.reference {
+		f.reference, f.referenceTarget = true, f.storage.target
+		// P1-40b: an eligible type, a registry 3 segment and a positive length.
+		if r.storage == "" && (segment < 3 || !referenceEligible(f.Type) || f.DecodedLength == 0 && r.length == "") {
+			r.storage = ForbiddenCombination
+		}
+		if r.payload == "" && f.storedSize != 0 {
+			r.payload = ForbiddenCombination
+		}
+	}
 	f.codecSubject = f.storage.codec
 	if f.storage.tag > 2 {
 		f.codecSubject = f.storage.tag
@@ -216,8 +234,26 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 		tailReason = firstReason(r.content, r.length, r.digest, storage, r.payload, r.id)
 	}
 	f.structural = f.Type == structuralIndexType && min(segment, reader) >= 3
-	if f.Type == structuralIndexType && segment < 3 && segment <= reader {
+	if (f.Type == structuralIndexType || f.Type == stringIndexType) && segment < 3 && segment <= reader {
 		r.kind, _ = unknownCode(segment, reader, 3)
+	}
+	f.stringIndex = f.Type == stringIndexType && min(segment, reader) >= 3
+	if f.stringIndex {
+		if r.critical == "" && f.Critical {
+			r.critical = ForbiddenCombination
+		}
+		if r.transparent == "" && f.Transparent {
+			r.transparent = ForbiddenCombination
+		}
+		storage := r.storage
+		if storage == "" && !f.storedPlain {
+			storage = ForbiddenCombination
+		}
+		content := r.content
+		if content == "" && f.Content != nil {
+			content = checkStringIndexContent(f.Content)
+		}
+		tailReason = firstReason(content, r.length, r.digest, storage, r.payload, r.id)
 	}
 	if f.structural && f.Content != nil {
 		tailReason = firstReason(r.content, checkContent(indexType, f.Content), tailReason)
@@ -234,6 +270,11 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 	if f.Malformed == "" {
 		f.Malformed = checkPayloadLength(f.Type, f.DecodedLength)
 	}
+}
+
+// referenceEligible reports whether a frame type may refer to an earlier payload (P1-40a).
+func referenceEligible(frameType uint64) bool {
+	return frameType >= 1 && frameType <= 11 || frameType == packFrameType
 }
 
 func checkPayloadLength(frameType, length uint64) Reason {
