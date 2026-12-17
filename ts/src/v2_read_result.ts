@@ -264,10 +264,19 @@ const REASON_TABLE = {
     failed_openings: [20],
     aead: [52],
     commitment: [52],
+    // Registry version 3 (P2 section 9b).
+    snapshot_locator: [18],
+    nesting_depth: [20],
+    summary_range: [18],
+    summary_membership: [18],
+    reference_target: [13],
+    string_index: [18],
+    source_index: [18],
 } as const;
 
 /** The reasons that registry version 1 defines (P2 section 6.1). */
 const REASONS_OF_V1 = 92;
+const REASONS_OF_V2 = 98;
 const OPAQUE_REASONS_OF_V1 = 8;
 
 export type Reason = keyof typeof REASON_TABLE;
@@ -1232,15 +1241,14 @@ function normalize(value: unknown): Tree {
 }
 
 /**
- * P2-36 and P8-5: a reader of registry version 1 reports no finding code and no
- * reason of version 2, and a reader implements only versions 1 and 2.
+ * P2-36 and P8-5 restrict findings and reasons in historical read records.
  */
 function refuseOutsideRegistry(result: ReadResult): void {
     const version = result.registryVersion;
-    if (version !== 1n && version !== 2n) {
+    if (version !== 1n && version !== 2n && version !== 3n) {
         throw new RangeError(`registry version ${version} is not implemented`);
     }
-    if (version === 2n || result.file.tag === "first_generation") return;
+    if (version === 3n || result.file.tag === "first_generation") return;
     const findings: Finding[] = [...result.file.findings];
     const reasons: (Reason | undefined)[] = [];
     for (const segment of result.file.segments) {
@@ -1249,6 +1257,7 @@ function refuseOutsideRegistry(result: ReadResult): void {
             findings.push(...frame.findings);
             reasons.push(...frame.signatures.map((s) => s.reason));
             if (
+                version === 1n &&
                 frame.fold.state === "opaque" &&
                 OPAQUE_REASON.indexOf(frame.fold.reason) + 1 >
                     OPAQUE_REASONS_OF_V1
@@ -1260,7 +1269,10 @@ function refuseOutsideRegistry(result: ReadResult): void {
         }
     }
     for (const finding of findings) {
-        if (FINDING_CODES.indexOf(finding.code) + 1 > FINDING_CODES_OF_V1) {
+        if (
+            version === 1n &&
+            FINDING_CODES.indexOf(finding.code) + 1 > FINDING_CODES_OF_V1
+        ) {
             throw new RangeError(
                 `finding ${finding.code} is not in registry version 1`,
             );
@@ -1270,10 +1282,11 @@ function refuseOutsideRegistry(result: ReadResult): void {
     for (const reason of reasons) {
         if (
             reason !== undefined &&
-            REASONS.indexOf(reason) + 1 > REASONS_OF_V1
+            REASONS.indexOf(reason) + 1 >
+                (version === 1n ? REASONS_OF_V1 : REASONS_OF_V2)
         ) {
             throw new RangeError(
-                `reason ${reason} is not in registry version 1`,
+                `reason ${reason} is not in registry version ${version}`,
             );
         }
     }

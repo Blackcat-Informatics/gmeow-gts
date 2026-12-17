@@ -335,7 +335,13 @@ def check_structure(
     Capacity and failed reads preempt this comparison. A counted frame
     failure permits a sequence check without reconstructing the own fold.
     """
-    expected = Header(profile=header.profile, canonical=1)
+    # P7 §4.6 compares old claims with the historical construction. A
+    # registry 2 header differs at position zero, even for an empty fold.
+    expected = Header(
+        registry_version=3 if header.registry_version >= 3 else 1,
+        profile=header.profile,
+        canonical=1,
+    )
     if header != expected or not items or items[0].kind != "header":
         return StructureDifference(0, "header")
     try:

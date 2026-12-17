@@ -41,5 +41,7 @@
     "PF-files",
     "PF-container",
     "PF-rollset"
-  ]
+  ],
+  "implementation_registry": 3,
+  "closed_registries": [1, 2, 3]
 }

@@ -113,7 +113,10 @@
       "identifier": "334a0c03ac81e11ddf1ce166285585fb10ce3d63fb2f915b702669d0adde3633",
       "chunk_bytes": 1024,
       "siblings": 2,
-      "result": "verified"
+      "result": "verified",
+      "decision_id": "c13e5ccf3390b7feba2fad0774ddf318fcde98188f2ea9271a02eadb3a4b409a",
+      "generation": 0,
+      "page": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "label": "page-31",
@@ -127,7 +130,10 @@
       "identifier": "2600acac5fb691f20ed961b78d3c419dcf6f4152d60b81697b27dfd1d2c55374",
       "chunk_bytes": 2048,
       "siblings": 1,
-      "result": "verified"
+      "result": "verified",
+      "decision_id": "c13e5ccf3390b7feba2fad0774ddf318fcde98188f2ea9271a02eadb3a4b409a",
+      "generation": 1,
+      "page": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
     },
     {
       "label": "page-64",
@@ -141,7 +147,10 @@
       "identifier": "91d0a313ec54fd37ad4a87798a870ba0765f01f195362a1920e91b8e2b2dd77b",
       "chunk_bytes": 41,
       "siblings": 1,
-      "result": "verified"
+      "result": "verified",
+      "decision_id": "c13e5ccf3390b7feba2fad0774ddf318fcde98188f2ea9271a02eadb3a4b409a",
+      "generation": 0,
+      "page": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "label": "clear-1.gts-0",
@@ -154,7 +163,9 @@
       "identifier": "928191b256a00ba3ed06bbeab468655a6a5e647f8abd2a7cfb6cdcfc1d631e6a",
       "chunk_bytes": 65,
       "siblings": 0,
-      "result": "verified"
+      "result": "verified",
+      "generation": 1,
+      "page": "0000000000000000000000000000000000000000000000000000000000002e000000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "label": "clear-1.gts-1",
@@ -167,7 +178,9 @@
       "identifier": "ccf02aa111e728c6196a49860fd238b8cb8e4a024910b1f01b1f0734f0d82553",
       "chunk_bytes": 65,
       "siblings": 0,
-      "result": "verified"
+      "result": "verified",
+      "generation": 0,
+      "page": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "label": "private-1.gts-0",
@@ -180,7 +193,9 @@
       "identifier": "1223a22499db517b7ad6eb347df36748e57e103c923d0f650a167bb2309e3e04",
       "chunk_bytes": 65,
       "siblings": 0,
-      "result": "verified"
+      "result": "verified",
+      "generation": 1,
+      "page": "0000000000000000000000000000000000000000000000000000000000002e000000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "label": "private-1.gts-1",
@@ -193,7 +208,9 @@
       "identifier": "dc47358a2c088e6964a1c635424eb7b014475f1c6cc0b163a9b79c885a4f3497",
       "chunk_bytes": 65,
       "siblings": 0,
-      "result": "verified"
+      "result": "verified",
+      "generation": 0,
+      "page": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
     }
   ],
   "incremental": [

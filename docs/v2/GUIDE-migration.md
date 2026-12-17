@@ -16,6 +16,12 @@ generation 1 has a counterpart in generation 2 only where the map below names on
 `P9` defines the conversion of a file; this document does not. It says where each feature stands afterwards and what a
 user of the feature does.
 
+P9 conversion writes registry 3. Keep the original source for verification of
+its first-generation signatures under S1 §9.2. For an existing generation 2 file
+with registry 1 or 2 segments, read those segments as written. Append a new
+registry 3 segment only where P1 and P12 permit it. Rewriting an opener in place
+would invalidate its chain. Compaction creates a distinct canonical file.
+
 ## 2. A file of generation 1 in a reader of generation 2
 
 A reader of generation 2 decides by the first item of a file (`P1`, "The generation"). `P9`, "The reader obligation", gives

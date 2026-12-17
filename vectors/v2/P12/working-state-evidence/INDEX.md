@@ -1,12 +1,12 @@
 # Working state evidence
 
-These are proposal inputs for [P12 §9](../../../../docs/v2/P12.md#9-evidence-for-revision-2-working-state)
+These are inputs for [P12 §9](../../../../docs/v2/P12.md#9-evidence-for-revision-2-working-state)
 and the [fixture catalogue](../../../../docs/v2/FIXTURES.md#25-working-state-evidence).
 Use this checkout for both text and inputs. Verify [SHA256SUMS](SHA256SUMS)
 in this directory. Keys, predictable salts, records and witness grants
 are public synthetic inputs. Never reuse them in production.
 
-Use [cases.json](cases.json) sha256:f4fb19011f87f5c3635917a9de3dd300aa920d41e46d92b5f2d4d6acc403c152 for the publications, proofs and hash comparisons.
+Use [cases.json](cases.json) sha256:94c4650040e1fe3dcb678f515357cffcf2a39777d8ea600cc50d46b042bf51f4 for the publications, proofs and hash comparisons.
 Use [controls.json](controls.json) sha256:b7bf9e1efd39dc83abcece712dfa528ac263806d405e1245511cc87fac2d9d37 for individual mutations and results.
 Resolve local files here and the base shipment names in the
 [P12 suite](../../P12/INDEX.md). A digest of a file is SHA-256.

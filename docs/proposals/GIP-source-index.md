@@ -3,7 +3,7 @@
 
 # Source postings for repeated queries over the fold
 
-**Decision status** — `proposed` for generation 2 and registry 3.
+**Decision status** — `accepted` for generation 2 and registry 3.
 This core change adds an ordinary frame, reader checks and selection.
 
 A graph directory locates graph runs. It cannot find the annotations

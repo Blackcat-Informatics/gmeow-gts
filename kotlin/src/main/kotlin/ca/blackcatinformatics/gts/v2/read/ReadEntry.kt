@@ -21,8 +21,8 @@ sealed interface ReadOutcome {
 
 /**
  * The inputs of a read other than the bytes and the capacity. `readers` is 1 for a first reader and 2
- * for a first-and-second reader; `registryVersion` is the registry version selected for the read, 1 through
- * 3 (P1 2.7), at which the content is read, whatever a segment header declares. An initial `signalled` or a live
+ * for a first-and-second reader; `registryVersion` is the reader declaration under P2 section 3.
+ * Values 1 and 2 describe historical comparisons. Each segment retains its own header version. An initial `signalled` or a live
  * `cancelled` signal stops the read at the next observation point; `marks` is the input `marks` (P7 2): null honours no mark, otherwise the `limits` that an applicable
  * `hostile` mark applies (P7 2.1). `readFailure` is the failed read of the input (P1 6.4), or null when no read failed:
  * the bytes at its `offset` for its `length` could not be read, and the bytes of the input from `offset` on are not
@@ -30,7 +30,7 @@ sealed interface ReadOutcome {
  */
 data class ReadInputs(
     val readers: Int = 2,
-    val registryVersion: Int = 2,
+    val registryVersion: Int = DEFAULT_READER_REGISTRY.toInt(),
     val trustedKeys: List<ByteArray> = emptyList(),
     val heldKeys: List<HeldKey> = emptyList(),
     val holdsReferenceEncoder: Boolean = false,

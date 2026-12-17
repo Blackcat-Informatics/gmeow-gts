@@ -114,7 +114,7 @@ func TestBudgetVectorsStopAtTheRecordedDebit(t *testing.T) {
 				if !ok {
 					t.Fatal("unknown access")
 				}
-				capacity.RegistryVersion = 2
+				capacity.RegistryVersion = 3
 				inputs := c.inputs(t)
 				ctx := context.Background()
 				if c.Read.Signal != "" {

@@ -121,7 +121,7 @@ def test_the_holder_procedure_gives_the_recorded_outcome_for_each_entry() -> Non
                     member,
                     capacity,
                     hash_algorithm=algorithm,
-                    registry_version=1,
+                    registry_version=declaration.registry_version,
                 )
                 == record["outcome"]
             )

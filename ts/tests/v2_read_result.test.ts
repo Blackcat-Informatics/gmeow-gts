@@ -18,15 +18,6 @@ import {
 const P7 = new URL("../../../vectors/v2/P7/", import.meta.url);
 const hex = (value: string): Uint8Array =>
     Uint8Array.from(Buffer.from(value, "hex"));
-// The registry versions this engine implements. P7-10 compares two readers only when
-// their claims hold the same `registry_version`; a recorded read of another version is
-// refused, never decoded by guess.
-const IMPLEMENTED_REGISTRIES = new Set([1, 2]);
-const registryOf = (bytes: Uint8Array): number => {
-    const [record] = cbor.decodeAllSync(bytes) as [unknown[]];
-    return Number(record[1]);
-};
-
 const recorded = readdirSync(P7, { recursive: true })
     .map(String)
     .filter((name) => name.endsWith(".json"))
@@ -43,30 +34,21 @@ const recorded = readdirSync(P7, { recursive: true })
             }));
     });
 
-test("every recorded read_result of an implemented registry decodes and encodes back to its own bytes", () => {
-    const implemented = recorded.filter(({ bytes }) =>
-        IMPLEMENTED_REGISTRIES.has(registryOf(bytes)),
-    );
-    assert.ok(implemented.length > 0, "the corpus holds recorded read_results");
-    for (const { name, bytes } of implemented) {
+test("current and historical P7 read results round-trip exactly", () => {
+    assert.ok(recorded.length > 0);
+    for (const { name, bytes } of recorded) {
         const result = decodeReadResult(bytes);
         assert.deepEqual(encodeReadResult(result), bytes, name);
     }
 });
 
-test("a recorded read_result of a registry this engine does not implement is refused", () => {
-    const others = recorded.filter(
-        ({ bytes }) => !IMPLEMENTED_REGISTRIES.has(registryOf(bytes)),
+test("a future registry in a read result is refused", () => {
+    const [record] = cbor.decodeAllSync(recorded[0].bytes) as [unknown[]];
+    record[1] = 4;
+    assert.throws(
+        () => decodeReadResult(cbor.encodeCanonical(record)),
+        /registry version 4 is not implemented/,
     );
-    assert.ok(others.length > 0, "the corpus holds a read of another registry");
-    for (const { name, bytes } of others) {
-        const version = registryOf(bytes);
-        assert.throws(
-            () => decodeReadResult(bytes),
-            new RegExp(`registry version ${version} is not implemented`),
-            name,
-        );
-    }
 });
 
 test("a label outside its enumeration is refused, never encoded as a code", () => {
@@ -135,8 +117,23 @@ test("the severity of a finding is the fixed column of its code", () => {
     assert.equal(severityOf("profile_not_checked"), "information");
 });
 
+test("source index findings belong to registry 3 only", () => {
+    const result = withFileFindings([
+        finding("index_claim_failed", "source_index"),
+    ]);
+    assert.equal(result.registryVersion, 3n);
+    assert.deepEqual(decodeReadResult(encodeReadResult(result)), result);
+    assert.throws(
+        () => encodeReadResult({ ...result, registryVersion: 2n }),
+        /reason source_index is not in registry version 2/,
+    );
+});
+
 test("a registry version 1 read refuses a finding code of version 2", () => {
-    const registryOne = withFileFindings([finding("seal_failed", "aead")]);
+    const registryOne = {
+        ...withFileFindings([finding("seal_failed", "aead")]),
+        registryVersion: 1n,
+    };
     assert.equal(registryOne.registryVersion, 1n);
     assert.throws(
         () => encodeReadResult(registryOne),
@@ -145,7 +142,7 @@ test("a registry version 1 read refuses a finding code of version 2", () => {
 });
 
 test("a registry version 1 read refuses an opaque reason of version 2", () => {
-    const registryOne = withFileFindings([]);
+    const registryOne = { ...withFileFindings([]), registryVersion: 1n };
     assert.equal(registryOne.file.tag, "second_generation");
     if (registryOne.file.tag !== "second_generation") return;
     const [segment, ...laterSegments] = registryOne.file.segments;

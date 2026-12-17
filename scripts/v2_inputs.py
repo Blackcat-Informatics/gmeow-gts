@@ -110,6 +110,9 @@ class Corpus:
             for k, v in case.items()
             if k.endswith("_file") and isinstance(v, str)
         }
+        if name == "P10/snapshot-query-evidence/invocations.json":
+            refs["source"] = self.resolve(name, case["source"])
+            self.check(refs["source"], case["source_sha256"])
         if name == "P12/publication.json" and "file" in case["result"]:
             refs["output_file"] = self.resolve(name, case["result"]["file"])
         if "materials" in case:

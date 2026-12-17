@@ -80,7 +80,7 @@ A first-generation header gives the first-generation dispatch and an empty segme
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_structural_index_with_statistics_is_malformed -->
 - A reader that holds a registry version below 3 for the segment meets the structural index frame type as an unknown code.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_unknown_below_registry_version_3 -->
-- A reader judges every frame type code of a segment, in a type run and in a directory range alike, against the last frame type of the registry version it holds for the segment: 16, 18 or 24.
+- A reader judges every frame type code of a segment, in a type run and in a directory range alike, against the last frame type of the registry version it holds for the segment: 16, 18 or 26.
 <!-- raf:tested-by gmeow_gts::v2::index::tests::the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges -->
 - The index checker and the typed payload judge share that bound, so a payload that the typed judge finds malformed at a field is malformed at the same field in the index checker.
 <!-- raf:tested-by gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run -->

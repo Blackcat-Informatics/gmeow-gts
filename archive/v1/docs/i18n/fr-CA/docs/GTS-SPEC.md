@@ -999,6 +999,23 @@ Une racine **Merkle-Mountain-Range** (MMR) sur les identifiants de trame (option
 
 Une trame PEUT (MAY) porter `"sig"`, une `COSE_Sign1` (RFC 9052) sur le `"id"` de la trame. Puisque `"id"` est l'auto-hachage de l'ensemble du contenu — `"pub"`, `"d"` (le texte chiffré, s'il est chiffré) et `"prev"` (la position dans la chaîne) — une signature sur `"id"` **lie** les revendications publiques à la charge utile scellée et à la position dans la chaîne, et signer la tête `"id"` ancre ainsi tout l'historique antérieur (§9.1). L'algorithme de signature est déclaré dans l'en-tête COSE (par ex. `EdDSA`/Ed25519, `ES256`) ; les lecteurs DOIVENT (MUST) honorer l'algorithme déclaré. Les profils `evidence` et `opaque` (§13) EXIGENT des signatures. La découverte de clés et l'ancrage de la confiance (quelles clés sont authentiques, quels signataires sont autorisés) relèvent de la **politique de profil/déploiement**, et non du cœur de GTS : `sigstat: "valid"` signifie qu'une signature est cryptographiquement valide sous une clé *résolue*, et non que la clé est de confiance.
 
+La chaîne d’octets protégée DOIT contenir exactement une table CBOR déterministe,
+sans octets résiduels. Les longueurs sont définies et les entiers et longueurs ont
+le codage le plus court. Les clés de chaque table suivent l’ordre strict des octets
+de leur codage, sans doublon. Toute clé est un entier ou du texte. Les valeurs admises
+sont les entiers, les chaînes d’octets, le texte, les tableaux, les tables, null,
+true et false. Les entiers, clés comprises, vont de −2^63 à 2^63−1. Le texte est en
+UTF-8 valide. Compter au plus huit conteneurs imbriqués, table protégée comprise.
+
+La clé entière 1 désigne un algorithme entier ou textuel. Les paramètres enregistrés
+gardent leur type COSE (RFC 9052 §3.1), dont les chaînes d’octets pour 5 et 6 et la
+contresignature pour 7. Le paramètre 2 est un tableau non vide d’étiquettes, uniquement dans la table protégée.
+Le paramètre 3 contient du texte ou un entier non signé. Ces règles visent les paramètres d’en-tête. La clé 4 non
+protégée porte un identifiant UTF-8 dans une chaîne d’octets. Un en-tête mal formé
+donne `invalid` sans identifiant avant toute recherche de clé. Sinon, communiquer
+l’identifiant et rendre `unverified` si la clé manque ou si l’algorithme est inconnu.
+Dans les autres cas, vérifier les octets protégés d’origine et rendre `valid` ou `invalid`.
+
 <a id="93-encryption-optional"></a>
 
 ### 9.3 Chiffrement (facultatif)

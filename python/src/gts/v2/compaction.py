@@ -199,7 +199,9 @@ def _write(
         source.terms, source.lines.lines, source.records, source.values, blank_positions
     )
     writer = SegmentWriter(
-        Header(profile=profile, canonical=1), collect_index=True, compress=True
+        Header(registry_version=3, profile=profile, canonical=1),
+        collect_index=True,
+        compress=True,
     )
     for frame in chain(
         canonical_binary_frames(graph.value_octets, source.blobs, verified),

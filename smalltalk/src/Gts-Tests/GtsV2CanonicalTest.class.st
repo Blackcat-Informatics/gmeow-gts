@@ -44,13 +44,14 @@ GtsV2CanonicalTest >> holdsEncoderFor: entry recorded: recorded [
 { #category : #private }
 GtsV2CanonicalTest >> canonicalOf: bytes capacity: capacity holdsEncoder: holds [
 	"The canonical_result record of every segment that claims the canonical form, through the production entry point GtsV2CanonicalFeed."
-	| work report source feed |
+	| work report source feed budget |
 	work := capacity workBudget.
-	report := (GtsV2Wire inspect: bytes budget: capacity payloadBudget)
+	budget := capacity payloadBudget registryVersion: 3; yourself.
+	report := (GtsV2Wire inspect: bytes budget: budget)
 		readerGenerations: 1;
 		typedWireFindingsHeld: #() trusted: #() work: work beforeEvents: [ :found |
-			found readerRegistry: 1.
-			found sealedReader: (GtsV2SealedReader read: bytes segmentKeys: #() recipientKeys: #() work: work payloadBudget: capacity payloadBudget registry: 1) ].
+			found readerRegistry: 3.
+			found sealedReader: (GtsV2SealedReader read: bytes segmentKeys: #() recipientKeys: #() work: work payloadBudget: budget copy registry: 3) ].
 	source := GtsV2LabellingSource on: report work: work capacity: capacity.
 	feed := GtsV2CanonicalFeed report: report bytes: bytes holdsEncoder: holds capacity: capacity.
 	^ ((0 to: report segmentCount - 1) select: [ :ordinal | report segmentFact: #claimsCanonical at: ordinal ])

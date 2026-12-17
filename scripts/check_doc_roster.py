@@ -126,6 +126,8 @@ def load_registry() -> Mapping[str, Any]:
         )
     expect_string_list(registry.get("independent_engines"), "independent_engines")
     expect_string_list(registry.get("derived_wrappers"), "derived_wrappers")
+    if registry.get("implementation_registry") != 3:
+        raise DocRosterError("The GTS v2 implementation registry must be 3")
     version = registry.get("spec_document_version")
     if not isinstance(version, str) or not version:
         raise DocRosterError("spec_document_version must be a non-empty string")

@@ -56,8 +56,8 @@ committed frame**. These three counters answer different questions.
 
 ## Compare the result
 
-The result starts `87 02 01 80`. Its first fields declare both generations,
-registry 1 and no profile checks. Use the recorded eleven capacity fields exactly.
+The result starts `87 02 03 80`. Its first fields declare both generations,
+registry 3 and no profile checks. Use the recorded eleven capacity fields exactly.
 The expected report occupies 256 bytes. Check offset 11, length 114 and position
 1 before comparing the final content digest. The empty fold has digest
 `bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e`.

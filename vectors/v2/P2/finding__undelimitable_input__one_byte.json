@@ -6,7 +6,7 @@
   {
    "label": "",
    "input_file": "finding__undelimitable_input__one_byte.bin",
-   "read_result": "870101808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080870280818708810181018101820200820201810181018201000600",
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080870280818708810181018101820200820201810181018201000600",
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
@@ -28,7 +28,7 @@
      {
       "input_hex": "1c",
       "input_length": 1,
-      "reader_registry_version": 1,
+      "reader_registry_version": 3,
       "findings": [
        {
         "code": "undelimitable_input",

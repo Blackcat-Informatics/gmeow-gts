@@ -52,8 +52,8 @@ from gts.v2.typed_file import file_result
 P7_DIR = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P7"
 
 _ABSENT_MARKS = [1]  # option(limits): `[1]` is absent
-# The registry version the reader implements in full (P2 "Registry versions").
-_READER_REGISTRY_VERSION = 1
+# Reader target of the current corpus under P2-15 and P7-26.
+_READER_REGISTRY_VERSION = 3
 _READ_KEYS = frozenset(
     (
         "registry_version",

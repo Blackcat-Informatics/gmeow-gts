@@ -3,7 +3,7 @@
 
 # Deterministic reading and recoverable publication
 
-**Decision** Accepted for the generation 2 review text, registry version 3.
+**Decision** Accepted for the generation 2 specification, registry version 3.
 
 This core change covers [appended runs](../v2/P1.md), [reader
 results](../v2/P7.md), [sealing](../v2/P8.md), [certification](../v2/P11.md)
@@ -53,7 +53,7 @@ Use the [fixture catalogue](../v2/FIXTURES.md) and the
 capacities, exact forward arrivals and terminal outcomes. Keep the
 positive neighboring cases for each refusal. The host operations and
 typed diagnostics require explicit API support. No package version or
-implementation claim follows from this review text.
+implementation claim follows from this decision.
 
 Qualify the maintained readers independently on the applicable registry
 and access modes before release. Compare exact working bytes, durability

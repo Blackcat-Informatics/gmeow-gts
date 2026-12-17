@@ -424,11 +424,11 @@ mod tests {
 
     /// INVARIANT: a reader judges every frame type code of a segment, in a type run and in a
     /// directory range alike, against the last type of the registry version it holds for the
-    /// segment (P2-57): 16 at version 1, 18 at version 2, 24 at version 3.
+    /// segment (P2-57): 16 at version 1, 18 at version 2, 26 at version 3.
     #[test]
     fn the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges() {
-        for (known, last) in [(1, 16), (2, 18), (3, 24)] {
-            for code in 16..=25 {
+        for (known, last) in [(1, 16), (2, 18), (3, 26)] {
+            for code in 16..=27 {
                 let expected = if code <= last {
                     Ok(())
                 } else {
@@ -477,7 +477,9 @@ mod tests {
             (1, 3, 18, MalformedReason::ForbiddenCombination),
             (2, 3, 22, MalformedReason::ForbiddenCombination),
             (2, 3, 24, MalformedReason::ForbiddenCombination),
-            (3, 3, 25, MalformedReason::UnregisteredValue),
+            (2, 3, 25, MalformedReason::ForbiddenCombination),
+            (2, 3, 26, MalformedReason::ForbiddenCombination),
+            (3, 3, 27, MalformedReason::UnregisteredValue),
         ] {
             let bytes = index_payload(code);
             assert_eq!(

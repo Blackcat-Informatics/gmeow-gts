@@ -3,8 +3,7 @@
 
 # Core substring search over clear units
 
-**Decision status** — `proposed` for generation 2, registry version 3, before
-[publication](GIP-registry-closure.md). This core change covers frame grammar,
+**Decision status** — `accepted` for [registry version 3](GIP-registry-closure.md). This core change covers frame grammar,
 reader requirements and conformance. The registry assigns the numeric values.
 
 ## Purpose and alternatives

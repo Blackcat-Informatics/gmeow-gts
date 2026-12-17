@@ -102,7 +102,7 @@ struct RecordWalk<'a> {
 pub(super) const fn frame_type_since(code: u64) -> u64 {
     match code {
         17 | 18 => 2,
-        19..=24 => 3,
+        19..=26 => 3,
         _ => 0,
     }
 }

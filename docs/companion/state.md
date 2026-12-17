@@ -69,7 +69,7 @@ the directory, slot and identity hashes and all verification work under [P12 Â§Â
 
 ## Verify a page or a transaction
 
-The [working state evidence cases](../../vectors/v2/proposals/working-state-evidence/INDEX.md)
+The [working state evidence cases](../../vectors/v2/P12/working-state-evidence/INDEX.md)
 include a proof for each page of the updated shipment. Start from an
 independently trusted decision. The directory comprises one selection
 byte and two identifiers. Page zero comes from bank one. The presence map

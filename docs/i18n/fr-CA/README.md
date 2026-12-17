@@ -6,7 +6,7 @@
 
 # GTS v2 en français canadien
 
-GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auquel on peut ajouter de nouvelles données. La version 2.0 est publiée pour examen et mise en œuvre. Les textes normatifs sont en anglais.
+GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auquel on peut ajouter de nouvelles données. La version 2.0 fixe les exigences de mise en œuvre du registre 3. Les textes normatifs sont en anglais.
 
 [Accueil du projet](../../../README.md) · [La spécification GTS v2](docs/GTS-SPEC.md) · [Corpus de conformité](../../../vectors/v2/README.md)
 

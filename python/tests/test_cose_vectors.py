@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import cbor2
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -101,3 +102,33 @@ def test_signature_algorithm_dispatch_vectors(vector: str) -> None:
         assert sig.status == case["status_without_key"]
         if "reported_kid" in case:
             assert sig.kid == case["reported_kid"]
+
+
+@pytest.mark.parametrize(
+    ("label", "value", "accepted"),
+    [
+        (2, False, False),
+        (2, [], False),
+        (2, [False], False),
+        (3, "application/cbor", True),
+        (3, 0, True),
+        (3, False, False),
+        (3, -1, False),
+        (5, b"iv", True),
+        (6, b"partial", True),
+        (7, [b"", {}, b"signature"], True),
+        (7, [[b"", {}, b"signature"]], True),
+        (5, False, False),
+        (6, 1, False),
+        (7, [], False),
+        (7, [b"", {}, 0], False),
+        (-65537, {5: False, 6: 1, 7: []}, True),
+    ],
+)
+def test_registered_parameters_are_typed_only_at_the_header_boundary(
+    label: int, value: object, accepted: bool
+) -> None:
+    protected = cbor2.dumps({1: -8, label: value})
+    sig = cbor2.dumps(cbor2.CBORTag(18, [protected, {4: b"test"}, None, b""]))
+    expected = ("unverified", "test") if accepted else ("invalid", None)
+    assert verify_sig(sig, bytes(32), InMemoryKeys()) == expected

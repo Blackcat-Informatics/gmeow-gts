@@ -1140,6 +1140,26 @@ history (§9.1). The signing algorithm is declared in the COSE header (e.g. `EdD
 signers are authorised) are **profile/deployment policy**, not core GTS: `sigstat: "valid"`
 means a signature is cryptographically valid under a *resolved* key, not that the key is trusted.
 
+The protected byte string MUST contain exactly one deterministic CBOR map. Use definite
+lengths, shortest integer and length encodings, and strictly increasing bytewise order of
+encoded keys in every map. Reject repeated keys and trailing bytes. At every depth a key
+MUST be an integer or text string. A value MUST be an integer, a byte string, a text
+string, an array, a map, null, true or false. Integers, including keys, range from
+−2^63 through 2^63−1. Text MUST be valid UTF-8. At most eight containers may nest along
+any path, counting the protected map as the first. Scalars add no level.
+
+The protected map MUST contain integer label 1 with an integer or text algorithm.
+Registered parameters retain their COSE types (RFC 9052 §3.1). Label 2 is a nonempty array of labels in the
+protected map only. Label 3 is a text string or unsigned integer. Labels 5 and 6
+require byte strings and label 7 carries the registered countersignature
+structure. Apply these label rules to header parameters only. The unprotected key
+identifier at integer label 4 MUST be a byte string containing a UTF-8 identifier.
+
+Check the grammar before key lookup. A malformed header yields `invalid` without a
+reported key identifier. For a well-formed header report the identifier, return
+`unverified` for an unsupported algorithm or unresolved key, and otherwise return
+`valid` or `invalid` according to verification over the original protected bytes.
+
 ### 9.3 Encryption (optional)
 
 An `encrypt`-class codec wraps the payload as `COSE_Encrypt`/`COSE_Encrypt0`. Recipients are

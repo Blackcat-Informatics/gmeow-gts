@@ -123,8 +123,8 @@
   "compaction": {
     "removed_state": "554eb5e79a31d24a6e915dd0a32568bce2d3b950dd8da4f014ffb36fba1a1d62",
     "surviving_dataset": "eced74c6dc666e94bd25ed060c0e85cf168e5bd9b849b3a33b09a18d8f54abcc",
-    "replacement_state": "14969208b3e62b1f37dc288e9e1d5d3f028d209e3db2b2e312eeb6b37e130244",
-    "publication": "971ebb050004d96198f5a8b1b48d54a1784ddd94d1cd15e370b4546a495c40f1",
+    "replacement_state": "200a5c8e607ed13c5516b1763fdd7619e313d93177d7675c53e2d64254d407d4",
+    "publication": "e12af69bf020e032c4dec58d0894e4426182d1660627cd01707accbc7300f143",
     "resolved": {
       "source_bytes": 3039,
       "requests": 4,

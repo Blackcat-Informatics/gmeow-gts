@@ -25,20 +25,19 @@ private val REGISTRY_VERSIONS = setOf(1, 2, 3)
  *
  * - `readers`: [SECOND_ONLY] or [FIRST_AND_SECOND]. A reader of both generations reads a first-generation file; the
  *   typed file result of one is not built here.
- * - `registryVersion`: the registry version selected for the read, 1 through 3; the read interprets the content at
- *   that version (P1 2.7).
+ * - `registryVersion`: the reader declaration under P2 section 3. Values 1 and 2 describe historical comparisons.
  * - `profiles`: the `profile_checks` pairs `(profile, checks)` the reader implements, ascending by profile and
  *   without repeats.
  * - `marks`: the `limits` of the reader's input, or null for a reader that honours no mark (P7 2.1).
  * - `trustedKeys` and `heldKeys`: the verifier inputs of P6 3.3 as the caller offers them; the record states them as
  *   the sets they are (P7-38).
  *
- * The defaults are what [readResult] runs: both generations, registry version 2, no profile, no mark and no key.
+ * The defaults are what [readResult] runs: both generations, registry version 3, no profile, no mark and no key.
  * Throws [IllegalArgumentException] for a value outside those ranges.
  */
 data class ReadDeclaration(
     val readers: Int = FIRST_AND_SECOND,
-    val registryVersion: Int = 2,
+    val registryVersion: Int = DEFAULT_READER_REGISTRY.toInt(),
     val profiles: List<Pair<ULong, ULong>> = emptyList(),
     val marks: MarkLimits? = null,
     val trustedKeys: List<ByteArray> = emptyList(),

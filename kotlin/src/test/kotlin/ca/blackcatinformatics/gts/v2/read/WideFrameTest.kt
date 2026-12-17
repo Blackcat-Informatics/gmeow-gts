@@ -60,7 +60,7 @@ class WideFrameTest {
 
     @Test
     fun indexValidatesAWideFutureGraphDescriptorAfterACriticalStop() {
-        val header = CborOut.encode(listOf(1, 2, 3, 1, listOf(1), listOf(1), listOf(1)))
+        val header = CborOut.encode(listOf(1, 2, 4, 1, listOf(1), listOf(1), listOf(1)))
         val opener = requireNotNull(decodeHeader(header).identifier).bytes
         val empty = byteArrayOf()
         val (unknown, head) = physicalFrame(opener, 30, emptyList(), WireBytes.of(empty), payloadDigest(empty))
@@ -69,7 +69,7 @@ class WideFrameTest {
         val wide = WireBytes.of(List(8192) { unit })
         val graph = listOf(listOf(3, wide), emptyList<Any>())
         val payload = CborOut.encodeView(listOf(listOf(listOf(30, 1)), listOf(graph), listOf(0, 0, 0, emptyList<Any>()), history.root().digest, listOf(1), emptyList<Any>()))
-        val (index, _) = physicalFrame(head, 15, listOf(1, head), payload, hex("52291d9faed0db147112697a4bec03693b19f5c2b708879a58507a63b07c0029"))
+        val (index, _) = physicalFrame(head, 15, listOf(1, head), payload, hex("ad41d57476aeb6d7252ee9fcd03e65db8f3c5ef178b494df6d408146f4fa36a9"))
         val wire = WireBytes.join(listOf(WireBytes.of(header), unknown, index))
         val capacity = ContentCapacity(storedBytesPerFrame = payload.size.toULong(), decodedBytesPerFrame = payload.size.toULong())
         val (stop, checked) = assertIs<TypedRead.Completed>(readTyped(wire, capacity, ReadInputs())).file.segments.single().frames
