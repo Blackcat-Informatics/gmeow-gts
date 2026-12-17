@@ -35,6 +35,12 @@ GRANTS = {
 }
 
 
+def require(condition, message=""):
+    """Raise AssertionError when a check fails; unlike assert, it survives python -O."""
+    if not condition:
+        raise AssertionError(message)
+
+
 def resolve(term, name, visible, recorded):
     references = [b.referent for b in visible if term(b.term) == name]
     if not references:
@@ -64,22 +70,22 @@ def project(case, result):
 
     def text(node, name):
         value = one(node, NS + name)
-        assert isinstance(value, TypedLiteral)
-        assert value.datatype == "http://www.w3.org/2001/XMLSchema#string"
+        require(isinstance(value, TypedLiteral))
+        require(value.datatype == "http://www.w3.org/2001/XMLSchema#string")
         return value.lexical
 
     def typed(node, predicate, kind):
         pair = values[one(node, predicate)]
-        assert pair.kind == kind
+        require(pair.kind == kind)
         return pair.value
 
     def entry(node, parts, kind):
-        assert one(node, PF + "kind") == Iri(PF + kind)
+        require(one(node, PF + "kind") == Iri(PF + kind))
         tail = one(node, PF + "path")
         for expected in parts:
-            assert typed(tail, RDF + "first", 5) == expected.encode(), "path mismatch"
+            require(typed(tail, RDF + "first", 5) == expected.encode(), "path mismatch")
             tail = one(tail, RDF + "rest")
-        assert tail == Iri(RDF + "nil")
+        require(tail == Iri(RDF + "nil"))
 
     blobs = {d.name: d.bytes() for d in view.blob_declarations if d.state == "complete"}
 
@@ -94,18 +100,18 @@ def project(case, result):
         if name not in blobs:
             raise LookupError("required bytes unavailable")
         raw = blobs[name]
-        assert typed(node, NS + "algorithm", 2) == name[0] == 1
-        assert typed(node, NS + "digest", 5) == ref.digest, "digest mismatch"
-        assert typed(node, NS + "length", 2) == len(raw), "length mismatch"
-        assert blake3(raw, derive_key_context="gts2 unit").digest() == ref.digest
+        require(typed(node, NS + "algorithm", 2) == name[0] == 1)
+        require(typed(node, NS + "digest", 5) == ref.digest, "digest mismatch")
+        require(typed(node, NS + "length", 2) == len(raw), "length mismatch")
+        require(blake3(raw, derive_key_context="gts2 unit").digest() == ref.digest)
         staged[name] = raw
         return text(node, "media"), raw, [[1, ref.digest.hex()], len(raw)]
 
-    assert binding(Iri("urn:gts:op")).identifier.hex() == case["inert_descriptor"]
+    require(binding(Iri("urn:gts:op")).identifier.hex() == case["inert_descriptor"])
     draft = binding(Iri(NS + "private/draft"))
-    assert blobs[draft.algorithm, draft.digest] == b"draft"
+    require(blobs[draft.algorithm, draft.digest] == b"draft")
     release = Iri(case["release_iri"])
-    assert graph[release, NS + "mount"] == {Iri(NS + "mount/" + s) for s in GRANTS}
+    require(graph[release, NS + "mount"] == {Iri(NS + "mount/" + s) for s in GRANTS})
     claims = {}
     for mount in graph[release, NS + "mount"]:
         claims.setdefault(text(mount, "origin"), []).append(mount.text)
@@ -119,30 +125,34 @@ def project(case, result):
     for site, (role, client, start, leaves) in GRANTS.items():
         mount = Iri(NS + "mount/" + site)
         root = Iri(NS + "root-" + site)
-        assert text(mount, "origin") == site
-        assert one(mount, NS + "root") == root
-        assert one(mount, NS + "entry") == Iri(NS + site + "/" + start), (
-            "invalid entry point"
+        require(text(mount, "origin") == site)
+        require(one(mount, NS + "root") == root)
+        require(
+            one(mount, NS + "entry") == Iri(NS + site + "/" + start),
+            "invalid entry point",
         )
-        assert text(mount, "request") == role
-        assert one(mount, NS + "client") == Iri(NS + client), "client mismatch"
-        assert asset(Iri(NS + client))[:2] == (
-            "application/octet-stream",
-            clients[client],
+        require(text(mount, "request") == role)
+        require(one(mount, NS + "client") == Iri(NS + client), "client mismatch")
+        require(
+            asset(Iri(NS + client))[:2]
+            == (
+                "application/octet-stream",
+                clients[client],
+            )
         )
         entry(root, [site], "Directory")
         files = [Iri(NS + site + "/" + leaf) for leaf in leaves]
-        assert graph[mount, NS + "file"] == set(files)
+        require(graph[mount, NS + "file"] == set(files))
         for leaf, node in zip(leaves, files, strict=True):
             entry(node, [site, leaf], "RegularFile")
             media, raw, pin = asset(node)
             if role == "disabled":
-                assert (media, raw) == ("text/plain", b"disabled")
+                require((media, raw) == ("text/plain", b"disabled"))
                 continue
             url = f"https://{site}.example/{leaf}"
-            assert (role, url) not in outputs
+            require((role, url) not in outputs)
             outputs[role, url] = raw
             routes.append([role, url, node.text, media, pin])
-    assert sum(map(len, staged.values())) <= 128
-    assert routes == case["routes"], "route mismatch"
+    require(sum(map(len, staged.values())) <= 128)
+    require(routes == case["routes"], "route mismatch")
     return outputs
