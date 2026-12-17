@@ -396,3 +396,22 @@ def test_unavailable_view_and_binding_classification():
         resolve(term, client, visible, fold.records.bindings)
     with pytest.raises(LookupError, match="missing binding"):
         resolve(term, client, visible, visible)
+
+
+def test_public_output_allowlist_per_audience():
+    """Each audience gets exactly its listed URLs; the disabled origin gets none."""
+    outputs = project(CASES[0], read(CASES[0]))
+    by_role: dict[str, set[str]] = {}
+    for role, url in outputs:
+        by_role.setdefault(role, set()).add(url)
+    assert by_role == {
+        "public": {
+            "https://a.example/index.html",
+            "https://a.example/style.css",
+            "https://b.example/index.html",
+            "https://b.example/style.css",
+        },
+        "editor": {"https://edit.example/edit.wasm"},
+        "administrator": {"https://admin.example/admin.wasm"},
+    }
+    assert not any("off" in url for _, url in outputs)
