@@ -160,6 +160,101 @@ GtsCose class >> scanHeaderItem: buf at: pos depth: depth isKey: isKey [
 ]
 
 { #category : #private }
+GtsCose class >> countersignature: buf at: pos depth: depth [
+	"Check the COSE_Signature [bstr, map, bstr] at pos (S1 section 9.2). Answer the
+	position after it, or 0."
+
+	| head at majors end |
+	head := self scanHead: buf at: pos.
+	(head isNil or: [ (head at: 1) ~= 4 or: [ (head at: 3) ~= 3 ] ]) ifTrue: [ ^ 0 ].
+	at := head at: 4.
+	majors := OrderedCollection new.
+	3 timesRepeat: [
+		| item |
+		item := self scanHead: buf at: at.
+		item isNil ifTrue: [ ^ 0 ].
+		majors add: (item at: 1).
+		end := self scanHeaderItem: buf at: at depth: depth + 1 isKey: false.
+		end = 0 ifTrue: [ ^ 0 ].
+		at := end ].
+	^ ((majors at: 1) = 2 and: [ (majors at: 2) = 5 and: [ (majors at: 3) = 2 ] ])
+		ifTrue: [ at ]
+		ifFalse: [ 0 ]
+]
+
+{ #category : #private }
+GtsCose class >> countersignatureList: buf at: pos [
+	"Answer whether pos holds a nonempty array of countersignature structures."
+
+	| head at next |
+	head := self scanHead: buf at: pos.
+	(head isNil or: [ (head at: 1) ~= 4 or: [ (head at: 3) = 0 ] ]) ifTrue: [ ^ false ].
+	at := head at: 4.
+	1 to: (head at: 3) do: [ :index |
+		next := self countersignature: buf at: at depth: 3.
+		next = 0 ifTrue: [ ^ false ].
+		at := next ].
+	^ true
+]
+
+{ #category : #private }
+GtsCose class >> labelsArray: buf at: pos [
+	"Answer whether pos holds a nonempty array whose items are labels: an integer
+	or a text string."
+
+	| head at next |
+	head := self scanHead: buf at: pos.
+	(head isNil or: [ (head at: 1) ~= 4 or: [ (head at: 3) = 0 ] ]) ifTrue: [ ^ false ].
+	at := head at: 4.
+	1 to: (head at: 3) do: [ :index |
+		| item |
+		item := self scanHead: buf at: at.
+		(item isNil or: [ (#(0 1 3) includes: (item at: 1)) not ]) ifTrue: [ ^ false ].
+		next := self scanHeaderItem: buf at: at depth: 3 isKey: false.
+		next = 0 ifTrue: [ ^ false ].
+		at := next ].
+	^ true
+]
+
+{ #category : #private }
+GtsCose class >> registeredValue: buf label: label at: pos [
+	"Answer whether the value at pos has the type that the registered header label
+	requires (S1 section 9.2). Labels without a stated type pass."
+
+	| head major |
+	head := self scanHead: buf at: pos.
+	head isNil ifTrue: [ ^ false ].
+	major := head at: 1.
+	label = 2 ifTrue: [ ^ self labelsArray: buf at: pos ].
+	label = 3 ifTrue: [ ^ major = 0 or: [ major = 3 ] ].
+	(label between: 4 and: 6) ifTrue: [ ^ major = 2 ].
+	label = 7 ifTrue: [
+		^ (self countersignature: buf at: pos depth: 2) > 0
+			or: [ self countersignatureList: buf at: pos ] ].
+	^ true
+]
+
+{ #category : #private }
+GtsCose class >> registeredParametersTyped: protected count: count start: start [
+	"Answer whether the registered labels of the header map's count entries, from
+	start, have their types at the top level of the map only (S1 section 9.2)."
+
+	| at keyEnd valueEnd key |
+	at := start.
+	1 to: count do: [ :index |
+		keyEnd := self scanHeaderItem: protected at: at depth: 2 isKey: true.
+		keyEnd = 0 ifTrue: [ ^ false ].
+		valueEnd := self scanHeaderItem: protected at: keyEnd depth: 2 isKey: false.
+		valueEnd = 0 ifTrue: [ ^ false ].
+		key := self scanHead: protected at: at.
+		(key notNil and: [ (key at: 1) = 0
+			and: [ (self registeredValue: protected label: (key at: 3) at: keyEnd) not ] ])
+			ifTrue: [ ^ false ].
+		at := valueEnd ].
+	^ true
+]
+
+{ #category : #private }
 GtsCose class >> declaredAlgorithm: protected [
 	"The alg (label 1) of a protected header (RFC 9052 section 3.1).
 
@@ -189,6 +284,8 @@ GtsCose class >> declaredAlgorithm: protected [
 	root := self scanHead: protected at: 1.
 	count := root at: 3.
 	at := root at: 4.
+	(self registeredParametersTyped: protected count: count start: at)
+		ifFalse: [ GtsCryptoError signal: 'malformed COSE_Sign1' ].
 	1 to: count do: [ :index |
 		keyEnd := self scanHeaderItem: protected at: at depth: 2 isKey: true.
 		valueEnd := self scanHeaderItem: protected at: keyEnd depth: 2 isKey: false.
