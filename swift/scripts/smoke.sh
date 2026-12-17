@@ -70,12 +70,13 @@ else
   docker run --rm \
     --user "$(id -u):$(id -g)" \
     -e HOME=/tmp/swift-home \
-    -e LIBRARY_PATH=/workspace/rust/target/debug \
-    -e LD_LIBRARY_PATH=/workspace/rust/target/debug \
+    -e LIBRARY_PATH=/gts-capi-target \
+    -e LD_LIBRARY_PATH=/gts-capi-target \
     -e GTS_SWIFT_PACKAGE_PATH="${PACKAGE_CONTAINER}" \
     -e GTS_SWIFT_SMOKE_TARGET="${SMOKE_TARGET}" \
     -e GTS_WRAPPER_BAD_NQUADS="${GTS_WRAPPER_BAD_NQUADS}" \
     -v "${ROOT}:/workspace" \
+    -v "$(readlink -f "${CAPI_TARGET}"):/gts-capi-target" \
     -w /workspace \
     "${SWIFT_IMAGE}" \
     bash -lc 'set -euo pipefail
@@ -83,9 +84,9 @@ else
     swift run \
       --package-path "${GTS_SWIFT_PACKAGE_PATH}" \
       --scratch-path /tmp/gmeow-gts-swift-build \
-      -Xlinker -L/workspace/rust/target/debug \
+      -Xlinker -L/gts-capi-target \
       -Xlinker -rpath \
-      -Xlinker /workspace/rust/target/debug \
+      -Xlinker /gts-capi-target \
       "${GTS_SWIFT_SMOKE_TARGET}" \
       /workspace/vectors/01-minimal.gts \
       /workspace/vectors/04-damaged-frame.gts \

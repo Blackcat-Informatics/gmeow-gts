@@ -45,10 +45,11 @@ else
   fi
   docker build -t "${R_IMAGE}" r
   docker run --rm \
-    -e GTS_LIB_DIR=/workspace/rust/target/debug \
-    -e LD_LIBRARY_PATH=/workspace/rust/target/debug \
+    -e GTS_LIB_DIR=/gts-capi-target \
+    -e LD_LIBRARY_PATH=/gts-capi-target \
     -e GTS_WRAPPER_BAD_NQUADS="${GTS_WRAPPER_BAD_NQUADS}" \
     -v "${ROOT}:/workspace" \
+    -v "$(readlink -f "${CAPI_TARGET}"):/gts-capi-target" \
     -w /workspace \
     "${R_IMAGE}" \
     sh -c 'rm -rf /tmp/gmeowgts-r-lib /tmp/gmeowgts-r-package /tmp/gmeowgts-r-check && mkdir -p /tmp/gmeowgts-r-lib /tmp/gmeowgts-r-check && cp -R r /tmp/gmeowgts-r-package && R CMD INSTALL --library=/tmp/gmeowgts-r-lib /tmp/gmeowgts-r-package && R_LIBS_USER=/tmp/gmeowgts-r-lib Rscript r/tests/smoke.R /workspace/vectors/01-minimal.gts /workspace/vectors/04-damaged-frame.gts /workspace/vectors/28-empty-file.gts && cd /tmp/gmeowgts-r-check && R CMD build /tmp/gmeowgts-r-package && R CMD check --no-manual --library=/tmp/gmeowgts-r-lib gmeowgts_*.tar.gz'
