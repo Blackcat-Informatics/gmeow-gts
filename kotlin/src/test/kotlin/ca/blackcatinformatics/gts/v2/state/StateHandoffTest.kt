@@ -5,6 +5,7 @@ package ca.blackcatinformatics.gts.v2.state
 
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.v2.read.CborOut
+import ca.blackcatinformatics.gts.v2.read.ContentCapacity
 import ca.blackcatinformatics.gts.v2.read.HeldKey
 import ca.blackcatinformatics.gts.v2.read.SegmentKey
 import java.io.File
@@ -27,13 +28,14 @@ import kotlinx.serialization.json.long
  * FX-113, the pair of working files and a checkpoint (P12 section 10), against the vector's recorded result.
  *
  * Every authority comes from the vector document and this harness, never from a file. The controls that edit the
- * successor release (`substituted-manifest`, `skipped-epoch`, `wrong-instance`, `changed-value`) need the release
- * writer and the fixture signer, which this engine does not carry, so they are not run here.
+ * successor release (`substituted-manifest`, `skipped-epoch`, `wrong-instance`, `changed-value`) write it again
+ * with the test-side release writer and sign it with the public fixture key.
  */
 class StateHandoffTest {
     private val directory = File("../vectors/v2/P12/working-state-handoff")
     private val document = Json.parseToJsonElement(File(directory, "pair.json").readText()).jsonObject
     private val rebuilt = setOf("substituted-manifest", "skipped-epoch", "wrong-instance", "changed-value")
+    private val fixtureKey = FixtureCompositeKey(ByteArray(32) { 0x53 } + ByteArray(32) { 0x54 })
     private val mapping = listOf(FieldMap(1uL, 1uL, "record"), FieldMap(2uL, 2uL))
 
     @Test
@@ -44,11 +46,37 @@ class StateHandoffTest {
 
     @Test
     fun theFailureControlsAreRefusedWithTheExpectedOutcome() {
-        val controls = document.getValue("controls").jsonArray.map { it.jsonObject }.filter { nameOf(it) !in rebuilt }
-        assertTrue(controls.size >= 16, "the controls that need no release rewrite")
+        val controls = document.getValue("controls").jsonArray.map { it.jsonObject }
+        assertEquals(20, controls.size, "every FX-113 control")
+        assertTrue(rebuilt.all { name -> controls.any { nameOf(it) == name } }, "the controls that rewrite the release")
         for (control in controls) {
             val expected = control.getValue("result").jsonObject
             assertEquals(expected, projection(nameOf(control), expected), nameOf(control))
+        }
+    }
+
+    @Test
+    fun theReleaseWriterReproducesBothCorpusReleasePrefixesByteForByte() {
+        val key = File("../vectors/v2/P12/validator.bin").readBytes()
+        val held = HeldKey(ByteString(unhex(document.getValue("publisher_key_id").jsonPrimitive.content)), 2uL, ByteString(key))
+        val trust = Trust(held, setOf(held.keyId))
+        assertTrue(fixtureKey.publicBytes().contentEquals(key), "the fixture seed matches the publisher key")
+        for (case in document.getValue("cases").jsonArray.map { it.jsonObject }) {
+            val admitted = admission(case, SpentLedger(0))
+            val raw = fileBytes(case)
+            val release = admitRelease(raw, admitted, trust, View(), ContentCapacity(), Work(HandoffLimits()))
+            val old = raw.copyOfRange(0, admitted.immutableLength)
+            val written =
+                writeRelease(
+                    admitted.assets.keys.map { it to body(release, admitted, it) },
+                    openerOf(old),
+                    admitted.segmentKey,
+                    keysContext(old, admitted.segmentKey),
+                    held.keyId.bytes,
+                    fixtureKey::sign,
+                )
+            assertEquals(hex(old), hex(written.prefix))
+            assertEquals(admitted.release, ByteString(written.release))
         }
     }
 
@@ -201,7 +229,13 @@ class StateHandoffTest {
         var view = View()
         var terms: List<FieldMap>? = mapping
         val sourceBytes = fileBytes(cases[0])
-        val successorBytes = fileBytes(cases[1])
+        var successorBytes = fileBytes(cases[1])
+        if (label in rebuilt) {
+            assertTrue(fixtureKey.publicBytes().contentEquals(key), "the fixture seed matches the publisher key")
+            val (rewritten, bytes) = rebuild(label!!, new, successorBytes, trust)
+            new = rewritten
+            successorBytes = bytes
+        }
         when (label) {
             "stale" -> head = Head(trusted.instance, trusted.epoch, 15uL, trusted.manifest)
             "behind" -> head = Head(trusted.instance, trusted.epoch, 13uL, trusted.manifest)
@@ -223,6 +257,66 @@ class StateHandoffTest {
         val effects = if (label == "interrupted") 1L else 0L
         val result = verifyHandoff(source, candidate, HandoffTerms(trust, head, terms, request, limits = limits, view = view, effects = effects))
         return Scenario(result, extras(label, result, source, old))
+    }
+
+    private fun body(release: AdmittedRelease, admission: FileAdmission, name: String): ByteArray =
+        checkNotNull(release.assets[checkNotNull(admission.assets[name])]) { "asset $name" }
+
+    /**
+     * Write the candidate's release again with one named edit, signed under the fixture key. Every dependent record,
+     * pin, outer encoding and signature is rebuilt. The edit reaches the working segment nowhere: these controls fail
+     * before the check that reads it, so the original working segment follows the new prefix.
+     */
+    private fun rebuild(label: String, next: FileAdmission, raw: ByteArray, trust: Trust): Pair<FileAdmission, ByteArray> {
+        val admitted = admitRelease(raw, next, trust, View(), ContentCapacity(), Work(HandoffLimits()))
+        assertEquals("verified", admitted.completeness)
+        val bodies = next.assets.keys.associateWith { body(admitted, next, it) }.toMutableMap()
+        val definition = record(bodies.getValue("definition")).toMutableList()
+        assertTrue(encodeValue(definition).contentEquals(bodies.getValue("definition")), "the definition re-encodes")
+        val migration = record(bodies.getValue("migration")).toMutableList()
+        when (label) {
+            "substituted-manifest" -> {
+                val manifest = bodies.getValue("manifest").copyOf()
+                assertTrue(manifest[0] == 0x8c.toByte() && manifest[1] == 0x71.toByte(), "manifest layout")
+                assertTrue(manifest.copyOfRange(19, 22).contentEquals(byteArrayOf(1, 0x58, 0x20)), "manifest layout")
+                next.release.bytes.copyInto(manifest, 22)
+                bodies["manifest"] = manifest
+                migration[1] = Pin.of(manifest).value()
+            }
+            "skipped-epoch" -> definition[3] = 9uL
+            "wrong-instance" -> definition[2] = ByteString(ByteArray(32) { 0x42 })
+            "changed-value" -> {
+                val initial = bodies.getValue("initial").copyOf()
+                "other".encodeToByteArray().copyInto(initial, initial.size - 5)
+                bodies["initial"] = initial
+                definition[6] = Pin.of(initial).value()
+                migration[2] = Pin.of(initial).value()
+            }
+            else -> error("no signed rebuild for $label")
+        }
+        if (label == "substituted-manifest" || label == "changed-value") bodies["migration"] = encodeValue(migration)
+        definition[9] = listOf(2uL, Pin.of(bodies.getValue("migration")).value())
+        bodies["definition"] = encodeValue(definition)
+        val old = raw.copyOfRange(0, next.immutableLength)
+        val signer = trust.key.keyId.bytes
+        val written =
+            writeRelease(
+                next.assets.keys.map { it to bodies.getValue(it) },
+                openerOf(old),
+                next.segmentKey,
+                keysContext(old, next.segmentKey),
+                signer,
+                fixtureKey::sign,
+            )
+        val data = written.prefix + raw.copyOfRange(next.immutableLength, raw.size)
+        val rewritten =
+            next.copy(
+                release = ByteString(written.release),
+                length = data.size,
+                immutableLength = written.prefix.size,
+                assets = written.assets,
+            )
+        return rewritten to data
     }
 
     private fun extras(label: String?, result: Handoff, source: HandoffFile, old: FileAdmission): Map<String, JsonElement> {
