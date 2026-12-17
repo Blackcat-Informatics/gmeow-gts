@@ -1551,8 +1551,12 @@ Compare the two readers’ selected state and entry pins, including the editor u
 Only the six authorized routes deliver bytes. Missing and hidden bindings give distinct
 application diagnostics. Path spellings outside the exact-ASCII rule (case, percent escape,
 dot segment, embedded separator) and a mismatched signed candidate block the whole update.
+A [negative release](../../vectors/v2/examples/INDEX.md#site-release) whose two mounts claim
+one logical origin is refused as a whole with `conflicting mount`.
 Each audience receives exactly its listed URLs. The
-[admission tests](../../python/tests/test_v2_site_admission.py) check these cases.
+[admission tests](../../python/tests/test_v2_site_admission.py) check these cases
+through the reference host check [`project()`](../../python/scripts/site_admission_reference.py),
+which stays in the application and is not engine admission.
 Keep profile findings and application decisions separate.
 This is a worked application fixture under P3, P4, PF-files and P7-42.
 
