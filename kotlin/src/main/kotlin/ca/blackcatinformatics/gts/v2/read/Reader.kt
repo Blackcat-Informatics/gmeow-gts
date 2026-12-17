@@ -153,7 +153,7 @@ data class WireRead(
 }
 
 /** The registry version a read implements by default (P1 2.7): the current registry. */
-const val DEFAULT_READER_REGISTRY = 2uL
+const val DEFAULT_READER_REGISTRY = 3uL
 
 /**
  * The capacity limits of one read: items per read, stored and decoded bytes per frame and decoded bytes per read.

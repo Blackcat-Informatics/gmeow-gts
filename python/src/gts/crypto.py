@@ -211,6 +211,47 @@ def _scan_header_item(buf: bytes, pos: int, depth: int, is_key: bool) -> int | N
     return nxt if major == 7 and info in (20, 21, 22) else None
 
 
+def _countersignature(value: object) -> bool:
+    """Check the three fields of a COSE_Signature without claiming its validity."""
+    return (
+        isinstance(value, tuple | list)
+        and len(value) == 3
+        and isinstance(value[0], bytes)
+        and isinstance(value[1], Mapping)
+        and isinstance(value[2], bytes)
+    )
+
+
+def _parameter_types(header: Mapping[object, object], *, protected: bool) -> bool:
+    """Check registered header types only at the parameter map boundary."""
+    if 2 in header:
+        critical = header[2]
+        if (
+            not protected
+            or not isinstance(critical, tuple | list)
+            or not critical
+            or any(type(label) not in (int, str) for label in critical)
+        ):
+            return False
+    if 3 in header:
+        content_type = header[3]
+        if not isinstance(content_type, str) and not (
+            type(content_type) is int and content_type >= 0
+        ):
+            return False
+    for label in (_KID, _IV, 6):
+        if label in header and not isinstance(header[label], bytes):
+            return False
+    if 7 not in header:
+        return True
+    value = header[7]
+    return _countersignature(value) or (
+        isinstance(value, tuple | list)
+        and bool(value)
+        and all(_countersignature(entry) for entry in value)
+    )
+
+
 def _declared_alg(protected: bytes) -> int | str | None:
     """Return the ``alg`` declared in a protected header, or ``None`` if malformed.
 
@@ -226,38 +267,19 @@ def _declared_alg(protected: bytes) -> int | str | None:
     text string. A header that does not meet all of this is malformed and the
     signature is ``invalid``.
 
-    Enforced by scanning the raw bytes (:func:`_scan_header_item`), so no decoder
-    behaviour (float, tag, bignum, bool-key merging, depth limit) is involved.
+    Scan the raw bytes before decoding the map for registered parameter checks.
+    The decoder cannot merge repeated keys or accept values outside this grammar.
     """
     if not protected or protected[0] >> 5 != 5:
         return None
     if _scan_header_item(protected, 0, 1, False) != len(protected):
         return None
-    head = _scan_head(protected, 0)
-    if head is None:  # unreachable: the scan above accepted this head
+    # Parse only after the byte walk has checked every key and bounded nesting.
+    header = cbor2.loads(protected)
+    if not _parameter_types(header, protected=True):
         return None
-    _, _, count, at = head
-    for _ in range(count):
-        key_end = _scan_header_item(protected, at, 2, True)
-        if key_end is None:
-            return None
-        value_end = _scan_header_item(protected, key_end, 2, False)
-        if value_end is None:
-            return None
-        if protected[at:key_end] == b"\x01":
-            value = _scan_head(protected, key_end)
-            if value is None:
-                return None
-            major, _, arg, nxt = value
-            if major == 0:
-                return arg
-            if major == 1:
-                return -1 - arg
-            if major == 3:
-                return protected[nxt:value_end].decode("utf-8")
-            return None
-        at = value_end
-    return None
+    alg = header.get(_ALG)
+    return alg if type(alg) in (int, str) else None
 
 
 def verify_sig(
@@ -273,7 +295,11 @@ def verify_sig(
         msg = _loads(sig)
         body = msg.value if isinstance(msg, cbor2.CBORTag) else msg
         protected, unprotected, _payload, signature = body
-        kid_raw = unprotected.get(_KID) if isinstance(unprotected, Mapping) else None
+        if not isinstance(unprotected, Mapping) or not _parameter_types(
+            unprotected, protected=False
+        ):
+            return ("invalid", None)
+        kid_raw = unprotected.get(_KID)
         kid = kid_raw.decode() if isinstance(kid_raw, bytes) else None
     except (cbor2.CBORDecodeError, ValueError, TypeError, KeyError):
         return ("invalid", None)

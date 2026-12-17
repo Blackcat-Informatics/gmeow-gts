@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -27,6 +28,116 @@ def matches(jobs, rows):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_registry_log_matches_the_assignments_and_cumulative_tables(self):
+        part = (suite.ROOT.parents[1] / "docs/v2/P2.md").read_text()
+        tables = json.loads((suite.ROOT / "P2/registry__tables.bin").read_bytes())
+        roster = json.loads(
+            (suite.ROOT.parents[1] / "docs/documentation-roster.json").read_bytes()
+        )
+        self.assertEqual(roster["implementation_registry"], 3)
+        self.assertEqual(tables["registry_version"], roster["implementation_registry"])
+        log = part.split("## 9a.", 1)[1].split("CONCURRENT PROPOSALS.", 1)[0]
+        rows = []
+        assigned = []
+        for line in log.splitlines():
+            if not line.startswith("| ") or line.startswith("| proposal |"):
+                continue
+            plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line).replace("`", "")
+            row = [field.strip() for field in plain.strip("|").split("|")]
+            rows.append(row)
+            _, version, names, codes, status = row
+            if version == "3":
+                self.assertEqual(status, "assigned")
+                bounds = codes.removesuffix(" each").split("–")
+                for name in names.split(", "):
+                    for code in range(int(bounds[0]), int(bounds[-1]) + 1):
+                        assigned.append((name, str(code)))
+        self.assertEqual(rows, tables["assignment_log"])
+        self.assertEqual(
+            sorted({int(row[1]) for row in rows if row[1].isdecimal()}),
+            roster["closed_registries"],
+        )
+        additions = part.split("## 9b.", 1)[1].split("The `summary` entry", 1)[0]
+        entries = re.findall(
+            r"^\| `(\w+)` \| (\d+) \| `(\w+)` \|", additions, re.MULTILINE
+        )
+        self.assertEqual(len(entries), 30)
+        self.assertCountEqual(assigned, [(name, code) for name, code, _ in entries])
+        expected = tables["version_3_additions"]
+        self.assertCountEqual(
+            entries,
+            [(n, k, v) for n, values in expected.items() for k, v in values.items()],
+        )
+        for name, code, label in entries:
+            self.assertEqual(tables["enumerations"][name][code], label)
+        for case in json.loads(
+            (suite.ROOT / "P7/conformance__claim.json").read_bytes()
+        )["cases"]:
+            self.assertEqual(case["record"]["registry_version"], 3)
+            self.assertEqual(
+                case["claim_hex"][:6], f"86{case['record']['readers']['value']:02x}03"
+            )
+
+    def test_scope_follows_the_reader_and_includes_companions(self):
+        jobs, _ = suite.plan(suite.ROOT, "P7/read__sealed-snapshot.json")
+        self.assertEqual(
+            [job["scope"] for job, _ in jobs.values()],
+            ["current", "current", "historical", "historical"],
+        )
+        for entry in (
+            "P8/p8-members-layout-cut.json",
+            "P2/finding__proof_malformed__count.json",
+        ):
+            with self.subTest(entry=entry):
+                jobs, _ = suite.plan(suite.ROOT, entry)
+                self.assertEqual({j["scope"] for j, _ in jobs.values()}, {"historical"})
+
+        jobs, _ = suite.plan(suite.ROOT, "P7/stream-read-failed.json")
+        self.assertEqual(
+            [j["scope"] for j, _ in jobs.values()],
+            ["historical", "historical", "current"],
+        )
+
+    def test_stream_work_record_matches_the_nonfinal_point(self):
+        name = "P7/stream-pending-signature-budget.json"
+        jobs, _ = suite.plan(suite.ROOT, name)
+        job, expected = next(
+            row for row in jobs.values() if row[0]["scope"] == "current"
+        )
+        event = expected["result"]["work_at_boundaries"][0]
+        event["read_result"] = "870101" + event["read_result"][6:]
+        with self.assertRaisesRegex(ValueError, "stream point digest"):
+            suite.comparison_scope({}, expected, job, None)
+
+    def test_handoff_requires_both_files_and_an_independent_witness(self):
+        jobs, _ = suite.plan(suite.ROOT, "P12/working-state-handoff/pair.json")
+        job, expected = next(iter(jobs.values()))
+        self.assertTrue(job["input_file"].endswith("/source.gts"))
+        self.assertTrue(job["references"]["successor_file"].endswith("/successor.gts"))
+        self.assertEqual(expected["result"]["successor_freshness"], "unknown")
+        rows = list(reports(jobs))
+        rows[0]["result"] = rows[0]["result"] | {"successor_freshness": "current"}
+        self.assertFalse(matches(jobs, rows))
+
+    def test_publication_compares_generated_bytes_from_initial_state(self):
+        jobs, _ = suite.plan(suite.ROOT, "P12/working-state-evidence/cases.json")
+        job, _ = next(iter(jobs.values()))
+        self.assertTrue(job["input_file"].endswith("/initial.gts"))
+        rows = list(reports(jobs))
+        rows[0]["output_sha256"] = job["input_sha256"]
+        self.assertFalse(matches(jobs, rows))
+
+    def test_state_evidence_checks_page_proofs_and_changed_nodes(self):
+        jobs, _ = suite.plan(suite.ROOT, "P12/working-state-evidence/cases.json")
+        rows = list(reports(jobs))
+        self.assertTrue(matches(jobs, rows))
+        proof = next(row for row in rows if "#proofs/" in row["id"])
+        proof["result"] = "invalid"
+        self.assertFalse(matches(jobs, rows))
+        rows = list(reports(jobs))
+        del rows[-1]["changed_nodes"]
+        self.assertFalse(matches(jobs, rows))
+
     def test_same_bytes_different_claim_and_key(self):
         jobs, _ = suite.plan(suite.ROOT, "P7/read__sealed-snapshot.json")
         rows = list(reports(jobs))
@@ -120,6 +231,19 @@ class ComparisonTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "materials.json"),
         ):
             suite.plan(suite.ROOT, "P8/snapshot-recipient/cases.json", verify=True)
+
+    def test_snapshot_query_rejects_stale_discovery_pin(self):
+        name = "P10/snapshot-query-evidence/invocations.json"
+        files = suite.manifest(suite.ROOT)[1]
+        doc = suite.description(suite.ROOT / name, files[name])
+        row = next(c for c in doc["cases"] if c["name"] == "publication-standalone")
+        corpus = suite.Corpus(suite.ROOT, files)
+        source = "P10/snapshot-publication/discovery.json"
+        self.assertEqual(
+            corpus.bind(name, doc, row, {}, False)["references"]["source"], source
+        )
+        with self.assertRaisesRegex(ValueError, "discovery.json: checksum mismatch"):
+            corpus.bind(name, doc, dict(row, source_sha256="00" * 32), {}, False)
 
     def test_derived_carrier_and_cut(self):
         jobs, _ = suite.plan(suite.ROOT, "P11/negative.json", verify=True)

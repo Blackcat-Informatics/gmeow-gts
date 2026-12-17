@@ -149,6 +149,7 @@ def _read(
         trusted_keys=trusted,
         held_keys=held,
         first_and_second=readers == 2,
+        registry_version=3,
         budget=budget,
         sealing_input=sealing,
     )
@@ -162,7 +163,7 @@ def _read(
     )
     record = [
         readers,
-        2,
+        3,
         [],
         _capacity_record(capacity),
         [1],
@@ -181,6 +182,7 @@ def _ledger(raw: bytes, keys: Keys, readers: int, sealing: SealingInput | None =
         trusted_keys=trusted,
         held_keys=held,
         first_and_second=readers == 2,
+        registry_version=3,
         budget=budget,
         sealing_input=sealing,
     )
@@ -322,7 +324,7 @@ def forward_one_quad(out: Output) -> None:
         len(raw),
         end=True,
         capacity=capacity,
-        declaration=ReadDeclaration(readers=2, registry_version=2),
+        declaration=ReadDeclaration(readers=2, registry_version=3),
         budget=budget,
     )
     assert isinstance(point, StreamPoint) and budget.ledger == []
@@ -523,7 +525,7 @@ def signature(out: Output) -> None:
 def forward_signature(out: Output) -> None:
     """Record the item boundaries and the first unpaid signature of a forward read."""
     raw, (_, held), readers = _p6_inputs("auth-commit-valid")
-    declaration = ReadDeclaration(readers=readers, registry_version=2, held_keys=held)
+    declaration = ReadDeclaration(readers=readers, registry_version=3, held_keys=held)
     cases = []
     for credit in (633, 634):
         capacity = ContentCapacity(
@@ -536,7 +538,7 @@ def forward_signature(out: Output) -> None:
             "read": {
                 **_keys_json(((), held)),
                 "readers": "second_only",
-                "registry_version": 2,
+                "registry_version": 3,
             },
         }
         points: list[dict] = []

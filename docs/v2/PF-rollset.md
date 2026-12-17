@@ -11,7 +11,7 @@ This profile defines a CATALOGUE: a file that lists the member files of one roll
 bind each member. An application that rolls a new file every N entries holds a set of files; the core format has no object
 for that set, because the header carries no catalogue and the first segment of a file carries no lineage. The catalogue is
 that object. It is the value `7` `rollset` of the profile table, has six checks of its own and an RDF vocabulary. It adds no
-value to any enumeration of the core, uses no frame type of its own and changes no registry version.
+value to any enumeration of the core, uses no frame type of its own and follows P2-15 for every new segment.
 
 It depends on these parts, cited by part and section title:
 

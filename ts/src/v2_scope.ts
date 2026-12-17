@@ -6,6 +6,9 @@
 //! A reader that does not implement a rule refuses the file with this error rather than give a
 //! result that the rule could change. Every producer names the missing feature in the message.
 
+/** Registry of new read results under P2 section 3. */
+export const READER_REGISTRY_VERSION = 3n;
+
 /** The message prefix of every refusal of a feature that a read producer does not form. */
 export const NOT_IMPLEMENTED_PREFIX = "P7 read_result not implemented:";
 

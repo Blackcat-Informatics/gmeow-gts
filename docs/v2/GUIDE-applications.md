@@ -694,7 +694,7 @@ checkpoint. Recheck every mount before switching. Both sites retain A, B and S,
 administration retains M and the protected draft still reads `draft`. Keep the
 current user store and its independently witnessed head unchanged. A failed candidate
 leaves the previous table and user store in place. For a release that also migrates
-a writable file see the [draft checkpoint and handoff case](../proposals/GIP-working-state-handoff.md).
+a writable file see the [checkpoint and handoff procedure](P12.md#10-checkpoint-and-handoff).
 
 ### 5.12 Sealed credentials and private decisions
 
@@ -781,7 +781,7 @@ recovery through any path as evidence of continued access.
 Inventory both P12 banks and decisions, redo and retry records, protected
 initial and frozen images, predecessor files, snapshot derivatives and backups.
 Keep only opaque handles on a page whose lifetime exceeds A's. Apply the
-[handoff controls](../../vectors/v2/proposals/working-state-handoff/INDEX.md)
+[handoff controls](../../vectors/v2/P12/working-state-handoff/INDEX.md)
 after a crash and with a stale key generation. Withhold dependent effects until
 the selected generation is durably verified against its witness. Keep a custodian's
 signed receipt, coverage of that inventory and reader outcomes separate. Missing
@@ -1130,6 +1130,11 @@ inert files. Serving them grants neither invocation nor key access. The applicat
 owns URL handling, HTTP policy, SHACL validation and execution decisions. These
 checks add no profile or profile check ([P7-42](P7.md#6-the-profile-mechanism)).
 
+The reference host check for these routes and the negative release is
+[`project()`](../../python/scripts/site_admission_reference.py). It stays in the
+application and is not engine admission. It refuses a release whose two mounts claim one
+logical origin with `conflicting mount`, and it names both mounts.
+
 Compare two independent readers on the same candidate and admission inputs. Compare
 the selected commit, mounts in table order, entry pins A, B, E, M and output
 bytes before the update, then A, B, F, M afterwards. Repeat with one change at a time.
@@ -1147,6 +1152,7 @@ candidate checkpoint. Retain all core findings separately from these application
 | Name a directory, absent file or another root's file as entry point | Refused, invalid entry point |
 | Offer a second spelling that maps to `/index.html`, or one component containing a slash | Refused, path alias |
 | Assign both logical sites the same real origin and route | Refused, conflicting mount |
+| Give two mounts the same logical origin, as in the [negative release](../../vectors/v2/examples/INDEX.md#site-release) with `mount/b` claiming `a` | Refused, conflicting mount, naming both mounts |
 | Exhaust a read credit or exceed the host byte limit | Incomplete, retain the specific stop or limit |
 
 Require all four enabled mounts together. On any failed admission publish no candidate

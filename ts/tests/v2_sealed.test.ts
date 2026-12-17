@@ -21,6 +21,7 @@ import {
     gcmsivEncrypt,
     openSealed,
     padmeLength,
+    parseSealedInner,
     sealPlaintext,
 } from "../src/v2_sealed.js";
 import { openSealedSegment } from "../src/v2_sealed_segment.js";
@@ -367,4 +368,28 @@ test("padme of P8 6.5 gives the values of its examples and of the table of 13.6"
     assert.equal(padmeLength(89), 96);
     assert.equal(padmeLength(44), 44);
     assert.equal(padmeLength(1 << 27), 1 << 27);
+});
+
+test("P8 step 8 checks the segment registry and snapshot storage before decoding", () => {
+    // [type, [], 0, digest, storage, h''] with Padmé padding.
+    function inner(type: number, storage: string) {
+        const raw = hex(
+            `86${type.toString(16).padStart(2, "0")}80005820${"00".repeat(32)}${storage}40`,
+        );
+        const padded = new Uint8Array(padmeLength(raw.length));
+        padded.set(raw);
+        return padded;
+    }
+    const forbidden = { tag: "malformed", reason: "forbidden_combination" };
+    const snapshot = inner(11, "8101");
+    assert.deepEqual(parseSealedInner(snapshot, 2n), forbidden);
+    assert.equal(parseSealedInner(snapshot, 3n).tag, "record");
+    assert.deepEqual(parseSealedInner(inner(11, "820201"), 3n), forbidden);
+    assert.deepEqual(parseSealedInner(inner(11, "820300"), 3n), forbidden);
+    const future = inner(12, "8101");
+    assert.deepEqual(parseSealedInner(future, 3n), {
+        tag: "malformed",
+        reason: "unregistered_value",
+    });
+    assert.equal(parseSealedInner(future, 4n).tag, "unknown");
 });

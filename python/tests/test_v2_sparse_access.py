@@ -88,3 +88,20 @@ def test_structural_index_answers_as_its_index_under_sparse(target: str) -> None
     structural = cbor2.loads(bytes.fromhex(cases[f"structural-{target}"]["answer"]))
     index[2][0] = structural[2][0] = None
     assert structural == index
+
+
+@pytest.mark.parametrize(("kind", "reason"), [(26, "placement"), (27, "frame_type")])
+def test_sparse_frame_type_precedes_placement(kind: int, reason: str) -> None:
+    path = P7 / "idx-frame-type.json"
+    case = next(
+        row
+        for row in json.loads(path.read_bytes())["cases"]
+        if row["label"] == "covered-frame"
+    )
+    raw = bytearray(_input(path, case))
+    # Replace the unassigned type in the covered frame without shifting the index.
+    assert raw[116:118] == cbor2.dumps(200)
+    raw[116:118] = cbor2.dumps(kind)
+    capacity = ContentCapacity(**(case["capacity"] | {"access": Access.SPARSE}))
+    answer, _ = read_by_range(bytes(raw), _query(case), capacity, registry_version=3)
+    assert answer.reason == reason

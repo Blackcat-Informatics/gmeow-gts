@@ -10,10 +10,13 @@ or left out. An application can use that report to decide which claims the bytes
 
 **Document version:** 2.0
 
-**Status:** In review. [Implementer Draft 1](https://github.com/Blackcat-Informatics/gmeow-gts/releases/tag/spec-v2-draft-1)
-identifies the published review snapshot. Cite the exact commit of this text and its
-[corpus](../vectors/v2/README.md) when comparing implementations. The review text grants
-no conformance claim. Changes follow the [GTS proposal process](GTS-GOVERNANCE.md).
+**Status:** Final specification for implementation. Registry 3 is closed. Use the twenty
+normative parts below and the [corpus](../vectors/v2/README.md) at the same commit.
+Changes follow the [GTS proposal process](GTS-GOVERNANCE.md).
+
+The [published draft](https://github.com/Blackcat-Informatics/gmeow-gts/releases/tag/spec-v2-draft-1)
+identifies an earlier snapshot. A signed release identifies the exact text and corpus
+for qualification. No implementation qualifies by the status of the text alone.
 
 ## Read a 125-byte file
 
@@ -21,8 +24,10 @@ Open the [minimal file](../vectors/v2/P7/read__minimal.bin) beside
 [the worked read](v2/P7.md#71-a-minimal-valid-file-one-header-and-one-commit)
 and its [expected result](../vectors/v2/P7/read__minimal.json).
 
-1. Read the first 11 bytes as `[1, 2, 1, 1, [1], [1], [1]]`. This header selects
-   generation 2 and registry version 1. Hash the encoded header as P1 specifies.
+1. Read the first 11 bytes as `[1, 2, 1, 1, [1], [1], [1]]`. This historical
+   header selects generation 2 and registry version 1. Hash it unchanged as P1
+   specifies. Report registry 3 in the read result. A new writer emits 3 in
+   the header and computes the identifier and commit from those new bytes.
 2. Read the 114-byte commit at offset 11. Its count is zero because no ordinary
    frame precedes it. Its range root still has one leaf, the header identifier.
 3. Check the link, empty payload and commit. The valid commit itself counts, so
@@ -40,14 +45,14 @@ links the [implementer handbook](GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md),
 
 | Question | Where to look |
 |---|---|
-| Which text governs the comparison? | Document version 2.0 covers P1–P12 and the seven profiles. L1 has its own version 1. Pin the review commit. |
+| Which text governs the comparison? | Document version 2.0 covers P1–P12 and the seven profiles. L1 has its own version 1. Pin the specification commit. |
 | Which reader opens these bytes? | P1 identifies the format generation. P9 defines delegation and conversion for first-generation data. |
-| Which values can this segment use? | Its header selects a registry version under P2-15. Check each segment separately, including the rule for elected [payload references](v2/P1.md#31a-same-segment-payload-references). |
-| What does the reader implement? | [P7 §5](v2/P7.md#5-conformance) records generation support, the highest complete registry, profile checks, capacity, canonical writing and reference encoder availability. A version 3 claim covers versions 1 through 3. |
+| Which values can this segment use? | Every new opener declares registry 3 under P2-15. Check each segment separately, including the rule for elected [payload references](v2/P1.md#31a-same-segment-payload-references). |
+| What does the reader implement? | [P7 §5](v2/P7.md#5-conformance) records generation support, registry 3, profile checks, capacity, canonical writing and reference encoder availability. Only registry 3 qualifies. Read historical segments under their own headers, including in mixed files. |
 | Which operations have separate evidence? | P7 §§5.2–5.3 distinguish snapshot and working state assertions. P11 defines verification of an exact prefix and archival renewal. |
 
-Publication of generation 2 closes registry version 3 under [P2 §§9–9b](v2/P2.md#9b-registry-version-3).
-The [registry closure proposal](proposals/GIP-registry-closure.md) identifies the assignments
+The complete assignment list for registry 3 is fixed under [P2 §§9–9b](v2/P2.md#9b-registry-version-3).
+The [registry decision](proposals/GIP-registry-closure.md) identifies the assignments
 and the qualification required for publication. A profile adds checks independently of
 the registry. Readers report the checks they perform under the selected access.
 
@@ -90,7 +95,7 @@ serve the projected dataset under a separate claim.
 [P12](v2/P12.md) defines in-place changes to clear or encrypted working state.
 Revision 2 writes changed pages and publishes their complete selection after durable
 verification. Reading a descriptor never runs code. A recovery-only retry never runs
-the guest. The [working state proposal](proposals/GIP-working-state-evidence.md)
+the guest. The [working state decision](proposals/GIP-working-state-evidence.md)
 covers [page proofs, verified reuse and transaction receipts](v2/P12.md#9-evidence-for-revision-2-working-state)
 within the revision 2 layout.
 
@@ -129,12 +134,12 @@ signed every commit; it does not show which key signed when the commit was writt
 ## Informative documents
 
 The [multi-site example](v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
-maps one admitted release to isolated origins. The [draft handoff case](proposals/GIP-working-state-handoff.md)
+maps one admitted release to isolated origins. The [handoff procedure](v2/P12.md#10-checkpoint-and-handoff)
 checks two working files against an independent source head.
 
 The [application examples](../vectors/v2/examples/INDEX.md) cover isolated sites, sealed
-credentials, loss of key access and private query evidence. The [working-file pair](../vectors/v2/proposals/working-state-handoff/INDEX.md)
-illustrates a proposed handoff under P12. The companion and the guides below explain their use. The normative documents govern any discrepancy.
+credentials, loss of key access and private query evidence. The [working-file pair](../vectors/v2/P12/working-state-handoff/INDEX.md)
+illustrates a verified handoff under P12. The companion and the guides below explain their use. The normative documents govern any discrepancy.
 
 | document | holds |
 |---|---|

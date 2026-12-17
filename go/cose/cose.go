@@ -162,6 +162,108 @@ func scanHeaderItem(buf []byte, pos, depth int, isKey bool) (end int, ok bool) {
 	return 0, false
 }
 
+// countersignature checks the COSE_Signature `[bstr, map, bstr]` at pos and returns
+// the position after it.
+func countersignature(buf []byte, pos, depth int) (end int, ok bool) {
+	major, _, count, at, ok := scanHead(buf, pos)
+	if !ok || major != 4 || count != 3 {
+		return 0, false
+	}
+	var majors [3]byte
+	for i := range majors {
+		itemMajor, _, _, _, itemOK := scanHead(buf, at)
+		if !itemOK {
+			return 0, false
+		}
+		majors[i] = itemMajor
+		if at, ok = scanHeaderItem(buf, at, depth+1, false); !ok {
+			return 0, false
+		}
+	}
+	return at, majors == [3]byte{2, 5, 2}
+}
+
+// countersignatureList reports whether pos holds a nonempty array of countersignature
+// structures.
+func countersignatureList(buf []byte, pos int) bool {
+	major, _, count, at, ok := scanHead(buf, pos)
+	if !ok || major != 4 || count == 0 {
+		return false
+	}
+	for i := uint64(0); i < count; i++ {
+		next, good := countersignature(buf, at, 3)
+		if !good {
+			return false
+		}
+		at = next
+	}
+	return true
+}
+
+// labelsArray reports whether pos holds a nonempty array whose items are labels: an
+// integer or a text string.
+func labelsArray(buf []byte, pos int) bool {
+	major, _, count, at, ok := scanHead(buf, pos)
+	if !ok || major != 4 || count == 0 {
+		return false
+	}
+	for i := uint64(0); i < count; i++ {
+		itemMajor, _, _, _, itemOK := scanHead(buf, at)
+		if !itemOK || (itemMajor != 0 && itemMajor != 1 && itemMajor != 3) {
+			return false
+		}
+		next, good := scanHeaderItem(buf, at, 3, false)
+		if !good {
+			return false
+		}
+		at = next
+	}
+	return true
+}
+
+// registeredValueTyped reports whether the value at pos has the type that the
+// registered header label requires (S1 §9.2). Labels without a stated type pass.
+func registeredValueTyped(buf []byte, label uint64, pos int) bool {
+	major, _, _, _, ok := scanHead(buf, pos)
+	if !ok {
+		return false
+	}
+	switch label {
+	case 2:
+		return labelsArray(buf, pos)
+	case 3:
+		return major == 0 || major == 3
+	case 4, 5, 6:
+		return major == 2
+	case 7:
+		_, isSingle := countersignature(buf, pos, 2)
+		return isSingle || countersignatureList(buf, pos)
+	}
+	return true
+}
+
+// registeredParametersTyped checks the registered labels of the header map's count
+// entries, starting at at, at the top level of the map only (S1 §9.2). Nested maps
+// are not checked.
+func registeredParametersTyped(protected []byte, count uint64, at int) bool {
+	for i := uint64(0); i < count; i++ {
+		keyEnd, ok := scanHeaderItem(protected, at, 2, true)
+		if !ok {
+			return false
+		}
+		valueEnd, ok := scanHeaderItem(protected, keyEnd, 2, false)
+		if !ok {
+			return false
+		}
+		if major, _, label, _, keyOK := scanHead(protected, at); keyOK && major == 0 &&
+			!registeredValueTyped(protected, label, keyEnd) {
+			return false
+		}
+		at = valueEnd
+	}
+	return true
+}
+
 // declaredAlgorithm returns the alg (label 1) of a protected header.
 //
 // The protected header is a byte string whose content is deterministically
@@ -187,6 +289,9 @@ func declaredAlgorithm(protected []byte) (algorithm interface{}, ok bool) {
 		return nil, false
 	}
 	_, _, count, at, _ := scanHead(protected, 0)
+	if !registeredParametersTyped(protected, count, at) {
+		return nil, false
+	}
 	for i := uint64(0); i < count; i++ {
 		keyEnd, _ := scanHeaderItem(protected, at, 2, true)
 		valueEnd, _ := scanHeaderItem(protected, keyEnd, 2, false)
@@ -205,6 +310,55 @@ func declaredAlgorithm(protected []byte) (algorithm interface{}, ok bool) {
 		at = valueEnd
 	}
 	return nil, false
+}
+
+// decodedCountersignature reports whether v is a decoded [bstr, map, bstr].
+func decodedCountersignature(v interface{}) bool {
+	arr, ok := v.([]interface{})
+	if !ok || len(arr) != 3 {
+		return false
+	}
+	_, first := arr[0].([]byte)
+	_, second := arr[1].(map[interface{}]interface{})
+	_, third := arr[2].([]byte)
+	return first && second && third
+}
+
+// unprotectedValueTyped reports whether the decoded unprotected parameter
+// value has the type its registered label requires (S1 §9.2): label 3 is a
+// text string or an unsigned integer, labels 4, 5 and 6 are byte strings and
+// label 7 is a countersignature or a nonempty array of them.
+func unprotectedValueTyped(label int64, v interface{}) bool {
+	switch label {
+	case 3:
+		switch n := v.(type) {
+		case string, uint64:
+			return true
+		case int64:
+			return n >= 0
+		case int:
+			return n >= 0
+		}
+		return false
+	case kidLabel, 5, 6:
+		_, ok := v.([]byte)
+		return ok
+	case 7:
+		if decodedCountersignature(v) {
+			return true
+		}
+		list, ok := v.([]interface{})
+		if !ok || len(list) == 0 {
+			return false
+		}
+		for _, entry := range list {
+			if !decodedCountersignature(entry) {
+				return false
+			}
+		}
+		return true
+	}
+	return true
 }
 
 // Parse extracts (kid, algorithm, protected, signature) from a COSE_Sign1,
@@ -238,6 +392,7 @@ func Parse(sig []byte) (kid string, algorithm interface{}, protected, signature 
 	}
 	// CBOR integer map keys decode as uint64/int64/int depending on the codec;
 	// match the kid label (4) numerically.
+	found := false
 	for k, v := range unprotected {
 		var key int64
 		switch kk := k.(type) {
@@ -250,11 +405,22 @@ func Parse(sig []byte) (kid string, algorithm interface{}, protected, signature 
 		default:
 			continue
 		}
+		// Label 2 (crit) is allowed in the protected map only (S1 §9.2); it
+		// invalidates the header whatever order the map is walked in.
+		if key == 2 {
+			return "", nil, nil, nil, false
+		}
+		if !unprotectedValueTyped(key, v) {
+			return "", nil, nil, nil, false
+		}
 		if key == kidLabel {
 			if b, isBytes := v.([]byte); isBytes {
-				return string(b), algorithm, protected, signature, true
+				kid, found = string(b), true
 			}
 		}
+	}
+	if found {
+		return kid, algorithm, protected, signature, true
 	}
 	return "", nil, nil, nil, false
 }

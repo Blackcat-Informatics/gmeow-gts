@@ -3,7 +3,7 @@
 
 # Working state, executable descriptions and frozen observations
 
-**Decision** Accepted for the generation 2 review text, registry version 3.
+**Decision** Accepted for the generation 2 specification, registry version 3.
 
 This core proposal joins three operations on the same release. A field update
 changes bytes in a bounded working area. An authorized invocation can request

@@ -3,9 +3,9 @@
 
 # Verifying a checkpoint and handoff between two working files
 
-**Decision status** — `draft`. This proposal adds a worked conformance case for
-[P12 §§2–4, 7–8](../v2/P12.md) and [P7 §5.3](../v2/P7.md#53-working-state-and-observation-assertions).
-It targets the next generation 2 corpus revision after review. It defines no new wire value,
+**Decision status** — `accepted`. The worked conformance case covers
+[P12 §§2–4, 7–8 and 10](../v2/P12.md) and [P7 §5.3](../v2/P7.md#53-working-state-and-observation-assertions).
+It defines no new wire value,
 profile, reader requirement or implementation claim.
 
 A host can grow immutable history and retain private state at one pathname by preparing a
@@ -15,67 +15,13 @@ is also possible. Appending through a writable terminal segment would violate P1
 
 ## Verification procedure
 
-1. **Admit the source.** Obtain the old and candidate release identifiers, immutable extent
-   boundaries, signer grants, migration policy and current head independently. Pin stable
-   file identities. Fence competing writers across replacement. Verify each immutable prefix
-   with its own P1 links, P5 commitments, P6 coverage, authorized P3 state and complete P4
-   objects. Check the P11 protected extents before any write. A matching pathname, copied
-   prefix or later commit alone establishes no continuity.
-2. **Freeze.** Hold the shared source lock excluding writers through P12-7 selection, the
-   durability barrier, repeat verification and P12-14 freeze. Keep the exact logical bytes
-   and then the encoded manifest as immutable objects outside the writable file. Verify
-   their pins and every manifest field against the selected generation. Compare instance,
-   epoch, generation and manifest pin to the independently trusted head under P12 §7.
-   Continue only on `current`. Preserve a valid historical observation even if currency fails.
-3. **Check the mapping.** In the separately admitted successor resolve the definition,
-   migration, schema, layout, new initial image and all required assets. Compare the three
-   migration pins in order against the admitted old definition, the exact frozen manifest
-   and the new initial image. Check only the immediate predecessor. Require the same
-   instance and exactly the next epoch without wrap. Independently apply the authorized
-   field mapping to the old image. Validate all values, presence and padding and compare
-   every resulting byte with the initial image. A pin match alone cannot authorize a
-   conversion. Check newly published records under the candidate's own lineage and retain
-   the signed originals needed to verify their external identities.
-4. **Check initialization.** Under the candidate lock require one terminal P12-4 segment,
-   its exact opener, two complete revision 2 banks in physical order and the unsigned
-   commit over the opener alone. Verify every slot, including the unselected copies, its
-   extent, P1 payload digest and identifier and P12 protection. Both banks hold the mapped
-   image at generation zero. Both decisions have zero invocation and request, select bank
-   zero throughout and bind the same verified image and directory. Require durable
-   verification before publication. Ordinary recovery of just the selected pages cannot
-   prove this condition.
-5. **Report and fence.** Return each constituent outcome, the two admitted release identities,
-   source freshness, comparison results, limits and charged work. Restrict pins and field
-   evidence to the authorized verifier. Withhold replacement, disclosure and dependent
-   effects on any uncertainty. The host keeps the source fenced and rechecks its trusted
-   head before switching, durably coordinates pathname replacement with the new witness,
-   and retains rollback evidence. Only a separate trusted head can establish the candidate's
-   currency. Single-writer fencing, recovery from interrupted replacement and receipts for
-   external effects remain host responsibilities. Never replay an effect from a record.
-
-For private files require independent new epoch key material and an independent identifier,
-separate from P8. Check host evidence of key creation and atomic P12-5 counters across holders.
-A different identifier alone cannot prove secret rotation. Reserve all candidate encryptions
-before writing. Reserve a possible failure before each authentication and release it only on
-success. Never copy or reset the source counters. Protect sensitive definitions, images and
-manifests as P8 assets and keep any materialized clear prefix in protected storage. Publish
-no secrets, drafts, private pins or field values in public indexes or diagnostics.
-
-## Continuity through replacement
-
-Apply the [storage and growth rules](../v2/P12.md#94-storage-growth-and-key-lifetime)
-to the authorized mapping. Include any independently admitted
-[decision receipts](../v2/P12.md#93-a-receipt-for-a-committed-request)
-as original immutable carriers when retention is authorized. Keep their
-source coordinates. Rebinding a receipt to the successor would identify
-a different publication. Before switching, test a delayed writer using
-the old fence, a candidate installed without witness advancement and
-a conflicting reservation. No case allows an unverified new head to serve.
+Apply [P12 §10](../v2/P12.md#10-checkpoint-and-handoff) to the following pair.
+Use the same rules for the control cases and report the first failed check.
 
 ## Worked pair
 
 Use these logical inputs for [FX-113](../v2/FIXTURES.md#fx-113-checkpoint-and-handoff).
-The [byte fixtures and oracle](../../vectors/v2/proposals/working-state-handoff/INDEX.md)
+The [byte fixtures and oracle](../../vectors/v2/P12/working-state-handoff/INDEX.md)
 fix one physical packing. Other packings require independently admitted pins.
 Use private protection, synthetic keys and fresh distinct salts throughout. Set A to 32
 octets `41` in hexadecimal and B to 32 octets `42`. Use the public synthetic key of
@@ -87,7 +33,7 @@ for the P4 unit digest, and `pin(x)` for `[[1,U(x)], length(x)]`.
 The pending signed record R is [the signed carrier](../../vectors/v2/P12/validation.gts) sha256:87fe4f798c95a967b1e866e23ed42937033d8b96938bfac6822f33fae0bea074.
 It has 5832 bytes. Verify the embedded signature under its original grant. Use `pin(R)` as
 the external record identity. The signed observation's own freshness is independent of A.
-The draft D consists of the five ASCII bytes `draft`.
+The draft D consists of the five ASCII bytes `proposed`.
 
 | property | source | candidate |
 |---|---|---|

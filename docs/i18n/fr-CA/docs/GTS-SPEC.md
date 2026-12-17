@@ -8,26 +8,31 @@
 
 [Guide pratique et première lecture](companion.md)
 
-GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auquel on peut ajouter de nouvelles données. La version 2.0 est publiée pour examen et mise en œuvre. Les textes normatifs sont en anglais.
+GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auquel on peut ajouter de nouvelles données. La version 2.0 fixe les exigences de mise en œuvre du registre 3. Les textes normatifs sont en anglais.
 
 Le [fichier minimal de 125 octets](../../../v2/P7.md#71-a-minimal-valid-file-one-header-and-one-commit)
 contient un en-tête de 11 octets et un engagement valide sans signature. Le fichier relève
 de la génération 2, mais son segment utilise la version 1 du registre. Seule la version
-du document désigne le texte à consulter. Pendant l’examen, préciser aussi la révision Git.
+du document désigne le texte à consulter. Préciser aussi la révision Git.
 
 Les [cas de comparaison](../../../GTS-CONFORMANCE.md#compare-one-change-at-a-time)
 distinguent une signature valide de la confiance accordée à la clé. Sans clé de segment,
-un instantané scellé reste opaque. Avec la clé, un lecteur du registre 2 arrête le cumul
+un instantané scellé reste opaque. Avec la clé, un ancien lecteur du registre 2 arrête le cumul
 au premier type interne critique inconnu après vérification de la charge utile.
 Un lecteur du registre 3 accepte les trames conformes. La vérification des assertions
 de l’instantané relève de P10.
 
-La publication de la génération 2 clôt la version 3 du registre selon [P2 §9](../../../v2/P2.md). La conformité à la version 3 englobe les trois
+Seule la version 3 du registre est admise pour une mise en œuvre et pour tout nouveau
+segment, y compris la conversion, la reprise et la forme canonique. Lire chaque segment
+antérieur selon son en-tête, même dans un fichier mixte. Pour les signatures de première
+génération, appliquer la grammaire COSE de la section 9.2 de S1.
+
+La version 3 du registre est close selon [P2 §9](../../../v2/P2.md). La conformité à la version 3 englobe les trois
 versions (P7 §5). En l’absence de norme X-Wing définitive, aucune comparaison ne s’applique.
 
 Les [exemples](../../../../vectors/v2/examples/INDEX.md) portent sur les sites isolés,
 les justificatifs scellés, la perte d’accès aux clés et les preuves de requêtes privées.
-La [migration proposée](../../../../vectors/v2/proposals/working-state-handoff/INDEX.md)
+La [migration vérifiée](../../../../vectors/v2/P12/working-state-handoff/INDEX.md)
 relie deux fichiers de travail P12 sans modifier le format.
 
 La version `2` du registre est volontairement prospective. Sa suite X-Wing fixe exactement la révision préstandard
@@ -79,7 +84,7 @@ les preuves. Si l’annulation d’un échange reste incertaine, l’extraction
 conserve les deux arborescences et signale un résultat indéterminé.
 
 L’[exemple multisite](../../../v2/GUIDE-applications.md#511-two-sites-and-two-isolated-browser-applications)
-sépare les autorisations de chaque origine. La [proposition de transfert](../../../proposals/GIP-working-state-handoff.md)
+sépare les autorisations de chaque origine. La [procédure de transfert](../../../v2/P12.md#10-checkpoint-and-handoff)
 vérifie la continuité entre deux fichiers de travail à partir d’un point de contrôle indépendant.
 
 Tout lecteur de la version 3 du registre doit repérer, vérifier et interroger les index

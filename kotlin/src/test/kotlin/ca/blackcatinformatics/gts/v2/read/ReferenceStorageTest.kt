@@ -32,7 +32,8 @@ class ReferenceStorageTest {
     }.toByteArray()
 
     private fun segment(splitBlock: Boolean): ByteArray {
-        val header = encodeHeader(Header(canonical = 1uL))
+        // The independent storage fixture below binds this historical registry 1 opener.
+        val header = hex.parseHex("870102010181018202018101")
         val opener = requireNotNull(decodeHeader(header).identifier).bytes
         val content = listOf(0, listOf(listOf(6, 1)), 2, 64)
         val digest = hex.parseHex("cd22ec7d6345710a953bf352872c97c09b863117a63788629a4249126d441575")

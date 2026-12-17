@@ -13,7 +13,7 @@ import {
     type ContentOutcome,
     type FormedLedger,
 } from "./v2_content.js";
-import { notImplemented } from "./v2_scope.js";
+import { notImplemented, READER_REGISTRY_VERSION } from "./v2_scope.js";
 import { forwardFields } from "./v2_stream.js";
 import { openSealedSegment } from "./v2_sealed_segment.js";
 import { decodePack } from "./v2_rdf_rebuild.js";
@@ -55,7 +55,6 @@ import type {
     SegmentResult,
 } from "./v2_read_result.js";
 
-const READER_REGISTRY_VERSION = 2n;
 const SCOPE_HASH_ALGORITHM = 1n;
 const KEYS = 17n;
 const SEALED = 18n;
@@ -254,7 +253,7 @@ function headerOf(
         header.registryVersion > READER_REGISTRY_VERSION
     ) {
         throw notImplemented(
-            `a header of registry version ${header.registryVersion} (P8 for version 2)`,
+            `a header of registry version ${header.registryVersion}`,
         );
     }
     if (header.hashAlgorithm !== SCOPE_HASH_ALGORITHM) {

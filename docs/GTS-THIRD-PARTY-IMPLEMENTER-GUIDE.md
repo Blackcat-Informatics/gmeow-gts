@@ -72,7 +72,7 @@ items delivered with it. Test a missing deciding range before allowing any negat
 
 ## Build the writer in reversible steps
 
-1. Choose the source view, registry and optional profile. Reserve the header before
+1. Choose the source view and optional profile. Use registry 3. Reserve the header before
    computing any frame identity. For a checked append inspect the predecessor first.
 2. Resolve dependencies in order. Emit the required declarations and dictionary entries
    before their users. Keep a separate record of byte offsets and ordinary frame count.

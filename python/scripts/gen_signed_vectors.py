@@ -39,6 +39,10 @@ _ALG_EDDSA = -8
 # so the vectors stay valid when an engine adds a registered algorithm.
 _ALG_PRIVATE_USE = -65537
 
+# The unrelated parameter uses a private header label. Keep malformed values
+# as raw bytes so the encoder cannot normalize them before signing.
+_PRIVATE_HEADER = "a20127" + cbor2.dumps(-65537).hex()
+
 _CoseBuilder = Callable[[Ed25519PrivateKey, str, bytes], bytes]
 
 
@@ -192,7 +196,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-float16": (
         "Header rule: a half-precision float value under an unrelated key: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a2012705f93c00"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "f93c00"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -202,7 +206,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
         "Header rule: a double-precision float value under an "
         "unrelated key: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a2012705fb3ff0000000000000"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "fb3ff0000000000000"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -210,7 +214,9 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     ),
     "sigalg-header-tag": (
         "Header rule: a tagged value under an unrelated key: malformed.",
-        lambda sk, kid, fid: _ed25519_cose(sk, bytes.fromhex("a2012705c100"), kid, fid),
+        lambda sk, kid, fid: _ed25519_cose(
+            sk, bytes.fromhex(_PRIVATE_HEADER + "c100"), kid, fid
+        ),
         "invalid",
         "invalid",
         False,
@@ -218,7 +224,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-bignum": (
         "Header rule: a bignum under an unrelated key: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a2012705c249010000000000000000"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "c249010000000000000000"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -226,7 +232,9 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     ),
     "sigalg-header-undefined": (
         "Header rule: the simple value undefined under an unrelated key: malformed.",
-        lambda sk, kid, fid: _ed25519_cose(sk, bytes.fromhex("a2012705f7"), kid, fid),
+        lambda sk, kid, fid: _ed25519_cose(
+            sk, bytes.fromhex(_PRIVATE_HEADER + "f7"), kid, fid
+        ),
         "invalid",
         "invalid",
         False,
@@ -234,7 +242,9 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-simple-16": (
         "Header rule: an unassigned simple value (16) under an "
         "unrelated key: malformed.",
-        lambda sk, kid, fid: _ed25519_cose(sk, bytes.fromhex("a2012705f0"), kid, fid),
+        lambda sk, kid, fid: _ed25519_cose(
+            sk, bytes.fromhex(_PRIVATE_HEADER + "f0"), kid, fid
+        ),
         "invalid",
         "invalid",
         False,
@@ -242,7 +252,9 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-simple-32": (
         "Header rule: an unassigned one-byte simple value (32) under "
         "an unrelated key: malformed.",
-        lambda sk, kid, fid: _ed25519_cose(sk, bytes.fromhex("a2012705f820"), kid, fid),
+        lambda sk, kid, fid: _ed25519_cose(
+            sk, bytes.fromhex(_PRIVATE_HEADER + "f820"), kid, fid
+        ),
         "invalid",
         "invalid",
         False,
@@ -250,7 +262,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-nested-unsorted": (
         "Header rule: a nested map with unsorted keys: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a2012705a202000100"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "a202000100"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -259,7 +271,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-nested-duplicate": (
         "Header rule: a nested map with a repeated key: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a2012705a201000101"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "a201000101"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -268,7 +280,7 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
     "sigalg-header-nested-indefinite-array": (
         "Header rule: a nested indefinite-length array: malformed.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a20127059f00ff"), kid, fid
+            sk, bytes.fromhex(_PRIVATE_HEADER + "9f00ff"), kid, fid
         ),
         "invalid",
         "invalid",
@@ -288,7 +300,10 @@ _ALG_CASES: dict[str, tuple[str, _CoseBuilder, str, str, bool]] = {
         "Header rule: null, true and false under unrelated keys are "
         "acceptable: accepted.",
         lambda sk, kid, fid: _ed25519_cose(
-            sk, bytes.fromhex("a4012705f606f507f4"), kid, fid
+            sk,
+            cbor2.dumps({1: -8, -65537: None, -65538: True, -65539: False}),
+            kid,
+            fid,
         ),
         "valid",
         "unverified",
@@ -444,10 +459,15 @@ _I64_OVER = "1b8000000000000000"
 _I64_MIN = "3b7fffffffffffffff"
 _I64_UNDER = "3b8000000000000000"
 for _name, _text, _hex, _ok in (
-    ("int-max-value", "integer value 2^63-1", "a2012705" + _I64_MAX, True),
-    ("int-over-max-value", "integer value 2^63", "a2012705" + _I64_OVER, False),
-    ("int-min-value", "integer value -2^63", "a2012705" + _I64_MIN, True),
-    ("int-under-min-value", "integer value -2^63-1", "a2012705" + _I64_UNDER, False),
+    ("int-max-value", "integer value 2^63-1", _PRIVATE_HEADER + _I64_MAX, True),
+    ("int-over-max-value", "integer value 2^63", _PRIVATE_HEADER + _I64_OVER, False),
+    ("int-min-value", "integer value -2^63", _PRIVATE_HEADER + _I64_MIN, True),
+    (
+        "int-under-min-value",
+        "integer value -2^63-1",
+        _PRIVATE_HEADER + _I64_UNDER,
+        False,
+    ),
     ("int-max-key", "integer key 2^63-1", "a20127" + _I64_MAX + "00", True),
     ("int-over-max-key", "integer key 2^63", "a20127" + _I64_OVER + "00", False),
     ("int-min-key", "integer key -2^63", "a20127" + _I64_MIN + "00", True),
@@ -460,49 +480,49 @@ for _name, _text, _hex, _ok in (
     (
         "text-invalid-utf8",
         "text value that is not valid UTF-8",
-        "a20127" + "0561ff",
+        _PRIVATE_HEADER + "61ff",
         False,
     ),
     (
         "text-overlong-2",
         "text value with the overlong encoding C0 80",
-        "a2012705" + "62c080",
+        _PRIVATE_HEADER + "62c080",
         False,
     ),
     (
         "text-overlong-3",
         "text value with the overlong encoding E0 80 80",
-        "a2012705" + "63e08080",
+        _PRIVATE_HEADER + "63e08080",
         False,
     ),
     (
         "text-surrogate",
         "text value with the encoded surrogate ED A0 80",
-        "a2012705" + "63eda080",
+        _PRIVATE_HEADER + "63eda080",
         False,
     ),
     (
         "text-above-max",
         "text value with the code point F4 90 80 80 (above U+10FFFF)",
-        "a2012705" + "64f4908080",
+        _PRIVATE_HEADER + "64f4908080",
         False,
     ),
     (
         "text-f5-lead",
         "text value with the F5 lead byte",
-        "a2012705" + "64f5808080",
+        _PRIVATE_HEADER + "64f5808080",
         False,
     ),
     (
         "text-truncated",
         "text value ending in a truncated sequence E2 82",
-        "a2012705" + "62e282",
+        _PRIVATE_HEADER + "62e282",
         False,
     ),
     (
         "text-stray-continuation",
         "text value with a continuation byte and no lead",
-        "a2012705" + "6180",
+        _PRIVATE_HEADER + "6180",
         False,
     ),
     (
@@ -514,7 +534,7 @@ for _name, _text, _hex, _ok in (
     (
         "text-valid-multibyte",
         "text value with 2-, 3- and 4-byte sequences, including U+10FFFF, U+FFFD",
-        "a2012705" + "70" + "c39f" + "e282ac" + "f09f9080" + "f48fbfbf" + "efbfbd",
+        _PRIVATE_HEADER + "70" + "c39f" + "e282ac" + "f09f9080" + "f48fbfbf" + "efbfbd",
         True,
     ),
     ("alg-null", "alg is null, not an integer or text string", "a101f6", False),
@@ -525,15 +545,15 @@ for _name, _text, _hex, _ok in (
     (
         "text-length-nonminimal",
         "text length 1 written in two bytes",
-        "a2012705" + "780161",
+        _PRIVATE_HEADER + "780161",
         False,
     ),
-    ("depth-8", "nesting of exactly 8 levels", "a2012705" + _nested(8, "m"), True),
-    ("depth-9", "nesting of 9 levels", "a2012705" + _nested(9, "m"), False),
+    ("depth-8", "nesting of exactly 8 levels", _PRIVATE_HEADER + _nested(8, "m"), True),
+    ("depth-9", "nesting of 9 levels", _PRIVATE_HEADER + _nested(9, "m"), False),
     (
         "depth-9-arrays",
         "nesting of 9 levels, arrays only",
-        "a2012705" + _nested(9, "a"),
+        _PRIVATE_HEADER + _nested(9, "a"),
         False,
     ),
 ):
@@ -542,6 +562,192 @@ for _name, _text, _hex, _ok in (
         _hex,
         _ok,
     )
+
+
+# Registered header parameters keep their RFC 9052 types at the header boundary
+# (S1 §9.2): label 2 is a nonempty array of labels (protected only), label 3 is
+# a text string or unsigned integer, labels 4, 5 and 6 are byte strings and
+# label 7 is a countersignature structure. Each case names the single rule it exercises.
+_REGISTERED_CASES: tuple[tuple[str, str, dict[int, object], bool], ...] = (
+    ("label-5-bstr", "label 5 (IV) is a byte string", {1: _ALG_EDDSA, 5: b"iv"}, True),
+    ("label-5-text", "label 5 (IV) is a text string", {1: _ALG_EDDSA, 5: "iv"}, False),
+    (
+        "label-6-bstr",
+        "label 6 (Partial IV) is a byte string",
+        {1: _ALG_EDDSA, 6: b"partial"},
+        True,
+    ),
+    ("label-6-int", "label 6 (Partial IV) is an integer", {1: _ALG_EDDSA, 6: 1}, False),
+    (
+        "label-7-countersignature",
+        "label 7 is one countersignature structure",
+        {1: _ALG_EDDSA, 7: [b"", {}, b"signature"]},
+        True,
+    ),
+    (
+        "label-7-countersignature-list",
+        "label 7 is a list of countersignature structures",
+        {1: _ALG_EDDSA, 7: [[b"", {}, b"signature"]]},
+        True,
+    ),
+    ("label-7-empty-array", "label 7 is an empty array", {1: _ALG_EDDSA, 7: []}, False),
+    (
+        "label-7-bad-entry",
+        "label 7 has an integer where the signature belongs",
+        {1: _ALG_EDDSA, 7: [b"", {}, 0]},
+        False,
+    ),
+    (
+        "label-2-crit-labels",
+        "label 2 is a nonempty array of integer and text labels",
+        {1: _ALG_EDDSA, 2: [1, "x", -65537]},
+        True,
+    ),
+    ("label-2-empty-array", "label 2 is an empty array", {1: _ALG_EDDSA, 2: []}, False),
+    (
+        "label-2-bstr-entry",
+        "label 2 has a byte string where a label belongs",
+        {1: _ALG_EDDSA, 2: [1, b"x"]},
+        False,
+    ),
+    (
+        "label-2-null-entry",
+        "label 2 has null where a label belongs",
+        {1: _ALG_EDDSA, 2: [1, None]},
+        False,
+    ),
+    (
+        "label-2-int",
+        "label 2 is an integer, not an array",
+        {1: _ALG_EDDSA, 2: 1},
+        False,
+    ),
+    (
+        "label-3-text",
+        "label 3 (content type) is a text string",
+        {1: _ALG_EDDSA, 3: "application/gts"},
+        True,
+    ),
+    (
+        "label-3-uint",
+        "label 3 (content type) is an unsigned integer",
+        {1: _ALG_EDDSA, 3: 60},
+        True,
+    ),
+    (
+        "label-3-zero",
+        "label 3 (content type) is the unsigned integer zero",
+        {1: _ALG_EDDSA, 3: 0},
+        True,
+    ),
+    (
+        "label-3-negative",
+        "label 3 (content type) is a negative integer",
+        {1: _ALG_EDDSA, 3: -1},
+        False,
+    ),
+    (
+        "label-3-bstr",
+        "label 3 (content type) is a byte string",
+        {1: _ALG_EDDSA, 3: b"application/gts"},
+        False,
+    ),
+    (
+        "label-3-array",
+        "label 3 (content type) is an array",
+        {1: _ALG_EDDSA, 3: ["a"]},
+        False,
+    ),
+    (
+        "label-4-bstr",
+        "label 4 (kid) is a byte string in the protected header",
+        {1: _ALG_EDDSA, 4: b"test-kid"},
+        True,
+    ),
+    (
+        "label-4-text",
+        "label 4 (kid) is a text string in the protected header",
+        {1: _ALG_EDDSA, 4: "test-kid"},
+        False,
+    ),
+    (
+        "label-4-int",
+        "label 4 (kid) is an integer in the protected header",
+        {1: _ALG_EDDSA, 4: 1},
+        False,
+    ),
+    (
+        "private-label-registered-names",
+        "a private label holds a map reusing labels 5, 6 and 7 for unrelated values",
+        {1: _ALG_EDDSA, -65537: {5: False, 6: 1, 7: []}},
+        True,
+    ),
+)
+for _name, _text, _header, _ok in _REGISTERED_CASES:
+    _ALG_CASES["sigalg-" + _name] = _header_case(
+        "Header parameter: " + _text + (": accepted." if _ok else ": malformed."),
+        cbor2.dumps(_header).hex(),
+        _ok,
+    )
+
+
+# The same rules at the unprotected map: every registered label keeps its type,
+# and label 2 is allowed in the protected map only. Each case carries a valid
+# kid beside the single offending parameter.
+def _unprotected_case(
+    text: str, unprotected: dict[int, object]
+) -> tuple[str, _CoseBuilder, str, str, bool]:
+    def build(sk: Ed25519PrivateKey, kid: str, fid: bytes) -> bytes:
+        return _ed25519_cose(sk, _protected({_ALG: _ALG_EDDSA}), kid, fid, unprotected)
+
+    return (
+        "Header parameter: " + text + ": malformed.",
+        build,
+        "invalid",
+        "invalid",
+        False,
+    )
+
+
+_UNPROTECTED_CASES: tuple[tuple[str, str, dict[int, object]], ...] = (
+    (
+        "unprotected-kid-text",
+        "unprotected kid is a text string",
+        {_KID: "test-kid"},
+    ),
+    (
+        "unprotected-label-2",
+        "label 2 appears in the unprotected map",
+        {_KID: b"test-kid", 2: [1]},
+    ),
+    (
+        "unprotected-label-3-array",
+        "label 3 (content type) is an array in the unprotected map",
+        {_KID: b"test-kid", 3: [1]},
+    ),
+    (
+        "unprotected-label-3-float",
+        "label 3 (content type) is the float 0.0 in the unprotected map",
+        {_KID: b"test-kid", 3: 0.0},
+    ),
+    (
+        "unprotected-label-5-text",
+        "label 5 (IV) is a text string in the unprotected map",
+        {_KID: b"test-kid", 5: "iv"},
+    ),
+    (
+        "unprotected-label-6-int",
+        "label 6 (Partial IV) is an integer in the unprotected map",
+        {_KID: b"test-kid", 6: 1},
+    ),
+    (
+        "unprotected-label-7-empty-array",
+        "label 7 is an empty array in the unprotected map",
+        {_KID: b"test-kid", 7: []},
+    ),
+)
+for _name, _text, _unprotected in _UNPROTECTED_CASES:
+    _ALG_CASES["sigalg-" + _name] = _unprotected_case(_text, _unprotected)
 
 
 def _alg_file(sk: Ed25519PrivateKey, kid: str, build: _CoseBuilder) -> bytes:
@@ -612,8 +818,8 @@ def main() -> None:
             "status_with_key": with_key,
             "status_without_key": without_key,
         }
-        if reports_kid:
-            alg_case["reported_kid"] = kid
+        # An explicit null means the engine must report no kid at all.
+        alg_case["reported_kid"] = kid if reports_kid else None
         (VECTORS_DIR / f"{name}.json").write_text(
             json.dumps(alg_case, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )

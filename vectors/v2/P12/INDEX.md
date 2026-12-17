@@ -173,3 +173,9 @@ coordinates or the supplied request. For handoff, simulate restart after
 installation with an outstanding reservation and no authority to finish.
 Keep both files fenced. These decisions alone establish neither the
 cryptographic validity of a receipt nor a storage guarantee.
+
+## Proofs, receipts and handoff
+
+Run the [page proof, reuse and receipt cases](working-state-evidence/INDEX.md)
+and the [checkpoint and handoff pair](working-state-handoff/INDEX.md) with the
+specified independent inputs. Preserve the historical immutable prefixes exactly.
