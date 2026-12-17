@@ -56,7 +56,7 @@ impl Selection {
 
     fn all(pages: usize) -> Self {
         let mut bits = vec![0xff; pages.div_ceil(8)];
-        if pages % 8 != 0 {
+        if !pages.is_multiple_of(8) {
             if let Some(last) = bits.last_mut() {
                 *last = (1_u8 << (pages % 8)) - 1;
             }

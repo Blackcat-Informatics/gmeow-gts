@@ -14,7 +14,7 @@ use common::{bytes, corpus, hex, input_bytes, vector_path};
 
 use gmeow_gts::v2::{
     reader::{
-        read_wire_with_trust, PayloadDamage, PayloadRefusal, PayloadState, ReadAccess,
+        read_wire_with_trust, ParityCode, PayloadDamage, PayloadRefusal, PayloadState, ReadAccess,
         ReadCapacity, WireFrame, WireRead,
     },
     signature::{HeldKey, SignatureStatus},
@@ -513,4 +513,67 @@ fn a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment() {
         }
     }
     assert_eq!(checked, 13, "the corpus lists thirteen cases to read");
+}
+
+/// The parity case verifies a referring frame through its parity stream, and the repair case
+/// replaces the damaged target with the repaired copy that the vector hashes and reads back.
+#[test]
+fn the_parity_and_repair_cases_match_the_vector() {
+    use sha2::{Digest, Sha256};
+    let corpus = corpus("P1/payload-reference");
+    let cases = corpus["cases"].as_array().expect("cases");
+    let case = |label: &str| {
+        cases
+            .iter()
+            .find(|case| case["label"] == label)
+            .unwrap_or_else(|| panic!("the {label} case"))
+    };
+
+    let parity = case("parity");
+    let data = input("P1", parity["input_file"].as_str().expect("an input file"));
+    let wire = read(&data, parity, &parity["capacity"]);
+    let expected = &parity["result"];
+    match &frame_at(&wire, 0, 2).payload.state {
+        PayloadState::Verified(decoded) => {
+            assert_eq!(
+                hex(decoded),
+                expected["decoded_hex"],
+                "parity: decoded bytes"
+            );
+        }
+        other => panic!("parity: expected verified, found {other:?}"),
+    }
+    assert!(
+        !wire.segments[0]
+            .parity_findings
+            .iter()
+            .any(|finding| finding.code == ParityCode::ParityMismatch),
+        "parity: the stream verifies without a mismatch",
+    );
+
+    let repair = case("repair");
+    let data = input("P1", repair["input_file"].as_str().expect("an input file"));
+    let expected = &repair["result"];
+    let wire = read(&data, repair, &repair["capacity"]);
+    assert!(
+        matches!(
+            frame_at(&wire, 0, 1).payload.state,
+            PayloadState::Damaged(_)
+        ),
+        "repair: the target payload is damaged",
+    );
+    let repaired = wire.repaired_copy.as_ref().expect("a repaired copy");
+    assert_eq!(
+        hex(&Sha256::digest(repaired)),
+        expected["repaired_sha256"],
+        "repair: the copy hashes to the vector",
+    );
+    let fresh = read(repaired, repair, &repair["capacity"]);
+    assert!(
+        matches!(
+            frame_at(&fresh, 0, 2).payload.state,
+            PayloadState::Verified(_)
+        ),
+        "repair: the repaired reference verifies",
+    );
 }

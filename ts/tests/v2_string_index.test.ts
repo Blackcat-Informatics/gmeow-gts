@@ -5,6 +5,7 @@
 //! the P1 section 3.1a payload references, against the shared cases.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { decodeFrame, FrameError, lastFrameType } from "../src/v2_frame.js";
@@ -55,6 +56,7 @@ interface Expected {
     stream_match_offsets?: number[];
     payload?: string | string[];
     decoded_hex?: string;
+    repaired_sha256?: string;
     keys?: string[];
 }
 
@@ -481,6 +483,61 @@ for (const entry of referenceCases.filter(
         }
     });
 }
+
+/** The parity case verifies a referring frame through its parity stream; the repair case replaces the damaged target. */
+test("P1 3.1a parity and repair cases match the vector", () => {
+    const parity = referenceCases.find((item) => item.label === "parity");
+    const repair = referenceCases.find((item) => item.label === "repair");
+    assert.ok(parity && repair);
+
+    const parityData = new Uint8Array(
+        readFileSync(new URL(parity.input_file, P1)),
+    );
+    const parityWire = read(parityData, inputsOf(parity, parity.capacity));
+    const frame = parityWire.segments[0].frames.find(
+        (item) => item.position === 2,
+    );
+    assert.ok(frame, "parity: the referring frame is read");
+    assert.equal(frame.payload.state.kind, "verified", "parity");
+    assert.equal(
+        hex(frame.payload.state.decoded),
+        parity.result.decoded_hex,
+        "parity: decoded bytes",
+    );
+    assert.equal(
+        parityWire.segments[0].parityFindings.some(
+            (finding) => finding.code === "parity_mismatch",
+        ),
+        false,
+        "parity: the stream verifies without a mismatch",
+    );
+
+    const repairData = new Uint8Array(
+        readFileSync(new URL(repair.input_file, P1)),
+    );
+    const repairInputs = inputsOf(repair, repair.capacity);
+    const damaged = read(repairData, repairInputs);
+    const target = damaged.segments[0].frames.find(
+        (item) => item.position === 1,
+    );
+    assert.ok(target, "repair: the target is read");
+    assert.equal(target.payload.state.kind, "damaged", "repair: target");
+    assert.ok(damaged.repairedCopy, "repair: a repaired copy is produced");
+    assert.equal(
+        createHash("sha256").update(damaged.repairedCopy).digest("hex"),
+        repair.result.repaired_sha256,
+        "repair: the copy hashes to the vector",
+    );
+    const fresh = read(damaged.repairedCopy, repairInputs);
+    const reference = fresh.segments[0].frames.find(
+        (item) => item.position === 2,
+    );
+    assert.equal(
+        reference?.payload.state.kind,
+        "verified",
+        "repair: the repaired reference verifies",
+    );
+});
 
 test("a reference in a segment that declares registry version 1 or 2 is forbidden_combination", () => {
     const data = new Uint8Array(

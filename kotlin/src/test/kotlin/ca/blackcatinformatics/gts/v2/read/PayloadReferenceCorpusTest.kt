@@ -16,8 +16,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * P1 section 3.1a same-segment payload references against the shared cases. The `parity` and `repair` cases need the
- * parity stream of a reference and are not run here.
+ * P1 section 3.1a same-segment payload references against the shared cases. The `parity` and `repair` cases are run by
+ * [parityAndRepairCasesMatchTheRecordedRead], not by the per-access loop.
  */
 class PayloadReferenceCorpusTest : ProfileReadCorpus() {
     private val file = "P1/payload-reference.json"
@@ -28,6 +28,44 @@ class PayloadReferenceCorpusTest : ProfileReadCorpus() {
             DamagedPayload -> JsonPrimitive("damaged")
             is UncheckedPayload -> JsonArray(listOf(JsonPrimitive("unchecked"), JsonPrimitive(state.reason)))
         }
+
+    private fun readBytes(data: ByteArray, case: JsonObject): ContentRead {
+        val inputs = ReadInputs(registryVersion = case.getValue("read").jsonObject.getValue("registry_version").jsonPrimitive.content.toInt())
+        val capacity = capacity(JsonObject(mapOf("capacity" to case.getValue("capacity"))), null)
+        return readContent(WireBytes.of(data), capacity, inputs, admitKeys(capacity, inputs))
+    }
+
+    /** The `parity` case verifies a referring frame; the `repair` case replaces the damaged target with a copy that the vector hashes. */
+    @Test
+    fun parityAndRepairCasesMatchTheRecordedRead() {
+        val byLabel = cases(file).associate { item ->
+            val case = item.jsonObject
+            case.getValue("label").jsonPrimitive.content to case
+        }
+
+        val parity = byLabel.getValue("parity")
+        val parityRead = readBytes(inputBytes(file, parity.getValue("input_file").jsonPrimitive.content), parity)
+        val referring = parityRead.wire.segments[0].frames.first { it.position == 2 }
+        assertEquals(JsonPrimitive("verified"), stateOf(referring.payload), "parity")
+        assertEquals(
+            parity.getValue("result").jsonObject.getValue("decoded_hex").jsonPrimitive.content,
+            hex(checkNotNull(referring.payload.decoded).bytes),
+            "parity: decoded bytes",
+        )
+
+        val repair = byLabel.getValue("repair")
+        val repairRead = readBytes(inputBytes(file, repair.getValue("input_file").jsonPrimitive.content), repair)
+        val target = repairRead.wire.segments[0].frames.first { it.position == 1 }
+        assertEquals(JsonPrimitive("damaged"), stateOf(target.payload), "repair: target")
+        val repaired = checkNotNull(repairRead.wire.repairedCopy) { "repair: a repaired copy" }.bytes
+        assertEquals(
+            repair.getValue("result").jsonObject.getValue("repaired_sha256").jsonPrimitive.content,
+            hex(java.security.MessageDigest.getInstance("SHA-256").digest(repaired)),
+            "repair: the copy hashes to the vector",
+        )
+        val fresh = readBytes(repaired, repair)
+        assertEquals(JsonPrimitive("verified"), stateOf(fresh.wire.segments[0].frames.first { it.position == 2 }.payload), "repair: fresh reference")
+    }
 
     /** Each case states the payload state of its frame, its decoded bytes and the finding that the frame gives. */
     @Test

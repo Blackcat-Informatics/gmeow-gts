@@ -14,6 +14,8 @@
 //! Set `GTS_HANDOFF_JOBS` to a job listing of `scripts/check_v2_conformance.py --list` and
 //! `GTS_HANDOFF_OBSERVED` to a file to receive one JSON Lines observation per job.
 
+#![cfg(unix)]
+
 #[path = "v2_state_handoff/release.rs"]
 mod release;
 
@@ -957,6 +959,23 @@ fn report(
         .iter()
         .map(|name| ((*name).clone(), row[name.as_str()].clone()))
         .collect())
+}
+
+/// The two validators must do the same work: the Python reference asserts these subcounts for the
+/// pair, and the Rust validator must report the same selection opens, candidate opens, fields and
+/// zero working bytes.
+#[test]
+fn the_pair_charges_match_the_stated_subcounts() {
+    let doc: Json =
+        serde_json::from_slice(&fs::read(corpus().join(PAIR)).expect("the pair")).expect("JSON");
+    let (result, _) = scenario(None, &doc);
+    assert_eq!(result.selection_opens, (13280, 6));
+    assert_eq!(result.candidate_opens, (1344, 4));
+    assert_eq!(result.working_bytes_written, 0);
+    assert_eq!(
+        result.charges.as_ref().map(|charges| charges.fields),
+        Some(4)
+    );
 }
 
 #[test]

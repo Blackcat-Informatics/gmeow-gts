@@ -107,7 +107,7 @@ func storagePrefix(item []byte, newer, reference bool) (storage, Reason) {
 	}
 	s.tag = tag.value
 	switch {
-	case s.tag == 0 || (!newer && s.tag > 2 && !(s.tag == 3 && reference)):
+	case s.tag == 0 || (!newer && s.tag > 2 && (s.tag != 3 || !reference)):
 		return s, UnregisteredValue
 	case s.tag == 1 && h.value != 1, s.tag == 2 && h.value != 3:
 		return s, WrongLength

@@ -4,6 +4,7 @@
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -16,6 +17,8 @@ assert spec and spec.loader
 runner = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = runner
 spec.loader.exec_module(runner)
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX file adapter")
 
 DOC = json.loads((runner.CORPUS / runner.PAIR).read_bytes())
 SCRATCH = REPO / ".stage" / "handoff-test"
