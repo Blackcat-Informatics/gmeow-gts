@@ -17,6 +17,12 @@ GtsV2StateCountingLedger >> initialize [
 ]
 
 { #category : #accessing }
+GtsV2StateCountingLedger >> encryptions [
+	"The encryptions reserved so far."
+	^ encryptions
+]
+
+{ #category : #accessing }
 GtsV2StateCountingLedger >> exhaust [
 	exhausted := true
 ]

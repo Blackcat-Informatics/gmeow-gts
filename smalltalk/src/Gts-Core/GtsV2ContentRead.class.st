@@ -117,6 +117,12 @@ GtsV2ContentRead >> result [
 	^ result
 ]
 
+{ #category : #accessing }
+GtsV2ContentRead >> wireReport [
+	"The GtsV2WireFindings of the last result, which keeps the facts of the wire read that the record omits, or nil before the first result."
+	^ report
+]
+
 { #category : #reading }
 GtsV2ContentRead >> stringIndexesAt: ordinal [
 	"The admitted string indexes of a segment of the last result, each a dictionary with its position, effective identifier, content values and the verdict #verified, #unverified or #contradicted of the comparison of P5-23f."
