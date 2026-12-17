@@ -53,8 +53,12 @@ func validationRecord(data []byte) bool {
 }
 
 func (v *frozenView) freshness() string {
-	h := v.req.Current
-	s := v.req.Subject
+	return v.req.Subject.FrozenHead.compare(v.req.Current)
+}
+
+// compare judges the head of an observation against an independently trusted
+// head. Only an equal epoch and generation with an equal manifest is current.
+func (s FrozenHead) compare(h *FrozenHead) string {
 	switch {
 	case h == nil:
 		return "unknown"
