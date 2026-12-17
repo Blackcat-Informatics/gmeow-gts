@@ -189,7 +189,7 @@ class Publisher:
             frozenset(),
             True,
             LIMITS,
-            "lupa-2.8" if op.runtime == "lua-5.4" else "wasmtime-49.0.0",
+            "lupa-2.8" if op.runtime == "lua-5.4" else "wasmtime-51.0.0",
             "straight-line-1",
             "python-1",
             1 << 20,
