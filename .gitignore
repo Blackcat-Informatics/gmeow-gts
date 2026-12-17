@@ -75,3 +75,4 @@ dist/release-verification/
 .agents
 .codex
 .claude
+.goals
