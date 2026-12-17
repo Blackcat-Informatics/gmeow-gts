@@ -31,8 +31,7 @@ def observe(entry, inputs=None):
             or not index.isdecimal()
             or "recipe" in job
             or "read_result" not in fields
-            or set(fields) - {"read_result", "result"}
-            or ("result" in fields and set(fields["result"]) != {"result_hex"})
+            or set(fields) != {"read_result"}
         ):
             raise ValueError(f"{ident}: requires a different operation or companion")
         case = cases[int(index)]
@@ -62,8 +61,6 @@ def observe(entry, inputs=None):
             "input_sha256": hashlib.sha256(data).hexdigest(),
             "read_result": encoded,
         }
-        if "result" in fields:
-            row["result"] = {"result_hex": encoded}
         yield row
 
 
