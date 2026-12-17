@@ -98,7 +98,6 @@ def _with(*extra: _Statement) -> list[_Statement]:
     return [*_base(), *extra]
 
 
-_LINK = _iri("urn:t:link")
 _DOCS = _iri("urn:t:docs")
 _CASES = {
     1: [

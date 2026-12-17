@@ -131,13 +131,15 @@ impl Projector {
             cursor.record(2)?;
             let mut term = None;
             let mut pending = 1_u32;
+            let mut root = true;
             while pending > 0 {
                 pending -= 1;
+                let is_root = std::mem::replace(&mut root, false);
                 cursor.record(2)?;
                 match cursor.uint()? {
                     1 => {
                         let id = cursor.uint()?;
-                        if term.is_none() {
+                        if is_root {
                             term = Some(self.position(dictionary, id, &cursor, |_| true)?);
                         }
                     }

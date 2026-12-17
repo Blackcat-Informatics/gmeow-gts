@@ -118,8 +118,10 @@ def read(case, *, key=True, candidate=None):
 def test_isolated_site_update():
     first, second = (project(c, read(c)) for c in CASES)
     edit = ("editor", "https://edit.example/edit.wasm")
-    assert first.pop(edit) == bytes.fromhex("0061736d0100000000020165")
-    assert second.pop(edit) == bytes.fromhex("0061736d0100000000020166")
+    first_edit = first.pop(edit)
+    second_edit = second.pop(edit)
+    assert first_edit == bytes.fromhex("0061736d0100000000020165")
+    assert second_edit == bytes.fromhex("0061736d0100000000020166")
     assert (
         first
         == second
@@ -277,7 +279,7 @@ def test_invalid_candidate_blocks_the_entire_update(change, error, reason):
     result = read(changed, candidate=(raw, public))
     assert not result.findings
     with pytest.raises(error, match=reason):
-        active = project(changed, result)
+        project(changed, result)
     assert active["editor", "https://edit.example/edit.wasm"].endswith(b"e")
 
 
