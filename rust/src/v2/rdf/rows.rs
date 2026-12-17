@@ -5,7 +5,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use super::{
     terms::{resolve, Dictionary},
-    FoldRow, Projector, Term, RDF_REIFIES,
+    Binding, FoldRow, Projector, Term, RDF_REIFIES,
 };
 use crate::v2::{Decoder, HeaderError, MalformedReason};
 
@@ -116,6 +116,70 @@ impl Projector {
             _ => self.project_annotations(dictionary, &graphs, &mut cursor, count)?,
         }
         Ok(())
+    }
+
+    /// Record the bindings of a `bindings` frame whose leaf is a term of the segment, with whether
+    /// the referent is a `blob` referent (P3 section 7). A leaf that is a ground reference or a
+    /// triple of leaves names no term of the dictionary and is walked past.
+    pub(super) fn read_bindings(
+        &mut self,
+        dictionary: &Dictionary,
+        bytes: &[u8],
+    ) -> Result<(), HeaderError> {
+        let mut cursor = Decoder::new(bytes, 0);
+        for _ in 0..cursor.head(4)? {
+            cursor.record(2)?;
+            let mut term = None;
+            let mut pending = 1_u32;
+            while pending > 0 {
+                pending -= 1;
+                cursor.record(2)?;
+                match cursor.uint()? {
+                    1 => {
+                        let id = cursor.uint()?;
+                        if term.is_none() {
+                            term = Some(self.position(dictionary, id, &cursor, |_| true)?);
+                        }
+                    }
+                    2 => {
+                        cursor.record(2)?;
+                        let digest = cursor.head(2)?;
+                        cursor.take(
+                            usize::try_from(digest)
+                                .ok()
+                                .ok_or_else(|| cursor.error(MalformedReason::OutOfRange))?,
+                        )?;
+                        let name = cursor.head(2)?;
+                        cursor.take(
+                            usize::try_from(name)
+                                .ok()
+                                .ok_or_else(|| cursor.error(MalformedReason::OutOfRange))?,
+                        )?;
+                    }
+                    3 => {
+                        cursor.record(3)?;
+                        pending += 3;
+                    }
+                    _ => return Err(cursor.error(MalformedReason::UnregisteredValue)),
+                }
+            }
+            cursor.record(2)?;
+            let blob = cursor.uint()? == 1;
+            if blob {
+                cursor.record(2)?;
+                cursor.uint()?;
+            }
+            let digest = cursor.head(2)?;
+            cursor.take(
+                usize::try_from(digest)
+                    .ok()
+                    .ok_or_else(|| cursor.error(MalformedReason::OutOfRange))?,
+            )?;
+            if let Some(term) = term {
+                self.projection.bindings.push(Binding { term, blob });
+            }
+        }
+        cursor.end()
     }
 
     /// Project annotation rows: each reifier, predicate and object is a quad, and its count is the

@@ -44,6 +44,16 @@ GRANTS = {
 }
 
 
+# Spellings of the component "index.html" that the guide rejects (§7.5): exact
+# ASCII only, no percent escapes, dot segments or embedded separators.
+PATH_ALIASES = {
+    "path-case": b"Index.html",
+    "path-escape": b"%69ndex.html",
+    "path-dot": b"./index.html",
+    "path-slash": b"index.html/",
+}
+
+
 def read(case, *, key=True, candidate=None):
     if candidate is None:
         data = (ROOT / case["input_file"]).read_bytes()
@@ -137,7 +147,7 @@ def project(case, result):
         assert one(node, PF + "kind") == Iri(PF + kind)
         tail = one(node, PF + "path")
         for expected in parts:
-            assert typed(tail, RDF + "first", 5) == expected.encode()
+            assert typed(tail, RDF + "first", 5) == expected.encode(), "path mismatch"
             tail = one(tail, RDF + "rest")
         assert tail == Iri(RDF + "nil")
 
@@ -255,6 +265,12 @@ def signed_candidate(case, change):
         ):
             kind, content, payload = 12, [[1, content[0]], len(payload), [1]], b""
             changed = True
+        if isinstance(change, str) and change in PATH_ALIASES:
+            # Replace the stored component bytes; one copy serves every mount.
+            original = cbor2.dumps(b"index.html")
+            if original in payload:
+                payload = payload.replace(original, cbor2.dumps(PATH_ALIASES[change]))
+                changed = True
         if kind == 2 and isinstance(change, tuple):
             # The public dictionary of this fixture assigns one ID per term.
             pool = read(case).fold.terms
@@ -340,6 +356,10 @@ def signed_candidate(case, change):
             AssertionError,
             "length mismatch",
         ),
+        ("path-case", AssertionError, "path mismatch"),
+        ("path-escape", AssertionError, "path mismatch"),
+        ("path-dot", AssertionError, "path mismatch"),
+        ("path-slash", AssertionError, "path mismatch"),
         (
             ("edit/edit.wasm", "media", "a/index.html", "media"),
             AssertionError,
