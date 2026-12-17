@@ -142,13 +142,14 @@ fun payloadRefused(frame: WireFrame): Boolean =
     frame.payload.state == PayloadState.UNCHECKED &&
         (frame.payload.reason == PayloadReason.STORED_SIZE || frame.payload.reason == PayloadReason.DECODED_SIZE || frame.payload.reason == PayloadReason.TOTAL_DECODED)
 
-private fun blocksStatePrefix(frame: WireFrame): Boolean {
+private fun blocksStatePrefix(frame: WireFrame, registry: ULong): Boolean {
     if (frame.transparent) return false
     if (frame.link.state == LinkState.BROKEN) return true
     // Ordinary parity is damaged but remains not_content under P7.
     if (frame.frameType == LAST_FRAME) return false
     val envelope = frame.envelope
-    return envelope !is Frame || frame.payload.state != PayloadState.VERIFIED || envelope.frameType !in 1uL until LAST_FRAME
+    if (envelope !is Frame || frame.payload.state != PayloadState.VERIFIED) return true
+    return envelope.frameType !in 1uL until LAST_FRAME && !(registry >= 3uL && envelope.frameType == STRING_INDEX_FRAME)
 }
 
 /**
@@ -244,6 +245,7 @@ private class SegmentReader(
     private val identifier: ByteString = checkNotNull(segment.opener.identifier)
     private val graph = GraphContent(formed, headerRegistry)
     private val content = SegmentContent()
+    private val strings = if (registry >= 3uL) StringIndexStore(ordinal) else null
     private val doubtAt =
         segment.items.indexOfFirst { it is DamagedRegion || (it is Item && it.kind == ItemKind.OPAQUE) }.let { if (it < 0) segment.items.size else it }
     private var stopped = false
@@ -270,8 +272,10 @@ private class SegmentReader(
             beforeFrame?.invoke(at, listed, stopped)
             // An opened sealed frame is folded as its inner frame at its position (P8 6.7).
             frame(opened.inner[listed.position] ?: listed)
+            observeOrdinary(listed)
         }
         checkIndexClaims()
+        strings?.let { content.stringIndexes.addAll(it.indexes) }
         content.opaqueReasons.putAll(opaqueReasons())
         return content
     }
@@ -284,7 +288,7 @@ private class SegmentReader(
         val previousCutoff = hiddenBefore
         if (frame.link.state == LinkState.BROKEN && !frame.transparent) hiddenBefore = hiddenCutoff(graph.nextId)
         val stoppedOrdinary = stopped && !frame.transparent && kind != LAST_FRAME
-        if (content.firstIneligible == null && (stoppedOrdinary || blocksStatePrefix(frame))) content.firstIneligible = position
+        if (content.firstIneligible == null && (stoppedOrdinary || blocksStatePrefix(frame, registry))) content.firstIneligible = position
         val decoded =
             if (frame.envelope is Frame && frame.link.state != LinkState.BROKEN) frame.payload.decoded else null
         if (kind == LAST_FRAME) {
@@ -312,6 +316,10 @@ private class SegmentReader(
             sealedFrame(position)
             return
         }
+        if (kind == STRING_INDEX_FRAME && scan.readerRegistry >= 3uL) {
+            stringIndexFrame(frame, decoded)
+            return
+        }
         if (kind > LAST_FRAME) {
             unknownType(frame)
             return
@@ -322,6 +330,44 @@ private class SegmentReader(
         } else if (frame.envelope is Frame && decoded != null) {
             recordOrBlob(frame, kind, previousCutoff, decoded.view)
         }
+    }
+
+    /** Retains each ordinary frame, with the blob or pack it holds, for the comparison of the string indexes that name it (P5-23f). */
+    private fun observeOrdinary(listed: WireFrame) {
+        val store = strings ?: return
+        if (listed.transparent || listed.link.effectiveIdentifier == null) return
+        val unit = content.blobs.lastOrNull()?.takeIf { it.first == listed.position }?.second
+        store.observe(listed.frameType, unit, listed.position >= doubtAt)
+    }
+
+    /** Admits a `string_index` frame and records the finding of a failed grammar or a contradicted comparison (P5 4.6). */
+    private fun stringIndexFrame(frame: WireFrame, decoded: ByteString?) {
+        val store = strings
+        val envelope = frame.envelope
+        if (store == null || decoded == null || stopped || envelope !is Frame) return
+        val position = frame.position
+        try {
+            val index = store.admit(position, checkNotNull(frame.link.effectiveIdentifier), envelope.content.view, decoded.view)
+            content.opaquePositions.remove(position)
+            if (index.status == StringIndexStatus.CONTRADICTED) findings.add(ContentFinding(ordinal, position, "index_claim_failed", "string_index"))
+        } catch (error: ContentError) {
+            stringIndexFault(frame, error)
+        } catch (error: UnknownContentCode) {
+            if (later) {
+                findings.add(ContentFinding(ordinal, position, "unknown_enumeration_value", "unknown_frame_type"))
+                mark(position, OpaqueReason.UNKNOWN_FRAME_TYPE)
+                if (content.firstIneligible == null && !frame.transparent) content.firstIneligible = position
+            } else {
+                // A code that the segment's own version does not hold is unregistered (P1 2.7).
+                stringIndexFault(frame, ContentError(WireReason.UNREGISTERED_VALUE, error.offset))
+            }
+        }
+    }
+
+    private fun stringIndexFault(frame: WireFrame, error: ContentError) {
+        recordContentError(error, ordinal, frame.position, findings)
+        mark(frame.position, OpaqueReason.MALFORMED)
+        if (content.firstIneligible == null && !frame.transparent) content.firstIneligible = frame.position
     }
 
     private fun parityFrame(position: Int, decoded: ByteString?) {

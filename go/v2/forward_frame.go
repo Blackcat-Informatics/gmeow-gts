@@ -204,7 +204,7 @@ func (c *frameCapture) finishField(part wirePart, emptyList bool) {
 	case contentPart:
 		r.content = c.shape.verdict()
 		f.contentSize = c.size
-		if c.size <= c.capacity || f.Type == structuralIndexType && min(c.segment, c.reader) >= 3 {
+		if c.size <= c.capacity || (f.Type == structuralIndexType || f.Type == stringIndexType) && min(c.segment, c.reader) >= 3 {
 			f.Content = c.small
 		}
 		if f.Type == sealedType {
@@ -230,8 +230,8 @@ func (c *frameCapture) finishField(part wirePart, emptyList bool) {
 			}
 		}
 	case storagePart:
-		f.storage, r.storage = storagePrefix(c.small, c.segment > 1)
-		if r.storage == "" && f.storage.tag > 2 {
+		f.storage, r.storage = storagePrefix(c.small, c.segment > 1, c.reader >= 3)
+		if r.storage == "" && f.storage.tag > 2 && !f.storage.reference {
 			r.storage = c.shape.verdict()
 		}
 		f.storedPlain = r.storage == "" && f.storage.tag == 1

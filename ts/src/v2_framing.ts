@@ -38,6 +38,7 @@ export const CBOR_PAYLOAD_TYPES: ReadonlySet<bigint> = new Set([
     13n,
     15n,
     21n,
+    25n,
 ]);
 type EnvelopeReason =
     | "wrong_type"

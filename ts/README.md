@@ -81,6 +81,12 @@ For a registry version 3 structural index, create a `V2SegmentWriter` with
 version `3n` to check the closing claims. An unavailable directory or member
 comparison is `undefined`. The CLI verifier supports registry version 1.
 
+`readWire` reads the registry version 3 `string_index` frame (P5 section 4.6) and the
+`stored_reference` payload storage (P1 section 3.1a). Each segment reports its string
+indexes with the verdict of their comparison against the named unit. Retain the read with
+its bytes and inputs as a `StringIndexEvidence` and call `selectStringIndex` for the
+substring probe of P7 section 3.9b. A read by range raises `RangeError` for a referenced payload.
+
 Use `readAnswer` for sparse graph and unit queries. It returns the answer, the
 ordered ranges read and their total charge. Unsupported typed terms and
 suppression forms raise a `RangeError`. The API does not claim full P7 coverage.

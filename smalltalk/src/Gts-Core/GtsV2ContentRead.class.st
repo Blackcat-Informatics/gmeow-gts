@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2ContentRead,
 	#superclass : #Object,
-	#instVars : [ 'canonicalFeed', 'sealingKeys', 'bytes', 'capacity', 'readers', 'registryVersion', 'profiles', 'marks', 'trusted', 'held', 'work', 'labelling', 'holdsReferenceEncoder' ],
+	#instVars : [ 'canonicalFeed', 'sealingKeys', 'bytes', 'capacity', 'readers', 'registryVersion', 'profiles', 'marks', 'trusted', 'held', 'work', 'labelling', 'holdsReferenceEncoder', 'report', 'built' ],
 	#category : #'Gts-Core'
 }
 
@@ -95,7 +95,7 @@ GtsV2ContentRead >> labelling: aLabellingSource [
 { #category : #reading }
 GtsV2ContentRead >> result [
 	"The read_result of P7 1.1 as nested arrays. A debit that a credit cannot cover signals GtsV2BudgetExhausted and the caller's signal signals GtsV2ReadCancelled; no result is then returned."
-	| report budget wire result |
+	| budget wire result |
 	capacity access = 'whole' ifFalse: [ GtsV2EnvelopeError signal: 'only the access whole is read' ].
 	budget := capacity payloadBudget registryVersion: registryVersion; yourself.
 	report := GtsV2WireFindings on: bytes budget: budget held: held trusted: trusted work: self workBudget.
@@ -113,7 +113,29 @@ GtsV2ContentRead >> result [
 		(GtsV2FileResult from: report labelling: labelling canonicalFeed: (canonicalFeed ifNil: [
 			GtsV2CanonicalFeed report: report bytes: bytes holdsEncoder: holdsReferenceEncoder = true ])) record }.
 	self workBudget boundary.
+	built := result.
 	^ result
+]
+
+{ #category : #reading }
+GtsV2ContentRead >> stringIndexesAt: ordinal [
+	"The admitted string indexes of a segment of the last result, each a dictionary with its position, effective identifier, content values and the verdict #verified, #unverified or #contradicted of the comparison of P5-23f."
+	^ report ifNil: [ GtsV2EnvelopeError signal: 'the read has no result yet' ] ifNotNil: [ report stringIndexesAt: ordinal ]
+]
+
+{ #category : #selecting }
+GtsV2ContentRead >> selectStringIndexInSegment: ordinal target: target literal: literal probeLimit: limit bytes: input capacity: aCapacity trusted: trustedKeys held: heldKeys [
+	"P7 3.9b: the decision for one literal against the unit occurrence of the target tuple { position. member option. { algorithm. digest }. length }, answered as { decision. target. index identifier option. signer option }. The receiver is the retained evidence of a whole read; it answers unknown for inputs other than those that read was made under: the same bytes, capacity, trusted keys, held keys and registry version. Signals GtsV2EnvelopeError for a target that is not a well-formed tuple."
+	^ GtsV2StringIndexSelection
+		evidence: built
+		report: report
+		in: ordinal
+		target: target
+		literal: literal
+		probeLimit: limit
+		matching: (bytes = input and: [ capacity record = aCapacity record and: [
+			trusted asArray = trustedKeys asArray and: [ held asArray = heldKeys asArray and: [ registryVersion >= 3 ] ] ] ])
+		capacity: aCapacity
 ]
 
 { #category : #reading }

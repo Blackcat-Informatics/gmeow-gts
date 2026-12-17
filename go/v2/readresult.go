@@ -267,6 +267,8 @@ type ReadResult struct {
 	// read made, in the order of the nested reads. It is not a field of the record
 	// and Encode does not write it; EncodeNestedResults does.
 	Nested []NestedResult
+	// strings is the evidence of the string index probe; nil below registry 3.
+	strings *StringEvidence
 }
 
 // NestedResult is the nested_result record of PF-bundle section 4: the result of the

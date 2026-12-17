@@ -18,8 +18,30 @@ const EXTERNAL = 12n;
 export const COMMIT = 14n;
 export const INDEX = 15n;
 export const STRUCTURAL_INDEX = 21n;
+/** The registry version 3 frame types that follow the structural index (P2 section 3). */
+export const STATE_PAGE = 23n;
+export const STRING_INDEX = 25n;
+const SUMMARY = 22n;
+const EXECUTABLE = 24n;
 export function lastFrameType(version: bigint): bigint {
-    return version >= 3n ? 24n : version === 2n ? 18n : 16n;
+    return version >= 3n ? 25n : version === 2n ? 18n : 16n;
+}
+
+/** Whether a frame type may refer to an earlier payload of its segment (P1 section 3.1a). */
+export function referenceEligible(frameType: bigint): boolean {
+    return (frameType >= 1n && frameType <= 11n) || frameType === 13n;
+}
+
+/** The frame types of registry version 3 that are not critical, ordinary and unsealed. */
+function versionThree(frameType: bigint, version: bigint): boolean {
+    return (
+        version >= 3n &&
+        (frameType === STRUCTURAL_INDEX ||
+            frameType === SUMMARY ||
+            frameType === STATE_PAGE ||
+            frameType === EXECUTABLE ||
+            frameType === STRING_INDEX)
+    );
 }
 
 export function closingIndex(
@@ -44,6 +66,8 @@ export class FrameError extends Error {
 export type Storage =
     | { kind: "plain" }
     | { kind: "compressed"; codec: bigint; storedCheck: Uint8Array }
+    /** `stored_reference`: the payload of the ordinary frame `target` (P1 section 3.1a). */
+    | { kind: "reference"; target: bigint }
     | { kind: "unknown"; tag: bigint; encoded: Uint8Array };
 
 /** One signature of a frame, in envelope order. */
@@ -117,6 +141,18 @@ export function frameContent(
         decoder.uint();
         return;
     }
+    if (frameType === STRING_INDEX && version >= 3n) {
+        decoder.record(6);
+        decoder.uint();
+        decoder.option((reader) => reader.uint());
+        decoder.record(2);
+        const algorithm = decoder.uint();
+        decoder.byteString(algorithm === 1n ? 32 : undefined);
+        decoder.uint();
+        decoder.uint();
+        decoder.uint();
+        return;
+    }
     let shape: string;
     if ((frameType >= 2n && frameType <= 4n) || frameType === 13n) shape = "uu";
     else if (frameType >= 5n && frameType <= 7n) shape = "u";
@@ -152,11 +188,13 @@ export function readStorage(
     decoder: Decoder,
     newer: boolean,
     decodedLength: bigint,
+    reference = false,
 ): Storage {
     const error = decoder.error("wrong_length");
     const size = decoder.head(4);
     if (size === 0n) throw error;
-    const tag = registryCode(decoder, 2n, newer);
+    // A reader that holds tag 3 reads it in any segment; its version is judged afterwards (P1-40b).
+    const tag = registryCode(decoder, reference ? 3n : 2n, newer);
     if (tag === 1n && size === 1n) return { kind: "plain" };
     if (tag === 2n && size === 3n) {
         const codec = registryCode(decoder, 1n, newer);
@@ -167,6 +205,10 @@ export function readStorage(
         return { kind: "compressed", codec, storedCheck };
     }
     if (tag === 1n || tag === 2n) throw error;
+    if (tag === 3n && reference) {
+        if (size !== 2n) throw error;
+        return { kind: "reference", target: decoder.uint() };
+    }
     for (let index = 1n; index < size; index++) decoder.closedItem();
     return {
         kind: "unknown",
@@ -218,21 +260,41 @@ export function frameIdentity(
     decoder: Decoder,
     newer: boolean | undefined,
     version = 1n,
+    registryVersion = version,
+    readerVersion = version,
 ): Identity {
     const start = decoder.offset;
     const frameType =
         newer === undefined
             ? decoder.uint()
             : registryCode(decoder, PARITY, newer);
+    // P2 section 3: the frame types after the sealed frame belong to registry version 3 only.
+    if (
+        newer !== undefined &&
+        registryVersion === 2n &&
+        readerVersion >= 3n &&
+        (frameType === SUMMARY ||
+            frameType === STATE_PAGE ||
+            frameType === EXECUTABLE ||
+            frameType === STRING_INDEX)
+    ) {
+        throw new HeaderError("forbidden_combination", start);
+    }
     const checkFlags =
         newer !== undefined &&
-        (frameType <= PARITY || closingIndex(frameType, version));
+        (frameType <= PARITY ||
+            closingIndex(frameType, version) ||
+            (newer && versionThree(frameType, readerVersion)));
     let error = decoder.error("forbidden_combination");
     const critical = decoder.boolean();
     if (checkFlags && critical !== frameType < COMMIT) throw error;
     error = decoder.error("forbidden_combination");
     const transparent = decoder.boolean();
-    if (checkFlags && transparent !== (frameType === PARITY)) throw error;
+    if (
+        checkFlags &&
+        transparent !== (frameType === PARITY || frameType === STATE_PAGE)
+    )
+        throw error;
     const contentStart = decoder.offset;
     frameContent(decoder, frameType, version);
     const content = decoder.bytes.subarray(contentStart, decoder.offset);
@@ -280,6 +342,8 @@ export function decodeEnvelope(
         decoder,
         newer,
         registryVersion < readerVersion ? registryVersion : readerVersion,
+        registryVersion,
+        readerVersion,
     );
     let error = decoder.error("forbidden_combination");
     if (
@@ -289,9 +353,35 @@ export function decodeEnvelope(
     ) {
         throw error;
     }
-    const storage = readStorage(decoder, newer, identity.decodedLength);
-    if (identity.frameType === PARITY && storage.kind !== "plain") throw error;
+    const storage = readStorage(
+        decoder,
+        newer,
+        identity.decodedLength,
+        readerVersion >= 3n,
+    );
+    if (
+        storage.kind === "reference" &&
+        (registryVersion < 3n ||
+            !referenceEligible(identity.frameType) ||
+            identity.decodedLength === 0n)
+    ) {
+        throw error;
+    }
+    if (
+        storage.kind !== "plain" &&
+        (identity.frameType === PARITY ||
+            (readerVersion >= 3n &&
+                (identity.frameType === STATE_PAGE ||
+                    identity.frameType === EXECUTABLE ||
+                    identity.frameType === STRING_INDEX)))
+    ) {
+        throw error;
+    }
+    const payloadError = decoder.error("forbidden_combination");
     const storedPayload = decoder.byteString();
+    if (storage.kind === "reference" && storedPayload.length !== 0) {
+        throw payloadError;
+    }
     const identifier = decoder.byteString(32);
     error = decoder.error("forbidden_combination");
     if (parityOnly && !startsWithAt(data, decoder.offset, NO_SIGNATURES)) {

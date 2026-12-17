@@ -31,7 +31,11 @@ const PACK = 13n;
 const INDEX = 15n;
 
 const UINT_MAX = (1n << 64n) - 1n;
-import { lastFrameType, STRUCTURAL_INDEX } from "./v2_frame.js";
+import {
+    lastFrameType,
+    STRING_INDEX as STRING_INDEX,
+    STRUCTURAL_INDEX,
+} from "./v2_frame.js";
 const OLDEST_SECOND = -62135596800n;
 const LATEST_SECOND = 253402300799n;
 const MAX_NANOSECOND = 999999999n;
@@ -59,7 +63,7 @@ export class UnknownCode extends Error {
 /** Registry versions for keys, sealed, snapshot and certification (P2). */
 function frameTypeSince(code: number): number {
     if (code === 17 || code === 18) return 2;
-    return code >= 19 && code <= 24 ? 3 : 0;
+    return code >= 19 && code <= 25 ? 3 : 0;
 }
 
 function fail(reason: HeaderError["reason"], offset: number): never {
@@ -457,6 +461,95 @@ function termsPayload(
     }
 }
 
+// String indexes (P5 section 4.6).
+
+const FINGERPRINT_BYTES = 2n;
+const MIN_SEGMENT_LENGTH = 4n;
+const MAX_SEGMENT_LENGTH = 262144n;
+const MAX_SLOTS = (1n << 32n) - 1n;
+
+/** The content record of a `string_index` frame (P1 section 3.2), its values checked in field order. */
+export interface StringIndexBinding {
+    /** The ordinary position of the frame that holds the unit. */
+    targetPosition: bigint;
+    /** The member of a pack, or absent for a unit stored in its own frame. */
+    member: bigint | undefined;
+    algorithm: bigint;
+    digest: Uint8Array;
+    length: bigint;
+    scheme: bigint;
+    law: bigint;
+}
+
+/**
+ * Reads the content of a `string_index` frame.
+ *
+ * @throws HeaderError for the first value outside the grammar, and UnknownCode for a code that
+ *   the registry does not hold.
+ */
+export function stringIndexContent(content: Uint8Array): StringIndexBinding {
+    const decoder = new Decoder(content, 0);
+    decoder.record(6);
+    const targetPosition = decoder.uint();
+    const member = decoder.option((reader) => reader.uint());
+    decoder.record(2);
+    const algorithm = BigInt(contentCode(decoder, 1));
+    const digest = decoder.byteString(32);
+    const length = decoder.uint();
+    const scheme = BigInt(contentCode(decoder, 1));
+    const law = BigInt(contentCode(decoder, 2));
+    return { targetPosition, member, algorithm, digest, length, scheme, law };
+}
+
+/** The fields of the payload of a `string_index` frame; `fingerprints` is a view of the payload. */
+export interface StringIndexFilterFields {
+    seed: bigint;
+    segmentLength: number;
+    segmentCount: number;
+    fingerprints: Uint8Array;
+}
+
+/**
+ * Reads the payload of a `string_index` frame: `[seed, segment_length, segment_count,
+ * fingerprints]`. No count is trusted for an allocation, as the fingerprints are a view.
+ *
+ * @throws HeaderError with `out_of_range` or `wrong_length` at the first field outside the grammar.
+ */
+export function stringIndexPayload(
+    payload: Uint8Array,
+): StringIndexFilterFields {
+    const decoder = new Decoder(payload, 0);
+    decoder.record(4);
+    const seed = decoder.uint();
+    let at = decoder.offset;
+    const length = decoder.uint();
+    if (
+        length < MIN_SEGMENT_LENGTH ||
+        length > MAX_SEGMENT_LENGTH ||
+        (length & (length - 1n)) !== 0n
+    ) {
+        fail("out_of_range", at);
+    }
+    at = decoder.offset;
+    const count = decoder.uint();
+    if (count < 1n || count > MAX_SLOTS / length - 2n) fail("out_of_range", at);
+    at = decoder.offset;
+    const fingerprints = decoder.byteString();
+    if (
+        BigInt(fingerprints.length) !==
+        FINGERPRINT_BYTES * (count + 2n) * length
+    ) {
+        fail("wrong_length", at);
+    }
+    end(decoder);
+    return {
+        seed,
+        segmentLength: Number(length),
+        segmentCount: Number(count),
+        fingerprints,
+    };
+}
+
 // Indexes (P5 sections 4.1 and 4.3).
 
 function indexPayload(
@@ -676,6 +769,10 @@ export function firstPayloadFailure(
                 judge = (bytes) => packPayload(bytes, claim);
                 break;
             }
+            case STRING_INDEX:
+                if (content !== undefined) stringIndexContent(content);
+                judge = (bytes) => void stringIndexPayload(bytes);
+                break;
             case INDEX:
             case STRUCTURAL_INDEX:
                 judge = (bytes) =>
