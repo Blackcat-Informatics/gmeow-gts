@@ -334,6 +334,14 @@ fn parse(sig: &[u8]) -> Option<Sign1> {
     let algorithm = declared_algorithm(&protected)?;
     let unprotected = array[1].as_map()?;
     let signature = array[3].as_bytes()?.clone();
+    // Label 2 (crit) is allowed in the protected map only (S1 §9.2).
+    let crit_label = Integer::from(2);
+    if unprotected
+        .iter()
+        .any(|(k, _)| matches!(k, Value::Integer(i) if *i == crit_label))
+    {
+        return None;
+    }
     let kid_target = Integer::from(KID);
     let kid = unprotected.iter().find_map(|(k, v)| match (k, v) {
         (Value::Integer(i), Value::Bytes(b)) if *i == kid_target => {

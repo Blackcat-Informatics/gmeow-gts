@@ -100,7 +100,7 @@ func TestSignedFileVector(t *testing.T) {
 // a short signature is invalid only once a key resolves.
 func TestSignatureAlgorithmDispatchVectors(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join("..", "..", "vectors", "signed", "sigalg-*.json"))
-	if err != nil || len(paths) != 77 {
+	if err != nil || len(paths) != 93 {
 		t.Fatalf("expected the sigalg vectors, found %d (%v)", len(paths), err)
 	}
 	for _, path := range paths {
@@ -109,12 +109,12 @@ func TestSignatureAlgorithmDispatchVectors(t *testing.T) {
 			t.Fatal(err)
 		}
 		var c struct {
-			Pub              string `json:"pub"`
-			Kid              string `json:"kid"`
-			Gts              string `json:"gts"`
-			ReportedKid      string `json:"reported_kid"`
-			StatusWithKey    string `json:"status_with_key"`
-			StatusWithoutKey string `json:"status_without_key"`
+			Pub              string  `json:"pub"`
+			Kid              string  `json:"kid"`
+			Gts              string  `json:"gts"`
+			ReportedKid      *string `json:"reported_kid"`
+			StatusWithKey    string  `json:"status_with_key"`
+			StatusWithoutKey string  `json:"status_without_key"`
 		}
 		if err := json.Unmarshal(raw, &c); err != nil {
 			t.Fatal(err)
@@ -132,8 +132,12 @@ func TestSignatureAlgorithmDispatchVectors(t *testing.T) {
 				if s.Status != want {
 					t.Errorf("%s: expected %s, got %s", path, want, s.Status)
 				}
-				if c.ReportedKid != "" && s.Kid != c.ReportedKid {
-					t.Errorf("%s: expected kid %s, got %q", path, c.ReportedKid, s.Kid)
+				if want := c.ReportedKid; want == nil {
+					if s.Kid != "" {
+						t.Errorf("%s: expected no kid, got %q", path, s.Kid)
+					}
+				} else if s.Kid != *want {
+					t.Errorf("%s: expected kid %s, got %q", path, *want, s.Kid)
 				}
 			}
 		}

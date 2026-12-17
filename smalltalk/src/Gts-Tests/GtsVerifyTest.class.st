@@ -45,7 +45,7 @@ GtsVerifyTest >> testSignatureAlgorithmDispatchVectors [
 	| vectors |
 	vectors := '/workspace/vectors/signed' asFileReference children select: [ :each |
 		(each basename beginsWith: 'sigalg-') and: [ each basename endsWith: '.json' ] ].
-	self assert: vectors size equals: 77.
+	self assert: vectors size equals: 93.
 	vectors do: [ :file |
 		| keyed vector unkeyed |
 		vector := self jsonVectorAt: file fullName.
@@ -61,8 +61,10 @@ GtsVerifyTest >> testSignatureAlgorithmDispatchVectors [
 			self
 				assert: (GtsCLI verifySignature: signature keys: unkeyed)
 				equals: (vector at: 'status_without_key').
-			(vector includesKey: 'reported_kid') ifTrue: [
-				self assert: (signature at: 'kid') equals: (vector at: 'reported_kid') ] ] ]
+			self assert: (vector includesKey: 'reported_kid') description: file basename.
+			(vector at: 'reported_kid')
+				ifNil: [ self assert: ((signature at: 'kid' ifAbsent: [ nil ]) ifNil: [ '' ]) isEmpty description: file basename ]
+				ifNotNil: [ :kid | self assert: (signature at: 'kid') equals: kid ] ] ]
 ]
 
 { #category : #tests }

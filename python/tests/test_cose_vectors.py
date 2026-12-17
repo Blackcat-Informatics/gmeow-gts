@@ -78,7 +78,7 @@ SIGALG_VECTORS = sorted(p.name for p in SIGNED_DIR.glob("sigalg-*.json"))
 
 def test_signature_algorithm_dispatch_vector_count() -> None:
     """An empty or partial glob must fail rather than silently skip."""
-    assert len(SIGALG_VECTORS) == 77
+    assert len(SIGALG_VECTORS) == 93
 
 
 @pytest.mark.parametrize("vector", SIGALG_VECTORS)
@@ -94,14 +94,16 @@ def test_signature_algorithm_dispatch_vectors(vector: str) -> None:
     assert len(keyed.signatures) == 2
     for sig in keyed.signatures:
         assert sig.status == case["status_with_key"]
-        if "reported_kid" in case:
-            assert sig.kid == case["reported_kid"]
+        # An explicit null means no kid is reported.
+        assert "reported_kid" in case
+        assert sig.kid == case["reported_kid"]
 
     unkeyed = read(data, keys=InMemoryKeys())
     for sig in unkeyed.signatures:
         assert sig.status == case["status_without_key"]
-        if "reported_kid" in case:
-            assert sig.kid == case["reported_kid"]
+        # An explicit null means no kid is reported.
+        assert "reported_kid" in case
+        assert sig.kid == case["reported_kid"]
 
 
 @pytest.mark.parametrize(

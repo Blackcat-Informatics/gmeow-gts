@@ -81,6 +81,8 @@ export function parse(sig: Uint8Array): {
         if (!prot || !signature || !(unprotected instanceof Map)) return null;
         const algorithm = declaredAlgorithm(prot);
         if (algorithm === null) return null;
+        // Label 2 (crit) is allowed in the protected map only (S1 §9.2).
+        if (unprotected.has(2)) return null;
         const kidVal = asBytes(unprotected.get(KID));
         if (!kidVal) return null;
         return {

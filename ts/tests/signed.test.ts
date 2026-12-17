@@ -72,7 +72,7 @@ test("signature algorithm dispatch vectors (§9.2)", () => {
     const names = readdirSync(dir).filter(
         (n) => n.startsWith("sigalg-") && n.endsWith(".json"),
     );
-    assert.ok(names.length === 77, `expected the sigalg vectors, found ${names.length}`);
+    assert.ok(names.length === 93, `expected the sigalg vectors, found ${names.length}`);
     for (const name of names) {
         const c = JSON.parse(readFileSync(join(dir, name), "utf-8"));
         const data = unhex(c.gts);
@@ -86,9 +86,8 @@ test("signature algorithm dispatch vectors (§9.2)", () => {
             verifySignatures(g.signatures, resolve);
             for (const s of g.signatures) {
                 assert.equal(s.status, want, name);
-                if (c.reported_kid !== undefined) {
-                    assert.equal(s.kid, c.reported_kid, name);
-                }
+                assert.notEqual(c.reported_kid, undefined, name);
+                assert.equal(s.kid || null, c.reported_kid, name);
             }
         };
         check((kid) => (kid === c.kid ? pub : null), c.status_with_key);

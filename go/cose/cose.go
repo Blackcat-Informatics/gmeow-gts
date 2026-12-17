@@ -343,6 +343,7 @@ func Parse(sig []byte) (kid string, algorithm interface{}, protected, signature 
 	}
 	// CBOR integer map keys decode as uint64/int64/int depending on the codec;
 	// match the kid label (4) numerically.
+	found := false
 	for k, v := range unprotected {
 		var key int64
 		switch kk := k.(type) {
@@ -355,11 +356,19 @@ func Parse(sig []byte) (kid string, algorithm interface{}, protected, signature 
 		default:
 			continue
 		}
+		// Label 2 (crit) is allowed in the protected map only (S1 §9.2); it
+		// invalidates the header whatever order the map is walked in.
+		if key == 2 {
+			return "", nil, nil, nil, false
+		}
 		if key == kidLabel {
 			if b, isBytes := v.([]byte); isBytes {
-				return string(b), algorithm, protected, signature, true
+				kid, found = string(b), true
 			}
 		}
+	}
+	if found {
+		return kid, algorithm, protected, signature, true
 	}
 	return "", nil, nil, nil, false
 }

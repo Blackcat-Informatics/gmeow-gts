@@ -323,6 +323,8 @@ GtsCose class >> parseSign1: coseBytes [
 	((arr at: 4) isKindOf: ByteArray) ifFalse: [ GtsCryptoError signal: 'malformed COSE_Sign1' ].
 	unprotected := arr at: 2.
 	unprotected isDictionary ifFalse: [ GtsCryptoError signal: 'malformed COSE_Sign1' ].
+	"Label 2 (crit) is allowed in the protected map only (S1 §9.2)."
+	(unprotected includesKey: 2) ifTrue: [ GtsCryptoError signal: 'malformed COSE_Sign1' ].
 	kid := unprotected at: 4 ifAbsent: [ GtsCryptoError signal: 'malformed COSE_Sign1' ].
 	^ Dictionary newFromPairs: {
 		'kid'. kid utf8Decoded.
