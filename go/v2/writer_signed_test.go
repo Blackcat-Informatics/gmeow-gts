@@ -12,8 +12,9 @@ import (
 )
 
 // TestCompositeCommitIsReproduced rebuilds the corpus file P6/auth-all.bin: its
-// header, its blob frame and its commit signed with composite key B. The writer's bytes
-// must equal the stored file, which the verifier also accepts.
+// header, its blob frame and its commit signed with composite key B. The writer declares registry
+// version 3 and the stored file declares registry version 1, so the test checks the item layout of
+// the written bytes against the stored file, which the verifier also accepts.
 func TestCompositeCommitIsReproduced(t *testing.T) {
 	stored := vectorBytes(t, "auth-all.bin")
 	_, key := recoveredKeys()

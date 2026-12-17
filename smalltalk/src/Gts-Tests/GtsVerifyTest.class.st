@@ -207,7 +207,7 @@ GtsVerifyTest >> testV2IndexChecksDamagedMembersAndSkipsOpaquePacks [
 	expected := GtsCborWriter encode: { { 1. { digest }. 1 } }.
 	{ { expected. 'damaged_frame (payload_digest)'. true }.
 		{ #[128]. 'malformed_value (inconsistent_counts)'. false } } do: [ :test |
-		| writer prefixBytes range head index result findings |
+		| writer bytes range head index result findings |
 		writer := GtsV2SegmentWriter new.
 		bytes := #[130], test first, #[65 1].
 		writer writeType: 13 content: #(1 1) payload: bytes.

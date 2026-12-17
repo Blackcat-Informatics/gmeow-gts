@@ -33,7 +33,7 @@ GtsV2SegmentWriter >> bytes [
 
 { #category : #accessing }
 GtsV2SegmentWriter >> prefixBytes [
-	"The bytes written so far, which are not a complete segment until closeWithStructuralIndex."
+	"The bytes written so far. A segment without a closing index is complete; closeWithStructuralIndex adds the optional one."
 	^ output contents
 ]
 

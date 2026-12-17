@@ -72,7 +72,11 @@ export function printFramingInfo(
             console.log(
                 `  segment ${segment++}: ${record.kind} ${range}${registry}${diagnostic}`,
             );
-            if (record.registry !== undefined && record.registry !== 1n) {
+            if (
+                record.registry !== undefined &&
+                record.registry !== 1n &&
+                record.registry !== 3n
+            ) {
                 console.log(
                     `    unsupported registry version ${record.registry}`,
                 );

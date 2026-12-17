@@ -86,13 +86,13 @@ func printOpenerV2(ordinal int, segment v2.Segment) bool {
 			fmt.Printf("    resync displaced to byte %d\n", item.Offset)
 		}
 	}
-	if opener.Registry != 1 {
+	if opener.Registry != 1 && opener.Registry != 3 {
 		fmt.Printf("    unsupported registry version %d\n", opener.Registry)
 	}
 	if opener.ID == nil {
 		fmt.Println("    opener identifier unavailable")
 	}
-	return opener.Registry == 1 && opener.ID != nil
+	return (opener.Registry == 1 || opener.Registry == 3) && opener.ID != nil
 }
 
 func printSegmentV2(ordinal int, segment v2.Segment) bool {

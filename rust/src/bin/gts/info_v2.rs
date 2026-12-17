@@ -328,8 +328,13 @@ fn print_frame_counts(segment: &WireSegment<'_>) {
     }
 }
 
-/// Returns the name of a frame type, or `None` for a type this program does not name.
+/// Returns the name of a frame type, or `None` for a type this program does not name. Types 1
+/// through 16 are indexed by `FRAME_NAMES`; `structural_index` (21, P1 section 3) is named apart
+/// from that table.
 fn frame_name(kind: u64) -> Option<&'static str> {
+    if kind == 21 {
+        return Some("structural_index");
+    }
     let index = usize::try_from(kind).ok()?.checked_sub(1)?;
     FRAME_NAMES.get(index).copied()
 }

@@ -55,7 +55,7 @@ private fun verifyV2Records(path: String, events: Sequence<WireEvent>): Boolean 
             checks = null
             when {
                 problem != null -> report("byte $offset: $problem")
-                registry != 1uL || openerId == null -> report("byte $offset: unsupported registry version $registry")
+                (registry != 1uL && registry != 3uL) || openerId == null -> report("byte $offset: unsupported registry version $registry")
                 else -> checks = CommitChecks(openerId)
             }
             continue

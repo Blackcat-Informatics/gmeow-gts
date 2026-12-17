@@ -206,8 +206,14 @@ func TestCosignAfterTornFilesAreDerivedFromWrittenSegments(t *testing.T) {
 	if len(torn) != tornLength || !slices.Equal(itemEnds(torn), itemEnds(appended[:tornLength])) {
 		t.Fatalf("the torn file does not have the layout of the first %d bytes of the written append segment", tornLength)
 	}
+	if source := vectorBytes(t, "cosign-append-commit.bin"); !bytes.Equal(torn, source[:tornLength]) {
+		t.Fatalf("the torn file is not the first %d bytes of cosign-append-commit.bin", tornLength)
+	}
 	capacity := vectorBytes(t, "cosign-capacity-spent.bin")
-	written := append(writeCapacitySegment(t, capacity), 0x1c)
 	stored := vectorBytes(t, "cosign-after-torn-nothing.undelimitable.bin")
+	if want := append(slices.Clone(capacity), 0x1c); !bytes.Equal(stored, want) {
+		t.Fatalf("the undelimitable file is not cosign-capacity-spent.bin followed by 0x1c:\n got % x\nwant % x", stored, want)
+	}
+	written := append(writeCapacitySegment(t, capacity), 0x1c)
 	requireFixtureLayout(t, written, stored)
 }

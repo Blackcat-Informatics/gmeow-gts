@@ -79,11 +79,12 @@ class SegmentWriterTest {
             val data = Path("../vectors/v2/$name.bin").readBytes()
             val wire = assertIs<WireInspection.VersionTwo>(inspectWire(data), name)
             var writer: V2SegmentWriter? = null
+            val segments = mutableListOf<ByteArray>()
             for (event in wire.events) {
                 val item = assertIs<WireEvent.Item>(event, name)
                 val field = CborField(data, item.offset, item.end)
                 if (item.kind == ItemKind.HEADER) {
-                    writer?.let { assertRegistryThree(it.toBytes(), name) }
+                    writer?.let { segments.add(it.toBytes()) }
                     writer = writerFor(field)
                 } else {
                     val segment = checkNotNull(writer)
@@ -106,7 +107,10 @@ class SegmentWriterTest {
                     if (frame.transparent) assertContentEquals(before, segment.head, name)
                 }
             }
-            assertRegistryThree(checkNotNull(writer).toBytes(), name)
+            segments.add(checkNotNull(writer).toBytes())
+            segments.forEach { assertRegistryThree(it, name) }
+            val rewritten = segments.reduce { acc, bytes -> acc + bytes }
+            assertEquals(layout(data, 1uL, name), layout(rewritten, 3uL, name), name)
         }
     }
 
@@ -152,6 +156,15 @@ class SegmentWriterTest {
     }
 
     /** The registry 1 fixtures are reader input; a writer opens every segment at registry 3 (P2-15). */
+    /** The item kinds and byte lengths of [data] read under [registryVersion], in file order. */
+    private fun layout(data: ByteArray, registryVersion: ULong, name: String): List<Pair<ItemKind, Int>> {
+        val wire = assertIs<WireInspection.VersionTwo>(inspectWire(data, registryVersion = registryVersion), name)
+        return wire.events.map { event ->
+            val item = assertIs<WireEvent.Item>(event, name)
+            item.kind to (item.end - item.offset)
+        }
+    }
+
     private fun assertRegistryThree(data: ByteArray, name: String) {
         val wire = assertIs<WireInspection.VersionTwo>(inspectWire(data, registryVersion = 3uL), name)
         val first = assertIs<WireEvent.Item>(wire.events.first(), name)

@@ -69,6 +69,8 @@ fn assert_indexes_checked(bytes: &[u8], registry_version: u64, name: &str) {
             claims.head_matches && claims.root_matches && claims.type_runs_match,
             "{name}"
         );
+        assert_eq!(claims.graph_directory_matches, Some(true), "{name}");
+        assert_eq!(claims.pack_members_match, Some(true), "{name}");
     }
 }
 
@@ -82,7 +84,7 @@ fn indexes_match_published_rows_and_pack_directories() {
         assert_indexes_checked(&reference, 1, name);
         let read = read_wire(&reference, ReadCapacity::default());
         let mut writer = SegmentWriter::new(Header::default()).expect("write header");
-        let mut published = None;
+        let mut observed_index = false;
 
         for frame in &read.segments[0].frames {
             let expected = frame.envelope.as_ref().expect("reference envelope");
@@ -97,19 +99,18 @@ fn indexes_match_published_rows_and_pack_directories() {
                     writer.commit().unwrap();
                 }
                 15 => {
-                    let offset = writer.as_bytes().len();
                     writer
                         .append_index(fold_from_published_index(decoded))
                         .unwrap_or_else(|error| panic!("{name}: {error}"));
                     // The payload carries the range root, which the opener changes.
-                    published = Some(offset);
+                    observed_index = true;
                 }
                 other => {
                     writer.append(other, expected.content, decoded).unwrap();
                 }
             }
         }
-        assert!(published.is_some(), "{name} has no index");
+        assert!(observed_index, "{name} has no index");
         assert_indexes_checked(writer.as_bytes(), 3, name);
     }
 }

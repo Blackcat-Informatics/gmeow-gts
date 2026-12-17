@@ -72,7 +72,7 @@ private fun printV2Ledger(path: String, wire: WireInspection.VersionTwo): Boolea
                 ) {
                     clean = false
                 }
-                if (event.opener?.registry?.let { it > 1uL } == true) {
+                if (event.opener?.registry?.let { it != 1uL && it != 3uL } == true) {
                     println("    unsupported registry version ${event.opener.registry}")
                     clean = false
                 }

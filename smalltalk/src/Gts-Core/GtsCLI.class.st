@@ -331,7 +331,7 @@ GtsCLI class >> printWireInfoFor: path wire: wire [
 					event end printString, ')', details, diagnostic, String lf.
 				event link ifNotNil: [
 					(self printWireIntegrityFor: event) ifFalse: [ clean := false ] ].
-				(event opener isNotNil and: [ event opener registry > 1 ]) ifTrue: [
+				(event opener isNotNil and: [ (#(1 3) includes: event opener registry) not ]) ifTrue: [
 					clean := false.
 					self stdout: '    unsupported registry version ', event opener registry printString, String lf ] ] ]
 		decodedWhen: [ :event | false ]
