@@ -93,7 +93,7 @@ pub struct RdfProjection {
 
 /// A binding of a term to a referent, as a `bindings` frame states it (P3 section 7).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Binding {
+pub(crate) struct Binding {
     /// The index of the bound term in the projection's term table.
     pub term: usize,
     /// Whether the referent is a `blob` referent rather than a frame or a state.
@@ -158,19 +158,6 @@ impl RdfProjection {
     #[must_use]
     pub fn empty_graphs(&self) -> &BTreeSet<usize> {
         &self.empty_graphs
-    }
-
-    /// The terms written as typed values (P3 section 6, VALUES): the inline and the
-    /// value-referenced octets literals, as opposed to a literal written as text.
-    #[must_use]
-    pub fn value_terms(&self) -> &BTreeSet<usize> {
-        &self.value_terms
-    }
-
-    /// The bindings of the projected `bindings` frames, in frame order.
-    #[must_use]
-    pub fn bindings(&self) -> &[Binding] {
-        &self.bindings
     }
 
     /// The rows of the projected row frames, in frame order, with their multiplicities.
