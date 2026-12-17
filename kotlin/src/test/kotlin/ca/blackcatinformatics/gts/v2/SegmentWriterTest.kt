@@ -161,7 +161,7 @@ class SegmentWriterTest {
         return wire.events.map { event ->
             val item = assertIs<WireEvent.Item>(event, name)
             item.kind to (item.end - item.offset)
-        }
+        }.toList()
     }
 
     /** The registry 1 fixtures are reader input; a writer opens every segment at registry 3 (P2-15). */
