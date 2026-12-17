@@ -524,9 +524,8 @@ func TestCraftedSignatureFilesAreDerivedFromWrittenSegments(t *testing.T) {
 // compareDerived fails the test unless derived is the stored P6 file name.
 func compareDerived(t *testing.T, derived []byte, name string) {
 	t.Helper()
-	if stored := vectorBytes(t, name); !bytes.Equal(derived, stored) {
-		t.Fatalf("the derived file differs from P6/%s:\n got % x\nwant % x", name, derived, stored)
-	}
+	stored := vectorBytes(t, name)
+	requireDerivedLayout(t, derived, stored)
 }
 
 func reverse(data []byte) {

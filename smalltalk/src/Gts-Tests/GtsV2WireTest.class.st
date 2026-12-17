@@ -1222,7 +1222,7 @@ GtsV2WireTest >> testSegmentWriterRefusesAPayloadDeeperThanTheNestingBound [
 	self should: [ segment appendType: 1 content: #(1) payload: (ByteArray new: 1025 withAll: 129), #[0] ]
 		raise: GtsArchiveError.
 	segment appendType: 1 content: #(1) payload: (ByteArray new: 1023 withAll: 129), #[0].
-	self assert: segment bytes isNotEmpty
+	self assert: segment prefixBytes isNotEmpty
 ]
 
 { #category : #tests }

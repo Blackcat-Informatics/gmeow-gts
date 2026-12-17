@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"bytes"
 	"encoding/hex"
 	"testing"
 )
@@ -48,9 +47,8 @@ func TestSigGrammarFilesAreFramesAroundTheirEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 			stored := vectorBytes(t, name)
-			if got := writer.Bytes(); !bytes.Equal(got, stored) {
-				t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-			}
+			got := writer.Bytes()
+			requireFixtureLayout(t, got, stored)
 		})
 	}
 }

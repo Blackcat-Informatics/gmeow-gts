@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
@@ -33,10 +32,6 @@ func TestCosignAddSignatureIsWrittenByteForByte(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := writer.Bytes()
-	if !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
-	if !bytes.Equal(got, vectorBytes(t, "cosign-remove-signature.two-signatures.bin")) {
-		t.Fatal("P6/cosign-remove-signature.two-signatures.bin is not the written segment")
-	}
+	requireFixtureLayout(t, got, stored)
+	requireFixtureLayout(t, got, vectorBytes(t, "cosign-remove-signature.two-signatures.bin"))
 }

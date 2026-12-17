@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
@@ -26,7 +25,7 @@ func TestSignatureAddedOtherKeyTrustedIsWrittenByteForByte(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			stored := vectorBytes(t, "signature-added-other-key-trusted."+c.name+".bin")
-			frames, closing := storedFramesBeforeClosing(t, stored)
+			frames, _ := storedFramesBeforeClosing(t, stored)
 			if len(frames) != 3 {
 				t.Fatalf("got %d frames, want 3", len(frames))
 			}
@@ -49,9 +48,8 @@ func TestSignatureAddedOtherKeyTrustedIsWrittenByteForByte(t *testing.T) {
 			if err := writer.WriteLocator(); err != nil {
 				t.Fatal(err)
 			}
-			if got := writer.Bytes(); !bytes.Equal(got, stored) {
-				t.Fatalf("the written segment differs from the stored file (closing at %d):\n got % x\nwant % x", closing, got, stored)
-			}
+			got := writer.Bytes()
+			requireFixtureLayout(t, got, stored)
 		})
 	}
 }

@@ -16,7 +16,7 @@ from .canonical_records import canonical_record_frames
 from .dictionary import TermPool
 from .frame import _COMMIT, _PARITY, Frame
 from .framing import ItemFramingError, item_end
-from .header import Header, decode_header, encode_header
+from .header import Header, decode_header, reencode_header
 from .index_claims import IndexStatistics, _IndexClaims
 from .items import ItemKind
 from .pack import MemberKind, PackMember
@@ -345,7 +345,7 @@ def check_structure(
     if header != expected or not items or items[0].kind != "header":
         return StructureDifference(0, "header")
     try:
-        opener = decode_header(encode_header(expected)).identifier
+        opener = decode_header(reencode_header(expected)).identifier
     except ValueError:
         return StructureDifference(0, "header")
     assert opener is not None

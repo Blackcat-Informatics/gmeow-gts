@@ -49,7 +49,7 @@ func TestConversionCreditIncludesCandidateRead(t *testing.T) {
 	source, proof := conversionExample(t)
 	for _, c := range []struct{ credit, stage uint64 }{{24730, 7}, {24731, 8}, {49461, 8}, {49462, 7}, {123639, 7}, {123640, 0}} {
 		capacity := DefaultReadCapacity()
-		capacity.RegistryVersion, capacity.LabellingUnits = 2, c.credit
+		capacity.RegistryVersion, capacity.LabellingUnits = 3, c.credit
 		got, spent, err := Convert(context.Background(), source, capacity)
 		if c.stage != 0 {
 			var stopped *ReadStopped

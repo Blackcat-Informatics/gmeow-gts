@@ -265,7 +265,9 @@ fn print_opener(ordinal: usize, segment: &WireSegment<'_>) -> bool {
             if let Some(canonical) = header.canonical {
                 stdout_line!("    canonical claim {canonical}");
             }
-            if header.registry_version != 1 {
+            // Registries 1 through 3 are the generations the reader implements
+            // (see `STRUCTURAL_REGISTRY_VERSION` in the library's frame module).
+            if !(1..=3).contains(&header.registry_version) {
                 stdout_line!(
                     "    unsupported registry version {}",
                     header.registry_version

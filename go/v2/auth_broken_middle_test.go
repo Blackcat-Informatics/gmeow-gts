@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
@@ -45,7 +44,5 @@ func TestAuthBrokenMiddleIsDerivedFromAWrittenSegment(t *testing.T) {
 	unit := hash("gts2 unit", f3.payload)
 	altered := hash("gts2 unit", []byte("altered"))
 	written := replaceOnce(t, writer.Bytes(), append([]byte{0x58, 0x20}, unit[:]...), append([]byte{0x58, 0x20}, altered[:]...))
-	if !bytes.Equal(written, stored) {
-		t.Fatalf("the derived file differs from the stored one:\n got % x\nwant % x", written, stored)
-	}
+	requireFixtureLayout(t, written, stored)
 }

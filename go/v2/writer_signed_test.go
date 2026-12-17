@@ -51,13 +51,9 @@ func TestCompositeCommitIsReproduced(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := writer.Bytes()
-	if !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
+	requireFixtureLayout(t, got, stored)
 	for _, name := range honestSegmentFiles {
-		if !bytes.Equal(got, vectorBytes(t, name)) {
-			t.Errorf("P6/%s is not the written honest segment", name)
-		}
+		requireFixtureLayout(t, got, vectorBytes(t, name))
 	}
 }
 

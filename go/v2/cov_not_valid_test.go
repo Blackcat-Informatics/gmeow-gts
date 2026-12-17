@@ -63,9 +63,7 @@ func TestCovNotValidIsWrittenByteForByte(t *testing.T) {
 		second[i] = byte(i)
 	}
 	edited = replaceOnce(t, edited, append(signatureRecordPrefix(idB), signedB...), append(signatureRecordPrefix(idB), append(bytes.Clone(signedB[:mldsa65ValueLength]), second...)...))
-	if !bytes.Equal(edited, stored) {
-		t.Fatalf("the edited segment differs from the stored file:\n got % x\nwant % x", edited, stored)
-	}
+	requireFixtureLayout(t, edited, stored)
 }
 
 // recoveredKeys returns the deterministic composite fixture signers A and B.

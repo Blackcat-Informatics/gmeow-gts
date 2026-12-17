@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
@@ -34,7 +33,6 @@ func TestCosignRemoveSecondRemovedIsWrittenByteForByte(t *testing.T) {
 	if _, err := writer.CommitSignedWith(keyA); err != nil {
 		t.Fatal(err)
 	}
-	if got := writer.Bytes(); !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
+	got := writer.Bytes()
+	requireFixtureLayout(t, got, stored)
 }

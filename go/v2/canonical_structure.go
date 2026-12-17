@@ -442,7 +442,7 @@ func (c *comparison) compareFold(fold *contentFold, opener Digest, verified map[
 // fold. unavailable is set when the own fold cannot be formed because the bytes of a
 // present blob are not held.
 func checkStructure(opener Opener, openerID Digest, items []structureItem, fold *contentFold, verified map[blobRef][]byte, labelled bool) (diff *canonicalDifference, unavailable bool) {
-	if opener.Registry != 1 || opener.HashAlgorithm != 1 || opener.Lineage != nil || opener.Canonical != 1 ||
+	if opener.Registry != 3 || opener.HashAlgorithm != 1 || opener.Lineage != nil || opener.Canonical != 1 ||
 		len(items) == 0 || items[0].kind != HeaderItem {
 		return &canonicalDifference{0, CheckHeader}, false
 	}

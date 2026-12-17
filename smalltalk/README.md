@@ -81,11 +81,12 @@ declared by both segment and reader, whole reads check the type runs,
 graph directory, range root and pack members of a structural index.
 The Smalltalk engine has no forward or sparse read interface.
 
-Create a registry 3 writer with `GtsV2SegmentWriter structural`. Append
+Create a writer with `GtsV2SegmentWriter new`. Every writer opens a registry 3
+segment; no message selects another registry version. Append
 ordinary content frames with `appendType:content:payload:`, send `commit`,
 then `closeWithStructuralIndex`. The writer derives the structural index,
-offsets and locator. The `bytes` message requires this closure. The default
-`GtsV2SegmentWriter new` writes registry 1.
+offsets and locator. The `bytes` message requires this closure; `prefixBytes`
+returns the bytes written so far.
 
 The reader checks declared canonical order for quads, reifier bindings, and
 annotations within a frame and across consecutive frames of its type.

@@ -25,6 +25,7 @@ GtsV2RdfWriter >> writeTerms: terms quads: quads [
 	1 to: quads size by: 16384 do: [ :start |
 		self writeQuads: (quads copyFrom: start to: (start + 16383 min: quads size)) ].
 	segment commit.
+	segment closeWithStructuralIndex.
 	^ segment bytes
 ]
 

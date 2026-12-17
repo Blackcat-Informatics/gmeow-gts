@@ -144,7 +144,7 @@ def test_only_the_first_failing_check_counts_for_each_member() -> None:
         edited = gen._replacing(
             edited, gen._member(ordinal), name, gen._uint(gen._BASE_TIME)
         )
-    raw = gen._graph(edited, gen.Header(registry_version=1, profile=7))
+    raw = gen._graph(edited, gen.Header(profile=7))
     assert gen._findings(raw, gen._IMPLEMENTS) == [
         (_VIOLATION, 4, 7, 2, 1),
         (_VIOLATION, 4, 7, 6, 2),

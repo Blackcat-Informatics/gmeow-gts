@@ -11,7 +11,7 @@ use gmeow_gts::{
         decode_header,
         frame::{decode_frame, encode_plain_frame, Storage},
         writer::{SegmentWriteError, SegmentWriter},
-        MalformedReason,
+        Header, MalformedReason,
     },
     wire,
 };
@@ -54,8 +54,11 @@ fn frame_identifiers_and_plain_payloads_match_the_published_chain() {
     assert!(count >= 2);
 }
 
+/// P2-15: the fixtures are registry 1 segments, so they are read as reader input and their chains
+/// are verified as published. A conforming writer cannot reproduce them, because it declares
+/// registry 3 in the opener; it writes the same frames as a new segment whose own chain verifies.
 #[test]
-fn segment_writer_reproduces_commit_prefixes_in_the_corpus() {
+fn the_corpus_commit_prefixes_verify_as_published_and_the_writer_declares_registry_3() {
     for name in [
         "P5/commit-valid.bin",
         "P5/range-transparent.no-parity.bin",
@@ -65,14 +68,19 @@ fn segment_writer_reproduces_commit_prefixes_in_the_corpus() {
         let data = vector(name);
         let mut offset = 0;
         while offset < data.len() {
-            let start = offset;
             let header = decode_header(&data, offset).expect("header");
-            let mut writer = SegmentWriter::new(header.header).expect("write header");
-            offset = header.next_offset;
-            assert_eq!(
-                writer.head(),
-                &header.identifier.expect("header identifier")
-            );
+            assert_eq!(header.header.registry_version, 1, "{name}");
+            let mut writer = SegmentWriter::new(Header::default()).expect("write header");
+            let (written_registry, written_id, written_next) = {
+                let written = decode_header(writer.as_bytes(), 0).expect("written header");
+                (
+                    written.header.registry_version,
+                    written.identifier.expect("header identifier"),
+                    written.next_offset,
+                )
+            };
+            assert_eq!(written_registry, 3, "{name}");
+            assert_eq!(writer.head(), &written_id);
             assert_eq!(
                 writer.append(14, &[], &[]),
                 Err(SegmentWriteError::CommitRequired)
@@ -82,23 +90,47 @@ fn segment_writer_reproduces_commit_prefixes_in_the_corpus() {
                 Err(SegmentWriteError::Frame(_))
             ));
 
+            let mut published = header.identifier.expect("header identifier");
+            offset = header.next_offset;
             while data[offset..].starts_with(&[0x8b, 0x02]) {
                 let frame = decode_frame(&data, offset, 1).expect("frame");
+                assert_eq!(
+                    &frame.computed_identifier(&published),
+                    frame.identifier,
+                    "{name}"
+                );
+                if !frame.transparent {
+                    published = *frame.identifier;
+                }
                 let previous_head = *writer.head();
-                let identifier = if frame.frame_type == 14 {
-                    writer.commit().expect("write computed commit")
+                if frame.frame_type == 14 {
+                    writer.commit().expect("write computed commit");
                 } else {
                     writer
                         .append(frame.frame_type, frame.content, frame.stored_payload)
-                        .expect("write frame")
-                };
-                assert_eq!(&identifier, frame.identifier);
+                        .expect("write frame");
+                }
                 if frame.transparent {
                     assert_eq!(writer.head(), &previous_head);
                 }
                 offset = frame.next_offset;
             }
-            assert_eq!(writer.as_bytes(), &data[start..offset], "{name}");
+
+            let mut chain = written_id;
+            let mut at = written_next;
+            while at < writer.as_bytes().len() {
+                let frame = decode_frame(writer.as_bytes(), at, 3).expect("written frame");
+                assert_eq!(
+                    &frame.computed_identifier(&chain),
+                    frame.identifier,
+                    "{name}"
+                );
+                if !frame.transparent {
+                    chain = *frame.identifier;
+                }
+                at = frame.next_offset;
+            }
+            assert_eq!(&chain, writer.head(), "{name}");
         }
     }
 }
@@ -288,9 +320,7 @@ fn unknown_content_judges_the_head_before_the_type() {
 /// that is not CBOR is not walked.
 #[test]
 fn the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound() {
-    let data = vector("P5/commit-valid.bin");
-    let header = decode_header(&data, 0).expect("header");
-    let mut writer = SegmentWriter::new(header.header).expect("write header");
+    let mut writer = SegmentWriter::new(Header::default()).expect("write header");
     let written = writer.as_bytes().len();
     let nested = |depth: usize| {
         let mut bytes = vec![0x81; depth - 1];

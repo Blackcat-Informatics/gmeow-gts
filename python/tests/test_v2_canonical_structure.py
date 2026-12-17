@@ -29,7 +29,8 @@ from gts.v2.rows import QuadRow, encode_rows
 from gts.v2.terms import BlankTerm, IriTerm, _encode_terms
 from gts.v2.writer import SegmentWriter
 
-_HEADER = Header(canonical=1)
+# A writer emits registry 3 (P2-15), so the claimed header the check judges does too.
+_HEADER = Header(registry_version=3, canonical=1)
 
 
 def _empty_fold() -> StructureFold:

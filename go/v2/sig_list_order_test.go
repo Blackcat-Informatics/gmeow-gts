@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
@@ -40,9 +39,8 @@ func TestSigListOrderIsWrittenByteForByte(t *testing.T) {
 			if _, err := writer.AppendSignedWith(frames[0].frameType, frames[0].content, frames[0].payload, keys...); err != nil {
 				t.Fatal(err)
 			}
-			if got := writer.Bytes(); !bytes.Equal(got, stored) {
-				t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-			}
+			got := writer.Bytes()
+			requireFixtureLayout(t, got, stored)
 		})
 	}
 }

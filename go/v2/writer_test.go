@@ -12,7 +12,12 @@ import (
 	"go.blackcatinformatics.ca/gts/v2"
 )
 
-func TestSegmentWriterReproducesCommittedCorpusSegments(t *testing.T) {
+// TestSegmentWriterRewritesCommittedCorpusSegmentsUnderRegistry3 reads each corpus segment as
+// reader input and writes its frames again. The corpus segments declare registry version 1 and
+// the writer declares registry version 3 (P2-15), so the frame identifiers cannot equal the
+// stored ones. The rewritten segment must instead read cleanly under registry version 3 with
+// the frame types and item layout of the corpus segment.
+func TestSegmentWriterRewritesCommittedCorpusSegmentsUnderRegistry3(t *testing.T) {
 	for _, name := range []string{
 		"P5/commit-valid.bin",
 		"P5/range-transparent.no-parity.bin",
@@ -51,16 +56,26 @@ func TestSegmentWriterReproducesCommittedCorpusSegments(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if id != *frame.StoredID {
-						t.Fatalf("identifier at byte %d = %x, want %x", item.Offset, id, *frame.StoredID)
+					if id == *frame.StoredID {
+						t.Fatalf("identifier at byte %d equals the registry 1 identifier", item.Offset)
 					}
 					if frame.Transparent && writer.Head() != previous {
 						t.Fatalf("transparent frame at byte %d advanced the head", item.Offset)
 					}
 				}
 				items := segment.Items
-				if !bytes.Equal(writer.Bytes(), data[items[0].Offset:items[len(items)-1].End]) {
-					t.Fatal("the generated segment differs from the published bytes")
+				written := v2.ReadWire(writer.Bytes(), v2.DefaultReadCapacity())
+				if written.Stop != "" || written.Dispatch != v2.SecondGeneration || len(written.Segments) != 1 || written.Segments[0].Opener.Registry != 3 {
+					t.Fatalf("the rewritten segment does not read under registry version 3: %q", written.Stop)
+				}
+				rewritten := written.Segments[0].Items
+				if len(rewritten) != len(items) {
+					t.Fatalf("the rewritten segment has %d items, want %d", len(rewritten), len(items))
+				}
+				for i, item := range items {
+					if rewritten[i].End-rewritten[i].Offset != item.End-item.Offset || rewritten[i].Kind != item.Kind || (item.Frame != nil && rewritten[i].Frame.Type != item.Frame.Type) {
+						t.Fatalf("item %d differs in layout from the corpus segment", i)
+					}
 				}
 			}
 		})

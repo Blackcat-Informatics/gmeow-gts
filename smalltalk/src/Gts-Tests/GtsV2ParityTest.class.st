@@ -377,14 +377,14 @@ GtsV2ParityTest >> testChangedSignatureBytesMakeParityStaleWithoutFailingTheFram
 GtsV2ParityTest >> testOpenerShardExplanationWaitsForTheFirstOrdinaryLink [
 	| writer header identifier parity prefix events |
 	writer := GtsV2SegmentWriter new.
-	header := writer bytes.
+	header := writer prefixBytes.
 	identifier := GtsBlake3 deriveWith: 'gts2 header' bytes: header.
 	parity := self mismatchingParityForHeader: header identifier: identifier.
 	prefix := header, parity.
 	self assert: (self parityIn: prefix) first parityFinding isNil.
 	writer commit.
 	events := OrderedCollection new.
-	(GtsV2Wire inspect: prefix, (writer bytes allButFirst: header size))
+	(GtsV2Wire inspect: prefix, (writer prefixBytes allButFirst: header size))
 		eventsDo: [ :event | events add: event ].
 	self assert: (events collect: [ :event | event frameType ]) asArray equals: #(nil 16 14).
 	self assert: events second parityFinding equals: 'parity_stale'.

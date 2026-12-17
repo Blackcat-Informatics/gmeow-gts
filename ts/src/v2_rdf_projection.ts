@@ -627,7 +627,10 @@ export function projectRdf(
             );
             if (item.kind === "header") {
                 requireRdf(
-                    item.registry === 1n && item.openerId !== undefined,
+                    item.registry !== undefined &&
+                        item.registry >= 1n &&
+                        item.registry <= 3n &&
+                        item.openerId !== undefined,
                     "unsupported or unreadable header",
                 );
                 projector.open();

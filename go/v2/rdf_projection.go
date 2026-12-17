@@ -131,7 +131,7 @@ type rdfProjector struct {
 }
 
 // WholeRDFProjection projects the RDF rows of wire-checked, header-led registry
-// version 1 segments, including hidden rows and literals backed by values.
+// version 1 to 3 segments, including hidden rows and literals backed by values.
 // Unreadable items or terms cause refusal. The default limit on materialized
 // value text is 256 MiB. The result covers RDF and empty graph names only.
 func (result WireResult) WholeRDFProjection() (*RDFProjection, error) {
@@ -173,8 +173,8 @@ func (result WireResult) WholeRDFProjectionWithValueLimit(valueTextBytes uint64)
 
 func (p *rdfProjector) segment(segment Segment) error {
 	if len(segment.Items) == 0 || segment.Items[0].Kind != HeaderItem ||
-		segment.Opener.ID == nil || segment.Opener.Registry != 1 {
-		return fmt.Errorf("RDF projection requires a readable registry version 1 header")
+		segment.Opener.ID == nil || segment.Opener.Registry < 1 || segment.Opener.Registry > 3 {
+		return fmt.Errorf("RDF projection requires a readable registry version 1 to 3 header")
 	}
 	dictionary := rdfReadDictionary{written: make(map[rdfWrittenKey]int)}
 	p.rebuild.units = nil

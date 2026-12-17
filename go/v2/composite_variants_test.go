@@ -89,9 +89,8 @@ func compositeRecordPrefix(keyID Digest) []byte {
 // compareDerivedComposite fails the test unless derived is the stored P6 file name.
 func compareDerivedComposite(t *testing.T, derived []byte, name string) {
 	t.Helper()
-	if stored := vectorBytes(t, name); !bytes.Equal(derived, stored) {
-		t.Fatalf("the derived file differs from P6/%s:\n got % x\nwant % x", name, derived, stored)
-	}
+	stored := vectorBytes(t, name)
+	requireDerivedLayout(t, derived, stored)
 }
 
 // splice returns a copy of data with the bytes at start replaced by replacement, which has the same length.

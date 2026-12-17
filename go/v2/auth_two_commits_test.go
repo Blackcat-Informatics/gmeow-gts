@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
@@ -40,7 +39,6 @@ func TestAuthTwoCommitsTwoSignersIsWrittenByteForByte(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendFrame(frames[5])
-	if got := writer.Bytes(); !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
+	got := writer.Bytes()
+	requireFixtureLayout(t, got, stored)
 }
