@@ -14,7 +14,7 @@ import (
 // subtests. The composite key is the one of seed 40..7f. Ten files edit P6/composite-honest.bin,
 // whose opener and commit identifiers the signatures of the derived files are made over. Each
 // edit changes the record head, the ML-DSA-65 half (the first 3309 bytes of the value) or the
-// Ed25519 half (the last 64). Each derived file is checked for item layout, not bytes. The
+// Ed25519 half (the last 64). Each derived file must equal its stored bytes exactly. The
 // cosign file is written afresh. The last three are the composite public key, the deterministic
 // signature value of a stated subject, and a stated message. Each edit refuses an input in which
 // the composite record does not occur exactly once. Declared inputs are named at each file.
