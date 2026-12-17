@@ -252,3 +252,24 @@ GtsV2StringIndexTest >> testSelectionNeedsTheExactEvidenceInputsAndAWellFormedTa
 	self assert: (select value: bytes value: { target first. target second. target third. target last + 1 } value: (self trustedOf: aCase) value: (self heldOf: aCase)) equals: 'unknown'.
 	self should: [ select value: bytes value: #(0 #(1)) value: (self trustedOf: aCase) value: (self heldOf: aCase) ] raise: GtsV2EnvelopeError
 ]
+
+{ #category : #tests }
+GtsV2StringIndexTest >> testZeroBodyExclusionNamesThePlainRow [
+	"P7 3.9b: plan 0 of the plain case is a valid exclusion. The decision is exclude, the selection names its signer, and the exhaustive scan of the target unit finds no occurrence."
+	| aCase bytes limits evidence row target literal plan |
+	aCase := self cases detect: [ :each | (each at: 'label') = 'plain' ].
+	limits := (aCase at: 'capacities_read') first.
+	bytes := self bytesOf: (aCase at: 'input_file').
+	evidence := self readOf: aCase bytes: bytes capacity: limits.
+	row := ((aCase at: 'result') at: 'plans') first.
+	self assert: ((row at: 'plan') first) equals: 'exclude'.
+	target := self targetOf: ((row at: 'plan') at: 2).
+	literal := GtsHex decode: (row at: 'literal_hex').
+	plan := evidence
+		selectStringIndexInSegment: 0 target: target literal: literal probeLimit: (row at: 'probe_limit')
+		bytes: bytes capacity: (GtsV2ReadCapacity fromDictionary: limits)
+		trusted: (self trustedOf: aCase) held: (self heldOf: aCase).
+	self assert: plan first equals: 'exclude'.
+	self assert: (plan at: 4) first equals: 2.
+	self assert: (self offsetsOf: literal in: (self unitIn: bytes target: target)) isEmpty
+]

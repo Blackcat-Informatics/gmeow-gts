@@ -568,3 +568,30 @@ test("a reference in a segment that declares registry version 1 or 2 is forbidde
         );
     }
 });
+
+test("P5 string index zero-body exclusion names the plain row", () => {
+    // Plan 0 of the plain case is a valid exclusion whose exhaustive scan finds nothing:
+    // the decision is exclude with a named signer, and the target unit has no occurrence.
+    const entry = stringIndexCases.find((item) => item.label === "plain");
+    assert.ok(entry !== undefined && "read" in entry, "the plain case");
+    const data = new Uint8Array(readFileSync(new URL(entry.input_file, P5)));
+    const inputs = inputsOf(entry, entry.capacity);
+    const wire = read(data, inputs);
+    const evidence: StringIndexEvidence = { data, inputs, wire };
+    const row: PlanRow = entry.result.plans![0];
+    assert.equal(row.plan[0], "exclude");
+    const literal = unhex(row.literal_hex);
+    const target = targetOf(row.plan[1]);
+    const plan = selectStringIndex(
+        data,
+        evidence,
+        0,
+        target,
+        literal,
+        BigInt(row.probe_limit),
+        inputs,
+    );
+    assert.equal(plan.decision, "exclude");
+    assert.notEqual(plan.signer, undefined, "the exclusion names its signer");
+    assert.deepEqual(scan(unitOf(wire, target), literal), []);
+});

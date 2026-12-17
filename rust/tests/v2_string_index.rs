@@ -580,3 +580,37 @@ fn the_parity_and_repair_cases_match_the_vector() {
         "repair: the repaired reference verifies",
     );
 }
+
+#[test]
+fn zero_body_exclusion_names_the_plain_row() {
+    // Plan 0 of the plain case is a valid exclusion whose exhaustive scan finds nothing:
+    // the decision is exclude with a named signer, and the target unit has no occurrence.
+    let corpus = corpus("P5/string-index");
+    let case = corpus["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .find(|case| case["label"] == "plain")
+        .expect("the plain case");
+    let data = input("P5", case["input_file"].as_str().expect("an input file"));
+    let limits = &case["capacity"];
+    let wire = read(&data, case, limits);
+    let row = &case["result"]["plans"][0];
+    assert_eq!(row["plan"][0], "exclude");
+    let literal = bytes(row["literal_hex"].as_str().expect("a literal"));
+    let target = target_of(&row["plan"]);
+    let plan = select_string_index(
+        &data,
+        &wire,
+        0,
+        &target,
+        &literal,
+        row["probe_limit"].as_u64().expect("a probe limit"),
+        limits["decoded_bytes_per_frame"]
+            .as_u64()
+            .expect("the frame limit"),
+    );
+    assert!(matches!(plan.decision, Decision::Exclude));
+    assert!(plan.signer.is_some(), "the exclusion names its signer");
+    assert!(scan(unit_of(&wire, target.position), &literal).is_empty());
+}
