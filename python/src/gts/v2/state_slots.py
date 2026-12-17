@@ -57,6 +57,9 @@ class Meter:
     write: int = 0
     hashed: int = 0
     crypto: int = 0
+    # Successful protected opens and their protected payload bytes.
+    opened: int = 0
+    opened_bytes: int = 0
 
     def reserve(self, **amounts: int) -> None:
         for name, amount in amounts.items():
@@ -203,6 +206,8 @@ class Slot:
         if any(clear[self.plain_size :]):
             return None
         key.ledger.release_successful_open()
+        meter.opened += 1
+        meter.opened_bytes += self.size
         return clear[: self.plain_size], identifier
 
     def prepare(

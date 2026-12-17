@@ -10,8 +10,8 @@ use super::{
     durability::{check_closing, check_closing_grammar, check_prefixes},
     fold::{self, FoldOutcome},
     frame::{
-        check_type_length, decode_frame_envelope, frame_identifier, Frame, FrameError, Signature,
-        PARITY,
+        check_type_length, decode_frame_envelope, frame_identifier, reference_storage, Frame,
+        FrameError, Signature, Storage, PARITY,
     },
     framing::{
         byte_chunks, generation, item_end, read_head, walk_item, Generation, Stop, NESTING_LIMIT,
@@ -19,7 +19,7 @@ use super::{
     },
     parity::{self, Verdict},
     parity_repair,
-    payload::{malformed_payload, PayloadBudget, PayloadFields},
+    payload::{malformed_payload, PayloadBudget, PayloadFields, ReferenceTarget},
     resync::{decode_resync, Candidate, ResyncScanner, RESYNC_MAX},
     sealing::{
         open::{open_segment, Opening, SegmentOpening, KEYS, SEALED},
@@ -224,6 +224,10 @@ pub struct WireSegment<'a> {
     /// The `anchor` of the parity frame at which reading resumed, until the next ordinary frame
     /// that has an effective identifier: the predecessor of that frame.
     anchor: Option<[u8; 32]>,
+    /// The index in `frames` of each ordinary frame so far, the lookup table of the target of a
+    /// `stored_reference` (P1 3.1a): a frame that is not transparent and has an effective
+    /// identifier.
+    ordinary: Vec<usize>,
     /// The parity frames read so far, as condition 6 of P5 6.6 compares them.
     earlier: parity::Earlier,
     /// Grammar errors observed during the framing test.
@@ -278,6 +282,10 @@ pub struct ResyncRefusal {
 pub struct WireRead<'a> {
     /// The input length, including a suffix refused by the item budget.
     pub input_length: usize,
+    /// The bytes that were read: the evidence that a later probe is bound to (P7 3.9b).
+    pub input: &'a [u8],
+    /// The registry version that the reader declared for the read.
+    pub reader_registry: u64,
     /// The first delimited item's length for generation findings.
     pub first_item_length: usize,
     /// Generation dispatch after checking for a resync opener in the first item.
@@ -371,6 +379,7 @@ fn segment_at(opener: Opener<'_>, item: WireItem, scanned: bool) -> WireSegment<
         resumptions: Vec::new(),
         parity_refusal: None,
         anchor: None,
+        ordinary: Vec::new(),
         earlier: parity::Earlier::default(),
         closing_grammar: Vec::new(),
         closing_findings: Vec::new(),
@@ -400,6 +409,20 @@ fn recovered_segment(offset: usize, value: DecodedResync<'_>) -> WireSegment<'_>
 }
 
 impl<'a> WireSegment<'a> {
+    /// Records an observed frame: it moves the head and anchor, may count as parity, and joins
+    /// the ordinary frames when it is not transparent and has an effective identifier.
+    fn observe(&mut self, data: &[u8], item: WireItem, frame: WireFrame<'a>) {
+        if let Some(identifier) = frame.link.effective_identifier {
+            self.head = Some(identifier);
+            self.anchor = None;
+        }
+        self.remember_parity(data, item, &frame);
+        if !frame.transparent && frame.link.effective_identifier.is_some() {
+            self.ordinary.push(self.frames.len());
+        }
+        self.frames.push(frame);
+    }
+
     /// Record `frame`, read at `item`, for condition 6 of P5 6.6 when it is a parity frame whose
     /// link state is not `broken`. A frame whose envelope is as the type states is the frame that
     /// a later registry version can set aside (see [`states_parity_envelope`]); any other parity
@@ -969,9 +992,18 @@ fn read_envelope(
 /// `stored_compressed` one (P1-64).
 fn frame_payload<'a>(
     frame: &Frame<'a>,
+    segment: &WireSegment<'a>,
     registry: u64,
     budget: &mut PayloadBudget,
 ) -> PayloadCheck<'a> {
+    if let Storage::Reference { target } = frame.storage {
+        let fields = PayloadFields::from(frame).with_target(resolve_reference(
+            segment,
+            target,
+            frame.frame_type,
+        ));
+        return budget.check(&fields, frame.check_storage(), registry);
+    }
     if registry >= 2 && frame.frame_type == SEALED {
         budget.check(
             &PayloadFields::from(frame).stored_plain(),
@@ -983,10 +1015,43 @@ fn frame_payload<'a>(
     }
 }
 
+/// Look up the target of a `stored_reference` among the ordinary frames so far (P1-40c): the target
+/// is an earlier ordinary frame of the same type that carries its own payload and is linked or
+/// healed. An unchecked target payload is the referring frame's own.
+fn resolve_reference<'a>(
+    segment: &WireSegment<'a>,
+    target: u64,
+    frame_type: u64,
+) -> ReferenceTarget<'a> {
+    let Some(entry) = usize::try_from(target)
+        .ok()
+        .and_then(|target| segment.ordinary.get(target))
+        .and_then(|&at| segment.frames.get(at))
+    else {
+        return ReferenceTarget::Damaged;
+    };
+    let direct = entry
+        .envelope
+        .as_ref()
+        .is_ok_and(|frame| !matches!(frame.storage, Storage::Reference { .. }));
+    if entry.frame_type != Some(frame_type)
+        || !direct
+        || !matches!(entry.link.state, LinkState::Linked | LinkState::Healed)
+    {
+        return ReferenceTarget::Damaged;
+    }
+    match &entry.payload.state {
+        PayloadState::Verified(decoded) => ReferenceTarget::Verified(decoded.clone()),
+        PayloadState::Deep { .. } => ReferenceTarget::Unchecked(PayloadRefusal::TOO_DEEP),
+        PayloadState::Unchecked(refusal) => ReferenceTarget::Unchecked(*refusal),
+        PayloadState::Damaged(_) => ReferenceTarget::Damaged,
+    }
+}
+
 fn read_frame<'a>(
     data: &'a [u8],
     item: WireItem,
-    segment: &WireSegment<'_>,
+    segment: &WireSegment<'a>,
     predecessor: &[u8; 32],
     walk: &mut ItemWalk<'a>,
     budget: &mut PayloadBudget,
@@ -1036,11 +1101,15 @@ fn read_frame<'a>(
         fields.stored.or(computed)
     };
     let payload = if let Ok((frame, _)) = &envelope {
-        frame_payload(frame, registry, budget)
+        frame_payload(frame, segment, registry, budget)
     } else {
         let offsets = offsets.ok_or(FramingReason::UndelimitableInput)?;
-        let (stored_matches, input) =
-            malformed_payload(data, &offsets, registry > REGISTRY_VERSION);
+        let (stored_matches, input) = malformed_payload(
+            data,
+            &offsets,
+            registry > REGISTRY_VERSION,
+            reference_storage(registry, budget.reader_version()),
+        );
         match input {
             Ok(input) => budget.check(&input, stored_matches, registry),
             Err(_) => PayloadCheck {
@@ -1884,6 +1953,8 @@ fn read_segments<'a>(
     let data = walk.data;
     let mut result = WireRead {
         input_length: data.len(),
+        input: data,
+        reader_registry: capacity.registry_version,
         ..WireRead::default()
     };
     let mut scanner = ResyncScanner::new(data);
@@ -1958,12 +2029,7 @@ fn read_segments<'a>(
             continue;
         }
         if let Some(frame) = observed {
-            if let Some(identifier) = frame.link.effective_identifier {
-                segment.head = Some(identifier);
-                segment.anchor = None;
-            }
-            segment.remember_parity(data, item, &frame);
-            segment.frames.push(frame);
+            segment.observe(data, item, frame);
         }
         if let Some(error) = closing_error {
             segment.closing_grammar.push((segment.items.len(), error));

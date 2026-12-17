@@ -179,13 +179,20 @@ GtsV2WireEvent >> resumeFrom: anchor checkedPayload: result [
 
 { #category : #validation }
 GtsV2WireEvent >> checkPayloadWith: budget retainDecoded: retain [
+	^ self checkPayloadWith: budget retainDecoded: retain references: nil
+]
+
+{ #category : #validation }
+GtsV2WireEvent >> checkPayloadWith: budget retainDecoded: retain references: table [
+	"A reference table answers the lookup of a stored_reference (P1-40c); without one every reference is unresolved."
 	| raw |
 	frame ifNil: [ ^ self ].
 	raw := frame payload.
 	storedMatches := raw storedMatches.
 	payload := raw checkWith: budget retainDecoded: retain
 		nestingTyped: ((budget boundsNesting and: [ self hasTypedPayload ])
-			ifTrue: [ [ :bytes :position | self typedFailureIn: bytes before: position reader: budget registryVersion ] ]).
+			ifTrue: [ [ :bytes :position | self typedFailureIn: bytes before: position reader: budget registryVersion ] ])
+		references: (table ifNotNil: [ [ :position | table targetAt: position type: frame frameType ] ]).
 	payload typedFailure ifNotNil: [ :reason | problem ifNil: [ problem := reason ] ].
 	payload reason = 'codec_constraint' ifTrue: [
 		problem
@@ -341,5 +348,5 @@ GtsV2WireEvent >> isIndex [
 
 { #category : #testing }
 GtsV2WireEvent >> hasTypedPayload [
-	^ self isIndex or: [ #(1 2 3 4 5 6 7 10 11 13) includes: self frameType ]
+	^ self isIndex or: [ (frame notNil and: [ frame isStringIndex ]) or: [ #(1 2 3 4 5 6 7 10 11 13) includes: self frameType ] ]
 ]

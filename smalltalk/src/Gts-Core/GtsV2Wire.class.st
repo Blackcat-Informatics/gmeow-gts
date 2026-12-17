@@ -5,7 +5,7 @@ Class {
 	#superclass : #Object,
 	#instVars : [ 'bytes', 'walker', 'format', 'generation', 'stopReason',
 		'initialBudget', 'firstOpener', 'initialGap', 'initialItemCount', 'initialResyncRefusal', 'firstScanEnd',
-		'initialLookahead', 'initialHeldItems', 'dispatchEnd', 'framingWalker', 'depthRefusals' ],
+		'initialLookahead', 'initialHeldItems', 'dispatchEnd', 'framingWalker', 'depthRefusals', 'references' ],
 	#category : #'Gts-Core'
 }
 
@@ -359,11 +359,15 @@ GtsV2Wire >> eventsDo: aBlock decodedWhen: predicate unprotectedTailsDo: report 
 			ifFalse: [ pending := next ] ]
 		limitItems: budget itemLimit
 		prepareFrame: [ :event :witness |
-			| effective |
+			| effective retain wanted |
 			effective := (pending ifNotNil: [
 				pending resumptionAnchor ifNil: [ pending effectiveIdentifier ] ]) ifNil: [ predecessor ].
 			self prepare: event predecessor: effective witness: witness.
-			event checkPayloadWith: budget retainDecoded: (predicate value: event) ]
+			retain := predicate value: event.
+			wanted := references wants: event.
+			event checkPayloadWith: budget retainDecoded: (retain or: [ wanted ]) references: references.
+			references note: event.
+			(wanted and: [ retain not ]) ifTrue: [ event payload keepDecoded: nil ] ]
 		onFramingLoss: [ :offset :previous :finish :scannedThrough :incomplete |
 			| start |
 			start := (previous notNil and: [ previous link ~= #healed ])
@@ -402,6 +406,7 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 	initialResyncRefusal ifNotNil: [ aBlock value: initialResyncRefusal copy ].
 	offset := firstOpener end + 1.
 	registry := previous effectiveIdentifier ifNotNil: [ previous opener registry ].
+	references := GtsV2ReferenceTable readerRegistry: initialBudget registryVersion.
 	limit := bytes size + 1.
 	count := initialItemCount + (previous scanned ifTrue: [ 1 ] ifFalse: [ 0 ]).
 	scannedThrough := firstScanEnd.
@@ -472,7 +477,8 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 			frontier := nil.
 			held removeAll ].
 		event startsSegment ifTrue: [
-			registry := event effectiveIdentifier ifNotNil: [ event opener registry ] ].
+			registry := event effectiveIdentifier ifNotNil: [ event opener registry ].
+			references := GtsV2ReferenceTable readerRegistry: initialBudget registryVersion ].
 		aBlock value: event.
 		refusal ifNotNil: [ report value: event value: refusal ].
 		previous := event.
@@ -597,7 +603,7 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
 						frame := GtsV2FrameEnvelope read: field registry: registry reader: initialBudget registryVersion.
 						problem := frame problem.
 						framingFailure := problem notNil.
-						(problem notNil and: [ frame isStructuralIndex or: [
+						(problem notNil and: [ frame usesRegistry3Rules or: [
 							problem = 'unregistered_value' and: [ registry > 1 and: [ registry <= initialBudget registryVersion ] ] ] ])
 							ifTrue: [ framingFailure := (GtsV2FrameEnvelope read: field registry: registry) problem notNil ] ] ] ].
 	^ (GtsV2WireEvent kind: kind from: offset - 1 to: limit - 1 problem: problem)

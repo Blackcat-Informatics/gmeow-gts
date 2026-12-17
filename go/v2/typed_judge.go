@@ -58,6 +58,8 @@ func firstTypedFailure(frameType uint64, content, decoded []byte, cutoff int, re
 		var pack packContent
 		contentGrammar = func(p *cursor) { pack = p.packContent() }
 		payloadGrammar = func(p *cursor) { p.packPayload(&pack) }
+	case stringIndexType:
+		payloadGrammar = func(p *cursor) { p.stringIndexPayload() }
 	case indexType, structuralIndexType:
 		payloadGrammar = func(p *cursor) { p.indexPayload(frameType == structuralIndexType) }
 	default:
@@ -209,7 +211,7 @@ func frameTypeSince(code uint64) uint64 {
 	switch code {
 	case 17, 18:
 		return 2
-	case 19, 20, structuralIndexType, 22, statePageType, executableType:
+	case 19, 20, structuralIndexType, 22, statePageType, executableType, stringIndexType:
 		return 3
 	}
 	return 0

@@ -121,6 +121,7 @@ export function malformedPayload(
     data: Uint8Array,
     offsets: FieldOffsets,
     newer: boolean,
+    reference = false,
 ): MalformedPayload {
     const attempt = <T>(read: () => T): T | undefined => {
         try {
@@ -131,7 +132,7 @@ export function malformedPayload(
         }
     };
     const storage = attempt(() =>
-        readStorage(new Decoder(data, offsets[6]), newer, 1n),
+        readStorage(new Decoder(data, offsets[6]), newer, 1n, reference),
     );
     const stored = attempt(() => new Decoder(data, offsets[7]).byteString());
     const chunks = byteChunks(data, offsets[7]);

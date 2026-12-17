@@ -25,6 +25,7 @@ bindings:
     - gmeow_gts::test_crate::v2_wire_reader::damage_that_needs_no_payload_takes_precedence_over_exceeds_capacity
     - gmeow_gts::test_crate::v2_wire_reader::a_repaired_copy_is_the_input_with_the_accepted_repair_written_in_place
     - gmeow_gts::test_crate::v2_wire_reader::an_input_with_no_accepted_repair_has_no_repaired_copy
+    - gmeow_gts::test_crate::v2_string_index::the_parity_and_repair_cases_match_the_vector
   examples:
     - gmeow_gts::v2::reader::read_wire
 depends:
@@ -63,6 +64,9 @@ An item that is incomplete and followed by a parity resumption point is a damage
 An input with no accepted repair has no repaired copy; the reader gives none rather than a copy equal to its input.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::an_input_with_no_accepted_repair_has_no_repaired_copy -->
 
+**Payload reference.** A frame whose payload is a stored reference to a damaged frame is verified through the parity stream, with no parity mismatch. When the damaged target is repaired, the repaired copy hashes to the recorded digest, and reading it again verifies the referring frame.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_string_index::the_parity_and_repair_cases_match_the_vector -->
+
 ## Usage
 
 Read the input with `gmeow_gts::v2::reader::read_wire`. Each frame of a segment carries its `Judgement`. The segment lists its parity findings as `ParityFinding` values, each with a `ParityCode`, and a `ParityReason`, a position, a byte range and a count where the code takes them. The segment lists the accepted repairs as `Patch` values; the read result holds the repaired copy that writes them.
@@ -91,6 +95,7 @@ The tests read published vectors of the durability corpus and, for the later-ver
 <!-- raf:generated:verification-matrix -->
 | Item | Kind | Section |
 | --- | --- | --- |
+| `gmeow_gts::test_crate::v2_string_index::the_parity_and_repair_cases_match_the_vector` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_clean_above_capacity_parity_frame_is_exceeds_capacity_whatever_its_table_digest` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_parity_frame_after_a_damaged_region_resumes_the_read_and_detaches_by_its_anchor` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_repaired_copy_is_the_input_with_the_accepted_repair_written_in_place` | test | [Contract](#contract) |

@@ -29,8 +29,9 @@ class OpaqueFold:
 
 type FoldState = Literal["folded", "not_content"] | OpaqueFold
 
-# Both indexes, commits, parity, summaries and P12 frames carry no content.
-_NOT_CONTENT_TYPES = frozenset((14, 15, 16, 21, 22, 23, 24))
+# Both indexes, commits, parity, summaries, string indexes and P12 frames carry
+# no content.
+_NOT_CONTENT_TYPES = frozenset((14, 15, 16, 21, 22, 23, 24, 25))
 
 # The three size reasons of a payload check are the `exceeds_capacity` reason of
 # the typed result (P2-28, and the R7 findings of P7).

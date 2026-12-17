@@ -259,9 +259,12 @@ fn inner_payload(
         PayloadState::Damaged(PayloadDamage::DecodedLength) => {
             Err(InnerStop::Damaged(DECODED_LENGTH))
         }
-        PayloadState::Damaged(PayloadDamage::PayloadDigest | PayloadDamage::MalformedFields) => {
-            Err(InnerStop::Damaged(PAYLOAD_DIGEST))
-        }
+        // An inner payload has no `stored_reference`, so the lookup damage cannot arise.
+        PayloadState::Damaged(
+            PayloadDamage::PayloadDigest
+            | PayloadDamage::MalformedFields
+            | PayloadDamage::ReferenceTarget,
+        ) => Err(InnerStop::Damaged(PAYLOAD_DIGEST)),
         PayloadState::Unchecked(PayloadRefusal::UnknownCodec) => Err(InnerStop::UnknownCodec),
         PayloadState::Unchecked(
             PayloadRefusal::StoredSize(count)

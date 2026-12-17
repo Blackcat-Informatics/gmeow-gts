@@ -67,6 +67,7 @@ import {
     PayloadBudget,
     type PayloadCheck,
     type ReadCapacity,
+    type ReferenceTarget,
     storedMatches,
 } from "./v2_payload.js";
 import {
@@ -78,6 +79,10 @@ import {
 } from "./v2_resync.js";
 import type { ParityFinding, Patch } from "./v2_parity_repair.js";
 import { verifyParity } from "./v2_parity_repair.js";
+import {
+    readStringIndexes,
+    type SegmentStringIndexes,
+} from "./v2_string_index.js";
 import { classify, ItemWalk, type Boundary, type ItemKind } from "./v2_walk.js";
 
 /** The opener of a segment: a header item, or a resync item that begins a segment. */
@@ -114,6 +119,18 @@ export interface WireFrame {
     signatures: SignatureResult[];
 }
 
+/**
+ * An ordinary frame delimited so far: the lookup table of the targets of `stored_reference`
+ * storage (P1 section 3.1a), indexed by the ordinary position.
+ */
+export interface OrdinaryFrame {
+    frameType: bigint | undefined;
+    /** Whether the envelope decoded and the payload is stored in the frame itself. */
+    direct: boolean;
+    link: FrameLink["state"];
+    payload: PayloadCheck;
+}
+
 /** An item of a segment and the bytes it covers. */
 export interface WireItem {
     kind: ItemKind["kind"] | "frame";
@@ -126,6 +143,8 @@ export interface WireSegment {
     opener: SegmentOpener;
     items: WireItem[];
     frames: WireFrame[];
+    /** The ordinary frames in order, the lookup table of payload references. */
+    ordinary: OrdinaryFrame[];
     /** The identifier that the next frame is linked to. */
     head: Uint8Array | undefined;
     closing: ClosingFinding[];
@@ -141,6 +160,8 @@ export interface WireSegment {
     commits: CommitReport | CommitReadError | undefined;
     /** The checks of the index frames of the segment. */
     indexes: IndexCheck[];
+    /** The string indexes of the segment (P5 section 4.6) with their comparison findings. */
+    stringIndexes: SegmentStringIndexes;
     /** The offset after the last byte that belongs to the segment. */
     endOffset: number;
     /** The framing damage that ends the segment before the resync item that recovered it. */
@@ -257,6 +278,30 @@ function followingConfirms(
     );
 }
 
+/** The lookup of the target of a `stored_reference` among the ordinary frames (P1 section 3.1a). */
+function resolveReference(
+    ordinary: readonly OrdinaryFrame[],
+    target: bigint,
+    frameType: bigint,
+): ReferenceTarget {
+    if (target >= BigInt(ordinary.length)) return { kind: "damaged" };
+    const entry = ordinary[Number(target)];
+    if (
+        entry.frameType !== frameType ||
+        !entry.direct ||
+        entry.link === "broken"
+    ) {
+        return { kind: "damaged" };
+    }
+    const state = entry.payload.state;
+    if (state.kind === "unchecked") {
+        return { kind: "unchecked", refusal: state.refusal };
+    }
+    return state.kind === "verified"
+        ? { kind: "verified", decoded: state.decoded }
+        : { kind: "damaged" };
+}
+
 /**
  * Reads the frame item at `boundary`: its envelope when it decodes, otherwise its link and
  * payload from its raw fields. `malformed` tells whether the envelope failed before the check
@@ -273,6 +318,7 @@ function observeFrame(
     walk: ItemWalk,
     budget: PayloadBudget,
     parity: { h0: Uint8Array; earlier: EarlierParity } | undefined,
+    ordinary: readonly OrdinaryFrame[],
 ): { wire: WireFrame; malformed: boolean } {
     let decoded: { frame: Frame; lengthOffset: number } | undefined;
     let failure: FrameError | undefined;
@@ -330,19 +376,28 @@ function observeFrame(
     );
     let payload: PayloadCheck;
     if (decoded !== undefined) {
+        const reference = decoded.frame.storage;
         payload = budget.check(
             decoded.frame,
             storedMatches(decoded.frame.storage, [decoded.frame.storedPayload]),
             registryVersion,
+            reference.kind === "reference"
+                ? resolveReference(
+                      ordinary,
+                      reference.target,
+                      decoded.frame.frameType,
+                  )
+                : undefined,
         );
     } else {
         const raw = malformedPayload(
             data,
             offsets ?? fieldOffsets(data, boundary.offset),
             registryVersion > REGISTRY_VERSION,
+            budget.readerVersion >= 3n,
         );
         payload =
-            raw.fields === undefined
+            raw.fields === undefined || raw.fields.storage.kind === "reference"
                 ? {
                       storedMatches: raw.storedMatches,
                       state: { kind: "damaged", damage: "malformed_fields" },
@@ -473,6 +528,7 @@ function emptySegment(opener: SegmentOpener): WireSegment {
         opener,
         items: [],
         frames: [],
+        ordinary: [],
         head: identifier,
         closing: [],
         earlier: new EarlierParity(),
@@ -481,6 +537,7 @@ function emptySegment(opener: SegmentOpener): WireSegment {
         parityRefusal: undefined,
         commits: undefined,
         indexes: [],
+        stringIndexes: { indexes: [], findings: [] },
         endOffset: 0,
         framingFailure: undefined,
         resyncRefusal: undefined,
@@ -620,6 +677,11 @@ function finish(
     } else {
         segment.commits = checked.error;
     }
+    segment.stringIndexes = readStringIndexes(
+        segment,
+        registryVersion,
+        budget.readerVersion,
+    );
     verifier.boundary();
     const verification = verifyParity(
         data,
@@ -983,6 +1045,7 @@ export function readWireStructure(
                                   h0: identifierOf(segment) as Uint8Array,
                                   earlier: segment.earlier,
                               },
+                        segment.ordinary,
                     );
                     frame = observed.wire;
                     frame.detached =
@@ -1068,6 +1131,19 @@ export function readWireStructure(
             }
             rememberParity(segment, data, next, frame, registryVersion);
             segment.frames.push(frame);
+            if (
+                !frame.transparent &&
+                frame.link.effectiveIdentifier !== undefined
+            ) {
+                segment.ordinary.push({
+                    frameType: frame.frameType,
+                    direct:
+                        "frame" in frame.envelope &&
+                        frame.envelope.frame.storage.kind !== "reference",
+                    link: frame.link.state,
+                    payload: frame.payload,
+                });
+            }
         }
         segment.items.push({
             kind: blind ? "unchecked" : kind.kind,
