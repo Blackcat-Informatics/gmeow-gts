@@ -271,10 +271,20 @@ def _missing_parent(tree: _Tree) -> int:
     directories = {
         path for node, path in paths.items() if tree.kind_name(node) == "Directory"
     }
-    return sum(
-        any(path[:n] not in directories for n in range(1, len(path)))
-        for path in paths.values()
-    )
+    # Each proper prefix is checked once: a prefix already found to be a directory
+    # is not rebuilt for the paths below it.
+    confirmed: set[tuple[bytes, ...]] = set()
+    missing = 0
+    for path in paths.values():
+        for n in range(1, len(path)):
+            prefix = path[:n]
+            if prefix in confirmed:
+                continue
+            if prefix not in directories:
+                missing += 1
+                break
+            confirmed.add(prefix)
+    return missing
 
 
 def _kind(tree: _Tree) -> int:
