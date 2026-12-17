@@ -286,7 +286,7 @@ internal fun checkLineage(d: List<Any>, predecessor: Pair<Pin, Pin>?, get: (Pin)
         try {
             val previous = fields(record(get(predecessor.first)), 10)
             admit(previous[0] == "gts2 state" && number(previous[1]) == 1uL)
-            octets(previous[2]) == octets(d[2]) to number(previous[3])
+            (octets(previous[2]) == octets(d[2])) to number(previous[3])
         } catch (failure: InvalidState) {
             throw InvalidContinuation("predecessor definition", failure)
         }
