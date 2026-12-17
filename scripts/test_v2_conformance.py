@@ -2,14 +2,18 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Check selection and rejection boundaries of the v2 record comparator."""
 
+import csv
 import hashlib
 import io
 import json
 import re
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 
 import check_v2_conformance as suite
+import report_v2_matrix as matrix
 
 
 def reports(jobs):
@@ -253,6 +257,64 @@ class ComparisonTests(unittest.TestCase):
         corpus = suite.Corpus(suite.ROOT, suite.manifest(suite.ROOT)[1])
         with self.assertRaisesRegex(ValueError, "invalid slice"):
             corpus.derive("P7/read__minimal.bin", {"slices": [[0, 2**64]]})
+
+    def test_matrix_keeps_wrapper_and_fixture_evidence_separate(self):
+        jobs, _ = suite.plan(suite.ROOT, "P7/read__minimal.json")
+        row = next(reports(jobs))
+        scratch = suite.ROOT.parents[1] / ".stage"
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as folder:
+            directory = Path(folder)
+            rust = directory / "rust"
+            rust.mkdir()
+            (rust / "observations.jsonl").write_text(json.dumps(row))
+            fixture = rust / "24-FX-117.xml"
+            pin = matrix.fixture_pin()
+            name = f"rust/{fixture.stem}/{pin}"
+            fixture.write_text(
+                f'<testsuite name="{name}"><testcase/><testcase><skipped/>'
+                "</testcase></testsuite>"
+            )
+            output = io.StringIO()
+            self.assertTrue(matrix.report(directory, output))
+            cells = {
+                r["case"]: r for r in csv.DictReader(io.StringIO(output.getvalue()))
+            }
+            self.assertEqual(cells[row["id"]]["rust"], "matched")
+            self.assertEqual(cells[row["id"]]["cpp"], "not run")
+            case = next(key for key in cells if key.startswith(fixture.stem))
+            self.assertEqual(cells[case]["rust"], "1 passed, 1 skipped")
+            self.assertEqual(cells[case]["cpp"], "not run")
+            with self.assertRaisesRegex(ValueError, "suite name"):
+                matrix.fixture_result(fixture, "cpp", pin)
+            with self.assertRaisesRegex(ValueError, "suite name"):
+                matrix.fixture_result(fixture, "rust", row["suite_sha256"])
+
+    def test_fixture_rejects_false_passes(self):
+        scratch = suite.ROOT.parents[1] / ".stage"
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as folder:
+            fixture = Path(folder) / "21-FX-108.xml"
+
+            def result(attributes):
+                fixture.write_text(
+                    f'<testsuites {attributes}><testsuite name="python/21-FX-108/pin">'
+                    '<testcase status="notrun"/><testcase result="skipped"/>'
+                    '<testcase status="disabled"/></testsuite></testsuites>'
+                )
+                return matrix.fixture_result(fixture, "python", "pin")
+
+            self.assertEqual(result('errors="1"'), "failed")
+            self.assertEqual(result('failures="1"'), "failed")
+            self.assertEqual(
+                result('tests="3" disabled="2" skipped="1"'), "0 passed, 3 skipped"
+            )
+            for attr in ("tests", "skipped", "disabled"):
+                with (
+                    self.subTest(attr=attr),
+                    self.assertRaisesRegex(ValueError, "count"),
+                ):
+                    result(f'{attr}="0"')
 
     def test_duplicate_fields_and_empty_selection(self):
         jobs, _ = suite.plan(suite.ROOT, "P7/read__minimal.json")

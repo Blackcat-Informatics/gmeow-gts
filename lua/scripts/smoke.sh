@@ -48,11 +48,12 @@ else
   fi
   docker build -t "${LUAJIT_IMAGE}" lua
   docker run --rm \
-    -e GTS_LIBGTS=/workspace/rust/target/debug/libgts.so \
-    -e LD_LIBRARY_PATH=/workspace/rust/target/debug \
+    -e GTS_LIBGTS=/gts-capi-target/libgts.so \
+    -e LD_LIBRARY_PATH=/gts-capi-target \
     -e LUA_PATH='/workspace/lua/?.lua;/workspace/lua/?/init.lua;;' \
     -e GTS_WRAPPER_BAD_NQUADS="${GTS_WRAPPER_BAD_NQUADS}" \
     -v "${ROOT}:/workspace" \
+    -v "$(readlink -f "${CAPI_TARGET}"):/gts-capi-target" \
     -w /workspace \
     "${LUAJIT_IMAGE}" \
     luajit lua/tests/smoke.lua \
