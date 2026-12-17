@@ -58,7 +58,9 @@ func readWhole(ctx context.Context, data []byte, capacity ReadCapacity, inputs R
 	}
 	capacity.Access = AccessWhole
 	for _, claim := range inputs.Profiles {
-		if claim.Profile != EvidenceProfile || claim.Checks > 8 {
+		if !slices.ContainsFunc(profileRegistry(), func(spec profileSpec) bool {
+			return claim.Profile == spec.profile && claim.Checks > 0 && claim.Checks <= spec.checks
+		}) {
 			return ReadResult{}, nil, fmt.Errorf("unsupported profile %d with %d checks", claim.Profile, claim.Checks)
 		}
 	}
