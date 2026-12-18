@@ -515,6 +515,8 @@ fn fold_state(frame: &WireFrame<'_>) -> Result<FoldState, ResultError> {
 
 /// The `unchecked_reason` `access` (P2).
 const UNCHECKED_ACCESS: u64 = 6;
+/// The `unchecked_reason` `not_claimed` (P2).
+const UNCHECKED_NOT_CLAIMED: u64 = 5;
 /// The `unchecked_reason` `exceeds_capacity` (P2).
 const UNCHECKED_EXCEEDS_CAPACITY: u64 = 2;
 /// The `unchecked_reason` `unknown_codec` (P2).
@@ -1203,15 +1205,86 @@ fn integrity(segment: &WireSegment<'_>) -> u64 {
 
 /// A canonical claim is unchecked under forward access (P7 3.7 R22).
 fn canonical(writer: &mut Writer, claimed: bool) -> Result<(), ResultError> {
+    let reason = if claimed {
+        UNCHECKED_ACCESS
+    } else {
+        UNCHECKED_NOT_CLAIMED
+    };
+    canonical_unchecked(writer, claimed, [reason; 3])
+}
+
+/// A `canonical_result` whose three levels are `unchecked` with the reasons `reasons`, in the
+/// order structure, labelling, storage, and which has no first difference (P7 4.6).
+fn canonical_unchecked(
+    writer: &mut Writer,
+    claimed: bool,
+    reasons: [u64; 3],
+) -> Result<(), ResultError> {
     writer.array(5)?;
     writer.boolean(claimed);
-    for _ in 0..3 {
+    for reason in reasons {
         writer.array(2)?;
         writer.uint(2);
-        writer.uint(if claimed { UNCHECKED_ACCESS } else { 5 });
+        writer.uint(reason);
     }
     writer.absent();
     Ok(())
+}
+
+/// Whether the payload of `frame` is `unchecked` for capacity: the reasons `stored_size`,
+/// `decoded_size` and `total_decoded` (P7 4.6, CAPACITY).
+fn unchecked_for_capacity(frame: &WireFrame<'_>) -> bool {
+    matches!(
+        frame.payload.state,
+        PayloadState::Unchecked(
+            PayloadRefusal::StoredSize(_)
+                | PayloadRefusal::DecodedSize(_)
+                | PayloadRefusal::TotalDecoded(_)
+        )
+    )
+}
+
+/// The canonical check of a segment read with the access `whole` (P7 4.6, P7-23): `claimed` when
+/// the header's `canonical` names the form that the reader holds. A claimed segment of a whole read
+/// that stopped at `items_per_read` or the wire depth bound is `unchecked` with `exceeds_capacity`
+/// at every level, and so is a segment in which some frame's payload is `unchecked` for capacity
+/// and some content frame is `opaque` for capacity, since the capacity rule then applies to all
+/// three levels. A segment whose structure or labelling level would have to be computed is not
+/// decided here.
+fn canonical_whole(
+    writer: &mut Writer,
+    header: &Header<'_>,
+    frames: &[WireFrame<'_>],
+    fold: Option<&FoldOutcome>,
+) -> Result<(), ResultError> {
+    if header.canonical != Some(super::CANONICAL_FORM) {
+        return canonical(writer, false);
+    }
+    if fold.is_some_and(stopped_unformed) {
+        return canonical_unchecked(writer, true, [UNCHECKED_EXCEEDS_CAPACITY; 3]);
+    }
+    let capacity = frames.iter().any(unchecked_for_capacity);
+    // A content frame whose envelope holds and whose payload is refused for capacity is `opaque`
+    // with `exceeds_capacity` (P7 1.3, FOLD).
+    let labelling = frames.iter().any(|frame| {
+        frame.envelope.is_ok()
+            && frame.sealed.is_none()
+            && frame
+                .frame_type
+                .is_some_and(|kind| CONTENT_TYPES.contains(&kind))
+            && unchecked_for_capacity(frame)
+    });
+    if !capacity {
+        return Err(ResultError::Unsupported(
+            "the structure level of the canonical check",
+        ));
+    }
+    if !labelling {
+        return Err(ResultError::Unsupported(
+            "the labelling level of the canonical check",
+        ));
+    }
+    canonical_unchecked(writer, true, [UNCHECKED_EXCEEDS_CAPACITY; 3])
 }
 
 /// Under an unreadable header or resync item the reader only delimits the following items, and
@@ -1370,11 +1443,6 @@ fn segment(
     let Some(identifier) = segment.opener.state().1 else {
         return Err(ResultError::Unsupported("a header without an identifier"));
     };
-    if header.canonical.is_some() && access == ReadAccess::Whole {
-        return Err(ResultError::Unsupported(
-            "a header that claims the canonical form",
-        ));
-    }
     let mut segment_findings = Vec::new();
     if header.registry_version > claim.registry_version {
         segment_findings.push(bare_finding(4, None)?);
@@ -1444,7 +1512,10 @@ fn segment(
     }
     writer.uint(integrity(segment).max(u64::from(context.integrity)));
     segment_counts(writer, segment, frames, commits.committed_frames)?;
-    canonical(writer, header.canonical.is_some())?;
+    match access {
+        ReadAccess::Whole => canonical_whole(writer, &header, frames, fold)?,
+        ReadAccess::Forward => canonical(writer, header.canonical == Some(super::CANONICAL_FORM))?,
+    }
     writer.raw(&digest.0);
     writer.raw(&encoded.0);
     unfolded.frames += count(
