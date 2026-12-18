@@ -363,3 +363,36 @@ func TestUnitKeysCorpus(t *testing.T) {
 		})
 	}
 }
+
+// TestStringIndexZeroBodyExclusion checks the valid exclusion whose exhaustive scan finds
+// no occurrence. It uses plan 0 of the "plain" case in vectors/v2/P5/string-index.json:
+// the decision is exclude, the signer is named, and the scan of the target unit is empty.
+func TestStringIndexZeroBodyExclusion(t *testing.T) {
+	var c stringIndexCase
+	for _, candidate := range stringIndexCases(t) {
+		if candidate.Label == "plain" {
+			c = candidate
+		}
+	}
+	if c.Label == "" {
+		t.Fatal("no plain case")
+	}
+	data, err := os.ReadFile(filepath.Join("..", "..", "vectors", "v2", "P5", c.InputFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := readAt(t, data, c.Capacity, c.Read.Registry, c.inputs(t))
+	row := c.Result.Plans[0]
+	if row.Plan[0] != "exclude" {
+		t.Fatalf("vector row decision %v, want exclude", row.Plan[0])
+	}
+	literal, _ := hex.DecodeString(row.Literal)
+	target := planTarget(t, row.Plan)
+	plan := SelectStringIndex(data, result, 0, target, literal, row.Limit)
+	if plan.Decision != StringExclude || plan.Signer == nil {
+		t.Fatalf("selection %+v, want an exclude with a signer", plan)
+	}
+	if scans := scanOffsets(targetUnit(t, data, target), literal); len(scans) != 0 {
+		t.Fatalf("exhaustive scan %v, want no occurrence", scans)
+	}
+}
