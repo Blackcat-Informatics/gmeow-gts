@@ -205,7 +205,8 @@ impl<'a> Rebuild<'a> {
     }
 }
 
-fn valid_utf8(parts: &[&[u8]]) -> bool {
+/// Whether the concatenation of `parts` is valid `UTF-8`, judged without joining them.
+pub(crate) fn valid_utf8(parts: &[&[u8]]) -> bool {
     let mut tail = [0_u8; 4];
     let mut held = 0;
     for &part in parts {

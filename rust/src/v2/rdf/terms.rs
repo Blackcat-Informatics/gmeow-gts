@@ -841,11 +841,12 @@ impl Projector {
                 self.reference_term(dictionary, languages, cursor, rebuild, form, reference);
             let (style, value, lexical) = match judged {
                 Ok(judged) => judged,
-                Err(
-                    error @ FrameIssue::Value(
-                        ValueIssue::RebuiltCapacity | ValueIssue::MaterializedCapacity,
-                    ),
-                ) => return Err(error),
+                Err(error @ FrameIssue::Value(ValueIssue::MaterializedCapacity)) => {
+                    return Err(error)
+                }
+                Err(error @ FrameIssue::Value(ValueIssue::RebuiltCapacity)) if !self.lenient => {
+                    return Err(error)
+                }
                 Err(_) if self.lenient => {
                     dictionary.push_unreadable(kind);
                     continue;

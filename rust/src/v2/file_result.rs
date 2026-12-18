@@ -14,11 +14,12 @@ mod forward;
 mod framing;
 mod index;
 mod order;
+mod units;
 
 use std::fmt;
 
 use super::{
-    attachments::{decode_attachment, unit_digest, BLOB, CHUNK},
+    attachments::{BLOB, CHUNK, VALUE},
     fold::{FoldOutcome, FoldRefusal},
     frame::{
         is_closing_index, last_frame_type, FrameError, Storage, INDEX, PARITY, STRUCTURAL_INDEX,
@@ -773,28 +774,11 @@ fn whole_frame(
     }
     let fold = match frame_type {
         INDEX | STRUCTURAL_INDEX => index::judge(segment, frame, item, place, found, context)?,
-        CHUNK => {
-            let (Ok(envelope), PayloadState::Verified(bytes)) =
-                (&frame.envelope, &frame.payload.state)
-            else {
-                return Err(ResultError::Unsupported("an unreadable chunk"));
-            };
-            let unit = decode_attachment(CHUNK, envelope.content, bytes)
-                .map_err(|_error| ResultError::Unsupported("a malformed chunk"))?;
-            if unit_digest(bytes) != unit.reference.digest {
-                return Err(ResultError::Unsupported("a damaged chunk"));
-            }
-            // No declaration in the supported frame set can reference a clear chunk.
-            if place.access == ReadAccess::Whole {
-                let finding = SealedFinding::at_position(frame.position, 44);
-                found.push((14, positioned_finding(&finding, item)?));
-            }
-            FoldState::Folded
-        }
-        // A blob frame is folded; its bytes are checked against its digest where it is judged
-        // (P7 1.3, FOLD, rule 3; P4 3).
+        // A unit or a declaration is folded; a unit is checked against its digest and a value is
+        // rebuilt at UNITS AND VALUES, which leave its fold state alone (P7 1.3, FOLD, rule 1;
+        // P4 6).
         // A record frame is folded once its payload passes the checks of P3 7.1 and P3-46.
-        BLOB | BINDINGS | SUPPRESS => FoldState::Folded,
+        CHUNK | BLOB | VALUE | BINDINGS | SUPPRESS => FoldState::Folded,
         _ => fold_state(frame)?,
     };
     Ok(fold)
@@ -831,6 +815,12 @@ fn frame(
             }
             if let (Some(BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
                 fold = context.declaration(BLOB, frame, item, &mut records)?;
+            }
+            if let (Some(VALUE), FoldState::Folded) = (frame.frame_type, &fold) {
+                fold = context.value(segment, frame, item, &mut records)?;
+            }
+            if let (Some(CHUNK | BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
+                context.unit(segment, frame, item, &mut records)?;
             }
             if let (Some(kind @ (BINDINGS | SUPPRESS)), FoldState::Folded) =
                 (frame.frame_type, &fold)
@@ -880,11 +870,10 @@ fn frame(
     signature_results(writer, frame, place, &mut records)?;
     fold.write(writer)?;
     writer.array(records.rebuilds.len())?;
-    for member in records.rebuilds {
+    for (member, state) in records.rebuilds {
         writer.array(2)?;
         writer.option_uint(member);
-        writer.array(1)?;
-        writer.uint(4);
+        state.write(writer)?;
     }
     let findings = frame_findings(segment, frame, item, place.tail, records.findings)?;
     self::findings(writer, &findings)?;
@@ -1171,9 +1160,7 @@ fn segment(
         whole_prefix: true,
     };
     context.newer = header.registry_version > place.registry;
-    if access == ReadAccess::Whole {
-        context.exempt_below = commits.last_valid_position;
-    }
+    context.set_access(access, commits.last_valid_position);
     let mut unfolded = frame_results(&mut encoded, segment, frames, place, &mut context)?;
     file.totals = context.totals;
     let mut digest = Writer::default();
@@ -1303,6 +1290,7 @@ pub fn encode_read_result(
         totals: forward::Totals::default(),
     };
     file.totals.limit = capacity_record.formed_bytes_per_read;
+    file.totals.values.limit = capacity_record.rebuilt_bytes_per_read;
     for (ordinal, item) in read.segments.iter().enumerate() {
         let previous = ordinal
             .checked_sub(1)

@@ -10,6 +10,7 @@ mod rows;
 mod terms;
 mod values;
 
+pub(crate) use rebuild::valid_utf8;
 pub(crate) use records::RecordFindings;
 pub(super) use rows::{delta_column, expand_runs, one_item, run_values};
 pub(super) use terms::{
@@ -636,6 +637,9 @@ pub(crate) fn project_segments<'w>(
                 {
                     dictionary.reserve_unread(kind, content);
                 }
+                // A unit or a declaration that fails its checks is malformed and opaque, and gives
+                // the fold nothing (P4 3, P7 1.3, FOLD).
+                Err(FrameIssue::Content(_)) if lenient && matches!(kind, CHUNK..=PACK) => {}
                 read => read.map_err(at)?,
             }
         }

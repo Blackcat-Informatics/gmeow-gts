@@ -6,9 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{
-    count, fold_state, framing, index, positioned_finding, FoldState, Place, ReadAccess,
-    ResultError, SealedFinding, WireFrame, WireItem, WireSegment, Writer, COMMIT, INDEX, KEYS,
-    MALFORMED_VALUE, PARITY, SEALED, STRUCTURAL_INDEX,
+    count, fold_state, framing, index, positioned_finding,
+    units::{self, Rebuilt, Units, Values, UNITS_STEP},
+    FoldState, Place, ReadAccess, ResultError, SealedFinding, WireFrame, WireItem, WireSegment,
+    Writer, COMMIT, INDEX, KEYS, MALFORMED_VALUE, PARITY, SEALED, STRUCTURAL_INDEX,
 };
 use crate::v2::{
     attachments::{
@@ -38,7 +39,7 @@ pub(super) struct Context {
     hidden_before: u64,
     /// The position of the last valid commit of the segment under whole access: a frame below it
     /// is not subject to the rule after a broken link (P3-117).
-    pub(super) exempt_below: Option<usize>,
+    exempt_below: Option<usize>,
     opaque: HashSet<u64>,
     declarations: HashSet<Reference>,
     /// A row of the segment names an unreadable id, so the fold of the segment holds it.
@@ -50,6 +51,17 @@ pub(super) struct Context {
     pub(super) newer: bool,
     pub(super) totals: Totals,
     order: super::order::Order,
+    /// The access of the read: `whole` rebuilds values and resolves the terms that name them
+    /// against the whole file (P3 2.6).
+    access: ReadAccess,
+    /// The unit index of the segment and the pairs its own declarations provide (P4 6.1).
+    units: Units,
+    /// The ids of the terms that are readable in the fold of the file and unreadable in the own
+    /// fold of the segment, whose value stands in another segment (P3 5.1, WHICH FOLD).
+    own_opaque: HashSet<u64>,
+    /// The pairs of the current `terms` frame of a whole read that no declaration provides, each
+    /// one `missing_dependency` with `value` (P3-92).
+    missing_pairs: usize,
 }
 
 #[derive(Default)]
@@ -61,12 +73,14 @@ pub(super) struct Totals {
     /// A fold of the read holds a row, so the labelled set of the file has no content digest.
     pub(super) held: bool,
     missing: HashSet<Reference>,
+    /// The values of the read: its total rebuilt length and the candidates of each pair.
+    pub(super) values: Values,
 }
 
 #[derive(Default)]
 pub(super) struct Records {
     pub(super) findings: Vec<(u8, Vec<u8>)>,
-    pub(super) rebuilds: Vec<Option<u64>>,
+    pub(super) rebuilds: Vec<(Option<u64>, Rebuilt)>,
 }
 
 pub(super) fn subject(
@@ -124,7 +138,7 @@ impl Records {
         Ok(())
     }
 
-    fn item(
+    pub(super) fn item(
         &mut self,
         frame: &WireFrame<'_>,
         item: &WireItem,
@@ -197,6 +211,13 @@ impl Records {
 }
 
 impl Context {
+    /// Set the access of the read for a segment whose last valid commit is at `last_valid`; only
+    /// whole access ends the rule after a broken link at a valid commit (P3-117).
+    pub(super) fn set_access(&mut self, access: ReadAccess, last_valid: Option<usize>) {
+        self.access = access;
+        self.exempt_below = last_valid.filter(|_| access == ReadAccess::Whole);
+    }
+
     /// A broken link hides the terms that precede the frame from the rows that follow it.
     pub(super) fn break_chain(&mut self, frame: &WireFrame<'_>) {
         if frame.link.state == LinkState::Broken && !frame.transparent {
@@ -484,9 +505,24 @@ impl Context {
             }
             _ => None,
         };
+        // Under whole access the octets of a `literal_ref` term whose value is used are judged as
+        // its lexical form first (P3 2.8, item 1).
+        let problem = match (
+            term,
+            reference.and_then(|pair| self.totals.values.pair(&pair)),
+        ) {
+            (WireTerm::LiteralRef(..), Some(units::Pair { used: Some(false) }))
+                if self.access == ReadAccess::Whole =>
+            {
+                Some(24)
+            }
+            _ => problem,
+        };
         if let Some(problem) = problem {
             codes.insert(problem);
             self.opaque.insert(id);
+        } else if let (ReadAccess::Whole, Some(pair)) = (self.access, reference) {
+            self.resolve(id, pair, codes);
         } else if let Some(reference) = reference.filter(|value| !self.declarations.contains(value))
         {
             self.opaque.insert(id);
@@ -496,8 +532,113 @@ impl Context {
         } else if let WireTerm::Triple(parts) = term {
             if parts.iter().any(|part| self.opaque.contains(part)) {
                 self.opaque.insert(id);
+            } else if parts.iter().any(|part| self.own_opaque.contains(part)) {
+                self.own_opaque.insert(id);
             }
         }
+    }
+
+    /// The outcome of a `literal_ref` or `literal_value_ref` term of a whole read by the
+    /// candidates of its pair that stand before its `terms` frame (P3 2.6, P4-54): readable when
+    /// one rebuilds, else unreadable, with `missing_dependency` and `value` once for a pair that
+    /// no declaration provides. A term whose value stands only in an earlier segment is
+    /// unreadable in the own fold of its segment.
+    fn resolve(&mut self, id: u64, pair: Reference, codes: &mut BTreeSet<u64>) {
+        match self.totals.values.pair(&pair) {
+            Some(units::Pair { used: Some(_) }) => {
+                if !self.units.own(&pair) {
+                    self.own_opaque.insert(id);
+                }
+            }
+            Some(units::Pair { used: None }) => {
+                self.opaque.insert(id);
+            }
+            None => {
+                self.opaque.insert(id);
+                if self.totals.missing.insert(pair) {
+                    codes.insert(19);
+                    self.missing_pairs += 1;
+                }
+            }
+        }
+    }
+
+    /// The unit of a folded `chunk` or `blob` frame of a whole read (P4 6.1, P4-5 and P4-41).
+    pub(super) fn unit(
+        &mut self,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<(), ResultError> {
+        let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
+        else {
+            return Err(ResultError::Unsupported("a unit without verified bytes"));
+        };
+        let Some(kind) = frame.frame_type else {
+            return Err(ResultError::Unsupported("a unit without a type"));
+        };
+        let unit = decode_attachment(kind, envelope.content, bytes)
+            .map_err(|_error| ResultError::Unsupported("a malformed unit"))?;
+        let found = self.units.unit(segment, frame, &unit);
+        // The `damaged_frame` of a `blob` frame is reported where the frame is judged.
+        if found.damaged && kind != BLOB {
+            records.item(
+                frame,
+                item,
+                UNITS_STEP,
+                units::DAMAGED_FRAME,
+                Some(units::PAYLOAD_DIGEST),
+                None,
+            )?;
+            self.integrity = 3;
+        }
+        if found.unreferenced {
+            let finding = SealedFinding::at_position(frame.position, units::UNREFERENCED_UNIT);
+            records
+                .findings
+                .push((UNITS_STEP, positioned_finding(&finding, item)?));
+        }
+        Ok(())
+    }
+
+    /// The judgement of a `value` frame of a whole read: a frame that fails its typed checks
+    /// (P4-17) is malformed and is not folded; a folded frame is charged to the total rebuilt
+    /// length and, when admitted, rebuilt, and carries its rebuild state and its one finding
+    /// (P4 6.2 and 6.3).
+    pub(super) fn value(
+        &mut self,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
+        let decoded = units::decode_value(frame)?;
+        let value = match (frame.payload.typed_failure, decoded) {
+            (None, Ok(value)) => value,
+            (Some(error), _) | (None, Err(error)) => {
+                self.unregistered(error)?;
+                records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
+                self.integrity = 3;
+                return Ok(FoldState::Opaque(2));
+            }
+        };
+        let (state, finding) =
+            units::charge_value(&mut self.totals.values, &mut self.units, segment, &value);
+        if let Some(found) = finding {
+            let finding = SealedFinding {
+                item: found.item,
+                reason: Some(found.reason),
+                count: found.count,
+                ..SealedFinding::at_position(frame.position, found.code)
+            };
+            records
+                .findings
+                .push((UNITS_STEP, positioned_finding(&finding, item)?));
+        }
+        self.integrity = self.integrity.max(state.integrity());
+        records.rebuilds.push((None, state));
+        Ok(FoldState::Folded)
     }
 
     fn graph(
@@ -572,8 +713,13 @@ impl Context {
                     codes.insert(25);
                 } else if self.dictionary.line(&row, next).is_none() {
                     codes.insert(23);
-                } else if let Some(predicate) = row.predicate() {
-                    *self.accepted.entry(predicate).or_default() += 1;
+                } else {
+                    if ids.iter().any(|id| self.own_opaque.contains(id)) {
+                        self.held = true;
+                    }
+                    if let Some(predicate) = row.predicate() {
+                        *self.accepted.entry(predicate).or_default() += 1;
+                    }
                 }
             }
         }
@@ -581,15 +727,21 @@ impl Context {
             self.held = true;
             self.totals.held = true;
         }
+        let missing_pairs = std::mem::take(&mut self.missing_pairs).max(1);
         for code in codes {
-            let finding = if code == 19 {
-                SealedFinding::with_reason(frame.position, 19, 26)
+            let (finding, times) = if code == 19 {
+                (
+                    SealedFinding::with_reason(frame.position, 19, 26),
+                    missing_pairs,
+                )
             } else {
-                SealedFinding::at_position(frame.position, code)
+                (SealedFinding::at_position(frame.position, code), 1)
             };
-            records
-                .findings
-                .push((16, positioned_finding(&finding, item)?));
+            for _ in 0..times {
+                records
+                    .findings
+                    .push((16, positioned_finding(&finding, item)?));
+            }
         }
         Ok(FoldState::Folded)
     }
@@ -626,7 +778,9 @@ impl Context {
                     if member.kind == VALUE {
                         self.declarations.insert(member.reference);
                     }
-                    records.rebuilds.push((kind == PACK).then_some(count(at)?));
+                    records
+                        .rebuilds
+                        .push(((kind == PACK).then_some(count(at)?), Rebuilt::NotRun));
                     self.integrity = self.integrity.max(2);
                 }
                 CHUNK | BLOB if unit_digest(member.bytes) != member.reference.digest => {
