@@ -196,8 +196,9 @@ fn value_pairs(projection: &RdfProjection) -> Result<Vec<(usize, u8)>, LowerFail
 }
 
 /// The payload of the record line of each entry of the blob set (P3 6.2, P4 5): the encoding of
-/// `[3, [presence, name, length, media_types]]`, in the order of the encoded names. A `blob` frame
-/// carries its bytes, so the presence of each entry is `present`.
+/// `[3, [presence, name, length, media_types]]`, in the order of the encoded names. The presence is
+/// `present` (1) when a declaration of the name carries or lists its bytes and `external` (2)
+/// otherwise (P4-28).
 fn blob_payloads(projection: &RdfProjection) -> Vec<Vec<u8>> {
     projection
         .blobs()
@@ -208,7 +209,7 @@ fn blob_payloads(projection: &RdfProjection) -> Vec<Vec<u8>> {
             for media_type in &blob.media_types {
                 media_types.extend_from_slice(media_type);
             }
-            let mut payload = vec![0x82, 0x03, 0x84, 0x01];
+            let mut payload = vec![0x82, 0x03, 0x84, if blob.present { 0x01 } else { 0x02 }];
             payload.extend(crate::wire::encode(&Value::Array(vec![
                 Value::from(algorithm),
                 Value::Bytes(digest.to_vec()),

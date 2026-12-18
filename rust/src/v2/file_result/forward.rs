@@ -13,7 +13,8 @@ use super::{
 };
 use crate::v2::{
     attachments::{
-        decode_attachment, decode_pack, unit_digest, Reference, BLOB, CHUNK, PACK, RECIPE, VALUE,
+        decode_attachment, decode_pack, unit_digest, Attachment, Reference, BLOB, CHUNK, PACK,
+        RECIPE, VALUE,
     },
     frame::{last_frame_type, Storage},
     rdf::{decode_terms, reserved_ids, LiteralShape, TermsFault, WireTerm},
@@ -30,6 +31,8 @@ const FORWARD_REFERENCE: u64 = 22;
 const OPAQUE_TERM: u64 = 25;
 /// The code of the frame type `bindings`.
 const BINDINGS: u64 = 6;
+/// The code of the finding `conflicting_declaration` (P2, section 6.1).
+const CONFLICTING_DECLARATION: u64 = 45;
 
 #[derive(Default)]
 pub(super) struct Context {
@@ -571,18 +574,31 @@ impl Context {
         item: &WireItem,
         records: &mut Records,
     ) -> Result<(), ResultError> {
-        let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
-        else {
-            return Err(ResultError::Unsupported("a unit without verified bytes"));
-        };
         let Some(kind) = frame.frame_type else {
             return Err(ResultError::Unsupported("a unit without a type"));
         };
-        let unit = decode_attachment(kind, envelope.content, bytes)
+        let unit = units::decode_frame(kind, frame)?
             .map_err(|_error| ResultError::Unsupported("a malformed unit"))?;
-        let found = self.units.unit(segment, frame, &unit);
+        for unit in &unit {
+            self.take_unit(segment, frame, item, unit, records)?;
+        }
+        Ok(())
+    }
+
+    /// Take a unit of `frame` into the unit index, with its findings at the frame: `damaged_frame`
+    /// with `payload_digest` for a `chunk` frame or a member of a pack whose bytes disagree with
+    /// its digest, and `unreferenced_unit` (P4-5, P4-24 and P4-41).
+    fn take_unit(
+        &mut self,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        unit: &Attachment<'_>,
+        records: &mut Records,
+    ) -> Result<(), ResultError> {
+        let found = self.units.unit(segment, frame.position, unit);
         // The `damaged_frame` of a `blob` frame is reported where the frame is judged.
-        if found.damaged && kind != BLOB {
+        if found.damaged && (unit.kind != BLOB || frame.frame_type == Some(PACK)) {
             records.item(
                 frame,
                 item,
@@ -602,20 +618,25 @@ impl Context {
         Ok(())
     }
 
-    /// The judgement of a `value` frame of a whole read: a frame that fails its typed checks
-    /// (P4-17) is malformed and is not folded; a folded frame is charged to the total rebuilt
-    /// length and, when admitted, rebuilt, and carries its rebuild state and its one finding
-    /// (P4 6.2 and 6.3).
-    pub(super) fn value(
+    /// The judgement of a `recipe`, `value` or `pack` frame of a whole read: a frame that fails
+    /// its typed checks (P4-16, P4-17, P4-21 and P4-22) is malformed and is not folded. The units
+    /// of a folded pack enter the unit index first, in directory order, so they serve every
+    /// declaration of the pack; then each declaration, in directory order, is charged to the
+    /// total rebuilt length and, when admitted, rebuilt, and carries its rebuild state and its one
+    /// finding at the frame (P4 6.1 to 6.3, P4-24 and P4-25).
+    pub(super) fn declarations(
         &mut self,
+        kind: u64,
         segment: &WireSegment<'_>,
         frame: &WireFrame<'_>,
         item: &WireItem,
         records: &mut Records,
     ) -> Result<FoldState, ResultError> {
-        let decoded = units::decode_value(frame)?;
-        let value = match (frame.payload.typed_failure, decoded) {
-            (None, Ok(value)) => value,
+        let members = match (
+            frame.payload.typed_failure,
+            units::decode_frame(kind, frame)?,
+        ) {
+            (None, Ok(members)) => members,
             (Some(error), _) | (None, Err(error)) => {
                 self.unregistered(error)?;
                 records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
@@ -623,22 +644,59 @@ impl Context {
                 return Ok(FoldState::Opaque(2));
             }
         };
-        let (state, finding) =
-            units::charge_value(&mut self.totals.values, &mut self.units, segment, &value);
-        if let Some(found) = finding {
-            let finding = SealedFinding {
-                item: found.item,
-                reason: Some(found.reason),
-                count: found.count,
-                ..SealedFinding::at_position(frame.position, found.code)
-            };
+        for unit in members.iter().filter(|member| member.kind <= BLOB) {
+            self.take_unit(segment, frame, item, unit, records)?;
+        }
+        for (at, declaration) in members.iter().enumerate() {
+            if declaration.kind <= BLOB {
+                continue;
+            }
+            let (state, finding) = units::charge(
+                &mut self.totals.values,
+                &mut self.units,
+                segment,
+                declaration,
+            );
+            if let Some(found) = finding {
+                let finding = SealedFinding {
+                    item: found.item,
+                    reason: Some(found.reason),
+                    count: found.count,
+                    ..SealedFinding::at_position(frame.position, found.code)
+                };
+                records
+                    .findings
+                    .push((UNITS_STEP, positioned_finding(&finding, item)?));
+            }
+            self.integrity = self.integrity.max(state.integrity());
+            let member = if kind == PACK { Some(count(at)?) } else { None };
+            records.rebuilds.push((member, state));
+        }
+        Ok(FoldState::Folded)
+    }
+
+    /// The `conflicting_declaration` findings of the file's fold at a folded frame that declares
+    /// a blob: one for each declaration of the frame whose length is not the smallest of its name
+    /// (P4-30), at the step FOLD (P7 `R16`).
+    pub(super) fn conflicts(
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        place: Place<'_>,
+        records: &mut Records,
+    ) -> Result<(), ResultError> {
+        let (ordinal, findings) = place.records;
+        let times = findings
+            .conflicts
+            .get(&(ordinal, frame.position))
+            .copied()
+            .unwrap_or(0);
+        let finding = SealedFinding::at_position(frame.position, CONFLICTING_DECLARATION);
+        for _ in 0..times {
             records
                 .findings
-                .push((UNITS_STEP, positioned_finding(&finding, item)?));
+                .push((16, positioned_finding(&finding, item)?));
         }
-        self.integrity = self.integrity.max(state.integrity());
-        records.rebuilds.push((None, state));
-        Ok(FoldState::Folded)
+        Ok(())
     }
 
     fn graph(

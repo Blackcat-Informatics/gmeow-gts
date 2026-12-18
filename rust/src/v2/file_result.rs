@@ -19,7 +19,7 @@ mod units;
 use std::fmt;
 
 use super::{
-    attachments::{BLOB, CHUNK, VALUE},
+    attachments::{BLOB, CHUNK, EXTERNAL, PACK, RECIPE, VALUE},
     fold::{FoldOutcome, FoldRefusal},
     frame::{
         is_closing_index, last_frame_type, FrameError, Storage, INDEX, PARITY, STRUCTURAL_INDEX,
@@ -404,13 +404,18 @@ const OPAQUE_DAMAGED: u64 = 1;
 const PAYLOAD_DIGEST_REASON: u64 = 12;
 /// The `damaged_frame` reason `decoded_length` (P2).
 const DECODED_LENGTH_REASON: u64 = 13;
+/// The `damaged_frame` reason `decode_failed` (P2).
+const DECODE_FAILED_REASON: u64 = 16;
+/// The code of the finding `exceeds_capacity`, and its reasons `decoded_size`, `stored_size` and
+/// `total_decoded` (P2).
+const EXCEEDS_CAPACITY: u64 = 20;
+const DECODED_SIZE_REASON: u64 = 30;
+const STORED_SIZE_REASON: u64 = 31;
+const TOTAL_DECODED_REASON: u64 = 86;
 const OPAQUE_MALFORMED: u64 = 2;
 const OPAQUE_EXCEEDS_CAPACITY: u64 = 7;
 const OPAQUE_UNKNOWN_CODEC: u64 = 8;
 const OPAQUE_MISSING_KEY: u64 = 9;
-/// The inner frame types of a sealed frame that the fold state of this encoder decides: terms (1),
-/// rows (2 to 5) and packs (13).
-const PACK: u64 = 13;
 
 impl FoldState {
     fn write(self, writer: &mut Writer) -> Result<(), ResultError> {
@@ -468,8 +473,10 @@ fn fold_state(frame: &WireFrame<'_>) -> Result<FoldState, ResultError> {
         (Some(KEYS | SEALED), _) => Err(ResultError::Unsupported(
             "a keys or sealed frame whose outcome is not decided",
         )),
+        // An unknown non-critical frame type, and a type of a later registry version, are not
+        // judged by this encoder yet.
         _ => Err(ResultError::Unsupported(
-            "a frame type outside terms and rows",
+            "a frame type that the whole-read encoder does not judge",
         )),
     }
 }
@@ -507,7 +514,8 @@ fn payload_state(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultErro
             PayloadState::Damaged(
                 PayloadDamage::MalformedFields
                 | PayloadDamage::PayloadDigest
-                | PayloadDamage::DecodedLength,
+                | PayloadDamage::DecodedLength
+                | PayloadDamage::DecodeFailed,
             ),
             _,
         ) => Ok((2, None)),
@@ -515,6 +523,14 @@ fn payload_state(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultErro
         (PayloadState::Unchecked(PayloadRefusal::UnknownCodec), _) if frame.sealed.is_none() => {
             Ok((3, Some(UNCHECKED_UNKNOWN_CODEC)))
         }
+        (
+            PayloadState::Unchecked(
+                PayloadRefusal::StoredSize(_)
+                | PayloadRefusal::DecodedSize(_)
+                | PayloadRefusal::TotalDecoded(_),
+            ),
+            _,
+        ) if frame.sealed.is_none() => Ok((3, Some(UNCHECKED_EXCEEDS_CAPACITY))),
         (PayloadState::Unchecked(_), _) => Err(ResultError::Unsupported("an unchecked payload")),
         (PayloadState::Deep { .. }, _) => Err(ResultError::Unsupported(
             "a payload nested deeper than the bound",
@@ -674,6 +690,55 @@ fn payload_digest_damage(
     Ok(true)
 }
 
+/// The fold of a plain frame whose stored payload does not decode, or whose payload the capacity of
+/// the read refuses (P1, the payload check; P7 1.3, FOLD, rule 1): `damaged_frame` with
+/// `decode_failed` and `opaque` with `damaged`, or `exceeds_capacity` with the size that the
+/// refused limit names and `opaque` with `exceeds_capacity`, at step 7. `None` for any other
+/// payload. A sealed frame and a stored check that mismatches are not decided here.
+fn refused_payload(
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    found: &mut Vec<(u8, Vec<u8>)>,
+) -> Result<Option<FoldState>, ResultError> {
+    let (code, reason, total, fold) = match frame.payload.state {
+        PayloadState::Damaged(PayloadDamage::DecodeFailed) => {
+            (DAMAGED_FRAME, DECODE_FAILED_REASON, None, OPAQUE_DAMAGED)
+        }
+        PayloadState::Unchecked(PayloadRefusal::StoredSize(size)) => (
+            EXCEEDS_CAPACITY,
+            STORED_SIZE_REASON,
+            Some(size),
+            OPAQUE_EXCEEDS_CAPACITY,
+        ),
+        PayloadState::Unchecked(PayloadRefusal::DecodedSize(size)) => (
+            EXCEEDS_CAPACITY,
+            DECODED_SIZE_REASON,
+            Some(size),
+            OPAQUE_EXCEEDS_CAPACITY,
+        ),
+        PayloadState::Unchecked(PayloadRefusal::TotalDecoded(size)) => (
+            EXCEEDS_CAPACITY,
+            TOTAL_DECODED_REASON,
+            Some(size),
+            OPAQUE_EXCEEDS_CAPACITY,
+        ),
+        _ => return Ok(None),
+    };
+    if frame.sealed.is_some() || frame.payload.stored_matches == Some(false) {
+        return Err(ResultError::Unsupported(
+            "a refused or undecodable payload of a sealed frame or with a failed stored check",
+        ));
+    }
+    let finding = SealedFinding {
+        item: true,
+        reason: Some(reason),
+        count: total,
+        ..SealedFinding::at_position(frame.position, code)
+    };
+    found.push((7, positioned_finding(&finding, item)?));
+    Ok(Some(FoldState::Opaque(fold)))
+}
+
 /// The fold of a frame whose envelope has an element of the wrong CBOR type (P1 6.7, test 1):
 /// the frame carries `malformed_value` with `wrong_type`, and its fold state is `opaque` with
 /// `malformed` (P7 1.3, FOLD, rule 1). Any other malformation, and a frame that is not plain,
@@ -772,13 +837,21 @@ fn whole_frame(
         found.push((7, forward::subject(frame.position, 5, Some(1), 1, codec)?));
         return Ok(FoldState::Opaque(OPAQUE_UNKNOWN_CODEC));
     }
+    if !matches!(frame_type, INDEX | STRUCTURAL_INDEX) {
+        if let Some(fold) = refused_payload(frame, item, found)? {
+            if let (1, Ok(envelope)) = (frame_type, &frame.envelope) {
+                context.reserve(envelope.content);
+            }
+            return Ok(fold);
+        }
+    }
     let fold = match frame_type {
         INDEX | STRUCTURAL_INDEX => index::judge(segment, frame, item, place, found, context)?,
-        // A unit or a declaration is folded; a unit is checked against its digest and a value is
-        // rebuilt at UNITS AND VALUES, which leave its fold state alone (P7 1.3, FOLD, rule 1;
-        // P4 6).
+        // A unit or a declaration is folded; a unit is checked against its digest and a recipe or
+        // a value is rebuilt at UNITS AND VALUES, which leave its fold state alone (P7 1.3, FOLD,
+        // rule 1; P4 6). An `external` frame declares without bytes (P4-18).
         // A record frame is folded once its payload passes the checks of P3 7.1 and P3-46.
-        CHUNK | BLOB | VALUE | BINDINGS | SUPPRESS => FoldState::Folded,
+        CHUNK | BLOB | RECIPE | VALUE | EXTERNAL | PACK | BINDINGS | SUPPRESS => FoldState::Folded,
         _ => fold_state(frame)?,
     };
     Ok(fold)
@@ -816,8 +889,15 @@ fn frame(
             if let (Some(BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
                 fold = context.declaration(BLOB, frame, item, &mut records)?;
             }
-            if let (Some(VALUE), FoldState::Folded) = (frame.frame_type, &fold) {
-                fold = context.value(segment, frame, item, &mut records)?;
+            if let (Some(kind @ (RECIPE | VALUE | PACK)), FoldState::Folded) =
+                (frame.frame_type, &fold)
+            {
+                fold = context.declarations(kind, segment, frame, item, &mut records)?;
+            }
+            if let (Some(BLOB | RECIPE | EXTERNAL | PACK), FoldState::Folded) =
+                (frame.frame_type, &fold)
+            {
+                forward::Context::conflicts(frame, item, place, &mut records)?;
             }
             if let (Some(CHUNK | BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
                 context.unit(segment, frame, item, &mut records)?;

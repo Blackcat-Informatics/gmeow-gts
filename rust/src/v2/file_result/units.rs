@@ -112,12 +112,16 @@ impl Values {
     }
 }
 
+/// The location of a unit in its segment: the position of its frame and the range of its bytes in
+/// the decoded payload of the frame, the whole payload or the body of a member of a pack (P4 6.1).
+type Location = (usize, std::ops::Range<usize>);
+
 /// The unit index of one segment, as far as the read has reached (P4 6.1), and the pairs that a
 /// verified declaration of the segment provides for its own fold.
 #[derive(Default)]
 pub(super) struct Units {
-    /// The position of the frame of the first verified unit of each digest.
-    verified: HashMap<[u8; 32], usize>,
+    /// The location of the first verified unit of each digest.
+    verified: HashMap<[u8; 32], Location>,
     /// The digests that the entries of the recipes and values of the segment name, and the units
     /// of its `blob` frames and members (P4-41).
     referenced: Option<HashSet<[u8; 32]>>,
@@ -132,19 +136,22 @@ impl Units {
         self.own.contains(pair)
     }
 
-    /// Take in the unit of a folded `chunk` or `blob` frame: it is verified when its bytes hash
-    /// to its digest (P4-5), and a `chunk` frame whose digest nothing in the segment names is
-    /// `unreferenced_unit` (P4-41). Returns the findings, with the integrity they give.
+    /// Take in the unit of a folded `chunk` or `blob` frame at `position`, or of such a member of
+    /// a folded pack there: it is verified when its bytes hash to its digest (P4-5, P4-24), and a `chunk` whose
+    /// digest nothing in the segment names is `unreferenced_unit` (P4-41). Returns the findings,
+    /// with the integrity they give.
     pub(super) fn unit(
         &mut self,
         segment: &WireSegment<'_>,
-        frame: &WireFrame<'_>,
+        position: usize,
         unit: &Attachment<'_>,
     ) -> UnitFindings {
         let digest = unit.reference.digest;
         let damaged = unit_digest(unit.bytes) != digest;
         if !damaged {
-            self.verified.entry(digest).or_insert(frame.position);
+            self.verified
+                .entry(digest)
+                .or_insert((position, unit.offset..unit.offset + unit.bytes.len()));
         }
         let unreferenced = unit.kind != BLOB && !self.referenced(segment).contains(&digest);
         UnitFindings {
@@ -205,19 +212,23 @@ pub(super) struct DeclarationFinding {
     pub(super) count: Option<u64>,
 }
 
-/// Charge the `value` declaration `value` of `frame` to the total rebuilt length of the read and,
-/// when it is admitted, rebuild it from the units of its segment that stand at or before it
-/// (P4 6.2 and 6.3). Returns its rebuild state and its one finding.
-pub(super) fn charge_value(
+/// Charge the `recipe` or `value` declaration `declaration` to the total rebuilt length of the
+/// read and, when it is admitted, rebuild it from the units of its segment that stand at or before
+/// it (P4 6.2 and 6.3). A verified `value` provides its pair. Returns its rebuild state and its one
+/// finding.
+pub(super) fn charge(
     values: &mut Values,
     units: &mut Units,
     segment: &WireSegment<'_>,
-    value: &Attachment<'_>,
+    declaration: &Attachment<'_>,
 ) -> (Rebuilt, Option<DeclarationFinding>) {
-    let reference = value.reference;
+    let reference = declaration.reference;
+    let value = declaration.kind == VALUE;
     let total = values.charged.checked_add(reference.length);
     let admitted = !values.refused && total.is_some_and(|total| total <= values.limit);
-    values.pairs.entry(reference).or_default();
+    if value {
+        values.pairs.entry(reference).or_default();
+    }
     if !admitted {
         values.refused = true;
         return (
@@ -231,13 +242,13 @@ pub(super) fn charge_value(
         );
     }
     values.charged = total.unwrap_or(u64::MAX);
-    let mut parts = Vec::with_capacity(value.entries.len());
+    let mut parts = Vec::with_capacity(declaration.entries.len());
     let mut hash = blake3::Hasher::new_derive_key(UNIT_CONTEXT);
-    for entry in &value.entries {
+    for entry in &declaration.entries {
         let Some(bytes) = units
             .verified
             .get(&entry.digest)
-            .and_then(|&position| unit_bytes(segment, position))
+            .and_then(|location| unit_bytes(segment, location))
         else {
             return (
                 Rebuilt::Incomplete(CHUNK_REASON),
@@ -258,10 +269,12 @@ pub(super) fn charge_value(
     if hash.finalize().as_bytes() != &reference.digest {
         return incomplete(BLOB_DIGEST);
     }
-    if let Some(pair) = values.pairs.get_mut(&reference) {
-        pair.used.get_or_insert_with(|| valid_utf8(&parts));
+    if value {
+        if let Some(pair) = values.pairs.get_mut(&reference) {
+            pair.used.get_or_insert_with(|| valid_utf8(&parts));
+        }
+        units.own.insert(reference);
     }
-    units.own.insert(reference);
     (Rebuilt::Verified, None)
 }
 
@@ -278,26 +291,34 @@ fn incomplete(reason: u64) -> (Rebuilt, Option<DeclarationFinding>) {
     )
 }
 
-/// The bytes of the verified unit of the frame at `position` of `segment`.
-fn unit_bytes<'s>(segment: &'s WireSegment<'_>, position: usize) -> Option<&'s [u8]> {
+/// The bytes of the verified unit at `location` of `segment`.
+fn unit_bytes<'s>(segment: &'s WireSegment<'_>, (position, range): &Location) -> Option<&'s [u8]> {
     let frame = segment
         .frames
-        .binary_search_by_key(&position, |frame| frame.position)
+        .binary_search_by_key(position, |frame| frame.position)
         .ok()
         .and_then(|index| segment.frames.get(index))?;
     match &frame.payload.state {
-        PayloadState::Verified(bytes) => Some(bytes.as_ref()),
+        PayloadState::Verified(bytes) => bytes.get(range.clone()),
         _ => None,
     }
 }
 
-/// Decode the `value` frame `frame` after its envelope and payload checks.
-pub(super) fn decode_value<'f>(
+/// Decode the attachment frame `frame` of the type `kind` after its envelope and payload checks:
+/// its one record, or the members of a pack.
+pub(super) fn decode_frame<'f>(
+    kind: u64,
     frame: &'f WireFrame<'_>,
-) -> Result<Result<Attachment<'f>, HeaderError>, ResultError> {
+) -> Result<Result<Vec<Attachment<'f>>, HeaderError>, ResultError> {
     let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
     else {
-        return Err(ResultError::Unsupported("a value without verified bytes"));
+        return Err(ResultError::Unsupported(
+            "an attachment without verified bytes",
+        ));
     };
-    Ok(decode_attachment(VALUE, envelope.content, bytes))
+    Ok(if kind == PACK {
+        decode_pack(envelope.content, bytes)
+    } else {
+        decode_attachment(kind, envelope.content, bytes).map(|record| vec![record])
+    })
 }

@@ -44,9 +44,9 @@ impl From<ReadStopped> for FoldFailure {
     }
 }
 
-/// Terms, rows, bindings, suppression, chunks, blobs, values, commits, either index, parity, keys
-/// and sealed frames.
-const FOLDED_FRAME_TYPES: [u64; 16] = [
+/// Terms, rows, bindings, suppression, chunks, blobs, recipes, values, externals, packs, commits,
+/// either index, parity, keys and sealed frames.
+const FOLDED_FRAME_TYPES: [u64; 19] = [
     1,
     2,
     3,
@@ -56,7 +56,10 @@ const FOLDED_FRAME_TYPES: [u64; 16] = [
     7,
     8,
     9,
+    10,
     11,
+    12,
+    13,
     14,
     15,
     16,

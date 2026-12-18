@@ -11,6 +11,7 @@ pub(super) const CHUNK: u64 = 8;
 pub(super) const BLOB: u64 = 9;
 pub(super) const RECIPE: u64 = 10;
 pub(super) const VALUE: u64 = 11;
+pub(super) const EXTERNAL: u64 = 12;
 pub(super) const PACK: u64 = 13;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -27,6 +28,9 @@ pub(super) struct Attachment<'a> {
     pub kind: u64,
     pub reference: Reference,
     pub bytes: &'a [u8],
+    /// The offset of `bytes` in the decoded payload of the frame: `0` for a frame, the start of
+    /// the body of a member of a pack.
+    pub offset: usize,
     pub entries: Vec<Reference>,
     /// The media type that a `blob` or `recipe` declaration states.
     pub media_type: Option<String>,
@@ -96,6 +100,7 @@ impl Fields {
             kind,
             reference: Reference { digest, length },
             bytes,
+            offset,
             entries,
             media_type,
         })
@@ -149,6 +154,36 @@ pub(super) fn decode_attachment<'a>(
     let attachment = Fields::read(&mut fields, kind)?;
     fields.end()?;
     attachment.attach(bytes, 0)
+}
+
+/// The declaration of an `external` frame (P4 3): the blob it names, without bytes.
+pub(super) struct External {
+    /// The `algorithm` of the `qualified_name`.
+    pub algorithm: u64,
+    /// The `digest` of the `qualified_name`, of the length its algorithm fixes when the reader
+    /// holds the algorithm.
+    pub digest: Vec<u8>,
+    /// The length that the frame states for the blob.
+    pub length: u64,
+    pub media_type: Option<String>,
+}
+
+/// Decode the content record `[name, length, media_type]` of an `external` frame (P1, P4 3).
+pub(super) fn decode_external(content: &[u8]) -> Result<External, HeaderError> {
+    let mut fields = Decoder::new(content, 0);
+    fields.record(3)?;
+    fields.record(2)?;
+    let algorithm = fields.uint()?;
+    let digest = fields.byte_string((algorithm == 1).then_some(32))?.to_vec();
+    let length = fields.uint()?;
+    let media_type = fields.option(Decoder::text)?.map(str::to_owned);
+    fields.end()?;
+    Ok(External {
+        algorithm,
+        digest,
+        length,
+        media_type,
+    })
 }
 
 #[expect(

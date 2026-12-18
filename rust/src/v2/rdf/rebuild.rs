@@ -6,7 +6,7 @@ use std::{collections::HashMap, str, sync::Arc};
 use super::{values::append_hex, ValueIssue};
 use crate::v2::{
     attachments::{
-        decode_attachment, decode_pack, unit_digest, Attachment, Reference, BLOB, PACK,
+        decode_attachment, decode_pack, unit_digest, Attachment, Reference, BLOB, PACK, RECIPE,
         UNIT_CONTEXT, VALUE,
     },
     HeaderError,
@@ -48,32 +48,31 @@ impl<'a> Rebuild<'a> {
         self.units.clear();
     }
 
-    /// Take in the units and declarations of one frame. A `blob` frame returns its record, which
-    /// declares a blob of the blob set (P4 5).
+    /// Take in the units and declarations of one frame. Returns the records that declare a blob
+    /// of the blob set: a `blob` or `recipe` frame, and each `blob` or `recipe` member of a pack in
+    /// directory order (P4 5, P4-27).
     pub(super) fn frame(
         &mut self,
         kind: u64,
         content: &[u8],
         payload: &'a [u8],
-    ) -> Result<Option<Attachment<'a>>, HeaderError> {
-        if kind == PACK {
-            let members = decode_pack(content, payload)?;
-            // The entire pack occupies one frame position.
-            for member in members.iter().filter(|member| member.kind <= BLOB) {
-                self.unit(member);
-            }
-            for member in members.into_iter().filter(|member| member.kind > BLOB) {
-                self.declare(&member);
-            }
-            return Ok(None);
-        }
-        let record = decode_attachment(kind, content, payload)?;
-        if record.kind <= BLOB {
-            self.unit(&record);
+    ) -> Result<Vec<Attachment<'a>>, HeaderError> {
+        let records = if kind == PACK {
+            decode_pack(content, payload)?
         } else {
-            self.declare(&record);
+            vec![decode_attachment(kind, content, payload)?]
+        };
+        // The entire pack occupies one frame position, so its units serve all its declarations.
+        for record in records.iter().filter(|record| record.kind <= BLOB) {
+            self.unit(record);
         }
-        Ok((record.kind == BLOB).then_some(record))
+        for record in records.iter().filter(|record| record.kind > BLOB) {
+            self.declare(record);
+        }
+        Ok(records
+            .into_iter()
+            .filter(|record| matches!(record.kind, BLOB | RECIPE))
+            .collect())
     }
 
     fn unit(&mut self, record: &Attachment<'a>) {

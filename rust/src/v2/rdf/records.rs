@@ -36,12 +36,15 @@ const SUPPRESSION_UNMATCHED: u64 = 28;
 const BINDING_UNANCHORED: u64 = 29;
 
 /// The findings of the file's fold about the entries of its record frames (P3-40, P3-41, P3-47 and
-/// P3-48).
+/// P3-48), and about the declarations of its blob set (P4-30).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct RecordFindings {
     /// By segment ordinal and frame position: each finding code and its reason, at most once for
     /// the frame.
     pub(crate) frames: BTreeMap<(usize, usize), FrameFindings>,
+    /// By segment ordinal and frame position: the number of `conflicting_declaration` findings,
+    /// one for each declaration of the frame whose length is not the smallest of its name.
+    pub(crate) conflicts: BTreeMap<(usize, usize), usize>,
     /// A `state` referent that a commit of the file names: this reader does not resolve graph
     /// states (P3 7.2), so it does not decide whether the referent is missing.
     pub(crate) state_undecided: bool,

@@ -29,11 +29,11 @@ use std::{
 };
 
 use super::{
-    attachments::{Attachment, BLOB, CHUNK, PACK, RECIPE, VALUE},
+    attachments::{decode_external, CHUNK, EXTERNAL, PACK, RECIPE},
     frame::{FrameError, COMMIT, INDEX, PARITY, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
     reader::{
         Dispatch, ItemKind, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
-        ReadStop, WireRead, WireSegment,
+        ReadStop, WireFrame, WireRead, WireSegment,
     },
     sealing::{SealedOutcome, KEYS, SEALED},
     wire, HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION,
@@ -104,11 +104,16 @@ pub struct RdfProjection {
 /// The name of a blob, the `qualified_name` `[algorithm, digest]` of P4 1.
 pub(crate) type BlobName = (u64, [u8; 32]);
 
-/// An entry of the blob set of a fold (P4 5) as its `blob` frames declare it.
+/// An entry of the blob set of a fold (P4 5) as its folded declarations declare it.
 #[derive(Debug)]
 pub(crate) struct DeclaredBlob {
+    /// Some declaration of the name carries or lists its bytes: a `blob` or `recipe` frame or
+    /// member (P4-28). The presence is `external` otherwise.
+    pub(crate) present: bool,
     /// The smallest length that a declaration of the name states.
     pub(crate) length: u64,
+    /// The segment ordinal and frame position of each declaration, with the length it states.
+    declarations: Vec<((usize, usize), u64)>,
     /// The encodings of the distinct media types of the declarations, in ascending byte order.
     pub(crate) media_types: BTreeSet<Vec<u8>>,
 }
@@ -161,7 +166,8 @@ pub(crate) struct FoldCounts {
     pub(crate) value_terms: u64,
     /// The triple terms whose object is itself a triple term of the same segment.
     pub(crate) nested_objects: u64,
-    /// The folded `blob` frames, each one a declaration of the blob set.
+    /// The folded declarations of a blob: `blob`, `recipe` and `external` frames and each `blob`
+    /// or `recipe` member of a folded pack (P3, the size of the labelled set).
     pub(crate) blob_declarations: u64,
     /// The entries of the folded record frames, and the nested candidates of their leaves.
     pub(crate) record_entries: u64,
@@ -352,38 +358,82 @@ impl Projector {
         })
     }
 
-    /// Take in an attachment frame, and the declaration of a `blob` frame in the blob set.
+    /// Take in an attachment frame `observed` of the segment at `segment`, whose type, content and
+    /// payload are those given, and each declaration of a blob that it makes in the blob set.
     fn read_attachment<'a>(
         &mut self,
         rebuild: &mut rebuild::Rebuild<'a>,
-        algorithm: u64,
-        kind: u64,
-        content: &[u8],
-        payload: &'a [u8],
-    ) -> Result<(), HeaderError> {
-        if let Some(record) = rebuild.frame(kind, content, payload)? {
-            self.declare_blob(algorithm, &record);
+        (algorithm, segment): (u64, usize),
+        observed: &WireFrame<'_>,
+        (kind, content, payload): (u64, &[u8], &'a [u8]),
+    ) -> Result<(), FrameIssue> {
+        let at = (segment, observed.position);
+        if kind == EXTERNAL {
+            return self.read_external(at, content);
+        }
+        // A recipe or a pack whose payload fails its typed checks is malformed (P4-16, P4-21).
+        if let Some(error) = observed
+            .payload
+            .typed_failure
+            .filter(|_| observed.sealed.is_none() && matches!(kind, RECIPE | PACK))
+        {
+            return Err(FrameIssue::Content(error));
+        }
+        for record in rebuild.frame(kind, content, payload)? {
+            self.declare_blob(
+                (algorithm, record.reference.digest),
+                at,
+                (true, record.reference.length),
+                record.media_type.as_deref(),
+            );
         }
         Ok(())
     }
 
-    /// Add the declaration of a folded `blob` frame to the blob set (P4-27 to P4-31): the name
-    /// takes the smallest stated length and every distinct stated media type.
-    fn declare_blob(&mut self, algorithm: u64, record: &Attachment<'_>) {
+    /// Take in the declaration of a folded `external` frame at `at` (P4-18). A name whose digest
+    /// is not of the length of `blake3_256` names an algorithm that this reader does not hold,
+    /// and its fold is not formed.
+    fn read_external(&mut self, at: (usize, usize), content: &[u8]) -> Result<(), FrameIssue> {
+        let external = decode_external(content)?;
+        let digest = <[u8; 32]>::try_from(external.digest.as_slice())
+            .map_err(|_error| FrameIssue::UnsupportedFrameType(EXTERNAL))?;
+        self.declare_blob(
+            (external.algorithm, digest),
+            at,
+            (false, external.length),
+            external.media_type.as_deref(),
+        );
+        Ok(())
+    }
+
+    /// Add one declaration of the frame at `at` to the blob set (P4-27 to P4-31): the name is
+    /// present when any declaration carries or lists its bytes, takes the smallest stated length
+    /// and every distinct stated media type.
+    fn declare_blob(
+        &mut self,
+        name: BlobName,
+        at: (usize, usize),
+        (present, length): (bool, u64),
+        media_type: Option<&str>,
+    ) {
         self.projection.fold_counts.blob_declarations += 1;
         let entry = self
             .projection
             .blobs
-            .entry((algorithm, record.reference.digest))
+            .entry(name)
             .or_insert_with(|| DeclaredBlob {
-                length: record.reference.length,
+                present,
+                length,
                 media_types: BTreeSet::new(),
+                declarations: Vec::new(),
             });
-        entry.length = entry.length.min(record.reference.length);
-        if let Some(media_type) = &record.media_type {
+        entry.present |= present;
+        entry.length = entry.length.min(length);
+        entry.declarations.push((at, length));
+        if let Some(media_type) = media_type {
             entry
                 .media_types
-                .insert(wire::encode(&Value::Text(media_type.clone())));
+                .insert(wire::encode(&Value::Text(media_type.to_owned())));
         }
     }
 
@@ -403,6 +453,16 @@ impl Projector {
             }
         }
         self.resolve_records();
+        // One `conflicting_declaration` for each declaration whose length is not the smallest of
+        // its name (P4-30).
+        let conflicts = &mut self.projection.records.findings.conflicts;
+        for blob in self.projection.blobs.values() {
+            for &(at, length) in &blob.declarations {
+                if length != blob.length {
+                    *conflicts.entry(at).or_default() += 1;
+                }
+            }
+        }
         self.projection
     }
 }
@@ -504,6 +564,16 @@ fn check_segment_shape(
         });
     }
     Ok(algorithm)
+}
+
+/// The issue of a frame whose payload holds an item too deep at the offset `refused`: the grammar
+/// ran over the bytes before that item, and only a failure it decides strictly before the item
+/// stands (P1 6.3a).
+fn too_deep(read: Result<(), FrameIssue>, refused: usize) -> FrameIssue {
+    match read {
+        Err(FrameIssue::Content(error)) if error.offset < refused => FrameIssue::Content(error),
+        _ => FrameIssue::UncheckedPayload(PayloadRefusal::TOO_DEEP),
+    }
 }
 
 /// The position of the last valid commit of a segment, when its commits can be read.
@@ -609,27 +679,23 @@ pub(crate) fn project_segments<'w>(
                 2..=5 => projector
                     .read_rows(&dictionary, kind, content, payload)
                     .map_err(FrameIssue::from),
-                CHUNK | BLOB | RECIPE | VALUE | PACK => projector
-                    .read_attachment(&mut rebuild, algorithm, kind, content, payload)
-                    .map_err(FrameIssue::from),
+                CHUNK..=PACK => projector.read_attachment(
+                    &mut rebuild,
+                    (algorithm, segment),
+                    observed,
+                    (kind, content, payload),
+                ),
                 6 | 7 if lenient => projector
                     .read_record_frame(&dictionary, segment, observed, kind, (content, payload))
                     .map_err(FrameIssue::from),
                 6 => projector
                     .read_bindings(&dictionary, payload)
                     .map_err(FrameIssue::from),
-                12 | COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED => Ok(()),
+                COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED => Ok(()),
                 kind => Err(FrameIssue::UnsupportedFrameType(kind)),
             };
             if let Some(refused) = refused_at {
-                // The grammar ran over the bytes before the first too-deep item: only a failure it
-                // decides strictly before that item stands (P1 6.3a).
-                return Err(at(match read {
-                    Err(FrameIssue::Content(error)) if error.offset < refused => {
-                        FrameIssue::Content(error)
-                    }
-                    _ => FrameIssue::UncheckedPayload(PayloadRefusal::TOO_DEEP),
-                }));
+                return Err(at(too_deep(read, refused)));
             }
             match read {
                 Err(FrameIssue::Content(_) | FrameIssue::UnsupportedTermKind(_))
