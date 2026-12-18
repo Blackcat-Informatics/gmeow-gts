@@ -1383,10 +1383,13 @@ fn segment(
     index::closing(segment, &mut segment_findings)?;
     framing::item_findings(segment, &mut segment_findings)?;
     if let Some(profile) = header.profile {
-        if access == ReadAccess::Whole {
-            return Err(ResultError::Unsupported("a header that declares a profile"));
+        let claimed = claim.profiles.iter().any(|&(held, _)| held == profile);
+        if claimed && access == ReadAccess::Whole {
+            return Err(ResultError::Unsupported(
+                "a header that declares a profile the claim implements",
+            ));
         }
-        if profile != PROFILE_STREAM || !claim.profiles.iter().any(|&(held, _)| held == profile) {
+        if profile != PROFILE_STREAM || !claimed {
             segment_findings.push(profile_not_checked(profile)?);
         }
     }
