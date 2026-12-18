@@ -842,7 +842,7 @@ impl Context {
                     self.integrity = self.integrity.max(2);
                 }
                 CHUNK | BLOB if unit_digest(member.bytes) != member.reference.digest => {
-                    records.item(frame, item, 14, 13, Some(15), None)?;
+                    records.item(frame, item, 14, 13, Some(units::PAYLOAD_DIGEST), None)?;
                     self.integrity = 3;
                 }
                 _ => {}

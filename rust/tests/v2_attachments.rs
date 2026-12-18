@@ -1,13 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Attachments in the v2 writer: blob members, shared units, pack boundaries and refusals that leave the committed prefix unchanged.
+//! Attachments in the v2 writer: blob members, shared units, pack boundaries and refusals that leave the committed prefix unchanged,
+//! and the read result of a blob frame whose bytes disagree with its digest.
 
 use std::{fs, path::Path};
 
+use ciborium::value::Value;
 use gmeow_gts::v2::{
     decode_header,
-    reader::{read_wire, LinkState, PayloadState, ReadCapacity},
+    file_result::{encode_read_result, Claim, ResultCapacity},
+    reader::{read_wire, read_wire_with_inputs, LinkState, PayloadState, ReadCapacity},
+    sealing::SealingInput,
+    signature::KeyInputs,
     writer::{AttachmentWriteError, Blob, SegmentWriter},
     Header,
 };
@@ -161,4 +166,90 @@ fn invalid_attachment_inputs_leave_the_committed_prefix_unchanged() {
     );
     assert_eq!(writer.commit().unwrap(), expected.commit().unwrap());
     assert_eq!(writer.as_bytes(), expected.as_bytes());
+}
+
+/// Every `damaged_frame` finding (code 13) in a decoded read result, as its seven fields.
+fn damaged_frames(value: &Value, found: &mut Vec<Vec<Value>>) {
+    if let Value::Array(fields) = value {
+        if fields.len() == 7 && fields[0] == Value::from(13) {
+            found.push(fields.clone());
+        }
+        for field in fields {
+            damaged_frames(field, found);
+        }
+    }
+}
+
+/// P7 R14: a plain `blob` frame whose stored bytes disagree with its declared unit digest is
+/// `damaged_frame` with `payload_digest` (12) at that frame. Only a failed rebuild is `blob_digest`.
+#[test]
+fn blob_unit_digest_mismatch_is_payload_digest_damage() {
+    let published = vector("blob-ok.bin");
+    let header = decode_header(&published, 0)
+        .expect("published header")
+        .header;
+    let mut writer = SegmentWriter::new(header).expect("write header");
+    // The content declares the digest of "one unit"; the payload stores "one unis". The frame
+    // digest covers the stored payload, so the frame is intact and only the unit disagrees.
+    let mut content = Vec::new();
+    ciborium::into_writer(
+        &Value::Array(vec![
+            Value::Bytes(blake3::derive_key("gts2 unit", b"one unit").to_vec()),
+            Value::Array(vec![Value::from(1)]),
+        ]),
+        &mut content,
+    )
+    .expect("encode blob content");
+    writer
+        .append(9, &content, b"one unis")
+        .expect("append blob");
+    writer.commit().expect("append commit");
+    let bytes = writer.into_bytes();
+
+    let capacity = ReadCapacity {
+        registry_version: header.registry_version,
+        ..ReadCapacity::default()
+    };
+    let keys = KeyInputs {
+        trusted_keys: &[],
+        held_keys: &[],
+        sealing: SealingInput {
+            segment_keys: &[],
+            recipient_keys: &[],
+        },
+    };
+    let read = read_wire_with_inputs(&bytes, capacity, &keys, u64::MAX, None).expect("read");
+    let blob = &read.segments[0].frames[0];
+    assert_eq!(blob.position, 1);
+    assert!(matches!(blob.payload.state, PayloadState::Verified(_)));
+
+    let result = encode_read_result(
+        &read,
+        &Claim {
+            readers: 2,
+            registry_version: header.registry_version,
+            profiles: Vec::new(),
+        },
+        &ResultCapacity {
+            read: capacity,
+            cryptographic_units: u64::MAX,
+            rebuilt_bytes_per_read: u64::MAX,
+            formed_bytes_per_read: u64::MAX,
+        },
+        &keys,
+    )
+    .expect("read result");
+    let mut found = Vec::new();
+    damaged_frames(
+        &ciborium::from_reader(result.as_slice()).expect("result is CBOR"),
+        &mut found,
+    );
+    let some = |number: u64| Value::Array(vec![Value::from(2), Value::from(number)]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0][1],
+        some(12),
+        "reason payload_digest, not blob_digest"
+    );
+    assert_eq!(found[0][3], some(1), "at the blob frame");
 }
