@@ -1470,9 +1470,6 @@ fn segment(
             "a segment whose commits cannot be read",
         ));
     };
-    if access == ReadAccess::Whole && !commits.checks.iter().all(|check| check.valid) {
-        return Err(ResultError::Unsupported("a commit that does not hold"));
-    }
     let fold = read_fold(access, segment.fold.as_ref(), "a segment without a fold")?;
     let offset = segment.items.first().map_or(0, |item| item.offset);
     writer.array(18)?;
