@@ -669,6 +669,11 @@ fn whole_frame(
     if item.kind != ItemKind::Frame {
         return Err(ResultError::Unsupported("a malformed frame"));
     }
+    // The fold state of a judged parity frame is always `not_content`, damaged or not, and its
+    // damage is the one finding `parity_damaged` (P7 1.3, FOLD; P5 6.6).
+    if frame.frame_type == Some(PARITY) && frame.judgement.is_some() {
+        return Ok(FoldState::NotContent);
+    }
     if let Err(error) = &frame.envelope {
         return malformed_envelope(frame, item, error, place.registry, found, context);
     }
