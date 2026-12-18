@@ -361,6 +361,24 @@ impl Context {
         self.graph(kind, frame, item, records)
     }
 
+    /// The judgement of an attachment frame of a whole read: a frame whose payload fails a typed
+    /// check is malformed, and any other is judged as a stream point judges it.
+    pub(super) fn declaration(
+        &mut self,
+        kind: u64,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
+        if let Some(error) = frame.payload.typed_failure {
+            self.unregistered(error)?;
+            records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
+            self.integrity = 3;
+            return Ok(FoldState::Opaque(2));
+        }
+        self.attachment(kind, frame, item, records)
+    }
+
     /// A declaration suffices for a forward reference to a value. Its units
     /// are never rebuilt, and a later declaration cannot change this term.
     fn term(&mut self, id: u64, term: &WireTerm, codes: &mut BTreeSet<u64>) {

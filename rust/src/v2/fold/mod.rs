@@ -44,8 +44,8 @@ impl From<ReadStopped> for FoldFailure {
     }
 }
 
-/// Terms, rows, chunks, commits, either index, parity, keys and sealed frames.
-const FOLDED_FRAME_TYPES: [u64; 12] = [1, 2, 3, 4, 5, 8, 14, 15, 16, 17, 18, STRUCTURAL_INDEX];
+/// Terms, rows, chunks, blobs, commits, either index, parity, keys and sealed frames.
+const FOLDED_FRAME_TYPES: [u64; 13] = [1, 2, 3, 4, 5, 8, 9, 14, 15, 16, 17, 18, STRUCTURAL_INDEX];
 
 /// The reason a fold's labelled set is refused (P3, the refusals of the labelled set). A refused
 /// fold is not labelled and debits no labelling charge.

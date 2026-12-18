@@ -18,7 +18,7 @@ mod order;
 use std::fmt;
 
 use super::{
-    attachments::{decode_attachment, unit_digest, CHUNK},
+    attachments::{decode_attachment, unit_digest, BLOB, CHUNK},
     fold::{FoldOutcome, FoldRefusal},
     frame::{is_closing_index, last_frame_type, FrameError, INDEX, PARITY, STRUCTURAL_INDEX},
     index::IndexOutcome,
@@ -751,6 +751,9 @@ fn whole_frame(
             }
             FoldState::Folded
         }
+        // A blob frame is folded; its bytes are checked against its digest where it is judged
+        // (P7 1.3, FOLD, rule 3; P4 3).
+        BLOB => FoldState::Folded,
         _ => fold_state(frame)?,
     };
     Ok(fold)
@@ -784,6 +787,9 @@ fn frame(
             };
             if let (Some(kind @ 1..=5), FoldState::Folded) = (frame.frame_type, &fold) {
                 fold = context.content(kind, frame, item, &mut records)?;
+            }
+            if let (Some(BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
+                fold = context.declaration(BLOB, frame, item, &mut records)?;
             }
             context.check_order(frame, item, &fold, &mut records)?;
             (fold, payload_state(frame)?)

@@ -19,23 +19,24 @@ pub(super) use values::ValueKey;
 pub use nquads::NQuadsExportError;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     error::Error,
     fmt,
     sync::Arc,
 };
 
 use super::{
-    attachments::{BLOB, CHUNK, PACK, RECIPE, VALUE},
+    attachments::{Attachment, BLOB, CHUNK, PACK, RECIPE, VALUE},
     frame::{FrameError, COMMIT, INDEX, PARITY, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
     reader::{
         Dispatch, ItemKind, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
         ReadStop, WireRead, WireSegment,
     },
     sealing::{SealedOutcome, KEYS, SEALED},
-    HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION,
+    wire, HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION,
 };
 use crate::model::{Quad, Triple3};
+use ciborium::value::Value;
 
 const RDF_REIFIES: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies";
 
@@ -93,6 +94,19 @@ pub struct RdfProjection {
     fold_counts: FoldCounts,
     value_terms: BTreeSet<usize>,
     bindings: Vec<Binding>,
+    blobs: BTreeMap<BlobName, DeclaredBlob>,
+}
+
+/// The name of a blob, the `qualified_name` `[algorithm, digest]` of P4 1.
+pub(crate) type BlobName = (u64, [u8; 32]);
+
+/// An entry of the blob set of a fold (P4 5) as its `blob` frames declare it.
+#[derive(Debug)]
+pub(crate) struct DeclaredBlob {
+    /// The smallest length that a declaration of the name states.
+    pub(crate) length: u64,
+    /// The encodings of the distinct media types of the declarations, in ascending byte order.
+    pub(crate) media_types: BTreeSet<Vec<u8>>,
 }
 
 /// A binding of a term to a referent, as a `bindings` frame states it (P3 section 7).
@@ -143,6 +157,8 @@ pub(crate) struct FoldCounts {
     pub(crate) value_terms: u64,
     /// The triple terms whose object is itself a triple term of the same segment.
     pub(crate) nested_objects: u64,
+    /// The folded `blob` frames, each one a declaration of the blob set.
+    pub(crate) blob_declarations: u64,
 }
 
 impl RdfProjection {
@@ -177,6 +193,11 @@ impl RdfProjection {
     /// The counts of the folded frames that the size rule charges.
     pub(crate) fn fold_counts(&self) -> FoldCounts {
         self.fold_counts
+    }
+
+    /// The blob set of the fold (P4 5), ordered by the bytes of the encoded name.
+    pub(crate) fn blobs(&self) -> &BTreeMap<BlobName, DeclaredBlob> {
+        &self.blobs
     }
 }
 
@@ -313,6 +334,41 @@ impl Projector {
         })
     }
 
+    /// Take in an attachment frame, and the declaration of a `blob` frame in the blob set.
+    fn read_attachment<'a>(
+        &mut self,
+        rebuild: &mut rebuild::Rebuild<'a>,
+        algorithm: u64,
+        kind: u64,
+        content: &[u8],
+        payload: &'a [u8],
+    ) -> Result<(), HeaderError> {
+        if let Some(record) = rebuild.frame(kind, content, payload)? {
+            self.declare_blob(algorithm, &record);
+        }
+        Ok(())
+    }
+
+    /// Add the declaration of a folded `blob` frame to the blob set (P4-27 to P4-31): the name
+    /// takes the smallest stated length and every distinct stated media type.
+    fn declare_blob(&mut self, algorithm: u64, record: &Attachment<'_>) {
+        self.projection.fold_counts.blob_declarations += 1;
+        let entry = self
+            .projection
+            .blobs
+            .entry((algorithm, record.reference.digest))
+            .or_insert_with(|| DeclaredBlob {
+                length: record.reference.length,
+                media_types: BTreeSet::new(),
+            });
+        entry.length = entry.length.min(record.reference.length);
+        if let Some(media_type) = &record.media_type {
+            entry
+                .media_types
+                .insert(wire::encode(&Value::Text(media_type.clone())));
+        }
+    }
+
     fn finish(mut self) -> RdfProjection {
         for &(_, _, _, graph) in &self.projection.quads {
             if let Some(graph) = graph {
@@ -371,12 +427,18 @@ fn check_segment_shape(
     segment: usize,
     wire: &WireSegment<'_>,
     lenient: bool,
-) -> Result<(), ProjectionError> {
-    let (identifier, registry_version) = match wire.opener {
-        Opener::Header(Ok(opener)) => (opener.identifier, opener.header.registry_version),
-        Opener::Resync(Ok(opener)) if lenient => {
-            (opener.identifier, opener.header.registry_version)
-        }
+) -> Result<u64, ProjectionError> {
+    let (identifier, registry_version, algorithm) = match wire.opener {
+        Opener::Header(Ok(opener)) => (
+            opener.identifier,
+            opener.header.registry_version,
+            opener.header.hash_algorithm,
+        ),
+        Opener::Resync(Ok(opener)) if lenient => (
+            opener.identifier,
+            opener.header.registry_version,
+            opener.header.hash_algorithm,
+        ),
         _ => return Err(ProjectionError::Opener { segment }),
     };
     if identifier.is_none()
@@ -413,7 +475,7 @@ fn check_segment_shape(
             kind: item.kind,
         });
     }
-    Ok(())
+    Ok(algorithm)
 }
 
 /// The position of the last valid commit of a segment, when its commits can be read.
@@ -447,7 +509,7 @@ pub(crate) fn project_segments<'w>(
     };
     let mut rebuild = rebuild::Rebuild::new(value_text_bytes);
     for (segment, wire) in segments {
-        check_segment_shape(segment, wire, lenient)?;
+        let algorithm = check_segment_shape(segment, wire, lenient)?;
         let mut dictionary = terms::Dictionary::default();
         rebuild.start_segment();
         // The terms that a broken frame makes unreadable stay readable for the frames below the
@@ -512,8 +574,8 @@ pub(crate) fn project_segments<'w>(
                 2..=5 => projector
                     .read_rows(&dictionary, kind, content, payload)
                     .map_err(FrameIssue::from),
-                CHUNK | BLOB | RECIPE | VALUE | PACK => rebuild
-                    .frame(kind, content, payload)
+                CHUNK | BLOB | RECIPE | VALUE | PACK => projector
+                    .read_attachment(&mut rebuild, algorithm, kind, content, payload)
                     .map_err(FrameIssue::from),
                 6 => projector
                     .read_bindings(&dictionary, payload)

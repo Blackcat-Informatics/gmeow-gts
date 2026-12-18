@@ -48,12 +48,14 @@ impl<'a> Rebuild<'a> {
         self.units.clear();
     }
 
+    /// Take in the units and declarations of one frame. A `blob` frame returns its record, which
+    /// declares a blob of the blob set (P4 5).
     pub(super) fn frame(
         &mut self,
         kind: u64,
         content: &[u8],
         payload: &'a [u8],
-    ) -> Result<(), HeaderError> {
+    ) -> Result<Option<Attachment<'a>>, HeaderError> {
         if kind == PACK {
             let members = decode_pack(content, payload)?;
             // The entire pack occupies one frame position.
@@ -63,15 +65,15 @@ impl<'a> Rebuild<'a> {
             for member in members.into_iter().filter(|member| member.kind > BLOB) {
                 self.declare(&member);
             }
-        } else {
-            let record = decode_attachment(kind, content, payload)?;
-            if record.kind <= BLOB {
-                self.unit(&record);
-            } else {
-                self.declare(&record);
-            }
+            return Ok(None);
         }
-        Ok(())
+        let record = decode_attachment(kind, content, payload)?;
+        if record.kind <= BLOB {
+            self.unit(&record);
+        } else {
+            self.declare(&record);
+        }
+        Ok((record.kind == BLOB).then_some(record))
     }
 
     fn unit(&mut self, record: &Attachment<'a>) {
@@ -93,7 +95,7 @@ impl<'a> Rebuild<'a> {
 
     fn declare(&mut self, declaration: &Attachment<'a>) {
         let admitted = self.admit(declaration.reference.length);
-        // Recipes participate in the budget. RDF projection exposes no blobs.
+        // Recipes participate in the budget.
         if declaration.kind != VALUE {
             return;
         }

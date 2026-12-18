@@ -4,10 +4,13 @@
 //! The limits of one read's labelled folds and the labelling of one fold (P3, the labelled set and
 //! its refusals, in the order of the reference engine's `label_fold`).
 
+use ciborium::value::Value;
+
 use crate::v2::{
     budget::{LabellingStage, WorkBudget},
     labelling::{Input, Line},
     rdf::{value_kind, RdfProjection, Term},
+    read_result::head,
 };
 
 use super::{
@@ -60,6 +63,7 @@ impl FoldBudget {
     ) -> Result<FoldOutcome, FoldFailure> {
         let counts = projection.fold_counts();
         let size = u128::from(counts.rows)
+            + u128::from(counts.blob_declarations)
             + u128::from(counts.value_terms)
             + u128::from(counts.nested_objects);
         if size > u128::from(self.labelled_lines) {
@@ -81,7 +85,8 @@ impl FoldBudget {
         for &(term, _) in &values {
             measure.reach(terms, term)?;
         }
-        let weight = line_weight(&measure, &parts, &values)?;
+        let blobs = blob_payloads(projection);
+        let weight = line_weight(&measure, &parts, &values, &blobs)?;
         if self.used_weight.saturating_add(weight) > u128::from(self.labelled_bytes_per_read) {
             self.weight_refused = true;
             return Ok(FoldOutcome::Refused(FoldRefusal::Weight));
@@ -97,7 +102,7 @@ impl FoldBudget {
         if lines.width_refused {
             return Ok(FoldOutcome::Refused(FoldRefusal::Width));
         }
-        let input_lines = input_lines(&lines, &values, &lowered)?;
+        let input_lines = input_lines(&lines, &values, &blobs, &lowered)?;
         let input = Input::new(pool, &input_lines);
         Ok(match label_input(input, work, stage)? {
             Ok(labelling) => FoldOutcome::Labelled(Box::new(labelling)),
@@ -123,6 +128,7 @@ fn line_weight(
     measure: &Measure,
     parts: &[(u128, Vec<usize>)],
     values: &[(usize, u8)],
+    blobs: &[Vec<u8>],
 ) -> Result<u128, LowerFailure> {
     let mut weight = 0_u128;
     for (header, references) in parts {
@@ -137,6 +143,10 @@ fn line_weight(
         weight = weight
             .saturating_add(header)
             .saturating_add(measure.weight(term)?);
+    }
+    for payload in blobs {
+        // The record line's tag, payload length and term count, and its payload; it has no term.
+        weight = weight.saturating_add(17 + payload.len() as u128);
     }
     Ok(weight.saturating_add(measure.nested_weight()?))
 }
@@ -169,11 +179,37 @@ fn value_pairs(projection: &RdfProjection) -> Result<Vec<(usize, u8)>, LowerFail
         .collect()
 }
 
+/// The payload of the record line of each entry of the blob set (P3 6.2, P4 5): the encoding of
+/// `[3, [presence, name, length, media_types]]`, in the order of the encoded names. A `blob` frame
+/// carries its bytes, so the presence of each entry is `present`.
+fn blob_payloads(projection: &RdfProjection) -> Vec<Vec<u8>> {
+    projection
+        .blobs()
+        .iter()
+        .map(|(&(algorithm, digest), blob)| {
+            let mut media_types = Vec::new();
+            head(4, blob.media_types.len() as u64, &mut media_types);
+            for media_type in &blob.media_types {
+                media_types.extend_from_slice(media_type);
+            }
+            let mut payload = vec![0x82, 0x03, 0x84, 0x01];
+            payload.extend(crate::wire::encode(&Value::Array(vec![
+                Value::from(algorithm),
+                Value::Bytes(digest.to_vec()),
+            ])));
+            payload.extend(crate::wire::encode(&Value::from(blob.length)));
+            payload.extend(media_types);
+            payload
+        })
+        .collect()
+}
+
 /// The L1 lines of a fold: its rows, then its annotations and empty graphs, then the record line of
-/// each value and of each nested triple term (P3 6.4).
+/// each value, of each blob-set entry and of each nested triple term (P3 6.4).
 fn input_lines(
     lines: &LineSet,
     values: &[(usize, u8)],
+    blobs: &[Vec<u8>],
     lowered: &super::terms::Lowered,
 ) -> Result<Vec<Line>, LowerFailure> {
     let mut out = Vec::new();
@@ -225,6 +261,12 @@ fn input_lines(
         out.push(Line::Record {
             payload: vec![0x82, 0x04, 0x82, kind, 0x81, 0x01],
             terms: vec![lowered.id(term)?],
+        });
+    }
+    for payload in blobs {
+        out.push(Line::Record {
+            payload: payload.clone(),
+            terms: Vec::new(),
         });
     }
     for (payload, terms) in lowered.records() {

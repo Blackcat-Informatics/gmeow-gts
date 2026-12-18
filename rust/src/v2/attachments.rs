@@ -28,6 +28,8 @@ pub(super) struct Attachment<'a> {
     pub reference: Reference,
     pub bytes: &'a [u8],
     pub entries: Vec<Reference>,
+    /// The media type that a `blob` or `recipe` declaration states.
+    pub media_type: Option<String>,
 }
 
 struct Fields {
@@ -35,6 +37,7 @@ struct Fields {
     digest: [u8; 32],
     length: u64,
     entries: u64,
+    media_type: Option<String>,
 }
 
 impl Fields {
@@ -49,15 +52,18 @@ impl Fields {
         cursor.record(arity)?;
         let digest = *cursor.fixed::<32>()?;
         let length = if kind >= RECIPE { cursor.uint()? } else { 0 };
-        if matches!(kind, BLOB | RECIPE) {
-            cursor.option(Decoder::text)?;
-        }
+        let media_type = if matches!(kind, BLOB | RECIPE) {
+            cursor.option(Decoder::text)?.map(str::to_owned)
+        } else {
+            None
+        };
         let entries = if kind >= RECIPE { cursor.uint()? } else { 0 };
         Ok(Self {
             kind,
             digest,
             length,
             entries,
+            media_type,
         })
     }
 
@@ -67,6 +73,7 @@ impl Fields {
             digest,
             length,
             entries,
+            media_type,
         } = self;
         if kind == CHUNK && bytes.is_empty() {
             return Err(HeaderError {
@@ -90,6 +97,7 @@ impl Fields {
             reference: Reference { digest, length },
             bytes,
             entries,
+            media_type,
         })
     }
 }
