@@ -74,7 +74,7 @@ const LINE_EMPTY_GRAPH = 0x43 as const;
 const MAX_COUNT = (1n << 64n) - 1n;
 
 /** A readable term of the dictionary, in the value that P3 4.1 gives it. */
-type Definition =
+export type Definition =
     | { readonly kind: "iri"; readonly text: Bytes }
     | { readonly kind: "blank"; readonly label: Uint8Array }
     | {
@@ -320,7 +320,7 @@ function readBlock(cursor: RdfCursor, kind: number): Block {
 }
 
 /** The readable terms of a segment, by id, in the order of its `terms` frames (P3 2.1, 4.1). */
-class Dictionary {
+export class Dictionary {
     readonly definitions: Definition[] = [];
 
     /** The id that the next `terms` frame expects as its base (P3 2.1). */
@@ -457,6 +457,20 @@ function decodeTerms(
     formed: FormedLedger,
 ): void {
     const { content, payload } = contentOf(frame);
+    decodeTermsRecord(content, payload, dictionary, formed);
+}
+
+/**
+ * Judges the content record and the payload of one `terms` frame, as {@link decodeTerms} does for a
+ * frame of the segment, and adds its terms to the dictionary. A sealed inner `terms` frame is
+ * judged here by its opened content and payload.
+ */
+export function decodeTermsRecord(
+    content: Uint8Array,
+    payload: Uint8Array,
+    dictionary: Dictionary,
+    formed: FormedLedger,
+): void {
     const record = strict("a terms content record (P3 2.1)", () => {
         const cursor = new RdfCursor(content);
         cursor.record(4);
