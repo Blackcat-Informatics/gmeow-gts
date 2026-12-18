@@ -131,6 +131,17 @@ GtsV2WireFindings >> segmentFact: key at: ordinal [
 ]
 
 { #category : #accessing }
+GtsV2WireFindings >> lastValidCommitAt: ordinal [
+	"{ position. effective identifier } of the last valid commit of a segment, or nil when it has none."
+	| last |
+	commitLocations keysAndValuesDo: [ :identifier :locations |
+		locations do: [ :location |
+			(location first = ordinal and: [ last isNil or: [ location last > last first ] ])
+				ifTrue: [ last := { location last. identifier } ] ] ].
+	^ last
+]
+
+{ #category : #accessing }
 GtsV2WireFindings >> segmentCount [
 	"The number of segments that the read opened."
 	^ segmentFindings size

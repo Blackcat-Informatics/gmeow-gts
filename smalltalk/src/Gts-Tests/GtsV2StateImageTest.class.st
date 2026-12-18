@@ -1,0 +1,119 @@
+"SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0"
+
+Class {
+	#name : #GtsV2StateImageTest,
+	#superclass : #TestCase,
+	#category : #'Gts-Tests'
+}
+
+{ #category : #private }
+GtsV2StateImageTest >> little: value [
+	^ ((0 to: 7) collect: [ :index | (value bitShift: index * -8) bitAnd: 255 ]) asByteArray
+]
+
+{ #category : #private }
+GtsV2StateImageTest >> uintSchemaKey: key high: high [
+	^ GtsCborWriter encode: { { key. 'speed'. 'm/s'. 'uint'. 1. { 2. self little: 0 }. { 2. self little: high }. #(1) } }
+]
+
+{ #category : #private }
+GtsV2StateImageTest >> layoutKey: key start: start [
+	^ GtsCborWriter encode: { { key. start. 8. 8. #(1) } }
+]
+
+{ #category : #private }
+GtsV2StateImageTest >> validate: image pages: pages schema: schema layout: layout [
+	^ GtsV2StateImage
+		validate: image pages: pages schema: schema layout: layout
+		asset: [ :pin | self assert: false description: 'no asset expected'. nil ]
+		objects: Set new maxElements: 16 debit: [ :resource :count | ]
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testValidRecordDecodesToItsValues [
+	self
+		assert: (GtsV2StateRecord decode: (GtsCborWriter encode: { 1. #[1 2]. 'ab'. { true. -3 } }))
+		equals: { 1. #[1 2]. 'ab'. { true. -3 } }
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testRecordRefusesWhatP1ForbidsOrLeavesOpen [
+	"Trailing data, a non-shortest head, a tag, a map, an indefinite array, an empty input and a non-array top level."
+	#( #[129 1 0] #[129 24 1] #[129 193 1] #[161 1 1] #[159 255] #[] #[1] ) do: [ :raw |
+		self should: [ GtsV2StateRecord decode: raw ] raise: GtsV2StateInvalid ]
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testPinParsesItsRecordAndRefusesAnUnknownAlgorithm [
+	| pin |
+	pin := GtsV2StatePin of: #[1 2 3].
+	self assert: (GtsV2StatePin parse: pin record) equals: pin.
+	self assert: pin length equals: 3.
+	self should: [ GtsV2StatePin parse: { { 2. pin digest }. 3 } ] raise: GtsV2StateInvalid.
+	self should: [ GtsV2StatePin parse: { { 1. pin digest }. 3. 4 } ] raise: GtsV2StateInvalid.
+	self should: [ GtsV2StatePin parse: { { 1. #[1 2] }. 3 } ] raise: GtsV2StateInvalid
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testValidImageValidatesAndDecodesItsField [
+	| fields |
+	fields := self
+		validate: #[7] pages: #(1)
+		schema: (self uintSchemaKey: 1 high: 255) layout: (self layoutKey: 1 start: 0).
+	self assert: fields keys asArray equals: #(1).
+	self assert: ((fields at: 1) decode: #[7] at: 0) equals: 7
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testImageRefusesAValueOutsideItsRange [
+	self
+		should: [ self validate: #[7] pages: #(1)
+			schema: (self uintSchemaKey: 1 high: 5) layout: (self layoutKey: 1 start: 0) ]
+		raise: GtsV2StateInvalid
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testImageRefusesANonzeroUnusedBit [
+	self
+		should: [ self validate: #[7 1] pages: #(2)
+			schema: (self uintSchemaKey: 1 high: 255) layout: (self layoutKey: 1 start: 0) ]
+		raise: GtsV2StateInvalid
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testImageRefusesOverlappingFields [
+	| schema layout |
+	schema := GtsCborWriter encode: {
+		{ 1. 'a'. 'u'. 'uint'. 1. { 2. self little: 0 }. { 2. self little: 255 }. #(1) }.
+		{ 2. 'b'. 'u'. 'uint'. 1. { 2. self little: 0 }. { 2. self little: 255 }. #(1) } }.
+	layout := GtsCborWriter encode: { { 1. 0. 8. 8. #(1) }. { 2. 0. 8. 8. #(1) } }.
+	self should: [ self validate: #[7] pages: #(1) schema: schema layout: layout ] raise: GtsV2StateInvalid
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testImageRefusesAnUnknownFieldKind [
+	| schema |
+	schema := GtsCborWriter encode: { { 1. 'a'. 'u'. 'float'. 1. #(1). #(1). #(1) } }.
+	self
+		should: [ self validate: #[7] pages: #(1) schema: schema layout: (self layoutKey: 1 start: 0) ]
+		raise: GtsV2StateInvalid
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testImageRefusesASchemaEntryOfTheWrongFieldCount [
+	| schema |
+	schema := GtsCborWriter encode: { { 1. 'a'. 'u'. 'uint'. 1. #(1). #(1) } }.
+	self
+		should: [ self validate: #[7] pages: #(1) schema: schema layout: (self layoutKey: 1 start: 0) ]
+		raise: GtsV2StateInvalid
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testImageStopsAtTheFieldElementCapacity [
+	self
+		should: [ GtsV2StateImage
+			validate: #[7] pages: #(1)
+			schema: (self uintSchemaKey: 1 high: 255) layout: (self layoutKey: 1 start: 0)
+			asset: [ :pin | #[] ] objects: Set new maxElements: 0 debit: [ :resource :count | ] ]
+		raise: GtsV2StateCapacity
+]
