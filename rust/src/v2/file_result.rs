@@ -413,6 +413,8 @@ const DECODED_SIZE_REASON: u64 = 30;
 const STORED_SIZE_REASON: u64 = 31;
 const TOTAL_DECODED_REASON: u64 = 86;
 const OPAQUE_MALFORMED: u64 = 2;
+/// The opaque reason `unknown_frame_type` (P2).
+const OPAQUE_UNKNOWN_FRAME_TYPE: u64 = 3;
 const OPAQUE_EXCEEDS_CAPACITY: u64 = 7;
 const OPAQUE_UNKNOWN_CODEC: u64 = 8;
 const OPAQUE_MISSING_KEY: u64 = 9;
@@ -473,8 +475,8 @@ fn fold_state(frame: &WireFrame<'_>) -> Result<FoldState, ResultError> {
         (Some(KEYS | SEALED), _) => Err(ResultError::Unsupported(
             "a keys or sealed frame whose outcome is not decided",
         )),
-        // An unknown non-critical frame type, and a type of a later registry version, are not
-        // judged by this encoder yet.
+        // A type of the reader's version that this encoder does not judge here. A type that the
+        // reader does not hold is decided before the fold state.
         _ => Err(ResultError::Unsupported(
             "a frame type that the whole-read encoder does not judge",
         )),
@@ -806,6 +808,25 @@ fn whole_frame(
     {
         return Err(ResultError::Unsupported("a frame that is not plain"));
     }
+    // A frame of a type that the reader's version does not hold and whose `critical` is false
+    // carries `unknown_enumeration_value` with `unknown_frame_type` and subject `[2, frame_type]`,
+    // and is `opaque` with `unknown_frame_type` unless an earlier reason applies; the fold goes on
+    // (P2-58; P2-30; P7 1.3, FOLD, rule 1). A critical one stops the fold before this point.
+    let unknown = frame_type > last_frame_type(place.registry);
+    if unknown {
+        let Ok(envelope) = &frame.envelope else {
+            return Err(ResultError::Unsupported("a malformed frame"));
+        };
+        if envelope.critical {
+            return Err(ResultError::Unsupported(
+                "a critical frame of an unknown type that does not stop the fold",
+            ));
+        }
+        found.push((
+            4,
+            forward::subject(frame.position, 5, Some(2), 2, frame_type)?,
+        ));
+    }
     // A plain frame whose payload disagrees with its digest is `opaque` with `damaged` (P7 1.3,
     // FOLD, rule 1; P7 7.3 `R12`). The ids of a `terms` frame so left out stay reserved (P3 2.1).
     if payload_digest_damage(frame, item, found)? {
@@ -844,6 +865,9 @@ fn whole_frame(
             }
             return Ok(fold);
         }
+    }
+    if unknown {
+        return Ok(FoldState::Opaque(OPAQUE_UNKNOWN_FRAME_TYPE));
     }
     let fold = match frame_type {
         INDEX | STRUCTURAL_INDEX => index::judge(segment, frame, item, place, found, context)?,

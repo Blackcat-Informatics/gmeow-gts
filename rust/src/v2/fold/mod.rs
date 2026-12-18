@@ -19,7 +19,7 @@ mod terms;
 
 use crate::v2::{
     budget::{LabellingStage, ReadStopped, WorkBudget},
-    frame::STRUCTURAL_INDEX,
+    frame::{unknown_ancillary, STRUCTURAL_INDEX},
     labelling::{label_metered, Input, Labelling, LabellingError, LabellingRefusal, WidthQuantity},
     rdf::{project_segments, FrameIssue, ProjectionError, RdfProjection, RecordFindings},
     reader::{Dispatch, ReadCapacity, WireRead, WireSegment},
@@ -139,7 +139,7 @@ impl Folds {
         }
         let outcome = match self.framing {
             Some(stop) => FoldOutcome::NotFormed(ProjectionError::Framing(stop)),
-            None => label_own(&read.segments, ordinal, &mut self.budget, work)?,
+            None => label_own(read, ordinal, &mut self.budget, work)?,
         };
         read.segments[ordinal].fold = Some(outcome);
         Ok(())
@@ -163,7 +163,7 @@ impl Folds {
         let file = if let Some(stop) = self.framing {
             FoldOutcome::NotFormed(ProjectionError::Framing(stop))
         } else {
-            let (file, findings) = label_file(&read.segments, &mut self.budget, work)?;
+            let (file, findings) = label_file(read, &mut self.budget, work)?;
             read.record_findings = findings;
             file
         };
@@ -174,12 +174,13 @@ impl Folds {
 
 /// The own fold of the segment at `ordinal`, labelled at stage `3` (P7 R15).
 fn label_own(
-    segments: &[WireSegment<'_>],
+    read: &WireRead<'_>,
     ordinal: usize,
     budget: &mut FoldBudget,
     work: &mut WorkBudget<'_>,
 ) -> Result<FoldOutcome, FoldFailure> {
-    let projection = match fold_projection([(ordinal, &segments[ordinal])]) {
+    let segment = [(ordinal, &read.segments[ordinal])];
+    let projection = match fold_projection(segment, read.reader_registry) {
         Ok(projection) => projection,
         Err(error) => return Ok(FoldOutcome::NotFormed(error)),
     };
@@ -189,15 +190,16 @@ fn label_own(
 /// The labelled set of the file, the folds of every readable segment together, labelled at stage
 /// `4` (P7 R18), with the findings of the file's fold about its record frames.
 fn label_file(
-    segments: &[WireSegment<'_>],
+    read: &WireRead<'_>,
     budget: &mut FoldBudget,
     work: &mut WorkBudget<'_>,
 ) -> Result<(FoldOutcome, RecordFindings), FoldFailure> {
-    let readable = segments
+    let readable = read
+        .segments
         .iter()
         .enumerate()
         .filter(|(_, segment)| segment.opener.state().1.is_some());
-    let projection = match fold_projection(readable) {
+    let projection = match fold_projection(readable, read.reader_registry) {
         Ok(projection) => projection,
         Err(error) => return Ok((FoldOutcome::NotFormed(error), RecordFindings::default())),
     };
@@ -206,9 +208,12 @@ fn label_file(
 }
 
 /// Project the segments of one fold after the check of its frame types. A frame of a type that the
-/// fold does not read is reported before any segment is projected.
+/// fold does not read is reported before any segment is projected; a frame of a type that the
+/// reader's registry version `reader_registry` does not hold and that is not critical gives the
+/// fold nothing (P2-58).
 fn fold_projection<'w>(
     segments: impl IntoIterator<Item = (usize, &'w WireSegment<'w>)>,
+    reader_registry: u64,
 ) -> Result<RdfProjection, ProjectionError> {
     let segments: Vec<(usize, &'w WireSegment<'w>)> = segments.into_iter().collect();
     for &(segment, wire) in &segments {
@@ -216,7 +221,9 @@ fn fold_projection<'w>(
             let Ok(envelope) = &frame.envelope else {
                 continue;
             };
-            if !FOLDED_FRAME_TYPES.contains(&envelope.frame_type) {
+            if !FOLDED_FRAME_TYPES.contains(&envelope.frame_type)
+                && !unknown_ancillary(envelope.frame_type, envelope.critical, reader_registry)
+            {
                 return Err(ProjectionError::Frame {
                     segment,
                     position: frame.position,
@@ -225,7 +232,7 @@ fn fold_projection<'w>(
             }
         }
     }
-    project_segments(segments, DEFAULT_VALUE_TEXT_LIMIT, true)
+    project_segments(segments, DEFAULT_VALUE_TEXT_LIMIT, true, reader_registry)
 }
 
 /// Label the input of one fold under `stage`. A width refusal of the input is the fold's refusal

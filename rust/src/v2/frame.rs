@@ -193,6 +193,13 @@ pub(super) const fn last_frame_type(version: u64) -> u64 {
     }
 }
 
+/// Whether a frame of `frame_type` and `critical` is of a type that registry version `reader` does
+/// not hold and is not critical: it is opaque with `unknown_frame_type`, gives the fold nothing and
+/// the fold goes on (P2-58; P7 1.3, FOLD, rule 1).
+pub(super) const fn unknown_ancillary(frame_type: u64, critical: bool, reader: u64) -> bool {
+    !critical && frame_type > last_frame_type(reader)
+}
+
 /// Whether a reader of `reader` reading a segment of `segment` holds the `structural_index`
 /// frame type: it holds the type at the lower of the two registry versions (P1 2.7).
 pub(super) const fn holds_structural_index(segment: u64, reader: u64) -> bool {

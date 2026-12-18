@@ -30,7 +30,10 @@ use std::{
 
 use super::{
     attachments::{decode_external, CHUNK, EXTERNAL, PACK, RECIPE},
-    frame::{FrameError, COMMIT, INDEX, PARITY, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
+    frame::{
+        unknown_ancillary, Frame, FrameError, COMMIT, INDEX, PARITY, STRUCTURAL_INDEX,
+        STRUCTURAL_REGISTRY_VERSION,
+    },
     reader::{
         Dispatch, ItemKind, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
         ReadStop, WireFrame, WireRead, WireSegment,
@@ -503,7 +506,12 @@ impl WireRead<'_> {
         if let Some(stop) = self.stop {
             return Err(ProjectionError::Framing(stop));
         }
-        project_segments(self.segments.iter().enumerate(), value_text_bytes, false)
+        project_segments(
+            self.segments.iter().enumerate(),
+            value_text_bytes,
+            false,
+            self.reader_registry,
+        )
     }
 }
 
@@ -584,13 +592,35 @@ fn last_valid_commit(wire: &WireSegment<'_>) -> Option<usize> {
         .and_then(|report| report.last_valid_position)
 }
 
+/// The type, content record and payload that the fold reads for a frame whose payload is `bytes`,
+/// or `None` for a frame that gives the fold nothing. An opened sealed frame is folded as the clear
+/// frame of its inner type (P8 6.7); a sealed frame that is not opened is opaque and the fold goes
+/// on (P8-38). A sealed member index gives the fold nothing (P8 6.7), and an inner frame that a
+/// rule of step 10 leaves unfolded is not folded.
+fn folded_view<'f>(
+    observed: &'f WireFrame<'_>,
+    frame: &'f Frame<'_>,
+    bytes: &'f [u8],
+) -> Option<(u64, &'f [u8], &'f [u8])> {
+    match &observed.sealed {
+        Some(SealedOutcome::Opened(inner)) => match inner.frame_type {
+            Some(kind) if inner.unfolded.is_none() => {
+                Some((kind, inner.content.as_slice(), inner.payload.as_slice()))
+            }
+            _ => None,
+        },
+        _ => Some((frame.frame_type, frame.content, bytes)),
+    }
+}
+
 /// The projection of a whole file and the projection of one fold read the frames with this one
 /// function, so that they decode the same bytes the same way (P3 section 10a).
 ///
 /// A projection that is `lenient` is the fold of P3 section 5: a frame of terms or rows that is
 /// malformed is not folded (P3 2.8, item 6), a term that the rules of 2.8 leave unreadable keeps
-/// its id, and a row that 4.2 drops or holds is no line. A projection that is not lenient refuses
-/// at the first of these.
+/// its id, and a row that 4.2 drops or holds is no line. A frame of a type that the reader's registry
+/// version `reader_registry` does not hold and whose `critical` is false gives the fold nothing
+/// (P2-58). A projection that is not lenient refuses at the first of these.
 ///
 /// # Errors
 ///
@@ -600,6 +630,7 @@ pub(crate) fn project_segments<'w>(
     segments: impl IntoIterator<Item = (usize, &'w WireSegment<'w>)>,
     value_text_bytes: u64,
     lenient: bool,
+    reader_registry: u64,
 ) -> Result<RdfProjection, ProjectionError> {
     let mut projector = Projector {
         lenient,
@@ -645,6 +676,9 @@ pub(crate) fn project_segments<'w>(
             if observed.payload.stored_matches == Some(false) {
                 return Err(at(FrameIssue::StoredCheck));
             }
+            if lenient && unknown_ancillary(frame.frame_type, frame.critical, reader_registry) {
+                continue;
+            }
             let (bytes, refused_at) = match &observed.payload.state {
                 PayloadState::Verified(bytes) => (bytes.as_ref(), None),
                 PayloadState::Deep { payload, offset } => (&payload[..*offset], Some(*offset)),
@@ -661,18 +695,8 @@ pub(crate) fn project_segments<'w>(
                     return Err(at(FrameIssue::UncheckedPayload(*reason)))
                 }
             };
-            // An opened sealed frame is folded as the clear frame of its inner type (P8 6.7); a
-            // sealed frame that is not opened is opaque and the fold goes on (P8-38).
-            let (kind, content, payload) = match &observed.sealed {
-                Some(SealedOutcome::Opened(inner)) => match inner.frame_type {
-                    // A sealed member index gives the fold nothing (P8 6.7), and an inner frame
-                    // that a rule of step 10 leaves unfolded is not folded.
-                    Some(kind) if inner.unfolded.is_none() => {
-                        (kind, inner.content.as_slice(), inner.payload.as_slice())
-                    }
-                    _ => continue,
-                },
-                _ => (frame.frame_type, frame.content, bytes),
+            let Some((kind, content, payload)) = folded_view(observed, frame, bytes) else {
+                continue;
             };
             let read = match kind {
                 1 => projector.read_terms(&mut dictionary, segment, content, payload, &mut rebuild),
