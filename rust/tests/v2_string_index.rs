@@ -612,5 +612,8 @@ fn zero_body_exclusion_names_the_plain_row() {
     );
     assert!(matches!(plan.decision, Decision::Exclude));
     assert!(plan.signer.is_some(), "the exclusion names its signer");
-    assert!(scan(unit_of(&wire, target.position), &literal).is_empty());
+    assert_eq!(
+        scan(unit_of(&wire, target.position), &literal),
+        Vec::<u64>::new()
+    );
 }
