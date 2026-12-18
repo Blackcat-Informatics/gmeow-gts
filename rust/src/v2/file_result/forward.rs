@@ -28,6 +28,9 @@ use crate::v2::{
 
 /// The codes of the findings `forward_reference` and `opaque_term` (P2, section 6.1).
 const FORWARD_REFERENCE: u64 = 22;
+/// The code of the finding `missing_dependency`, and its reason `state_unavailable` (P2).
+const MISSING_DEPENDENCY: u64 = 19;
+const STATE_UNAVAILABLE: u64 = 88;
 const OPAQUE_TERM: u64 = 25;
 /// The code of the frame type `bindings`.
 const BINDINGS: u64 = 6;
@@ -81,6 +84,64 @@ pub(super) struct Totals {
     missing: HashSet<Reference>,
     /// The values of the read: its total rebuilt length and the candidates of each pair.
     pub(super) values: Values,
+    /// The commits of the read and the run of the current segment (P3 7.2).
+    states: States,
+}
+
+/// The commits that name a state to the reader, and the run of the segment being read (P3 7.2).
+#[derive(Default)]
+struct States {
+    /// The effective identifiers of the commit frames read so far.
+    seen: HashSet<[u8; 32]>,
+    /// The effective identifiers of the commits that name a state.
+    names: HashSet<[u8; 32]>,
+    /// The run of the current segment is defined.
+    defined: bool,
+    /// Every ordinary frame of the run so far is linked or healed and folded or not content.
+    clean: bool,
+}
+
+impl Totals {
+    /// Begin the run of a segment: a segment without a lineage, or opened by a resync item, is its
+    /// own run, a segment whose lineage is checked continues the run of the previous segment, and
+    /// any other segment has no run (P3 7.2).
+    pub(super) fn begin_run(&mut self, alone: bool, continues: bool) {
+        if alone {
+            self.states.defined = true;
+            self.states.clean = true;
+        } else {
+            self.states.defined = self.states.defined && continues;
+        }
+    }
+
+    /// End the run for a segment whose opener is not readable.
+    pub(super) fn no_run(&mut self) {
+        self.states.defined = false;
+    }
+
+    /// Take in the frame `frame` with its fold state `fold` after it is judged. A commit that is
+    /// valid, whose own fold is `not_content`, whose run is defined, whose run holds no frame that
+    /// is broken or not folded, and whose fold has no unreadable term beside a refused rebuild,
+    /// names a state (P3 7.2).
+    pub(super) fn run_frame(&mut self, frame: &WireFrame<'_>, fold: &FoldState, valid: bool) {
+        if frame.transparent {
+            return;
+        }
+        let clean = frame.link.state != LinkState::Broken
+            && matches!(fold, FoldState::Folded | FoldState::NotContent);
+        if let (Some(14), Some(identifier)) = (frame.frame_type, frame.link.effective_identifier) {
+            self.states.seen.insert(identifier);
+            if valid
+                && clean
+                && self.states.defined
+                && self.states.clean
+                && !(self.held && self.values.refused)
+            {
+                self.states.names.insert(identifier);
+            }
+        }
+        self.states.clean &= clean;
+    }
 }
 
 #[derive(Default)]
@@ -524,10 +585,29 @@ impl Context {
             return Ok(FoldState::Opaque(2));
         }
         let (ordinal, findings) = place.records;
-        if kind == BINDINGS && findings.state_undecided {
-            return Err(ResultError::Unsupported(
-                "a state referent that a commit of the file names",
-            ));
+        // A `state` referent resolves when a commit of that identifier names a state, and is
+        // `missing_dependency` with `state_unavailable` when none does (P3-41; P3 7.2). A commit
+        // that stands later in the file is not yet judged.
+        let mut unavailable = false;
+        for identifier in findings
+            .states
+            .get(&(ordinal, frame.position))
+            .into_iter()
+            .flatten()
+        {
+            if !self.totals.states.seen.contains(identifier) {
+                return Err(ResultError::Unsupported(
+                    "a state referent of a commit that stands later in the file",
+                ));
+            }
+            unavailable |= !self.totals.states.names.contains(identifier);
+        }
+        if unavailable {
+            let finding =
+                SealedFinding::with_reason(frame.position, MISSING_DEPENDENCY, STATE_UNAVAILABLE);
+            records
+                .findings
+                .push((17, positioned_finding(&finding, item)?));
         }
         let found = findings.frames.get(&(ordinal, frame.position));
         for &(code, reason) in found.into_iter().flatten() {

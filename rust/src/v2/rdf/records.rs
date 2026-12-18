@@ -45,9 +45,10 @@ pub(crate) struct RecordFindings {
     /// By segment ordinal and frame position: the number of `conflicting_declaration` findings,
     /// one for each declaration of the frame whose length is not the smallest of its name.
     pub(crate) conflicts: BTreeMap<(usize, usize), usize>,
-    /// A `state` referent that a commit of the file names: this reader does not resolve graph
-    /// states (P3 7.2), so it does not decide whether the referent is missing.
-    pub(crate) state_undecided: bool,
+    /// By segment ordinal and frame position: the `state` referents that a commit of the file
+    /// has. Whether the referent resolves depends on whether that commit names a state to the
+    /// reader (P3 7.2), which the frame results decide.
+    pub(crate) states: BTreeMap<(usize, usize), BTreeSet<[u8; 32]>>,
 }
 
 /// The findings of one frame: each code with its reason.
@@ -364,7 +365,7 @@ impl Projector {
                         );
                     }
                     if referents.insert(referent) {
-                        if let Some(reason) = self.unresolved(referent) {
+                        if let Some(reason) = self.unresolved(referent, segment, position) {
                             self.projection.records.finding(
                                 segment,
                                 position,
@@ -416,9 +417,9 @@ impl Projector {
     }
 
     /// The reason of `missing_dependency` for a referent that does not resolve in the file, or
-    /// `None` when it resolves (P3-41). A `state` referent that a commit of the file names is not
-    /// decided by this reader.
-    fn unresolved(&mut self, referent: Referent) -> Option<u64> {
+    /// `None` when it resolves (P3-41). A `state` referent that a commit of the file has is kept
+    /// for the frame results, which decide whether the commit names a state.
+    fn unresolved(&mut self, referent: Referent, segment: usize, position: usize) -> Option<u64> {
         let records = &mut self.projection.records;
         match referent {
             Referent::Blob(algorithm, digest) => {
@@ -427,7 +428,12 @@ impl Projector {
             Referent::Frame(identifier) => (!records.frames.contains(&identifier)).then_some(28),
             Referent::State(identifier) => {
                 if records.commits.contains(&identifier) {
-                    records.findings.state_undecided = true;
+                    records
+                        .findings
+                        .states
+                        .entry((segment, position))
+                        .or_default()
+                        .insert(identifier);
                     None
                 } else {
                     Some(29)

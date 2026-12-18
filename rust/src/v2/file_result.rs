@@ -1091,6 +1091,18 @@ fn frame(
             judged_payload(frame)?,
         ),
     };
+    let valid = segment
+        .commits
+        .as_ref()
+        .ok()
+        .and_then(|report| {
+            report
+                .checks
+                .iter()
+                .find(|check| check.position == frame.position)
+        })
+        .is_some_and(|check| check.valid);
+    context.totals.run_frame(frame, &fold, valid);
     writer.array(11)?;
     writer.uint(count(frame.position)?);
     writer.uint(count(item.offset)?);
@@ -1463,6 +1475,7 @@ fn segment(
     let claim = file.claim;
     let (Some(header), Some(identifier)) = (framing::header(segment), segment.opener.state().1)
     else {
+        file.totals.no_run();
         return unjudged_segment(writer, file, ordinal, previous, segment);
     };
     let mut segment_findings = Vec::new();
@@ -1506,6 +1519,10 @@ fn segment(
     let mut encoded = Writer::default();
     let mut context = forward::Context::default();
     context.totals = std::mem::take(&mut file.totals);
+    context.totals.begin_run(
+        header.lineage.is_none() || matches!(segment.opener, Opener::Resync(_)),
+        previous.is_some_and(|previous| previous.opener.state().1.is_some()),
+    );
     let place = Place {
         tail: commits.uncommitted_tail,
         records: (ordinal, file.records),

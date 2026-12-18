@@ -100,7 +100,7 @@ pub(super) struct Values {
     pub(super) limit: u64,
     charged: u64,
     /// A declaration of the read was refused: every later one is (P4-57).
-    refused: bool,
+    pub(super) refused: bool,
     pairs: HashMap<Reference, Pair>,
 }
 
