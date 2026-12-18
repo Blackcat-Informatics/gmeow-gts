@@ -46,6 +46,22 @@ impl SourceRow {
         }
     }
 
+    /// The key of the row under the order of P3 11.2, comparing term ids: the graph first, the
+    /// default graph before the named graphs.
+    pub(in crate::v2) fn key(&self) -> Vec<u64> {
+        let mut key = match self.graph {
+            None => vec![0, 0],
+            Some(graph) => vec![1, graph],
+        };
+        match self.kind {
+            RowKind::Quad => key.extend([self.b, self.c, self.a]),
+            RowKind::ReifierBinding => key.extend([self.a, self.b]),
+            RowKind::Annotation => key.extend([self.a, self.b, self.c]),
+            RowKind::EmptyGraph => key.push(self.a),
+        }
+        key
+    }
+
     /// The ids that the row names, for the test of a term by reference.
     pub(in crate::v2) fn ids(&self) -> Vec<u64> {
         let mut ids = vec![self.a];

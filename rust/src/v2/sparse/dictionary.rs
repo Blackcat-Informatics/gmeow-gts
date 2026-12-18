@@ -215,7 +215,7 @@ impl Dictionary {
                     alike(&mut key, part);
                 }
             }
-            WireTerm::Inline(lexical, datatype) => {
+            WireTerm::Inline(lexical, datatype, _) => {
                 prefixed(&mut key, lexical.as_bytes());
                 prefixed(&mut key, datatype.as_bytes());
             }
@@ -255,7 +255,7 @@ impl Dictionary {
                 }
                 Some(Term::Triple(resolved))
             }
-            WireTerm::Inline(lexical, datatype) => {
+            WireTerm::Inline(lexical, datatype, _) => {
                 Some(Term::Typed(lexical.to_string(), (*datatype).to_owned()))
             }
             WireTerm::ValueRef(digest, length) => {

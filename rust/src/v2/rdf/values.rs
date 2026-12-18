@@ -37,6 +37,22 @@ pub(super) fn append_hex(lexical: &mut String, bytes: &[u8]) {
     }
 }
 
+/// The typed value of a `literal_value` term as the order of P3 11.1 compares it: the kind by its
+/// code in `value_kind`, then the value within the kind.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(in crate::v2) enum ValueKey {
+    /// A `bool`: `false` before `true`.
+    Boolean(bool),
+    /// A `uint`.
+    Uint(u64),
+    /// An `int`.
+    Int(i128),
+    /// A `time`: the seconds, then the nanoseconds.
+    Time(i64, u32),
+    /// `octets`, bytewise.
+    Octets(Vec<u8>),
+}
+
 pub(super) struct InlineValues<'a> {
     bytes: &'a [u8],
     start: usize,
@@ -63,7 +79,7 @@ impl<'a> InlineValues<'a> {
 
     pub(super) fn project(
         self,
-    ) -> impl Iterator<Item = Result<(Arc<str>, &'static str), HeaderError>> + 'a {
+    ) -> impl Iterator<Item = Result<(Arc<str>, &'static str, ValueKey), HeaderError>> + 'a {
         let mut cursor = Decoder::new(self.bytes, self.start);
         (0..self.count).map(move |_| {
             let error = cursor.error(OutOfRange);
@@ -123,12 +139,23 @@ impl<'a> InlineValue<'a> {
         clippy::map_err_ignore,
         reason = "HeaderError is Copy and carries only a reason and offset; the time format error detail has no field to occupy"
     )]
-    fn literal(self, error: HeaderError) -> Result<(Arc<str>, &'static str), HeaderError> {
-        let (lexical, datatype) = match self {
-            Self::Boolean(value) => (Arc::from(if value { "true" } else { "false" }), BOOLEAN),
-            Self::Uint(value) => (Arc::from(value.to_string()), UINT),
-            Self::Int(value) => (Arc::from(value.to_string()), INT),
-            Self::Time(value) => (Arc::from(value.format(&Rfc3339).map_err(|_| error)?), TIME),
+    fn literal(
+        self,
+        error: HeaderError,
+    ) -> Result<(Arc<str>, &'static str, ValueKey), HeaderError> {
+        let (lexical, datatype, key) = match self {
+            Self::Boolean(value) => (
+                Arc::from(if value { "true" } else { "false" }),
+                BOOLEAN,
+                ValueKey::Boolean(value),
+            ),
+            Self::Uint(value) => (Arc::from(value.to_string()), UINT, ValueKey::Uint(value)),
+            Self::Int(value) => (Arc::from(value.to_string()), INT, ValueKey::Int(value)),
+            Self::Time(value) => (
+                Arc::from(value.format(&Rfc3339).map_err(|_| error)?),
+                TIME,
+                ValueKey::Time(value.unix_timestamp(), value.nanosecond()),
+            ),
             Self::Octets(value) => {
                 let capacity = value
                     .len()
@@ -137,9 +164,9 @@ impl<'a> InlineValue<'a> {
                     .ok_or(error)?;
                 let mut lexical = String::with_capacity(capacity);
                 append_hex(&mut lexical, value);
-                (Arc::from(lexical), OCTETS)
+                (Arc::from(lexical), OCTETS, ValueKey::Octets(value.to_vec()))
             }
         };
-        Ok((lexical, datatype))
+        Ok((lexical, datatype, key))
     }
 }

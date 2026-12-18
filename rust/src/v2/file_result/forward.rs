@@ -38,6 +38,7 @@ pub(super) struct Context {
     /// A row of the segment names an unreadable id, so the fold of the segment holds it.
     pub(super) held: bool,
     pub(super) totals: Totals,
+    order: super::order::Order,
 }
 
 #[derive(Default)]
@@ -299,6 +300,17 @@ impl Context {
         }
         self.totals.formed = formed;
         Ok(None)
+    }
+
+    /// The check of a declared `canonical` order of a `terms` or row frame (P3 2.9 and 3.4).
+    pub(super) fn check_order(
+        &mut self,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        fold: &FoldState,
+        records: &mut Records,
+    ) -> Result<(), ResultError> {
+        self.order.frame(frame, item, fold, &mut records.findings)
     }
 
     /// The hold of a row frame whose rows name an id that a refused `terms` frame reserves (P3

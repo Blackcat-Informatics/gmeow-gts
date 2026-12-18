@@ -12,6 +12,7 @@ mod values;
 pub(super) use rows::{delta_column, expand_runs, run_values};
 pub(super) use terms::{decode_terms, LiteralShape, TermsFault, WireTerm};
 pub(crate) use values::value_kind;
+pub(super) use values::ValueKey;
 
 pub use nquads::NQuadsExportError;
 

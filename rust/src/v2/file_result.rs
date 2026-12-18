@@ -13,6 +13,7 @@
 mod forward;
 mod framing;
 mod index;
+mod order;
 
 use std::fmt;
 
@@ -689,6 +690,7 @@ fn frame(
             if matches!(frame.frame_type, Some(2..=5)) && matches!(fold, FoldState::Folded) {
                 context.hold_rows(frame, item, &mut records)?;
             }
+            context.check_order(frame, item, &fold, &mut records)?;
             (fold, payload_state(frame)?)
         }
         ReadAccess::Forward => {

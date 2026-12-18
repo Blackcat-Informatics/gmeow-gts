@@ -9,7 +9,7 @@ use std::{
 
 use super::{
     rebuild::Rebuild,
-    values::{InlineValues, OCTETS},
+    values::{InlineValues, ValueKey, OCTETS},
     ValueIssue,
 };
 use super::{Direction, FrameIssue, Projector, Term};
@@ -544,7 +544,7 @@ impl Projector {
                 }
                 Block::Inline(values) => {
                     for value in values.project() {
-                        let (lexical, datatype) = value?;
+                        let (lexical, datatype, _) = value?;
                         let datatype = self.intern(Term::Iri(Arc::from(datatype)));
                         let rdf = self.intern(Term::Literal { lexical, datatype });
                         self.projection.value_terms.insert(rdf);
@@ -671,7 +671,7 @@ pub(in crate::v2) enum WireTerm {
     /// A `triple` term over three term ids.
     Triple([u64; 3]),
     /// A `literal_value` term: its lexical form and its datatype.
-    Inline(Arc<str>, &'static str),
+    Inline(Arc<str>, &'static str, ValueKey),
     /// A `literal_ref` term: the digest and the length of its value, and its form.
     LiteralRef([u8; 32], u64, LiteralShape),
     /// A `literal_value_ref` term: the digest and the length of its value.
@@ -825,8 +825,8 @@ fn wire_block(
         }
         Block::Inline(values) => {
             for value in values.project() {
-                let (lexical, datatype) = value?;
-                terms.push(WireTerm::Inline(lexical, datatype));
+                let (lexical, datatype, key) = value?;
+                terms.push(WireTerm::Inline(lexical, datatype, key));
             }
         }
         Block::Reference(columns) => {
