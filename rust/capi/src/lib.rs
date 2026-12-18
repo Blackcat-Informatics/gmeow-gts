@@ -30,7 +30,11 @@ use gmeow_gts::rdf_codecs::{
     to_turtle,
 };
 use gmeow_gts::reader::read;
-use gmeow_gts::v2::reader::{read_wire, Opener, ReadStop, WireRead};
+use gmeow_gts::v2::file_result::{encode_read_result, Claim, ResultCapacity};
+use gmeow_gts::v2::reader::{
+    read_wire, read_wire_with_inputs, Opener, ReadAccess, ReadInputError, ReadStop, WireRead,
+};
+use gmeow_gts::v2::signature::KeyInputs;
 use gmeow_gts::v2::ReadCapacity;
 use gmeow_gts::verify::{verify_file, VerificationResult};
 use gmeow_gts::wire::hex;
@@ -109,6 +113,15 @@ impl ApiError {
         Self {
             status: STATUS_PARSE,
             code: "parse-error",
+            message: message.into(),
+        }
+    }
+
+    /// An input that the reader does not decide, such as a read that stopped before its end.
+    fn refused(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: STATUS_DIAGNOSTIC,
+            code,
             message: message.into(),
         }
     }
@@ -839,6 +852,145 @@ pub unsafe extern "C" fn gts_v2_read_json(
         require_out(out)?;
         let wire = read_wire(input_slice(data, len)?, ReadCapacity::default());
         write_buffer(out, json_bytes(&v2_read_json(&wire))?)
+    })
+}
+
+#[no_mangle]
+/// Read GTS v2 bytes under a read declaration and return the P7 `read_result` as deterministic CBOR.
+///
+/// `declaration` is a UTF-8 JSON object with the integer fields `readers`, `registry_version`,
+/// `cryptographic_units`, `rebuilt_bytes_per_read` and `formed_bytes_per_read`, the array
+/// `profiles` of `[profile, checks]` pairs, and the object `capacity`. The `capacity` object
+/// holds `access` (`whole` or `forward`) and the integer limits `stored_bytes_per_frame`,
+/// `decoded_bytes_per_frame`, `decoded_bytes_per_read`, `items_per_read`, `labelling_units`,
+/// `labelled_lines` and `labelled_bytes_per_read`. The read takes no key inputs.
+///
+/// # Safety
+///
+/// `data` must point to `len` readable bytes unless `len` is zero. `declaration` must be a
+/// NUL-terminated string. `out` must be writable. `error` may be null or a writable error-handle
+/// slot. Input pointers are read only during the call.
+/// On success `out` owns a buffer that the caller releases with `gts_buffer_free`.
+/// On failure a non-null `error` receives a handle that `gts_error_free` releases.
+pub unsafe extern "C" fn gts_v2_read_result(
+    data: *const u8,
+    len: usize,
+    declaration: *const c_char,
+    out: *mut GtsBuffer,
+    error: *mut *mut GtsError,
+) -> c_int {
+    ffi_entry(error, || {
+        require_out(out)?;
+        let input = input_slice(data, len)?;
+        let declaration = input_cstr(declaration, "declaration")?;
+        write_buffer(out, v2_read_result(input, declaration)?)
+    })
+}
+
+/// The `read_result` of `input` under the declaration `text`, with no key inputs.
+fn v2_read_result(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|err| ApiError::invalid_argument(format!("declaration is not JSON: {err}")))?;
+    let declared = ReadDeclaration::parse(&value)?;
+    let keys = KeyInputs::default();
+    let read = read_wire_with_inputs(
+        input,
+        declared.capacity,
+        &keys,
+        declared.cryptographic_units,
+        None,
+    )
+    .map_err(|err| match err {
+        ReadInputError::Stopped(_) => {
+            ApiError::refused("read-stopped", "the read stopped before its end")
+        }
+        other => ApiError::invalid_argument(other.to_string()),
+    })?;
+    let capacity = ResultCapacity {
+        read: declared.capacity,
+        cryptographic_units: declared.cryptographic_units,
+        rebuilt_bytes_per_read: declared.rebuilt_bytes_per_read,
+        formed_bytes_per_read: declared.formed_bytes_per_read,
+    };
+    encode_read_result(&read, &declared.claim, &capacity, &keys)
+        .map_err(|err| ApiError::refused("unsupported-read", err.to_string()))
+}
+
+/// The read declaration of `gts_v2_read_result`: the claim the reader states and the limits of
+/// the read.
+struct ReadDeclaration {
+    claim: Claim,
+    capacity: ReadCapacity,
+    cryptographic_units: u64,
+    rebuilt_bytes_per_read: u64,
+    formed_bytes_per_read: u64,
+}
+
+impl ReadDeclaration {
+    fn parse(value: &serde_json::Value) -> Result<Self, ApiError> {
+        let profiles = value
+            .get("profiles")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| ApiError::invalid_argument("profiles must be an array"))?
+            .iter()
+            .map(|pair| match pair.as_array().map(Vec::as_slice) {
+                Some([profile, checks]) => {
+                    Ok((json_u64(profile, "profile")?, json_u64(checks, "checks")?))
+                }
+                _ => Err(ApiError::invalid_argument(
+                    "each profile is a [profile, checks] pair",
+                )),
+            })
+            .collect::<Result<Vec<(u64, u64)>, ApiError>>()?;
+        let capacity = value
+            .get("capacity")
+            .ok_or_else(|| ApiError::invalid_argument("capacity is required"))?;
+        let access = match capacity.get("access").and_then(serde_json::Value::as_str) {
+            Some("whole") => ReadAccess::Whole,
+            Some("forward") => ReadAccess::Forward,
+            _ => {
+                return Err(ApiError::invalid_argument(
+                    "capacity.access must be whole or forward",
+                ))
+            }
+        };
+        let registry_version = declared_u64(value, "registry_version")?;
+        Ok(Self {
+            claim: Claim {
+                readers: declared_u64(value, "readers")?,
+                registry_version,
+                profiles,
+            },
+            capacity: ReadCapacity {
+                stored_bytes_per_frame: declared_u64(capacity, "stored_bytes_per_frame")?,
+                decoded_bytes_per_frame: declared_u64(capacity, "decoded_bytes_per_frame")?,
+                decoded_bytes_per_read: declared_u64(capacity, "decoded_bytes_per_read")?,
+                items_per_read: declared_u64(capacity, "items_per_read")?,
+                registry_version,
+                access,
+                labelling_units: declared_u64(capacity, "labelling_units")?,
+                labelled_lines: declared_u64(capacity, "labelled_lines")?,
+                labelled_bytes_per_read: declared_u64(capacity, "labelled_bytes_per_read")?,
+            },
+            cryptographic_units: declared_u64(value, "cryptographic_units")?,
+            rebuilt_bytes_per_read: declared_u64(value, "rebuilt_bytes_per_read")?,
+            formed_bytes_per_read: declared_u64(value, "formed_bytes_per_read")?,
+        })
+    }
+}
+
+/// A non-negative integer field of a declaration object.
+fn declared_u64(object: &serde_json::Value, field: &str) -> Result<u64, ApiError> {
+    object.get(field).map_or_else(
+        || Err(ApiError::invalid_argument(format!("{field} is required"))),
+        |value| json_u64(value, field),
+    )
+}
+
+/// A non-negative integer value, named by `field` in the error.
+fn json_u64(value: &serde_json::Value, field: &str) -> Result<u64, ApiError> {
+    value.as_u64().ok_or_else(|| {
+        ApiError::invalid_argument(format!("{field} must be a non-negative integer"))
     })
 }
 
