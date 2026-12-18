@@ -11,6 +11,7 @@ mod values;
 
 pub(super) use rows::{delta_column, expand_runs, run_values};
 pub(super) use terms::{decode_terms, LiteralShape, TermsFault, WireTerm};
+pub(crate) use values::value_kind;
 
 pub use nquads::NQuadsExportError;
 
@@ -163,6 +164,11 @@ impl RdfProjection {
     /// The rows of the projected row frames, in frame order, with their multiplicities.
     pub(crate) fn fold_rows(&self) -> &[FoldRow] {
         &self.fold_rows
+    }
+
+    /// The literal terms of the projection that typed values and value references resolve to.
+    pub(crate) fn value_terms(&self) -> &BTreeSet<usize> {
+        &self.value_terms
     }
 
     /// The counts of the folded frames that the size rule charges.

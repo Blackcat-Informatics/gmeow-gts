@@ -7,7 +7,7 @@
 use crate::v2::{
     budget::{LabellingStage, WorkBudget},
     labelling::{Input, Line},
-    rdf::RdfProjection,
+    rdf::{value_kind, RdfProjection, Term},
 };
 
 use super::{
@@ -44,7 +44,8 @@ impl FoldBudget {
     /// nothing. A labelled fold debits its labelling at `stage`.
     ///
     /// The folded size counts the rows of the folded frames, the value-backed references of the
-    /// terms and the nested triple terms of the segments. The labelled set has no record lines yet.
+    /// terms and the nested triple terms of the segments. The record lines of the labelled set are
+    /// those of its values and of its nested terms.
     ///
     /// # Errors
     ///
@@ -70,13 +71,17 @@ impl FoldBudget {
         let terms = projection.terms();
         let lines = LineSet::new(projection.fold_rows());
         let parts = lines.parts();
+        let values = value_pairs(projection)?;
         let mut measure = Measure::default();
         for (_, references) in &parts {
             for &reference in references {
                 measure.reach(terms, reference)?;
             }
         }
-        let weight = line_weight(&measure, &parts)?;
+        for &(term, _) in &values {
+            measure.reach(terms, term)?;
+        }
+        let weight = line_weight(&measure, &parts, &values)?;
         if self.used_weight.saturating_add(weight) > u128::from(self.labelled_bytes_per_read) {
             self.weight_refused = true;
             return Ok(FoldOutcome::Refused(FoldRefusal::Weight));
@@ -92,7 +97,7 @@ impl FoldBudget {
         if lines.width_refused {
             return Ok(FoldOutcome::Refused(FoldRefusal::Width));
         }
-        let input_lines = input_lines(&lines, &lowered)?;
+        let input_lines = input_lines(&lines, &values, &lowered)?;
         let input = Input::new(pool, &input_lines);
         Ok(match label_input(input, work, stage)? {
             Ok(labelling) => FoldOutcome::Labelled(Box::new(labelling)),
@@ -112,8 +117,13 @@ impl From<LowerFailure> for FoldFailure {
 }
 
 /// The weight of a fold's lines (P3 6.4): each line's header and the weight of each of its terms,
-/// with the fixed term-node weight of each nested triple term.
-fn line_weight(measure: &Measure, parts: &[(u128, Vec<usize>)]) -> Result<u128, LowerFailure> {
+/// the header and literal of each value record, with the fixed term-node weight of each nested
+/// triple term.
+fn line_weight(
+    measure: &Measure,
+    parts: &[(u128, Vec<usize>)],
+    values: &[(usize, u8)],
+) -> Result<u128, LowerFailure> {
     let mut weight = 0_u128;
     for (header, references) in parts {
         weight = weight.saturating_add(*header);
@@ -121,13 +131,49 @@ fn line_weight(measure: &Measure, parts: &[(u128, Vec<usize>)]) -> Result<u128, 
             weight = weight.saturating_add(measure.weight(reference)?);
         }
     }
+    for &(term, _) in values {
+        // The record line's tag, payload length and term count, its payload, and the term.
+        let header = 17 + VALUE_PAYLOAD_LENGTH;
+        weight = weight
+            .saturating_add(header)
+            .saturating_add(measure.weight(term)?);
+    }
     Ok(weight.saturating_add(measure.nested_weight()?))
 }
 
+/// The length of the payload of every value record: `[4, [kind, [1]]]` in deterministic CBOR.
+const VALUE_PAYLOAD_LENGTH: u128 = 6;
+
+/// The pairs of values of a fold (P3 5.1): each literal that a typed value or a value reference
+/// resolves to, with the `value_kind` that its datatype fixes (P3 1.5).
+fn value_pairs(projection: &RdfProjection) -> Result<Vec<(usize, u8)>, LowerFailure> {
+    let terms = projection.terms();
+    projection
+        .value_terms()
+        .iter()
+        .map(|&term| {
+            let Some(Term::Literal { datatype, .. }) = terms.get(term) else {
+                return Err(LowerFailure::Invariant("a value's term is a typed literal"));
+            };
+            let Some(Term::Iri(datatype)) = terms.get(*datatype) else {
+                return Err(LowerFailure::Invariant(
+                    "a literal's datatype is an IRI term",
+                ));
+            };
+            value_kind(datatype)
+                .map(|kind| (term, kind))
+                .ok_or(LowerFailure::Invariant(
+                    "a value's datatype is a value kind",
+                ))
+        })
+        .collect()
+}
+
 /// The L1 lines of a fold: its rows, then its annotations and empty graphs, then the record line of
-/// each nested triple term (P3 6.4).
+/// each value and of each nested triple term (P3 6.4).
 fn input_lines(
     lines: &LineSet,
+    values: &[(usize, u8)],
     lowered: &super::terms::Lowered,
 ) -> Result<Vec<Line>, LowerFailure> {
     let mut out = Vec::new();
@@ -173,6 +219,12 @@ fn input_lines(
     for &graph in &lines.empty {
         out.push(Line::EmptyGraph {
             graph: lowered.id(graph)?,
+        });
+    }
+    for &(term, kind) in values {
+        out.push(Line::Record {
+            payload: vec![0x82, 0x04, 0x82, kind, 0x81, 0x01],
+            terms: vec![lowered.id(term)?],
         });
     }
     for (payload, terms) in lowered.records() {

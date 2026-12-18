@@ -16,6 +16,19 @@ const INT: &str = "http://www.w3.org/2001/XMLSchema#integer";
 const TIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
 pub(super) const OCTETS: &str = "http://www.w3.org/2001/XMLSchema#hexBinary";
 
+/// The `value_kind` of a typed value (P3 1.5) whose literal has the datatype `datatype`, or `None`
+/// for a datatype that no typed value has.
+pub(crate) fn value_kind(datatype: &str) -> Option<u8> {
+    match datatype {
+        BOOLEAN => Some(1),
+        UINT => Some(2),
+        INT => Some(3),
+        TIME => Some(4),
+        OCTETS => Some(5),
+        _ => None,
+    }
+}
+
 pub(super) fn append_hex(lexical: &mut String, bytes: &[u8]) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     for &octet in bytes {
