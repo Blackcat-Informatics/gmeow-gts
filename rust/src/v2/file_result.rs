@@ -325,7 +325,9 @@ fn lineage_findings(
     let Some(previous) = previous else {
         return match header.lineage {
             None => Ok(Vec::new()),
-            Some(_) => Err(ResultError::Unsupported("a lineage in the first segment")),
+            // A lineage that stands in the first segment has no previous segment to follow and
+            // is `lineage_mismatch` with `ordinal` (P1-24; P2 6.1).
+            Some(_) => Ok(vec![bare_finding(LINEAGE_MISMATCH, Some(ORDINAL_REASON))?]),
         };
     };
     let Some(lineage) = header.lineage else {
@@ -430,14 +432,6 @@ enum FoldState {
 
 /// The opaque reasons that a `keys` or sealed frame gets (P2 and P8 3.6).
 const OPAQUE_DAMAGED: u64 = 1;
-/// The `damaged_frame` reason `decode_failed` (P2).
-const DECODE_FAILED_REASON: u64 = 16;
-/// The code of the finding `exceeds_capacity`, and its reasons `decoded_size`, `stored_size` and
-/// `total_decoded` (P2).
-const EXCEEDS_CAPACITY: u64 = 20;
-const DECODED_SIZE_REASON: u64 = 30;
-const STORED_SIZE_REASON: u64 = 31;
-const TOTAL_DECODED_REASON: u64 = 86;
 const OPAQUE_MALFORMED: u64 = 2;
 /// The opaque reason `unknown_frame_type` (P2).
 const OPAQUE_UNKNOWN_FRAME_TYPE: u64 = 3;
@@ -530,7 +524,7 @@ const UNCHECKED_UNKNOWN_CODEC: u64 = 1;
 fn payload_state(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultError> {
     let check = &frame.payload;
     match (&check.state, check.stored_matches) {
-        (PayloadState::Verified(_), None | Some(true)) => Ok(match frame.sealed {
+        (PayloadState::Verified(_), _) => Ok(match frame.sealed {
             Some(SealedOutcome::NotOpened(NotOpened::Damaged | NotOpened::MalformedPayload)) => {
                 (2, None)
             }
@@ -539,9 +533,6 @@ fn payload_state(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultErro
             }
             _ => (1, None),
         }),
-        (PayloadState::Verified(_), Some(false)) => {
-            Err(ResultError::Unsupported("a stored check that mismatches"))
-        }
         // The payload of a frame whose envelope is malformed is damaged; P7 1.2 gives that
         // state no finding beside the `malformed_value` of the frame. A payload that disagrees
         // with its digest is damaged, with `damaged_frame` at its frame (P7 7.3, `R7`).
@@ -717,48 +708,28 @@ fn payload_digest_damage(
 /// the read refuses (P1, the payload check; P7 1.3, FOLD, rule 1): `damaged_frame` with
 /// `decode_failed` and `opaque` with `damaged`, or `exceeds_capacity` with the size that the
 /// refused limit names and `opaque` with `exceeds_capacity`, at step 7. `None` for any other
-/// payload. A sealed frame and a stored check that mismatches are not decided here.
+/// payload. A sealed frame is not decided here. A stored check that mismatches reports at step 6.
 fn refused_payload(
     frame: &WireFrame<'_>,
     item: &WireItem,
     found: &mut Vec<(u8, Vec<u8>)>,
 ) -> Result<Option<FoldState>, ResultError> {
-    let (code, reason, total, fold) = match frame.payload.state {
-        PayloadState::Damaged(PayloadDamage::DecodeFailed) => {
-            (DAMAGED_FRAME, DECODE_FAILED_REASON, None, OPAQUE_DAMAGED)
-        }
-        PayloadState::Unchecked(PayloadRefusal::StoredSize(size)) => (
-            EXCEEDS_CAPACITY,
-            STORED_SIZE_REASON,
-            Some(size),
-            OPAQUE_EXCEEDS_CAPACITY,
-        ),
-        PayloadState::Unchecked(PayloadRefusal::DecodedSize(size)) => (
-            EXCEEDS_CAPACITY,
-            DECODED_SIZE_REASON,
-            Some(size),
-            OPAQUE_EXCEEDS_CAPACITY,
-        ),
-        PayloadState::Unchecked(PayloadRefusal::TotalDecoded(size)) => (
-            EXCEEDS_CAPACITY,
-            TOTAL_DECODED_REASON,
-            Some(size),
-            OPAQUE_EXCEEDS_CAPACITY,
-        ),
+    let fold = match frame.payload.state {
+        PayloadState::Damaged(PayloadDamage::DecodeFailed) => OPAQUE_DAMAGED,
+        PayloadState::Unchecked(
+            PayloadRefusal::StoredSize(_)
+            | PayloadRefusal::DecodedSize(_)
+            | PayloadRefusal::TotalDecoded(_),
+        ) => OPAQUE_EXCEEDS_CAPACITY,
         _ => return Ok(None),
     };
-    if frame.sealed.is_some() || frame.payload.stored_matches == Some(false) {
+    if frame.sealed.is_some() {
         return Err(ResultError::Unsupported(
-            "a refused or undecodable payload of a sealed frame or with a failed stored check",
+            "a refused or undecodable payload of a sealed frame",
         ));
     }
-    let finding = SealedFinding {
-        item: true,
-        reason: Some(reason),
-        count: total,
-        ..SealedFinding::at_position(frame.position, code)
-    };
-    found.push((7, positioned_finding(&finding, item)?));
+    // The stored check reports at step 6 and the refusal at step 7 (P7 3.2 `R6` and `R7`).
+    checked_payload(frame, item, found)?;
     Ok(Some(FoldState::Opaque(fold)))
 }
 
@@ -777,11 +748,7 @@ fn malformed_envelope(
     found: &mut Vec<(u8, Vec<u8>)>,
     context: &mut forward::Context,
 ) -> Result<FoldState, ResultError> {
-    if frame.link.state == LinkState::Healed
-        || frame.detached
-        || frame.transparent
-        || frame.unknown_type_stops_fold
-    {
+    if frame.link.state == LinkState::Healed || frame.detached || frame.unknown_type_stops_fold {
         return Err(ResultError::Unsupported("a frame that is not plain"));
     }
     // A type of the reader's version that the version of the segment does not hold is
@@ -904,6 +871,22 @@ fn later_parity(
     Ok(FoldState::Opaque(OPAQUE_UNKNOWN_FRAME_TYPE))
 }
 
+/// A verified payload whose stored check mismatches reports `stored_check_mismatch` at step 6 and
+/// is judged as any verified payload is (P1 5.3; P7 3.2 `R6`).
+fn stored_mismatch(
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    found: &mut Vec<(u8, Vec<u8>)>,
+) -> Result<(), ResultError> {
+    if frame.sealed.is_none()
+        && frame.payload.stored_matches == Some(false)
+        && matches!(frame.payload.state, PayloadState::Verified(_))
+    {
+        checked_payload(frame, item, found)?;
+    }
+    Ok(())
+}
+
 fn whole_frame(
     segment: &WireSegment<'_>,
     frame: &WireFrame<'_>,
@@ -986,6 +969,7 @@ fn whole_frame(
         }
         return Ok(FoldState::Opaque(OPAQUE_DAMAGED));
     }
+    stored_mismatch(frame, item, found)?;
     // A plain frame whose codec the reader does not hold is `opaque` with `unknown_codec` and
     // carries `unknown_enumeration_value` with the codec as its subject (P1 3.3; P7 1.3, FOLD).
     if let (PayloadState::Unchecked(PayloadRefusal::UnknownCodec), Ok(envelope)) =
