@@ -67,17 +67,30 @@ type StateKey struct {
 	Counters   StateCounters
 }
 
+// StatePredecessor holds the independently admitted pins of the immediately
+// preceding definition and its frozen manifest.
+type StatePredecessor struct{ Definition, Manifest FrozenPin }
+
 // StateAdmission independently identifies the immutable release, definition
 // and end offset. Limits includes the P4 and logical validation budget.
+// A definition after epoch zero needs Predecessor and takes its instance from
+// the chain of definitions. At epoch zero, Instance must equal the definition's.
 type StateAdmission struct {
 	Release, Instance                                 Digest
 	Definition                                        FrozenPin
 	PrefixLength                                      uint64
 	Key                                               *StateKey
 	Grant                                             *StateGrant
+	Predecessor                                       *StatePredecessor
 	Capacity                                          ReadCapacity
 	Limits                                            FrozenLimits
 	RecoveryBytes, WrittenBytes, ProtectionOperations uint64
+}
+
+// StateDecision is the generation, invocation and request of one intact decision.
+type StateDecision struct {
+	Generation          uint64
+	Invocation, Request Digest
 }
 
 // StateSelection identifies a locally recovered decision. Image is returned
@@ -89,6 +102,8 @@ type StateSelection struct {
 	PageGenerations                             []uint64
 	Invocation, Request, ImageDigest, Directory Digest
 	Image                                       []byte
+	// Decisions lists every intact decision, oldest first.
+	Decisions []StateDecision
 }
 
 // StateReport separates logical slot sizes from transfers to the locked file.
@@ -141,25 +156,31 @@ type stateOperation struct {
 	fields    []frozenColumn
 	ends      []uint64
 	initial   FrozenPin
-	key       *StateKey
-	opener    Digest
-	slots     [2][]stateSlot
-	snapshot  []byte
-	revision  uint64
-	random    io.Reader
+	// definition facts, read once by definition.
+	initialData       []byte
+	instance          Digest
+	epoch             uint64
+	schema, placement FrozenPin
+	key               *StateKey
+	opener            Digest
+	slots             [2][]stateSlot
+	snapshot          []byte
+	revision          uint64
+	random            io.Reader
 }
 
 var stateHeader = []byte{0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1}
 
 // State segments all have the same header and terminal commitment. Build
 // these comparison bytes once, without accessing a working file.
-var stateOpener, stateTerminal, stateHeaderErr = func() (Digest, []byte, error) {
+var stateOpener, stateTerminal, stateTerminalID, stateHeaderErr = func() (Digest, []byte, Digest, error) {
 	header := segmentWriterFromHeader(bytes.Clone(stateHeader), 0)
 	opener := header.Head()
-	if _, err := header.Commit(); err != nil {
-		return Digest{}, nil, fmt.Errorf("construct state terminal: %w", err)
+	id, err := header.Commit()
+	if err != nil {
+		return Digest{}, nil, Digest{}, fmt.Errorf("construct state terminal: %w", err)
 	}
-	return opener, header.Bytes()[len(stateHeader):], nil
+	return opener, header.Bytes()[len(stateHeader):], id, nil
 }()
 
 // RecoverState selects the greatest intact decision under a shared lock and
@@ -292,14 +313,19 @@ func (op *stateOperation) definition() error {
 	}
 	c.record(10)
 	c.check(c.text() == "gts2 state" && c.uint() == 1, WrongType)
-	if c.digest() != a.Instance {
-		return stateFailure("mismatch", nil)
+	op.instance = c.digest()
+	op.epoch = c.uint()
+	if a.Predecessor == nil {
+		if op.instance != a.Instance {
+			return stateFailure("mismatch", nil)
+		}
+		if op.epoch != 0 {
+			return stateFailure("unsupported", nil)
+		}
 	}
-	if c.uint() != 0 {
-		return stateFailure("unsupported", nil)
-	}
-	schema, sok := v.asset(c.pin(), true)
-	layout, lok := v.asset(c.pin(), true)
+	op.schema, op.placement = c.pin(), c.pin()
+	schema, sok := v.asset(op.schema, true)
+	layout, lok := v.asset(op.placement, true)
 	op.initial = c.pin()
 	image, iok := v.asset(op.initial, true)
 	if v.stop != nil {
@@ -328,10 +354,25 @@ func (op *stateOperation) definition() error {
 	protection := c.label(255)
 	var keyID Digest
 	hasKey := c.option(func() { keyID = c.digest() })
-	migration := c.option(c.skipRecord)
+	var migrationPin FrozenPin
+	migration := c.option(func() { migrationPin = c.pin() })
 	validProtection := protection == "clear" && !hasKey || protection == "private" && hasKey
-	if c.end() != "" || n == 0 || extent != op.initial.Length || migration || !validProtection {
+	if c.end() != "" || n == 0 || extent != op.initial.Length || !validProtection {
 		return stateFailure("invalid", nil)
+	}
+	if a.Predecessor == nil && migration {
+		return stateFailure("invalid", nil)
+	}
+	if a.Predecessor != nil {
+		if err := v.lineage(def.data, *a.Predecessor, op.bound); err != nil {
+			return err
+		}
+		if !migration {
+			return stateFailure("migration", nil)
+		}
+		if err := v.migration(migrationPin, op.initial, *a.Predecessor, op.bound); err != nil {
+			return err
+		}
 	}
 	if hasKey {
 		if a.Key == nil || a.Key.ID != keyID {
@@ -350,6 +391,7 @@ func (op *stateOperation) definition() error {
 		return stateFailure(status, nil)
 	}
 	op.fields = fields
+	op.initialData = image.data
 	if !v.validImage(image.data, fields, op.ends) {
 		if v.stop != nil {
 			return v.stop
@@ -456,6 +498,61 @@ func (op *stateOperation) walk() error {
 	}
 	if at != len(op.snapshot) {
 		return stateFailure("invalid", nil)
+	}
+	return nil
+}
+
+// bound returns a release asset by its pin, without charging a reference.
+func (op *stateOperation) bound(pin FrozenPin) ([]byte, bool) {
+	a, ok := op.view.assets[pin]
+	return a.data, ok && a.release
+}
+
+// definitionHead reads the instance and epoch of a definition record.
+func (v *frozenView) definitionHead(data []byte) (Digest, uint64, bool) {
+	c := v.cursor(data)
+	c.record(10)
+	c.check(c.text() == "gts2 state" && c.uint() == 1, WrongType)
+	instance := c.digest()
+	epoch := c.uint()
+	return instance, epoch, c.reason == "" && v.stop == nil
+}
+
+// lineage requires the definition to hold the instance of its admitted
+// predecessor at exactly the next epoch (P12-22). It checks the immediate
+// predecessor only. A malformed definition is invalid; any other mismatch,
+// including epoch zero and an unbound predecessor, is a continuation failure.
+func (v *frozenView) lineage(definition []byte, p StatePredecessor, bound func(FrozenPin) ([]byte, bool)) error {
+	instance, epoch, ok := v.definitionHead(definition)
+	if v.stop != nil {
+		return v.stop
+	}
+	if !ok {
+		return stateFailure("invalid", nil)
+	}
+	if epoch == 0 {
+		return stateFailure("continuation", nil)
+	}
+	previous, found := bound(p.Definition)
+	if !found {
+		return stateFailure("continuation", nil)
+	}
+	before, prior, ok := v.definitionHead(previous)
+	if v.stop != nil {
+		return v.stop
+	}
+	if !ok || before != instance || prior+1 != epoch {
+		return stateFailure("continuation", nil)
+	}
+	return nil
+}
+
+// migration requires the record at pin to bind the predecessor's definition
+// and manifest and the new initial image, in that order.
+func (v *frozenView) migration(pin, initial FrozenPin, p StatePredecessor, bound func(FrozenPin) ([]byte, bool)) error {
+	record, found := bound(pin)
+	if !found || !bytes.Equal(record, encArray(p.Definition.encoding(), p.Manifest.encoding(), initial.encoding())) {
+		return stateFailure("migration", nil)
 	}
 	return nil
 }
