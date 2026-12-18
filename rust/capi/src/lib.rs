@@ -30,6 +30,8 @@ use gmeow_gts::rdf_codecs::{
     to_turtle,
 };
 use gmeow_gts::reader::read;
+use gmeow_gts::v2::reader::{read_wire, Opener, ReadStop, WireRead};
+use gmeow_gts::v2::ReadCapacity;
 use gmeow_gts::verify::{verify_file, VerificationResult};
 use gmeow_gts::wire::hex;
 use gmeow_gts::yamlld::to_json_ld_string;
@@ -818,6 +820,64 @@ pub unsafe extern "C" fn gts_read_json(
 }
 
 #[no_mangle]
+/// Read GTS v2 bytes and return the `gts-capi-read-v2` observation report.
+///
+/// # Safety
+///
+/// `data` must point to `len` readable bytes unless `len` is zero. `out` must
+/// be writable. `error` may be null or a writable error-handle slot.
+/// Input pointers are read only during the call.
+/// On success `out` owns a buffer that the caller releases with `gts_buffer_free`.
+/// On failure a non-null `error` receives a handle that `gts_error_free` releases.
+pub unsafe extern "C" fn gts_v2_read_json(
+    data: *const u8,
+    len: usize,
+    out: *mut GtsBuffer,
+    error: *mut *mut GtsError,
+) -> c_int {
+    ffi_entry(error, || {
+        require_out(out)?;
+        let wire = read_wire(input_slice(data, len)?, ReadCapacity::default());
+        write_buffer(out, json_bytes(&v2_read_json(&wire))?)
+    })
+}
+
+/// The `gts-capi-read-v2` report: the input length, one entry per segment and the stop.
+fn v2_read_json(wire: &WireRead<'_>) -> serde_json::Value {
+    let segments: Vec<serde_json::Value> = wire
+        .segments
+        .iter()
+        .map(|segment| {
+            let opener = match &segment.opener {
+                Opener::Header(Ok(_)) => "header",
+                Opener::Header(Err(_)) => "header-unreadable",
+                Opener::Resync(Ok(_)) => "resync",
+                Opener::Resync(Err(_)) => "resync-unreadable",
+            };
+            json!({
+                "opener": opener,
+                "scanned": segment.scanned,
+                "frames": segment.frames.len(),
+                "head": segment.head.map(|head| hex(&head)),
+                "framing_failure": segment.framing_failure.is_some(),
+            })
+        })
+        .collect();
+    let stop = wire.stop.as_ref().map(|stop| match stop {
+        ReadStop::Work(_) => "work",
+        ReadStop::Framing(_) => "framing",
+        ReadStop::ItemLimit { .. } => "item-limit",
+        ReadStop::NestingDepth { .. } => "nesting-depth",
+    });
+    json!({
+        "schema": "gts-capi-read-v2",
+        "input_length": wire.input_length,
+        "segments": segments,
+        "stop": stop,
+    })
+}
+
+#[no_mangle]
 /// Verify GTS bytes and return a stable JSON report.
 ///
 /// # Safety
@@ -1128,6 +1188,23 @@ mod tests {
         assert_eq!(value["abi_version"], ABI_VERSION);
         assert_eq!(value["library"], "libgts");
         assert_ne!(value["target"]["arch"].as_str().unwrap(), "");
+    }
+
+    #[test]
+    fn v2_read_reports_each_segment_and_its_stop() {
+        let source: &[u8] = include_bytes!("../../../vectors/v2/P11/source.gts");
+        // SAFETY: `source` is a live slice for the whole call, and `call_buffer`
+        // passes live, writable `out` and `err` locals.
+        let report = call_buffer(|out, err| unsafe {
+            gts_v2_read_json(source.as_ptr(), source.len(), out, err)
+        })
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        assert_eq!(value["schema"], "gts-capi-read-v2");
+        assert_eq!(value["input_length"], source.len());
+        let segments = value["segments"].as_array().unwrap();
+        assert_ne!(segments.len(), 0);
+        assert_eq!(segments[0]["opener"], "header");
     }
 
     #[test]

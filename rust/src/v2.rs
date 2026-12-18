@@ -44,6 +44,7 @@ mod typed_judge;
 pub mod writer;
 
 pub use import::{from_nquads, ImportError};
+pub use payload::ReadCapacity;
 
 const REGISTRY_VERSION: u64 = 1;
 /// The registry version of sealed frames (P8): a segment of it holds `keys` and `sealed` frames.
