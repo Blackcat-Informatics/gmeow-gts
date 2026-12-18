@@ -542,28 +542,13 @@ fn check_segment_shape(
     {
         return Err(ProjectionError::Opener { segment });
     }
-    // The dictionary of a segment is in doubt after an opaque item that is not a frame or a
-    // damaged region (P1 2.2, P3 2.8, THE DICTIONARY IN DOUBT). The fold does not apply the doubt
-    // yet, so such an item that a terms, rows, bindings or suppress frame follows is refused.
-    let doubt = wire
-        .items
-        .iter()
-        .position(|item| doubts(item.kind))
-        .filter(|_| lenient);
-    let doubted = doubt.is_some_and(|region| {
-        wire.frames.iter().any(|frame| {
-            frame.position > region
-                && frame
-                    .envelope
-                    .as_ref()
-                    .is_ok_and(|envelope| (1..=7).contains(&envelope.frame_type))
-        })
-    });
-    let tolerated = lenient && !doubted;
+    // A lenient fold reads a segment that a resync item opens, and one whose dictionary an opaque
+    // item that is not a frame or a damaged region puts in doubt; `project_segments` applies the
+    // doubt (P1 2.2, P3 2.8, THE DICTIONARY IN DOUBT).
     if let Some(item) = wire.items.iter().find(|item| match item.kind {
         ItemKind::Header | ItemKind::Frame | ItemKind::Locator | ItemKind::Offsets => false,
-        ItemKind::Resync => !tolerated,
-        kind if doubts(kind) => !tolerated,
+        ItemKind::Resync => !lenient,
+        kind if doubts(kind) => !lenient,
         _ => true,
     }) {
         return Err(ProjectionError::Item {
@@ -577,7 +562,7 @@ fn check_segment_shape(
 
 /// An item that puts the dictionary of its segment in doubt: a damaged region, or an item of the
 /// class `opaque` that is not a frame (P1 2.2).
-fn doubts(kind: ItemKind) -> bool {
+pub(crate) fn doubts(kind: ItemKind) -> bool {
     matches!(
         kind,
         ItemKind::DamagedRegion | ItemKind::Malformed(_) | ItemKind::Unknown(_)
@@ -623,6 +608,56 @@ fn folded_view<'f>(
     }
 }
 
+/// The two rules of P3 2.8 that make the terms defined in a segment unreadable to its later
+/// frames. After an ordinary frame whose link is broken, the terms defined before it are
+/// unreadable to the frames after it, except to a frame below the last valid commit of the
+/// segment (THE DICTIONARY AFTER A BROKEN LINK, P3-117). From the first opaque item that is not a
+/// frame, or damaged region, to the next opener, the dictionary is in doubt: every term defined
+/// before it is unreadable to a frame in doubt, and a `terms` frame in doubt reserves its ids and
+/// defines nothing (THE DICTIONARY IN DOUBT, P3-116). Only a lenient fold applies the doubt.
+struct Hiding {
+    last_valid: Option<usize>,
+    /// The number of terms defined before the last broken frame whose rule is not yet applied.
+    pending: Option<usize>,
+    doubt: Option<usize>,
+    in_doubt: bool,
+}
+
+impl Hiding {
+    fn new(wire: &WireSegment<'_>, lenient: bool) -> Self {
+        Self {
+            last_valid: last_valid_commit(wire),
+            pending: None,
+            doubt: wire
+                .items
+                .iter()
+                .position(|item| doubts(item.kind))
+                .filter(|_| lenient),
+            in_doubt: false,
+        }
+    }
+
+    /// Apply the rules to `dictionary` before the frame at `position` is read.
+    fn before(&mut self, position: usize, dictionary: &mut terms::Dictionary) {
+        if let Some(count) = self
+            .pending
+            .filter(|_| self.last_valid.is_none_or(|commit| position > commit))
+        {
+            dictionary.hide_defined(count);
+            self.pending = None;
+        }
+        if !self.in_doubt && self.doubt.is_some_and(|at| position > at) {
+            dictionary.hide_defined(dictionary.defined());
+            self.in_doubt = true;
+        }
+    }
+
+    /// Start the rule after a broken link at an ordinary frame whose link is broken.
+    fn broken(&mut self, dictionary: &terms::Dictionary) {
+        self.pending = Some(dictionary.defined());
+    }
+}
+
 /// The projection of a whole file and the projection of one fold read the frames with this one
 /// function, so that they decode the same bytes the same way (P3 section 10a).
 ///
@@ -651,17 +686,10 @@ pub(crate) fn project_segments<'w>(
         let algorithm = check_segment_shape(segment, wire, lenient)?;
         let mut dictionary = terms::Dictionary::default();
         rebuild.start_segment();
-        // The terms that a broken frame makes unreadable stay readable for the frames below the
-        // last valid commit of the segment (P3-117).
-        let last_valid = last_valid_commit(wire);
-        let mut broken: Option<usize> = None;
+        let mut hiding = Hiding::new(wire, lenient);
         for observed in &wire.frames {
             projector.projection.records.frame(segment, observed);
-            if let Some(count) = broken.filter(|_| last_valid.is_none_or(|p| observed.position > p))
-            {
-                dictionary.hide_defined(count);
-                broken = None;
-            }
+            hiding.before(observed.position, &mut dictionary);
             let at = |issue| ProjectionError::Frame {
                 segment,
                 position: observed.position,
@@ -674,14 +702,22 @@ pub(crate) fn project_segments<'w>(
                 // (P3 2.8).
                 Err(_) if lenient => {
                     if observed.link.state == LinkState::Broken && !observed.transparent {
-                        broken = Some(dictionary.defined());
+                        hiding.broken(&dictionary);
                     }
                     continue;
                 }
                 Err(error) => return Err(at(FrameIssue::Envelope(*error))),
             };
-            if observed.link.state != LinkState::Linked {
-                return Err(at(FrameIssue::Link(observed.link.state)));
+            match observed.link.state {
+                // A broken ordinary frame is not interpreted and gives the fold nothing; the ids of
+                // a `terms` frame stay reserved (P3 2.1 and 2.8). A healed frame folds as linked.
+                LinkState::Broken if lenient && !observed.transparent => {
+                    hiding.broken(&dictionary);
+                    dictionary.reserve_unread(frame.frame_type, frame.content);
+                    continue;
+                }
+                state if lenient || state == LinkState::Linked => {}
+                state => return Err(at(FrameIssue::Link(state))),
             }
             if observed.payload.stored_matches == Some(false) {
                 return Err(at(FrameIssue::StoredCheck));
@@ -709,6 +745,10 @@ pub(crate) fn project_segments<'w>(
                 continue;
             };
             let read = match kind {
+                1 if hiding.in_doubt => {
+                    dictionary.reserve_unread(kind, content);
+                    Ok(())
+                }
                 1 => projector.read_terms(&mut dictionary, segment, content, payload, &mut rebuild),
                 2..=5 => projector
                     .read_rows(&dictionary, kind, content, payload)

@@ -62,6 +62,9 @@ pub(super) struct Context {
     /// The ids of the terms that are readable in the fold of the file and unreadable in the own
     /// fold of the segment, whose value stands in another segment (P3 5.1, WHICH FOLD).
     own_opaque: HashSet<u64>,
+    /// The position of the first item of the segment that puts its dictionary in doubt: an opaque
+    /// item that is not a frame, or a damaged region (P3 2.8, THE DICTIONARY IN DOUBT).
+    doubt: Option<usize>,
     /// The pairs of the current `terms` frame of a whole read that no declaration provides, each
     /// one `missing_dependency` with `value` (P3-92).
     missing_pairs: usize,
@@ -161,7 +164,10 @@ impl Records {
         Ok(())
     }
 
-    fn payload(
+    /// The findings of the stored check and the payload check of `frame` (P1, the stored check and
+    /// the payload check), and the opaque reason that its payload gives it: `malformed` for a
+    /// payload outside the codec constraint, `damaged`, `unknown_codec` or `exceeds_capacity`.
+    pub(super) fn payload(
         &mut self,
         frame: &WireFrame<'_>,
         item: &WireItem,
@@ -219,6 +225,29 @@ impl Context {
     pub(super) fn set_access(&mut self, access: ReadAccess, last_valid: Option<usize>) {
         self.access = access;
         self.exempt_below = last_valid.filter(|_| access == ReadAccess::Whole);
+    }
+
+    /// Put the dictionary of the segment in doubt from the item at `position` (P3-116).
+    pub(super) fn set_doubt(&mut self, position: Option<usize>) {
+        self.doubt = position;
+    }
+
+    /// Whether `frame` stands where the dictionary of its segment is in doubt.
+    fn in_doubt(&self, frame: &WireFrame<'_>) -> bool {
+        self.doubt.is_some_and(|at| frame.position > at)
+    }
+
+    /// Whether the id `id`, below the next id of the dictionary, names an unreadable term for a row
+    /// of `frame` (P3 2.8): every such id does for a frame in doubt, an id that a `terms` frame
+    /// before a broken frame reserves does after it, and so does an id whose term is unreadable.
+    fn unreadable(&self, id: u64, frame: &WireFrame<'_>) -> bool {
+        self.in_doubt(frame)
+            || (id < self.hidden_before
+                && self
+                    .exempt_below
+                    .is_none_or(|commit| frame.position > commit))
+            || self.opaque.contains(&id)
+            || self.dictionary.resolved_id(id).is_none()
     }
 
     /// A broken link hides the terms that precede the frame from the rows that follow it.
@@ -741,8 +770,14 @@ impl Context {
             }
             self.totals.formed = formed;
             for term in terms {
-                self.term(self.dictionary.next(), &term, &mut codes);
+                let id = self.dictionary.next();
+                self.term(id, &term, &mut codes);
                 self.dictionary.add(vec![term]);
+                // A `terms` frame in doubt defines no term for the fold: each of its terms that
+                // the conditions before it leave readable is unreadable by item 7 (P3 2.8).
+                if self.in_doubt(frame) {
+                    self.opaque.insert(id);
+                }
             }
         } else {
             let rows = match decode_rows(kind, envelope.content, bytes, &|id| {
@@ -760,14 +795,7 @@ impl Context {
                 let ids = row.ids();
                 if ids.iter().any(|&id| id >= next) {
                     codes.insert(22);
-                } else if ids.iter().any(|&id| {
-                    (id < self.hidden_before
-                        && self
-                            .exempt_below
-                            .is_none_or(|commit| frame.position > commit))
-                        || self.opaque.contains(&id)
-                        || self.dictionary.resolved_id(id).is_none()
-                }) {
+                } else if ids.iter().any(|&id| self.unreadable(id, frame)) {
                     codes.insert(25);
                 } else if self.dictionary.line(&row, next).is_none() {
                     codes.insert(23);

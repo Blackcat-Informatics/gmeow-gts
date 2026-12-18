@@ -56,6 +56,11 @@ const SUPPRESS: u64 = 7;
 const LABELLING_REFUSED: u64 = 26;
 /// The code of the finding `lineage_begins` (P2, section 6.1).
 const LINEAGE_BEGINS: u64 = 42;
+/// The code of the finding `lineage_mismatch` and its reasons `head` and `ordinal` (P2, section
+/// 6.1).
+const LINEAGE_MISMATCH: u64 = 43;
+const HEAD_REASON: u64 = 55;
+const ORDINAL_REASON: u64 = 56;
 /// The codes of the findings `malformed_value`, `damaged_frame`, `uncommitted_tail` and
 /// `seal_failed` (P2, section 6.1, and P8 3.4).
 const MALFORMED_VALUE: u64 = 7;
@@ -288,40 +293,44 @@ fn findings(writer: &mut Writer, records: &[Vec<u8>]) -> Result<(), ResultError>
     Ok(())
 }
 
-/// The lineage finding of a segment after the first (P1-24): `lineage_begins` when its `lineage` is
-/// absent. A present lineage that agrees with the previous segment (its head and, after a segment
-/// with a lineage, its ordinal one more) gives none.
-fn lineage_finding(
+/// The lineage findings of a segment after the first (P1-24): `lineage_begins` when its `lineage`
+/// is absent, and otherwise `lineage_mismatch` with `head` when the head of the previous segment is
+/// another digest, then with `ordinal` when the previous segment has a lineage whose `ordinal` plus
+/// one is another number.
+fn lineage_findings(
     header: &Header<'_>,
     previous: Option<&WireSegment<'_>>,
-) -> Result<Option<Vec<u8>>, ResultError> {
+) -> Result<Vec<Vec<u8>>, ResultError> {
     let Some(previous) = previous else {
         return match header.lineage {
-            None => Ok(None),
+            None => Ok(Vec::new()),
             Some(_) => Err(ResultError::Unsupported("a lineage in the first segment")),
         };
     };
     let Some(lineage) = header.lineage else {
-        return bare_finding(LINEAGE_BEGINS, None).map(Some);
+        return Ok(vec![bare_finding(LINEAGE_BEGINS, None)?]);
     };
     // After a previous opener that is `unreadable` or `links_unavailable` neither field is
     // compared and no finding is made (P1-24).
     let (Some(before), Some(_)) = (framing::header(previous), previous.opener.state().1) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    let head_agrees = previous
-        .head
-        .is_some_and(|head| head.as_slice() == lineage.previous_head);
-    let ordinal_agrees = before
-        .lineage
-        .is_none_or(|earlier| lineage.ordinal == earlier.ordinal + 1);
-    if head_agrees && ordinal_agrees {
-        Ok(None)
-    } else {
-        Err(ResultError::Unsupported(
-            "a lineage that the previous segment contradicts",
-        ))
+    let Some(head) = previous.head else {
+        return Err(ResultError::Unsupported(
+            "a lineage after a segment whose head is not known",
+        ));
+    };
+    let mut found = Vec::new();
+    if head.as_slice() != lineage.previous_head {
+        found.push(bare_finding(LINEAGE_MISMATCH, Some(HEAD_REASON))?);
     }
+    if before
+        .lineage
+        .is_some_and(|earlier| earlier.ordinal.checked_add(1) != Some(lineage.ordinal))
+    {
+        found.push(bare_finding(LINEAGE_MISMATCH, Some(ORDINAL_REASON))?);
+    }
+    Ok(found)
 }
 
 fn capacity(
@@ -415,6 +424,11 @@ const TOTAL_DECODED_REASON: u64 = 86;
 const OPAQUE_MALFORMED: u64 = 2;
 /// The opaque reason `unknown_frame_type` (P2).
 const OPAQUE_UNKNOWN_FRAME_TYPE: u64 = 3;
+/// The opaque reason `chain_break` (P2).
+const OPAQUE_CHAIN_BREAK: u64 = 6;
+/// The codes of the findings `chain_break` and `healed_link` (P2, section 6.1).
+const CHAIN_BREAK: u64 = 11;
+const HEALED_LINK: u64 = 12;
 const OPAQUE_EXCEEDS_CAPACITY: u64 = 7;
 const OPAQUE_UNKNOWN_CODEC: u64 = 8;
 const OPAQUE_MISSING_KEY: u64 = 9;
@@ -515,6 +529,7 @@ fn payload_state(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultErro
         (
             PayloadState::Damaged(
                 PayloadDamage::MalformedFields
+                | PayloadDamage::CodecConstraint
                 | PayloadDamage::PayloadDigest
                 | PayloadDamage::DecodedLength
                 | PayloadDamage::DecodeFailed,
@@ -769,6 +784,92 @@ fn malformed_envelope(
     Ok(FoldState::Opaque(OPAQUE_MALFORMED))
 }
 
+/// The finding of the link check of a frame whose envelope is well formed: `chain_break` when its
+/// link state is `broken` and `healed_link` when it is `healed`, at step 5 (P7 3.2 `R5`).
+fn link_finding(
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    found: &mut Vec<(u8, Vec<u8>)>,
+) -> Result<(), ResultError> {
+    let code = match frame.link.state {
+        LinkState::Linked => return Ok(()),
+        LinkState::Healed => HEALED_LINK,
+        LinkState::Broken => CHAIN_BREAK,
+    };
+    let finding = SealedFinding {
+        item: true,
+        ..SealedFinding::at_position(frame.position, code)
+    };
+    found.push((5, positioned_finding(&finding, item)?));
+    Ok(())
+}
+
+/// The findings of the stored check and the payload check of `frame`, and the opaque reason that
+/// its payload gives it (P1, the stored check and the payload check; P7 3.2 `R6` and `R7`).
+fn checked_payload(
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    found: &mut Vec<(u8, Vec<u8>)>,
+) -> Result<Option<u64>, ResultError> {
+    let mut checks = forward::Records::default();
+    let reason = checks.payload(frame, item)?;
+    found.append(&mut checks.findings);
+    Ok(reason)
+}
+
+/// The fold of an ordinary frame whose link state is `broken`. Its stored check and payload check
+/// still run and report (P7 3.2 `R6` and `R7`); its content is not interpreted (P7 3.3 `R11`). It
+/// is `opaque` with `malformed` and carries no `chain_break` when the payload check gives it a
+/// `malformed_value`, and is otherwise `opaque` with `chain_break`, which the precedence of P2
+/// places before `damaged`, `unknown_codec` and `exceeds_capacity` (P1 5.2, step 4; P7 1.3, FOLD,
+/// rule 1). The terms before it are hidden from the rows after it, and the ids of a `terms` frame
+/// stay reserved (P3 2.1 and 2.8). A sealed frame, and a payload whose fields or reference target
+/// fail, are not decided here.
+fn broken_frame(
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    found: &mut Vec<(u8, Vec<u8>)>,
+    context: &mut forward::Context,
+) -> Result<FoldState, ResultError> {
+    if frame.sealed.is_some()
+        || matches!(
+            frame.payload.state,
+            PayloadState::Damaged(PayloadDamage::MalformedFields | PayloadDamage::ReferenceTarget)
+                | PayloadState::Deep { .. }
+        )
+    {
+        return Err(ResultError::Unsupported(
+            "a broken frame that is sealed or whose payload fields or reference target fail",
+        ));
+    }
+    let reason = checked_payload(frame, item, found)?;
+    context.break_chain(frame);
+    if let (Some(1), Ok(envelope)) = (frame.frame_type, &frame.envelope) {
+        context.reserve(envelope.content);
+    }
+    if reason == Some(OPAQUE_MALFORMED) {
+        return Ok(FoldState::Opaque(OPAQUE_MALFORMED));
+    }
+    link_finding(frame, item, found)?;
+    Ok(FoldState::Opaque(OPAQUE_CHAIN_BREAK))
+}
+
+/// A parity frame that the later-version case handles is a frame of unknown type: `opaque`, with
+/// the findings of its payload check alone when its payload has not verified, and with
+/// `unknown_enumeration_value` with `unknown_frame_type` once it has (P1, THE EXCEPTION OF PARITY
+/// FRAMES, clause (ii); P7 3.3 `R11`). The fold goes on.
+fn later_parity(
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    found: &mut Vec<(u8, Vec<u8>)>,
+) -> Result<FoldState, ResultError> {
+    if let Some(reason) = checked_payload(frame, item, found)? {
+        return Ok(FoldState::Opaque(reason));
+    }
+    found.push((11, forward::subject(frame.position, 5, Some(2), 2, PARITY)?));
+    Ok(FoldState::Opaque(OPAQUE_UNKNOWN_FRAME_TYPE))
+}
+
 fn whole_frame(
     segment: &WireSegment<'_>,
     frame: &WireFrame<'_>,
@@ -791,14 +892,24 @@ fn whole_frame(
     let Some(frame_type) = frame.frame_type else {
         return Err(ResultError::Unsupported("a frame without a type"));
     };
-    if frame.link.state != LinkState::Linked
-        || frame.detached
-        || (frame.transparent && frame.frame_type != Some(PARITY))
+    if frame.frame_type == Some(PARITY)
+        && frame.judgement.is_none()
+        && frame.link.state != LinkState::Broken
+    {
+        return later_parity(frame, item, found);
+    }
+    // A detached frame has its own checks and nothing more (P5 7.2, RESUMPTION): it is judged as
+    // any frame is, and the doubt of its segment decides the ids it names (P3 2.8).
+    if (frame.transparent && frame.frame_type != Some(PARITY))
         || frame.unknown_type_stops_fold
         || (frame.frame_type == Some(PARITY) && frame.judgement != Some(Judgement::Verified))
     {
         return Err(ResultError::Unsupported("a frame that is not plain"));
     }
+    if frame.link.state == LinkState::Broken {
+        return broken_frame(frame, item, found, context);
+    }
+    link_finding(frame, item, found)?;
     // A frame of a type that the reader's version does not hold and whose `critical` is false
     // carries `unknown_enumeration_value` with `unknown_frame_type` and subject `[2, frame_type]`,
     // and is `opaque` with `unknown_frame_type` unless an earlier reason applies; the fold goes on
@@ -817,6 +928,20 @@ fn whole_frame(
             4,
             forward::subject(frame.position, 5, Some(2), 2, frame_type)?,
         ));
+    }
+    // A payload outside the constraint of its codec gives the frame `malformed_value` with
+    // `codec_constraint`, and the frame is `opaque` with `malformed` (P1, the payload check; P7 1.3,
+    // FOLD, rule 1). The ids of a `terms` frame so left out stay reserved (P3 2.1).
+    if matches!(
+        frame.payload.state,
+        PayloadState::Damaged(PayloadDamage::CodecConstraint)
+    ) && frame.sealed.is_none()
+    {
+        checked_payload(frame, item, found)?;
+        if let (1, Ok(envelope)) = (frame_type, &frame.envelope) {
+            context.reserve(envelope.content);
+        }
+        return Ok(FoldState::Opaque(OPAQUE_MALFORMED));
     }
     // A plain frame whose payload disagrees with its digest is `opaque` with `damaged` (P7 1.3,
     // FOLD, rule 1; P7 7.3 `R12`). The ids of a `terms` frame so left out stay reserved (P3 2.1).
@@ -1232,7 +1357,7 @@ fn segment(
     if header.registry_version > claim.registry_version {
         segment_findings.push(bare_finding(4, None)?);
     }
-    segment_findings.extend(lineage_finding(&header, previous)?);
+    segment_findings.extend(lineage_findings(&header, previous)?);
     index::closing(segment, &mut segment_findings)?;
     framing::item_findings(segment, &mut segment_findings)?;
     if let Some(profile) = header.profile {
@@ -1278,6 +1403,12 @@ fn segment(
     };
     context.newer = header.registry_version > place.registry;
     context.set_access(access, commits.last_valid_position);
+    context.set_doubt(
+        segment
+            .items
+            .iter()
+            .position(|item| crate::v2::rdf::doubts(item.kind)),
+    );
     let mut unfolded = frame_results(&mut encoded, segment, frames, place, &mut context)?;
     file.totals = context.totals;
     let mut digest = Writer::default();
