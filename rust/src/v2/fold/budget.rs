@@ -47,8 +47,9 @@ impl FoldBudget {
     /// nothing. A labelled fold debits its labelling at `stage`.
     ///
     /// The folded size counts the rows of the folded frames, the value-backed references of the
-    /// terms and the nested triple terms of the segments. The record lines of the labelled set are
-    /// those of its values and of its nested terms.
+    /// terms, the nested triple terms of the segments, the blob declarations and the entries of the
+    /// record frames with the nested candidates of their leaves. The record lines of the labelled
+    /// set are those of its suppression record, its values, its blob set and its nested terms.
     ///
     /// # Errors
     ///
@@ -64,6 +65,7 @@ impl FoldBudget {
         let counts = projection.fold_counts();
         let size = u128::from(counts.rows)
             + u128::from(counts.blob_declarations)
+            + u128::from(counts.record_entries)
             + u128::from(counts.value_terms)
             + u128::from(counts.nested_objects);
         if size > u128::from(self.labelled_lines) {
@@ -85,8 +87,14 @@ impl FoldBudget {
         for &(term, _) in &values {
             measure.reach(terms, term)?;
         }
+        let records = projection.record_lines();
+        for (_, references) in records {
+            for &reference in references {
+                measure.reach(terms, reference)?;
+            }
+        }
         let blobs = blob_payloads(projection);
-        let weight = line_weight(&measure, &parts, &values, &blobs)?;
+        let weight = line_weight(&measure, &parts, &values, &blobs, records)?;
         if self.used_weight.saturating_add(weight) > u128::from(self.labelled_bytes_per_read) {
             self.weight_refused = true;
             return Ok(FoldOutcome::Refused(FoldRefusal::Weight));
@@ -102,7 +110,7 @@ impl FoldBudget {
         if lines.width_refused {
             return Ok(FoldOutcome::Refused(FoldRefusal::Width));
         }
-        let input_lines = input_lines(&lines, &values, &blobs, &lowered)?;
+        let input_lines = input_lines(&lines, &values, &blobs, records, &lowered)?;
         let input = Input::new(pool, &input_lines);
         Ok(match label_input(input, work, stage)? {
             Ok(labelling) => FoldOutcome::Labelled(Box::new(labelling)),
@@ -129,6 +137,7 @@ fn line_weight(
     parts: &[(u128, Vec<usize>)],
     values: &[(usize, u8)],
     blobs: &[Vec<u8>],
+    records: &[(Vec<u8>, Vec<usize>)],
 ) -> Result<u128, LowerFailure> {
     let mut weight = 0_u128;
     for (header, references) in parts {
@@ -147,6 +156,13 @@ fn line_weight(
     for payload in blobs {
         // The record line's tag, payload length and term count, and its payload; it has no term.
         weight = weight.saturating_add(17 + payload.len() as u128);
+    }
+    for (payload, references) in records {
+        // The record line's tag, payload length and term count, its payload, and its terms.
+        weight = weight.saturating_add(17 + payload.len() as u128);
+        for &reference in references {
+            weight = weight.saturating_add(measure.weight(reference)?);
+        }
     }
     Ok(weight.saturating_add(measure.nested_weight()?))
 }
@@ -205,11 +221,13 @@ fn blob_payloads(projection: &RdfProjection) -> Vec<Vec<u8>> {
 }
 
 /// The L1 lines of a fold: its rows, then its annotations and empty graphs, then the record line of
-/// each value, of each blob-set entry and of each nested triple term (P3 6.4).
+/// each binding and each entry of the suppression record, of each value, of each blob-set entry and of each nested
+/// triple term (P3 6.4).
 fn input_lines(
     lines: &LineSet,
     values: &[(usize, u8)],
     blobs: &[Vec<u8>],
+    records: &[(Vec<u8>, Vec<usize>)],
     lowered: &super::terms::Lowered,
 ) -> Result<Vec<Line>, LowerFailure> {
     let mut out = Vec::new();
@@ -255,6 +273,15 @@ fn input_lines(
     for &graph in &lines.empty {
         out.push(Line::EmptyGraph {
             graph: lowered.id(graph)?,
+        });
+    }
+    for (payload, references) in records {
+        out.push(Line::Record {
+            payload: payload.clone(),
+            terms: references
+                .iter()
+                .map(|&reference| lowered.id(reference))
+                .collect::<Result<_, _>>()?,
         });
     }
     for &(term, kind) in values {

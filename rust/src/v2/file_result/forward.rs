@@ -20,9 +20,15 @@ use crate::v2::{
     reader::{LinkState, PayloadDamage, PayloadRefusal, PayloadState},
     sealing::malformed_code,
     signature::SignatureReason,
-    sparse::{decode_rows, Dictionary},
+    sparse::{decode_bindings, decode_rows, decode_suppression, Dictionary},
     HeaderError, MalformedReason,
 };
+
+/// The codes of the findings `forward_reference` and `opaque_term` (P2, section 6.1).
+const FORWARD_REFERENCE: u64 = 22;
+const OPAQUE_TERM: u64 = 25;
+/// The code of the frame type `bindings`.
+const BINDINGS: u64 = 6;
 
 #[derive(Default)]
 pub(super) struct Context {
@@ -334,7 +340,7 @@ impl Context {
 
     /// Reserve the ids of a `terms` frame that is not decoded when its `runs` field is well formed
     /// (P3 2.1).
-    fn reserve(&mut self, content: &[u8]) {
+    pub(super) fn reserve(&mut self, content: &[u8]) {
         if let Some(length) = reserved_ids(content, u128::from(self.dictionary.next())) {
             self.dictionary.reserve_ids(length);
         }
@@ -377,6 +383,64 @@ impl Context {
             return Ok(FoldState::Opaque(2));
         }
         self.attachment(kind, frame, item, records)
+    }
+
+    /// The judgement of a `bindings` or `suppress` frame of a whole read (P3 7.1 and 9.1): a frame
+    /// that fails a check of its grammar is malformed and is not folded, and a folded frame carries
+    /// the findings that the fold of the file makes about its records (P3-40, P3-41, P3-47 and
+    /// P3-48). A record that the frame holds makes the content digest of its segment and of the
+    /// file absent (P3 4.3).
+    pub(super) fn records(
+        &mut self,
+        kind: u64,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        place: Place<'_>,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
+        let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
+        else {
+            return Err(ResultError::Unsupported(
+                "a record frame without verified bytes",
+            ));
+        };
+        let decoded = if kind == BINDINGS {
+            decode_bindings(envelope.content, bytes).map(|_| ())
+        } else {
+            decode_suppression(envelope.content, bytes).map(|_| ())
+        };
+        if let Some(error) = frame.payload.typed_failure.or(decoded.err()) {
+            self.unregistered(error)?;
+            records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
+            self.integrity = 3;
+            return Ok(FoldState::Opaque(2));
+        }
+        let (ordinal, findings) = place.records;
+        if kind == BINDINGS && findings.state_undecided {
+            return Err(ResultError::Unsupported(
+                "a state referent that a commit of the file names",
+            ));
+        }
+        let found = findings.frames.get(&(ordinal, frame.position));
+        for &(code, reason) in found.into_iter().flatten() {
+            if code == OPAQUE_TERM {
+                self.held = true;
+                self.totals.held = true;
+            }
+            let finding = match reason {
+                Some(reason) => SealedFinding::with_reason(frame.position, code, reason),
+                None => SealedFinding::at_position(frame.position, code),
+            };
+            let step = if code == OPAQUE_TERM || code == FORWARD_REFERENCE {
+                16
+            } else {
+                17
+            };
+            records
+                .findings
+                .push((step, positioned_finding(&finding, item)?));
+        }
+        Ok(FoldState::Folded)
     }
 
     /// A declaration suffices for a forward reference to a value. Its units

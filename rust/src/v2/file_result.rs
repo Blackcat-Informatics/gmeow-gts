@@ -20,13 +20,16 @@ use std::fmt;
 use super::{
     attachments::{decode_attachment, unit_digest, BLOB, CHUNK},
     fold::{FoldOutcome, FoldRefusal},
-    frame::{is_closing_index, last_frame_type, FrameError, INDEX, PARITY, STRUCTURAL_INDEX},
+    frame::{
+        is_closing_index, last_frame_type, FrameError, Storage, INDEX, PARITY, STRUCTURAL_INDEX,
+    },
     index::IndexOutcome,
+    rdf::RecordFindings,
     read_result::head,
     reader::{
         Authenticity, ClosingFinding, Dispatch, ItemKind, Judgement, LinkState, Opener,
-        PayloadDamage, PayloadState, ReadCapacity, UncommittedTail, WireFrame, WireItem, WireRead,
-        WireSegment,
+        PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, UncommittedTail, WireFrame,
+        WireItem, WireRead, WireSegment,
     },
     sealing::{malformed_code, InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
@@ -45,6 +48,9 @@ const PROFILE_NOT_CHECKED: u64 = 48;
 const COMMIT: u64 = 14;
 /// The frame types that the fold reads as content: terms (1) and rows (2 to 5).
 const CONTENT_TYPES: std::ops::RangeInclusive<u64> = 1..=5;
+/// The codes of the record frame types `bindings` and `suppress`.
+const BINDINGS: u64 = 6;
+const SUPPRESS: u64 = 7;
 /// The code of the finding `labelling_refused` (P2, section 6.1).
 const LABELLING_REFUSED: u64 = 26;
 /// The code of the finding `lineage_begins` (P2, section 6.1).
@@ -471,6 +477,8 @@ fn fold_state(frame: &WireFrame<'_>) -> Result<FoldState, ResultError> {
 const UNCHECKED_ACCESS: u64 = 6;
 /// The `unchecked_reason` `exceeds_capacity` (P2).
 const UNCHECKED_EXCEEDS_CAPACITY: u64 = 2;
+/// The `unchecked_reason` `unknown_codec` (P2).
+const UNCHECKED_UNKNOWN_CODEC: u64 = 1;
 
 /// The state of a payload that the encoder judges, as its tag and the reason of an unchecked one:
 /// verified (1), damaged (2) for a sealed frame that the cipher, the commitment or its inner
@@ -503,6 +511,9 @@ fn payload_state(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultErro
             _,
         ) => Ok((2, None)),
         (PayloadState::Damaged(_), _) => Err(ResultError::Unsupported("a damaged payload")),
+        (PayloadState::Unchecked(PayloadRefusal::UnknownCodec), _) if frame.sealed.is_none() => {
+            Ok((3, Some(UNCHECKED_UNKNOWN_CODEC)))
+        }
         (PayloadState::Unchecked(_), _) => Err(ResultError::Unsupported("an unchecked payload")),
         (PayloadState::Deep { .. }, _) => Err(ResultError::Unsupported(
             "a payload nested deeper than the bound",
@@ -629,6 +640,9 @@ fn signature_results(
 struct Place<'k> {
     tail: Option<UncommittedTail>,
     trusted: &'k [[u8; 32]],
+    /// The ordinal of the segment in the file, and the findings of the file's fold about the
+    /// entries of its record frames.
+    records: (usize, &'k RecordFindings),
     access: ReadAccess,
     registry: u64,
     whole_prefix: bool,
@@ -727,9 +741,35 @@ fn whole_frame(
         return Err(ResultError::Unsupported("a frame that is not plain"));
     }
     // A plain frame whose payload disagrees with its digest is `opaque` with `damaged` (P7 1.3,
-    // FOLD, rule 1; P7 7.3 `R12`).
+    // FOLD, rule 1; P7 7.3 `R12`). The ids of a `terms` frame so left out stay reserved (P3 2.1).
     if payload_digest_damage(frame, item, found)? {
+        if let (1, Ok(envelope)) = (frame_type, &frame.envelope) {
+            context.reserve(envelope.content);
+        }
         return Ok(FoldState::Opaque(OPAQUE_DAMAGED));
+    }
+    // A plain frame whose codec the reader does not hold is `opaque` with `unknown_codec` and
+    // carries `unknown_enumeration_value` with the codec as its subject (P1 3.3; P7 1.3, FOLD).
+    if let (PayloadState::Unchecked(PayloadRefusal::UnknownCodec), Ok(envelope)) =
+        (&frame.payload.state, &frame.envelope)
+    {
+        let (Storage::Compressed { codec, .. } | Storage::Unknown { tag: codec, .. }) =
+            envelope.storage
+        else {
+            return Err(ResultError::Unsupported(
+                "an unknown codec without a storage code",
+            ));
+        };
+        if frame.sealed.is_some() || frame.payload.stored_matches == Some(false) {
+            return Err(ResultError::Unsupported(
+                "an unknown codec of a sealed frame or with a failed stored check",
+            ));
+        }
+        if frame_type == 1 {
+            context.reserve(envelope.content);
+        }
+        found.push((7, forward::subject(frame.position, 5, Some(1), 1, codec)?));
+        return Ok(FoldState::Opaque(OPAQUE_UNKNOWN_CODEC));
     }
     let fold = match frame_type {
         INDEX | STRUCTURAL_INDEX => index::judge(segment, frame, item, place, found, context)?,
@@ -753,7 +793,8 @@ fn whole_frame(
         }
         // A blob frame is folded; its bytes are checked against its digest where it is judged
         // (P7 1.3, FOLD, rule 3; P4 3).
-        BLOB => FoldState::Folded,
+        // A record frame is folded once its payload passes the checks of P3 7.1 and P3-46.
+        BLOB | BINDINGS | SUPPRESS => FoldState::Folded,
         _ => fold_state(frame)?,
     };
     Ok(fold)
@@ -790,6 +831,11 @@ fn frame(
             }
             if let (Some(BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
                 fold = context.declaration(BLOB, frame, item, &mut records)?;
+            }
+            if let (Some(kind @ (BINDINGS | SUPPRESS)), FoldState::Folded) =
+                (frame.frame_type, &fold)
+            {
+                fold = context.records(kind, frame, item, place, &mut records)?;
             }
             context.check_order(frame, item, &fold, &mut records)?;
             (fold, payload_state(frame)?)
@@ -1012,6 +1058,7 @@ struct File<'a> {
     access: ReadAccess,
     claim: &'a Claim,
     trusted: &'a [[u8; 32]],
+    records: &'a RecordFindings,
     totals: forward::Totals,
 }
 
@@ -1118,6 +1165,7 @@ fn segment(
     let place = Place {
         tail: commits.uncommitted_tail,
         trusted: file.trusted,
+        records: (ordinal, file.records),
         access,
         registry: claim.registry_version,
         whole_prefix: true,
@@ -1251,6 +1299,7 @@ pub fn encode_read_result(
         access,
         claim,
         trusted: keys.trusted_keys,
+        records: &read.record_findings,
         totals: forward::Totals::default(),
     };
     file.totals.limit = capacity_record.formed_bytes_per_read;

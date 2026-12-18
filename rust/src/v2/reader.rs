@@ -299,6 +299,10 @@ pub struct WireRead<'a> {
     /// [`read_wire_with_work`] and [`read_wire_with_trust`], which run no labelling. Only
     /// [`read_wire_with_inputs`] sets it.
     pub file_fold: Option<FoldOutcome>,
+    /// The findings of the fold of the file about the entries of its record frames, by segment
+    /// ordinal and frame position (P3-47 and P3-48). It is empty when no fold of the file was
+    /// formed.
+    pub(crate) record_findings: crate::v2::rdf::RecordFindings,
     /// The segments of the input, in file order.
     pub segments: Vec<WireSegment<'a>>,
     /// The reason reading stopped before the end of the input, if it did.

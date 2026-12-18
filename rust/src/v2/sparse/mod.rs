@@ -25,6 +25,7 @@ mod records;
 mod rows;
 
 pub(super) use dictionary::Dictionary;
+pub(super) use records::{decode_bindings, decode_suppression, Entry, Kind, Node, Referent};
 pub(super) use rows::decode_rows;
 mod units;
 

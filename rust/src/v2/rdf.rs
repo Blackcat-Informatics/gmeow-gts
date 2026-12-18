@@ -5,10 +5,12 @@
 
 mod nquads;
 mod rebuild;
+mod records;
 mod rows;
 mod terms;
 mod values;
 
+pub(crate) use records::RecordFindings;
 pub(super) use rows::{delta_column, expand_runs, one_item, run_values};
 pub(super) use terms::{
     decode_terms, reserved_ids, Gaps, LiteralShape, Located, TermsFault, WireTerm,
@@ -95,6 +97,7 @@ pub struct RdfProjection {
     value_terms: BTreeSet<usize>,
     bindings: Vec<Binding>,
     blobs: BTreeMap<BlobName, DeclaredBlob>,
+    records: records::RecordFolds,
 }
 
 /// The name of a blob, the `qualified_name` `[algorithm, digest]` of P4 1.
@@ -159,6 +162,8 @@ pub(crate) struct FoldCounts {
     pub(crate) nested_objects: u64,
     /// The folded `blob` frames, each one a declaration of the blob set.
     pub(crate) blob_declarations: u64,
+    /// The entries of the folded record frames, and the nested candidates of their leaves.
+    pub(crate) record_entries: u64,
 }
 
 impl RdfProjection {
@@ -198,6 +203,18 @@ impl RdfProjection {
     /// The blob set of the fold (P4 5), ordered by the bytes of the encoded name.
     pub(crate) fn blobs(&self) -> &BTreeMap<BlobName, DeclaredBlob> {
         &self.blobs
+    }
+
+    /// The record line of each binding and of each entry of the suppression record (P3 6.2, 7.1
+    /// and 9.3): its payload and its terms.
+    pub(crate) fn record_lines(&self) -> &[(Vec<u8>, Vec<usize>)] {
+        &self.records.lines
+    }
+
+    /// The findings of this fold about the entries of its record frames (P3-40, P3-41, P3-47 and
+    /// P3-48).
+    pub(crate) fn record_findings(&self) -> &RecordFindings {
+        &self.records.findings
     }
 }
 
@@ -369,12 +386,22 @@ impl Projector {
         }
     }
 
+    /// Add the counts of the dictionary of a segment, and of the leaves of its records, to the
+    /// counts of the fold.
+    fn end_segment(&mut self, dictionary: &terms::Dictionary) {
+        let counts = &mut self.projection.fold_counts;
+        counts.value_terms += dictionary.value_terms();
+        counts.nested_objects += dictionary.nested_objects();
+        counts.record_entries += self.projection.records.end_segment(dictionary);
+    }
+
     fn finish(mut self) -> RdfProjection {
         for &(_, _, _, graph) in &self.projection.quads {
             if let Some(graph) = graph {
                 self.projection.empty_graphs.remove(&graph);
             }
         }
+        self.resolve_records();
         self.projection
     }
 }
@@ -517,6 +544,7 @@ pub(crate) fn project_segments<'w>(
         let last_valid = last_valid_commit(wire);
         let mut broken: Option<usize> = None;
         for observed in &wire.frames {
+            projector.projection.records.frame(segment, observed);
             if let Some(count) = broken.filter(|_| last_valid.is_none_or(|p| observed.position > p))
             {
                 dictionary.hide_defined(count);
@@ -549,6 +577,12 @@ pub(crate) fn project_segments<'w>(
             let (bytes, refused_at) = match &observed.payload.state {
                 PayloadState::Verified(bytes) => (bytes.as_ref(), None),
                 PayloadState::Deep { payload, offset } => (&payload[..*offset], Some(*offset)),
+                // A frame whose payload is damaged or not checked is opaque and gives the fold
+                // nothing (P7 1.3, FOLD); the ids of a `terms` frame stay reserved (P3 2.1).
+                PayloadState::Damaged(_) | PayloadState::Unchecked(_) if lenient => {
+                    dictionary.reserve_unread(frame.frame_type, frame.content);
+                    continue;
+                }
                 PayloadState::Damaged(reason) => {
                     return Err(at(FrameIssue::DamagedPayload(*reason)))
                 }
@@ -577,6 +611,9 @@ pub(crate) fn project_segments<'w>(
                 CHUNK | BLOB | RECIPE | VALUE | PACK => projector
                     .read_attachment(&mut rebuild, algorithm, kind, content, payload)
                     .map_err(FrameIssue::from),
+                6 | 7 if lenient => projector
+                    .read_record_frame(&dictionary, segment, observed, kind, (content, payload))
+                    .map_err(FrameIssue::from),
                 6 => projector
                     .read_bindings(&dictionary, payload)
                     .map_err(FrameIssue::from),
@@ -595,19 +632,14 @@ pub(crate) fn project_segments<'w>(
             }
             match read {
                 Err(FrameIssue::Content(_) | FrameIssue::UnsupportedTermKind(_))
-                    if lenient && (1..=5).contains(&kind) =>
+                    if lenient && matches!(kind, 1..=7) =>
                 {
-                    if let (1, Some(length)) =
-                        (kind, terms::reserved_ids(content, dictionary.next()))
-                    {
-                        dictionary.reserve_ids(length);
-                    }
+                    dictionary.reserve_unread(kind, content);
                 }
                 read => read.map_err(at)?,
             }
         }
-        projector.projection.fold_counts.value_terms += dictionary.value_terms();
-        projector.projection.fold_counts.nested_objects += dictionary.nested_objects();
+        projector.end_segment(&dictionary);
     }
     Ok(projector.finish())
 }

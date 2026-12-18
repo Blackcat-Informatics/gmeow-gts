@@ -537,6 +537,19 @@ impl Dictionary {
         self.value_terms
     }
 
+    /// Reserve the ids of a `terms` frame that is not read when its `runs` field is well formed
+    /// (P3 2.1); a frame of another type reserves nothing.
+    pub(super) fn reserve_unread(&mut self, kind: u64, content: &[u8]) {
+        if let (1, Some(length)) = (kind, reserved_ids(content, self.next())) {
+            self.reserve_ids(length);
+        }
+    }
+
+    /// Whether the id names a triple term of the segment.
+    pub(super) fn names_triple(&self, id: u64) -> bool {
+        self.triple_ids.contains(&id)
+    }
+
     /// The triple terms of the segment whose object is itself a triple term of the segment.
     pub(super) fn nested_objects(&self) -> u64 {
         self.triple_objects

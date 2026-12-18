@@ -21,7 +21,7 @@ use crate::v2::{
     budget::{LabellingStage, ReadStopped, WorkBudget},
     frame::STRUCTURAL_INDEX,
     labelling::{label_metered, Input, Labelling, LabellingError, LabellingRefusal, WidthQuantity},
-    rdf::{project_segments, FrameIssue, ProjectionError, RdfProjection},
+    rdf::{project_segments, FrameIssue, ProjectionError, RdfProjection, RecordFindings},
     reader::{Dispatch, ReadCapacity, WireRead, WireSegment},
     DEFAULT_VALUE_TEXT_LIMIT,
 };
@@ -44,8 +44,25 @@ impl From<ReadStopped> for FoldFailure {
     }
 }
 
-/// Terms, rows, chunks, blobs, commits, either index, parity, keys and sealed frames.
-const FOLDED_FRAME_TYPES: [u64; 13] = [1, 2, 3, 4, 5, 8, 9, 14, 15, 16, 17, 18, STRUCTURAL_INDEX];
+/// Terms, rows, bindings, suppression, chunks, blobs, commits, either index, parity, keys and sealed
+/// frames.
+const FOLDED_FRAME_TYPES: [u64; 15] = [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    14,
+    15,
+    16,
+    17,
+    18,
+    STRUCTURAL_INDEX,
+];
 
 /// The reason a fold's labelled set is refused (P3, the refusals of the labelled set). A refused
 /// fold is not labelled and debits no labelling charge.
@@ -139,9 +156,12 @@ impl Folds {
         if !self.active {
             return Ok(());
         }
-        let file = match self.framing {
-            Some(stop) => FoldOutcome::NotFormed(ProjectionError::Framing(stop)),
-            None => label_file(&read.segments, &mut self.budget, work)?,
+        let file = if let Some(stop) = self.framing {
+            FoldOutcome::NotFormed(ProjectionError::Framing(stop))
+        } else {
+            let (file, findings) = label_file(&read.segments, &mut self.budget, work)?;
+            read.record_findings = findings;
+            file
         };
         read.file_fold = Some(file);
         Ok(())
@@ -163,21 +183,22 @@ fn label_own(
 }
 
 /// The labelled set of the file, the folds of every readable segment together, labelled at stage
-/// `4` (P7 R18).
+/// `4` (P7 R18), with the findings of the file's fold about its record frames.
 fn label_file(
     segments: &[WireSegment<'_>],
     budget: &mut FoldBudget,
     work: &mut WorkBudget<'_>,
-) -> Result<FoldOutcome, FoldFailure> {
+) -> Result<(FoldOutcome, RecordFindings), FoldFailure> {
     let readable = segments
         .iter()
         .enumerate()
         .filter(|(_, segment)| segment.opener.state().1.is_some());
     let projection = match fold_projection(readable) {
         Ok(projection) => projection,
-        Err(error) => return Ok(FoldOutcome::NotFormed(error)),
+        Err(error) => return Ok((FoldOutcome::NotFormed(error), RecordFindings::default())),
     };
-    budget.label(&projection, work, LabellingStage::FileFold)
+    let outcome = budget.label(&projection, work, LabellingStage::FileFold)?;
+    Ok((outcome, projection.record_findings().clone()))
 }
 
 /// Project the segments of one fold after the check of its frame types. A frame of a type that the

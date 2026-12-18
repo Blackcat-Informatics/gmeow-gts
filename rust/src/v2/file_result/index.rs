@@ -26,10 +26,14 @@ const INDEX_MEMBERS: u64 = 21;
 const INDEX_DIRECTORY: u64 = 22;
 const INDEX_LOCATOR: u64 = 23;
 
+/// The tag of the encoding of a `record` line (L1, typed lines).
+const RECORD_LINE_TAG: u8 = 0x44;
+
 /// An ordinary index in a whole read compares its last two fold-dependent claims against the
 /// segment's own labelling. A term node has one nested-term record and a one-element source
-/// identifier (P3 6.4). Neither enters the counts in P5 4.1. The supported fold has no other
-/// record lines. Its projection refuses rows that it cannot resolve.
+/// identifier (P3 6.4). Neither enters the counts in P5 4.1: the lines are the RDF lines of the
+/// fold and the records its other record lines. Its projection refuses rows that it cannot
+/// resolve.
 fn compare_fold(
     segment: &WireSegment<'_>,
     index: &WireFrame<'_>,
@@ -68,12 +72,21 @@ fn compare_fold(
             .filter(|key| key.first() == Some(&0x81))
             .count(),
     )?;
-    let lines = count(labelled.encodings.len())?
+    // A record line of L1 is encoded with the tag `0x44`; every other line is an RDF line.
+    let record_lines = count(
+        labelled
+            .encodings
+            .iter()
+            .filter(|encoding| encoding.first() == Some(&RECORD_LINE_TAG))
+            .count(),
+    )?;
+    let lines = count(labelled.encodings.len())? - record_lines;
+    let records = record_lines
         .checked_sub(nested)
         .ok_or(ResultError::Unsupported("a nested term without a record"))?;
     // The rows that the fold accepts decide `per_predicate`, not the rows as written (P5 4.1).
     claims.predicates.clone_from(&context.accepted);
-    let statistics = claims.statistics(lines, 0, count(labelled.nodes.len())? - nested);
+    let statistics = claims.statistics(lines, records, count(labelled.nodes.len())? - nested);
     let PayloadState::Verified(bytes) = &index.payload.state else {
         return Err(ResultError::Unsupported("an unverified index"));
     };
