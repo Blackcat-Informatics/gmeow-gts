@@ -304,10 +304,10 @@ fn lineage_finding(
     let Some(lineage) = header.lineage else {
         return bare_finding(LINEAGE_BEGINS, None).map(Some);
     };
-    let Some(before) = framing::header(previous) else {
-        return Err(ResultError::Unsupported(
-            "a lineage after an unreadable opener",
-        ));
+    // After a previous opener that is `unreadable` or `links_unavailable` neither field is
+    // compared and no finding is made (P1-24).
+    let (Some(before), Some(_)) = (framing::header(previous), previous.opener.state().1) else {
+        return Ok(None);
     };
     let head_agrees = previous
         .head
@@ -1071,14 +1071,17 @@ fn canonical(writer: &mut Writer, claimed: bool) -> Result<(), ResultError> {
     Ok(())
 }
 
-/// Under an unreadable header the reader only delimits the following items (P7 1.2).
+/// Under an unreadable header or resync item the reader only delimits the following items, and
+/// counts for VISIBILITY those that pass the envelope test with `frame_type` `suppress` or, for a
+/// reader of registry version 2 or later, `sealed` (P7 3, R3).
 fn unreadable_header(
     writer: &mut Writer,
+    file: &File<'_>,
     ordinal: usize,
     segment: &WireSegment<'_>,
 ) -> Result<Unfolded, ResultError> {
-    let Opener::Header(Err(error)) = &segment.opener else {
-        return Err(ResultError::Unsupported("a malformed resync item"));
+    let (Opener::Header(Err(error)) | Opener::Resync(Err(error))) = &segment.opener else {
+        return Err(ResultError::Unsupported("a readable opener"));
     };
     let item = segment
         .items
@@ -1088,7 +1091,7 @@ fn unreadable_header(
     writer.uint(count(ordinal)?);
     writer.uint(count(item.offset)?);
     writer.uint(count(segment.end_offset - item.offset)?);
-    framing::opener(writer, segment)?;
+    framing::opener(writer, segment, file.input)?;
     for _ in 0..4 {
         writer.absent();
     }
@@ -1107,10 +1110,35 @@ fn unreadable_header(
     let mut found = vec![positioned_finding(&finding, item)?];
     framing::item_findings(segment, &mut found)?;
     findings(writer, &found)?;
+    let typed = |frame_type: u64| {
+        let found = segment.items.iter().skip(1).filter(|delimited| {
+            file.input
+                .get(delimited.offset..delimited.end)
+                .is_some_and(|bytes| enveloped_type(bytes) == Some(frame_type))
+        });
+        count(found.count())
+    };
+    let sealed = if file.claim.registry_version >= SEALED_REGISTRY {
+        typed(SEALED)?
+    } else {
+        0
+    };
     Ok(Unfolded {
         frames: count(segment.items.len() - 1)?,
+        suppress: typed(SUPPRESS)?,
+        sealed,
         ..Unfolded::default()
     })
+}
+
+/// The `frame_type` of an item that passes the envelope test (it begins with `8b 02`, P1 3.1),
+/// when its element 1 is a `uint` below 24 in its one form; such an item has that type by value
+/// (P1, A FRAME ITEM HAS A TYPE ONLY BY A VALUE). Every type that VISIBILITY counts is below 24.
+fn enveloped_type(item: &[u8]) -> Option<u64> {
+    match item {
+        [0x8b, 0x02, code, ..] if *code < 24 => Some(u64::from(*code)),
+        _ => None,
+    }
 }
 
 /// Frame decisions determine the integrity field preceding the frames.
@@ -1149,6 +1177,7 @@ fn frame_results(
 
 struct File<'a> {
     access: ReadAccess,
+    input: &'a [u8],
     claim: &'a Claim,
     trusted: &'a [[u8; 32]],
     records: &'a RecordFindings,
@@ -1193,18 +1222,8 @@ fn segment(
 ) -> Result<Unfolded, ResultError> {
     let access = file.access;
     let claim = file.claim;
-    if access == ReadAccess::Whole
-        && !matches!(
-            segment.opener,
-            Opener::Header(Ok(_)) | Opener::Resync(Ok(_))
-        )
-    {
-        return Err(ResultError::Unsupported(
-            "an opener that is not a readable header",
-        ));
-    }
     let Some(header) = framing::header(segment) else {
-        return unreadable_header(writer, ordinal, segment);
+        return unreadable_header(writer, file, ordinal, segment);
     };
     let Some(identifier) = segment.opener.state().1 else {
         return Err(ResultError::Unsupported("a header without an identifier"));
@@ -1247,7 +1266,7 @@ fn segment(
     writer.uint(count(ordinal)?);
     writer.uint(count(offset)?);
     writer.uint(count(segment.end_offset - offset)?);
-    framing::opener(writer, segment)?;
+    framing::opener(writer, segment, file.input)?;
     writer.option_digest(Some(&identifier))?;
     writer.option_uint(Some(header.registry_version));
     writer.option_uint(Some(header.hash_algorithm));
@@ -1388,6 +1407,7 @@ pub fn encode_read_result(
     let mut unfolded = Unfolded::default();
     let mut file = File {
         access,
+        input: read.input,
         claim,
         trusted: keys.trusted_keys,
         records: &read.record_findings,

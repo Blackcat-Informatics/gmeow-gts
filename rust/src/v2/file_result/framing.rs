@@ -10,6 +10,7 @@ use crate::v2::{
         Dispatch, FramingFailure, FramingReason, ItemKind, Opener, ParityFinding, ReadCapacity,
         ReadStop, ResyncRefusal, WireRead, WireSegment,
     },
+    resync::walked_claimed_offset,
     Decoder, Header,
 };
 
@@ -152,7 +153,18 @@ pub(super) fn header<'a>(segment: &WireSegment<'a>) -> Option<Header<'a>> {
     }
 }
 
-pub(super) fn opener(writer: &mut Writer, segment: &WireSegment<'_>) -> Result<(), ResultError> {
+/// The `opener` of a segment (P7 1.2). `input` is the input of the read, in which an unreadable
+/// resync item is read again as far as its `offset` field to decide `displaced`.
+pub(super) fn opener(
+    writer: &mut Writer,
+    segment: &WireSegment<'_>,
+    input: &[u8],
+) -> Result<(), ResultError> {
+    let item = segment
+        .items
+        .first()
+        .ok_or(ResultError::Unsupported("a missing opener"))?;
+    let place = count(item.offset)?;
     match segment.opener {
         Opener::Header(_) => {
             writer.array(1)?;
@@ -162,16 +174,7 @@ pub(super) fn opener(writer: &mut Writer, segment: &WireSegment<'_>) -> Result<(
             writer.array(5)?;
             writer.uint(2);
             writer.uint(if segment.scanned { 2 } else { 1 });
-            writer.boolean(
-                value.claimed_offset
-                    != count(
-                        segment
-                            .items
-                            .first()
-                            .ok_or(ResultError::Unsupported("a missing opener"))?
-                            .offset,
-                    )?,
-            );
+            writer.boolean(value.claimed_offset != place);
             writer.uint(match (value.past, segment.past_matches) {
                 (None, _) => 1,
                 (_, Some(true)) => 2,
@@ -183,8 +186,16 @@ pub(super) fn opener(writer: &mut Writer, segment: &WireSegment<'_>) -> Result<(
                     .map_err(|_error| ResultError::Unsupported("malformed marks"))?,
             );
         }
+        // An unreadable resync item has no past and no marks that are judged, and it is
+        // displaced unless its `offset` field was read and equals its place.
         Opener::Resync(Err(_)) => {
-            return Err(ResultError::Unsupported("a malformed resync opener"))
+            let claimed = walked_claimed_offset(input, item.offset, item.end);
+            writer.array(5)?;
+            writer.uint(2);
+            writer.uint(if segment.scanned { 2 } else { 1 });
+            writer.boolean(claimed != Some(place));
+            writer.uint(1);
+            writer.uint(0);
         }
     }
     Ok(())

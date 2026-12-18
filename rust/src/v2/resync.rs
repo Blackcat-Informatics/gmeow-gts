@@ -152,17 +152,31 @@ fn decode_tail<'a>(
     })
 }
 
+/// The cursor of a walked resync item at `offset` whose bytes end at `end`.
+fn walked(data: &[u8], offset: usize, end: usize) -> Decoder<'_> {
+    // Walked items use the complete head when its first byte is within the cap.
+    let mut cursor = Decoder::new(&data[..end], offset);
+    cursor.field_start_limit = Some(offset.saturating_add(RESYNC_MAX));
+    cursor
+}
+
 pub(super) fn decode_resync(
     data: &[u8],
     offset: usize,
     end: usize,
 ) -> Result<DecodedResync<'_>, HeaderError> {
-    let limit = offset.saturating_add(RESYNC_MAX);
-    // Walked items use the complete head when its first byte is within the cap.
-    let mut cursor = Decoder::new(&data[..end], offset);
-    cursor.field_start_limit = Some(limit);
+    let mut cursor = walked(data, offset, end);
     decode_prefix(&mut cursor, false)
         .and_then(|(header, claimed)| decode_tail(&mut cursor, offset, header, claimed))
+}
+
+/// The `offset` field of a walked resync item at `offset` whose bytes end at `end`, when the
+/// item is read as far as that field: `None` when the item breaks its grammar before or at it.
+/// An unreadable item is displaced unless this field equals its place (P7 1.2, `opener`).
+pub(super) fn walked_claimed_offset(data: &[u8], offset: usize, end: usize) -> Option<u64> {
+    decode_prefix(&mut walked(data, offset, end), false)
+        .ok()
+        .map(|(_, claimed)| claimed)
 }
 
 pub(super) enum Candidate<'a> {
