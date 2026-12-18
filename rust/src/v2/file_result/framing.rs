@@ -14,6 +14,9 @@ use crate::v2::{
     Decoder, Header,
 };
 
+/// The `readers_claim` code of a reader that reads the second generation only (P9).
+const SECOND_ONLY: u64 = 1;
+
 fn span(
     code: u64,
     reason: Option<u64>,
@@ -55,9 +58,12 @@ pub(super) struct Boundaries {
 }
 
 impl Boundaries {
+    /// The file findings of framing and of the generation dispatch (P7 `R1` and `R2`) of `read`
+    /// by a reader whose reader claim is `readers` (`1` `second_only`, `2` `first_and_second`).
     pub(super) fn forward(
         read: &WireRead<'_>,
         capacity: &ReadCapacity,
+        readers: u64,
     ) -> Result<Self, ResultError> {
         let mut file = Self::default();
         match read.dispatch {
@@ -66,8 +72,22 @@ impl Boundaries {
                     .push(span(2, None, None, 0, read.first_item_length, None)?);
             }
             Some(Dispatch::Empty) => file.findings.push(bare_finding(1, None)?),
+            // A `second_only` reader reports a first-generation file as `unsupported_generation`
+            // and a file of a generation that no reader implements is refused by both (P9-2).
+            Some(Dispatch::FirstGeneration) if readers == SECOND_ONLY => {
+                file.findings
+                    .push(span(3, None, None, 0, read.first_item_length, None)?);
+            }
+            Some(Dispatch::UnsupportedGeneration(_)) => {
+                file.findings
+                    .push(span(3, None, None, 0, read.first_item_length, None)?);
+            }
+            Some(Dispatch::FirstGeneration) => {
+                return Err(ResultError::Unsupported(
+                    "the result of the first-generation reader",
+                ))
+            }
             Some(Dispatch::SecondGeneration) | None => {}
-            _ => return Err(ResultError::Unsupported("a file of another generation")),
         }
         let mut framing = Vec::new();
         let mut torn = std::collections::BTreeSet::new();

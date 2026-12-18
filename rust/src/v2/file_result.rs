@@ -28,9 +28,9 @@ use super::{
     rdf::{ProjectionError, RecordFindings},
     read_result::head,
     reader::{
-        Authenticity, ClosingFinding, Dispatch, ItemKind, Judgement, LinkState, Opener,
-        PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, ReadStop, UncommittedTail,
-        WireFrame, WireItem, WireRead, WireSegment,
+        Authenticity, ClosingFinding, ItemKind, Judgement, LinkState, Opener, PayloadDamage,
+        PayloadRefusal, PayloadState, ReadCapacity, ReadStop, UncommittedTail, WireFrame, WireItem,
+        WireRead, WireSegment,
     },
     sealing::{malformed_code, InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
@@ -1591,22 +1591,17 @@ pub fn encode_read_result(
             "a sealing input that is refused, which is no read result",
         ));
     }
-    let boundaries = if access == ReadAccess::Forward {
-        framing::Boundaries::forward(read, &capacity_record.read)?
+    let boundaries = framing::Boundaries::forward(read, &capacity_record.read, claim.readers)?;
+    // A file without a segment has no fold and its content digest is `absent` (P7 1.2 and `R1`).
+    let file_fold = if read.segments.is_empty() {
+        None
     } else {
-        if read.dispatch != Some(Dispatch::SecondGeneration) {
-            return Err(ResultError::Unsupported("a file of another generation"));
-        }
-        if read.segments.is_empty() {
-            return Err(ResultError::Unsupported("a file without a segment"));
-        }
-        framing::Boundaries::forward(read, &capacity_record.read)?
+        read_fold(
+            access,
+            read.file_fold.as_ref(),
+            "a read without a fold of the file",
+        )?
     };
-    let file_fold = read_fold(
-        access,
-        read.file_fold.as_ref(),
-        "a read without a fold of the file",
-    )?;
     let mut writer = Writer::default();
     writer.array(7)?;
     writer.uint(claim.readers);
