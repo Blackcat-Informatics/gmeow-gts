@@ -180,6 +180,9 @@ pub struct WireFrame<'a> {
     pub judgement: Option<Judgement>,
     /// A later frame type with well-typed flags that stops content folding.
     pub unknown_type_stops_fold: bool,
+    /// Whether `critical` and `transparent` of the envelope are both `bool`s, so that the two
+    /// fields decide an unknown type (P1 3.3).
+    pub flags: FlagFields,
     /// Whether the frame is detached (P1 3.4, step 4): it is ordinary and its predecessor is the
     /// `anchor` of the parity frame at which reading resumed, which is not the effective
     /// identifier of the nearest preceding ordinary frame that has one, or `h0` when none has.
@@ -194,6 +197,24 @@ pub struct WireFrame<'a> {
     /// What the opening decided about a `keys` or `sealed` frame (P8 4.3 and 7.2): `None` for any
     /// other frame, for a frame whose link is broken and before the opening has run.
     pub sealed: Option<SealedOutcome>,
+}
+
+/// Whether the `critical` and `transparent` fields of a frame are both `bool`s.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FlagFields {
+    /// Both fields are `bool`s.
+    Typed,
+    /// A field is of another type, so that the flags decide nothing.
+    Untyped,
+}
+
+fn flag_fields(data: &[u8], well_formed: bool, offsets: Option<[usize; 11]>) -> FlagFields {
+    let boolean = |offset: usize| matches!(data[offset], 0xf4 | 0xf5);
+    if well_formed || offsets.is_some_and(|raw| boolean(raw[1]) && boolean(raw[2])) {
+        FlagFields::Typed
+    } else {
+        FlagFields::Untyped
+    }
 }
 
 /// A segment of the input as read from the wire.
@@ -1138,14 +1159,14 @@ fn read_frame<'a>(
         &payload.state,
     );
     let content = raw_content(data, &envelope, offsets);
-    let envelope =
-        envelope.and_then(|(frame, length_offset)| check_type_length(frame, length_offset));
+    let envelope = envelope.and_then(|(frame, offset)| check_type_length(frame, offset));
     Ok((
         WireFrame {
             position: segment.items.len(),
             frame_type,
             transparent: fields.transparent,
             malformed_content: content.filter(|_| envelope.is_err()),
+            flags: flag_fields(data, envelope.is_ok(), offsets),
             envelope,
             link: FrameLink {
                 state,

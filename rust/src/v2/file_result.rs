@@ -28,13 +28,13 @@ use super::{
     rdf::{ProjectionError, RecordFindings},
     read_result::head,
     reader::{
-        Authenticity, ClosingFinding, ItemKind, Judgement, LinkState, Opener, PayloadDamage,
-        PayloadRefusal, PayloadState, ReadCapacity, ReadStop, UncommittedTail, WireFrame, WireItem,
-        WireRead, WireSegment,
+        Authenticity, ClosingFinding, FlagFields, ItemKind, Judgement, LinkState, Opener,
+        PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, ReadStop, UncommittedTail,
+        WireFrame, WireItem, WireRead, WireSegment,
     },
     sealing::{malformed_code, InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
-    Header, SEALED_REGISTRY,
+    Header, MalformedReason, SEALED_REGISTRY,
 };
 
 /// The code of the `access` value `whole` (P2, enumerations of the typed result).
@@ -773,20 +773,10 @@ fn malformed_envelope(
     item: &WireItem,
     error: &FrameError,
     registry: u64,
+    reader: u64,
     found: &mut Vec<(u8, Vec<u8>)>,
     context: &mut forward::Context,
 ) -> Result<FoldState, ResultError> {
-    // A type above the reader's version is judged with its type (P7 1.3, `unknown_frame_type`).
-    // A type that the reader holds and the segment's version does not is `forbidden_combination`
-    // (P2-57), which the envelope reading does not yet tell from `unregistered_value`.
-    if frame
-        .frame_type
-        .is_some_and(|kind| kind > last_frame_type(registry))
-    {
-        return Err(ResultError::Unsupported(
-            "a malformed frame of a type that its segment's registry version does not hold",
-        ));
-    }
     if frame.link.state == LinkState::Healed
         || frame.detached
         || frame.transparent
@@ -794,9 +784,30 @@ fn malformed_envelope(
     {
         return Err(ResultError::Unsupported("a frame that is not plain"));
     }
+    // A type of the reader's version that the version of the segment does not hold is
+    // `forbidden_combination`; a type of no version the reader holds is `unregistered_value`
+    // (P1 2.7, cases (a); P2-57).
+    let mut reason = error.reason;
+    if let Some(kind) = frame.frame_type {
+        let held_by_reader = kind <= last_frame_type(reader);
+        if kind > last_frame_type(registry)
+            && held_by_reader
+            && reason == MalformedReason::UnregisteredValue
+        {
+            reason = MalformedReason::ForbiddenCombination;
+        }
+        // A type that no version of the reader holds, whose flags are well typed, is judged at
+        // element 1 whatever else is malformed (P1 3.3): the finding precedes the malformed value.
+        if !held_by_reader
+            && frame.flags == FlagFields::Typed
+            && reason != MalformedReason::UnregisteredValue
+        {
+            found.push((4, forward::subject(frame.position, 5, Some(2), 2, kind)?));
+        }
+    }
     let finding = SealedFinding {
         item: true,
-        reason: Some(malformed_code(error.reason)),
+        reason: Some(malformed_code(reason)),
         ..SealedFinding::at_position(frame.position, MALFORMED_VALUE)
     };
     found.push((4, positioned_finding(&finding, item)?));
@@ -911,7 +922,7 @@ fn whole_frame(
     }
     if let Err(error) = &frame.envelope {
         let registry = segment.opener.state().0.min(place.registry);
-        return malformed_envelope(frame, item, error, registry, found, context);
+        return malformed_envelope(frame, item, error, registry, place.registry, found, context);
     }
     let Some(frame_type) = frame.frame_type else {
         return Err(ResultError::Unsupported("a frame without a type"));
