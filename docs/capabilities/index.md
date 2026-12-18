@@ -6,6 +6,11 @@
 
 | Capability | Description | Gaps |
 | --- | --- | --- |
+| [c-abi-files](./c-abi-files.md) | Packs paths into files-profile GTS bytes, unpacks a clean archive into a directory and reports the differences between an archive and a directory, through the C ABI library. |  |
+| [c-abi-formats](./c-abi-formats.md) | Converts GTS bytes to and from every format in the registry through the C ABI library, selecting a format by its identifier, media type or extension. |  |
+| [c-abi-handles](./c-abi-handles.md) | Reports the C ABI version and the package version, and releases the buffers and error handles that the C ABI library returns. |  |
+| [c-abi-introspection](./c-abi-introspection.md) | Writes the build metadata, the capabilities and the format registry of the C ABI library as JSON reports. |  |
+| [c-abi-read-verify](./c-abi-read-verify.md) | Reads and verifies GTS bytes as JSON reports, and converts between GTS bytes and N-Quads text through the C ABI library. |  |
 | [gts-command-line](./gts-command-line.md) | Selects a gts command by name, answers help and unknown commands in the language of the caller, and reports and repairs version 2 files with the info and repair commands. |  |
 | [rust-import](./rust-import.md) | Imports N-Quads and TriG text into a GTS file with the Rust engine, and states the literal forms of the version 2 N-Quads import. |  |
 | [v2-checkpoint-handoff](./v2-checkpoint-handoff.md) | Verifies a checkpoint and handoff between two working files from facts the caller admits, writing no working byte and invoking no guest. |  |
