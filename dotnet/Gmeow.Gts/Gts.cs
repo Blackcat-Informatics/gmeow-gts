@@ -84,6 +84,13 @@ public static class Gts
             NativeMethods.gts_read_json(data, ToUIntPtr(data.Length), out buffer, out error));
     }
 
+    public static string V2ReadJson(byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        return CallString("gts_v2_read_json", (out NativeMethods.GtsBuffer buffer, out IntPtr error) =>
+            NativeMethods.gts_v2_read_json(data, ToUIntPtr(data.Length), out buffer, out error));
+    }
+
     public static string VerifyJson(byte[] data)
     {
         ArgumentNullException.ThrowIfNull(data);
