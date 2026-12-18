@@ -31,6 +31,8 @@ pub(super) struct Context {
     hidden_before: u64,
     opaque: HashSet<u64>,
     declarations: HashSet<Reference>,
+    /// The ids that the `terms` frames charged so far reserve, for a whole read.
+    charged_ids: u64,
     pub(super) totals: Totals,
 }
 
@@ -252,6 +254,40 @@ impl Context {
                 "a frame whose content is undecided",
             )),
         }
+    }
+
+    /// The charge of a `terms` frame against the total formed length (P3 2.3, "The total").
+    /// A frame that would bring the total above the limit is refused: the finding is
+    /// `exceeds_capacity` with the reason `total_formed`, and the frame is opaque. A frame that
+    /// decodes no further is left to the judgement of its own fold.
+    pub(super) fn charge_terms(
+        &mut self,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<Option<FoldState>, ResultError> {
+        let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
+        else {
+            return Ok(None);
+        };
+        let mut formed = self.totals.formed;
+        let Ok(terms) = decode_terms(
+            envelope.content,
+            bytes,
+            self.charged_ids,
+            &mut formed,
+            u64::MAX,
+        ) else {
+            return Ok(None);
+        };
+        self.charged_ids += terms.len() as u64;
+        if formed > self.totals.limit {
+            self.integrity = self.integrity.max(2);
+            records.item(frame, item, 11, 20, Some(90), Some(formed))?;
+            return Ok(Some(FoldState::Opaque(7)));
+        }
+        self.totals.formed = formed;
+        Ok(None)
     }
 
     /// A declaration suffices for a forward reference to a value. Its units

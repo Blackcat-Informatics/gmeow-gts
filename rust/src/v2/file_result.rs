@@ -39,6 +39,8 @@ const ACCESS_FORWARD: u64 = 2;
 const PROFILE_STREAM: u64 = 3;
 /// The code of the finding `profile_not_checked` (P2, section 6.1).
 const PROFILE_NOT_CHECKED: u64 = 48;
+/// The frame type of a `terms` frame.
+const TERMS: u64 = 1;
 /// The code of the frame type `commit`.
 const COMMIT: u64 = 14;
 /// The frame types that the fold reads as content: terms (1) and rows (2 to 5).
@@ -677,10 +679,15 @@ fn frame(
         .ok_or(ResultError::Unsupported("a frame without an item"))?;
     let mut records = forward::Records::default();
     let (fold, payload) = match place.access {
-        ReadAccess::Whole => (
-            whole_frame(segment, frame, item, place, &mut records.findings)?,
-            payload_state(frame)?,
-        ),
+        ReadAccess::Whole => {
+            let mut fold = whole_frame(segment, frame, item, place, &mut records.findings)?;
+            if frame.frame_type == Some(TERMS) && matches!(fold, FoldState::Folded) {
+                if let Some(refused) = context.charge_terms(frame, item, &mut records)? {
+                    fold = refused;
+                }
+            }
+            (fold, payload_state(frame)?)
+        }
         ReadAccess::Forward => {
             let state = context.judge(segment, frame, item, place, &mut records)?;
             let payload = match frame.payload.state {
