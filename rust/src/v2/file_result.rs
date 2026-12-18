@@ -611,18 +611,10 @@ fn frame_findings(
 fn signature_results(
     writer: &mut Writer,
     frame: &WireFrame<'_>,
-    place: Place<'_>,
     records: &mut forward::Records,
 ) -> Result<(), ResultError> {
     writer.array(frame.signatures.len())?;
     for result in &frame.signatures {
-        if place.access == ReadAccess::Whole
-            && (result.status != SignatureStatus::Valid || place.trusted.contains(&result.key_id))
-        {
-            return Err(ResultError::Unsupported(
-                "a signature that is not valid or that authenticates",
-            ));
-        }
         let status = match result.status {
             SignatureStatus::Valid => 1,
             SignatureStatus::Invalid => 2,
@@ -654,11 +646,10 @@ fn signature_results(
 }
 
 /// What a frame needs of its place in the segment, including the uncommitted tail
-/// that its position begins, and the keys that the reader trusts.
+/// that its position begins.
 #[derive(Clone, Copy)]
 struct Place<'k> {
     tail: Option<UncommittedTail>,
-    trusted: &'k [[u8; 32]],
     /// The ordinal of the segment in the file, and the findings of the file's fold about the
     /// entries of its record frames.
     records: (usize, &'k RecordFindings),
@@ -971,7 +962,7 @@ fn frame(
             .stored_matches
             .map(|matches| if matches { 1 } else { 2 }),
     );
-    signature_results(writer, frame, place, &mut records)?;
+    signature_results(writer, frame, &mut records)?;
     fold.write(writer)?;
     writer.array(records.rebuilds.len())?;
     for (member, state) in records.rebuilds {
@@ -1184,7 +1175,6 @@ struct File<'a> {
     access: ReadAccess,
     input: &'a [u8],
     claim: &'a Claim,
-    trusted: &'a [[u8; 32]],
     records: &'a RecordFindings,
     totals: forward::Totals,
 }
@@ -1281,7 +1271,6 @@ fn segment(
     context.totals = std::mem::take(&mut file.totals);
     let place = Place {
         tail: commits.uncommitted_tail,
-        trusted: file.trusted,
         records: (ordinal, file.records),
         access,
         registry: claim.registry_version,
@@ -1414,7 +1403,6 @@ pub fn encode_read_result(
         access,
         input: read.input,
         claim,
-        trusted: keys.trusted_keys,
         records: &read.record_findings,
         totals: forward::Totals::default(),
     };
