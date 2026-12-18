@@ -6,9 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{
-    count, fold_state, framing, index, positioned_finding, FoldState, Place, ResultError,
-    SealedFinding, WireFrame, WireItem, WireSegment, Writer, COMMIT, INDEX, KEYS, MALFORMED_VALUE,
-    PARITY, SEALED, STRUCTURAL_INDEX,
+    count, fold_state, framing, index, positioned_finding, FoldState, Place, ReadAccess,
+    ResultError, SealedFinding, WireFrame, WireItem, WireSegment, Writer, COMMIT, INDEX, KEYS,
+    MALFORMED_VALUE, PARITY, SEALED, STRUCTURAL_INDEX,
 };
 use crate::v2::{
     attachments::{
@@ -101,15 +101,17 @@ pub(super) fn signature_reason(reason: SignatureReason) -> u64 {
 }
 
 impl Records {
-    /// The parity findings that stand at `frame`, except the repair findings of step 9.
+    /// The parity findings that stand at `frame`. The repair findings of step 9 stand only under
+    /// whole access, which runs the repair steps (P5 section 7).
     pub(super) fn parity(
         &mut self,
         segment: &WireSegment<'_>,
         frame: &WireFrame<'_>,
+        whole: bool,
     ) -> Result<(), ResultError> {
         for finding in &segment.parity_findings {
             let step = read_result::step(finding.code);
-            if finding.position == Some(frame.position) && step != 9 {
+            if finding.position == Some(frame.position) && (whole || step != 9) {
                 self.findings.push((step, framing::parity(finding)?));
             }
         }
@@ -204,7 +206,7 @@ impl Context {
         place: Place<'_>,
         records: &mut Records,
     ) -> Result<FoldState, ResultError> {
-        records.parity(segment, frame)?;
+        records.parity(segment, frame, place.access == ReadAccess::Whole)?;
         if frame.frame_type == Some(PARITY) && frame.judgement.is_some() {
             return Ok(FoldState::NotContent);
         }

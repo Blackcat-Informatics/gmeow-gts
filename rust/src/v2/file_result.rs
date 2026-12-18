@@ -728,7 +728,7 @@ fn frame(
                     "a frame after the fold of the segment stopped",
                 ));
             }
-            records.parity(segment, frame)?;
+            records.parity(segment, frame, true)?;
             let mut fold = if frame.unknown_type_stops_fold {
                 context.stop(frame, &mut records)?
             } else {
@@ -793,10 +793,7 @@ fn frame(
 
 /// The frames of a segment, in item order, after the check of its shape.
 fn plain_frames<'s, 'a>(segment: &'s WireSegment<'a>) -> Result<&'s [WireFrame<'a>], ResultError> {
-    if segment.resync_refusal.is_some()
-        || segment.parity_refusal.is_some()
-        || !segment.resumptions.is_empty()
-    {
+    if segment.resync_refusal.is_some() || segment.parity_refusal.is_some() {
         return Err(ResultError::Unsupported("a segment with findings"));
     }
     if segment.items.iter().skip(1).any(|item| {
