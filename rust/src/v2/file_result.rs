@@ -992,7 +992,12 @@ fn plain_frames<'s, 'a>(segment: &'s WireSegment<'a>) -> Result<&'s [WireFrame<'
     if segment.items.iter().skip(1).any(|item| {
         !matches!(
             item.kind,
-            ItemKind::Frame | ItemKind::Offsets | ItemKind::Locator | ItemKind::DamagedRegion
+            ItemKind::Frame
+                | ItemKind::Offsets
+                | ItemKind::Locator
+                | ItemKind::DamagedRegion
+                | ItemKind::Malformed(_)
+                | ItemKind::Unknown(_)
         )
     }) {
         return Err(ResultError::Unsupported("an item that is not a frame"));

@@ -11,7 +11,7 @@ use crate::v2::{
     frame::{INDEX, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
     index::{IndexOutcome, IndexWireClaims},
     index_claims::CoveredClaims,
-    reader::{ClosingFinding, PayloadState},
+    reader::{ClosingFinding, ItemKind, PayloadState},
     sealing::{malformed_code, SEALED},
     Decoder, HeaderError,
 };
@@ -25,6 +25,12 @@ const INDEX_DIGEST: u64 = 20;
 const INDEX_MEMBERS: u64 = 21;
 const INDEX_DIRECTORY: u64 = 22;
 const INDEX_LOCATOR: u64 = 23;
+/// The reasons `unknown_frame_type` and `unknown_item_kind` of `unknown_enumeration_value`, and the
+/// subject kinds of a frame type and an item kind (P2, the reason table and the subjects).
+const UNKNOWN_FRAME_TYPE: u64 = 2;
+const UNKNOWN_ITEM_KIND: u64 = 84;
+const FRAME_TYPE_SUBJECT: u64 = 2;
+const ITEM_KIND_SUBJECT: u64 = 5;
 
 /// The tag of the encoding of a `record` line (L1, typed lines).
 const RECORD_LINE_TAG: u8 = 0x44;
@@ -157,16 +163,26 @@ fn reasons(
     Ok(failed)
 }
 
-/// A closing item carries its claim failure at the segment, in item order (P7 R4).
+/// A closing item carries its claim failure at the segment, in item order (P7 R4), as does an item
+/// that is not a frame: `malformed_value` when it is malformed, and `unknown_enumeration_value`
+/// with `unknown_item_kind` when its kind is newer than the reader's registry (P1 2.2, step 4).
 pub(super) fn closing(
     segment: &WireSegment<'_>,
     found: &mut Vec<Vec<u8>>,
 ) -> Result<(), ResultError> {
     let mut positioned = Vec::new();
     for (position, item) in segment.items.iter().enumerate().skip(1) {
-        if let crate::v2::reader::ItemKind::Malformed(reason) = item.kind {
-            let finding = SealedFinding::at_item(position, MALFORMED_VALUE, malformed_code(reason));
-            positioned.push((position, positioned_finding(&finding, item)?));
+        match item.kind {
+            ItemKind::Malformed(reason) => {
+                let finding =
+                    SealedFinding::at_item(position, MALFORMED_VALUE, malformed_code(reason));
+                positioned.push((position, positioned_finding(&finding, item)?));
+            }
+            ItemKind::Unknown(kind) => positioned.push((
+                position,
+                unknown_enumeration(position, UNKNOWN_ITEM_KIND, ITEM_KIND_SUBJECT, kind)?,
+            )),
+            _ => {}
         }
     }
     for finding in &segment.closing_findings {
@@ -195,17 +211,25 @@ pub(super) fn closing(
     Ok(())
 }
 
-/// A reader of an earlier registry encounters a later noncritical frame type at R4.
-/// Its subject is the frame type itself, including when the frame closes a newer segment.
-fn unknown_type(position: usize, frame_type: u64) -> Result<Vec<u8>, ResultError> {
+/// The finding `unknown_enumeration_value` at `position` with `reason`, whose subject is the
+/// unknown `value` of the enumeration that the subject kind `subject` names (P2-46):
+/// `[2, frame_type]` or `[5, item_kind]`. A reader of an earlier
+/// registry meets a later noncritical frame type or a later item kind at R4; the subject of a frame
+/// type is the type itself, including when the frame closes a newer segment.
+fn unknown_enumeration(
+    position: usize,
+    reason: u64,
+    subject: u64,
+    value: u64,
+) -> Result<Vec<u8>, ResultError> {
     let mut writer = Writer::default();
     writer.array(7)?;
     writer.uint(5); // unknown_enumeration_value
-    writer.option_uint(Some(2)); // unknown_frame_type
+    writer.option_uint(Some(reason));
     writer.present();
     writer.array(2)?;
-    writer.uint(2);
-    writer.uint(frame_type);
+    writer.uint(subject);
+    writer.uint(value);
     writer.option_uint(Some(count(position)?));
     for _ in 0..3 {
         writer.absent();
@@ -223,7 +247,15 @@ pub(super) fn judge(
 ) -> Result<FoldState, ResultError> {
     let position = frame.position;
     if frame.frame_type == Some(STRUCTURAL_INDEX) && place.registry < STRUCTURAL_REGISTRY_VERSION {
-        found.push((4, unknown_type(position, STRUCTURAL_INDEX)?));
+        found.push((
+            4,
+            unknown_enumeration(
+                position,
+                UNKNOWN_FRAME_TYPE,
+                FRAME_TYPE_SUBJECT,
+                STRUCTURAL_INDEX,
+            )?,
+        ));
         return Ok(FoldState::Opaque(3));
     }
     let check = segment

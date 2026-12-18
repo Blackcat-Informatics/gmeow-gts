@@ -542,13 +542,13 @@ fn check_segment_shape(
     {
         return Err(ProjectionError::Opener { segment });
     }
-    // The dictionary of a segment is in doubt after a damaged region (P3 2.8, THE DICTIONARY IN
-    // DOUBT). The fold does not apply the doubt yet, so a damaged region that a terms or rows
-    // frame follows is refused.
+    // The dictionary of a segment is in doubt after an opaque item that is not a frame or a
+    // damaged region (P1 2.2, P3 2.8, THE DICTIONARY IN DOUBT). The fold does not apply the doubt
+    // yet, so such an item that a terms, rows, bindings or suppress frame follows is refused.
     let doubt = wire
         .items
         .iter()
-        .position(|item| item.kind == ItemKind::DamagedRegion)
+        .position(|item| doubts(item.kind))
         .filter(|_| lenient);
     let doubted = doubt.is_some_and(|region| {
         wire.frames.iter().any(|frame| {
@@ -556,13 +556,14 @@ fn check_segment_shape(
                 && frame
                     .envelope
                     .as_ref()
-                    .is_ok_and(|envelope| (1..=5).contains(&envelope.frame_type))
+                    .is_ok_and(|envelope| (1..=7).contains(&envelope.frame_type))
         })
     });
     let tolerated = lenient && !doubted;
     if let Some(item) = wire.items.iter().find(|item| match item.kind {
         ItemKind::Header | ItemKind::Frame | ItemKind::Locator | ItemKind::Offsets => false,
-        ItemKind::Resync | ItemKind::DamagedRegion => !tolerated,
+        ItemKind::Resync => !tolerated,
+        kind if doubts(kind) => !tolerated,
         _ => true,
     }) {
         return Err(ProjectionError::Item {
@@ -572,6 +573,15 @@ fn check_segment_shape(
         });
     }
     Ok(algorithm)
+}
+
+/// An item that puts the dictionary of its segment in doubt: a damaged region, or an item of the
+/// class `opaque` that is not a frame (P1 2.2).
+fn doubts(kind: ItemKind) -> bool {
+    matches!(
+        kind,
+        ItemKind::DamagedRegion | ItemKind::Malformed(_) | ItemKind::Unknown(_)
+    )
 }
 
 /// The issue of a frame whose payload holds an item too deep at the offset `refused`: the grammar
