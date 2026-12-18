@@ -642,7 +642,8 @@ fn clear_content(
 /// 4.3 and 7.2). Each frame's outcome is stored in [`WireFrame::sealed`], and the findings of the
 /// opening, of the packs and of the member indexes in [`WireSegment::sealed_findings`].
 ///
-/// A segment whose opener has no identifier, and a segment of registry version `1`, open no frame.
+/// A segment whose opener has no identifier, a segment of registry version `1` and a reader of
+/// registry version `1` open no frame: to that reader a sealed frame is a frame of an unknown type.
 ///
 /// # Errors
 ///
@@ -651,7 +652,8 @@ pub(in crate::v2) fn open_segment(
     opening: &mut Opening<'_, '_>,
     segment: &mut WireSegment<'_>,
 ) -> Result<(), ReadStopped> {
-    let Some(mut open) = SegmentOpening::begin(segment) else {
+    let reader = opening.payload_budget.reader_version();
+    let Some(mut open) = SegmentOpening::begin(segment, reader) else {
         return Ok(());
     };
     for at in 0..segment.frames.len() {
@@ -670,13 +672,13 @@ pub(in crate::v2) struct SegmentOpening {
 
 impl SegmentOpening {
     /// Begin the opening of `segment`, or `None` when it has no opener identifier or a registry
-    /// below the sealing registry. A segment that a resync recovers opens under its resync opener as
-    /// under a header (P7 3.8).
-    pub(in crate::v2) fn begin(segment: &WireSegment<'_>) -> Option<Self> {
+    /// below the sealing registry, or when the registry `reader` of the read is below it. A segment
+    /// that a resync recovers opens under its resync opener as under a header (P7 3.8).
+    pub(in crate::v2) fn begin(segment: &WireSegment<'_>, reader: u64) -> Option<Self> {
         let (registry, Some(h0)) = segment.opener.state() else {
             return None;
         };
-        if registry < SEALING_REGISTRY {
+        if registry < SEALING_REGISTRY || reader < SEALING_REGISTRY {
             return None;
         }
         Some(Self {

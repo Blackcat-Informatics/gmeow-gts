@@ -1057,8 +1057,8 @@ fn read_frame<'a>(
     budget: &mut PayloadBudget,
 ) -> Result<(WireFrame<'a>, bool), FramingReason> {
     let (registry, _) = segment.opener.state();
-    let (envelope, malformed_grammar) =
-        read_envelope(data, item.offset, registry, budget.reader_version());
+    let reader = budget.reader_version();
+    let (envelope, malformed_grammar) = read_envelope(data, item.offset, registry, reader);
     let mut offsets = None;
     let (frame_type, fields) = if let Ok((frame, _)) = &envelope {
         (
@@ -1108,7 +1108,7 @@ fn read_frame<'a>(
             data,
             &offsets,
             registry > REGISTRY_VERSION,
-            reference_storage(registry, budget.reader_version()),
+            reference_storage(registry, reader),
         );
         match input {
             Ok(input) => budget.check(&input, stored_matches, registry),
@@ -1119,7 +1119,8 @@ fn read_frame<'a>(
             },
         }
     };
-    let unknown_type_stops_fold = stops_fold(data, registry, frame_type, &envelope, offsets);
+    let unknown_type_stops_fold =
+        stops_fold(data, registry, reader, frame_type, &envelope, offsets);
     let judgement = judge_parity(
         frame_type,
         segment,
@@ -1156,17 +1157,20 @@ fn read_frame<'a>(
 }
 
 /// Whether a frame of a type that the reader does not know stops the fold: a critical frame of a
-/// registry above the first (P5 6.6). The `keys` and `sealed` frames of registry 2 are known.
+/// registry above the first (P5 6.6). The `keys` and `sealed` frames of registry 2 are known to a
+/// reader of registry 2 or later, and to no other.
 fn stops_fold(
     data: &[u8],
     registry: u64,
+    reader: u64,
     frame_type: Option<u64>,
     envelope: &Result<(Frame<'_>, usize), FrameError>,
     offsets: Option<[usize; 11]>,
 ) -> bool {
     registry > REGISTRY_VERSION
-        && frame_type
-            .is_some_and(|kind| kind > PARITY && !(registry >= 2 && [KEYS, SEALED].contains(&kind)))
+        && frame_type.is_some_and(|kind| {
+            kind > PARITY && !(registry >= 2 && reader >= 2 && [KEYS, SEALED].contains(&kind))
+        })
         && match envelope {
             Ok((frame, _)) => frame.critical,
             Err(_) => offsets
@@ -1903,7 +1907,7 @@ fn forward_phases<'a>(
     for segment in &mut result.segments {
         verifier.boundary()?;
         let h0 = segment.opener.state().1;
-        let mut open = SegmentOpening::begin(segment);
+        let mut open = SegmentOpening::begin(segment, budget.reader_version());
         // The healed frame whose verification on the computed identifier waits for the next item.
         let mut healing: Option<usize> = None;
         for at in 0..segment.frames.len() {

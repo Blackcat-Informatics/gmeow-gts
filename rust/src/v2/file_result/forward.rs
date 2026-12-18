@@ -25,7 +25,7 @@ use crate::v2::{
 
 #[derive(Default)]
 pub(super) struct Context {
-    stopped: bool,
+    pub(super) stopped: bool,
     pub(super) integrity: u8,
     dictionary: Dictionary,
     hidden_before: u64,
@@ -263,6 +263,29 @@ impl Context {
                 "a frame whose content is undecided",
             )),
         }
+    }
+
+    /// A critical frame of a type that the reader does not hold, a sealed frame met by a reader of
+    /// registry version `1` (P7 3.6): `unsupported_critical`, and the fold of the segment stops at
+    /// it. The caller refuses a later frame of the stopped segment.
+    pub(super) fn stop(
+        &mut self,
+        frame: &WireFrame<'_>,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
+        let (Some(kind), false) = (frame.frame_type, self.stopped) else {
+            return Err(ResultError::Unsupported(
+                "a whole read that stops twice or at a frame without a type",
+            ));
+        };
+        if frame.link.state != LinkState::Linked || frame.detached || frame.transparent {
+            return Err(ResultError::Unsupported("a frame that is not plain"));
+        }
+        self.stopped = true;
+        records
+            .findings
+            .push((4, subject(frame.position, 6, None, 2, kind)?));
+        Ok(FoldState::Opaque(4))
     }
 
     /// The charge of a `terms` frame against the total formed length (P3 2.3, "The total").

@@ -29,7 +29,7 @@ use super::{
     },
     sealing::{InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
-    Header,
+    Header, SEALED_REGISTRY,
 };
 
 /// The code of the `access` value `whole` (P2, enumerations of the typed result).
@@ -681,7 +681,16 @@ fn frame(
     let mut records = forward::Records::default();
     let (fold, payload) = match place.access {
         ReadAccess::Whole => {
-            let mut fold = whole_frame(segment, frame, item, place, &mut records.findings)?;
+            if context.stopped {
+                return Err(ResultError::Unsupported(
+                    "a frame after the fold of the segment stopped",
+                ));
+            }
+            let mut fold = if frame.unknown_type_stops_fold {
+                context.stop(frame, &mut records)?
+            } else {
+                whole_frame(segment, frame, item, place, &mut records.findings)?
+            };
             if frame.frame_type == Some(TERMS) && matches!(fold, FoldState::Folded) {
                 if let Some(refused) = context.charge_terms(frame, item, &mut records)? {
                     fold = refused;
@@ -905,7 +914,9 @@ fn frame_results(
         }
         if matches!(state, FoldState::Opaque(_)) {
             unfolded.frames += 1;
-            unfolded.sealed += u64::from(item.frame_type == Some(SEALED));
+            // Under registry version 1 `unopened_sealed` is 0 (P7 1.3, VISIBILITY).
+            unfolded.sealed +=
+                u64::from(item.frame_type == Some(SEALED) && place.registry >= SEALED_REGISTRY);
         }
     }
     Ok(unfolded)
