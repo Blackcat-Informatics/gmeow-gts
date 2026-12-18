@@ -307,6 +307,7 @@ impl Context {
         // P2-29 gives the precedence of applicable reasons, independently of
         // the findings reported for the stored and decoded bytes.
         if malformed.is_some() || payload == Some(2) {
+            self.reserve_malformed(frame);
             return Ok(FoldState::Opaque(2));
         }
         if !frame.transparent && frame.link.state == LinkState::Broken {
@@ -396,6 +397,14 @@ impl Context {
     pub(super) fn reserve(&mut self, content: &[u8]) {
         if let Some(length) = reserved_ids(content, u128::from(self.dictionary.next())) {
             self.dictionary.reserve_ids(length);
+        }
+    }
+
+    /// Reserve the ids of a `terms` frame whose envelope is malformed from its raw `content`
+    /// element, as every `terms` frame whose `runs` field is well formed does (P3 2.1 and P3-6).
+    pub(super) fn reserve_malformed(&mut self, frame: &WireFrame<'_>) {
+        if let (Some(1), Some(content)) = (frame.frame_type, frame.malformed_content) {
+            self.reserve(content);
         }
     }
 

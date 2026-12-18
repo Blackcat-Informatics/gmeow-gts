@@ -22,7 +22,7 @@ use crate::v2::{
     frame::{unknown_ancillary, STRUCTURAL_INDEX},
     labelling::{label_metered, Input, Labelling, LabellingError, LabellingRefusal, WidthQuantity},
     rdf::{project_segments, FrameIssue, ProjectionError, RdfProjection, RecordFindings},
-    reader::{Dispatch, ReadCapacity, WireRead, WireSegment},
+    reader::{Dispatch, ReadCapacity, ReadStop, WireRead, WireSegment},
     DEFAULT_VALUE_TEXT_LIMIT,
 };
 
@@ -101,14 +101,16 @@ pub enum FoldOutcome {
 /// shared by all the folds of the read.
 ///
 /// Every segment with a readable opener has an own fold, and a segment without one has none. A read
-/// that stopped on a framing failure forms no fold, since its content is not final (P7 3.1). A
-/// read of another generation forms none either. A forward read runs no labelling and does not use
-/// this type (P7 2.2 and 3.7).
+/// that stopped at `items_per_read` or at a wire depth refusal forms no fold and its content
+/// digests are `absent` (P7 3.1 and 1.2). A torn tail or bytes that cannot be delimited end the
+/// framing without that consequence: the items read before them are folded. A read of another
+/// generation forms no fold either. A forward read runs no labelling and does not use this type
+/// (P7 2.2 and 3.7).
 #[derive(Debug)]
 pub(crate) struct Folds {
     budget: FoldBudget,
     active: bool,
-    framing: Option<crate::v2::reader::ReadStop>,
+    unformed: Option<ReadStop>,
 }
 
 impl Folds {
@@ -117,7 +119,12 @@ impl Folds {
         Self {
             budget: FoldBudget::new(capacity.labelled_lines, capacity.labelled_bytes_per_read),
             active: read.dispatch == Some(Dispatch::SecondGeneration),
-            framing: read.stop,
+            unformed: read.stop.filter(|stop| {
+                matches!(
+                    stop,
+                    ReadStop::ItemLimit { .. } | ReadStop::NestingDepth { .. }
+                )
+            }),
         }
     }
 
@@ -137,7 +144,7 @@ impl Folds {
         if !self.active || read.segments[ordinal].opener.state().1.is_none() {
             return Ok(());
         }
-        let outcome = match self.framing {
+        let outcome = match self.unformed {
             Some(stop) => FoldOutcome::NotFormed(ProjectionError::Framing(stop)),
             None => label_own(read, ordinal, &mut self.budget, work)?,
         };
@@ -160,7 +167,7 @@ impl Folds {
         if !self.active {
             return Ok(());
         }
-        let file = if let Some(stop) = self.framing {
+        let file = if let Some(stop) = self.unformed {
             FoldOutcome::NotFormed(ProjectionError::Framing(stop))
         } else {
             let (file, findings) = label_file(read, &mut self.budget, work)?;

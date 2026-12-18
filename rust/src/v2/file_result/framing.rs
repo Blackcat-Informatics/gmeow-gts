@@ -279,7 +279,10 @@ pub(super) fn item_findings(
     segment: &WireSegment<'_>,
     records: &mut Vec<Vec<u8>>,
 ) -> Result<(), ResultError> {
-    if let Some(refusal) = segment.resync_refusal {
+    for refusal in [segment.resync_refusal, segment.parity_refusal]
+        .into_iter()
+        .flatten()
+    {
         records.push(refused(refusal)?);
     }
     for finding in &segment.parity_findings {

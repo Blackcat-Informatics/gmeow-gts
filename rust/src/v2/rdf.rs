@@ -656,6 +656,16 @@ impl Hiding {
     fn broken(&mut self, dictionary: &terms::Dictionary) {
         self.pending = Some(dictionary.defined());
     }
+
+    /// A frame whose envelope is malformed is opaque and gives the fold nothing (P7 1.3, FOLD);
+    /// when its link is broken it starts the rule after a broken link (P3 2.8). The ids of a
+    /// `terms` frame stay reserved (P3 2.1 and P3-6).
+    fn malformed(&mut self, frame: &WireFrame<'_>, dictionary: &mut terms::Dictionary) {
+        if frame.link.state == LinkState::Broken && !frame.transparent {
+            self.broken(dictionary);
+        }
+        dictionary.reserve_malformed(frame);
+    }
 }
 
 /// The projection of a whole file and the projection of one fold read the frames with this one
@@ -697,13 +707,8 @@ pub(crate) fn project_segments<'w>(
             };
             let frame = match &observed.envelope {
                 Ok(frame) => frame,
-                // A frame whose envelope is malformed is opaque and gives the fold nothing
-                // (P7 1.3, FOLD); when its link is broken it starts the rule after a broken link
-                // (P3 2.8).
                 Err(_) if lenient => {
-                    if observed.link.state == LinkState::Broken && !observed.transparent {
-                        hiding.broken(&dictionary);
-                    }
+                    hiding.malformed(observed, &mut dictionary);
                     continue;
                 }
                 Err(error) => return Err(at(FrameIssue::Envelope(*error))),

@@ -25,16 +25,16 @@ use super::{
         is_closing_index, last_frame_type, FrameError, Storage, INDEX, PARITY, STRUCTURAL_INDEX,
     },
     index::IndexOutcome,
-    rdf::RecordFindings,
+    rdf::{ProjectionError, RecordFindings},
     read_result::head,
     reader::{
         Authenticity, ClosingFinding, Dispatch, ItemKind, Judgement, LinkState, Opener,
-        PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, UncommittedTail, WireFrame,
-        WireItem, WireRead, WireSegment,
+        PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, ReadStop, UncommittedTail,
+        WireFrame, WireItem, WireRead, WireSegment,
     },
     sealing::{malformed_code, InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
-    Header, MalformedReason, SEALED_REGISTRY,
+    Header, SEALED_REGISTRY,
 };
 
 /// The code of the `access` value `whole` (P2, enumerations of the typed result).
@@ -219,12 +219,27 @@ fn content_digest(writer: &mut Writer, fold: Option<&FoldOutcome>) -> Result<(),
             writer.absent();
             Ok(())
         }
+        Some(fold) if stopped_unformed(fold) => {
+            writer.absent();
+            Ok(())
+        }
         Some(FoldOutcome::NotFormed(_)) => {
             Err(ResultError::Unsupported("a fold that is not formed"))
         }
         Some(FoldOutcome::Labelled(labelling)) => writer.option_digest(Some(&labelling.digest)),
         Some(FoldOutcome::Refused(_)) => writer.option_digest(None),
     }
+}
+
+/// A fold that is not formed because the read stopped at `items_per_read` or at a wire depth
+/// refusal: its content digest is `absent` and it gives no finding (P7 1.2 and 3.1).
+fn stopped_unformed(fold: &FoldOutcome) -> bool {
+    matches!(
+        fold,
+        FoldOutcome::NotFormed(ProjectionError::Framing(
+            ReadStop::ItemLimit { .. } | ReadStop::NestingDepth { .. }
+        ))
+    )
 }
 
 /// Forward access never forms, labels or charges a fold (P7 3.7).
@@ -275,6 +290,7 @@ fn profile_not_checked(profile: u64) -> Result<Vec<u8>, ResultError> {
 fn fold_finding(fold: Option<&FoldOutcome>) -> Result<Option<Vec<u8>>, ResultError> {
     match fold {
         None | Some(FoldOutcome::Labelled(_)) => Ok(None),
+        Some(fold) if stopped_unformed(fold) => Ok(None),
         Some(FoldOutcome::NotFormed(_)) => {
             Err(ResultError::Unsupported("a fold that is not formed"))
         }
@@ -747,10 +763,12 @@ fn refused_payload(
     Ok(Some(FoldState::Opaque(fold)))
 }
 
-/// The fold of a frame whose envelope has an element of the wrong CBOR type (P1 6.7, test 1):
-/// the frame carries `malformed_value` with `wrong_type`, and its fold state is `opaque` with
-/// `malformed` (P7 1.3, FOLD, rule 1). Any other malformation, and a frame that is not plain,
-/// is not decided here.
+/// The fold of a frame whose envelope is malformed (P1 6.7, test 1): the frame carries
+/// `malformed_value` with the reason of its first failure, its payload check still reports at step
+/// 7, and its fold state is `opaque` with `malformed`, which the precedence of P2 places before the
+/// reason of any payload check (P7 1.3, FOLD, rule 1). The ids of a `terms` frame stay reserved
+/// (P3-6). A frame of a type that the registry version of its segment does not hold, and a frame
+/// that is not plain, is not decided here.
 fn malformed_envelope(
     frame: &WireFrame<'_>,
     item: &WireItem,
@@ -759,12 +777,16 @@ fn malformed_envelope(
     found: &mut Vec<(u8, Vec<u8>)>,
     context: &mut forward::Context,
 ) -> Result<FoldState, ResultError> {
-    // A frame of a later type is judged with its type (P7 1.3, `unknown_frame_type`).
-    let later = frame
+    // A type above the reader's version is judged with its type (P7 1.3, `unknown_frame_type`).
+    // A type that the reader holds and the segment's version does not is `forbidden_combination`
+    // (P2-57), which the envelope reading does not yet tell from `unregistered_value`.
+    if frame
         .frame_type
-        .is_some_and(|kind| kind > last_frame_type(registry));
-    if error.reason != MalformedReason::WrongType || later {
-        return Err(ResultError::Unsupported("a malformed frame"));
+        .is_some_and(|kind| kind > last_frame_type(registry))
+    {
+        return Err(ResultError::Unsupported(
+            "a malformed frame of a type that its segment's registry version does not hold",
+        ));
     }
     if frame.link.state == LinkState::Healed
         || frame.detached
@@ -780,7 +802,9 @@ fn malformed_envelope(
     };
     found.push((4, positioned_finding(&finding, item)?));
     payload_digest_damage(frame, item, found)?;
+    refused_payload(frame, item, found)?;
     context.break_chain(frame);
+    context.reserve_malformed(frame);
     Ok(FoldState::Opaque(OPAQUE_MALFORMED))
 }
 
@@ -887,7 +911,8 @@ fn whole_frame(
         return Ok(FoldState::NotContent);
     }
     if let Err(error) = &frame.envelope {
-        return malformed_envelope(frame, item, error, place.registry, found, context);
+        let registry = segment.opener.state().0.min(place.registry);
+        return malformed_envelope(frame, item, error, registry, found, context);
     }
     let Some(frame_type) = frame.frame_type else {
         return Err(ResultError::Unsupported("a frame without a type"));
@@ -1102,9 +1127,6 @@ fn frame(
 
 /// The frames of a segment, in item order, after the check of its shape.
 fn plain_frames<'s, 'a>(segment: &'s WireSegment<'a>) -> Result<&'s [WireFrame<'a>], ResultError> {
-    if segment.resync_refusal.is_some() || segment.parity_refusal.is_some() {
-        return Err(ResultError::Unsupported("a segment with findings"));
-    }
     if segment.items.iter().skip(1).any(|item| {
         !matches!(
             item.kind,
@@ -1497,11 +1519,6 @@ pub fn encode_read_result(
     } else {
         if read.dispatch != Some(Dispatch::SecondGeneration) {
             return Err(ResultError::Unsupported("a file of another generation"));
-        }
-        if read.stop.is_some() || read.prefix_failure.is_some() || read.resync_refusal.is_some() {
-            return Err(ResultError::Unsupported(
-                "a read that stopped before its end",
-            ));
         }
         if read.segments.is_empty() {
             return Err(ResultError::Unsupported("a file without a segment"));

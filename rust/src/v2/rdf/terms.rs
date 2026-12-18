@@ -411,11 +411,12 @@ fn read_runs(
 
 /// The number of ids that the `terms` frame with the content record `content` reserves when its
 /// expected base is `expected_base`, or `None` when its `runs` field is not well formed (P3-5 and
-/// P3-113). The count is that of the runs, whether or not the frame is decoded or folded.
+/// P3-113). The count is that of the runs, whether or not the frame is decoded or folded, and
+/// whatever its `id_base` holds: `id_base` decides no id (P3 2.1 and P3-6).
 pub(in crate::v2) fn reserved_ids(content: &[u8], expected_base: u128) -> Option<u128> {
     let mut fields = Decoder::new(content, 0);
     fields.record(4).ok()?;
-    fields.uint().ok()?;
+    fields.closed_item().ok()?;
     let runs = fields
         .list(|cursor| {
             cursor.record(2)?;
@@ -542,6 +543,14 @@ impl Dictionary {
     pub(super) fn reserve_unread(&mut self, kind: u64, content: &[u8]) {
         if let (1, Some(length)) = (kind, reserved_ids(content, self.next())) {
             self.reserve_ids(length);
+        }
+    }
+
+    /// Reserve the ids of a `terms` frame whose envelope is malformed from its raw `content`
+    /// element, when its `runs` field is well formed (P3 2.1 and P3-6).
+    pub(super) fn reserve_malformed(&mut self, frame: &crate::v2::reader::WireFrame<'_>) {
+        if let (Some(kind), Some(content)) = (frame.frame_type, frame.malformed_content) {
+            self.reserve_unread(kind, content);
         }
     }
 

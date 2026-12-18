@@ -166,6 +166,10 @@ pub struct WireFrame<'a> {
     pub transparent: bool,
     /// The parsed envelope, or the error that stopped parsing it.
     pub envelope: Result<Frame<'a>, FrameError>,
+    /// The bytes of the `content` element of a frame whose envelope is malformed, delimited from its
+    /// raw fields, so that a `terms` frame among them still reserves its ids (P3 2.1 and P3-6).
+    /// `None` when the envelope is well formed, whose `content` holds them.
+    pub malformed_content: Option<&'a [u8]>,
     /// The link of the frame to its predecessor.
     pub link: FrameLink,
     /// The payload check of the frame.
@@ -1133,6 +1137,7 @@ fn read_frame<'a>(
         predecessor,
         &payload.state,
     );
+    let content = raw_content(data, &envelope, offsets);
     let envelope =
         envelope.and_then(|(frame, length_offset)| check_type_length(frame, length_offset));
     Ok((
@@ -1140,6 +1145,7 @@ fn read_frame<'a>(
             position: segment.items.len(),
             frame_type,
             transparent: fields.transparent,
+            malformed_content: content.filter(|_| envelope.is_err()),
             envelope,
             link: FrameLink {
                 state,
@@ -1158,6 +1164,20 @@ fn read_frame<'a>(
         },
         malformed_grammar || state == LinkState::Broken,
     ))
+}
+
+/// The `content` element of a frame: that of its parsed envelope, or the bytes between the raw
+/// field offsets of elements 4 and 5 when the envelope did not parse.
+fn raw_content<'a>(
+    data: &'a [u8],
+    envelope: &Result<(Frame<'a>, usize), FrameError>,
+    offsets: Option<[usize; 11]>,
+) -> Option<&'a [u8]> {
+    match (envelope, offsets) {
+        (Ok((frame, _)), _) => Some(frame.content),
+        (Err(_), Some(offsets)) => data.get(offsets[3]..offsets[4]),
+        (Err(_), None) => None,
+    }
 }
 
 /// Whether a frame of a type that the reader does not know stops the fold: a critical frame of a
