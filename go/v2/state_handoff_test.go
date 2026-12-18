@@ -115,7 +115,6 @@ func handoffPin(t *testing.T, raw json.RawMessage) FrozenPin {
 type handoffRun struct {
 	t        *testing.T
 	vector   handoffVector
-	doc      map[string]any
 	files    [2][]byte
 	adm      [2]HandoffFile
 	ledgers  [2]*handoffLedger
