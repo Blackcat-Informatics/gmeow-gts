@@ -33,6 +33,10 @@ pub(super) struct Context {
     declarations: HashSet<Reference>,
     /// The ids that the `terms` frames charged so far reserve, for a whole read.
     charged_ids: u64,
+    /// The id ranges that the `terms` frames refused by the total reserve, for a whole read.
+    unreadable: Vec<std::ops::Range<u64>>,
+    /// A row of the segment names an unreadable id, so the fold of the segment holds it.
+    pub(super) held: bool,
     pub(super) totals: Totals,
 }
 
@@ -40,6 +44,10 @@ pub(super) struct Context {
 pub(super) struct Totals {
     pub(super) limit: u64,
     formed: u64,
+    /// A `terms` frame of the read was refused by the total: every later one is (P3-102).
+    refused: bool,
+    /// A fold of the read holds a row, so the labelled set of the file has no content digest.
+    pub(super) held: bool,
     missing: HashSet<Reference>,
 }
 
@@ -280,14 +288,49 @@ impl Context {
         ) else {
             return Ok(None);
         };
+        let first = self.charged_ids;
         self.charged_ids += terms.len() as u64;
-        if formed > self.totals.limit {
+        if self.totals.refused || formed > self.totals.limit {
+            self.totals.refused = true;
+            self.unreadable.push(first..self.charged_ids);
             self.integrity = self.integrity.max(2);
             records.item(frame, item, 11, 20, Some(90), Some(formed))?;
             return Ok(Some(FoldState::Opaque(7)));
         }
         self.totals.formed = formed;
         Ok(None)
+    }
+
+    /// The hold of a row frame whose rows name an id that a refused `terms` frame reserves (P3
+    /// 4.2, condition 2): the finding is `opaque_term`, and the fold of the segment, with the fold
+    /// of the file, has no content digest (P7 compaction, case 2).
+    pub(super) fn hold_rows(
+        &mut self,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<(), ResultError> {
+        let (Ok(envelope), PayloadState::Verified(bytes), Some(kind)) =
+            (&frame.envelope, &frame.payload.state, frame.frame_type)
+        else {
+            return Ok(());
+        };
+        let Ok(rows) = decode_rows(kind, envelope.content, bytes, &|id| (true, id)) else {
+            return Ok(());
+        };
+        if rows.iter().any(|row| {
+            row.ids()
+                .iter()
+                .any(|id| self.unreadable.iter().any(|range| range.contains(id)))
+        }) {
+            self.held = true;
+            self.totals.held = true;
+            let finding = SealedFinding::at_position(frame.position, 25);
+            records
+                .findings
+                .push((16, positioned_finding(&finding, item)?));
+        }
+        Ok(())
     }
 
     /// A declaration suffices for a forward reference to a value. Its units
@@ -375,7 +418,8 @@ impl Context {
                     ))
                 }
             };
-            if formed > self.totals.limit {
+            if self.totals.refused || formed > self.totals.limit {
+                self.totals.refused = true;
                 self.integrity = self.integrity.max(2);
                 records.item(frame, item, 11, 20, Some(90), Some(formed))?;
                 return Ok(FoldState::Opaque(7));

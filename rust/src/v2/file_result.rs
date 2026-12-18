@@ -686,6 +686,9 @@ fn frame(
                     fold = refused;
                 }
             }
+            if matches!(frame.frame_type, Some(2..=5)) && matches!(fold, FoldState::Folded) {
+                context.hold_rows(frame, item, &mut records)?;
+            }
             (fold, payload_state(frame)?)
         }
         ReadAccess::Forward => {
@@ -1007,8 +1010,6 @@ fn segment(
     writer.option_uint(Some(header.registry_version));
     writer.option_uint(Some(header.hash_algorithm));
     writer.option_uint(header.profile);
-    let mut digest = Writer::default();
-    content_digest(&mut digest, fold)?;
     let mut encoded = Writer::default();
     let mut context = forward::Context::default();
     context.totals = std::mem::take(&mut file.totals);
@@ -1021,6 +1022,12 @@ fn segment(
     };
     let mut unfolded = frame_results(&mut encoded, segment, frames, place, &mut context)?;
     file.totals = context.totals;
+    let mut digest = Writer::default();
+    if context.held {
+        digest.absent();
+    } else {
+        content_digest(&mut digest, fold)?;
+    }
     writer.uint(integrity(segment).max(u64::from(context.integrity)));
     segment_counts(writer, segment, frames, commits.committed_frames)?;
     canonical(writer, header.canonical.is_some())?;
@@ -1146,7 +1153,11 @@ pub fn encode_read_result(
     let mut file_findings = boundaries.findings;
     file_findings.extend(fold_finding(file_fold)?);
     findings(&mut writer, &file_findings)?;
-    content_digest(&mut writer, file_fold)?;
+    if file.totals.held {
+        writer.absent();
+    } else {
+        content_digest(&mut writer, file_fold)?;
+    }
     if unfolded.sealed == 0 && unfolded.suppress == 0 {
         writer.array(2)?;
         writer.uint(1);
