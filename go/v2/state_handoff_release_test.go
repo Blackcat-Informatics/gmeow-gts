@@ -68,7 +68,8 @@ func gcmSIVSeal(key, nonce, associated, plaintext []byte) []byte {
 func (r *releaseWriter) seal(inner uint64, content, payload []byte) {
 	digest := hash("gts2 payload", payload)
 	record := encArray(encUint(inner), content, encUint(uint64(len(payload))), encBytes(digest[:]), encArray(encUint(1)), encBytes(payload))
-	padded := append(record, make([]byte, padme(uint64(len(record)))-uint64(len(record)))...)
+	padded := append([]byte(nil), record...)
+	padded = append(padded, make([]byte, padme(uint64(len(record)))-uint64(len(record)))...)
 	associated := encArray(encBytes(r.w.opener[:]), encBytes(r.key.KeyID[:]), encBytes(r.context), encUint(0), encUint(r.ordinal))
 	aead, commit := keySchedule(r.key.Key)
 	mac := hmac.New(sha256.New, commit)

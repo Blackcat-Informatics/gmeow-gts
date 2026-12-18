@@ -171,6 +171,7 @@ private class Segment(private val key: SegmentKey, private val context: ByteArra
  * body. Equal bodies share one member. `header` is the opener of the segment, `context` the keys-frame context of
  * `key`, and `signer` the identifier of the publisher key that `sign` represents.
  */
+@Suppress("LongParameterList")
 fun writeRelease(
     assets: List<Pair<String, ByteArray>>,
     header: ByteArray,

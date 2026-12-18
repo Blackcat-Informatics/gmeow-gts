@@ -66,6 +66,7 @@ private fun foldRelease(prefix: ByteArray, admission: FileAdmission, trust: Trus
 }
 
 /** Reads the immutable prefix and resolves every required asset by its IRI. */
+@Suppress("LongParameterList")
 internal fun admitRelease(raw: ByteArray, admission: FileAdmission, trust: Trust, view: View, capacity: ContentCapacity, work: Work): AdmittedRelease {
     admit(raw.size >= admission.immutableLength)
     val prefix = raw.copyOfRange(0, admission.immutableLength)
@@ -130,6 +131,7 @@ internal fun admitRelease(raw: ByteArray, admission: FileAdmission, trust: Trust
     return AdmittedRelease(read, assets, verdict)
 }
 
+@Suppress("LongParameterList")
 private fun layoutOf(
     release: AdmittedRelease,
     admission: FileAdmission,
@@ -169,6 +171,7 @@ private fun checkHistory(layout: Layout, state: State, history: History, work: W
  * Applies the authorized mapping to the old image. Throws [UnsupportedState] for a field that is repeated or carries
  * presence, which the mapping does not convert.
  */
+@Suppress("LongParameterList")
 internal fun mapImage(old: Layout, image: ByteArray, new: Layout, mapping: List<FieldMap>, assets: Map<String, Pin>, work: Work): ByteArray {
     val output = ByteArray(new.initial.size)
     for (row in mapping) {
@@ -227,6 +230,7 @@ private fun initialization(storage: Storage, layout: Layout, work: Work): List<B
 }
 
 /** A writable clone of a frozen image, with the facts that judge it. */
+@Suppress("LongParameterList")
 class CloneCandidate(
     val definition: ByteArray,
     val sourceInstance: ByteString,

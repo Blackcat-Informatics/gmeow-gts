@@ -53,7 +53,7 @@ func validationRecord(data []byte) bool {
 }
 
 func (v *frozenView) freshness() string {
-	return v.req.Subject.FrozenHead.compare(v.req.Current)
+	return v.req.Subject.compare(v.req.Current)
 }
 
 // compare judges the head of an observation against an independently trusted

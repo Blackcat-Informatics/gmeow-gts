@@ -17,6 +17,7 @@ private const val GEOMETRY_BOUND = 1L shl 31
 private val NUMERIC_KINDS = setOf("int", "uint", "enum")
 
 /** One column of the image: its geometry, its value range and its presence bits. */
+@Suppress("LongParameterList")
 class Field(
     val kind: String,
     val count: Long,
@@ -136,6 +137,7 @@ internal fun occupy(used: ByteArray, first: Long, end: Long) {
 }
 
 /** Counts of the schema that a pass charges. `debit` receives the resource name and the amount. */
+@Suppress("LongParameterList")
 internal fun validateImage(
     image: ByteArray,
     pages: List<Any>,

@@ -178,6 +178,7 @@ type countedKey struct {
 	uses  *uint64
 }
 
+// ReserveOpen forwards to the wrapped counter and counts the reservation only when it is granted.
 func (c countedKey) ReserveOpen() (func(), bool) {
 	release, ok := c.inner.ReserveOpen()
 	if ok {
@@ -186,6 +187,7 @@ func (c countedKey) ReserveOpen() (func(), bool) {
 	return release, ok
 }
 
+// ReserveWrites forwards the reservation to the wrapped counter and counts the writes only when it is granted.
 func (c countedKey) ReserveWrites(count uint64) bool {
 	ok := c.inner.ReserveWrites(count)
 	if ok {
@@ -299,7 +301,7 @@ func lockedSnapshot(store StateStorage, length uint64) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lock the working file: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // a read lock writes nothing, so its close error changes no result
 	size, err := file.Size()
 	if err != nil {
 		return nil, fmt.Errorf("size the working file: %w", err)
@@ -537,7 +539,7 @@ func lockedRecover(op *stateOperation, store StateStorage, freeze bool) (StateSe
 	if err != nil {
 		return StateSelection{}, fmt.Errorf("lock the working file: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // a read lock writes nothing, so its close error changes no result
 	op.file = file
 	if freeze {
 		if err := file.Sync(); err != nil {
@@ -651,7 +653,7 @@ func (p *handoffPass) initialization(f *handoffFile) ([2][]byte, error) {
 		if err != nil {
 			return fmt.Errorf("lock the working file: %w", err)
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }() // a read lock writes nothing, so its close error changes no result
 		op.file = file
 		if err := file.Sync(); err != nil {
 			return stateFailure("indeterminate", err)
@@ -1056,12 +1058,16 @@ func (p *handoffPass) mapped(old, next *handoffFile) (bool, error) {
 // "written" or "denied", and the number of bytes it changed. A write that the
 // storage refuses as a permission failure, or any write to a certified file,
 // is denied. Any other failure returns as the error.
-func AttemptStateWrite(storage StateStorage, size uint64, offset int64, data []byte) (string, uint64, error) {
+func AttemptStateWrite(storage StateStorage, size uint64, offset int64, data []byte) (outcome string, changed uint64, err error) {
 	file, err := storage.LockState(true)
 	if err != nil {
 		return "", 0, fmt.Errorf("lock the working file: %w", err)
 	}
-	defer file.Close()
+	defer func() {
+		if cerr := file.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("release the working file: %w", cerr))
+		}
+	}()
 	read := func() ([]byte, error) {
 		raw := make([]byte, size)
 		if n, err := file.ReadAt(raw, 0); n != len(raw) {
@@ -1073,7 +1079,7 @@ func AttemptStateWrite(storage StateStorage, size uint64, offset int64, data []b
 	if err != nil {
 		return "", 0, err
 	}
-	outcome := "written"
+	outcome = "written"
 	if file.Certified() {
 		outcome = "denied"
 	} else if n, err := file.WriteAt(data, offset); errors.Is(err, fs.ErrPermission) {
@@ -1085,7 +1091,7 @@ func AttemptStateWrite(storage StateStorage, size uint64, offset int64, data []b
 	if err != nil {
 		return "", 0, err
 	}
-	changed := uint64(0)
+	changed = 0
 	for i := range before {
 		if before[i] != after[i] {
 			changed++
