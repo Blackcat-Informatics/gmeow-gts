@@ -3,7 +3,7 @@
 
 //! Decisions made on an ordinary frame as its link becomes final (P7 3.7).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{
     count, fold_state, framing, index, positioned_finding, FoldState, Place, ResultError,
@@ -15,12 +15,13 @@ use crate::v2::{
         decode_attachment, decode_pack, unit_digest, Reference, BLOB, CHUNK, PACK, RECIPE, VALUE,
     },
     frame::{last_frame_type, Storage},
-    rdf::{decode_terms, LiteralShape, TermsFault, WireTerm},
+    rdf::{decode_terms, reserved_ids, LiteralShape, TermsFault, WireTerm},
     read_result,
     reader::{LinkState, PayloadDamage, PayloadRefusal, PayloadState},
     sealing::malformed_code,
     signature::SignatureReason,
     sparse::{decode_rows, Dictionary},
+    HeaderError, MalformedReason,
 };
 
 #[derive(Default)]
@@ -31,12 +32,13 @@ pub(super) struct Context {
     hidden_before: u64,
     opaque: HashSet<u64>,
     declarations: HashSet<Reference>,
-    /// The ids that the `terms` frames charged so far reserve, for a whole read.
-    charged_ids: u64,
-    /// The id ranges that the `terms` frames refused by the total reserve, for a whole read.
-    unreadable: Vec<std::ops::Range<u64>>,
     /// A row of the segment names an unreadable id, so the fold of the segment holds it.
     pub(super) held: bool,
+    /// The number of rows that the fold accepts from the `quads` frames so far, for each predicate
+    /// id (P5 4.1, `statistics`).
+    pub(super) accepted: BTreeMap<u64, u64>,
+    /// The registry version of the segment is newer than the reader's.
+    pub(super) newer: bool,
     pub(super) totals: Totals,
     order: super::order::Order,
 }
@@ -253,7 +255,7 @@ impl Context {
         }
         match frame.frame_type {
             Some(INDEX | STRUCTURAL_INDEX) => {
-                index::judge(segment, frame, item, place, &mut records.findings)
+                index::judge(segment, frame, item, place, &mut records.findings, self)
             }
             Some(COMMIT | KEYS | SEALED) => fold_state(frame),
             Some(kind @ (CHUNK..=VALUE | PACK)) => self.attachment(kind, frame, item, records),
@@ -288,43 +290,6 @@ impl Context {
         Ok(FoldState::Opaque(4))
     }
 
-    /// The charge of a `terms` frame against the total formed length (P3 2.3, "The total").
-    /// A frame that would bring the total above the limit is refused: the finding is
-    /// `exceeds_capacity` with the reason `total_formed`, and the frame is opaque. A frame that
-    /// decodes no further is left to the judgement of its own fold.
-    pub(super) fn charge_terms(
-        &mut self,
-        frame: &WireFrame<'_>,
-        item: &WireItem,
-        records: &mut Records,
-    ) -> Result<Option<FoldState>, ResultError> {
-        let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
-        else {
-            return Ok(None);
-        };
-        let mut formed = self.totals.formed;
-        let Ok(terms) = decode_terms(
-            envelope.content,
-            bytes,
-            self.charged_ids,
-            &mut formed,
-            u64::MAX,
-        ) else {
-            return Ok(None);
-        };
-        let first = self.charged_ids;
-        self.charged_ids += terms.len() as u64;
-        if self.totals.refused || formed > self.totals.limit {
-            self.totals.refused = true;
-            self.unreadable.push(first..self.charged_ids);
-            self.integrity = self.integrity.max(2);
-            records.item(frame, item, 11, 20, Some(90), Some(formed))?;
-            return Ok(Some(FoldState::Opaque(7)));
-        }
-        self.totals.formed = formed;
-        Ok(None)
-    }
-
     /// The check of a declared `canonical` order of a `terms` or row frame (P3 2.9 and 3.4).
     pub(super) fn check_order(
         &mut self,
@@ -336,36 +301,44 @@ impl Context {
         self.order.frame(frame, item, fold, &mut records.findings)
     }
 
-    /// The hold of a row frame whose rows name an id that a refused `terms` frame reserves (P3
-    /// 4.2, condition 2): the finding is `opaque_term`, and the fold of the segment, with the fold
-    /// of the file, has no content digest (P7 compaction, case 2).
-    pub(super) fn hold_rows(
+    /// Refuse a value that a segment of a newer registry version may register: it is no malformed
+    /// value there (P1 2.7), and this reader does not judge the frame it would make unsupported.
+    fn unregistered(&self, error: HeaderError) -> Result<(), ResultError> {
+        if self.newer && error.reason == MalformedReason::UnregisteredValue {
+            return Err(ResultError::Unsupported(
+                "a value of a newer registry version",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Reserve the ids of a `terms` frame that is not decoded when its `runs` field is well formed
+    /// (P3 2.1).
+    fn reserve(&mut self, content: &[u8]) {
+        if let Some(length) = reserved_ids(content, u128::from(self.dictionary.next())) {
+            self.dictionary.reserve_ids(length);
+        }
+    }
+
+    /// The judgement of a `terms` or row frame of a whole read (P3 1.4): a frame whose payload
+    /// fails a typed check is malformed, and any other is judged as a stream point judges it.
+    pub(super) fn content(
         &mut self,
+        kind: u64,
         frame: &WireFrame<'_>,
         item: &WireItem,
         records: &mut Records,
-    ) -> Result<(), ResultError> {
-        let (Ok(envelope), PayloadState::Verified(bytes), Some(kind)) =
-            (&frame.envelope, &frame.payload.state, frame.frame_type)
-        else {
-            return Ok(());
-        };
-        let Ok(rows) = decode_rows(kind, envelope.content, bytes, &|id| (true, id)) else {
-            return Ok(());
-        };
-        if rows.iter().any(|row| {
-            row.ids()
-                .iter()
-                .any(|id| self.unreadable.iter().any(|range| range.contains(id)))
-        }) {
-            self.held = true;
-            self.totals.held = true;
-            let finding = SealedFinding::at_position(frame.position, 25);
-            records
-                .findings
-                .push((16, positioned_finding(&finding, item)?));
+    ) -> Result<FoldState, ResultError> {
+        if let Some(error) = frame.payload.typed_failure {
+            self.unregistered(error)?;
+            records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
+            self.integrity = 3;
+            if let (1, Ok(envelope)) = (kind, &frame.envelope) {
+                self.reserve(envelope.content);
+            }
+            return Ok(FoldState::Opaque(2));
         }
-        Ok(())
+        self.graph(kind, frame, item, records)
     }
 
     /// A declaration suffices for a forward reference to a value. Its units
@@ -442,9 +415,11 @@ impl Context {
             let mut formed = self.totals.formed;
             let terms = match decode_terms(envelope.content, bytes, next, &mut formed, u64::MAX) {
                 Ok(terms) => terms,
-                Err(TermsFault::Malformed) => {
-                    records.item(frame, item, 11, 7, Some(9), None)?;
+                Err(TermsFault::Malformed(error)) => {
+                    self.unregistered(error)?;
+                    records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
                     self.integrity = 3;
+                    self.reserve(envelope.content);
                     return Ok(FoldState::Opaque(2));
                 }
                 Err(TermsFault::Formed) => {
@@ -457,6 +432,10 @@ impl Context {
                 self.totals.refused = true;
                 self.integrity = self.integrity.max(2);
                 records.item(frame, item, 11, 20, Some(90), Some(formed))?;
+                for term in terms {
+                    self.opaque.insert(self.dictionary.next());
+                    self.dictionary.reserve(vec![term]);
+                }
                 return Ok(FoldState::Opaque(7));
             }
             self.totals.formed = formed;
@@ -470,6 +449,7 @@ impl Context {
             }) {
                 Ok(rows) => rows,
                 Err(error) => {
+                    self.unregistered(error)?;
                     records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
                     self.integrity = 3;
                     return Ok(FoldState::Opaque(2));
@@ -487,8 +467,14 @@ impl Context {
                     codes.insert(25);
                 } else if self.dictionary.line(&row, next).is_none() {
                     codes.insert(23);
+                } else if let Some(predicate) = row.predicate() {
+                    *self.accepted.entry(predicate).or_default() += 1;
                 }
             }
+        }
+        if codes.contains(&25) {
+            self.held = true;
+            self.totals.held = true;
         }
         for code in codes {
             let finding = if code == 19 {

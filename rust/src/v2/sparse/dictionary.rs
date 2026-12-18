@@ -11,7 +11,7 @@ use super::{
     bytes::HEX_DIGITS,
     rows::{RowKind, SourceRow},
 };
-use crate::v2::rdf::{Direction, LiteralShape, WireTerm};
+use crate::v2::rdf::{Direction, Gaps, LiteralShape, Located, WireTerm};
 
 /// The datatype of a value named by reference whose octets are not read.
 const OCTETS: &str = "http://www.w3.org/2001/XMLSchema#hexBinary";
@@ -51,6 +51,8 @@ pub(in crate::v2) struct Dictionary {
     terms: Vec<Term>,
     interned: HashMap<Term, usize>,
     entries: Vec<Entry>,
+    /// The ids that `terms` frames that are not decoded reserve.
+    gaps: Gaps,
     written: HashMap<Vec<u8>, u64>,
     /// The terms of the pool that stand for a value named by reference.
     referenced: HashSet<usize>,
@@ -91,13 +93,21 @@ fn placeholder(digest: &[u8; 32], length: u64) -> String {
 impl Dictionary {
     /// The first id that no term of the dictionary has.
     pub(in crate::v2) fn next(&self) -> u64 {
-        self.entries.len() as u64
+        u64::try_from(self.entries.len() as u128 + self.gaps.total()).unwrap_or(u64::MAX)
+    }
+
+    /// Reserve the `length` ids of a `terms` frame that is not decoded and has a well formed `runs`
+    /// field: every one is an unreadable term (P3 2.1 and 2.8).
+    pub(in crate::v2) fn reserve_ids(&mut self, length: u128) {
+        self.gaps
+            .reserve(self.entries.len() as u128 + self.gaps.total(), length);
     }
 
     fn entry(&self, id: u64) -> Option<&Entry> {
-        usize::try_from(id)
-            .ok()
-            .and_then(|index| self.entries.get(index))
+        match self.gaps.locate(id) {
+            Located::Reserved => None,
+            Located::Entry(index) => self.entries.get(index),
+        }
     }
 
     /// The term of the pool with index `index`.
@@ -138,8 +148,11 @@ impl Dictionary {
     /// The identity of the term with id `id` for terms written alike: whether it is defined, and the
     /// index of the first term written like it, else the id.
     pub(in crate::v2) fn alike(&self, id: u64) -> (bool, u64) {
-        self.entry(id)
-            .map_or((false, id), |entry| (true, entry.written))
+        match (self.gaps.locate(id), self.entry(id)) {
+            (Located::Reserved, _) => (true, u64::MAX - id),
+            (_, Some(entry)) => (true, entry.written),
+            (_, None) => (false, id),
+        }
     }
 
     /// Whether the term with id `id` is named by reference, directly or inside a `triple` at any
@@ -159,9 +172,22 @@ impl Dictionary {
 
     /// Add the terms of one decoded `terms` frame, in order.
     pub(in crate::v2) fn add(&mut self, terms: Vec<WireTerm>) {
+        self.push(terms, true);
+    }
+
+    /// Reserve the ids of the terms of a `terms` frame that is not folded: each is an unreadable term
+    /// (P3 2.8, item 6) that keeps its id.
+    pub(in crate::v2) fn reserve(&mut self, terms: Vec<WireTerm>) {
+        self.push(terms, false);
+    }
+
+    fn push(&mut self, terms: Vec<WireTerm>, folded: bool) {
         for wire in terms {
             let id = self.next();
-            let resolved = self.resolve(&wire, id).map(|term| self.intern(term));
+            let resolved = self
+                .resolve(&wire, id)
+                .filter(|_| folded)
+                .map(|term| self.intern(term));
             if let (Some(index), WireTerm::LiteralRef(..) | WireTerm::ValueRef(..)) =
                 (resolved, &wire)
             {

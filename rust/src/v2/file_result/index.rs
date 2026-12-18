@@ -4,8 +4,8 @@
 //! P5 section 4.3 findings for checked closing indexes and the P7 fold state of each index.
 
 use super::{
-    count, positioned_finding, FoldOutcome, FoldState, ReadAccess, ResultError, SealedFinding,
-    WireFrame, WireItem, WireSegment, Writer, MALFORMED_VALUE, OPAQUE_MALFORMED,
+    count, forward::Context, positioned_finding, FoldOutcome, FoldState, ReadAccess, ResultError,
+    SealedFinding, WireFrame, WireItem, WireSegment, Writer, MALFORMED_VALUE, OPAQUE_MALFORMED,
 };
 use crate::v2::{
     frame::{INDEX, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
@@ -33,6 +33,7 @@ const INDEX_LOCATOR: u64 = 23;
 fn compare_fold(
     segment: &WireSegment<'_>,
     index: &WireFrame<'_>,
+    context: &Context,
 ) -> Result<(bool, bool), ResultError> {
     let Some(FoldOutcome::Labelled(labelled)) = &segment.fold else {
         return Ok((true, true));
@@ -70,16 +71,21 @@ fn compare_fold(
     let lines = count(labelled.encodings.len())?
         .checked_sub(nested)
         .ok_or(ResultError::Unsupported("a nested term without a record"))?;
+    // The rows that the fold accepts decide `per_predicate`, not the rows as written (P5 4.1).
+    claims.predicates.clone_from(&context.accepted);
     let statistics = claims.statistics(lines, 0, count(labelled.nodes.len())? - nested);
     let PayloadState::Verified(bytes) = &index.payload.state else {
         return Err(ResultError::Unsupported("an unverified index"));
     };
     let (stated, digest) = fold_fields(bytes)
         .map_err(|_error| ResultError::Unsupported("an index with unreadable fold claims"))?;
-    Ok((
-        wire::encode(&statistics) == stated,
-        digest == Some(&labelled.digest),
-    ))
+    // A fold with a held item has no content digest, and the claim agrees when it is absent.
+    let digest_agrees = if context.held {
+        digest.is_none()
+    } else {
+        digest == Some(&labelled.digest)
+    };
+    Ok((wire::encode(&statistics) == stated, digest_agrees))
 }
 
 /// Read the statistics and digest of an already grammar-checked ordinary index.
@@ -103,6 +109,7 @@ fn reasons(
     claims: IndexWireClaims,
     whole_prefix: bool,
     access: ReadAccess,
+    context: &Context,
 ) -> Result<Vec<u64>, ResultError> {
     let mut failed = Vec::new();
     if !claims.head_matches {
@@ -121,7 +128,7 @@ fn reasons(
                 .rfind(|last| !last.transparent)
                 .is_some_and(|last| last.position == frame.position)
         {
-            let (statistics, digest) = compare_fold(segment, frame)?;
+            let (statistics, digest) = compare_fold(segment, frame, context)?;
             directory &= statistics;
             if !digest {
                 failed.push(INDEX_DIGEST);
@@ -199,6 +206,7 @@ pub(super) fn judge(
     item: &WireItem,
     place: super::Place<'_>,
     found: &mut Vec<(u8, Vec<u8>)>,
+    context: &Context,
 ) -> Result<FoldState, ResultError> {
     let position = frame.position;
     if frame.frame_type == Some(STRUCTURAL_INDEX) && place.registry < STRUCTURAL_REGISTRY_VERSION {
@@ -211,7 +219,14 @@ pub(super) fn judge(
         .map_err(|_error| ResultError::Unsupported("a closing index without a check"))?;
     match segment.indexes[check].outcome {
         IndexOutcome::Checked(claims) => {
-            for reason in reasons(segment, frame, claims, place.whole_prefix, place.access)? {
+            for reason in reasons(
+                segment,
+                frame,
+                claims,
+                place.whole_prefix,
+                place.access,
+                context,
+            )? {
                 let finding = SealedFinding::with_reason(position, CLAIM_FAILED, reason);
                 found.push((19, positioned_finding(&finding, item)?));
             }

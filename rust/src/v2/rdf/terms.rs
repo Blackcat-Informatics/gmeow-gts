@@ -13,12 +13,13 @@ use super::{
     ValueIssue,
 };
 use super::{Direction, FrameIssue, Projector, Term};
+use crate::model::Triple3;
 use crate::v2::attachments::Reference;
 use crate::v2::{
     Decoder, HeaderError,
     MalformedReason::{
-        ForbiddenCombination, InconsistentCounts, NotDeterministic, OutOfRange, WrongLength,
-        WrongType,
+        ForbiddenCombination, InconsistentCounts, NotDeterministic, OutOfRange, UnregisteredValue,
+        WrongLength, WrongType,
     },
     FORMED_BYTES_PER_READ,
 };
@@ -169,6 +170,13 @@ enum Block<'a> {
     Triple([Vec<u64>; 3]),
     Inline(InlineValues<'a>),
     Reference(ReferenceColumns),
+}
+
+/// The form of a reference term: a `literal_ref` term carries the form of its literal, which
+/// may be absent, and a `literal_value_ref` term is octets.
+enum ReferenceForm {
+    Literal(Option<LiteralForm>),
+    Octets,
 }
 
 struct ReferenceColumns {
@@ -324,10 +332,122 @@ impl Languages {
     }
 }
 
+/// The ids that `terms` frames reserve without defining a term: the ids of a frame that is not
+/// decoded whose `runs` field is well formed (P3 2.1). They follow the ids of the terms held, in the
+/// order of the frames, and every one of them is an unreadable term (P3 2.8, item 6).
+#[derive(Debug, Default)]
+pub(in crate::v2) struct Gaps {
+    /// The first id and the number of ids of each reservation, in ascending order of the first id.
+    ranges: Vec<(u128, u128)>,
+}
+
+/// Where an id stands in the dictionary of a segment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::v2) enum Located {
+    /// The id is reserved without a term.
+    Reserved,
+    /// The id is the entry with this index among the terms held.
+    Entry(usize),
+}
+
+impl Gaps {
+    /// The number of ids that are reserved without a term.
+    pub(in crate::v2) fn total(&self) -> u128 {
+        self.ranges.iter().map(|&(_, length)| length).sum()
+    }
+
+    /// Reserve the `length` ids from the id `first`, which must be the next id.
+    pub(in crate::v2) fn reserve(&mut self, first: u128, length: u128) {
+        if length > 0 {
+            self.ranges.push((first, length));
+        }
+    }
+
+    /// Where the id `id` stands.
+    pub(in crate::v2) fn locate(&self, id: u64) -> Located {
+        let id = u128::from(id);
+        let mut before = 0;
+        for &(first, length) in &self.ranges {
+            if id < first {
+                break;
+            }
+            if id < first + length {
+                return Located::Reserved;
+            }
+            before += length;
+        }
+        Located::Entry(usize::try_from(id - before).unwrap_or(usize::MAX))
+    }
+}
+
+/// The `runs` field of a `terms` content record, judged as P3-5 and P3-113 order the checks: the
+/// empty list first, then each run in list order (its kind, then its kind against the run before it,
+/// then its count), then the ids that the list reserves from `expected_base`.
+fn read_runs(
+    fields: &mut Decoder<'_>,
+    expected_base: impl Into<u128>,
+) -> Result<Vec<(u64, u64)>, HeaderError> {
+    let length = fields.head(4)?;
+    if length == 0 {
+        return Err(fields.error(OutOfRange));
+    }
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    let mut total = expected_base.into();
+    for _ in 0..length {
+        fields.record(2)?;
+        let kind = fields.code(7)?;
+        if runs.last().is_some_and(|&(previous, _)| previous == kind) {
+            return Err(fields.error(NotDeterministic));
+        }
+        let count = fields.positive()?;
+        total += u128::from(count);
+        runs.push((kind, count));
+    }
+    if total > 1_u128 << 64 {
+        return Err(fields.error(OutOfRange));
+    }
+    Ok(runs)
+}
+
+/// The number of ids that the `terms` frame with the content record `content` reserves when its
+/// expected base is `expected_base`, or `None` when its `runs` field is not well formed (P3-5 and
+/// P3-113). The count is that of the runs, whether or not the frame is decoded or folded.
+pub(in crate::v2) fn reserved_ids(content: &[u8], expected_base: u128) -> Option<u128> {
+    let mut fields = Decoder::new(content, 0);
+    fields.record(4).ok()?;
+    fields.uint().ok()?;
+    let runs = fields
+        .list(|cursor| {
+            cursor.record(2)?;
+            Ok((cursor.code(7)?, cursor.uint()?))
+        })
+        .ok()?;
+    if runs.is_empty()
+        || runs.windows(2).any(|pair| pair[0].0 == pair[1].0)
+        || runs.iter().any(|&(_, count)| count == 0)
+    {
+        return None;
+    }
+    let total: u128 = runs.iter().map(|&(_, count)| u128::from(count)).sum();
+    (expected_base + total <= 1_u128 << 64).then_some(total)
+}
+
 #[derive(Clone, Copy)]
 struct Definition {
-    rdf: usize,
+    /// The term of the projection, or `None` for an unreadable term (P3 2.8).
+    rdf: Option<usize>,
     written: usize,
+}
+
+/// What an id names at a frame of a segment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Named {
+    /// No earlier `terms` frame reserves the id.
+    Undefined,
+    /// The id names an unreadable term.
+    Unreadable,
+    /// The id names the term of the projection with this index.
+    Term(usize),
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -341,6 +461,8 @@ struct WrittenKey {
 #[derive(Default)]
 pub(super) struct Dictionary {
     entries: Vec<Definition>,
+    /// The ids that frames that are not decoded reserve.
+    gaps: Gaps,
     written: HashMap<WrittenKey, usize>,
     /// The wire identifiers of the triple terms of the segment.
     triple_ids: HashSet<u64>,
@@ -369,12 +491,44 @@ impl Dictionary {
             self.value_terms += 1;
         }
         let written = *self.written.entry(key).or_insert(next);
-        self.entries.push(Definition { rdf, written });
+        self.entries.push(Definition {
+            rdf: Some(rdf),
+            written,
+        });
+    }
+
+    /// Record the next wire identifier as an unreadable term of kind `kind`, which no other term is
+    /// written like.
+    fn push_unreadable(&mut self, kind: u64) {
+        if matches!(kind, 6 | 7) {
+            self.value_terms += 1;
+        }
+        let written = self.written.len();
+        self.written.insert(
+            WrittenKey {
+                kind,
+                rdf: usize::MAX - self.entries.len(),
+                components: None,
+                value: None,
+            },
+            written,
+        );
+        self.entries.push(Definition { rdf: None, written });
+    }
+
+    /// What the id `id` names.
+    pub(super) fn named(&self, id: u64) -> Named {
+        match self.get(id) {
+            None => Named::Undefined,
+            Some(Definition { rdf: None, .. }) => Named::Unreadable,
+            Some(Definition { rdf: Some(rdf), .. }) => Named::Term(rdf),
+        }
     }
 
     /// Record the next wire identifier as a triple term whose object is `object`.
     fn note_triple(&mut self, object: u64) {
-        self.triple_ids.insert(self.entries.len() as u64);
+        self.triple_ids
+            .insert(u64::try_from(self.next()).unwrap_or(u64::MAX));
         self.triple_objects.push(object);
     }
 
@@ -391,10 +545,25 @@ impl Dictionary {
             .count() as u64
     }
 
+    /// The first id that no term of the dictionary and no reservation has: the expected base of the
+    /// next `terms` frame (P3 2.1).
+    pub(super) fn next(&self) -> u128 {
+        self.entries.len() as u128 + self.gaps.total()
+    }
+
+    /// Reserve the ids of a `terms` frame that is not folded and is not decoded.
+    pub(super) fn reserve_ids(&mut self, length: u128) {
+        self.gaps.reserve(self.next(), length);
+    }
+
     fn get(&self, id: u64) -> Option<Definition> {
-        usize::try_from(id)
-            .ok()
-            .and_then(|id| self.entries.get(id).copied())
+        match self.gaps.locate(id) {
+            Located::Reserved => Some(Definition {
+                rdf: None,
+                written: usize::MAX - usize::try_from(id).unwrap_or(0),
+            }),
+            Located::Entry(index) => self.entries.get(index).copied(),
+        }
     }
 
     pub(super) fn written(&self, id: u64) -> Result<usize, u64> {
@@ -409,7 +578,7 @@ pub(super) fn resolve(
 ) -> Result<usize, HeaderError> {
     dictionary
         .get(id)
-        .map(|term| term.rdf)
+        .and_then(|term| term.rdf)
         .ok_or_else(|| cursor.error(OutOfRange))
 }
 
@@ -424,19 +593,10 @@ impl Projector {
     ) -> Result<(), FrameIssue> {
         let mut fields = Decoder::new(content, 0);
         fields.record(4)?;
-        if fields.uint()? != dictionary.entries.len() as u64 {
+        if u128::from(fields.uint()?) != dictionary.next() {
             return Err(fields.error(InconsistentCounts).into());
         }
-        let runs = fields.list(|cursor| {
-            cursor.record(2)?;
-            Ok((cursor.code(7)?, cursor.positive()?))
-        })?;
-        if runs.is_empty() {
-            return Err(fields.error(OutOfRange).into());
-        }
-        if runs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return Err(fields.error(NotDeterministic).into());
-        }
+        let runs = read_runs(&mut fields, dictionary.next())?;
         fields.code(2)?;
         let restart = fields.positive()?;
         fields.end()?;
@@ -459,32 +619,51 @@ impl Projector {
         }
         if blocks
             .iter()
-            .zip(runs)
-            .any(|((tag, _), (kind, _))| *tag != kind)
+            .zip(&runs)
+            .any(|((tag, _), (kind, _))| tag != kind)
         {
             return Err(cursor.error(ForbiddenCombination).into());
         }
-        self.formed_bytes = blocks
+        let formed = blocks
             .iter()
             .flat_map(|(_, block)| block.prefixes())
             .try_fold(self.formed_bytes, |total, &prefix| {
                 total
                     .checked_add(prefix)
                     .filter(|&next| next <= FORMED_BYTES_PER_READ)
-            })
-            .ok_or(FrameIssue::FormedCapacity)?;
+            });
+        let Some(formed) = formed else {
+            if !self.lenient {
+                return Err(FrameIssue::FormedCapacity);
+            }
+            // A frame above the total is not folded, and its ids are unreadable terms (P3 2.3).
+            for (kind, count) in runs {
+                for _ in 0..count {
+                    dictionary.push_unreadable(kind);
+                }
+            }
+            return Ok(());
+        };
+        self.formed_bytes = formed;
         for (_, block) in &mut blocks {
             if let Block::Iri(texts) | Block::Literal(texts, _) = block {
                 texts.form(restart)?;
             }
         }
         languages.check(&blocks, &cursor)?;
+        for (_, block) in &blocks {
+            if let Block::Inline(values) = block {
+                values.project().try_for_each(|value| value.map(drop))?;
+            }
+        }
 
         self.push_blocks(dictionary, segment, &languages, &cursor, rebuild, blocks)?;
         Ok(())
     }
 
-    /// Intern the terms of each decoded block, in frame order, into `dictionary`.
+    /// Intern the terms of each decoded block, in frame order, into `dictionary`. A term that the
+    /// rules of P3 2.8 leave unreadable keeps its id (P3 2.8); a projection that is not lenient
+    /// refuses the frame instead.
     fn push_blocks(
         &mut self,
         dictionary: &mut Dictionary,
@@ -498,14 +677,20 @@ impl Projector {
             match block {
                 Block::Iri(texts) => {
                     for text in texts.texts() {
-                        dictionary.push(kind, self.intern(Term::Iri(text?)), None);
+                        if let Some(text) = self.readable(dictionary, kind, text)? {
+                            dictionary.push(kind, self.intern(Term::Iri(text)), None);
+                        }
                     }
                 }
                 Block::Literal(texts, forms) => {
                     for (lexical, form) in texts.texts().zip(literal_forms(forms)) {
-                        let lexical = lexical?;
-                        let style = self.literal_style(dictionary, languages, cursor, form)?;
-                        dictionary.push(kind, self.intern(style.term(lexical)), None);
+                        let judged = lexical.and_then(|lexical| {
+                            let style = self.literal_style(dictionary, languages, cursor, form)?;
+                            Ok((lexical, style))
+                        });
+                        if let Some((lexical, style)) = self.readable(dictionary, kind, judged)? {
+                            dictionary.push(kind, self.intern(style.term(lexical)), None);
+                        }
                     }
                 }
                 Block::Blank(labels) => {
@@ -525,21 +710,16 @@ impl Projector {
                         subjects.into_iter().zip(predicates).zip(objects)
                     {
                         dictionary.note_triple(object);
-                        let triple = (
-                            self.node(dictionary, subject, cursor)?,
-                            self.iri(dictionary, predicate, cursor)?,
-                            resolve(dictionary, object, cursor)?,
-                        );
-                        let components =
-                            [subject, predicate, object].map(|id| dictionary.written(id));
-                        let [Ok(subject), Ok(predicate), Ok(object)] = components else {
-                            return Err(cursor.error(OutOfRange).into());
-                        };
-                        dictionary.push(
-                            kind,
-                            self.intern(Term::Triple(triple)),
-                            Some([subject, predicate, object]),
-                        );
+                        let judged = self.triple(dictionary, cursor, [subject, predicate, object]);
+                        if let Some((triple, components)) =
+                            self.readable(dictionary, kind, judged)?
+                        {
+                            dictionary.push(
+                                kind,
+                                self.intern(Term::Triple(triple)),
+                                Some(components),
+                            );
+                        }
                     }
                 }
                 Block::Inline(values) => {
@@ -557,6 +737,44 @@ impl Projector {
             }
         }
         Ok(())
+    }
+
+    /// The triple term over the ids `parts`, with the written index of each component.
+    fn triple(
+        &self,
+        dictionary: &Dictionary,
+        cursor: &Decoder<'_>,
+        parts: [u64; 3],
+    ) -> Result<(Triple3, [usize; 3]), HeaderError> {
+        let [subject, predicate, object] = parts;
+        let triple = (
+            self.node(dictionary, subject, cursor)?,
+            self.iri(dictionary, predicate, cursor)?,
+            resolve(dictionary, object, cursor)?,
+        );
+        let components = parts.map(|id| dictionary.written(id));
+        let [Ok(subject), Ok(predicate), Ok(object)] = components else {
+            return Err(cursor.error(OutOfRange));
+        };
+        Ok((triple, [subject, predicate, object]))
+    }
+
+    /// The value of a term that was judged, or, for a lenient projection, the unreadable term of
+    /// kind `kind` that takes its id when the judgement fails (P3 2.8).
+    fn readable<T>(
+        &self,
+        dictionary: &mut Dictionary,
+        kind: u64,
+        judged: Result<T, HeaderError>,
+    ) -> Result<Option<T>, FrameIssue> {
+        match judged {
+            Ok(value) => Ok(Some(value)),
+            Err(_) if self.lenient => {
+                dictionary.push_unreadable(kind);
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn literal_style(
@@ -585,33 +803,70 @@ impl Projector {
     ) -> Result<(), FrameIssue> {
         let mut forms = columns.forms.map(literal_forms);
         let octets = forms.is_none();
+        let kind = if octets { 7 } else { 5 };
         for (digest, length) in columns.digests.into_iter().zip(columns.lengths) {
             let reference = Reference { digest, length };
-            let style = if let Some(forms) = &mut forms {
-                let checked = rebuild.check_text(reference);
-                if checked == Err(ValueIssue::InvalidUtf8) {
-                    return Err(ValueIssue::InvalidUtf8.into());
-                }
-                let style =
-                    self.literal_style(dictionary, languages, cursor, forms.next().flatten())?;
-                checked?;
-                style
-            } else {
-                LiteralStyle::Typed(self.intern(Term::Iri(Arc::from(OCTETS))))
+            let form = match forms.as_mut() {
+                Some(forms) => ReferenceForm::Literal(forms.next().flatten()),
+                None => ReferenceForm::Octets,
             };
-            let (value, lexical) = rebuild.lexical(reference, octets)?;
+            let judged =
+                self.reference_term(dictionary, languages, cursor, rebuild, form, reference);
+            let (style, value, lexical) = match judged {
+                Ok(judged) => judged,
+                Err(
+                    error @ FrameIssue::Value(
+                        ValueIssue::RebuiltCapacity | ValueIssue::MaterializedCapacity,
+                    ),
+                ) => return Err(error),
+                Err(_) if self.lenient => {
+                    dictionary.push_unreadable(kind);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let rdf = self.intern(style.term(lexical));
             if octets {
                 self.projection.value_terms.insert(rdf);
             }
             dictionary.push_key(WrittenKey {
-                kind: if octets { 7 } else { 5 },
+                kind,
                 rdf,
                 components: None,
                 value: Some(value),
             });
         }
         Ok(())
+    }
+
+    /// The style, the value identifier and the lexical form of the term that names `reference`:
+    /// the form of a `literal_ref` term, or the octets type of a `literal_value_ref` term.
+    fn reference_term(
+        &mut self,
+        dictionary: &Dictionary,
+        languages: &Languages,
+        cursor: &Decoder<'_>,
+        rebuild: &mut Rebuild<'_>,
+        form: ReferenceForm,
+        reference: Reference,
+    ) -> Result<(LiteralStyle, usize, Arc<str>), FrameIssue> {
+        let (style, octets) = match form {
+            ReferenceForm::Literal(form) => {
+                let checked = rebuild.check_text(reference);
+                if checked == Err(ValueIssue::InvalidUtf8) {
+                    return Err(ValueIssue::InvalidUtf8.into());
+                }
+                let style = self.literal_style(dictionary, languages, cursor, form)?;
+                checked?;
+                (style, false)
+            }
+            ReferenceForm::Octets => (
+                LiteralStyle::Typed(self.intern(Term::Iri(Arc::from(OCTETS)))),
+                true,
+            ),
+        };
+        let (value, lexical) = rebuild.lexical(reference, octets)?;
+        Ok((style, value, lexical))
     }
 
     pub(super) fn iri(
@@ -681,22 +936,34 @@ pub(in crate::v2) enum WireTerm {
 /// Why a `terms` frame is not decoded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::v2) enum TermsFault {
-    /// The content or the payload of the frame is malformed.
-    Malformed,
+    /// The content or the payload of the frame is malformed, for the reason of the first check
+    /// that fails (P3 1.4, step 1).
+    Malformed(HeaderError),
     /// The text the frame forms is above the capacity for the read.
     Formed,
 }
 
 impl From<HeaderError> for TermsFault {
-    fn from(_: HeaderError) -> Self {
-        Self::Malformed
+    fn from(error: HeaderError) -> Self {
+        Self::Malformed(error)
     }
 }
 
 impl From<FrameIssue> for TermsFault {
-    fn from(_: FrameIssue) -> Self {
-        Self::Malformed
+    fn from(issue: FrameIssue) -> Self {
+        Self::Malformed(match issue {
+            FrameIssue::Content(error) => error,
+            _ => HeaderError {
+                reason: UnregisteredValue,
+                offset: 0,
+            },
+        })
     }
+}
+
+/// The fault of a `terms` frame that a check outside the cursor of the frame fails.
+fn fault(reason: crate::v2::MalformedReason) -> TermsFault {
+    TermsFault::Malformed(HeaderError { reason, offset: 0 })
 }
 
 impl LiteralColumns {
@@ -706,11 +973,11 @@ impl LiteralColumns {
     )]
     fn shapes(self, languages: &Languages) -> Result<Vec<LiteralShape>, TermsFault> {
         literal_forms(self)
-            .map(|form| match form.ok_or(TermsFault::Malformed)? {
+            .map(|form| match form.ok_or(fault(InconsistentCounts))? {
                 LiteralForm::Typed(id) => Ok(LiteralShape::Typed(id)),
                 LiteralForm::Language(id, direction) => {
-                    let index = usize::try_from(id).map_err(|_| TermsFault::Malformed)?;
-                    let text = languages.entries.get(index).ok_or(TermsFault::Malformed)?;
+                    let index = usize::try_from(id).map_err(|_| fault(OutOfRange))?;
+                    let text = languages.entries.get(index).ok_or(fault(OutOfRange))?;
                     Ok(LiteralShape::Language(Arc::clone(text), direction))
                 }
             })
@@ -724,7 +991,8 @@ impl LiteralColumns {
 ///
 /// # Errors
 ///
-/// Returns [`TermsFault::Malformed`] when the frame is not as P3 states, and
+/// Returns [`TermsFault::Malformed`] with the reason of the first check that fails when the frame is
+/// not as P3 states, and
 /// [`TermsFault::Formed`] when the formed text is above `limit`.
 pub(in crate::v2) fn decode_terms(
     content: &[u8],
@@ -736,15 +1004,9 @@ pub(in crate::v2) fn decode_terms(
     let mut fields = Decoder::new(content, 0);
     fields.record(4)?;
     if fields.uint()? != expected_base {
-        return Err(TermsFault::Malformed);
+        return Err(fields.error(InconsistentCounts).into());
     }
-    let runs = fields.list(|cursor| {
-        cursor.record(2)?;
-        Ok((cursor.code(7)?, cursor.positive()?))
-    })?;
-    if runs.is_empty() || runs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-        return Err(TermsFault::Malformed);
-    }
+    let runs = read_runs(&mut fields, expected_base)?;
     fields.code(2)?;
     let restart = fields.positive()?;
     fields.end()?;
@@ -762,12 +1024,15 @@ pub(in crate::v2) fn decode_terms(
             .iter()
             .zip(&runs)
             .any(|((_, block), &(_, count))| !block.count_matches(count))
-        || blocks
-            .iter()
-            .zip(&runs)
-            .any(|((tag, _), (kind, _))| tag != kind)
     {
-        return Err(TermsFault::Malformed);
+        return Err(cursor.error(InconsistentCounts).into());
+    }
+    if blocks
+        .iter()
+        .zip(&runs)
+        .any(|((tag, _), (kind, _))| tag != kind)
+    {
+        return Err(cursor.error(ForbiddenCombination).into());
     }
     *formed = blocks
         .iter()
@@ -841,7 +1106,7 @@ fn wire_block(
                     Some(shapes) => WireTerm::LiteralRef(
                         digest,
                         length,
-                        shapes.get(index).cloned().ok_or(TermsFault::Malformed)?,
+                        shapes.get(index).cloned().ok_or(fault(OutOfRange))?,
                     ),
                     None => WireTerm::ValueRef(digest, length),
                 });

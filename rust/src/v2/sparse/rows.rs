@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use crate::v2::{
-    rdf::{delta_column, expand_runs, run_values},
+    rdf::{delta_column, expand_runs, one_item, run_values},
     Decoder, HeaderError, MalformedReason,
 };
 
@@ -35,6 +35,11 @@ pub(in crate::v2) struct SourceRow {
 }
 
 impl SourceRow {
+    /// The id of the predicate of a quad, which `per_predicate` of the index statistics counts.
+    pub(in crate::v2) fn predicate(&self) -> Option<u64> {
+        (self.kind == RowKind::Quad).then_some(self.b)
+    }
+
     fn new(kind: RowKind, graph: Option<u64>) -> Self {
         Self {
             kind,
@@ -94,6 +99,7 @@ pub(in crate::v2) fn decode_rows(
         fields.record(1)?;
         let count = fields.positive()?;
         fields.end()?;
+        one_item(payload)?;
         cursor.record(1)?;
         let graphs = delta_column(&mut cursor, count)?;
         cursor.end()?;
@@ -109,6 +115,7 @@ pub(in crate::v2) fn decode_rows(
     fields.code(2)?;
     let count = fields.positive()?;
     fields.end()?;
+    one_item(payload)?;
     let (kind, arity) = match kind {
         2 => (RowKind::Quad, 4),
         3 => (RowKind::ReifierBinding, 3),

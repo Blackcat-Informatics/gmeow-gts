@@ -53,6 +53,7 @@ pub(in crate::v2) enum ValueKey {
     Octets(Vec<u8>),
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct InlineValues<'a> {
     bytes: &'a [u8],
     start: usize,

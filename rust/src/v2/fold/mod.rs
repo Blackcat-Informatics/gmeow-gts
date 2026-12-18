@@ -200,7 +200,7 @@ fn fold_projection<'w>(
             }
         }
     }
-    project_segments(segments, DEFAULT_VALUE_TEXT_LIMIT)
+    project_segments(segments, DEFAULT_VALUE_TEXT_LIMIT, true)
 }
 
 /// Label the input of one fold under `stage`. A width refusal of the input is the fold's refusal

@@ -9,8 +9,10 @@ mod rows;
 mod terms;
 mod values;
 
-pub(super) use rows::{delta_column, expand_runs, run_values};
-pub(super) use terms::{decode_terms, LiteralShape, TermsFault, WireTerm};
+pub(super) use rows::{delta_column, expand_runs, one_item, run_values};
+pub(super) use terms::{
+    decode_terms, reserved_ids, Gaps, LiteralShape, Located, TermsFault, WireTerm,
+};
 pub(crate) use values::value_kind;
 pub(super) use values::ValueKey;
 
@@ -297,6 +299,9 @@ struct Projector {
     projection: RdfProjection,
     interned: HashMap<Term, usize>,
     formed_bytes: u64,
+    /// Whether a term, a row or a frame that the rules of P3 leave out is left out of the fold
+    /// (P3 2.8, 4.2) instead of refusing the projection.
+    lenient: bool,
 }
 
 impl Projector {
@@ -354,14 +359,46 @@ impl WireRead<'_> {
         if let Some(stop) = self.stop {
             return Err(ProjectionError::Framing(stop));
         }
-        project_segments(self.segments.iter().enumerate(), value_text_bytes)
+        project_segments(self.segments.iter().enumerate(), value_text_bytes, false)
     }
 }
 
 /// Project the given segments, each with its ordinal in the file, into one projection.
 ///
+/// Refuse a segment whose opener is not a readable header of a supported registry with an
+/// identifier, or that holds an item other than a header, a frame, a locator or offsets.
+fn check_segment_shape(segment: usize, wire: &WireSegment<'_>) -> Result<(), ProjectionError> {
+    let Opener::Header(Ok(opener)) = wire.opener else {
+        return Err(ProjectionError::Opener { segment });
+    };
+    if opener.identifier.is_none()
+        || !(REGISTRY_VERSION..=STRUCTURAL_REGISTRY_VERSION)
+            .contains(&opener.header.registry_version)
+    {
+        return Err(ProjectionError::Opener { segment });
+    }
+    if let Some(item) = wire.items.iter().find(|item| {
+        !matches!(
+            item.kind,
+            ItemKind::Header | ItemKind::Frame | ItemKind::Locator | ItemKind::Offsets
+        )
+    }) {
+        return Err(ProjectionError::Item {
+            segment,
+            offset: item.offset,
+            kind: item.kind,
+        });
+    }
+    Ok(())
+}
+
 /// The projection of a whole file and the projection of one fold read the frames with this one
 /// function, so that they decode the same bytes the same way (P3 section 10a).
+///
+/// A projection that is `lenient` is the fold of P3 section 5: a frame of terms or rows that is
+/// malformed is not folded (P3 2.8, item 6), a term that the rules of 2.8 leave unreadable keeps
+/// its id, and a row that 4.2 drops or holds is no line. A projection that is not lenient refuses
+/// at the first of these.
 ///
 /// # Errors
 ///
@@ -370,31 +407,15 @@ impl WireRead<'_> {
 pub(crate) fn project_segments<'w>(
     segments: impl IntoIterator<Item = (usize, &'w WireSegment<'w>)>,
     value_text_bytes: u64,
+    lenient: bool,
 ) -> Result<RdfProjection, ProjectionError> {
-    let mut projector = Projector::default();
+    let mut projector = Projector {
+        lenient,
+        ..Projector::default()
+    };
     let mut rebuild = rebuild::Rebuild::new(value_text_bytes);
     for (segment, wire) in segments {
-        let Opener::Header(Ok(opener)) = wire.opener else {
-            return Err(ProjectionError::Opener { segment });
-        };
-        if opener.identifier.is_none()
-            || !(REGISTRY_VERSION..=STRUCTURAL_REGISTRY_VERSION)
-                .contains(&opener.header.registry_version)
-        {
-            return Err(ProjectionError::Opener { segment });
-        }
-        if let Some(item) = wire.items.iter().find(|item| {
-            !matches!(
-                item.kind,
-                ItemKind::Header | ItemKind::Frame | ItemKind::Locator | ItemKind::Offsets
-            )
-        }) {
-            return Err(ProjectionError::Item {
-                segment,
-                offset: item.offset,
-                kind: item.kind,
-            });
-        }
+        check_segment_shape(segment, wire)?;
         let mut dictionary = terms::Dictionary::default();
         rebuild.start_segment();
         for observed in &wire.frames {
@@ -460,7 +481,18 @@ pub(crate) fn project_segments<'w>(
                     _ => FrameIssue::UncheckedPayload(PayloadRefusal::TOO_DEEP),
                 }));
             }
-            read.map_err(at)?;
+            match read {
+                Err(FrameIssue::Content(_) | FrameIssue::UnsupportedTermKind(_))
+                    if lenient && (1..=5).contains(&kind) =>
+                {
+                    if let (1, Some(length)) =
+                        (kind, terms::reserved_ids(content, dictionary.next()))
+                    {
+                        dictionary.reserve_ids(length);
+                    }
+                }
+                read => read.map_err(at)?,
+            }
         }
         projector.projection.fold_counts.value_terms += dictionary.value_terms();
         projector.projection.fold_counts.nested_objects += dictionary.nested_objects();

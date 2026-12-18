@@ -40,8 +40,6 @@ const ACCESS_FORWARD: u64 = 2;
 const PROFILE_STREAM: u64 = 3;
 /// The code of the finding `profile_not_checked` (P2, section 6.1).
 const PROFILE_NOT_CHECKED: u64 = 48;
-/// The frame type of a `terms` frame.
-const TERMS: u64 = 1;
 /// The code of the frame type `commit`.
 const COMMIT: u64 = 14;
 /// The frame types that the fold reads as content: terms (1) and rows (2 to 5).
@@ -626,6 +624,7 @@ fn whole_frame(
     item: &WireItem,
     place: Place<'_>,
     found: &mut Vec<(u8, Vec<u8>)>,
+    context: &forward::Context,
 ) -> Result<FoldState, ResultError> {
     if item.kind != ItemKind::Frame || frame.envelope.is_err() {
         return Err(ResultError::Unsupported("a malformed frame"));
@@ -642,7 +641,7 @@ fn whole_frame(
         return Err(ResultError::Unsupported("a frame that is not plain"));
     }
     let fold = match frame_type {
-        INDEX | STRUCTURAL_INDEX => index::judge(segment, frame, item, place, found)?,
+        INDEX | STRUCTURAL_INDEX => index::judge(segment, frame, item, place, found, context)?,
         CHUNK => {
             let (Ok(envelope), PayloadState::Verified(bytes)) =
                 (&frame.envelope, &frame.payload.state)
@@ -689,15 +688,10 @@ fn frame(
             let mut fold = if frame.unknown_type_stops_fold {
                 context.stop(frame, &mut records)?
             } else {
-                whole_frame(segment, frame, item, place, &mut records.findings)?
+                whole_frame(segment, frame, item, place, &mut records.findings, context)?
             };
-            if frame.frame_type == Some(TERMS) && matches!(fold, FoldState::Folded) {
-                if let Some(refused) = context.charge_terms(frame, item, &mut records)? {
-                    fold = refused;
-                }
-            }
-            if matches!(frame.frame_type, Some(2..=5)) && matches!(fold, FoldState::Folded) {
-                context.hold_rows(frame, item, &mut records)?;
+            if let (Some(kind @ 1..=5), FoldState::Folded) = (frame.frame_type, &fold) {
+                fold = context.content(kind, frame, item, &mut records)?;
             }
             context.check_order(frame, item, &fold, &mut records)?;
             (fold, payload_state(frame)?)
@@ -1033,6 +1027,7 @@ fn segment(
         registry: claim.registry_version,
         whole_prefix: true,
     };
+    context.newer = header.registry_version > place.registry;
     let mut unfolded = frame_results(&mut encoded, segment, frames, place, &mut context)?;
     file.totals = context.totals;
     let mut digest = Writer::default();
