@@ -219,7 +219,7 @@ fn label_file(
 /// reader's registry version `reader_registry` does not hold and that is not critical gives the
 /// fold nothing (P2-58). A frame that stops the fold of its segment, and every later frame of that
 /// segment, is not checked here.
-fn fold_projection<'w>(
+pub(crate) fn fold_projection<'w>(
     segments: impl IntoIterator<Item = (usize, &'w WireSegment<'w>)>,
     reader_registry: u64,
 ) -> Result<RdfProjection, ProjectionError> {

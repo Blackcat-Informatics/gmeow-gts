@@ -10,6 +10,7 @@
 //! reports complete linked segments with verified payloads. The encoder returns a
 //! typed [`ResultError`] for fields it cannot decide.
 
+mod canonical;
 mod forward;
 mod framing;
 mod index;
@@ -1036,7 +1037,7 @@ fn frame(
     frame: &WireFrame<'_>,
     place: Place<'_>,
     context: &mut forward::Context,
-) -> Result<FoldState, ResultError> {
+) -> Result<(FoldState, bool), ResultError> {
     let item = segment
         .items
         .get(frame.position)
@@ -1126,15 +1127,21 @@ fn frame(
     );
     signature_results(writer, frame, &mut records)?;
     fold.write(writer)?;
+    let mut clean = frame.link.state == LinkState::Linked
+        && payload == (1, None)
+        && frame.payload.stored_matches != Some(false)
+        && !matches!(fold, FoldState::Opaque(_));
     writer.array(records.rebuilds.len())?;
     for (member, state) in records.rebuilds {
+        clean &= matches!(state, units::Rebuilt::Verified);
         writer.array(2)?;
         writer.option_uint(member);
         state.write(writer)?;
     }
     let findings = frame_findings(segment, frame, item, place.tail, records.findings)?;
+    clean &= findings.is_empty();
     self::findings(writer, &findings)?;
-    Ok(fold)
+    Ok((fold, clean))
 }
 
 /// The frames of a segment, in item order, after the check of its shape.
@@ -1163,6 +1170,9 @@ fn plain_frames<'s, 'a>(segment: &'s WireSegment<'a>) -> Result<&'s [WireFrame<'
 #[derive(Clone, Copy, Debug, Default)]
 struct Unfolded {
     frames: u64,
+    /// Every frame of the segment is folded or not content, linked, verified, rebuilt and without
+    /// a finding.
+    clean: bool,
     sealed: u64,
     suppress: u64,
     untrusted: u64,
@@ -1259,20 +1269,20 @@ fn unchecked_for_capacity(frame: &WireFrame<'_>) -> bool {
 /// that stopped at `items_per_read` or the wire depth bound is `unchecked` with `exceeds_capacity`
 /// at every level, and so is a segment in which some frame's payload is `unchecked` for capacity
 /// and some content frame is `opaque` for capacity, since the capacity rule then applies to all
-/// three levels. A segment whose structure or labelling level would have to be computed is not
-/// decided here.
-fn canonical_whole(
+/// three levels. A segment to which no capacity rule applies is checked by [`canonical::write`].
+/// Under the access `forward` the check is not run.
+fn canonical_check(
     writer: &mut Writer,
-    header: &Header<'_>,
-    frames: &[WireFrame<'_>],
-    fold: Option<&FoldOutcome>,
+    segment: &canonical::Segment<'_, '_>,
 ) -> Result<(), ResultError> {
-    if header.canonical != Some(super::CANONICAL_FORM) {
-        return canonical(writer, false);
+    let claimed = segment.header.canonical == Some(super::CANONICAL_FORM);
+    if segment.reader.access == ReadAccess::Forward || !claimed {
+        return canonical(writer, claimed);
     }
-    if fold.is_some_and(stopped_unformed) {
+    if segment.fold.is_some_and(stopped_unformed) {
         return canonical_unchecked(writer, true, [UNCHECKED_EXCEEDS_CAPACITY; 3]);
     }
+    let frames = segment.frames;
     let capacity = frames.iter().any(unchecked_for_capacity);
     // A content frame whose envelope holds and whose payload is refused for capacity is `opaque`
     // with `exceeds_capacity` (P7 1.3, FOLD).
@@ -1285,9 +1295,7 @@ fn canonical_whole(
             && unchecked_for_capacity(frame)
     });
     if !capacity {
-        return Err(ResultError::Unsupported(
-            "the structure level of the canonical check",
-        ));
+        return canonical::write(writer, segment);
     }
     if !labelling {
         return Err(ResultError::Unsupported(
@@ -1402,10 +1410,14 @@ fn frame_results(
     context: &mut forward::Context,
 ) -> Result<Unfolded, ResultError> {
     writer.array(frames.len())?;
-    let mut unfolded = Unfolded::default();
+    let mut unfolded = Unfolded {
+        clean: true,
+        ..Unfolded::default()
+    };
     for item in frames {
         place.whole_prefix = unfolded.frames == 0;
-        let state = self::frame(writer, segment, item, place, context)?;
+        let (state, clean) = self::frame(writer, segment, item, place, context)?;
+        unfolded.clean &= clean;
         if item.frame_type == Some(7) {
             if matches!(state, FoldState::Opaque(_)) {
                 unfolded.suppress += 1;
@@ -1428,7 +1440,7 @@ fn frame_results(
 }
 
 struct File<'a> {
-    access: ReadAccess,
+    reader: canonical::Reader,
     input: &'a [u8],
     claim: &'a Claim,
     records: &'a RecordFindings,
@@ -1471,7 +1483,7 @@ fn segment(
     previous: Option<&WireSegment<'_>>,
     segment: &WireSegment<'_>,
 ) -> Result<Unfolded, ResultError> {
-    let access = file.access;
+    let access = file.reader.access;
     let claim = file.claim;
     let (Some(header), Some(identifier)) = (framing::header(segment), segment.opener.state().1)
     else {
@@ -1548,10 +1560,16 @@ fn segment(
     }
     writer.uint(integrity(segment).max(u64::from(context.integrity)));
     segment_counts(writer, segment, frames, commits.committed_frames)?;
-    match access {
-        ReadAccess::Whole => canonical_whole(writer, &header, frames, fold)?,
-        ReadAccess::Forward => canonical(writer, header.canonical == Some(super::CANONICAL_FORM))?,
-    }
+    let checked = canonical::Segment {
+        header: &header,
+        wire: segment,
+        ordinal,
+        frames,
+        fold,
+        reader: file.reader,
+        clean: unfolded.clean,
+    };
+    canonical_check(writer, &checked)?;
     writer.raw(&digest.0);
     writer.raw(&encoded.0);
     unfolded.frames += count(
@@ -1653,7 +1671,11 @@ pub fn encode_read_result(
     writer.array(read.segments.len())?;
     let mut unfolded = Unfolded::default();
     let mut file = File {
-        access,
+        reader: canonical::Reader {
+            access,
+            registry: read.reader_registry,
+            labelling_units: capacity_record.read.labelling_units,
+        },
         input: read.input,
         claim,
         records: &read.record_findings,
