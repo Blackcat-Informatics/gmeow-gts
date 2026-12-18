@@ -668,6 +668,16 @@ impl Hiding {
     }
 }
 
+/// The number of frames of `wire` that a lenient fold reads: a frame that gives
+/// `unsupported_critical` stops the fold of its segment, and it and every later frame of the segment
+/// give the fold nothing (P7 1.3, FOLD, rule 1). A strict projection reads every frame.
+fn fold_end(wire: &WireSegment<'_>, lenient: bool) -> usize {
+    wire.frames
+        .iter()
+        .position(|frame| lenient && frame.unknown_type_stops_fold)
+        .unwrap_or(wire.frames.len())
+}
+
 /// The projection of a whole file and the projection of one fold read the frames with this one
 /// function, so that they decode the same bytes the same way (P3 section 10a).
 ///
@@ -697,7 +707,8 @@ pub(crate) fn project_segments<'w>(
         let mut dictionary = terms::Dictionary::default();
         rebuild.start_segment();
         let mut hiding = Hiding::new(wire, lenient);
-        for observed in &wire.frames {
+        let stop = fold_end(wire, lenient);
+        for (index, observed) in wire.frames.iter().enumerate() {
             projector.projection.records.frame(segment, observed);
             hiding.before(observed.position, &mut dictionary);
             let at = |issue| ProjectionError::Frame {
@@ -706,6 +717,7 @@ pub(crate) fn project_segments<'w>(
                 issue,
             };
             let frame = match &observed.envelope {
+                _ if index >= stop => continue,
                 Ok(frame) => frame,
                 Err(_) if lenient => {
                     hiding.malformed(observed, &mut dictionary);

@@ -217,14 +217,21 @@ fn label_file(
 /// Project the segments of one fold after the check of its frame types. A frame of a type that the
 /// fold does not read is reported before any segment is projected; a frame of a type that the
 /// reader's registry version `reader_registry` does not hold and that is not critical gives the
-/// fold nothing (P2-58).
+/// fold nothing (P2-58). A frame that stops the fold of its segment, and every later frame of that
+/// segment, is not checked here.
 fn fold_projection<'w>(
     segments: impl IntoIterator<Item = (usize, &'w WireSegment<'w>)>,
     reader_registry: u64,
 ) -> Result<RdfProjection, ProjectionError> {
     let segments: Vec<(usize, &'w WireSegment<'w>)> = segments.into_iter().collect();
     for &(segment, wire) in &segments {
-        for frame in &wire.frames {
+        // The fold of a segment stops at a frame that gives `unsupported_critical`; that frame and
+        // every later one give the fold nothing (P7 1.3, FOLD, rule 1).
+        for frame in wire
+            .frames
+            .iter()
+            .take_while(|frame| !frame.unknown_type_stops_fold)
+        {
             let Ok(envelope) = &frame.envelope else {
                 continue;
             };

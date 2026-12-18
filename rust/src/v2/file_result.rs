@@ -1024,6 +1024,19 @@ fn whole_frame(
     Ok(fold)
 }
 
+/// The payload state of a frame that `forward::Context::judge` decides (P7 1.2): `damaged` for
+/// any damage, `unchecked` with `unknown_codec` or `exceeds_capacity` for a refused payload, and
+/// `verified` for a verified payload whose stored check mismatches.
+fn judged_payload(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultError> {
+    Ok(match frame.payload.state {
+        PayloadState::Damaged(_) => (2, None),
+        PayloadState::Unchecked(PayloadRefusal::UnknownCodec) => (3, Some(UNCHECKED_UNKNOWN_CODEC)),
+        PayloadState::Unchecked(_) => (3, Some(UNCHECKED_EXCEEDS_CAPACITY)),
+        PayloadState::Verified(_) if frame.payload.stored_matches == Some(false) => (1, None),
+        _ => payload_state(frame)?,
+    })
+}
+
 /// One frame result, including independent observations of damaged or refused bytes.
 fn frame(
     writer: &mut Writer,
@@ -1038,12 +1051,16 @@ fn frame(
         .ok_or(ResultError::Unsupported("a frame without an item"))?;
     let mut records = forward::Records::default();
     let (fold, payload) = match place.access {
+        // A frame after the stop of the fold keeps the findings of its envelope, link, stored and
+        // payload checks, and is `opaque` with `stopped` unless `malformed` or `chain_break`
+        // precedes it; a critical frame of an unknown type keeps its own `unsupported_critical`
+        // (P7 1.3, FOLD, rule 1; P7 3.2 `R4` and `R7`; P7 3.3 `R11`). Its content is not judged,
+        // so forward access judges it as whole access does.
+        ReadAccess::Whole if context.stopped => (
+            context.judge(segment, frame, item, place, &mut records)?,
+            judged_payload(frame)?,
+        ),
         ReadAccess::Whole => {
-            if context.stopped {
-                return Err(ResultError::Unsupported(
-                    "a frame after the fold of the segment stopped",
-                ));
-            }
             records.parity(segment, frame, true)?;
             let mut fold = if frame.unknown_type_stops_fold {
                 context.stop(frame, &mut records)?
@@ -1077,21 +1094,10 @@ fn frame(
             context.check_order(frame, item, &fold, &mut records)?;
             (fold, payload_state(frame)?)
         }
-        ReadAccess::Forward => {
-            let state = context.judge(segment, frame, item, place, &mut records)?;
-            let payload = match frame.payload.state {
-                PayloadState::Damaged(_) => (2, None),
-                PayloadState::Unchecked(super::reader::PayloadRefusal::UnknownCodec) => {
-                    (3, Some(1))
-                }
-                PayloadState::Unchecked(_) => (3, Some(2)),
-                PayloadState::Verified(_) if frame.payload.stored_matches == Some(false) => {
-                    (1, None)
-                }
-                _ => payload_state(frame)?,
-            };
-            (state, payload)
-        }
+        ReadAccess::Forward => (
+            context.judge(segment, frame, item, place, &mut records)?,
+            judged_payload(frame)?,
+        ),
     };
     writer.array(11)?;
     writer.uint(count(frame.position)?);

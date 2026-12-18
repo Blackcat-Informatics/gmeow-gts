@@ -314,6 +314,17 @@ impl Context {
             return Ok(FoldState::Opaque(6));
         }
         if stopped {
+            // An index after the stop whose payload has verified is checked like any other: its
+            // claims give their findings, a payload outside its type is `malformed`, and its fold
+            // state is otherwise `opaque` with `stopped` (P5 4.3).
+            if let (Some(INDEX | STRUCTURAL_INDEX), None, None) =
+                (frame.frame_type, unknown, payload)
+            {
+                let fold = index::judge(segment, frame, item, place, &mut records.findings, self)?;
+                if fold == FoldState::Opaque(2) {
+                    return Ok(fold);
+                }
+            }
             return Ok(FoldState::Opaque(5));
         }
         if payload == Some(1) {
@@ -349,7 +360,7 @@ impl Context {
 
     /// A critical frame of a type that the reader does not hold, a sealed frame met by a reader of
     /// registry version `1` (P7 3.6): `unsupported_critical`, and the fold of the segment stops at
-    /// it. The caller refuses a later frame of the stopped segment.
+    /// it. The caller judges a later frame of the stopped segment with `judge`.
     pub(super) fn stop(
         &mut self,
         frame: &WireFrame<'_>,
