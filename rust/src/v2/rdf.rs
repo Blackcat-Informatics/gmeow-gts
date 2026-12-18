@@ -736,7 +736,9 @@ pub(crate) fn project_segments<'w>(
                 state if lenient || state == LinkState::Linked => {}
                 state => return Err(at(FrameIssue::Link(state))),
             }
-            if observed.payload.stored_matches == Some(false) {
+            // The stored state changes neither the payload state nor the fold state (P1 5.3), so
+            // the fold reads past it; a projection that is not lenient refuses it.
+            if !lenient && observed.payload.stored_matches == Some(false) {
                 return Err(at(FrameIssue::StoredCheck));
             }
             if lenient && unknown_ancillary(frame.frame_type, frame.critical, reader_registry) {

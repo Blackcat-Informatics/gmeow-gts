@@ -54,6 +54,11 @@ const BINDINGS: u64 = 6;
 const SUPPRESS: u64 = 7;
 /// The code of the finding `labelling_refused` (P2, section 6.1).
 const LABELLING_REFUSED: u64 = 26;
+/// The code of the finding `unsupported_registry_version` (P2, section 6.1).
+const UNSUPPORTED_REGISTRY_VERSION: u64 = 4;
+/// The `integrity_state` codes `damaged` and `not_checked` (P2).
+const INTEGRITY_DAMAGED: u64 = 3;
+const INTEGRITY_NOT_CHECKED: u64 = 4;
 /// The code of the finding `lineage_begins` (P2, section 6.1).
 const LINEAGE_BEGINS: u64 = 42;
 /// The code of the finding `lineage_mismatch` and its reasons `head` and `ordinal` (P2, section
@@ -425,10 +430,6 @@ enum FoldState {
 
 /// The opaque reasons that a `keys` or sealed frame gets (P2 and P8 3.6).
 const OPAQUE_DAMAGED: u64 = 1;
-/// The `damaged_frame` reason `payload_digest` (P2).
-const PAYLOAD_DIGEST_REASON: u64 = 12;
-/// The `damaged_frame` reason `decoded_length` (P2).
-const DECODED_LENGTH_REASON: u64 = 13;
 /// The `damaged_frame` reason `decode_failed` (P2).
 const DECODE_FAILED_REASON: u64 = 16;
 /// The code of the finding `exceeds_capacity`, and its reasons `decoded_size`, `stored_size` and
@@ -691,28 +692,24 @@ struct Place<'k> {
     whole_prefix: bool,
 }
 
-/// The finding of a plain frame whose payload is damaged by its digest or its decoded length:
-/// `damaged_frame` with that reason at step 7 (P7 1.4 `R7`; P7 7.3). Returns whether the frame
-/// has it. A stored check that mismatches and a sealed frame are not decided here.
+/// The findings of a plain frame whose payload is damaged by its digest or its decoded length:
+/// `stored_check_mismatch` at step 6 when its stored check also mismatches, then `damaged_frame` with
+/// that reason at step 7 (P1, the stored check and the payload check; P7 1.4 `R6` and `R7`; P7
+/// 7.3). Returns whether the frame has them. A sealed frame is not decided here.
 fn payload_digest_damage(
     frame: &WireFrame<'_>,
     item: &WireItem,
     found: &mut Vec<(u8, Vec<u8>)>,
 ) -> Result<bool, ResultError> {
-    let reason = match frame.payload.state {
-        PayloadState::Damaged(PayloadDamage::PayloadDigest) => PAYLOAD_DIGEST_REASON,
-        PayloadState::Damaged(PayloadDamage::DecodedLength) => DECODED_LENGTH_REASON,
-        _ => return Ok(false),
-    };
-    if frame.sealed.is_some() || frame.payload.stored_matches.is_some() {
+    if frame.sealed.is_some()
+        || !matches!(
+            frame.payload.state,
+            PayloadState::Damaged(PayloadDamage::PayloadDigest | PayloadDamage::DecodedLength)
+        )
+    {
         return Ok(false);
     }
-    let finding = SealedFinding {
-        item: true,
-        reason: Some(reason),
-        ..SealedFinding::at_position(frame.position, DAMAGED_FRAME)
-    };
-    found.push((7, positioned_finding(&finding, item)?));
+    checked_payload(frame, item, found)?;
     Ok(true)
 }
 
@@ -1293,18 +1290,20 @@ fn canonical_whole(
     canonical_unchecked(writer, true, [UNCHECKED_EXCEEDS_CAPACITY; 3])
 }
 
-/// Under an unreadable header or resync item the reader only delimits the following items, and
+/// Under an opener that is not `readable` the reader only delimits the following items, and
 /// counts for VISIBILITY those that pass the envelope test with `frame_type` `suppress` or, for a
-/// reader of registry version 2 or later, `sealed` (P7 3, R3).
-fn unreadable_header(
+/// reader of registry version 2 or later, `sealed` (P7 3, R3). An `unreadable` opener gives its
+/// `malformed_value` and the integrity `damaged`; a `links_unavailable` one, a readable header or
+/// resync item without `h0`, gives its fields as read, `unsupported_registry_version`,
+/// `lineage_begins` after the first segment when its `lineage` is absent, and the integrity
+/// `not_checked` (P7 1.2 and 1.3).
+fn unjudged_segment(
     writer: &mut Writer,
     file: &File<'_>,
     ordinal: usize,
+    previous: Option<&WireSegment<'_>>,
     segment: &WireSegment<'_>,
 ) -> Result<Unfolded, ResultError> {
-    let (Opener::Header(Err(error)) | Opener::Resync(Err(error))) = &segment.opener else {
-        return Err(ResultError::Unsupported("a readable opener"));
-    };
     let item = segment
         .items
         .first()
@@ -1314,22 +1313,46 @@ fn unreadable_header(
     writer.uint(count(item.offset)?);
     writer.uint(count(segment.end_offset - item.offset)?);
     framing::opener(writer, segment, file.input)?;
-    for _ in 0..4 {
-        writer.absent();
-    }
-    for value in [3, 3, 0, 0, 0] {
+    let mut found = Vec::new();
+    let integrity = match (&segment.opener, framing::header(segment)) {
+        (Opener::Header(Err(error)) | Opener::Resync(Err(error)), _) => {
+            for _ in 0..4 {
+                writer.absent();
+            }
+            let finding = SealedFinding::at_item(
+                0,
+                MALFORMED_VALUE,
+                super::sealing::malformed_code(error.reason),
+            );
+            found.push(positioned_finding(&finding, item)?);
+            INTEGRITY_DAMAGED
+        }
+        (_, Some(header)) => {
+            writer.absent();
+            writer.option_uint(Some(header.registry_version));
+            writer.option_uint(Some(header.hash_algorithm));
+            writer.option_uint(header.profile);
+            if header.registry_version > file.claim.registry_version {
+                found.push(bare_finding(UNSUPPORTED_REGISTRY_VERSION, None)?);
+            }
+            if previous.is_some() && header.lineage.is_none() {
+                found.push(bare_finding(LINEAGE_BEGINS, None)?);
+            }
+            INTEGRITY_NOT_CHECKED
+        }
+        (_, None) => {
+            return Err(ResultError::Unsupported(
+                "a readable opener without a header",
+            ))
+        }
+    };
+    for value in [integrity, 3, 0, 0, 0] {
         writer.uint(value);
     }
     writer.array(0)?;
     canonical(writer, false)?;
     writer.absent();
     writer.array(0)?;
-    let finding = SealedFinding::at_item(
-        0,
-        MALFORMED_VALUE,
-        super::sealing::malformed_code(error.reason),
-    );
-    let mut found = vec![positioned_finding(&finding, item)?];
     framing::item_findings(segment, &mut found)?;
     findings(writer, &found)?;
     let typed = |frame_type: u64| {
@@ -1443,15 +1466,13 @@ fn segment(
 ) -> Result<Unfolded, ResultError> {
     let access = file.access;
     let claim = file.claim;
-    let Some(header) = framing::header(segment) else {
-        return unreadable_header(writer, file, ordinal, segment);
-    };
-    let Some(identifier) = segment.opener.state().1 else {
-        return Err(ResultError::Unsupported("a header without an identifier"));
+    let (Some(header), Some(identifier)) = (framing::header(segment), segment.opener.state().1)
+    else {
+        return unjudged_segment(writer, file, ordinal, previous, segment);
     };
     let mut segment_findings = Vec::new();
     if header.registry_version > claim.registry_version {
-        segment_findings.push(bare_finding(4, None)?);
+        segment_findings.push(bare_finding(UNSUPPORTED_REGISTRY_VERSION, None)?);
     }
     segment_findings.extend(lineage_findings(&header, previous)?);
     index::closing(segment, &mut segment_findings)?;

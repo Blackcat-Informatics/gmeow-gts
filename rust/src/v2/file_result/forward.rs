@@ -392,15 +392,44 @@ impl Context {
         self.order.frame(frame, item, fold, &mut records.findings)
     }
 
-    /// Refuse a value that a segment of a newer registry version may register: it is no malformed
-    /// value there (P1 2.7), and this reader does not judge the frame it would make unsupported.
-    fn unregistered(&self, error: HeaderError) -> Result<(), ResultError> {
-        if self.newer && error.reason == MalformedReason::UnregisteredValue {
+    /// A value of a content record or decoded payload that a segment of a newer registry version
+    /// may register makes the frame a frame of unknown type with the `critical` flag it carries
+    /// (P1 3.3, the row for any other enumeration; P1-44): a critical one gives
+    /// `unsupported_critical` with subject `[2, frame_type]`, is `opaque` with
+    /// `unsupported_critical` and stops the fold of the segment; any other gives
+    /// `unknown_enumeration_value` with `unknown_frame_type` and is `opaque` with
+    /// `unknown_frame_type`. The value is judged at R11, after the link and payload checks, and
+    /// only for a frame whose link state is `linked` or `healed`. Returns `None` for any other
+    /// failure, which stays `malformed_value`.
+    fn unregistered(
+        &mut self,
+        error: HeaderError,
+        frame: &WireFrame<'_>,
+        records: &mut Records,
+    ) -> Result<Option<FoldState>, ResultError> {
+        if !self.newer || error.reason != MalformedReason::UnregisteredValue {
+            return Ok(None);
+        }
+        let (Some(kind), Ok(envelope)) = (frame.frame_type, &frame.envelope) else {
             return Err(ResultError::Unsupported(
-                "a value of a newer registry version",
+                "a value of a newer registry version in a frame without a type",
+            ));
+        };
+        if frame.link.state == LinkState::Broken {
+            return Err(ResultError::Unsupported(
+                "a value of a newer registry version in a frame whose link is broken",
             ));
         }
-        Ok(())
+        let (code, reason, fold) = if envelope.critical {
+            self.stopped = true;
+            (6, None, FoldState::Opaque(4))
+        } else {
+            (5, Some(2), FoldState::Opaque(3))
+        };
+        records
+            .findings
+            .push((11, subject(frame.position, code, reason, 2, kind)?));
+        Ok(Some(fold))
     }
 
     /// Reserve the ids of a `terms` frame that is not decoded when its `runs` field is well formed
@@ -429,7 +458,9 @@ impl Context {
         records: &mut Records,
     ) -> Result<FoldState, ResultError> {
         if let Some(error) = frame.payload.typed_failure {
-            self.unregistered(error)?;
+            if let Some(fold) = self.unregistered(error, frame, records)? {
+                return Ok(fold);
+            }
             records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
             self.integrity = 3;
             if let (1, Ok(envelope)) = (kind, &frame.envelope) {
@@ -450,7 +481,9 @@ impl Context {
         records: &mut Records,
     ) -> Result<FoldState, ResultError> {
         if let Some(error) = frame.payload.typed_failure {
-            self.unregistered(error)?;
+            if let Some(fold) = self.unregistered(error, frame, records)? {
+                return Ok(fold);
+            }
             records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
             self.integrity = 3;
             return Ok(FoldState::Opaque(2));
@@ -483,7 +516,9 @@ impl Context {
             decode_suppression(envelope.content, bytes).map(|_| ())
         };
         if let Some(error) = frame.payload.typed_failure.or(decoded.err()) {
-            self.unregistered(error)?;
+            if let Some(fold) = self.unregistered(error, frame, records)? {
+                return Ok(fold);
+            }
             records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
             self.integrity = 3;
             return Ok(FoldState::Opaque(2));
@@ -687,7 +722,9 @@ impl Context {
         ) {
             (None, Ok(members)) => members,
             (Some(error), _) | (None, Err(error)) => {
-                self.unregistered(error)?;
+                if let Some(fold) = self.unregistered(error, frame, records)? {
+                    return Ok(fold);
+                }
                 records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
                 self.integrity = 3;
                 return Ok(FoldState::Opaque(2));
@@ -766,7 +803,9 @@ impl Context {
             let terms = match decode_terms(envelope.content, bytes, next, &mut formed, u64::MAX) {
                 Ok(terms) => terms,
                 Err(TermsFault::Malformed(error)) => {
-                    self.unregistered(error)?;
+                    if let Some(fold) = self.unregistered(error, frame, records)? {
+                        return Ok(fold);
+                    }
                     records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
                     self.integrity = 3;
                     self.reserve(envelope.content);
@@ -805,7 +844,9 @@ impl Context {
             }) {
                 Ok(rows) => rows,
                 Err(error) => {
-                    self.unregistered(error)?;
+                    if let Some(fold) = self.unregistered(error, frame, records)? {
+                        return Ok(fold);
+                    }
                     records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
                     self.integrity = 3;
                     return Ok(FoldState::Opaque(2));
