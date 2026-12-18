@@ -395,6 +395,8 @@ enum FoldState {
 const OPAQUE_DAMAGED: u64 = 1;
 /// The `damaged_frame` reason `payload_digest` (P2).
 const PAYLOAD_DIGEST_REASON: u64 = 12;
+/// The `damaged_frame` reason `decoded_length` (P2).
+const DECODED_LENGTH_REASON: u64 = 13;
 const OPAQUE_MALFORMED: u64 = 2;
 const OPAQUE_EXCEEDS_CAPACITY: u64 = 7;
 const OPAQUE_UNKNOWN_CODEC: u64 = 8;
@@ -493,7 +495,11 @@ fn payload_state(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultErro
         // state no finding beside the `malformed_value` of the frame. A payload that disagrees
         // with its digest is damaged, with `damaged_frame` at its frame (P7 7.3, `R7`).
         (
-            PayloadState::Damaged(PayloadDamage::MalformedFields | PayloadDamage::PayloadDigest),
+            PayloadState::Damaged(
+                PayloadDamage::MalformedFields
+                | PayloadDamage::PayloadDigest
+                | PayloadDamage::DecodedLength,
+            ),
             _,
         ) => Ok((2, None)),
         (PayloadState::Damaged(_), _) => Err(ResultError::Unsupported("a damaged payload")),
@@ -628,23 +634,25 @@ struct Place<'k> {
     whole_prefix: bool,
 }
 
-/// The finding of a plain frame whose payload disagrees with its digest: `damaged_frame` with
-/// `payload_digest` at step 7 (P7 1.4 `R7`; P7 7.3). Returns whether the frame has it. A stored
-/// check that mismatches and a sealed frame are not decided here.
+/// The finding of a plain frame whose payload is damaged by its digest or its decoded length:
+/// `damaged_frame` with that reason at step 7 (P7 1.4 `R7`; P7 7.3). Returns whether the frame
+/// has it. A stored check that mismatches and a sealed frame are not decided here.
 fn payload_digest_damage(
     frame: &WireFrame<'_>,
     item: &WireItem,
     found: &mut Vec<(u8, Vec<u8>)>,
 ) -> Result<bool, ResultError> {
-    if frame.sealed.is_some()
-        || frame.payload.stored_matches.is_some()
-        || frame.payload.state != PayloadState::Damaged(PayloadDamage::PayloadDigest)
-    {
+    let reason = match frame.payload.state {
+        PayloadState::Damaged(PayloadDamage::PayloadDigest) => PAYLOAD_DIGEST_REASON,
+        PayloadState::Damaged(PayloadDamage::DecodedLength) => DECODED_LENGTH_REASON,
+        _ => return Ok(false),
+    };
+    if frame.sealed.is_some() || frame.payload.stored_matches.is_some() {
         return Ok(false);
     }
     let finding = SealedFinding {
         item: true,
-        reason: Some(PAYLOAD_DIGEST_REASON),
+        reason: Some(reason),
         ..SealedFinding::at_position(frame.position, DAMAGED_FRAME)
     };
     found.push((7, positioned_finding(&finding, item)?));
