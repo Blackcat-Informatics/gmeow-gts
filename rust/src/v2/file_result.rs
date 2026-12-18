@@ -393,6 +393,8 @@ enum FoldState {
 
 /// The opaque reasons that a `keys` or sealed frame gets (P2 and P8 3.6).
 const OPAQUE_DAMAGED: u64 = 1;
+/// The `damaged_frame` reason `payload_digest` (P2).
+const PAYLOAD_DIGEST_REASON: u64 = 12;
 const OPAQUE_MALFORMED: u64 = 2;
 const OPAQUE_EXCEEDS_CAPACITY: u64 = 7;
 const OPAQUE_UNKNOWN_CODEC: u64 = 8;
@@ -488,8 +490,12 @@ fn payload_state(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultErro
             Err(ResultError::Unsupported("a stored check that mismatches"))
         }
         // The payload of a frame whose envelope is malformed is damaged; P7 1.2 gives that
-        // state no finding beside the `malformed_value` of the frame.
-        (PayloadState::Damaged(PayloadDamage::MalformedFields), _) => Ok((2, None)),
+        // state no finding beside the `malformed_value` of the frame. A payload that disagrees
+        // with its digest is damaged, with `damaged_frame` at its frame (P7 7.3, `R7`).
+        (
+            PayloadState::Damaged(PayloadDamage::MalformedFields | PayloadDamage::PayloadDigest),
+            _,
+        ) => Ok((2, None)),
         (PayloadState::Damaged(_), _) => Err(ResultError::Unsupported("a damaged payload")),
         (PayloadState::Unchecked(_), _) => Err(ResultError::Unsupported("an unchecked payload")),
         (PayloadState::Deep { .. }, _) => Err(ResultError::Unsupported(
@@ -622,6 +628,29 @@ struct Place<'k> {
     whole_prefix: bool,
 }
 
+/// The finding of a plain frame whose payload disagrees with its digest: `damaged_frame` with
+/// `payload_digest` at step 7 (P7 1.4 `R7`; P7 7.3). Returns whether the frame has it. A stored
+/// check that mismatches and a sealed frame are not decided here.
+fn payload_digest_damage(
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    found: &mut Vec<(u8, Vec<u8>)>,
+) -> Result<bool, ResultError> {
+    if frame.sealed.is_some()
+        || frame.payload.stored_matches.is_some()
+        || frame.payload.state != PayloadState::Damaged(PayloadDamage::PayloadDigest)
+    {
+        return Ok(false);
+    }
+    let finding = SealedFinding {
+        item: true,
+        reason: Some(PAYLOAD_DIGEST_REASON),
+        ..SealedFinding::at_position(frame.position, DAMAGED_FRAME)
+    };
+    found.push((7, positioned_finding(&finding, item)?));
+    Ok(true)
+}
+
 /// The fold of a frame whose envelope has an element of the wrong CBOR type (P1 6.7, test 1):
 /// the frame carries `malformed_value` with `wrong_type`, and its fold state is `opaque` with
 /// `malformed` (P7 1.3, FOLD, rule 1). Any other malformation, and a frame that is not plain,
@@ -654,6 +683,7 @@ fn malformed_envelope(
         ..SealedFinding::at_position(frame.position, MALFORMED_VALUE)
     };
     found.push((4, positioned_finding(&finding, item)?));
+    payload_digest_damage(frame, item, found)?;
     context.break_chain(frame);
     Ok(FoldState::Opaque(OPAQUE_MALFORMED))
 }
@@ -687,6 +717,11 @@ fn whole_frame(
         || (frame.frame_type == Some(PARITY) && frame.judgement != Some(Judgement::Verified))
     {
         return Err(ResultError::Unsupported("a frame that is not plain"));
+    }
+    // A plain frame whose payload disagrees with its digest is `opaque` with `damaged` (P7 1.3,
+    // FOLD, rule 1; P7 7.3 `R12`).
+    if payload_digest_damage(frame, item, found)? {
+        return Ok(FoldState::Opaque(OPAQUE_DAMAGED));
     }
     let fold = match frame_type {
         INDEX | STRUCTURAL_INDEX => index::judge(segment, frame, item, place, found, context)?,
