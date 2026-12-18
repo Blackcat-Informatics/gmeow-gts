@@ -225,6 +225,16 @@ inline std::string read_json(const std::uint8_t *data, std::size_t len) {
 
 inline std::string read_json(const Bytes &data) { return read_json(detail::nullable_data(data), data.size()); }
 
+inline std::string v2_read_json(const std::uint8_t *data, std::size_t len) {
+  return detail::call_buffer("gts_v2_read_json",
+                             [data, len](gts_buffer *out, gts_error **error) {
+                               return gts_v2_read_json(data, len, out, error);
+                             })
+      .string();
+}
+
+inline std::string v2_read_json(const Bytes &data) { return v2_read_json(detail::nullable_data(data), data.size()); }
+
 inline std::string verify_json(const std::uint8_t *data, std::size_t len) {
   return detail::call_buffer("gts_verify_json",
                              [data, len](gts_buffer *out, gts_error **error) {
