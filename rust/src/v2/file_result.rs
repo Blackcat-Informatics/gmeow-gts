@@ -685,6 +685,7 @@ fn frame(
                     "a frame after the fold of the segment stopped",
                 ));
             }
+            records.parity(segment, frame)?;
             let mut fold = if frame.unknown_type_stops_fold {
                 context.stop(frame, &mut records)?
             } else {
@@ -754,7 +755,6 @@ fn plain_frames<'s, 'a>(segment: &'s WireSegment<'a>) -> Result<&'s [WireFrame<'
         || segment.parity_refusal.is_some()
         || !segment.resumptions.is_empty()
         || !segment.closing_grammar.is_empty()
-        || !segment.parity_findings.is_empty()
     {
         return Err(ResultError::Unsupported("a segment with findings"));
     }
@@ -983,9 +983,7 @@ fn segment(
     }
     segment_findings.extend(lineage_finding(&header, previous)?);
     index::closing(segment, &mut segment_findings)?;
-    if access == ReadAccess::Forward {
-        framing::item_findings(segment, &mut segment_findings)?;
-    }
+    framing::item_findings(segment, &mut segment_findings)?;
     if let Some(profile) = header.profile {
         if access == ReadAccess::Whole {
             return Err(ResultError::Unsupported("a header that declares a profile"));

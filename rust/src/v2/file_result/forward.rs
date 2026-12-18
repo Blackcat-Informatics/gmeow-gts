@@ -98,6 +98,21 @@ pub(super) fn signature_reason(reason: SignatureReason) -> u64 {
 }
 
 impl Records {
+    /// The parity findings that stand at `frame`, except the repair findings of step 9.
+    pub(super) fn parity(
+        &mut self,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+    ) -> Result<(), ResultError> {
+        for finding in &segment.parity_findings {
+            let step = read_result::step(finding.code);
+            if finding.position == Some(frame.position) && step != 9 {
+                self.findings.push((step, framing::parity(finding)?));
+            }
+        }
+        Ok(())
+    }
+
     fn item(
         &mut self,
         frame: &WireFrame<'_>,
@@ -179,12 +194,7 @@ impl Context {
         place: Place<'_>,
         records: &mut Records,
     ) -> Result<FoldState, ResultError> {
-        for finding in &segment.parity_findings {
-            let step = read_result::step(finding.code);
-            if finding.position == Some(frame.position) && step != 9 {
-                records.findings.push((step, framing::parity(finding)?));
-            }
-        }
+        records.parity(segment, frame)?;
         if frame.frame_type == Some(PARITY) && frame.judgement.is_some() {
             return Ok(FoldState::NotContent);
         }
