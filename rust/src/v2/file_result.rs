@@ -20,16 +20,17 @@ use std::fmt;
 use super::{
     attachments::{decode_attachment, unit_digest, CHUNK},
     fold::{FoldOutcome, FoldRefusal},
-    frame::{INDEX, PARITY, STRUCTURAL_INDEX},
+    frame::{is_closing_index, last_frame_type, FrameError, INDEX, PARITY, STRUCTURAL_INDEX},
     index::IndexOutcome,
     read_result::head,
     reader::{
         Authenticity, ClosingFinding, Dispatch, ItemKind, Judgement, LinkState, Opener,
-        PayloadState, ReadCapacity, UncommittedTail, WireFrame, WireItem, WireRead, WireSegment,
+        PayloadDamage, PayloadState, ReadCapacity, UncommittedTail, WireFrame, WireItem, WireRead,
+        WireSegment,
     },
-    sealing::{InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
+    sealing::{malformed_code, InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
-    Header, SEALED_REGISTRY,
+    Header, MalformedReason, SEALED_REGISTRY,
 };
 
 /// The code of the `access` value `whole` (P2, enumerations of the typed result).
@@ -486,6 +487,9 @@ fn payload_state(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultErro
         (PayloadState::Verified(_), Some(false)) => {
             Err(ResultError::Unsupported("a stored check that mismatches"))
         }
+        // The payload of a frame whose envelope is malformed is damaged; P7 1.2 gives that
+        // state no finding beside the `malformed_value` of the frame.
+        (PayloadState::Damaged(PayloadDamage::MalformedFields), _) => Ok((2, None)),
         (PayloadState::Damaged(_), _) => Err(ResultError::Unsupported("a damaged payload")),
         (PayloadState::Unchecked(_), _) => Err(ResultError::Unsupported("an unchecked payload")),
         (PayloadState::Deep { .. }, _) => Err(ResultError::Unsupported(
@@ -618,16 +622,55 @@ struct Place<'k> {
     whole_prefix: bool,
 }
 
+/// The fold of a frame whose envelope has an element of the wrong CBOR type (P1 6.7, test 1):
+/// the frame carries `malformed_value` with `wrong_type`, and its fold state is `opaque` with
+/// `malformed` (P7 1.3, FOLD, rule 1). Any other malformation, and a frame that is not plain,
+/// is not decided here.
+fn malformed_envelope(
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    error: &FrameError,
+    registry: u64,
+    found: &mut Vec<(u8, Vec<u8>)>,
+    context: &mut forward::Context,
+) -> Result<FoldState, ResultError> {
+    // A frame of a later type is judged with its type (P7 1.3, `unknown_frame_type`).
+    let later = frame
+        .frame_type
+        .is_some_and(|kind| kind > last_frame_type(registry));
+    if error.reason != MalformedReason::WrongType || later {
+        return Err(ResultError::Unsupported("a malformed frame"));
+    }
+    if frame.link.state == LinkState::Healed
+        || frame.detached
+        || frame.transparent
+        || frame.unknown_type_stops_fold
+    {
+        return Err(ResultError::Unsupported("a frame that is not plain"));
+    }
+    let finding = SealedFinding {
+        item: true,
+        reason: Some(malformed_code(error.reason)),
+        ..SealedFinding::at_position(frame.position, MALFORMED_VALUE)
+    };
+    found.push((4, positioned_finding(&finding, item)?));
+    context.break_chain(frame);
+    Ok(FoldState::Opaque(OPAQUE_MALFORMED))
+}
+
 fn whole_frame(
     segment: &WireSegment<'_>,
     frame: &WireFrame<'_>,
     item: &WireItem,
     place: Place<'_>,
     found: &mut Vec<(u8, Vec<u8>)>,
-    context: &forward::Context,
+    context: &mut forward::Context,
 ) -> Result<FoldState, ResultError> {
-    if item.kind != ItemKind::Frame || frame.envelope.is_err() {
+    if item.kind != ItemKind::Frame {
         return Err(ResultError::Unsupported("a malformed frame"));
+    }
+    if let Err(error) = &frame.envelope {
+        return malformed_envelope(frame, item, error, place.registry, found, context);
     }
     let Some(frame_type) = frame.frame_type else {
         return Err(ResultError::Unsupported("a frame without a type"));
@@ -1026,6 +1069,9 @@ fn segment(
         whole_prefix: true,
     };
     context.newer = header.registry_version > place.registry;
+    if access == ReadAccess::Whole {
+        context.exempt_below = commits.last_valid_position;
+    }
     let mut unfolded = frame_results(&mut encoded, segment, frames, place, &mut context)?;
     file.totals = context.totals;
     let mut digest = Writer::default();
@@ -1054,7 +1100,7 @@ fn segment(
 
 /// The `end` of a file (P7 1.2) of the last segment `segment`: `no_commit` when it holds no valid
 /// commit, `after_commit` when ordinary frames follow the last one and `at_valid_commit` otherwise.
-fn file_end(segment: &WireSegment<'_>) -> Result<u64, ResultError> {
+fn file_end(segment: &WireSegment<'_>, reader: u64) -> Result<u64, ResultError> {
     let Ok(commits) = &segment.commits else {
         return Err(ResultError::Unsupported(
             "a segment whose commits cannot be read",
@@ -1063,6 +1109,14 @@ fn file_end(segment: &WireSegment<'_>) -> Result<u64, ResultError> {
     Ok(if commits.last_valid_position.is_none() {
         4
     } else if commits.uncommitted_tail.is_some()
+        // An ordinary frame without an effective identifier is no leaf of the tail, and it still
+        // stands after the commit (P7 1.2, rule 5).
+        || segment.frames.iter().any(|frame| {
+            Some(frame.position) > commits.last_valid_position
+                && !frame.transparent
+                && frame.link.effective_identifier.is_none()
+                && !is_closing_index(frame.frame_type, segment.opener.state().0.min(reader))
+        })
         || segment.items.iter().enumerate().any(|(position, item)| {
             framing::opaque(item.kind) && Some(position) > commits.last_valid_position
         })
@@ -1175,7 +1229,11 @@ pub fn encode_read_result(
         writer.uint(unfolded.sealed);
         writer.uint(unfolded.untrusted);
     }
-    let last = read.segments.last().map(file_end).transpose()?;
+    let last = read
+        .segments
+        .last()
+        .map(|segment| file_end(segment, claim.registry_version))
+        .transpose()?;
     writer.uint(boundaries.end.or(last).unwrap_or(4)); // end
     writer.uint(unfolded.frames + boundaries.left_out); // left out
     Ok(writer.0)

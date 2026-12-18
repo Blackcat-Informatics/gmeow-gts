@@ -392,6 +392,14 @@ fn check_segment_shape(segment: usize, wire: &WireSegment<'_>) -> Result<(), Pro
     Ok(())
 }
 
+/// The position of the last valid commit of a segment, when its commits can be read.
+fn last_valid_commit(wire: &WireSegment<'_>) -> Option<usize> {
+    wire.commits
+        .as_ref()
+        .ok()
+        .and_then(|report| report.last_valid_position)
+}
+
 /// The projection of a whole file and the projection of one fold read the frames with this one
 /// function, so that they decode the same bytes the same way (P3 section 10a).
 ///
@@ -418,16 +426,34 @@ pub(crate) fn project_segments<'w>(
         check_segment_shape(segment, wire)?;
         let mut dictionary = terms::Dictionary::default();
         rebuild.start_segment();
+        // The terms that a broken frame makes unreadable stay readable for the frames below the
+        // last valid commit of the segment (P3-117).
+        let last_valid = last_valid_commit(wire);
+        let mut broken: Option<usize> = None;
         for observed in &wire.frames {
+            if let Some(count) = broken.filter(|_| last_valid.is_none_or(|p| observed.position > p))
+            {
+                dictionary.hide_defined(count);
+                broken = None;
+            }
             let at = |issue| ProjectionError::Frame {
                 segment,
                 position: observed.position,
                 issue,
             };
-            let frame = observed
-                .envelope
-                .as_ref()
-                .map_err(|error| at(FrameIssue::Envelope(*error)))?;
+            let frame = match &observed.envelope {
+                Ok(frame) => frame,
+                // A frame whose envelope is malformed is opaque and gives the fold nothing
+                // (P7 1.3, FOLD); when its link is broken it starts the rule after a broken link
+                // (P3 2.8).
+                Err(_) if lenient => {
+                    if observed.link.state == LinkState::Broken && !observed.transparent {
+                        broken = Some(dictionary.defined());
+                    }
+                    continue;
+                }
+                Err(error) => return Err(at(FrameIssue::Envelope(*error))),
+            };
             if observed.link.state != LinkState::Linked {
                 return Err(at(FrameIssue::Link(observed.link.state)));
             }

@@ -551,6 +551,20 @@ impl Dictionary {
         self.entries.len() as u128 + self.gaps.total()
     }
 
+    /// The number of terms that the dictionary defines, which is the extent of the ids that a
+    /// broken link makes unreadable.
+    pub(super) fn defined(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Make the first `count` defined terms unreadable, as the rule after a broken link does
+    /// (P3 2.8, THE DICTIONARY AFTER A BROKEN LINK).
+    pub(super) fn hide_defined(&mut self, count: usize) {
+        for entry in self.entries.iter_mut().take(count) {
+            entry.rdf = None;
+        }
+    }
+
     /// Reserve the ids of a `terms` frame that is not folded and is not decoded.
     pub(super) fn reserve_ids(&mut self, length: u128) {
         self.gaps.reserve(self.next(), length);

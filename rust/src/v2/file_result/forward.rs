@@ -30,6 +30,9 @@ pub(super) struct Context {
     pub(super) integrity: u8,
     dictionary: Dictionary,
     hidden_before: u64,
+    /// The position of the last valid commit of the segment under whole access: a frame below it
+    /// is not subject to the rule after a broken link (P3-117).
+    pub(super) exempt_below: Option<usize>,
     opaque: HashSet<u64>,
     declarations: HashSet<Reference>,
     /// A row of the segment names an unreadable id, so the fold of the segment holds it.
@@ -186,6 +189,13 @@ impl Records {
 }
 
 impl Context {
+    /// A broken link hides the terms that precede the frame from the rows that follow it.
+    pub(super) fn break_chain(&mut self, frame: &WireFrame<'_>) {
+        if frame.link.state == LinkState::Broken && !frame.transparent {
+            self.hidden_before = self.dictionary.next();
+        }
+    }
+
     pub(super) fn judge(
         &mut self,
         segment: &WireSegment<'_>,
@@ -198,9 +208,7 @@ impl Context {
         if frame.frame_type == Some(PARITY) && frame.judgement.is_some() {
             return Ok(FoldState::NotContent);
         }
-        if frame.link.state == LinkState::Broken && !frame.transparent {
-            self.hidden_before = self.dictionary.next();
-        }
+        self.break_chain(frame);
         let malformed = frame.envelope.as_ref().err();
         if let Some(error) = malformed {
             records.item(
@@ -470,7 +478,10 @@ impl Context {
                 if ids.iter().any(|&id| id >= next) {
                     codes.insert(22);
                 } else if ids.iter().any(|&id| {
-                    id < self.hidden_before
+                    (id < self.hidden_before
+                        && self
+                            .exempt_below
+                            .is_none_or(|commit| frame.position > commit))
                         || self.opaque.contains(&id)
                         || self.dictionary.resolved_id(id).is_none()
                 }) {
