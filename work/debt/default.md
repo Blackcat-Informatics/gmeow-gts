@@ -967,8 +967,6 @@ findings:
   - kind: coverage-item-unbound
     subject: gmeow_gts::v2::reader::PayloadState
   - kind: coverage-item-unbound
-    subject: gmeow_gts::v2::reader::ReadCapacity
-  - kind: coverage-item-unbound
     subject: gmeow_gts::v2::reader::ReadStop
   - kind: coverage-item-unbound
     subject: gmeow_gts::v2::reader::ResyncRefusal

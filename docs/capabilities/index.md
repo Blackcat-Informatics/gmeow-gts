@@ -24,4 +24,10 @@
 | [v2-sparse-read](./v2-sparse-read.md) | Answers a query about one segment by reading only the ranges that its index places, each charged before it is read. |  |
 | [v2-string-index](./v2-string-index.md) | Admits the string index frames of a segment against the units they name and decides a substring literal against a verified index without reading the target body. |  |
 | [v2-wire-reader](./v2-wire-reader.md) | Reads the wire observations of a version 2 file: generation dispatch and the framing of its tails. |  |
+
+## Implementing
+
+| Capability | Description | Gaps |
+| --- | --- | --- |
+| [c-abi-v2-read](./c-abi-v2-read.md) | Reads whole-input version 2 bytes through the C ABI and returns a gts-capi-read-v2 report of each segment's opener, scan state, frames, head and framing failure, and the stop reason. |  |
 <!-- raf:generated:end -->
