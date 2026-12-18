@@ -1369,4 +1369,55 @@ mod tests {
             gts_error_free(error);
         }
     }
+
+    #[test]
+    fn version_and_abi_version_are_reported() {
+        assert_eq!(gts_abi_version(), ABI_VERSION);
+        // SAFETY: `gts_version` returns a static NUL-terminated string that is never freed,
+        // so it stays valid for the read.
+        let version = unsafe { CStr::from_ptr(gts_version()) };
+        assert_eq!(version.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn files_pack_and_diff_report_a_clean_tree_and_a_change() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        // A unique scratch tree under the checkout's ignored scratch directory.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.stage")
+            .join(format!("capi-files-{}-{nonce}", std::process::id()));
+        let source = root.join("src");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("a.txt"), "hello\n").unwrap();
+        let source_c = CString::new(source.to_str().unwrap()).unwrap();
+        let paths = [source_c.as_ptr()];
+        // SAFETY: `paths` holds one live NUL-terminated path, and `call_buffer` passes live,
+        // writable `out` and `err` locals.
+        let packed = call_buffer(|out, err| unsafe {
+            gts_files_pack(paths.as_ptr(), paths.len(), out, err)
+        })
+        .unwrap();
+        // SAFETY: `packed` is live for the call and `source_c` is NUL-terminated; both are
+        // read only during the call.
+        let clean = call_buffer(|out, err| unsafe {
+            gts_files_diff_json(packed.as_ptr(), packed.len(), source_c.as_ptr(), out, err)
+        })
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&clean).unwrap();
+        assert_eq!(value["schema"], "gts-capi-files-diff-v1");
+        assert_eq!(value["clean"], true);
+
+        fs::write(source.join("a.txt"), "changed\n").unwrap();
+        // SAFETY: as for the diff above; the directory is unchanged apart from the file.
+        let changed = call_buffer(|out, err| unsafe {
+            gts_files_diff_json(packed.as_ptr(), packed.len(), source_c.as_ptr(), out, err)
+        })
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&changed).unwrap();
+        assert_eq!(value["clean"], false);
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
