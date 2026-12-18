@@ -1779,6 +1779,7 @@ fn read_admitted<'a, L: Labelling>(
     verifier.boundary()?;
     match capacity.access {
         ReadAccess::Whole => {
+            read_past(&mut result, data, capacity);
             let labelling = L::begin(&result, capacity);
             whole_phases(
                 &mut result,
@@ -1804,7 +1805,7 @@ fn read_admitted<'a, L: Labelling>(
                     &mut held,
                 )?;
             }
-            forward_past(&mut result, data, capacity);
+            read_past(&mut result, data, capacity);
             forward_phases(&mut result, data, capacity, &mut verifier, &mut budget)?;
         }
     }
@@ -1814,11 +1815,16 @@ fn read_admitted<'a, L: Labelling>(
     Ok(result)
 }
 
-/// Each forward past check hashes a prefix beginning at zero (P7 1.2). The greatest
-/// admitted offset is the total charge, independent of the frame payload charges.
-fn forward_past(read: &mut WireRead<'_>, data: &[u8], capacity: ReadCapacity) {
-    let mut hash = blake3::Hasher::new_derive_key(super::attachments::UNIT_CONTEXT);
-    let mut start = 0;
+/// The past check of each resync item (P7 1.2, `opener.past`): the unit digest of the bytes
+/// `[p - offset, p)` before the item at place `p`. Under the access `forward` an item whose
+/// `offset` differs from `p` is not checked. The bytes hashed are kept in a past count of their
+/// own: an item whose range begins at the byte at which an earlier checked item's range begins
+/// extends that item's hash, and charges only the bytes beyond it. The first item that would
+/// bring the count above `decoded_bytes_per_read`, and every later one, is not checked.
+fn read_past(read: &mut WireRead<'_>, data: &[u8], capacity: ReadCapacity) {
+    let mut running: std::collections::HashMap<usize, (blake3::Hasher, usize)> =
+        std::collections::HashMap::new();
+    let mut counted = 0u64;
     for segment in &mut read.segments {
         let Opener::Resync(Ok(opener)) = segment.opener else {
             continue;
@@ -1827,14 +1833,33 @@ fn forward_past(read: &mut WireRead<'_>, data: &[u8], capacity: ReadCapacity) {
             continue;
         };
         let end = segment.items[0].offset;
-        if opener.identifier.is_some()
-            && opener.claimed_offset == end as u64
-            && opener.claimed_offset <= capacity.decoded_bytes_per_read
-        {
-            hash.update(&data[start..end]);
-            start = end;
-            segment.past_matches = Some(hash.finalize().as_bytes() == expected);
+        let Some(start) = usize::try_from(opener.claimed_offset)
+            .ok()
+            .and_then(|offset| end.checked_sub(offset))
+        else {
+            continue;
+        };
+        if opener.identifier.is_none() || (capacity.access == ReadAccess::Forward && start != 0) {
+            continue;
         }
+        let held = running.get(&start).map_or(start, |&(_, hashed)| hashed);
+        let charge = (end - held) as u64;
+        let Some(total) = counted
+            .checked_add(charge)
+            .filter(|&total| total <= capacity.decoded_bytes_per_read)
+        else {
+            break;
+        };
+        counted = total;
+        let (digest, upto) = running.entry(start).or_insert_with(|| {
+            (
+                blake3::Hasher::new_derive_key(super::attachments::UNIT_CONTEXT),
+                start,
+            )
+        });
+        digest.update(&data[*upto..end]);
+        *upto = end;
+        segment.past_matches = Some(digest.finalize().as_bytes() == expected);
     }
 }
 

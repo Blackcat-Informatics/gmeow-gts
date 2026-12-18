@@ -793,8 +793,7 @@ fn frame(
 
 /// The frames of a segment, in item order, after the check of its shape.
 fn plain_frames<'s, 'a>(segment: &'s WireSegment<'a>) -> Result<&'s [WireFrame<'a>], ResultError> {
-    if segment.framing_failure.is_some()
-        || segment.resync_refusal.is_some()
+    if segment.resync_refusal.is_some()
         || segment.parity_refusal.is_some()
         || !segment.resumptions.is_empty()
         || !segment.closing_grammar.is_empty()
@@ -804,7 +803,7 @@ fn plain_frames<'s, 'a>(segment: &'s WireSegment<'a>) -> Result<&'s [WireFrame<'
     if segment.items.iter().skip(1).any(|item| {
         !matches!(
             item.kind,
-            ItemKind::Frame | ItemKind::Offsets | ItemKind::Locator
+            ItemKind::Frame | ItemKind::Offsets | ItemKind::Locator | ItemKind::DamagedRegion
         )
     }) {
         return Err(ResultError::Unsupported("an item that is not a frame"));
@@ -1004,7 +1003,12 @@ fn segment(
 ) -> Result<Unfolded, ResultError> {
     let access = file.access;
     let claim = file.claim;
-    if access == ReadAccess::Whole && !matches!(segment.opener, Opener::Header(Ok(_))) {
+    if access == ReadAccess::Whole
+        && !matches!(
+            segment.opener,
+            Opener::Header(Ok(_)) | Opener::Resync(Ok(_))
+        )
+    {
         return Err(ResultError::Unsupported(
             "an opener that is not a readable header",
         ));
@@ -1169,7 +1173,7 @@ pub fn encode_read_result(
         if read.segments.is_empty() {
             return Err(ResultError::Unsupported("a file without a segment"));
         }
-        framing::Boundaries::default()
+        framing::Boundaries::forward(read, &capacity_record.read)?
     };
     let file_fold = read_fold(
         access,

@@ -367,21 +367,45 @@ impl WireRead<'_> {
 ///
 /// Refuse a segment whose opener is not a readable header of a supported registry with an
 /// identifier, or that holds an item other than a header, a frame, a locator or offsets.
-fn check_segment_shape(segment: usize, wire: &WireSegment<'_>) -> Result<(), ProjectionError> {
-    let Opener::Header(Ok(opener)) = wire.opener else {
-        return Err(ProjectionError::Opener { segment });
+fn check_segment_shape(
+    segment: usize,
+    wire: &WireSegment<'_>,
+    lenient: bool,
+) -> Result<(), ProjectionError> {
+    let (identifier, registry_version) = match wire.opener {
+        Opener::Header(Ok(opener)) => (opener.identifier, opener.header.registry_version),
+        Opener::Resync(Ok(opener)) if lenient => {
+            (opener.identifier, opener.header.registry_version)
+        }
+        _ => return Err(ProjectionError::Opener { segment }),
     };
-    if opener.identifier.is_none()
-        || !(REGISTRY_VERSION..=STRUCTURAL_REGISTRY_VERSION)
-            .contains(&opener.header.registry_version)
+    if identifier.is_none()
+        || !(REGISTRY_VERSION..=STRUCTURAL_REGISTRY_VERSION).contains(&registry_version)
     {
         return Err(ProjectionError::Opener { segment });
     }
-    if let Some(item) = wire.items.iter().find(|item| {
-        !matches!(
-            item.kind,
-            ItemKind::Header | ItemKind::Frame | ItemKind::Locator | ItemKind::Offsets
-        )
+    // The dictionary of a segment is in doubt after a damaged region (P3 2.8, THE DICTIONARY IN
+    // DOUBT). The fold does not apply the doubt yet, so a damaged region that a terms or rows
+    // frame follows is refused.
+    let doubt = wire
+        .items
+        .iter()
+        .position(|item| item.kind == ItemKind::DamagedRegion)
+        .filter(|_| lenient);
+    let doubted = doubt.is_some_and(|region| {
+        wire.frames.iter().any(|frame| {
+            frame.position > region
+                && frame
+                    .envelope
+                    .as_ref()
+                    .is_ok_and(|envelope| (1..=5).contains(&envelope.frame_type))
+        })
+    });
+    let tolerated = lenient && !doubted;
+    if let Some(item) = wire.items.iter().find(|item| match item.kind {
+        ItemKind::Header | ItemKind::Frame | ItemKind::Locator | ItemKind::Offsets => false,
+        ItemKind::Resync | ItemKind::DamagedRegion => !tolerated,
+        _ => true,
     }) {
         return Err(ProjectionError::Item {
             segment,
@@ -423,7 +447,7 @@ pub(crate) fn project_segments<'w>(
     };
     let mut rebuild = rebuild::Rebuild::new(value_text_bytes);
     for (segment, wire) in segments {
-        check_segment_shape(segment, wire)?;
+        check_segment_shape(segment, wire, lenient)?;
         let mut dictionary = terms::Dictionary::default();
         rebuild.start_segment();
         // The terms that a broken frame makes unreadable stay readable for the frames below the
