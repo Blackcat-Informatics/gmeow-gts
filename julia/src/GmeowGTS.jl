@@ -167,6 +167,22 @@ end
 """
 Read a GTS archive byte vector and return folded archive metadata as JSON.
 """
+function v2_read_json(data; library::AbstractString = default_library())
+    with_bytes(data, "data") do data_pointer, len
+        text_call("gts_v2_read_json", library) do out, error
+            ccall(
+                native_symbol(library, :gts_v2_read_json),
+                Cint,
+                (Ptr{UInt8}, Csize_t, Ref{GtsBuffer}, Ref{Ptr{Cvoid}}),
+                data_pointer,
+                len,
+                out,
+                error,
+            )
+        end
+    end
+end
+
 function read_json(data; library::AbstractString = default_library())
     with_bytes(data, "data") do data_pointer, len
         text_call("gts_read_json", library) do out, error

@@ -36,6 +36,10 @@ capabilities_json <- function() {
   call_result(.Call(c_gmeowgts_capabilities_json))
 }
 
+v2_read_json <- function(data) {
+  call_result(.Call(c_gmeowgts_v2_read_json, checked_raw(data, "data")))
+}
+
 read_json <- function(data) {
   call_result(.Call(c_gmeowgts_read_json, checked_raw(data, "data")))
 }

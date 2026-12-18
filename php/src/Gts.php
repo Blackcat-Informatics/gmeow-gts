@@ -47,6 +47,7 @@ const char *gts_error_message(const gts_error *error);
 gts_status gts_build_metadata_json(gts_buffer *out, gts_error **error);
 gts_status gts_capabilities_json(gts_buffer *out, gts_error **error);
 gts_status gts_read_json(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
+gts_status gts_v2_read_json(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_verify_json(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_to_nquads(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_from_nquads(const char *text, size_t len, gts_buffer *out, gts_error **error);
@@ -117,6 +118,23 @@ CDEF;
         return $this->callBuffer(
             'gts_capabilities_json',
             fn (CData $out, CData $error): int => (int) $this->ffi->gts_capabilities_json($out, $error)
+        );
+    }
+
+    public function v2ReadJson(string $data): string
+    {
+        return $this->withBytes(
+            $data,
+            'uint8_t',
+            fn (CData $dataPtr, int $len): string => $this->callBuffer(
+                'gts_v2_read_json',
+                fn (CData $out, CData $error): int => (int) $this->ffi->gts_v2_read_json(
+                    $dataPtr,
+                    $len,
+                    $out,
+                    $error,
+                ),
+            ),
         );
     }
 

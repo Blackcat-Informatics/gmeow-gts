@@ -104,6 +104,14 @@ public enum GTS {
         }
     }
 
+    public static func v2ReadJSON(_ data: Data) throws -> String {
+        try withUnsafeBytes(data) { pointer in
+            try callString("gts_v2_read_json") { out, error in
+                gts_v2_read_json(pointer, data.count, out, error)
+            }
+        }
+    }
+
     public static func readJSON(_ data: Data) throws -> String {
         try withUnsafeBytes(data) { pointer in
             try callString("gts_read_json") { out, error in

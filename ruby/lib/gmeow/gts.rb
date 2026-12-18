@@ -96,6 +96,7 @@ module Gmeow
           attach_function :gts_build_metadata_json, [:pointer, :pointer], :int
           attach_function :gts_capabilities_json, [:pointer, :pointer], :int
           attach_function :gts_read_json, [:pointer, :size_t, :pointer, :pointer], :int
+          attach_function :gts_v2_read_json, [:pointer, :size_t, :pointer, :pointer], :int
           attach_function :gts_verify_json, [:pointer, :size_t, :pointer, :pointer], :int
           attach_function :gts_to_nquads, [:pointer, :size_t, :pointer, :pointer], :int
           attach_function :gts_from_nquads, [:pointer, :size_t, :pointer, :pointer], :int
@@ -134,6 +135,14 @@ module Gmeow
       def capabilities_json
         call_buffer("gts_capabilities_json") do |out, error|
           @native.gts_capabilities_json(out, error)
+        end
+      end
+
+      def v2_read_json(data)
+        with_bytes(data, "data") do |pointer, length|
+          call_buffer("gts_v2_read_json") do |out, error|
+            @native.gts_v2_read_json(pointer, length, out, error)
+          end
         end
       end
 
