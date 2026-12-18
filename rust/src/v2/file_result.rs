@@ -796,7 +796,6 @@ fn plain_frames<'s, 'a>(segment: &'s WireSegment<'a>) -> Result<&'s [WireFrame<'
     if segment.resync_refusal.is_some()
         || segment.parity_refusal.is_some()
         || !segment.resumptions.is_empty()
-        || !segment.closing_grammar.is_empty()
     {
         return Err(ResultError::Unsupported("a segment with findings"));
     }
