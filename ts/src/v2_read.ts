@@ -44,14 +44,23 @@ import {
     type WireSegment,
 } from "./v2_segment.js";
 import type { CommitReport } from "./v2_prefix.js";
+import { classifyOpaque, decodedOf } from "./v2_result_opaque.js";
+import {
+    found,
+    sortFindings,
+    stepOf,
+    type StepFinding,
+} from "./v2_result_findings.js";
+import { PastCount } from "./v2_result_opener.js";
+import { segmentResult } from "./v2_result_build.js";
+import { endOf, framingFindings, leftOut } from "./v2_result_file.js";
 import type { Header } from "./v2_header.js";
 import type { HeldKey } from "./v2_signature.js";
 import type {
-    AuthenticityState,
     Capacity,
     FileEnd,
     Finding,
-    FrameResult,
+    OpaqueReason,
     ReadResult,
     SegmentResult,
 } from "./v2_read_result.js";
@@ -201,37 +210,15 @@ function readInput(read: WholeRead, forward: boolean): WholeOutcome {
 
 /** The segments of a file in scope, in file order; any other shape is refused with its feature. */
 function readableSegments(data: Uint8Array, wire: WireRead): WireSegment[] {
-    if (wire.stop !== undefined) {
+    if (wire.stop !== undefined && wire.stop.kind !== "framing") {
         throw notImplemented(
             `a read that stops at ${wire.stop.kind} (P7 3.1, P1 "Reading the items of a file")`,
-        );
-    }
-    if (wire.prefixFailure !== undefined || wire.resyncRefusal !== undefined) {
-        throw notImplemented(
-            'a resync item after damage (P1 "Finding a resync item where framing is lost")',
         );
     }
     if (wire.segments.length === 0) {
         throw notImplemented("a file with no segment (P7 R1)");
     }
-    for (const segment of wire.segments) {
-        if (segment.opener.kind !== "header") {
-            throw notImplemented('a resync opener (P1 "The resync item")');
-        }
-        if (
-            segment.framingFailure !== undefined ||
-            segment.resumptions.length > 0 ||
-            segment.parityRefusal !== undefined ||
-            segment.resyncRefusal !== undefined ||
-            segment.parityFindings.length > 0 ||
-            segment.anchor !== undefined
-        ) {
-            throw notImplemented("damaged regions and their recovery (P5 7)");
-        }
-    }
-    if (wire.segments[wire.segments.length - 1].endOffset !== data.length) {
-        throw notImplemented("bytes after the last item (P7 3.1)");
-    }
+    void data;
     return wire.segments;
 }
 
@@ -243,11 +230,15 @@ function readableSegments(data: Uint8Array, wire: WireRead): WireSegment[] {
 function headerOf(
     segment: WireSegment,
     deferred: string[],
-): { header: Header; identifier: Uint8Array } {
-    if (segment.opener.kind !== "header") {
-        throw notImplemented('a resync opener (P1 "The resync item")');
-    }
-    const { header, identifier } = segment.opener;
+): { header: Header; identifier: Uint8Array } | undefined {
+    const opener = segment.opener;
+    if (opener.kind === "unreadable") return undefined;
+    const header: Header =
+        opener.kind === "header"
+            ? opener.header
+            : { ...opener.value.header, canonical: undefined };
+    const identifier =
+        opener.kind === "header" ? opener.identifier : opener.value.identifier;
     if (
         header.registryVersion < 1n ||
         header.registryVersion > READER_REGISTRY_VERSION
@@ -256,20 +247,20 @@ function headerOf(
             `a header of registry version ${header.registryVersion}`,
         );
     }
-    if (header.hashAlgorithm !== SCOPE_HASH_ALGORITHM) {
-        throw notImplemented(
-            `hash algorithm ${header.hashAlgorithm} (P1 "The header")`,
-        );
-    }
     if (identifier === undefined) {
         throw notImplemented(
             'a header whose identifier is unknown (P1 "The header")',
         );
     }
+    if (header.hashAlgorithm !== SCOPE_HASH_ALGORITHM) {
+        throw notImplemented(
+            `hash algorithm ${header.hashAlgorithm} (P1 "The header")`,
+        );
+    }
     if (header.profile !== undefined) {
         deferred.push("a declared profile (P7 R21)");
     }
-    if (header.canonical !== undefined) {
+    if (opener.kind === "header" && header.canonical !== undefined) {
         deferred.push("the canonical check of the header (P7 R22, tag 6)");
     }
     return { header, identifier };
@@ -381,6 +372,9 @@ function declarationsOf(
 ): Declaration[] {
     const byName = new Map<string, Declaration>();
     for (const frame of segment.frames) {
+        if (frame.frameType === PARITY) continue;
+        // A frame without its content is opaque and declares nothing (P7 1.3).
+        if (decodedOf(frame) === undefined) continue;
         if (frame.frameType === BLOB) {
             const { digest, mediaType, length } = blobContent(frame);
             const payload = frame.payload.state;
@@ -413,8 +407,6 @@ function declarationsOf(
                     "an unreadable or inconsistent closing index (P5 4.3)",
                 );
             }
-        } else if (frame.frameType === PARITY) {
-            deferred.push("a parity frame (P5, R8)");
         } else if (
             frame.frameType !== KEYS &&
             frame.frameType !== SEALED &&
@@ -432,54 +424,6 @@ function declarationsOf(
             encodeCanonical([SCOPE_HASH_ALGORITHM, b.digest]),
         ),
     );
-}
-
-/**
- * The checks of each frame's envelope, link, payload, stored check and transparency (P1, P7 R4 to
- * R7). A malformed frame, a broken link and a damaged payload change the fold of the file, so they
- * are refused here, before the labelled set is formed; the other outcomes are deferred.
- */
-function checkFrames(segment: WireSegment, deferred: string[]): void {
-    for (const frame of segment.frames) {
-        if (!("frame" in frame.envelope)) {
-            throw notImplemented('a malformed frame (P1 "The frame envelope")');
-        }
-        if (frame.link.state === "broken") {
-            throw notImplemented(
-                'a broken link (P1 "The link check"; its fold is chain_break)',
-            );
-        }
-        if (frame.link.state !== "linked") {
-            deferred.push(`a ${frame.link.state} link (P1 "Healing")`);
-        }
-        if (frame.detached) {
-            deferred.push(
-                'a detached frame (P1 "The predecessor and transparent frames")',
-            );
-        }
-        if (frame.payload.state.kind !== "verified") {
-            throw notImplemented(
-                `a payload that is ${frame.payload.state.kind} (P1 "The payload check"; its fold is opaque)`,
-            );
-        }
-        if (frame.payload.storedMatches === false) {
-            deferred.push(
-                'a stored check that mismatches (P1 "The stored check")',
-            );
-        }
-        if (frame.transparent) {
-            deferred.push(
-                'a transparent frame (P1 "The predecessor and transparent frames")',
-            );
-        }
-    }
-    for (const item of segment.items.slice(1)) {
-        if (item.kind !== "frame") {
-            deferred.push(
-                `an item of kind ${item.kind} (P1 "Classification of an item")`,
-            );
-        }
-    }
 }
 
 /** The reason of a refused labelling (P2-97, P3 6.5). */
@@ -525,6 +469,7 @@ function labelFolds(
     own: readonly {
         content: ContentOutcome;
         declarations: readonly Declaration[];
+        skip?: boolean;
     }[],
     file: { content: ContentOutcome; declarations: readonly Declaration[] },
     budget: WorkBudget,
@@ -535,10 +480,14 @@ function labelFolds(
     const judge = (fold: {
         content: ContentOutcome;
         declarations: readonly Declaration[];
+        skip?: boolean;
     }): {
         source: LabellingInput | undefined;
         refusal: LabellingRefusal | undefined;
     } => {
+        if (fold.skip === true) {
+            return { source: undefined, refusal: undefined };
+        }
         if (fold.content.tag === "size_refused") {
             return { source: undefined, refusal: "refusal_size" };
         }
@@ -586,19 +535,9 @@ function labelFolds(
 /** The finding `labelling_refused` with its reason, when a labelling is refused (P3-39). */
 function labellingRefusedFindings(
     refusal: LabellingRefusal | undefined,
-): Finding[] {
+): StepFinding[] {
     if (refusal === undefined) return [];
-    return [
-        {
-            code: "labelling_refused",
-            reason: refusal,
-            subject: undefined,
-            position: undefined,
-            offset: undefined,
-            length: undefined,
-            count: undefined,
-        },
-    ];
+    return [found("labelling_refused", { reason: refusal })];
 }
 
 /** The commit report of the segment, judged: every commit must be valid (P5, "The checks of a commit"). */
@@ -617,44 +556,6 @@ function judgedCommits(segment: WireSegment, deferred: string[]): CommitReport {
     return report;
 }
 
-/** The most recent authenticated carrier covers its linked run. Closing
- * indexes carry signatures but are outside the authenticity counts (P6 7).
- */
-function authenticatedCount(segment: WireSegment): number {
-    let first = segment.frames.length;
-    let count = 0;
-    for (let i = segment.frames.length - 1; i >= 0; i--) {
-        const frame = segment.frames[i];
-        for (const signature of frame.signatures) {
-            if (signature.authenticated)
-                first = Math.min(
-                    first,
-                    frame.frameType === COMMIT
-                        ? 0
-                        : Number(signature.coverageFirst),
-                );
-        }
-        if (i >= first && frame.frameType !== INDEX) count++;
-    }
-    return count;
-}
-
-/** The `end` of the file (P7 1.2, the list of `end`), for a file whose items are all frames. */
-function endOf(
-    frames: readonly WireFrame[],
-    lastValid: number | undefined,
-    commitAuthenticates: boolean,
-): FileEnd {
-    if (lastValid === undefined) return "no_commit";
-    if (
-        frames.some(
-            (frame) => frame.frameType !== INDEX && frame.position > lastValid,
-        )
-    )
-        return "after_commit";
-    return commitAuthenticates ? "at_authenticated_commit" : "at_valid_commit";
-}
-
 /**
  * The findings of the lineage of a segment (R3, P1 "The header", P2-42), judged against the segment
  * before it: `lineage_begins` for an absent lineage after the first segment, and `lineage_mismatch`
@@ -663,19 +564,11 @@ function endOf(
 function lineageFindings(
     header: Header,
     previous: { header: Header; head: Uint8Array | undefined } | undefined,
-): Finding[] {
+): StepFinding[] {
     const finding = (
         code: "lineage_begins" | "lineage_mismatch",
         reason: "head" | "ordinal" | undefined,
-    ): Finding => ({
-        code,
-        reason,
-        subject: undefined,
-        position: undefined,
-        offset: undefined,
-        length: undefined,
-        count: undefined,
-    });
+    ): StepFinding => found(code, { reason, step: 3 });
     const { lineage } = header;
     if (previous === undefined) {
         return lineage === undefined
@@ -683,7 +576,7 @@ function lineageFindings(
             : [finding("lineage_mismatch", "ordinal")];
     }
     if (lineage === undefined) return [finding("lineage_begins", undefined)];
-    const findings: Finding[] = [];
+    const findings: StepFinding[] = [];
     if (
         previous.head !== undefined &&
         !sameBytes(lineage.previousHead, previous.head)
@@ -697,122 +590,15 @@ function lineageFindings(
     return findings;
 }
 
-/** The result of one segment and the `end` of the file that its commits give if it is the last. */
-function segmentResultOf(
-    segment: WireSegment,
-    ordinal: number,
-    offset: number,
-    header: { header: Header; identifier: Uint8Array },
-    commits: CommitReport,
-    own: FoldLabel | undefined,
-    opening: Map<number, Finding[]>,
-    lineage: readonly Finding[],
-): { result: SegmentResult; end: FileEnd } {
-    const signatures = segment.frames.map((frame) => frame.signatures);
-    const counted = segment.frames.filter(
-        (frame) => frame.frameType !== INDEX,
-    ).length;
-    const authenticated = authenticatedCount(segment);
-    const authenticity: AuthenticityState =
-        authenticated === 0
-            ? "unauthenticated"
-            : authenticated === counted
-              ? "authenticated"
-              : "partly_authenticated";
-
-    const frames: FrameResult[] = segment.frames.map((frame, ordinal) => {
-        const item = segment.items[frame.position];
-        const tail = commits.uncommittedTail;
-        const findings: Finding[] =
-            tail !== undefined && tail.position === frame.position
-                ? [
-                      {
-                          code: "uncommitted_tail",
-                          reason: undefined,
-                          subject: undefined,
-                          position: BigInt(tail.position),
-                          offset: undefined,
-                          length: undefined,
-                          count: tail.count,
-                      },
-                  ]
-                : [];
-        return {
-            position: BigInt(frame.position),
-            offset: BigInt(item.offset),
-            length: BigInt(item.end - item.offset),
-            frameType: frame.frameType,
-            link: "linked",
-            payload: { state: "verified" },
-            stored:
-                frame.payload.storedMatches === undefined
-                    ? undefined
-                    : "matches",
-            signatures: signatures[ordinal],
-            fold: {
-                state:
-                    frame.frameType === BLOB ||
-                    frame.frameType === KEYS ||
-                    frame.frameType === SEALED ||
-                    isFormedContent(frame.frameType)
-                        ? "folded"
-                        : "not_content",
-            },
-            rebuilds: [],
-            findings: [...findings, ...(opening.get(frame.position) ?? [])],
-        };
-    });
-
-    const lastValid = commits.lastValidPosition;
-    const lastValidOrdinal =
-        lastValid === undefined
-            ? -1
-            : segment.frames.findIndex((frame) => frame.position === lastValid);
-    const end = endOf(
-        segment.frames,
-        lastValid,
-        lastValidOrdinal >= 0 &&
-            signatures[lastValidOrdinal].some(
-                (signature) => signature.authenticated,
-            ),
-    );
-
-    const segmentResult: SegmentResult = {
-        ordinal: BigInt(ordinal),
-        offset: BigInt(offset),
-        length: BigInt(segment.endOffset - offset),
-        opener: { kind: "header" },
-        headerIdentifier: header.identifier,
-        registryVersion: header.header.registryVersion,
-        hashAlgorithm: header.header.hashAlgorithm,
-        profile: undefined,
-        integrity: "intact",
-        authenticity,
-        anchoredFrames: BigInt(segment.frames.length),
-        committedFrames: commits.committedFrames,
-        authenticatedFrames: BigInt(authenticated),
-        transparentFrames: [],
-        canonical: {
-            claimed: false,
-            structure: { state: "unchecked", reason: "not_claimed" },
-            labelling: { state: "unchecked", reason: "not_claimed" },
-            storage: { state: "unchecked", reason: "not_claimed" },
-            firstDifference: undefined,
-        },
-        contentDigest: own?.digest,
-        frames,
-        findings: [...lineage, ...labellingRefusedFindings(own?.refusal)],
-    };
-    return { result: segmentResult, end };
-}
-
 /** The `read_result` of the file from the results of its segments, once every debit is made. */
 function resultOf(
     read: WholeRead,
     trustedKeys: readonly Uint8Array[],
     heldKeys: readonly HeldKey[],
     segments: readonly SegmentResult[],
+    findings: readonly Finding[],
     end: FileEnd,
+    left: bigint,
     labelling: Labelling | undefined,
 ): ReadResult {
     return {
@@ -828,11 +614,11 @@ function resultOf(
         file: {
             tag: "second_generation",
             segments: [...segments],
-            findings: labellingRefusedFindings(labelling?.file.refusal),
+            findings,
             contentDigest: labelling?.file.digest,
             visible: { state: "complete", unauthenticatedSuppress: 0n },
             end,
-            leftOut: 0n,
+            leftOut: left,
         },
     };
 }
@@ -1007,14 +793,16 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     const segments = readableSegments(data, wire);
     const deferred: string[] = [];
     const headers = segments.map((segment) => headerOf(segment, deferred));
-    for (const segment of segments) checkFrames(segment, deferred);
+    const readable = headers.map((header) => header !== undefined);
     // The blob declarations are refused here when they cannot be formed, before the first labelling debit.
-    const openings = segments.map((segment) =>
-        openPacks(segment, schedule, budget, capacity, forward),
+    const openings = segments.map((segment, ordinal) =>
+        readable[ordinal]
+            ? openPacks(segment, schedule, budget, capacity, forward)
+            : new Map<number, Finding[]>(),
     );
     budget.boundary();
-    const declared = segments.map((segment) =>
-        declarationsOf(segment, deferred),
+    const declared = segments.map((segment, ordinal) =>
+        readable[ordinal] ? declarationsOf(segment, deferred) : [],
     );
 
     // R11 (CONTENT): the quads of the terms and quads frames, with the formed total admitted (no debit).
@@ -1026,10 +814,15 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     // The blob declarations reserve their lines first; the rows of the frames are refused before they
     // are expanded, when they would take the labelled set above its size capacity (P3 6.5).
     const contents = segments.map((segment, ordinal) =>
-        foldContent(segment, ordinal, formed, {
-            reserved: BigInt(declared[ordinal].length),
-            limit: capacity.labelledLines,
-        }),
+        foldContent(
+            readable[ordinal] ? segment : { ...segment, frames: [] },
+            ordinal,
+            formed,
+            {
+                reserved: BigInt(declared[ordinal].length),
+                limit: capacity.labelledLines,
+            },
+        ),
     );
     // R15 and R18: the labelled set is judged and labelled by the whole read only; the forward read
     // runs neither, so it makes no labelling debit and forms no digest.
@@ -1041,6 +834,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
               contents.map((content, ordinal) => ({
                   content,
                   declarations: declared[ordinal],
+                  skip: !readable[ordinal],
               })),
               { content: fileFold, declarations: fileDeclarations },
               budget,
@@ -1056,45 +850,114 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         schedule.verifier,
     );
 
+    const count = new PastCount(
+        capacity.decodedBytesPerRead,
+        capacity.access === "forward",
+    );
+    const opaqueSets: Map<number, OpaqueReason>[] = [];
     const results = segments.map((segment, ordinal) => {
-        const commits = judgedCommits(segment, deferred);
-        for (const frame of segment.frames) {
+        const header = headers[ordinal];
+        const commits =
+            header === undefined ? undefined : judgedCommits(segment, deferred);
+        for (const frame of header === undefined ? [] : segment.frames) {
             for (const signature of frame.signatures) {
-                if (signature.status !== "valid") {
+                if (
+                    signature.status !== "valid" &&
+                    signature.reason === undefined
+                ) {
                     deferred.push(
-                        `a signature of status ${signature.status} (P6 6.2)`,
+                        `a signature of status ${signature.status} without a reason (P6 6.2)`,
                     );
                 }
             }
         }
-        return segmentResultOf(
+        const opaque =
+            header === undefined ? new Map() : classifyOpaque(segment);
+        opaqueSets.push(opaque);
+        const placed = new Map<number, StepFinding[]>();
+        for (const [position, list] of openings[ordinal]) {
+            placed.set(
+                position,
+                list.map((finding) => ({
+                    ...finding,
+                    step: stepOf(finding.code, finding.reason),
+                })),
+            );
+        }
+        placed.set(
+            -1,
+            labellingRefusedFindings(labelling?.own[ordinal]?.refusal),
+        );
+        return segmentResult({
+            data,
             segment,
             ordinal,
-            ordinal === 0 ? 0 : segments[ordinal - 1].endOffset,
-            headers[ordinal],
+            readerRegistry: READER_REGISTRY_VERSION,
+            count,
             commits,
-            labelling?.own[ordinal],
-            openings[ordinal],
-            lineageFindings(
-                headers[ordinal].header,
-                ordinal === 0
+            contentDigest:
+                header === undefined
                     ? undefined
-                    : {
-                          header: headers[ordinal - 1].header,
-                          head: segments[ordinal - 1].head,
-                      },
-            ),
-        );
+                    : labelling?.own[ordinal]?.digest,
+            placed,
+            lineage:
+                header === undefined
+                    ? []
+                    : lineageFindings(
+                          header.header,
+                          ordinal === 0 || headers[ordinal - 1] === undefined
+                              ? undefined
+                              : {
+                                    header: headers[ordinal - 1]!.header,
+                                    head: segments[ordinal - 1].head,
+                                },
+                      ),
+            profileChecked: false,
+            opaque,
+            canonical: {
+                claimed: false,
+                structure: { state: "unchecked", reason: "not_claimed" },
+                labelling: { state: "unchecked", reason: "not_claimed" },
+                storage: { state: "unchecked", reason: "not_claimed" },
+                firstDifference: undefined,
+            },
+        });
     });
     if (deferred.length > 0) {
         throw notImplemented(deferred.join("; "));
     }
+    const lastSegment = segments[segments.length - 1];
+    const lastCommits = lastSegment.commits;
+    const lastValid =
+        lastCommits !== undefined && "checks" in lastCommits
+            ? lastCommits.lastValidPosition
+            : undefined;
+    const lastFrame = lastSegment.frames.find(
+        (frame) => frame.position === lastValid,
+    );
+    const end = endOf(
+        wire,
+        lastSegment,
+        READER_REGISTRY_VERSION,
+        lastValid,
+        lastFrame?.signatures.some((signature) => signature.authenticated) ??
+            false,
+    );
+    const fileFindings = sortFindings([
+        ...framingFindings(wire, data.length),
+        ...labellingRefusedFindings(labelling?.file.refusal),
+    ]);
     const result = resultOf(
         read,
         schedule.trustedKeys,
         schedule.heldKeys.map((held) => held.key),
-        results.map((one) => one.result),
-        results[results.length - 1].end,
+        results,
+        fileFindings,
+        end,
+        leftOut(
+            wire,
+            opaqueSets.map((set) => set.size),
+        ),
         labelling,
     );
     budget.boundary();

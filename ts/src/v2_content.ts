@@ -29,6 +29,7 @@ import {
 } from "./v2_labelling.js";
 import { RdfCursor, RdfProjectionError, requireRdf } from "./v2_rdf_cursor.js";
 import { notImplemented } from "./v2_scope.js";
+import { decodedOf } from "./v2_result_opaque.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
 
 /** The frame types of the content that this module forms (P2 4.2). */
@@ -1033,6 +1034,8 @@ function judgeFrames(
 ): void {
     for (const frame of segment.frames) {
         const type = frame.frameType;
+        // A frame without its content is opaque and adds nothing to the fold (P7 1.3).
+        if (decodedOf(frame) === undefined) continue;
         if (type === TERMS_FRAME) {
             strict(`the terms frame at position ${frame.position} (P3 2)`, () =>
                 decodeTerms(frame, dictionary, formed),

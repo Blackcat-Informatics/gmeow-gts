@@ -175,13 +175,17 @@ for (const file of FILES) {
     }
 }
 
-test("a file whose second segment opens with a resync item is refused by name", () => {
-    const [{ c }] = casesOf("canonical-no-resync.json");
+test("a file whose terms frame declares canonical order is refused by name", () => {
+    const [, { c }] = casesOf("canonical-no-resync.json");
     assert.throws(
         () => readWhole(readOf(c)),
         (error: unknown) => {
             assert.ok(error instanceof RangeError);
-            assert.ok(error.message.startsWith(`${PREFIX} a resync opener`));
+            assert.ok(
+                error.message.startsWith(
+                    `${PREFIX} a terms frame that declares canonical order`,
+                ),
+            );
             return true;
         },
     );

@@ -249,3 +249,18 @@ export class ResyncScanner {
         return undefined;
     }
 }
+
+/**
+ * The `offset` field that the resync item at `offset` states, read when the fields before it hold.
+ *
+ * @throws HeaderError at the first malformed field before the stated offset.
+ */
+export function decodePrefixOf(
+    data: Uint8Array,
+    offset: number,
+    end: number,
+): bigint {
+    const cursor = new Decoder(data.subarray(0, end), offset);
+    cursor.fieldStartLimit = offset + RESYNC_MAX;
+    return decodePrefix(cursor, false).offset;
+}
