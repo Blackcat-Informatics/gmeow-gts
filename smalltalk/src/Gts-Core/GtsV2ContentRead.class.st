@@ -116,7 +116,12 @@ GtsV2ContentRead >> result [
 	report isLegacy ifTrue: [
 		"A nested read of a first-generation file gives no second-generation file_result (PF-bundle check 4)."
 		nested ifTrue: [ ^ nil ].
-		GtsV2EnvelopeError signal: 'the legacy reader has a separate result' ].
+		"P9-3: the first-generation reader's result, unchanged, in the variant first_generation."
+		result := { readers. registryVersion. profiles. capacity record. marks. report verificationInputs.
+			{ 1. self firstGenerationResult } }.
+		self workBudget boundary.
+		built := result.
+		^ result ].
 	labelling ifNil: [
 		labelling := capacity access = 'forward'
 			ifTrue: [ GtsV2ForwardLabelling new ]
@@ -129,6 +134,17 @@ GtsV2ContentRead >> result [
 	self workBudget boundary.
 	built := result.
 	^ result
+]
+
+{ #category : #reading }
+GtsV2ContentRead >> firstGenerationResult [
+	"The result of this package's first-generation reader (S1) over the input, in that reader's own form (P9-3, P9-4): the deterministic CBOR array [nquads, diagnostics], where nquads is the text of the folded graph in N-Quads and each diagnostic is [code, detail, frame_index], the index being null when the diagnostic names no frame. No rule of the second generation applies."
+	| graph |
+	graph := GtsReader read: bytes.
+	^ GtsCborWriter encode: {
+		GtsNQuads toNQuads: graph.
+		(graph diagnostics collect: [ :diagnostic |
+			{ diagnostic code. diagnostic detail. diagnostic frameIndex } ]) asArray }
 ]
 
 { #category : #'nested reads' }

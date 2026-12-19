@@ -38,9 +38,9 @@ GtsV2ContentReadTest >> testWorkBudgetCasesAreReadByTheContentReader [
 ]
 
 { #category : #tests }
-GtsV2ContentReadTest >> testP2FindingReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P2: one case per finding and per registry value of the whole access. The reader skips honoured marks. One gap is an anchored count after a forbidden registry version. The other is the storage tag 3, which the vector records as unregistered_value for a segment of registry 1 read at registry 3, where P1-40b and P2-57 give forbidden_combination because registry 3 defines the tag."
-	self assertPart: 'P2' failsOnlyIn: #( 'registry__version__forbidden.json' 'registry__unknown__storage_kind.json' )
+GtsV2ContentReadTest >> testP2FindingReadResultsAreRebuiltExceptTheRecordedGap [
+	"P2: one case per finding and per registry value of the whole access. The reader skips honoured marks. The one gap is the storage tag 3, which the vector records as unregistered_value for a segment of registry 1 read at registry 3, where P1-40b and P2-57 give forbidden_combination because registry 3 defines the tag."
+	self assertPart: 'P2' failsOnlyIn: #( 'registry__unknown__storage_kind.json' )
 ]
 
 { #category : #tests }
