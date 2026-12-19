@@ -77,6 +77,10 @@ type Frame struct {
 	storedPlain bool
 	// Malformed is the first envelope field violation or codec constraint.
 	Malformed Reason
+	// cleanParity is true for a parity frame whose critical, transparent, storage and
+	// signatures fields are as its type states, whatever else of the envelope fails (P5
+	// section 6.6).
+	cleanParity bool
 	// PayloadFailure is the first typed failure of the grammar of a verified
 	// payload that holds CBOR, with its reason and its offset in the decoded
 	// payload (offset 0 for a failure of the content record). It is nil for a
@@ -189,6 +193,7 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 			r.transparent = ForbiddenCombination
 		}
 	}
+	f.cleanParity = f.Type == parityType && !f.Critical && f.Transparent && f.storedPlain && !hasSignatures
 	f.payloadTyped = firstReason(r.length, r.digest, r.storage, r.payload) == ""
 	if r.storage == "" && ((f.storage.tag == 2 && f.DecodedLength == 0 && r.length == "") ||
 		(f.Type == parityType && f.storage.tag != 1)) {

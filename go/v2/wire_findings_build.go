@@ -112,6 +112,11 @@ func (b *resultBuild) wireSegmentFindings(index int) []stepFinding {
 		out = append(out, b.lineageFindings(index)...)
 	}
 	out = append(out, b.refusalFindings(s)...)
+	for _, found := range b.parity(index).findings {
+		if found.Position == nil {
+			out = append(out, found)
+		}
+	}
 	if outcome != openerReadable {
 		return out
 	}
@@ -194,7 +199,13 @@ func (b *resultBuild) itemKind(item Item) uint64 {
 // envelope, the link, the payload, the stored check and the signatures. A parity
 // frame has its own findings and none of these.
 func (b *resultBuild) wireFrameFindings(index, position int) []stepFinding {
-	return frameWireFindings(b.wire.Segments[index].Items[position], position)
+	out := frameWireFindings(b.wire.Segments[index].Items[position], position)
+	for _, found := range b.parity(index).findings {
+		if found.Position != nil && *found.Position == uint64(position) {
+			out = append(out, found)
+		}
+	}
+	return out
 }
 
 func frameWireFindings(item Item, position int) []stepFinding {

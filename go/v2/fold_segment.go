@@ -272,7 +272,7 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 	}
 	decoded, hasDecoded := f.Payload.Decoded, holds && f.Link != Broken && f.Payload.State == Verified
 	if hasKind && kind == lastRegisteredFrame {
-		if futureGeometry(f, registry, b.registry) {
+		if futureGeometry(f, registry) {
 			out.opaque[position] = struct{}{}
 			note(OpaqueUnknownFrameType)
 			if !r.stopped && decoded != nil && hasDecoded {

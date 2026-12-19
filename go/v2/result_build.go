@@ -41,6 +41,8 @@ type resultBuild struct {
 	profiled map[[2]int][]Finding
 	// strings are the segment folds whose string indexes the probe reads.
 	strings []*segmentFold
+	// parities holds the judgment of the parity frames of each segment, made on first use.
+	parities map[int]*segmentParity
 }
 
 // ReadWhole reads a byte input with the whole-access P7 event sequence. The
