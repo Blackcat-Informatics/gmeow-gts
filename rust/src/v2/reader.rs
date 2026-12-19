@@ -970,12 +970,12 @@ struct LinkFields<'a> {
 }
 
 impl<'a> LinkFields<'a> {
-    fn inspect(data: &'a [u8], offsets: &[usize; 11]) -> Self {
+    fn inspect(data: &'a [u8], offsets: &[usize; 11], reader: u64) -> Self {
         let mut decoder = Decoder::new(data, offsets[0]);
         Self {
             transparent: data[offsets[2]] == 0xf5,
             identity: decoder
-                .frame_identity(None, false)
+                .frame_identity(None, false, reader >= 2)
                 .ok()
                 .map(|fields| fields.encoded),
             stored: stored_identifier(data, offsets[8]),
@@ -1123,7 +1123,7 @@ fn read_frame<'a>(
     } else {
         let offsets = offsets.insert(field_offsets(data, item.offset)?);
         let frame_type = Decoder::new(data, offsets[0]).uint().ok();
-        (frame_type, LinkFields::inspect(data, offsets))
+        (frame_type, LinkFields::inspect(data, offsets, reader))
     };
     let computed = fields.computed(predecessor);
     let state = if computed.is_some() && computed == fields.stored {
@@ -1134,7 +1134,7 @@ fn read_frame<'a>(
         let following = walk.peek().filter(|next| next.is_frame_item(data));
         match following {
             Some(next)
-                if LinkFields::inspect(data, &field_offsets(data, next.offset)?)
+                if LinkFields::inspect(data, &field_offsets(data, next.offset)?, reader)
                     .matches(&identifier) =>
             {
                 LinkState::Healed
