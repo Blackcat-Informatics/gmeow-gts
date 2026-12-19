@@ -84,6 +84,10 @@ pub struct Claim {
     /// The profiles that the reader implements, each with the number of its checks that it runs,
     /// in ascending order of profile and without repeats.
     pub profiles: Vec<(u64, u64)>,
+    /// Whether the reader holds the reference encoder of P7 4.4, libzstd 1.5.7 at level 12 and
+    /// window log 26 on x86-64. A claim of `true` on a build that does not link that library is
+    /// refused when a claimed segment is read, never reported as `encoder_not_held`.
+    pub holds_reference_encoder: bool,
 }
 
 pub use super::reader::ReadAccess;
@@ -231,6 +235,17 @@ fn refusal_reason(refusal: FoldRefusal) -> u64 {
         FoldRefusal::TermNode => 92,
         FoldRefusal::Width => 32,
     }
+}
+
+/// The `content_digest` of a segment: `absent` while the read is held, otherwise that of its fold.
+fn held_digest(held: bool, fold: Option<&FoldOutcome>) -> Result<Writer, ResultError> {
+    let mut digest = Writer::default();
+    if held {
+        digest.absent();
+    } else {
+        content_digest(&mut digest, fold)?;
+    }
+    Ok(digest)
 }
 
 /// The content digest of a fold (P3, the content digest) as an option: the digest of its canonical
@@ -1408,20 +1423,15 @@ fn canonical_check(
         storage: payload,
     };
     if capacity.structure && capacity.labelling {
-        let storage = if capacity.storage {
-            UNCHECKED_EXCEEDS_CAPACITY
-        } else {
-            UNCHECKED_ENCODER_NOT_HELD
-        };
-        canonical_unchecked(
-            writer,
-            true,
-            [
-                UNCHECKED_EXCEEDS_CAPACITY,
-                UNCHECKED_EXCEEDS_CAPACITY,
-                storage,
-            ],
-        )?;
+        writer.array(5)?;
+        writer.boolean(true);
+        for _ in 0..2 {
+            writer.array(2)?;
+            writer.uint(2);
+            writer.uint(UNCHECKED_EXCEEDS_CAPACITY);
+        }
+        canonical::storage_level(writer, segment, capacity.storage)?;
+        writer.absent();
         return Ok(None);
     }
     canonical::write(writer, segment, capacity)
@@ -1706,15 +1716,11 @@ fn segment(
     let (mut unfolded, failures) =
         frame_results(&mut encoded, segment, frames, place, &mut context)?;
     file.totals = context.totals;
-    let mut digest = Writer::default();
-    if context.held {
-        digest.absent();
-    } else {
-        content_digest(&mut digest, fold)?;
-    }
+    let digest = held_digest(context.held, fold)?;
     writer.uint(integrity(segment).max(u64::from(context.integrity)));
     segment_counts(writer, segment, frames, commits.committed_frames)?;
     let checked = canonical::Segment {
+        input: file.input,
         header: &header,
         wire: segment,
         ordinal,
@@ -1899,6 +1905,7 @@ fn encode(
             access,
             registry: read.reader_registry,
             labelling_units: capacity_record.read.labelling_units,
+            holds_reference_encoder: claim.holds_reference_encoder,
         },
         input: read.input,
         claim,

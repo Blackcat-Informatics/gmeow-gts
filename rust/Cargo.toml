@@ -153,6 +153,12 @@ getrandom = "0.4"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The reference encoder of P7 4.4 is libzstd 1.5.7 on x86-64. zstd-safe builds the libzstd that its
+# zstd-sys bundles; Cargo.lock holds the zstd-sys of libzstd 1.5.7 and the encoder refuses to run
+# against another library version.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+zstd-safe = { version = "=7.2.4", default-features = false, features = ["std"] }
+
 [dev-dependencies]
 serde_json = { workspace = true }
 

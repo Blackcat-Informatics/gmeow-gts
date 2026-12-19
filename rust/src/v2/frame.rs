@@ -159,12 +159,22 @@ pub(super) fn check_stored_chunks<'a>(
     else {
         return None;
     };
+    Some(stored_check_of(codec, chunks) == stored_check[..])
+}
+
+/// The 16 bytes of the stored check of a payload stored under `codec` (P1).
+pub(super) fn stored_check_of<'a>(
+    codec: u64,
+    chunks: impl IntoIterator<Item = &'a [u8]>,
+) -> [u8; 16] {
     let mut hash = blake3::Hasher::new_derive_key("gts2 stored");
     hash.update(&wire::encode(&Value::Array(vec![Value::from(codec)])));
     for chunk in chunks {
         hash.update(chunk);
     }
-    Some(hash.finalize().as_bytes()[..16] == stored_check[..])
+    let mut check = [0; 16];
+    check.copy_from_slice(&hash.finalize().as_bytes()[..16]);
+    check
 }
 
 pub(super) fn frame_identifier(predecessor: &[u8; 32], fields: &[u8]) -> [u8; 32] {

@@ -229,6 +229,7 @@ fn blob_unit_digest_mismatch_is_payload_digest_damage() {
             readers: 2,
             registry_version: header.registry_version,
             profiles: Vec::new(),
+            holds_reference_encoder: false,
         },
         &ResultCapacity {
             read: capacity,

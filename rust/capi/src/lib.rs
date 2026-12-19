@@ -966,6 +966,12 @@ impl ReadDeclaration {
                 readers: declared_u64(value, "readers")?,
                 registry_version,
                 profiles,
+                holds_reference_encoder: match value.get("holds_reference_encoder") {
+                    None => false,
+                    Some(held) => held.as_bool().ok_or_else(|| {
+                        ApiError::invalid_argument("holds_reference_encoder must be a boolean")
+                    })?,
+                },
             },
             capacity: ReadCapacity {
                 stored_bytes_per_frame: declared_u64(capacity, "stored_bytes_per_frame")?,

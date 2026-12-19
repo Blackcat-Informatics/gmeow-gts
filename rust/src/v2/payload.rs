@@ -494,7 +494,8 @@ pub(super) fn check_inner<'a>(
     check_payload(&fields, false, 0, 0).0
 }
 
-fn zstd_header(size: u64) -> Vec<u8> {
+/// The generated zstd frame header `H(D)` of a decoded length `size` (P1, "The zstd constraint").
+pub(super) fn zstd_header(size: u64) -> Vec<u8> {
     let mut header = vec![0x28, 0xb5, 0x2f, 0xfd];
     let bytes = size.to_le_bytes();
     match size {

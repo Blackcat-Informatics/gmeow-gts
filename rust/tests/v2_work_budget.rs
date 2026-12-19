@@ -163,6 +163,7 @@ fn recorded_claim(recorded: &[u8]) -> Claim {
         readers: code(0),
         registry_version: code(1),
         profiles,
+        holds_reference_encoder: false,
     }
 }
 

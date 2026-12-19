@@ -9,8 +9,8 @@
 //! and decoded payload, the `parity` frames that the stored lengths place, and the `offsets` item
 //! and locator. The labelling level compares the stored blank labels with the canonical positions
 //! of the own fold and the digest of the last closing index with the content digest of that fold.
-//! This reader does not hold the reference encoder of P7 4.4, so the storage level is `unchecked`
-//! with `encoder_not_held`.
+//! The storage level compares the stored bytes with the canonical bytes of the reference encoder of
+//! P7 4.4 when the reader's claim holds it, and is `unchecked` with `encoder_not_held` otherwise.
 //!
 //! A segment with a frame that is not folded or has a finding that P7 4.6 counts is not compared
 //! with the frames of 4.3: its difference stands at the header, at the first such frame, or at an
@@ -24,6 +24,8 @@
 //! unresolved binding terms, a segment with a `conflicting_declaration`, whose own fold this reader
 //! does not tell from the fold of the file, and a difference at a frame, whose finding stands in
 //! the frame's list, are not decided.
+
+mod storage;
 
 use std::{
     borrow::Cow,
@@ -114,10 +116,14 @@ pub(super) struct Reader {
     pub(super) registry: u64,
     /// The labelling credit of the read.
     pub(super) labelling_units: u64,
+    /// Whether the reader holds the reference encoder of P7 4.4.
+    pub(super) holds_reference_encoder: bool,
 }
 
 /// The read facts that the canonical check of one segment takes.
 pub(super) struct Segment<'s, 'a> {
+    /// The input of the read, which the offsets of the segment's items index.
+    pub(super) input: &'a [u8],
     pub(super) header: &'s Header<'a>,
     pub(super) wire: &'s WireSegment<'a>,
     pub(super) ordinal: usize,
@@ -216,14 +222,7 @@ pub(super) fn write(
         Labelling::Checked(Some(_)) => failed(writer)?,
         Labelling::Unchecked(reason) => unchecked(writer, reason)?,
     }
-    unchecked(
-        writer,
-        if capacity.storage {
-            EXCEEDS_CAPACITY
-        } else {
-            ENCODER_NOT_HELD
-        },
-    )?;
+    storage_level(writer, segment, capacity.storage)?;
     match first {
         None => writer.absent(),
         Some(difference) => {
@@ -234,6 +233,25 @@ pub(super) fn write(
         }
     }
     Ok(first)
+}
+
+/// The storage level (P7 4.4, P7-19): `unchecked` with `exceeds_capacity` when the capacity rule
+/// applies to it, with `encoder_not_held` when the reader does not hold the reference encoder, and
+/// otherwise `verified` or `differs` (the check state `failed`).
+pub(super) fn storage_level(
+    writer: &mut Writer,
+    segment: &Segment<'_, '_>,
+    exceeds_capacity: bool,
+) -> Result<(), ResultError> {
+    if exceeds_capacity {
+        unchecked(writer, EXCEEDS_CAPACITY)
+    } else if !segment.reader.holds_reference_encoder {
+        unchecked(writer, ENCODER_NOT_HELD)
+    } else if storage::verified(segment)? {
+        verified(writer)
+    } else {
+        failed(writer)
+    }
 }
 
 fn failed(writer: &mut Writer) -> Result<(), ResultError> {
