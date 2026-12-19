@@ -29,8 +29,18 @@ dependencies {
 }
 
 tasks.test {
-    useJUnitPlatform()
+    useJUnitPlatform { excludeTags("heavy") }
     exclude("**/ReadConformanceTest.class", "**/ReferenceStorageTest.class")
+}
+
+// Cases whose inputs exceed one JVM array (2 GiB) take tens of seconds each. They run by hand.
+val heavyTest = tasks.register<Test>("heavyTest") {
+    description = "Run the cases tagged heavy, which the default test task leaves out."
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform { includeTags("heavy") }
 }
 
 // P7 §4.4 fixes the encoder used by storage-verification vectors to libzstd 1.5.7 on x86-64.

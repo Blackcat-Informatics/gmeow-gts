@@ -63,6 +63,13 @@ docker build -t gmeow-gts-smalltalk smalltalk && \
   'sh /workspace/smalltalk/scripts/run-tests.sh'      # Pharo bootstrap tests
 ```
 
+The Kotlin default `gradle test` leaves out the cases tagged `heavy`. Their inputs
+exceed one JVM array (2 GiB) and each takes tens of seconds. Run them by hand with
+`cd kotlin && gradle heavyTest` whenever a change touches the large-value or weight
+path: rebuilt values, labelling weight, wide frame fields or the first-generation
+report. A heavy case keeps its expected values unchanged, because shrinking its
+input would stop it crossing the array bound it exists to prove.
+
 The eight C ABI wrappers are C++ (`cpp`), .NET (`dotnet`), Julia (`julia`), Lua
 (`lua`), PHP (`php`), R (`r`), Ruby (`ruby`) and Swift (`swift`). Run
 `just test-wrappers` from the repository root or run `bash cpp/scripts/smoke.sh`
