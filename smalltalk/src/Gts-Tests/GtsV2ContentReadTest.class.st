@@ -89,9 +89,8 @@ GtsV2ContentReadTest >> testStructuralIndexWriter [
 	| writer expected walker offset limit |
 	expected := (GtsV2ReadCorpus root / 'P5' / 'structural-index-claims-hold.bin')
 		binaryReadStreamDo: [ :stream | stream upToEnd ].
-	writer := GtsV2SegmentWriter structural.
+	writer := GtsV2SegmentWriter new.
 	self should: [ writer bytes ] raise: GtsArchiveError.
-	self should: [ GtsV2SegmentWriter new closeWithStructuralIndex ] raise: GtsArchiveError.
 	walker := GtsV2CborWalker on: expected.
 	limit := expected size + 1.
 	offset := walker itemEndAt: 1 limit: limit.
@@ -116,7 +115,7 @@ GtsV2ContentReadTest >> testStructuralIndexPackDirectory [
 	body := #[97 98 99].
 	digest := GtsBlake3 deriveWith: 'gts2 unit' bytes: body.
 	payload := GtsCborWriter encode: { { { 1. { digest }. body size } }. body }.
-	writer := GtsV2SegmentWriter structural.
+	writer := GtsV2SegmentWriter new.
 	writer commit.
 	writer appendType: 13 content: { 1. body size } payload: payload.
 	writer commit.

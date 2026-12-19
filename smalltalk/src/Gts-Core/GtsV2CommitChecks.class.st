@@ -24,7 +24,7 @@ GtsV2CommitChecks class >> needsDecoded: event [
 
 { #category : #testing }
 GtsV2CommitChecks class >> supportsOpener: event [
-	^ event effectiveIdentifier notNil and: [ event opener registry = 1 ]
+	^ event effectiveIdentifier notNil and: [ #(1 3) includes: event opener registry ]
 ]
 
 { #category : #initialization }

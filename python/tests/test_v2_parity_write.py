@@ -17,6 +17,22 @@ from gts.v2.writer import SegmentWriter
 P5 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P5"
 
 
+def _layout(data: bytes, registry: int) -> list[tuple[str, int | None, int]]:
+    assert decode_header(data).header.registry_version == registry
+    layout: list[tuple[str, int | None, int]] = []
+    offset = 0
+    while offset < len(data):
+        item = classify_item(data, offset)
+        frame_type = None
+        if item.kind == "frame":
+            frame_type = decode_frame(
+                data, offset, registry_version=registry
+            ).frame_type
+        layout.append((item.kind, frame_type, item.end - offset))
+        offset = item.end
+    return layout
+
+
 @pytest.mark.parametrize(
     ("name", "accelerators"),
     [
@@ -25,7 +41,9 @@ P5 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P5"
         ("tail-none.canonical-with-parity.bin", False),
     ],
 )
-def test_writer_places_exact_parity_frames(name: str, accelerators: bool) -> None:
+def test_writer_places_parity_frames_as_in_registry_one_fixture(
+    name: str, accelerators: bool
+) -> None:
     path = P5 / name
     if path.suffix == ".zst":
         with (
@@ -36,28 +54,29 @@ def test_writer_places_exact_parity_frames(name: str, accelerators: bool) -> Non
     else:
         data = path.read_bytes()
 
+    # The fixture is a registry 1 segment: reader input. A writer sets registry 3
+    # (P2-15), so its bytes differ; parity placement is compared as the sequence
+    # of item kinds, frame types and lengths.
     opener = decode_header(data)
+    assert opener.header.registry_version == 1
     writer = SegmentWriter(opener.header)
     offset = opener.next_offset
     while offset < len(data) and classify_item(data, offset).kind == "frame":
         frame = decode_frame(data, offset)
         assert frame.storage is None and not frame.signatures
         if not frame.transparent:
-            identifier = (
+            if frame.frame_type == 14:
                 writer.commit()
-                if frame.frame_type == 14
-                else writer.append(
+            else:
+                writer.append(
                     frame.frame_type,
                     cbor2.loads(frame.content),
                     bytes(frame.stored_payload),
                 )
-            )
-            assert identifier == frame.identifier
         offset = frame.next_offset
 
-    assert (
-        writer.to_bytes(parity=True, offsets=accelerators, locator=accelerators) == data
-    )
+    written = writer.to_bytes(parity=True, offsets=accelerators, locator=accelerators)
+    assert _layout(written, 3) == _layout(data, 1)
 
 
 def test_short_span_keeps_later_tail_unprotected() -> None:

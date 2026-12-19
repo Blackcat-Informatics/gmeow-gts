@@ -20,12 +20,11 @@ import kotlin.test.assertIs
 class SegmentWriterTest {
     @Test
     fun structuralIndexReproducesTheOrdinaryPrefixClaims() {
-        assertFailsWith<IllegalStateException> { V2SegmentWriter().structuralIndex() }
-        assertFailsWith<IllegalArgumentException> { V2SegmentWriter(canonical = true, registryVersion = 3) }
+        assertFailsWith<IllegalStateException> { V2SegmentWriter(canonical = true).structuralIndex() }
         for (name in listOf("P5/structural-index-claims-hold", "P7/idx-structural-index.structural")) {
             val data = Path("../vectors/v2/$name.bin").readBytes()
             val wire = assertIs<WireInspection.VersionTwo>(inspectWire(data, registryVersion = 3uL))
-            val writer = V2SegmentWriter(registryVersion = 3)
+            val writer = V2SegmentWriter()
             val commits = CommitChecks(ByteString(writer.head))
             var indexes = 0
             for (event in wire.events) {
@@ -68,7 +67,7 @@ class SegmentWriterTest {
     }
 
     @Test
-    fun reproducesPublishedPlainFramesAndCommits() {
+    fun replaysPublishedPlainFramesAndCommitsIntoRegistryThreeSegments() {
         val fixtures =
             listOf(
                 "P5/commit-valid",
@@ -80,14 +79,13 @@ class SegmentWriterTest {
             val data = Path("../vectors/v2/$name.bin").readBytes()
             val wire = assertIs<WireInspection.VersionTwo>(inspectWire(data), name)
             var writer: V2SegmentWriter? = null
-            var start = 0
+            val segments = mutableListOf<ByteArray>()
             for (event in wire.events) {
                 val item = assertIs<WireEvent.Item>(event, name)
                 val field = CborField(data, item.offset, item.end)
                 if (item.kind == ItemKind.HEADER) {
-                    writer?.let { assertContentEquals(data.copyOfRange(start, item.offset), it.toBytes(), name) }
+                    writer?.let { segments.add(it.toBytes()) }
                     writer = writerFor(field)
-                    start = item.offset
                 } else {
                     val segment = checkNotNull(writer)
                     assertEquals(ItemKind.FRAME, item.kind, name)
@@ -105,11 +103,14 @@ class SegmentWriterTest {
                                 data.copyOfRange(stored.bytes(), stored.end),
                             )
                         }
-                    assertContentEquals(frame.storedId, id, "$name byte ${item.offset}")
+                    assertEquals(32, id.size, "$name byte ${item.offset}")
                     if (frame.transparent) assertContentEquals(before, segment.head, name)
                 }
             }
-            assertContentEquals(data.copyOfRange(start, data.size), checkNotNull(writer).toBytes(), name)
+            segments.add(checkNotNull(writer).toBytes())
+            segments.forEach { assertRegistryThree(it, name) }
+            val rewritten = segments.reduce { acc, bytes -> acc + bytes }
+            assertEquals(layout(data, 1uL, name), layout(rewritten, 3uL, name), name)
         }
     }
 
@@ -152,6 +153,22 @@ class SegmentWriterTest {
         id.fill(0)
         assertContentEquals(expected.head, writer.head)
         assertContentEquals(expected.toBytes(), writer.toBytes())
+    }
+
+    /** The item kinds and byte lengths of [data] read under [registryVersion], in file order. */
+    private fun layout(data: ByteArray, registryVersion: ULong, name: String): List<Pair<ItemKind, Int>> {
+        val wire = assertIs<WireInspection.VersionTwo>(inspectWire(data, registryVersion = registryVersion), name)
+        return wire.events.map { event ->
+            val item = assertIs<WireEvent.Item>(event, name)
+            item.kind to (item.end - item.offset)
+        }.toList()
+    }
+
+    /** The registry 1 fixtures are reader input; a writer opens every segment at registry 3 (P2-15). */
+    private fun assertRegistryThree(data: ByteArray, name: String) {
+        val wire = assertIs<WireInspection.VersionTwo>(inspectWire(data, registryVersion = 3uL), name)
+        val first = assertIs<WireEvent.Item>(wire.events.first(), name)
+        assertEquals(3uL, first.opener?.registry, name)
     }
 
     private fun writerFor(header: CborField): V2SegmentWriter {

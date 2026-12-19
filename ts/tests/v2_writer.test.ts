@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import cbor from "cbor";
 import { V2SegmentWriter } from "../src/index.js";
+import { inspectFraming } from "../src/v2_framing.js";
 import { mustEncode } from "../src/wire.js";
 
 type Option<T> = [1] | [2, T];
@@ -32,7 +33,11 @@ type Frame = [
     [],
 ];
 
-test("v2 segment writer reproduces committed and transparent corpus segments", () => {
+// The corpus segments declare registry version 1; a writer declares registry version 3
+// (P2-15), so every opener and frame identifier differs from the stored one. Each corpus file is
+// read as input and rewritten: the rewrite must read without a stop under registry version 3,
+// keep the item layout and the frame types, and chain the head through the same frames.
+test("v2 segment writer rewrites committed and transparent corpus segments under registry 3", () => {
     for (const name of [
         "P5/commit-valid",
         "P5/range-transparent.no-parity",
@@ -69,12 +74,29 @@ test("v2 segment writer reproduces committed and transparent corpus segments", (
                 type === 14
                     ? writer.commit()
                     : writer.append(type, mustEncode(content), payload);
-            assert.deepEqual(Buffer.from(id), expectedId, name);
+            assert.notDeepEqual(Buffer.from(id), expectedId, name);
             assert.deepEqual(writer.head, transparent ? previous : id, name);
         }
         assert.ok(writer, name);
         segments.push(writer.bytes());
-        assert.deepEqual(Buffer.concat(segments), fixture, name);
+        const written = Buffer.concat(segments);
+        assert.equal(written.length, fixture.length, name);
+        const source = cbor.decodeAllSync(fixture) as (Header | Frame)[];
+        const rewritten = cbor.decodeAllSync(written) as (Header | Frame)[];
+        assert.equal(rewritten.length, source.length, name);
+        source.forEach((item, index) => {
+            const again = rewritten[index];
+            assert.equal(again[0], item[0], name);
+            if (item[0] === 1) {
+                assert.equal(item[2], 1, name);
+                assert.equal(again[2], 3, name);
+            } else assert.equal(again[1], item[1], name);
+        });
+        const wire = inspectFraming(written);
+        assert.equal(wire.kind, "v2", name);
+        if (wire.kind === "v2")
+            for (const record of wire.records)
+                assert.notEqual(record.kind, "stop", name);
     }
 });
 

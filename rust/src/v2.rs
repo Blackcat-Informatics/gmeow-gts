@@ -47,6 +47,8 @@ pub use import::{from_nquads, ImportError};
 pub use payload::ReadCapacity;
 
 const REGISTRY_VERSION: u64 = 1;
+/// The registry version every writer sets in a new segment opener (P2-15).
+const WRITER_REGISTRY: u64 = STRUCTURAL_REGISTRY_VERSION;
 /// The registry version of sealed frames (P8): a segment of it holds `keys` and `sealed` frames.
 const SEALED_REGISTRY: u64 = 2;
 const BLAKE3_256: u64 = 1;
@@ -68,7 +70,7 @@ pub struct Lineage<'a> {
 /// The fields of a GTS v2 header after the kind and generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Header<'a> {
-    /// The registry version the header declares.
+    /// The registry version the header declares. A writer accepts only version 3.
     pub registry_version: u64,
     /// The registry code of the hash algorithm.
     pub hash_algorithm: u64,
@@ -83,7 +85,7 @@ pub struct Header<'a> {
 impl Default for Header<'_> {
     fn default() -> Self {
         Self {
-            registry_version: REGISTRY_VERSION,
+            registry_version: WRITER_REGISTRY,
             hash_algorithm: BLAKE3_256,
             profile: None,
             canonical: None,
@@ -491,11 +493,10 @@ fn option(value: Option<Value>) -> Value {
     })
 }
 
-/// Encode a registry version 1 or 3 header for a segment writer.
+/// Encode a registry version 3 header for a segment writer.
 ///
-/// Choose the smallest version that covers the planned segment (P2-15). Supply version 3
-/// for a structural index or an elected reference store. An ordinary index alone needs
-/// only version 1. The header is part of the hash chain before any frames are written.
+/// Every new segment opener declares registry version 3, whatever the profile, storage or
+/// content (P2-15). The header is part of the hash chain before any frames are written.
 ///
 /// Supply the lineage of the preceding segment and any canonical claim from
 /// the writer's segment construction.
@@ -506,7 +507,7 @@ fn option(value: Option<Value>) -> Value {
 /// profile or canonical form is not supported, or when the lineage is not a
 /// 32-byte previous head with a non-zero ordinal.
 pub fn encode_header(header: Header<'_>) -> Result<Vec<u8>, HeaderWriteError> {
-    if ![REGISTRY_VERSION, STRUCTURAL_REGISTRY_VERSION].contains(&header.registry_version) {
+    if header.registry_version != WRITER_REGISTRY {
         return Err(HeaderWriteError::RegistryVersion(header.registry_version));
     }
     if header.hash_algorithm != BLAKE3_256 {

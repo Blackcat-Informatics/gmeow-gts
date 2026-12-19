@@ -34,22 +34,30 @@ fn vector(name: &str) -> Vec<u8> {
     }
 }
 
+/// Replay the ordinary frames of a registry 1 fixture under a registry 3 opener (P2-15). The
+/// identifiers differ from the fixture's, because the opener differs, so the fixture is read as
+/// reader input and only its layout is compared with the writer's.
 fn ordinary_prefix(reference: &[u8]) -> SegmentWriter {
     let header = decode_header(reference, 0).expect("published header");
-    let mut writer = SegmentWriter::new(header.header).expect("write header");
+    let mut writer = SegmentWriter::new(Header {
+        profile: header.header.profile,
+        canonical: header.header.canonical,
+        lineage: header.header.lineage,
+        ..Header::default()
+    })
+    .expect("write header");
     let mut offset = header.next_offset;
     while reference[offset..].starts_with(&[0x8b, 0x02]) {
         let frame = decode_frame(reference, offset, 1).expect("published frame");
         assert!(matches!(frame.storage, Storage::Plain));
         if !frame.transparent {
-            let identifier = if frame.frame_type == 14 {
-                writer.commit().expect("commit the reconstructed prefix")
+            if frame.frame_type == 14 {
+                writer.commit().expect("commit the reconstructed prefix");
             } else {
                 writer
                     .append(frame.frame_type, frame.content, frame.stored_payload)
-                    .expect("write ordinary frame")
-            };
-            assert_eq!(&identifier, frame.identifier);
+                    .expect("write ordinary frame");
+            }
         }
         offset = frame.next_offset;
     }
@@ -57,7 +65,7 @@ fn ordinary_prefix(reference: &[u8]) -> SegmentWriter {
 }
 
 #[test]
-fn closing_a_buffered_indexed_segment_reproduces_the_corpus() {
+fn closing_a_buffered_indexed_segment_lays_out_the_corpus() {
     for name in [
         "P4/canon-empty-blob.bin",
         "P5/parity-span-4096.bin",
@@ -68,7 +76,25 @@ fn closing_a_buffered_indexed_segment_reproduces_the_corpus() {
         let reference = vector(name);
         let writer = ordinary_prefix(&reference);
         let written = writer.finish_indexed().expect("finish indexed segment");
-        assert!(written == reference, "stored bytes differ from {name}");
+        let published = read_wire(&reference, ReadCapacity::default());
+        assert!(published.stop.is_none(), "{name}");
+        let read = read_wire(
+            &written,
+            ReadCapacity {
+                registry_version: 3,
+                ..ReadCapacity::default()
+            },
+        );
+        assert!(read.stop.is_none(), "{name}");
+        assert_eq!(
+            decode_header(&written, 0).unwrap().header.registry_version,
+            3,
+            "{name}"
+        );
+        assert_eq!(
+            read.segments[0].items, published.segments[0].items,
+            "item layout differs from {name}"
+        );
     }
 }
 
@@ -123,11 +149,13 @@ fn reached_full_spans_follow_the_frame_that_crosses_them() {
         add_index_for_one_chunk(&mut writer);
         let closed = writer.finish_indexed().expect("finish indexed segment");
 
-        assert!(
-            closed.starts_with(&reference),
+        let read = read_wire(&closed, ReadCapacity::default());
+        let published = read_wire(&reference, ReadCapacity::default());
+        assert_eq!(
+            read.segments[0].items[..published.segments[0].items.len()],
+            published.segments[0].items[..],
             "published full spans differ in {name}"
         );
-        let read = read_wire(&closed, ReadCapacity::default());
         let segment = &read.segments[0];
         let index = segment
             .frames

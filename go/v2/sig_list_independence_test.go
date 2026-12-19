@@ -8,11 +8,12 @@ import (
 	"testing"
 )
 
-// TestSigListIndependenceIsWrittenByteForByte rebuilds P6/sig-list-independence.bin. The frame is
+// TestSigListIndependenceIsWrittenWithLayout rebuilds P6/sig-list-independence.bin. The frame is
 // signed by the writer with composite keys A and B. The first signature value
 // is then byte-edited to 64 zero bytes, which is not a signature. The second is the writer's
-// valid signature, so one result is invalid beside one valid result: each is judged as if alone.
-func TestSigListIndependenceIsWrittenByteForByte(t *testing.T) {
+// valid signature, so one result is invalid beside one valid result: each is judged as if alone. The test checks the item layout of the edited bytes against the
+// stored file, not byte equality.
+func TestSigListIndependenceIsWrittenWithLayout(t *testing.T) {
 	stored := vectorBytes(t, "sig-list-independence.bin")
 	frames := storedFrames(t, stored)
 	if len(frames) != 1 {
@@ -32,7 +33,5 @@ func TestSigListIndependenceIsWrittenByteForByte(t *testing.T) {
 	idA := KeyIdentifier(CompositeAlgorithm, keyA.PublicKey())
 	signedA := signatureValueAfter(t, written, signatureRecordPrefix(idA))
 	edited := replaceOnce(t, written, append(signatureRecordPrefix(idA), signedA...), append(signatureRecordPrefix(idA), append(bytes.Clone(signedA[:mldsa65ValueLength]), make([]byte, 64)...)...))
-	if !bytes.Equal(edited, stored) {
-		t.Fatalf("the edited segment differs from the stored file:\n got % x\nwant % x", edited, stored)
-	}
+	requireFixtureLayout(t, edited, stored)
 }

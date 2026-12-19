@@ -7,7 +7,7 @@ use std::{error::Error, fmt};
 
 use ciborium::value::Value;
 
-use super::{Digest, SegmentWriteError, SegmentWriter};
+use super::{Digest, SegmentWriteError, SegmentWriter, WRITER_REGISTRY};
 use crate::{
     v2::{
         decode_header,
@@ -119,8 +119,7 @@ impl SegmentWriter {
     ///
     /// # Errors
     ///
-    /// Returns [`IndexWriteError`] when the segment's header declares an earlier registry
-    /// version, when the header or an ordinary frame of the segment cannot be decoded, when a
+    /// Returns [`IndexWriteError`] when the header or an ordinary frame of the segment cannot be decoded, when a
     /// frame's fields are malformed, when a frame is stored compressed, or when the index
     /// envelope cannot be written.
     pub fn append_structural_index(&mut self) -> Result<Digest, IndexWriteError> {
@@ -142,7 +141,7 @@ impl SegmentWriter {
             .map_err(IndexWriteError::Opener)?
             .next_offset;
         while offset < self.bytes.len() {
-            let frame = decode_written_frame(&self.bytes, offset, self.registry_version)
+            let frame = decode_written_frame(&self.bytes, offset, WRITER_REGISTRY)
                 .map_err(IndexWriteError::Envelope)?;
             offset = frame.next_offset;
             if frame.transparent {

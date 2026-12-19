@@ -12,8 +12,9 @@ import (
 
 // TestCompositeCraftedFilesAreDerivedFromTheWriter rebuilds 14 P6 composite input files in 12
 // subtests. The composite key is the one of seed 40..7f. Ten files edit P6/composite-honest.bin,
-// which the writer reproduces in TestCompositeHonestIsWrittenByteForByte: the record head, the
-// ML-DSA-65 half (the first 3309 bytes of the value) or the Ed25519 half (the last 64). The
+// whose opener and commit identifiers the signatures of the derived files are made over. Each
+// edit changes the record head, the ML-DSA-65 half (the first 3309 bytes of the value) or the
+// Ed25519 half (the last 64). Each derived file must equal its stored bytes exactly. The
 // cosign file is written afresh. The last three are the composite public key, the deterministic
 // signature value of a stated subject, and a stated message. Each edit refuses an input in which
 // the composite record does not occur exactly once. Declared inputs are named at each file.
@@ -28,7 +29,7 @@ func TestCompositeCraftedFilesAreDerivedFromTheWriter(t *testing.T) {
 	}
 	keyID := KeyIdentifier(CompositeAlgorithm, key.PublicKey())
 	honest := vectorBytes(t, "composite-honest.bin")
-	frames := storedFrames(t, honest)
+	opener, commit := storedCommitSubject(t, honest)
 	prefix := compositeRecordPrefix(keyID)
 	if count := bytes.Count(honest, prefix); count != 1 {
 		t.Fatalf("the composite record occurs %d times, want once", count)
@@ -79,15 +80,8 @@ func TestCompositeCraftedFilesAreDerivedFromTheWriter(t *testing.T) {
 		// The ML-DSA half is the honest one. The Ed25519 half signs the representative of the
 		// subject whose frame identifier is input as 32 zero bytes, the record and the segment
 		// opener being the honest ones.
-		writer, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
-			t.Fatal(err)
-		}
 		record := SignatureRecord{Algorithm: CompositeAlgorithm, KeyID: keyID}
-		other := SignedMessage(record, writer.opener, Digest{})
+		other := SignedMessage(record, opener, Digest{})
 		edOther := ed25519.Sign(key.ed, compositeRepresentative(other[:]))
 		compareDerivedComposite(t, splice(honest, edStart, edOther), "composite-halves-two-subjects.bin")
 	})
@@ -100,23 +94,10 @@ func TestCompositeCraftedFilesAreDerivedFromTheWriter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		writer, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.CommitSignedWith(other); err != nil {
-			t.Fatal(err)
-		}
-		signed := writer.Bytes()
-		otherPrefix := compositeRecordPrefix(KeyIdentifier(CompositeAlgorithm, other.PublicKey()))
-		if count := bytes.Count(signed, otherPrefix); count != 1 {
-			t.Fatalf("the second composite record occurs %d times, want once", count)
-		}
-		otherEd := bytes.Index(signed, otherPrefix) + len(otherPrefix) + 3 + mldsa65ValueLength
-		derived := splice(honest, edStart, signed[otherEd:otherEd+ed25519.SignatureSize])
+		otherRecord := SignatureRecord{Algorithm: CompositeAlgorithm, KeyID: KeyIdentifier(CompositeAlgorithm, other.PublicKey())}
+		otherSubject := SignedMessage(otherRecord, opener, commit)
+		otherEd := ed25519.Sign(other.ed, compositeRepresentative(otherSubject[:]))
+		derived := splice(honest, edStart, otherEd)
 		compareDerivedComposite(t, derived, "composite-halves-two-keys.bin")
 	})
 	t.Run("composite-length-3372.bin and composite-length-3374.bin", func(t *testing.T) {

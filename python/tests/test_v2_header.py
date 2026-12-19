@@ -9,6 +9,7 @@ import cbor2
 import pytest
 
 from gts.v2 import Header, HeaderError, Lineage, decode_header, encode_header
+from gts.v2.header import reencode_header
 
 P1 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P1"
 
@@ -23,7 +24,9 @@ def test_header_round_trip_matches_corpus(name: str, index: int) -> None:
     decoded = decode_header(data, offset)
     assert decoded.identifier == identifier
     assert decoded.next_offset == offset + length
-    assert encode_header(decoded.header) == data[offset : offset + length]
+    # The fixture is a registry 1 opener: it is reader input, not writer output
+    # (a writer emits registry 3, P2-15). Re-encoding checks the decoded fields.
+    assert reencode_header(decoded.header) == data[offset : offset + length]
     assert decoded.header.canonical == 1
     if index:
         assert decoded.header.lineage is not None
@@ -65,7 +68,6 @@ def test_unknown_hash_in_newer_registry_preserves_header_fields() -> None:
 @pytest.mark.parametrize(
     "header",
     [
-        Header(registry_version=2),
         Header(profile=8),
         Header(canonical=0),
         Header(lineage=Lineage(b"short", 1)),
@@ -75,3 +77,11 @@ def test_unknown_hash_in_newer_registry_preserves_header_fields() -> None:
 def test_writer_refuses_unrepresentable_headers(header: Header) -> None:
     with pytest.raises(ValueError):
         encode_header(header)
+
+
+@pytest.mark.parametrize("declared", [1, 2, 3, 9])
+def test_writer_opener_is_registry_three_whatever_the_header_declares(
+    declared: int,
+) -> None:
+    opener = decode_header(encode_header(Header(registry_version=declared)))
+    assert opener.header.registry_version == 3

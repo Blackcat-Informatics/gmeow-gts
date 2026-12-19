@@ -87,11 +87,12 @@ target unit. `selectStringIndexInSegment:target:literal:probeLimit:bytes:capacit
 runs the substring selection of P7 section 3.9b over the evidence of a whole read.
 `GtsV2UnitFilter class>>unitKeys:` generates the keys of P5-23e.
 
-Create a registry 3 writer with `GtsV2SegmentWriter structural`. Append
+Create a writer with `GtsV2SegmentWriter new`. Every writer opens a registry 3
+segment; no message selects another registry version. Append
 ordinary content frames with `appendType:content:payload:`, send `commit`,
 then `closeWithStructuralIndex`. The writer derives the structural index,
-offsets and locator. The `bytes` message requires this closure. The default
-`GtsV2SegmentWriter new` writes registry 1.
+offsets and locator. The `bytes` message requires this closure; `prefixBytes`
+returns the bytes written so far.
 
 The reader checks declared canonical order for quads, reifier bindings, and
 annotations within a frame and across consecutive frames of its type.

@@ -51,6 +51,14 @@ func DefaultReadCapacity() ReadCapacity {
 	}
 }
 
+// ReaderCapacity returns the capacity of a reader that implements registries 1, 2 and 3: the
+// default capacity declaring registry 3, so structural index frames are read and checked.
+func ReaderCapacity() ReadCapacity {
+	capacity := DefaultReadCapacity()
+	capacity.RegistryVersion = 3
+	return capacity
+}
+
 // PayloadState identifies whether the decoded bytes could be verified.
 type PayloadState string
 

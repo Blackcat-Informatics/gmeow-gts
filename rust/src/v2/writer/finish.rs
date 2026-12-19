@@ -7,7 +7,7 @@ use std::{error::Error, fmt};
 
 use ciborium::value::Value;
 
-use super::{parity, Digest, SegmentWriter};
+use super::{parity, Digest, SegmentWriter, WRITER_REGISTRY};
 use crate::{
     v2::frame::{decode_written_frame, is_closing_index, FrameError},
     wire,
@@ -88,13 +88,13 @@ impl SegmentWriter {
         let mut offset = self.header_len;
         let mut index = None;
         while offset < self.bytes.len() {
-            let frame = decode_written_frame(&self.bytes, offset, self.registry_version)?;
+            let frame = decode_written_frame(&self.bytes, offset, WRITER_REGISTRY)?;
             if frame.transparent {
                 return Err(SegmentFinishError::ExistingParity { offset });
             }
 
             let end = frame.next_offset;
-            index = is_closing_index(Some(frame.frame_type), self.registry_version)
+            index = is_closing_index(Some(frame.frame_type), WRITER_REGISTRY)
                 .then_some(output.bytes.len());
             output.push(&self.bytes[offset..end]);
             while end - span_start >= parity::SPAN_BYTES {

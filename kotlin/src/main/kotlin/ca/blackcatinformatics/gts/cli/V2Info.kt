@@ -11,7 +11,7 @@ import ca.blackcatinformatics.gts.v2.WireInspection
 import ca.blackcatinformatics.gts.v2.inspectWire
 
 internal fun printV2Info(path: String, data: ByteArray): Boolean? =
-    when (val wire = inspectWire(data)) {
+    when (val wire = inspectWire(data, registryVersion = READER_REGISTRY)) {
         WireInspection.Legacy -> null
         WireInspection.Empty -> {
             println("$path: empty input, 0 segments")
@@ -72,7 +72,7 @@ private fun printV2Ledger(path: String, wire: WireInspection.VersionTwo): Boolea
                 ) {
                     clean = false
                 }
-                if (event.opener?.registry?.let { it > 1uL } == true) {
+                if (event.opener?.registry?.let { it != 1uL && it != 3uL } == true) {
                     println("    unsupported registry version ${event.opener.registry}")
                     clean = false
                 }

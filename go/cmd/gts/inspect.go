@@ -128,7 +128,7 @@ func cmdFold(paths []string) int {
 	if code != 0 {
 		return code
 	}
-	result := v2.ReadWire(data, v2.DefaultReadCapacity())
+	result := v2.ReadWire(data, v2.ReaderCapacity())
 	if result.Dispatch != v2.FirstGeneration {
 		return foldV2(paths[0], result)
 	}

@@ -44,9 +44,17 @@ fn match_attachment_prefix<'a>(
     count: usize,
 ) {
     let published = vector(vector_name);
-    let header = decode_header(&published, 0)
+    // The fixture is a registry 1 segment, read as reader input. The writer declares registry 3
+    // (P2-15), so its identifiers differ from the fixture's; content and payloads still match.
+    let published_header = decode_header(&published, 0)
         .expect("published header")
         .header;
+    let header = Header {
+        profile: published_header.profile,
+        canonical: published_header.canonical,
+        lineage: published_header.lineage,
+        ..Header::default()
+    };
     let mut writer = SegmentWriter::new(header).expect("write header");
     writer
         .append_attachment_regions(values, blobs)
@@ -63,7 +71,6 @@ fn match_attachment_prefix<'a>(
         assert!(matches!(want.frame_type, 12 | 13));
         assert_eq!(frame.frame_type, want.frame_type);
         assert_eq!(frame.content, want.content, "{vector_name}");
-        assert_eq!(frame.identifier, want.identifier, "{vector_name}");
         assert_eq!(written.link.state, LinkState::Linked, "{vector_name}");
         let (PayloadState::Verified(decoded), PayloadState::Verified(expected)) =
             (&written.payload.state, &reference.payload.state)

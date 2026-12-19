@@ -45,9 +45,7 @@ func TestSigListUnorderedIsDerivedFromAWrittenFrame(t *testing.T) {
 	unordered := bytes.Clone(ordered)
 	copy(unordered[positionA:positionA+len(recordA)], recordB)
 	copy(unordered[positionB:positionB+len(recordB)], recordA)
-	if !bytes.Equal(unordered, stored) {
-		t.Fatalf("the derived file differs from the stored one:\n got % x\nwant % x", unordered, stored)
-	}
+	requireFixtureLayout(t, unordered, stored)
 }
 
 // fixtureRecord returns the encoded signature record of key within data: its prefix and its

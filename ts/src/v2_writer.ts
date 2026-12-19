@@ -16,11 +16,12 @@ import { mustEncode } from "./wire.js";
 
 export interface V2SegmentOptions {
     profile?: number;
-    /** Use registry 3 and require a structural index before finalization. */
-    structuralIndex?: boolean;
     canonical?: boolean;
     lineage?: { previousHead: Uint8Array; ordinal: bigint };
 }
+
+/** The registry version of every opener a writer emits (P2-15). */
+const REGISTRY_VERSION_WRITTEN = 3;
 
 const maxUint64 = (1n << 64n) - 1n;
 const frameHeader = Uint8Array.of(0x8b, 0x02);
@@ -49,7 +50,7 @@ function encodeHeader(options: V2SegmentOptions): Uint8Array {
     return mustEncode([
         1,
         2,
-        options.structuralIndex ? 3 : 1,
+        REGISTRY_VERSION_WRITTEN,
         1,
         profile === 0 ? [1] : [2, profile],
         options.canonical === true ? [2, 1] : [1],
@@ -66,21 +67,18 @@ function byteStringHead(length: number): Uint8Array {
     return encoded;
 }
 
-/** Writes a registry version 1 or structural segment with plain, unsigned frames. */
+/** Writes a registry version 3 segment with plain, unsigned frames. */
 export class V2SegmentWriter {
     readonly #items: Uint8Array[];
     readonly #range = new V2Range();
     #head: Uint8Array;
-    readonly #covered?: CoveredClaims;
+    readonly #covered = new CoveredClaims();
+    readonly #canonical: boolean;
     readonly #runs: [number, number][] = [];
     #indexAt?: number;
 
     constructor(options: V2SegmentOptions = {}) {
-        if (options.structuralIndex) {
-            if (options.canonical)
-                throw new RangeError("canonical segments require a full index");
-            this.#covered = new CoveredClaims();
-        }
+        this.#canonical = options.canonical === true;
         const header = encodeHeader(options);
         this.#items = [header];
         this.#head = contextHash("gts2 header", header);
@@ -92,7 +90,7 @@ export class V2SegmentWriter {
         return this.#head.slice();
     }
 
-    /** Snapshot of the prefix, including any unfinished structural segment. */
+    /** Snapshot of the prefix, including any unfinished segment. */
     bytes(): Uint8Array {
         return Buffer.concat(this.#items);
     }
@@ -158,10 +156,8 @@ export class V2SegmentWriter {
     /** Append the P5 four-field index over the ordinary prefix. */
     appendStructuralIndex(): Uint8Array {
         const claims = this.#covered;
-        if (!claims)
-            throw new RangeError(
-                "structural index requires a registry 3 opener",
-            );
+        if (this.#canonical)
+            throw new RangeError("canonical segments require a full index");
         if (!claims.rowsKnown || !claims.packsKnown)
             throw new RangeError(
                 "cannot derive structural claims from malformed rows or packs",
@@ -202,10 +198,6 @@ export class V2SegmentWriter {
         content: Uint8Array,
         payload: Uint8Array,
     ): Uint8Array {
-        if (this.#covered && type === 15)
-            throw new RangeError(
-                "use appendStructuralIndex() in structural mode",
-            );
         const transparent = type === 16;
         if (!transparent && this.#range.leafCount === maxUint64) {
             throw new RangeError(
@@ -231,12 +223,10 @@ export class V2SegmentWriter {
             noSignatures,
         ]);
         if (!transparent) {
-            if (this.#covered) {
-                this.#covered.observe(BigInt(type), content, payload);
-                const last = this.#runs.at(-1);
-                if (last?.[0] === type) last[1]++;
-                else this.#runs.push([type, 1]);
-            }
+            this.#covered.observe(BigInt(type), content, payload);
+            const last = this.#runs.at(-1);
+            if (last?.[0] === type) last[1]++;
+            else this.#runs.push([type, 1]);
             if (type === 15 || type === 21) this.#indexAt = this.#items.length;
             this.#range.push(id);
             this.#head = id;

@@ -12,8 +12,9 @@ import (
 )
 
 // TestCompositeCommitIsReproduced rebuilds the corpus file P6/auth-all.bin: its
-// header, its blob frame and its commit signed with composite key B. The writer's bytes
-// must equal the stored file, which the verifier also accepts.
+// header, its blob frame and its commit signed with composite key B. The writer declares registry
+// version 3 and the stored file declares registry version 1, so the test checks the item layout of
+// the written bytes against the stored file, which the verifier also accepts.
 func TestCompositeCommitIsReproduced(t *testing.T) {
 	stored := vectorBytes(t, "auth-all.bin")
 	_, key := recoveredKeys()
@@ -51,13 +52,9 @@ func TestCompositeCommitIsReproduced(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := writer.Bytes()
-	if !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
+	requireFixtureLayout(t, got, stored)
 	for _, name := range honestSegmentFiles {
-		if !bytes.Equal(got, vectorBytes(t, name)) {
-			t.Errorf("P6/%s is not the written honest segment", name)
-		}
+		requireFixtureLayout(t, got, vectorBytes(t, name))
 	}
 }
 

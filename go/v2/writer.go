@@ -49,10 +49,13 @@ const (
 	closingFinished
 )
 
+// writerRegistry is the registry version of every segment opener a writer emits (P2-15).
+const writerRegistry = 3
+
 // NewSegmentWriter writes a header and starts a segment with its opener as
-// the first leaf of the prefix range.
+// the first leaf of the prefix range. The opener declares registry version 3.
 func NewSegmentWriter(options SegmentOptions) (*SegmentWriter, error) {
-	return newSegmentWriter(options, 1)
+	return newSegmentWriter(options)
 }
 
 // NewStructuralSegmentWriter starts a registry version 3 segment for
@@ -64,7 +67,7 @@ func NewStructuralSegmentWriter(options SegmentOptions) (*SegmentWriter, error) 
 	if options.Canonical {
 		return nil, fmt.Errorf("canonical segments require a full index")
 	}
-	w, err := newSegmentWriter(options, 3)
+	w, err := newSegmentWriter(options)
 	if err != nil {
 		return nil, err
 	}
@@ -73,11 +76,11 @@ func NewStructuralSegmentWriter(options SegmentOptions) (*SegmentWriter, error) 
 	return w, nil
 }
 
-func newSegmentWriter(options SegmentOptions, registry byte) (*SegmentWriter, error) {
+func newSegmentWriter(options SegmentOptions) (*SegmentWriter, error) {
 	if options.Profile > 6 {
 		return nil, fmt.Errorf("cannot write GTS v2 profile %d", options.Profile)
 	}
-	data := appendEnumOption([]byte{0x87, 1, 2, registry, 1}, options.Profile)
+	data := appendEnumOption([]byte{0x87, 1, 2, writerRegistry, 1}, options.Profile)
 	if options.Canonical {
 		data = appendEnumOption(data, 1)
 	} else {

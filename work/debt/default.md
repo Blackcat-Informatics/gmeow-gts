@@ -1719,19 +1719,9 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::ulid::ulid_renders_canonical_crockford_base32
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_attachments::blob_members_promote_shared_units_and_preserve_empty_blobs
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_attachments::invalid_attachment_inputs_leave_the_committed_prefix_unchanged
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_attachments::packs_cut_on_body_length_at_the_published_boundary
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_attachments::value_and_blob_regions_store_shared_units_separately
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_close_segment::closing_a_buffered_indexed_segment_reproduces_the_corpus
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_close_segment::finishing_requires_a_closing_index_and_refuses_existing_parity
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_close_segment::reached_full_spans_follow_the_frame_that_crosses_them
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_frame::frame_identifiers_and_plain_payloads_match_the_published_chain
   - kind: coverage-test-unbound
@@ -1743,8 +1733,6 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_frame::report_the_first_envelope_violation
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_frame::segment_writer_reproduces_commit_prefixes_in_the_corpus
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_frame::stored_checks_judge_compressed_bytes_independently
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_frame::truncated_frame_is_bounded_by_the_input
@@ -1753,21 +1741,11 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_from_nquads::deep_triple_objects_use_earlier_ids_without_recursive_parsing
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_header::header_outcomes_and_identifiers_match_p1
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_header::truncated_prefixes_produce_header_errors
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_header::writer_refuses_a_registry_it_does_not_implement
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_index_writer::cannot_index_a_row_payload_with_inconsistent_counts
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_index_writer::counts_written_predicates_when_the_fold_has_no_digest
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_index_writer::indexes_match_published_rows_and_pack_directories
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_index_writer::transparent_frames_are_absent_from_index_claims
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_index_writer::writes_the_complete_canonical_empty_blob_vector
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_rdf_projection::annotation_duplicates_use_storage_identity_inside_triples
   - kind: coverage-test-unbound
@@ -3205,34 +3183,10 @@ lines:
     orphans: 10
   - item: gmeow_gts::test_crate::ulid::ulid_renders_canonical_crockford_base32
     orphans: 9
-  - item: gmeow_gts::test_crate::v2_attachments::blob_members_promote_shared_units_and_preserve_empty_blobs
-    orphans: 11
   - item: gmeow_gts::test_crate::v2_attachments::invalid_attachment_inputs_leave_the_committed_prefix_unchanged
     orphans: 14
-  - item: gmeow_gts::test_crate::v2_attachments::match_attachment_prefix
-    orphans: 40
-  - item: gmeow_gts::test_crate::v2_attachments::packs_cut_on_body_length_at_the_published_boundary
-    orphans: 21
-  - item: gmeow_gts::test_crate::v2_attachments::present
-    orphans: 8
-  - item: gmeow_gts::test_crate::v2_attachments::value_and_blob_regions_store_shared_units_separately
-    orphans: 35
-  - item: gmeow_gts::test_crate::v2_attachments::vector
-    orphans: 6
-  - item: gmeow_gts::test_crate::v2_attachments::xof
-    orphans: 8
-  - item: gmeow_gts::test_crate::v2_close_segment::add_index_for_one_chunk
-    orphans: 39
-  - item: gmeow_gts::test_crate::v2_close_segment::closing_a_buffered_indexed_segment_reproduces_the_corpus
-    orphans: 15
   - item: gmeow_gts::test_crate::v2_close_segment::finishing_requires_a_closing_index_and_refuses_existing_parity
     orphans: 29
-  - item: gmeow_gts::test_crate::v2_close_segment::ordinary_prefix
-    orphans: 21
-  - item: gmeow_gts::test_crate::v2_close_segment::reached_full_spans_follow_the_frame_that_crosses_them
-    orphans: 28
-  - item: gmeow_gts::test_crate::v2_close_segment::vector
-    orphans: 15
   - item: gmeow_gts::test_crate::v2_frame::frame_identifiers_and_plain_payloads_match_the_published_chain
     orphans: 30
   - item: gmeow_gts::test_crate::v2_frame::later_registry_keeps_unknown_content_and_storage
@@ -3243,8 +3197,6 @@ lines:
     orphans: 16
   - item: gmeow_gts::test_crate::v2_frame::report_the_first_envelope_violation
     orphans: 30
-  - item: gmeow_gts::test_crate::v2_frame::segment_writer_reproduces_commit_prefixes_in_the_corpus
-    orphans: 48
   - item: gmeow_gts::test_crate::v2_frame::stored_checks_judge_compressed_bytes_independently
     orphans: 26
   - item: gmeow_gts::test_crate::v2_frame::truncated_frame_is_bounded_by_the_input
@@ -3253,30 +3205,12 @@ lines:
     orphans: 19
   - item: gmeow_gts::test_crate::v2_from_nquads::deep_triple_objects_use_earlier_ids_without_recursive_parsing
     orphans: 30
-  - item: gmeow_gts::test_crate::v2_header::array
-    orphans: 3
-  - item: gmeow_gts::test_crate::v2_header::header_outcomes_and_identifiers_match_p1
-    orphans: 87
-  - item: gmeow_gts::test_crate::v2_header::reason
-    orphans: 10
   - item: gmeow_gts::test_crate::v2_header::truncated_prefixes_produce_header_errors
-    orphans: 12
-  - item: gmeow_gts::test_crate::v2_header::uint
-    orphans: 7
-  - item: gmeow_gts::test_crate::v2_header::unhex
     orphans: 12
   - item: gmeow_gts::test_crate::v2_header::writer_refuses_a_registry_it_does_not_implement
     orphans: 11
   - item: gmeow_gts::test_crate::v2_index_writer::cannot_index_a_row_payload_with_inconsistent_counts
     orphans: 16
-  - item: gmeow_gts::test_crate::v2_index_writer::counts_written_predicates_when_the_fold_has_no_digest
-    orphans: 23
-  - item: gmeow_gts::test_crate::v2_index_writer::indexes_match_published_rows_and_pack_directories
-    orphans: 37
-  - item: gmeow_gts::test_crate::v2_index_writer::transparent_frames_are_absent_from_index_claims
-    orphans: 29
-  - item: gmeow_gts::test_crate::v2_index_writer::writes_the_complete_canonical_empty_blob_vector
-    orphans: 34
   - item: gmeow_gts::test_crate::v2_rdf_projection::ROUND_TRIP
     orphans: 1
   - item: gmeow_gts::test_crate::v2_rdf_projection::annotation_duplicates_use_storage_identity_inside_triples

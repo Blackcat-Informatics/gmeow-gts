@@ -4,15 +4,14 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
-// TestAuthTwoCommitsTwoSignersIsWrittenByteForByte rebuilds P6/auth-two-commits-two-signers.bin.
+// TestAuthTwoCommitsTwoSignersIsWrittenWithLayout rebuilds P6/auth-two-commits-two-signers.bin.
 // Each frame is written in the order of the stored file. The signatures of each frame are those
 // its stored signature list names: the commit of the first frame is signed by composite key B, the second commit by composite keys A and B, and the ordinary frame
 // after it by composite key B. The other frames carry no signature.
-func TestAuthTwoCommitsTwoSignersIsWrittenByteForByte(t *testing.T) {
+func TestAuthTwoCommitsTwoSignersIsWrittenWithLayout(t *testing.T) {
 	stored := vectorBytes(t, "auth-two-commits-two-signers.bin")
 	frames := storedFrames(t, stored)
 	if len(frames) != 6 {
@@ -40,7 +39,6 @@ func TestAuthTwoCommitsTwoSignersIsWrittenByteForByte(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendFrame(frames[5])
-	if got := writer.Bytes(); !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
+	got := writer.Bytes()
+	requireFixtureLayout(t, got, stored)
 }

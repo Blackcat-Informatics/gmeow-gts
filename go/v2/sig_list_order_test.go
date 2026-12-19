@@ -4,15 +4,14 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
-// TestSigListOrderIsWrittenByteForByte rebuilds P6/sig-list-order.bin: one blob frame whose
+// TestSigListOrderIsWrittenWithLayout rebuilds P6/sig-list-order.bin: one blob frame whose
 // signature list holds three records from independent composite keys. The writer sorts the records into ascending bytewise order
-// (P6-52), so the order in which the keys are passed must not change the bytes. The test writes
-// the frame twice, with the keys in two arrival orders, and both writes must equal the stored file.
-func TestSigListOrderIsWrittenByteForByte(t *testing.T) {
+// (P6-52), so the order in which the keys are passed must not change the written layout. The test writes
+// the frame twice, with the keys in two arrival orders, and both writes must have the item layout of the stored file.
+func TestSigListOrderIsWrittenWithLayout(t *testing.T) {
 	stored := vectorBytes(t, "sig-list-order.bin")
 	frames := storedFrames(t, stored)
 	if len(frames) != 1 {
@@ -40,9 +39,8 @@ func TestSigListOrderIsWrittenByteForByte(t *testing.T) {
 			if _, err := writer.AppendSignedWith(frames[0].frameType, frames[0].content, frames[0].payload, keys...); err != nil {
 				t.Fatal(err)
 			}
-			if got := writer.Bytes(); !bytes.Equal(got, stored) {
-				t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-			}
+			got := writer.Bytes()
+			requireFixtureLayout(t, got, stored)
 		})
 	}
 }

@@ -58,7 +58,7 @@ func verifySegmentV2(path string, ordinal int, segment v2.Segment) bool {
 	case opener.Reason != "":
 		problem(opener.Offset, string(opener.Reason))
 		return false
-	case segment.Opener.Registry != 1 || segment.Opener.ID == nil:
+	case (segment.Opener.Registry != 1 && segment.Opener.Registry != 3) || segment.Opener.ID == nil:
 		problem(opener.Offset, fmt.Sprintf("unsupported registry version %d", segment.Opener.Registry))
 		return false
 	}

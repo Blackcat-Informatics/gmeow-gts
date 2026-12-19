@@ -4,15 +4,15 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
-// TestCompositeHonestIsWrittenByteForByte rebuilds P6/composite-honest.bin: an unsigned blob, then
+// TestCompositeHonestIsWrittenWithLayout rebuilds P6/composite-honest.bin: an unsigned blob, then
 // a commit signed by the composite key of the 64-byte seed 40..7f. The composite key identifier
-// is 84df8ff5..., the key that the corpus names for that seed. The writer's bytes must equal the
-// stored file.
-func TestCompositeHonestIsWrittenByteForByte(t *testing.T) {
+// is 84df8ff5..., the key that the corpus names for that seed. The writer declares registry version
+// 3 and the stored file declares registry version 1, so the test checks that the written bytes open
+// under registry version 3 and have the item layout of the stored file.
+func TestCompositeHonestIsWrittenWithLayout(t *testing.T) {
 	stored := vectorBytes(t, "composite-honest.bin")
 	frames := storedFrames(t, stored)
 	if len(frames) != 2 {
@@ -36,7 +36,6 @@ func TestCompositeHonestIsWrittenByteForByte(t *testing.T) {
 	if _, err := writer.CommitSignedWith(key); err != nil {
 		t.Fatal(err)
 	}
-	if got := writer.Bytes(); !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
+	got := writer.Bytes()
+	requireFixtureLayout(t, got, stored)
 }

@@ -44,7 +44,10 @@ function verifyRecords(path: string, { records }: V2Inspection): boolean {
             if (reason !== undefined) problem(offset, reason);
             else if (kind === "resync")
                 problem(offset, "unsupported resync opener");
-            else if (record.registry !== 1n || record.openerId === undefined)
+            else if (
+                (record.registry !== 1n && record.registry !== 3n) ||
+                record.openerId === undefined
+            )
                 problem(
                     offset,
                     `unsupported registry version ${record.registry}`,

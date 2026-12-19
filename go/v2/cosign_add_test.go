@@ -4,16 +4,15 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
-// TestCosignAddSignatureIsWrittenByteForByte rebuilds P6/cosign-add-signature.bin: the ordinary
+// TestCosignAddSignatureIsWrittenWithLayout rebuilds P6/cosign-add-signature.bin: the ordinary
 // frames of the stored file, then one commit signed by composite keys A and B.
 // The commit carries two signatures, the one the first commit of the file held and a second one
 // added by the same frame. P6/cosign-remove-signature.two-signatures.bin, the input from which a
 // signature is removed, is the same written segment.
-func TestCosignAddSignatureIsWrittenByteForByte(t *testing.T) {
+func TestCosignAddSignatureIsWrittenWithLayout(t *testing.T) {
 	stored := vectorBytes(t, "cosign-add-signature.bin")
 	frames := storedFrames(t, stored)
 	if len(frames) < 2 {
@@ -33,10 +32,6 @@ func TestCosignAddSignatureIsWrittenByteForByte(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := writer.Bytes()
-	if !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
-	if !bytes.Equal(got, vectorBytes(t, "cosign-remove-signature.two-signatures.bin")) {
-		t.Fatal("P6/cosign-remove-signature.two-signatures.bin is not the written segment")
-	}
+	requireFixtureLayout(t, got, stored)
+	requireFixtureLayout(t, got, vectorBytes(t, "cosign-remove-signature.two-signatures.bin"))
 }
