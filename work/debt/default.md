@@ -1253,13 +1253,7 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::census::census_self_test_passes_every_detector_case
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::census::debt_record_is_canonical_and_the_sources_add_nothing_to_it
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::census::ledger_is_canonical_and_declares_no_helper_or_provider
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::census::production_clippy_receipt_covers_this_snapshot_and_passed
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::census::workspace_census_is_clean_with_the_representation_rules_required
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::cli::cat_composes_clean_inputs_as_raw_concatenation
   - kind: coverage-test-unbound
@@ -1873,8 +1867,6 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::verify::verify_with_wrong_out_of_band_key_reports_unverified
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::workplan::capability_documents_and_changes_match_the_sources
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::writer_transforms::encrypted_writer_frame_is_opaque_without_key_and_clear_with_key
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::writer_transforms::encrypted_writer_frame_with_wrong_key_degrades_to_missing_key
@@ -2309,26 +2301,14 @@ lines:
     orphans: 25
   - item: gmeow_gts::test_crate::agent_memory::temp_path
     orphans: 12
-  - item: gmeow_gts::test_crate::census::REQUIRED_RULES
-    orphans: 2
   - item: gmeow_gts::test_crate::census::TestResult
     orphans: 1
   - item: gmeow_gts::test_crate::census::census_self_test_passes_every_detector_case
     orphans: 15
-  - item: gmeow_gts::test_crate::census::checked_gate
-    orphans: 9
-  - item: gmeow_gts::test_crate::census::debt_path
-    orphans: 3
-  - item: gmeow_gts::test_crate::census::debt_record_is_canonical_and_the_sources_add_nothing_to_it
-    orphans: 19
   - item: gmeow_gts::test_crate::census::ledger_is_canonical_and_declares_no_helper_or_provider
     orphans: 15
   - item: gmeow_gts::test_crate::census::ledger_path
     orphans: 3
-  - item: gmeow_gts::test_crate::census::production_clippy_receipt_covers_this_snapshot_and_passed
-    orphans: 19
-  - item: gmeow_gts::test_crate::census::workspace_census_is_clean_with_the_representation_rules_required
-    orphans: 12
   - item: gmeow_gts::test_crate::census::workspace_dir
     orphans: 4
   - item: gmeow_gts::test_crate::cli::accretive_file
@@ -3397,8 +3377,6 @@ lines:
     orphans: 13
   - item: gmeow_gts::test_crate::verify::verify_with_wrong_out_of_band_key_reports_unverified
     orphans: 23
-  - item: gmeow_gts::test_crate::workplan::capability_documents_and_changes_match_the_sources
-    orphans: 12
   - item: gmeow_gts::test_crate::writer_transforms::bool_map
     orphans: 3
   - item: gmeow_gts::test_crate::writer_transforms::encrypted_writer_frame_is_opaque_without_key_and_clear_with_key

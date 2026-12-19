@@ -90,11 +90,14 @@ census-receipt:
 census: census-receipt
     cargo raf-census --workspace "{{justfile_directory()}}/rust" check --lint-evidence "{{justfile_directory()}}/.stage/census/production.ttl"
     cd rust && cargo test --locked --test census
-    cd rust && cargo test --locked --test census -- --ignored debt_record_is_canonical
+    RAF_CENSUS_LINT_EVIDENCE="{{justfile_directory()}}/.stage/census/production.ttl" cargo raf-census --workspace "{{justfile_directory()}}/rust" debt --write
+    git diff --exit-code -- rust/census-debt.ttl
 
-# Workplan gate: capability documents and changes in progress against the sources.
-# Not in the commit hook; `check-rust` runs it.
+# Workplan gate: capability documents and changes in progress against the sources, and
+# the debt record of their orphan lines. Not in the commit hook; `check-rust` runs it.
 workplan:
+    cargo raf-workplan --root "{{justfile_directory()}}" debt --write
+    git diff --exit-code -- work/debt/default.md
     cargo raf-workplan --root "{{justfile_directory()}}" check
 
 test-go:
