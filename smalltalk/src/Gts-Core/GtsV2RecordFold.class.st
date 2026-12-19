@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2RecordFold,
 	#superclass : #Object,
-	#instVars : [ 'graph', 'scope', 'ground', 'groundIds', 'once', 'onceSeen', 'missing', 'missingOrder', 'bindings', 'suppressions', 'matched', 'cache' ],
+	#instVars : [ 'graph', 'scope', 'ground', 'groundIds', 'once', 'onceSeen', 'missing', 'missingOrder', 'bindings', 'suppressions', 'matched', 'cache', 'hiddenLines', 'hiddenBindings' ],
 	#category : #'Gts-Core'
 }
 
@@ -218,29 +218,59 @@ GtsV2RecordFold >> optionsOf: row [
 { #category : #matching }
 GtsV2RecordFold >> matchSuppressions [
 	"Mark the suppression entries that hide a line, a binding, a blob or a term; the others are unmatched."
-	| keys targets matchedKeys |
-	keys := Set new.
-	suppressions do: [ :each | keys add: each first ].
-	matched := Set new.
-	cache := Dictionary new.
-	targets := Dictionary new.
-	keys do: [ :key |
-		(key first = 1 and: [ key second first isInteger ]) ifTrue: [ targets at: key second first put: key ] ].
-	graph lines do: [ :line |
-		| found |
-		found := self optionsOf: line.
-		found first do: [ :option | (keys includes: option) ifTrue: [ matched add: option ] ].
-		found second do: [ :slot | self contains: slot targets: targets ] ].
-	bindings do: [ :binding |
-		(binding first isInteger) ifTrue: [
-			| exact |
-			exact := { 8. { binding first }. nil. binding second }.
-			(keys includes: exact) ifTrue: [ matched add: exact ] ].
-		self contains: binding first targets: targets ].
+	| keys matchedKeys |
+	keys := self walkSuppressions.
 	keys do: [ :key |
 		(key first = 5 and: [ (scope at: #blobs) includes: key fourth third ]) ifTrue: [ matched add: key ] ].
 	matchedKeys := matched.
 	suppressions do: [ :each |
 		(matchedKeys includes: each first) ifFalse: [
 			self note: 28 reason: (#(25 34 35 36 27 37 38 39) at: each first first) frame: each second ] ]
+]
+
+{ #category : #matching }
+GtsV2RecordFold >> walkSuppressions [
+	"Match the suppression keys against the lines and the bindings of the graph, remember the lines and the bindings they hide (P3, the hiding rule), and answer the distinct keys."
+	| keys targets |
+	keys := Set new.
+	suppressions do: [ :each | keys add: each first ].
+	matched := Set new.
+	cache := Dictionary new.
+	hiddenLines := Set new.
+	hiddenBindings := Set new.
+	targets := Dictionary new.
+	keys do: [ :key |
+		(key first = 1 and: [ key second first isInteger ]) ifTrue: [ targets at: key second first put: key ] ].
+	graph lines do: [ :line |
+		| found hidden |
+		found := self optionsOf: line.
+		hidden := false.
+		found first do: [ :option |
+			(keys includes: option) ifTrue: [ matched add: option. hidden := true ] ].
+		found second do: [ :slot | (self contains: slot targets: targets) ifTrue: [ hidden := true ] ].
+		hidden ifTrue: [ hiddenLines add: line ] ].
+	bindings do: [ :binding |
+		| hidden |
+		hidden := false.
+		(binding first isInteger) ifTrue: [
+			| exact |
+			exact := { 8. { binding first }. nil. binding second }.
+			(keys includes: exact) ifTrue: [ matched add: exact. hidden := true ] ].
+		(self contains: binding first targets: targets) ifTrue: [ hidden := true ].
+		hidden ifTrue: [ hiddenBindings add: binding ] ].
+	^ keys
+]
+
+{ #category : #accessing }
+GtsV2RecordFold >> hiddenLines [
+	"The lines of the graph that a suppression entry hides."
+	hiddenLines ifNil: [ self walkSuppressions ].
+	^ hiddenLines
+]
+
+{ #category : #accessing }
+GtsV2RecordFold >> hiddenBindings [
+	"The bindings, as { term. referent }, that a suppression entry hides."
+	hiddenBindings ifNil: [ self walkSuppressions ].
+	^ hiddenBindings
 ]

@@ -42,6 +42,7 @@ GtsV2FileResult >> record [
 		self segmentAt: ordinal outcome: (outcomes at: ordinal + 1) ].
 	visibility := self visibilityOf: segments.
 	self addUnauthenticatedSuppressFindingTo: segments visibility: visibility.
+	fileOutcome ifNotNil: [ self addWholeFileProfileFindingsTo: segments ].
 	^ { 2. segments. self fileFindingsWith: fileOutcome.
 		fileOutcome ifNil: [ #(1) ] ifNotNil: [ fileOutcome digestOption ].
 		visibility. report fileEnd. report wireLeftOut }
@@ -81,6 +82,9 @@ GtsV2FileResult >> visibilityOf: segments [
 					ifTrue: [ unfolded := unfolded + 1 ]
 					ifFalse: [ (authenticated includes: frame second) ifFalse: [ unauthenticated := unauthenticated + 1 ] ] ].
 			(type = 18 and: [ opaque and: [ segment sixth second >= 2 ] ]) ifTrue: [ unopened := unopened + 1 ] ] ].
+	report openedSuppressFrames do: [ :found |
+		((report segmentFact: #authenticatedOffsets at: found first) includes: found second offset)
+			ifFalse: [ unauthenticated := unauthenticated + 1 ] ].
 	unopened := report unopenedSealedCount ifNil: [ unopened ].
 	^ (unfolded = 0 and: [ unopened = 0 ])
 		ifTrue: [ { 1. unauthenticated } ]
@@ -214,6 +218,7 @@ GtsV2FileResult >> profileFindingsAt: ordinal readable: readable canonical: cano
 	framed := Dictionary new.
 	profile := readable ifTrue: [ report profileOf: ordinal ].
 	profile ifNil: [ ^ { segmentFindings. framed } ].
+	(GtsV2ProfileChecks judgesWholeFile: profile) ifTrue: [ ^ { segmentFindings. framed } ].
 	checks := report checksRunOf: profile.
 	run := GtsV2ProfileChecks over: (report profileItemsAt: ordinal).
 	violations := profile caseOf: {
@@ -241,6 +246,22 @@ GtsV2FileResult >> addUnauthenticatedSuppressFindingTo: segments visibility: vis
 	reporting := segments reverse detect: [ :segment | (report profileOf: segment first) = 2 ] ifNone: [ ^ self ].
 	reporting at: 18 put: (report orderedFindings: (reporting at: 18) , {
 		GtsV2ProfileChecks finding: { 7. nil. visibility last } profile: 2 }).
+]
+
+{ #category : #private }
+GtsV2FileResult >> addWholeFileProfileFindingsTo: segments [
+	"The checks of PF-rollset and PF-files judge the visible dataset of the fold of the file, so they run once, after the closing phase of every segment, and stand in the findings of the last segment whose readable header declares the profile (P7 R21)."
+	#(7 5) do: [ :profile |
+		| checks reporting |
+		checks := report checksRunOf: profile.
+		checks > 0 ifTrue: [
+			reporting := segments reverse detect: [ :segment | (report profileOf: segment first) = profile ] ifNone: [ nil ].
+			reporting ifNotNil: [
+				| violations |
+				violations := GtsV2ProfileChecks wholeFileViolationsOf: profile over: labelling foldOfFile checks: checks.
+				violations isEmpty ifFalse: [
+					reporting at: 18 put: (report orderedFindings: (reporting at: 18) , (violations collect: [ :violation |
+						GtsV2ProfileChecks finding: violation profile: profile ])) ] ] ] ]
 ]
 
 { #category : #private }

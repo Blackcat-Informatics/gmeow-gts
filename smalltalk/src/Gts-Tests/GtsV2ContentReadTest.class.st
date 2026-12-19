@@ -64,6 +64,13 @@ GtsV2ContentReadTest >> testDistEvidenceAndStreamProfileChecksAreRebuiltInFull [
 ]
 
 { #category : #tests }
+GtsV2ContentReadTest >> testFilesAndRollsetProfileChecksAreRebuiltInFull [
+	"PF-files and PF-rollset judge the visible dataset of the fold of the whole file once, at the last segment that declares the profile: each check, the statements a suppression hides and the second segment of a file, rebuilt byte for byte."
+	self assertPart: 'PF-files' failsOnlyIn: #().
+	self assertPart: 'PF-rollset' failsOnlyIn: #()
+]
+
+{ #category : #tests }
 GtsV2ContentReadTest >> testP6ReadResultsAreRebuiltExceptTheRecordedGaps [
 	"P6: the signature cases of the whole access. The labelling and canonical results of the vector's own record are fed to the read; every other field is compared."
 	self assertPart: 'P6' failsOnlyIn: #()

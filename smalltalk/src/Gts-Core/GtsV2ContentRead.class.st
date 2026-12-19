@@ -50,7 +50,7 @@ GtsV2ContentRead >> readers: aCode registryVersion: aVersion [
 
 { #category : #configuring }
 GtsV2ContentRead >> profiles: records marks: anOption [
-	"The profiles the reader implements, as { profile. checks } records: dist (1) with up to 5 checks, evidence (2) with up to 8 and stream (3) with up to 2. A profile that a segment declares and the reader does not implement is reported as not checked; a claim of another profile, or of more checks than this reader runs, is refused."
+	"The profiles the reader implements, as { profile. checks } records: dist (1) with up to 5 checks, evidence (2) with up to 8, stream (3) with up to 2, files (5) with up to 11 and rollset (7) with up to 6. A profile that a segment declares and the reader does not implement is reported as not checked; a claim of another profile, or of more checks than this reader runs, is refused."
 	records do: [ :record |
 		((GtsV2ProfileChecks checksOf: record first) >= record second and: [ record second >= 1 ])
 			ifFalse: [ GtsV2EnvelopeError signal: 'this reader does not implement ', record second printString, ' checks of profile ', record first printString ] ].

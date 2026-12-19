@@ -164,6 +164,12 @@ GtsV2WireFindings >> committedFramesAt: ordinal [
 	^ committedCounts at: ordinal + 1
 ]
 
+{ #category : #visibility }
+GtsV2WireFindings >> openedSuppressFrames [
+	"The folded sealed frames that opened to an inner suppress frame, or none when the read opened no sealed frame."
+	^ sealedReader ifNil: [ #() ] ifNotNil: [ :reader | reader openedSuppressFrames ]
+]
+
 { #category : #accessing }
 GtsV2WireFindings >> unopenedSealedCount [
 	^ sealedReader ifNotNil: [ :reader | reader unopenedSealedCount ]

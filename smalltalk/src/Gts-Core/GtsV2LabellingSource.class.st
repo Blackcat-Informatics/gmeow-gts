@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2LabellingSource,
 	#superclass : #GtsV2ReadLabellingSource,
-	#instVars : [ 'report', 'content', 'work', 'capacity', 'usedWeight', 'weightRefused', 'outcomes', 'meters' ],
+	#instVars : [ 'report', 'content', 'work', 'capacity', 'usedWeight', 'weightRefused', 'outcomes', 'meters', 'fileFolded' ],
 	#category : #'Gts-Core'
 }
 
@@ -71,10 +71,22 @@ GtsV2LabellingSource >> outcomeOfFile [
 { #category : #private }
 GtsV2LabellingSource >> fileFold [
 	"In a file consisting of one readable segment, the term and value scopes coincide. A record can resolve a state referent only in the file fold."
+	^ fileFolded ifNil: [ fileFolded := self formFileFold ]
+]
+
+{ #category : #private }
+GtsV2LabellingSource >> formFileFold [
 	(report segmentCount = 1 and: [ (content readableOrdinals includes: 0) and: [ report labellingRecordFrames isEmpty ] ]) ifTrue: [
 		outcomes at: 0 ifPresent: [ :own |
 			own labelled ifNotNil: [ :pair | ^ pair first ] ] ].
 	^ content fileFold
+]
+
+{ #category : #labelling }
+GtsV2LabellingSource >> foldOfFile [
+	"The fold of the whole file, which the profile checks of the whole file judge; a fold that the labelling refused for its size or weight is still the fold of the file."
+	self outcomeOfFile.
+	^ fileFolded
 ]
 
 { #category : #labelling }
