@@ -293,6 +293,7 @@ function followingConfirms(
     data: Uint8Array,
     walk: ItemWalk,
     candidate: Uint8Array,
+    readerVersion: bigint,
 ): boolean {
     const next = walk.peek();
     if (
@@ -302,7 +303,11 @@ function followingConfirms(
         data[next.offset + 1] !== 0x02
     )
         return false;
-    const following = inspectLink(data, fieldOffsets(data, next.offset));
+    const following = inspectLink(
+        data,
+        fieldOffsets(data, next.offset),
+        readerVersion,
+    );
     if (following.identity === undefined || following.stored === undefined)
         return false;
     const computed = frameIdentifier(candidate, following.identity);
@@ -403,10 +408,10 @@ function observeFrame(
         } catch (error) {
             if (!(error instanceof HeaderError)) throw error;
         }
-        fields = inspectLink(data, offsets);
+        fields = inspectLink(data, offsets, budget.readerVersion);
     }
     const link = linkOf(fields, predecessor, (candidate) =>
-        followingConfirms(data, walk, candidate),
+        followingConfirms(data, walk, candidate, budget.readerVersion),
     );
     let payload: PayloadCheck;
     if (decoded !== undefined) {

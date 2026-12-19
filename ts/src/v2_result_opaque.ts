@@ -79,7 +79,8 @@ export function classifyOpaque(
         const opaque =
             type === undefined ||
             type === 0n ||
-            (type !== 17n && type !== 18n && decodedOf(frame) === undefined) ||
+            ((!("frame" in frame.envelope) || (type !== 17n && type !== 18n)) &&
+                decodedOf(frame) === undefined) ||
             opaqueByContent.has(frame.position);
         if (!opaque) continue;
         const found = new Set([

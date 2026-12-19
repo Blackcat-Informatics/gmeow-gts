@@ -127,7 +127,17 @@ export function frameContent(
     decoder: Decoder,
     frameType: bigint,
     version = 1n,
+    readerVersion = 1n,
 ): void {
+    // A reader of registry 2 or later judges the content of a keys or sealed frame whatever the
+    // version of the segment (P1 section 3.1).
+    if (readerVersion >= 2n && (frameType === 17n || frameType === 18n)) {
+        decoder.record(frameType === 17n ? 2 : 3);
+        decoder.uint();
+        decoder.uint();
+        if (frameType === 18n) decoder.byteString(32);
+        return;
+    }
     if (frameType === 1n) {
         decoder.record(4);
         decoder.uint();
@@ -252,6 +262,36 @@ export interface Identity {
     encoded: Uint8Array;
 }
 
+/** The registry version that first registers a frame type above the parity frame (P2 section 3). */
+function typeSince(frameType: bigint): bigint {
+    if (frameType === 17n || frameType === 18n) return 2n;
+    return frameType >= 19n && frameType <= 25n ? 3n : 0n;
+}
+
+/**
+ * The frame type of a frame. In a segment of registry version 1 a type that the reader's registry
+ * registers is a forbidden combination; any other type above the parity frame is unregistered
+ * (P1 section 2.7).
+ */
+function registeredType(
+    decoder: Decoder,
+    newer: boolean,
+    readerVersion: bigint,
+): bigint {
+    const start = decoder.offset;
+    try {
+        return registryCode(decoder, PARITY, newer);
+    } catch (error) {
+        if (!(error instanceof HeaderError) || newer) throw error;
+        const frameType = new Decoder(decoder.bytes, start).uint();
+        const since = typeSince(frameType);
+        if (since !== 0n && since <= readerVersion) {
+            throw new HeaderError("forbidden_combination", start);
+        }
+        throw error;
+    }
+}
+
 /**
  * The identity fields of a frame. `newer` is undefined when the fields are read from a
  * frame whose envelope failed: the type is then any `uint` and no flag is checked.
@@ -267,7 +307,7 @@ export function frameIdentity(
     const frameType =
         newer === undefined
             ? decoder.uint()
-            : registryCode(decoder, PARITY, newer);
+            : registeredType(decoder, newer, readerVersion);
     // P2 section 3: the frame types after the sealed frame belong to registry version 3 only.
     if (
         newer !== undefined &&
@@ -296,7 +336,7 @@ export function frameIdentity(
     )
         throw error;
     const contentStart = decoder.offset;
-    frameContent(decoder, frameType, version);
+    frameContent(decoder, frameType, version, readerVersion);
     const content = decoder.bytes.subarray(contentStart, decoder.offset);
     const lengthOffset = decoder.offset;
     const decodedLength = decoder.uint();

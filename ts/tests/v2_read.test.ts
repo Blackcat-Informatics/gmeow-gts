@@ -323,3 +323,26 @@ test("a first_and_second reader returns the first-generation reader's result for
     assert.equal(outcome.result.file.tag, "first_generation");
     assert.equal(outcome.result.readers, "first_and_second");
 });
+
+test("a reader of registry 2 reports a keys frame of a registry 1 segment as malformed and its link broken (P1 3.1)", () => {
+    const entry = JSON.parse(
+        readFileSync(
+            new URL("../P2/registry__version__forbidden.json", P7),
+            "utf8",
+        ),
+    );
+    const c = entry.cases[0] as Case;
+    const outcome = readWhole({
+        ...readOf({
+            ...c,
+            input_file: "../P2/registry__version__forbidden.bin",
+        }),
+        registryVersion: 2n,
+    });
+    assert.equal(outcome.tag, "read_result");
+    if (outcome.tag !== "read_result") return;
+    assert.deepEqual(
+        encodeReadResult(outcome.result),
+        hex(c.read_result as string),
+    );
+});
