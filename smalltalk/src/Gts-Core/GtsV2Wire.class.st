@@ -574,7 +574,7 @@ GtsV2Wire >> check: event witness: peek predecessor: predecessor [
 
 { #category : #classifying }
 GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
-	| array code kind problem field opener frame framingFailure unreadableOpenerOffset |
+	| array code kind problem field opener frame framingFailure unreadableOpenerOffset suppressItem |
 	array := walker headAt: offset limit: limit.
 	code := self recordKind: array limit: limit.
 	kind := #opaque.
@@ -595,7 +595,10 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
 			problem := self itemProblemFor: array code: code kind: kind registry: (registry ifNil: [ 2 ]).
 			framingFailure := problem notNil and: [ problem ~= 'unknown_item_kind' ].
 			registry
-				ifNil: [ kind := #unchecked. problem := nil ]
+				ifNil: [
+					suppressItem := kind = #frame and: [ problem isNil and: [ self isSuppress: field ] ].
+					kind := #unchecked.
+					problem := nil ]
 				ifNotNil: [
 					problem ifNotNil: [ kind := #opaque ].
 					(#(offsets locator) includes: kind) ifTrue: [
@@ -611,7 +614,17 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
 		opener: opener frame: frame;
 		unreadableOpenerOffset: unreadableOpenerOffset;
 		unknownItemKind: (problem = 'unknown_item_kind' ifTrue: [ code argument ]);
+		suppressItem: suppressItem == true;
 		framingFailure: framingFailure
+]
+
+{ #category : #classifying }
+GtsV2Wire >> isSuppress: item [
+	"Whether the frame type of a frame item is the uint 7, suppress: a frame type is a value only in its one uint form (P1, the locator)."
+	^ [ | fields |
+		fields := item fields: 11.
+		fields next uint.
+		fields next uint = 7 ] on: GtsV2EnvelopeError do: [ :error | false ]
 ]
 
 { #category : #classifying }

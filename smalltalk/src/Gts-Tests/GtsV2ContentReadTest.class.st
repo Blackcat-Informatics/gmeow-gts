@@ -56,6 +56,14 @@ GtsV2ContentReadTest >> testP7ReadResultsAreRebuiltInFull [
 ]
 
 { #category : #tests }
+GtsV2ContentReadTest >> testDistEvidenceAndStreamProfileChecksAreRebuiltInFull [
+	"PF-dist, PF-evidence and PF-stream: each check of the three profiles, the profile_not_checked of a profile the access excludes, and the claims that run fewer checks, rebuilt byte for byte."
+	self assertPart: 'PF-dist' failsOnlyIn: #().
+	self assertPart: 'PF-evidence' failsOnlyIn: #().
+	self assertPart: 'PF-stream' failsOnlyIn: #()
+]
+
+{ #category : #tests }
 GtsV2ContentReadTest >> testP6ReadResultsAreRebuiltExceptTheRecordedGaps [
 	"P6: the signature cases of the whole access. The labelling and canonical results of the vector's own record are fed to the read; every other field is compared."
 	self assertPart: 'P6' failsOnlyIn: #()

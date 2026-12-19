@@ -166,6 +166,12 @@ GtsV2FramePayload >> sealedStoredBytes [
 ]
 
 { #category : #accessing }
+GtsV2FramePayload >> storedSizes [
+	"The lengths of the stored payload, the content element and the signatures element, in that order."
+	^ { bodyStart ifNil: [ 0 ] ifNotNil: [ stored end - bodyStart ]. contentSize. signaturesSize }
+]
+
+{ #category : #accessing }
 GtsV2FramePayload >> sealedStoredLength [
 	^ bodyStart ifNotNil: [ stored end - bodyStart ]
 ]

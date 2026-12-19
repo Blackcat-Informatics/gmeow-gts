@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireEvent,
 	#superclass : #Object,
-	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry' ],
+	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry' ],
 	#category : #'Gts-Core'
 }
 
@@ -57,6 +57,17 @@ GtsV2WireEvent >> unknownItemKind [
 { #category : #initialization }
 GtsV2WireEvent >> unknownItemKind: code [
 	unknownItemKind := code
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> isSuppressItem [
+	"Whether the event is a frame item of type suppress that no header makes readable, which is delimited and never folded (P7 1.3, VISIBILITY)."
+	^ suppressItem == true
+]
+
+{ #category : #initialization }
+GtsV2WireEvent >> suppressItem: aBoolean [
+	suppressItem := aBoolean
 ]
 
 { #category : #accessing }

@@ -50,8 +50,10 @@ GtsV2ContentRead >> readers: aCode registryVersion: aVersion [
 
 { #category : #configuring }
 GtsV2ContentRead >> profiles: records marks: anOption [
-	"The profiles the reader implements, as { profile. version } records; this reader checks none, so a profile a segment declares is reported as not checked."
-	records isEmpty ifFalse: [ GtsV2EnvelopeError signal: 'this reader implements no profile check' ].
+	"The profiles the reader implements, as { profile. checks } records: dist (1) with up to 5 checks, evidence (2) with up to 8 and stream (3) with up to 2. A profile that a segment declares and the reader does not implement is reported as not checked; a claim of another profile, or of more checks than this reader runs, is refused."
+	records do: [ :record |
+		((GtsV2ProfileChecks checksOf: record first) >= record second and: [ record second >= 1 ])
+			ifFalse: [ GtsV2EnvelopeError signal: 'this reader does not implement ', record second printString, ' checks of profile ', record first printString ] ].
 	profiles := records.
 	marks := anOption
 ]
@@ -100,6 +102,7 @@ GtsV2ContentRead >> result [
 	budget := capacity payloadBudget registryVersion: registryVersion; yourself.
 	report := GtsV2WireFindings on: bytes budget: budget held: held trusted: trusted work: self workBudget.
 	report readerRegistry: registryVersion.
+	report profiles: profiles.
 	report forward: capacity access = 'forward'.
 	report sealedReader: (GtsV2SealedReader read: bytes
 		segmentKeys: (sealingKeys ifNil: [ #() ] ifNotNil: [ :keys | keys first ])

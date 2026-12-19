@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireFindings,
 	#superclass : #Object,
-	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy', 'stringIndexes', 'allStringIndexes', 'forward' ],
+	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy', 'stringIndexes', 'allStringIndexes', 'forward', 'profileClaims', 'profileItems' ],
 	#category : #'Gts-Core'
 }
 
@@ -24,6 +24,7 @@ GtsV2WireFindings >> initializeOn: bytes budget: budget held: held trusted: trus
 	segmentFacts := OrderedCollection new.
 	blobFold := GtsV2BlobFold limit: (budget ifNil: [ GtsV2PayloadBudget new ]) rebuiltLimit.
 	forward := false.
+	profileClaims := Dictionary new.
 	blobFrames := OrderedCollection new.
 	declarations := OrderedCollection new.
 	rebuildRecords := Dictionary new.
@@ -200,6 +201,20 @@ GtsV2WireFindings >> forward: aBoolean [
 	openers forward: aBoolean
 ]
 
+{ #category : #configuring }
+GtsV2WireFindings >> profiles: records [
+	"The profiles the reader implements as { profile. checks } records (P7 1.1, profiles)."
+	profileClaims := Dictionary new.
+	records do: [ :record | profileClaims at: record first put: record second ]
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> checksRunOf: profile [
+	"The number of checks of a profile that the read runs at PROFILE CHECKS, or 0: a profile the reader does not implement is not checked, and the access forward runs the checks of the profile stream only (P7 3.7, P7-31)."
+	(forward == true and: [ profile ~= 3 ]) ifTrue: [ ^ 0 ].
+	^ profileClaims at: profile ifAbsent: [ 0 ]
+]
+
 { #category : #testing }
 GtsV2WireFindings >> isForward [
 	^ forward == true
@@ -353,6 +368,7 @@ GtsV2WireFindings >> observe: event [
 		segmentCut := nil.
 		fileEnd := 4.
 		foldStopped := false.
+		profileItems := nil.
 		termChecks := GtsV2TermChecks new.
 		dictionaryInDoubt := false.
 		hiddenTermsBefore := 0.
@@ -363,6 +379,11 @@ GtsV2WireFindings >> observe: event [
 			at: #claimsCanonical put: (event kind = #header and: [ event opener notNil and: [
 				event effectiveIdentifier notNil and: [ event opener claimsCanonical ] ] ]);
 			at: #damagedRegion put: false;
+			at: #profile put: nil;
+			at: #profileItems put: nil;
+			at: #lineageChecked put: false;
+			at: #tail put: nil;
+			at: #delimitedSuppress put: 0;
 			yourself).
 		blobFrames := OrderedCollection new.
 		unitBodies := Set new.
@@ -419,6 +440,9 @@ GtsV2WireFindings >> observe: event [
 	validCommit := claimChecks ifNil: [ false ] ifNotNil: [ self checkClaimsOf: event ].
 	validCommit ifTrue: [
 		self markGraphFramesCommitted: event ].
+	event isSuppressItem ifTrue: [
+		segmentFacts last at: #delimitedSuppress put: (segmentFacts last at: #delimitedSuppress) + 1 ].
+	self recordProfileItemOf: event valid: validCommit.
 	event frame ifNotNil: [ self recordWireFoldStateOf: event ].
 	self observeEndAt: event validCommit: validCommit.
 	(headerIdentifier notNil and: [ event kind = #frame and: [ event frame isTransparent not ] ]) ifTrue: [
@@ -443,6 +467,7 @@ GtsV2WireFindings >> finishSegmentAt: boundary [
 	committedCounts add: (claimChecks ifNil: [ 0 ] ifNotNil: [ claimChecks committedFrames ]).
 	claimChecks ifNotNil: [
 		claimChecks tailOffset ifNotNil: [ :offset |
+			segmentFacts last at: #tail put: { claimChecks tailPosition. claimChecks tailFrames }.
 			(frameFindings at: offset ifAbsentPut: [ OrderedCollection new ]) add:
 				(self positionalCode: 17 reason: nil position: claimChecks tailPosition count: claimChecks tailFrames) ] ].
 	segment := nil
@@ -914,7 +939,7 @@ GtsV2WireFindings >> signatureReason: reason [
 
 { #category : #private }
 GtsV2WireFindings >> recordOpener: event [
-	| previousHead previousOrdinal lineage |
+	| previousHead previousOrdinal lineage mismatched |
 	openers observe: event.
 	previousHead := head.
 	previousOrdinal := lineageOrdinal.
@@ -927,7 +952,9 @@ GtsV2WireFindings >> recordOpener: event [
 		segment add: (self positionalCode: 4 reason: nil position: nil count: nil) ].
 	head ifNotNil: [
 		event opener profile ifNotNil: [ :profile |
-			segment add: { 48. #(1). { 2. { 4. profile. #(1) } }. #(1). #(1). #(1). #(1) } ] ].
+			(self checksRunOf: profile) = 0
+				ifTrue: [ segment add: { 48. #(1). { 2. { 4. profile. #(1) } }. #(1). #(1). #(1). #(1) } ]
+				ifFalse: [ self beginProfile: profile of: event ] ] ].
 	lineage := event opener lineage.
 	lineage ifNil: [
 		segmentFindings size > 1 ifTrue: [
@@ -935,10 +962,63 @@ GtsV2WireFindings >> recordOpener: event [
 		^ self ].
 	head ifNil: [ ^ self ].
 	lineageOrdinal := lineage second.
+	mismatched := false.
 	(previousHead notNil and: [ lineage first ~= previousHead ]) ifTrue: [
+		mismatched := true.
 		segment add: (self positionalCode: 43 reason: 55 position: nil count: nil) ].
 	(segmentFindings size = 1 or: [ previousOrdinal notNil and: [ lineageOrdinal ~= (previousOrdinal + 1) ] ]) ifTrue: [
-		segment add: (self positionalCode: 43 reason: 56 position: nil count: nil) ]
+		mismatched := true.
+		segment add: (self positionalCode: 43 reason: 56 position: nil count: nil) ].
+	"The lineage of a segment is checked when it names a head of the readable segment before it and agrees (P1, the header)."
+	segmentFacts last at: #lineageChecked put: (mismatched not and: [ previousHead notNil and: [ segmentFindings size > 1 ] ])
+]
+
+{ #category : #private }
+GtsV2WireFindings >> beginProfile: profile of: event [
+	"The opener of a segment that declares a profile whose checks run: the segment keeps the items its checks judge, the opener first."
+	segmentFacts last at: #profile put: profile.
+	profileItems := OrderedCollection new.
+	segmentFacts last at: #profileItems put: profileItems.
+	profileItems add: (GtsV2ProfileItem of: event position: 0 validCommit: false)
+]
+
+{ #category : #private }
+GtsV2WireFindings >> recordProfileItemOf: event valid: validCommit [
+	"The items that stand in the stream of P5, which is what the profile checks judge: frames, opaque items and damaged regions."
+	profileItems ifNil: [ ^ self ].
+	(event frame notNil or: [ event kind = #opaque or: [
+		event kind = #framingGap and: [ event problem = 'undelimitable_input' ] ] ]) ifFalse: [ ^ self ].
+	profileItems add: (GtsV2ProfileItem of: event position: position validCommit: validCommit)
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> profileOf: ordinal [
+	"The profile of a segment whose declared profile the reader checks, or nil."
+	^ (segmentFacts at: ordinal + 1) at: #profile
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> profileItemsAt: ordinal [
+	"The items of a segment that its profile checks judge, in item order with the opener first."
+	^ (segmentFacts at: ordinal + 1) at: #profileItems
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> delimitedSuppressAt: ordinal [
+	"The number of suppress frame items of a segment whose header is not readable: delimited and never folded."
+	^ (segmentFacts at: ordinal + 1) at: #delimitedSuppress
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> lineageCheckedAt: ordinal [
+	"Whether the lineage of a segment names the head of the segment before it and agrees with it (P1, the header)."
+	^ (segmentFacts at: ordinal + 1) at: #lineageChecked
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> uncommittedTailAt: ordinal [
+	"The position of the first frame of the uncommitted tail of a segment and its number of frames, or nil."
+	^ (segmentFacts at: ordinal + 1) at: #tail
 ]
 
 { #category : #private }
@@ -1185,7 +1265,7 @@ GtsV2WireFindings >> stepOf: finding parity: parity [
 	(code between: 22 and: 25) ifTrue: [ ^ 16 ].
 	(code between: 15 and: 17) ifTrue: [ ^ 13 ].
 	(#(40 41) includes: code) ifTrue: [ ^ 20 ].
-	code = 48 ifTrue: [ ^ 21 ].
+	(#(46 48) includes: code) ifTrue: [ ^ 21 ].
 	code = 20 ifTrue: [ ^ finding second second = 87 ifTrue: [ 2 ] ifFalse: [ 7 ] ].
 	(#(44 45) includes: code) ifTrue: [ ^ 14 ].
 	(#(19 28 29) includes: code) ifTrue: [ ^ 17 ].
