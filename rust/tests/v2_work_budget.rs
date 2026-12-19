@@ -438,7 +438,7 @@ fn tally_vector(name: &str, access: ReadAccess) -> Tally {
                     hex(&stopped.encode())
                 ));
             }
-            (None, Ok(computed)) if computed == expected => tally.matched += 1,
+            (None, Ok(computed)) if equal_results(&computed, &expected) => tally.matched += 1,
             (None, Ok(computed)) => {
                 tally.differing.push((
                     label.to_owned(),
@@ -457,6 +457,33 @@ fn tally_vector(name: &str, access: ReadAccess) -> Tally {
         }
     }
     tally
+}
+
+/// Whether two encoded `read_result`s are equal under P7 READ RESULT EQUALITY, which excludes the
+/// payload of the byte string of a `first_generation` file result: that payload is the
+/// first-generation reader's own result (P9-3), recorded in the vector from one such reader.
+fn equal_results(computed: &[u8], expected: &[u8]) -> bool {
+    use ciborium::value::Value as Cbor;
+    fn first_generation(value: &Cbor) -> bool {
+        matches!(value, Cbor::Array(file)
+            if file.len() == 2 && file[0] == Cbor::from(1) && matches!(file[1], Cbor::Bytes(_)))
+    }
+    if computed == expected {
+        return true;
+    }
+    let (Ok(Cbor::Array(mut computed)), Ok(Cbor::Array(expected))) = (
+        ciborium::from_reader::<Cbor, _>(computed),
+        ciborium::from_reader::<Cbor, _>(expected),
+    ) else {
+        return false;
+    };
+    match (computed.get(6), expected.get(6)) {
+        (Some(left), Some(right)) if first_generation(left) && first_generation(right) => {
+            computed[6] = right.clone();
+            computed == expected
+        }
+        _ => false,
+    }
 }
 
 /// Check that each case of a budget vector stops with its recorded `read_stopped`, or completes
@@ -558,8 +585,7 @@ fn check_vectors(names: &[String], known: Known<'_>) {
 
 /// The cases of each check that the check does not compare, by `<vector>#<label>`, grouped by the
 /// wording of the outcome (see [`Known::outcomes`]). Each wording names a feature that the encoder
-/// does not hold: a sealed pack with a `recipe` or `value` member (P8-63), the result of the
-/// first-generation reader that a `first_and_second` reader embeds (P9-3), and the canonical
+/// does not hold: a sealed pack with a `recipe` or `value` member (P8-63) and the canonical
 /// `bindings` frames of a suppression entry or an unresolved binding term (P3 11.3, P7 4.3).
 const SEALED_OUTCOMES: &[(&str, &[&str])] = &[
     ("the case records no result", &["P8/p8-input-precedence#"]),
@@ -580,22 +606,16 @@ const P7_SEALED_OUTCOMES: &[(&str, &[&str])] = &[
     ),
 ];
 
-const P9_READ_OUTCOMES: &[(&str, &[&str])] = &[
-    (
-        "the read result of a suppression entry or an unresolved binding term in the canonical \
+const P9_READ_OUTCOMES: &[(&str, &[&str])] = &[(
+    "the read result of a suppression entry or an unresolved binding term in the canonical \
          check is not decided yet",
-        &[
-            "P9/convert__storage-two-converters#encoder.holder",
-            "P9/convert__storage-two-converters#encoder.no-holder",
-            "P9/convert__storage-two-converters#no-encoder.holder",
-            "P9/convert__storage-two-converters#no-encoder.no-holder",
-        ],
-    ),
-    (
-        "the read result of the result of the first-generation reader is not decided yet",
-        &["P9/reader__first-and-second#", "P9/reader__mixed#"],
-    ),
-];
+    &[
+        "P9/convert__storage-two-converters#encoder.holder",
+        "P9/convert__storage-two-converters#encoder.no-holder",
+        "P9/convert__storage-two-converters#no-encoder.holder",
+        "P9/convert__storage-two-converters#no-encoder.no-holder",
+    ],
+)];
 
 /// INVARIANT: each key-input debit (tag 9) and each signature verification (tag 5) is taken from the
 /// cryptographic credit before its operation, so a read stops at the first debit the credit cannot

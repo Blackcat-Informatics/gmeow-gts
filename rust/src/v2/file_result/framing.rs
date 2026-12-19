@@ -82,9 +82,10 @@ impl Boundaries {
                 file.findings
                     .push(span(3, None, None, 0, read.first_item_length, None)?);
             }
+            // A `first_and_second` read of a first-generation file is encoded before framing.
             Some(Dispatch::FirstGeneration) => {
                 return Err(ResultError::Unsupported(
-                    "the result of the first-generation reader",
+                    "framing of a file that the first-generation reader reads",
                 ))
             }
             Some(Dispatch::SecondGeneration) | None => {}

@@ -32,7 +32,7 @@ use super::{
     rdf::{ProjectionError, RecordFindings},
     read_result::head,
     reader::{
-        Authenticity, ClosingFinding, FlagFields, ItemKind, Judgement, LinkState, Opener,
+        Authenticity, ClosingFinding, Dispatch, FlagFields, ItemKind, Judgement, LinkState, Opener,
         PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, ReadInputError, ReadStop,
         UncommittedTail, WireFrame, WireItem, WireRead, WireSegment,
     },
@@ -182,6 +182,12 @@ impl Writer {
     fn bytes(&mut self, value: &[u8]) -> Result<(), ResultError> {
         head(2, count(value.len())?, &mut self.0);
         self.0.extend_from_slice(value);
+        Ok(())
+    }
+
+    fn text(&mut self, value: &str) -> Result<(), ResultError> {
+        head(3, count(value.len())?, &mut self.0);
+        self.0.extend_from_slice(value.as_bytes());
         Ok(())
     }
 
@@ -1941,6 +1947,52 @@ pub fn encode_read_result_with_nested(
     Ok((result, list.0))
 }
 
+/// The `readers_claim` code of a reader of both generations (P9).
+const FIRST_AND_SECOND: u64 = 2;
+
+/// The six fields of a `read_result` before its `file_result`: the claim, the capacity, the
+/// absent `marks` and the key inputs (P7 1.1).
+fn claim_fields(
+    writer: &mut Writer,
+    claim: &Claim,
+    capacity_record: &ResultCapacity,
+    keys: &KeyInputs<'_>,
+) -> Result<(), ResultError> {
+    writer.uint(claim.readers);
+    writer.uint(claim.registry_version);
+    writer.array(claim.profiles.len())?;
+    for &(profile, checks) in &claim.profiles {
+        writer.array(2)?;
+        writer.uint(profile);
+        writer.uint(checks);
+    }
+    capacity(writer, capacity_record, capacity_record.read.access)?;
+    writer.absent(); // marks
+    inputs(writer, keys)
+}
+
+/// The result of this crate's first-generation reader (S1) over `input`, in that reader's own
+/// form (P9-3, P9-4): the deterministic CBOR array `[nquads, diagnostics]`, where `nquads` is the
+/// text of the folded graph in N-Quads and each diagnostic is `[code, detail, frame_index]`, the
+/// index being `null` when the diagnostic names no frame. No rule of the second generation applies.
+fn first_generation_result(input: &[u8]) -> Result<Vec<u8>, ResultError> {
+    let graph = crate::reader::read(input, true, None);
+    let mut writer = Writer::default();
+    writer.array(2)?;
+    writer.text(&crate::nquads::to_nquads(&graph))?;
+    writer.array(graph.diagnostics.len())?;
+    for diagnostic in &graph.diagnostics {
+        writer.array(3)?;
+        writer.text(&diagnostic.code)?;
+        writer.text(&diagnostic.detail)?;
+        match diagnostic.frame_index {
+            Some(index) => writer.uint(count(index)?),
+            None => writer.0.push(0xf6),
+        }
+    }
+    Ok(writer.0)
+}
+
 /// The `read_result` of `read`, with the totals that its encoding kept. `outer` is what the nested
 /// reads of PF-bundle take of an outer read; a nested read, for which it is `None`, makes none and
 /// gives no finding of that profile.
@@ -1957,6 +2009,16 @@ fn encode(
             "a sealing input that is refused, which is no read result",
         ));
     }
+    if claim.readers == FIRST_AND_SECOND && read.dispatch == Some(Dispatch::FirstGeneration) {
+        // P9-3: the file goes to the first-generation reader, whose result is returned unchanged.
+        let mut writer = Writer::default();
+        writer.array(7)?;
+        claim_fields(&mut writer, claim, capacity_record, keys)?;
+        writer.array(2)?;
+        writer.uint(1);
+        writer.bytes(&first_generation_result(read.input)?)?;
+        return Ok((writer.0, forward::Totals::default()));
+    }
     let boundaries = framing::Boundaries::forward(read, &capacity_record.read, claim.readers)?;
     // A file without a segment has no fold and its content digest is `absent` (P7 1.2 and `R1`).
     let file_fold = if read.segments.is_empty() {
@@ -1970,17 +2032,7 @@ fn encode(
     };
     let mut writer = Writer::default();
     writer.array(7)?;
-    writer.uint(claim.readers);
-    writer.uint(claim.registry_version);
-    writer.array(claim.profiles.len())?;
-    for &(profile, checks) in &claim.profiles {
-        writer.array(2)?;
-        writer.uint(profile);
-        writer.uint(checks);
-    }
-    capacity(&mut writer, capacity_record, access)?;
-    writer.absent(); // marks
-    inputs(&mut writer, keys)?;
+    claim_fields(&mut writer, claim, capacity_record, keys)?;
     writer.array(7)?; // file_result, second generation
     writer.uint(2);
     writer.array(read.segments.len())?;
