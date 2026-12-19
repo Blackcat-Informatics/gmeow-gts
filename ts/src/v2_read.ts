@@ -246,11 +246,6 @@ function headerOf(
             : { ...opener.value.header, canonical: undefined };
     const identifier =
         opener.kind === "header" ? opener.identifier : opener.value.identifier;
-    if (header.registryVersion < 1n || header.registryVersion > registry) {
-        throw notImplemented(
-            `a header of registry version ${header.registryVersion}`,
-        );
-    }
     if (identifier === undefined) {
         throw notImplemented(
             'a header whose identifier is unknown (P1 "The header")',
@@ -523,17 +518,19 @@ function labelFolds(
     };
     const ownJudged = own.map(judge);
     const fileJudged = judge(file);
+    const held = (fold: { content: ContentOutcome }): boolean =>
+        fold.content.tag === "folded" && fold.content.fold.held;
     return {
-        own: ownJudged.map((judged) => ({
+        own: ownJudged.map((judged, index) => ({
             digest:
-                judged.source === undefined
+                judged.source === undefined || held(own[index])
                     ? undefined
                     : labelOne(judged.source, STAGE.ownFoldLabelling, budget),
             refusal: judged.refusal,
         })),
         file: {
             digest:
-                fileJudged.source === undefined
+                fileJudged.source === undefined || held(file)
                     ? undefined
                     : labelOne(fileJudged.source, STAGE.foldLabelling, budget),
             refusal: fileJudged.refusal,
@@ -617,6 +614,25 @@ function canonicalProfiles(
         (entry, index) =>
             index === 0 || sorted[index - 1].profile !== entry.profile,
     );
+}
+
+/** The position of the first item that is opaque or a damaged region (P3 2.8). */
+function firstDoubt(segment: WireSegment): number {
+    const at = segment.items.findIndex(
+        (item) =>
+            item.kind === "malformed" ||
+            item.kind === "unknown" ||
+            item.kind === "damaged_region",
+    );
+    return at < 0 ? segment.items.length : at;
+}
+
+/** The position of the last valid commit of a segment. */
+function lastValidOf(segment: WireSegment): number | undefined {
+    const commits = segment.commits;
+    return commits !== undefined && "checks" in commits
+        ? commits.lastValidPosition
+        : undefined;
 }
 
 /** The `read_result` of the file from the results of its segments, once every debit is made. */
@@ -924,6 +940,10 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 reserved: BigInt(declared[ordinal].length),
                 limit: capacity.labelledLines,
             },
+            {
+                doubtAt: firstDoubt(segment),
+                lastCommit: lastValidOf(segment) ?? 0,
+            },
         ),
     );
     // R15 and R18: the labelled set is judged and labelled by the whole read only; the forward read
@@ -967,10 +987,34 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 }
             }
         }
+        const content = contents[ordinal];
+        const applies =
+            content.tag === "folded" ? content.fold.applies : new Map();
         const opaque =
-            header === undefined ? new Map() : classifyOpaque(segment);
+            header === undefined
+                ? new Map()
+                : classifyOpaque(segment, applies, new Set(applies.keys()));
         opaqueSets.push(opaque);
         const placed = new Map<number, StepFinding[]>();
+        for (const finding of content.tag === "folded"
+            ? content.fold.findings
+            : []) {
+            const item = segment.items[finding.position];
+            const list = placed.get(finding.position) ?? [];
+            list.push(
+                found(finding.code, {
+                    reason: finding.reason,
+                    position: BigInt(finding.position),
+                    ...(finding.code === "malformed_value"
+                        ? {
+                              offset: BigInt(item.offset),
+                              length: BigInt(item.end - item.offset),
+                          }
+                        : {}),
+                }),
+            );
+            placed.set(finding.position, list);
+        }
         for (const [position, list] of openings[ordinal]) {
             placed.set(
                 position,

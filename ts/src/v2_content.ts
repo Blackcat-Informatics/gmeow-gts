@@ -30,6 +30,7 @@ import {
 import { RdfCursor, RdfProjectionError, requireRdf } from "./v2_rdf_cursor.js";
 import { notImplemented } from "./v2_scope.js";
 import { decodedOf } from "./v2_result_opaque.js";
+import type { FindingCode, OpaqueReason, Reason } from "./v2_read_result.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
 
 /** The frame types of the content that this module forms (P2 4.2). */
@@ -116,6 +117,27 @@ export interface ContentFold {
     readonly weight: bigint;
     /** The weight of each term of `terms` that a line names (P3 6.5). */
     readonly termWeights: ReadonlyMap<number, bigint>;
+    /** Whether a row that names an unreadable term was held, so that the fold has no content digest (P3 6.1). */
+    readonly held: boolean;
+    /** The findings of the content phase, by the position of the frame that gives them. */
+    readonly findings: readonly ContentFinding[];
+    /** The frames that the content phase leaves opaque, with the reasons that apply to each (P2-30). */
+    readonly applies: ReadonlyMap<number, ReadonlySet<OpaqueReason>>;
+}
+
+/** A finding of the content phase at the frame at `position`. */
+export interface ContentFinding {
+    readonly position: number;
+    readonly code: FindingCode;
+    readonly reason?: Reason;
+}
+
+/** What the content phase needs to know of the segment and of the read (P3 2.8, 3.4). */
+export interface ContentContext {
+    /** The position of the first item that is opaque or a damaged region: later frames are in doubt. */
+    readonly doubtAt: number;
+    /** The position of the last valid commit, 0 when none. */
+    readonly lastCommit: number;
 }
 
 /**
@@ -322,19 +344,30 @@ function readBlock(cursor: RdfCursor, kind: number): Block {
     }
 }
 
-/** The readable terms of a segment, by id, in the order of its `terms` frames (P3 2.1, 4.1). */
+/**
+ * The terms of a segment, by id, in the order of its `terms` frames (P3 2.1, 4.1). A term that is
+ * unreadable, in doubt or reserved by an opaque frame holds an id and no definition.
+ */
 export class Dictionary {
-    readonly definitions: Definition[] = [];
+    readonly definitions: (Definition | undefined)[] = [];
+    /** The `term_kind` of each id, for the position rules (P3 1.2). */
+    readonly kinds: number[] = [];
 
     /** The id that the next `terms` frame expects as its base (P3 2.1). */
     get reserved(): bigint {
         return BigInt(this.definitions.length);
     }
 
-    /** The definition of an id that an earlier `terms` frame reserves (P3 4.1). */
-    defined(id: bigint): Definition {
-        requireRdf(id < this.reserved, "forward_reference");
-        return this.definitions[Number(id)];
+    /** Adds one term of `kind`, with its definition when it is readable. */
+    push(kind: number, definition: Definition | undefined): void {
+        this.kinds.push(kind);
+        this.definitions.push(definition);
+    }
+
+    /** Drops every id from `length` on. */
+    truncate(length: number): void {
+        this.definitions.length = length;
+        this.kinds.length = length;
     }
 }
 
@@ -349,12 +382,52 @@ class Fold {
     private readonly labels = new Map<number, number>();
     private rows: bigint;
 
+    /** Whether the rows of the frame in hand are in doubt, and the first id they may name. */
+    inDoubt = false;
+    cutoff = 0n;
+    /** The findings of the rows of the frame in hand, and whether the fold holds a row. */
+    problems = new Set<FindingCode>();
+    held = false;
+
     constructor(
         private readonly dictionary: Dictionary,
         private readonly ordinal: number,
         private readonly ledger: LineLedger,
     ) {
         this.rows = ledger.reserved;
+    }
+
+    /**
+     * The ids of the slots of a row, or `undefined` when the row is dropped or held (P3 3.4, 2.8):
+     * an id that no frame reserves is a forward reference; an id that is in doubt, unreadable or
+     * hidden holds the row; an id of a kind that its position forbids drops it.
+     */
+    resolve(
+        slots: readonly (readonly [bigint, readonly number[]])[],
+    ): bigint[] | undefined {
+        if (slots.some(([id]) => id >= this.dictionary.reserved)) {
+            this.problems.add("forward_reference");
+            return undefined;
+        }
+        for (const [id] of slots) {
+            if (
+                this.inDoubt ||
+                this.dictionary.definitions[Number(id)] === undefined ||
+                id < this.cutoff
+            ) {
+                this.problems.add("opaque_term");
+                this.held = true;
+                return undefined;
+            }
+        }
+        for (const [id, valid] of slots) {
+            const kind = this.dictionary.kinds[Number(id)];
+            if (valid.length > 0 && !valid.includes(kind)) {
+                this.problems.add("position_constraint");
+                return undefined;
+            }
+        }
+        return slots.map(([id]) => id);
     }
 
     /**
@@ -375,16 +448,13 @@ class Fold {
         return this.rows;
     }
 
-    /** The definition of a term id that an earlier `terms` frame reserves (P3 4.1). */
-    definitionOf(id: bigint): Definition {
-        return this.dictionary.defined(id);
-    }
-
     /** The labelled term of an id, interned on its first use (P3 6.1). */
     term(id: bigint): number {
         const known = this.labels.get(Number(id));
         if (known !== undefined) return known;
-        const definition = this.dictionary.defined(id);
+        const definition = this.dictionary.definitions[
+            Number(id)
+        ] as Definition;
         const label = this.terms.add(labelledTerm(definition, this.ordinal));
         this.labels.set(Number(id), label);
         this.weights.set(label, weightOf(definition));
@@ -446,9 +516,10 @@ function decodeTerms(
     frame: WireFrame,
     dictionary: Dictionary,
     formed: FormedLedger,
+    terms: { readonly inDoubt: boolean; readonly problems: Set<FindingCode> },
 ): void {
     const { content, payload } = contentOf(frame);
-    decodeTermsRecord(content, payload, dictionary, formed);
+    decodeTermsRecord(content, payload, dictionary, formed, terms);
 }
 
 /**
@@ -461,6 +532,13 @@ export function decodeTermsRecord(
     payload: Uint8Array,
     dictionary: Dictionary,
     formed: FormedLedger,
+    terms: {
+        readonly inDoubt: boolean;
+        readonly problems: Set<FindingCode>;
+    } = {
+        inDoubt: false,
+        problems: new Set(),
+    },
 ): void {
     const record = strict("a terms content record (P3 2.1)", () => {
         const cursor = new RdfCursor(content);
@@ -559,7 +637,10 @@ export function decodeTermsRecord(
                 "inconsistent_counts",
             );
             for (const label of block.labels) {
-                dictionary.definitions.push({ kind: "blank", label });
+                dictionary.push(
+                    KIND_BLANK,
+                    terms.inDoubt ? undefined : { kind: "blank", label },
+                );
             }
             continue;
         }
@@ -576,11 +657,17 @@ export function decodeTermsRecord(
         );
         if (block.kind === KIND_IRI) {
             for (const text of texts) {
-                requireRdf(isUtf8(text), "ill_formed_term");
-                dictionary.definitions.push({
-                    kind: "iri",
-                    text: fromUint8(text),
-                });
+                if (!isUtf8(text)) {
+                    terms.problems.add("ill_formed_term");
+                    dictionary.push(KIND_IRI, undefined);
+                    continue;
+                }
+                dictionary.push(
+                    KIND_IRI,
+                    terms.inDoubt
+                        ? undefined
+                        : { kind: "iri", text: fromUint8(text) },
+                );
             }
             continue;
         }
@@ -594,25 +681,34 @@ export function decodeTermsRecord(
         let datatypeAt = 0;
         let languageAt = 0;
         texts.forEach((text, index) => {
-            requireRdf(isUtf8(text), "ill_formed_term");
             const own = dictionary.reserved;
-            const lexical = fromUint8(text);
+            const wellFormed = isUtf8(text);
+            if (!wellFormed) terms.problems.add("ill_formed_term");
+            const lexical = wellFormed ? fromUint8(text) : undefined;
             if (block.forms[index] === FORM_TYPED) {
                 const datatypeId = block.datatypes[datatypeAt++];
-                requireRdf(datatypeId < own, "forward_reference");
-                const datatype = dictionary.defined(datatypeId);
-                if (datatype.kind !== "iri") {
-                    throw notImplemented(
-                        "a datatype that is not an iri (P3 2.5, position_constraint)",
-                    );
+                let definition: Definition | undefined;
+                if (wellFormed) {
+                    if (datatypeId >= own) {
+                        terms.problems.add("forward_reference");
+                    } else {
+                        const kind = dictionary.kinds[Number(datatypeId)];
+                        const datatype =
+                            dictionary.definitions[Number(datatypeId)];
+                        if (kind !== KIND_IRI) {
+                            terms.problems.add("position_constraint");
+                        } else if (datatype?.kind === "iri" && !terms.inDoubt) {
+                            definition = {
+                                kind: "literal",
+                                lexical: lexical as Bytes,
+                                datatype: datatype.text,
+                                language: null,
+                                direction: null,
+                            };
+                        }
+                    }
                 }
-                dictionary.definitions.push({
-                    kind: "literal",
-                    lexical,
-                    datatype: datatype.text,
-                    language: null,
-                    direction: null,
-                });
+                dictionary.push(KIND_LITERAL, definition);
                 return;
             }
             const language = languageOf(block.languageIndexes[languageAt++]);
@@ -623,14 +719,21 @@ export function decodeTermsRecord(
                     : form === FORM_LANGUAGE_LTR
                       ? "ltr"
                       : "rtl";
-            dictionary.definitions.push({
-                kind: "literal",
-                lexical,
-                datatype:
-                    direction === null ? RDF_LANG_STRING : RDF_DIR_LANG_STRING,
-                language,
-                direction,
-            });
+            dictionary.push(
+                KIND_LITERAL,
+                wellFormed && !terms.inDoubt
+                    ? {
+                          kind: "literal",
+                          lexical: lexical as Bytes,
+                          datatype:
+                              direction === null
+                                  ? RDF_LANG_STRING
+                                  : RDF_DIR_LANG_STRING,
+                          language,
+                          direction,
+                      }
+                    : undefined,
+            );
         });
     }
     requireRdf(used === parsed.languages.length, "not_deterministic");
@@ -739,14 +842,6 @@ function graphKey(graph: bigint | null): string {
     return graph === null ? "default" : `named:${graph}`;
 }
 
-/** The labelled graph of a row, or `null` for the default graph, which the position rule checks. */
-function graphLabelOf(fold: Fold, graph: bigint | null): number | null {
-    if (graph === null) return null;
-    const kind = fold.definitionOf(graph).kind;
-    requireRdf(kind === "iri" || kind === "blank", "position_constraint");
-    return fold.term(graph);
-}
-
 /**
  * Judges one `quads` frame, and adds its quad lines to the fold (P3 3, 4.2, 5.1). A row whose id is
  * not defined, or whose position fails P3 1.2, refuses the frame; equal rows are one line.
@@ -776,25 +871,18 @@ function decodeQuads(frame: WireFrame, fold: Fold): void {
     const graphs = graphOfEachRow(columns.graphs, rowCount);
     const predicates = valueOfEachRow(columns.predicates, rowCount);
     for (let index = 0; index < Number(rowCount); index++) {
-        const subject = columns.subjects[index];
-        const predicate = predicates[index];
-        const object = columns.objects[index];
-        const subjectKind = fold.definitionOf(subject).kind;
-        requireRdf(
-            subjectKind === "iri" || subjectKind === "blank",
-            "position_constraint",
-        );
-        requireRdf(
-            fold.definitionOf(predicate).kind === "iri",
-            "position_constraint",
-        );
-        fold.definitionOf(object);
-        const graphLabel = graphLabelOf(fold, graphs[index]);
-        const terms = [
-            fold.term(subject),
-            fold.term(predicate),
-            fold.term(object),
-        ];
+        const graph = graphs[index];
+        const ids = fold.resolve([
+            [columns.subjects[index], [KIND_IRI, KIND_BLANK]],
+            [predicates[index], [KIND_IRI]],
+            [columns.objects[index], []],
+            ...(graph === null
+                ? []
+                : [[graph, [KIND_IRI, KIND_BLANK]] as const]),
+        ]);
+        if (ids === undefined) continue;
+        const terms = ids.slice(0, 3).map((id) => fold.term(id));
+        const graphLabel = graph === null ? null : fold.term(graph);
         fold.add(`q|${terms.join(",")}|${graphLabel ?? "-"}`, {
             kind: LINE_QUAD,
             terms,
@@ -830,34 +918,32 @@ function decodeAnnotations(frame: WireFrame, fold: Fold): void {
         requireRdf(BigInt(column.length) === rowCount, "inconsistent_counts");
     }
     const graphs = graphOfEachRow(columns.graphs, rowCount);
-    const seen = new Set<string>();
+    const identities = new Set<string>();
     for (let index = 0; index < Number(rowCount); index++) {
-        const count = columns.counts[index];
-        requireRdf(count > 0n, "out_of_range");
-        const reifierKind = fold.definitionOf(columns.reifiers[index]).kind;
-        requireRdf(
-            reifierKind === "iri" || reifierKind === "blank",
-            "position_constraint",
-        );
-        requireRdf(
-            fold.definitionOf(columns.predicates[index]).kind === "iri",
-            "position_constraint",
-        );
-        fold.definitionOf(columns.objects[index]);
-        const graphLabel = graphLabelOf(fold, graphs[index]);
-        const terms = [
-            fold.term(columns.reifiers[index]),
-            fold.term(columns.predicates[index]),
-            fold.term(columns.objects[index]),
-        ];
-        const identity = `a|${terms.join(",")}|${graphLabel ?? "-"}`;
-        requireRdf(!seen.has(identity), "unordered_or_repeated");
-        seen.add(identity);
-        fold.addCounted(identity, {
+        requireRdf(columns.counts[index] > 0n, "out_of_range");
+        const graph = graphs[index];
+        const key = `${columns.reifiers[index]},${columns.predicates[index]},${columns.objects[index]}|${graph ?? "-"}`;
+        requireRdf(!identities.has(key), "unordered_or_repeated");
+        identities.add(key);
+    }
+    for (let index = 0; index < Number(rowCount); index++) {
+        const graph = graphs[index];
+        const ids = fold.resolve([
+            [columns.reifiers[index], [KIND_IRI, KIND_BLANK]],
+            [columns.predicates[index], [KIND_IRI]],
+            [columns.objects[index], []],
+            ...(graph === null
+                ? []
+                : [[graph, [KIND_IRI, KIND_BLANK]] as const]),
+        ]);
+        if (ids === undefined) continue;
+        const terms = ids.slice(0, 3).map((id) => fold.term(id));
+        const graphLabel = graph === null ? null : fold.term(graph);
+        fold.addCounted(`a|${terms.join(",")}|${graphLabel ?? "-"}`, {
             kind: LINE_ANNOTATION,
             terms,
             graph: graphLabel,
-            count,
+            count: columns.counts[index],
         });
     }
 }
@@ -885,11 +971,8 @@ function decodeEmptyGraphs(frame: WireFrame, fold: Fold): void {
     });
     requireRdf(BigInt(graphs.length) === rowCount, "inconsistent_counts");
     for (const graph of graphs) {
-        requireRdf(
-            fold.definitionOf(graph).kind === "iri" ||
-                fold.definitionOf(graph).kind === "blank",
-            "position_constraint",
-        );
+        const ids = fold.resolve([[graph, [KIND_IRI, KIND_BLANK]]]);
+        if (ids === undefined) continue;
         const label = fold.term(graph);
         fold.add(`e|${label}`, { kind: LINE_EMPTY_GRAPH, terms: [label] });
     }
@@ -911,11 +994,22 @@ export function foldContent(
     ordinal: number,
     formed: FormedLedger,
     ledger: LineLedger,
+    context: ContentContext,
 ): ContentOutcome {
     const dictionary = new Dictionary();
     const fold = new Fold(dictionary, ordinal, ledger);
+    const findings: ContentFinding[] = [];
+    const applies = new Map<number, Set<OpaqueReason>>();
     try {
-        judgeFrames(segment, fold, dictionary, formed);
+        judgeFrames(
+            segment,
+            fold,
+            dictionary,
+            formed,
+            context,
+            findings,
+            applies,
+        );
     } catch (error) {
         if (error instanceof SizeRefused) {
             return { tag: "size_refused", size: error.size };
@@ -937,6 +1031,9 @@ export function foldContent(
                 0n,
             ),
             termWeights: fold.termWeights,
+            held: fold.held,
+            findings,
+            applies,
         },
     };
 }
@@ -1007,6 +1104,9 @@ export function unionFolds(folds: readonly ContentFold[]): ContentFold {
             0n,
         ),
         termWeights: weights,
+        held: folds.some((own) => own.held),
+        findings: [],
+        applies: new Map(),
     };
 }
 
@@ -1031,32 +1131,111 @@ function judgeFrames(
     fold: Fold,
     dictionary: Dictionary,
     formed: FormedLedger,
+    context: ContentContext,
+    findings: ContentFinding[],
+    applies: Map<number, Set<OpaqueReason>>,
 ): void {
+    let hiddenBefore = 0n;
     for (const frame of segment.frames) {
         const type = frame.frameType;
-        // A frame without its content is opaque and adds nothing to the fold (P7 1.3).
-        if (decodedOf(frame) === undefined) continue;
-        if (type === TERMS_FRAME) {
-            strict(`the terms frame at position ${frame.position} (P3 2)`, () =>
-                decodeTerms(frame, dictionary, formed),
-            );
-            continue;
+        const previousCutoff = hiddenBefore;
+        // A broken ordinary link hides the ids that came before it from the frames after it (P3 2.8).
+        if (frame.link.state === "broken" && !frame.transparent) {
+            hiddenBefore = dictionary.reserved;
         }
         if (
+            type !== TERMS_FRAME &&
             type !== QUADS_FRAME &&
             type !== ANNOTATIONS_FRAME &&
             type !== EMPTY_GRAPHS_FRAME
         ) {
             continue;
         }
-        const decode =
-            type === QUADS_FRAME
-                ? decodeQuads
-                : type === ANNOTATIONS_FRAME
-                  ? decodeAnnotations
-                  : decodeEmptyGraphs;
-        strict(`the row frame at position ${frame.position} (P3 3 to 5)`, () =>
-            decode(frame, fold),
-        );
+        const decoded = decodedOf(frame);
+        const inDoubt = frame.position >= context.doubtAt;
+        const problems = new Set<FindingCode>();
+        const malformed = (error: RdfProjectionError): void => {
+            findings.push({
+                position: frame.position,
+                code: "malformed_value",
+                reason: error.message as Reason,
+            });
+            applies.set(frame.position, new Set(["malformed"]));
+        };
+        if (type === TERMS_FRAME) {
+            const start = dictionary.definitions.length;
+            if (decoded !== undefined && "frame" in frame.envelope) {
+                try {
+                    decodeTerms(frame, dictionary, formed, {
+                        inDoubt,
+                        problems,
+                    });
+                } catch (error) {
+                    if (!(error instanceof RdfProjectionError)) throw error;
+                    dictionary.truncate(start);
+                    malformed(error);
+                    reserveRuns(frame, dictionary);
+                }
+            } else {
+                reserveRuns(frame, dictionary);
+            }
+        } else if (decoded !== undefined) {
+            fold.inDoubt = inDoubt;
+            fold.cutoff =
+                frame.position >= context.lastCommit ? previousCutoff : 0n;
+            fold.problems = problems;
+            const decode =
+                type === QUADS_FRAME
+                    ? decodeQuads
+                    : type === ANNOTATIONS_FRAME
+                      ? decodeAnnotations
+                      : decodeEmptyGraphs;
+            try {
+                decode(frame, fold);
+            } catch (error) {
+                if (!(error instanceof RdfProjectionError)) throw error;
+                malformed(error);
+            }
+        }
+        for (const code of problems) {
+            findings.push({ position: frame.position, code });
+        }
+    }
+}
+
+/**
+ * Reserves the ids that the runs of the content record of a `terms` frame name, for a frame that is
+ * opaque or malformed: its terms are unknown but the ids of the frames after it are not moved.
+ */
+function reserveRuns(frame: WireFrame, dictionary: Dictionary): void {
+    if (!("frame" in frame.envelope)) return;
+    try {
+        const cursor = new RdfCursor(frame.envelope.frame.content);
+        const size = cursor.array();
+        if (size < 2n) return;
+        cursor.uint();
+        const runs = cursor.list(() => {
+            cursor.record(2);
+            const kind = cursor.uint();
+            const count = cursor.positive();
+            return { kind, count };
+        });
+        if (runs.length === 0) return;
+        let total = 0n;
+        runs.forEach((run, index) => {
+            requireRdf(
+                index === 0 || run.kind !== runs[index - 1].kind,
+                "not_deterministic",
+            );
+            total += run.count;
+        });
+        requireRdf(dictionary.reserved + total <= 1n << 64n, "out_of_range");
+        for (const run of runs) {
+            for (let index = 0n; index < run.count; index++) {
+                dictionary.push(Number(run.kind), undefined);
+            }
+        }
+    } catch (error) {
+        if (!(error instanceof RdfProjectionError)) throw error;
     }
 }
