@@ -12,6 +12,8 @@ from typing import Literal, cast
 
 from ._content import ContentError, UnknownContentCode, judged
 from ._decode import WireError, _Decoder
+from ._dist_profile import DIST_PROFILE
+from ._dist_profile import violations as dist_violations
 from ._files_profile import FILES_PROFILE
 from ._files_profile import violations as files_violations
 from ._fold_record_lines import record_bodies
@@ -2850,6 +2852,20 @@ def _fold_file(
                         difference.check,
                     )
                 )
+        dist_checks = admitted.checks_run(DIST_PROFILE)
+        if dist_checks and opener.header.profile == DIST_PROFILE:
+            findings.extend(
+                ContentFinding(
+                    ordinal,
+                    position,
+                    "profile_violation",
+                    count=count,
+                    subject=(4, DIST_PROFILE, check_number),
+                )
+                for check_number, position, count in dist_violations(
+                    segment, canonical_reports[ordinal], len(wire.segments), dist_checks
+                )
+            )
 
     def close_file() -> ReadCoverage | None:
         if not forward:

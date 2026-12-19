@@ -10,6 +10,7 @@ elements are what the caller of the read declares, held by `ReadDeclaration`.
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from ._dist_profile import DIST_CHECKS, DIST_PROFILE
 from ._files_profile import FILES_CHECKS, FILES_PROFILE
 from ._rollset_profile import ROLLSET_CHECKS, ROLLSET_PROFILE
 from ._stream_profile import STREAM_PROFILE
@@ -36,6 +37,7 @@ _REGISTRY_VERSIONS = (1, 2, 3)
 
 # The profiles this engine implements, with the numbers of checks it runs for each.
 _IMPLEMENTED_PROFILES = {
+    DIST_PROFILE: tuple(range(1, DIST_CHECKS + 1)),
     STREAM_PROFILE: (1, 2),
     FILES_PROFILE: tuple(range(1, FILES_CHECKS + 1)),
     ROLLSET_PROFILE: tuple(range(1, ROLLSET_CHECKS + 1)),
