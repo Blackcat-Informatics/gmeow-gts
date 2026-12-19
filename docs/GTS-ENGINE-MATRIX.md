@@ -217,19 +217,19 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | r | PF-files | 4 | 4 | 0 | none |
 | r | PF-rollset | 10 | 10 | 0 | none |
 | r | PF-stream | 4 | 4 | 0 | none |
-| julia | P1 | 1461 | not measured | not measured | not measured |
-| julia | P2 | 28 | not measured | not measured | not measured |
-| julia | P3 | 461 | not measured | not measured | not measured |
-| julia | P4 | 84 | not measured | not measured | not measured |
-| julia | P5 | 105 | not measured | not measured | not measured |
-| julia | P6 | 3 | not measured | not measured | not measured |
-| julia | P7 | 98 | not measured | not measured | not measured |
-| julia | P8 | 21 | not measured | not measured | not measured |
-| julia | P9 | 4 | not measured | not measured | not measured |
-| julia | PF-bundle | 4 | not measured | not measured | not measured |
-| julia | PF-container | 5 | not measured | not measured | not measured |
-| julia | PF-dist | 14 | not measured | not measured | not measured |
-| julia | PF-evidence | 2 | not measured | not measured | not measured |
-| julia | PF-files | 4 | not measured | not measured | not measured |
-| julia | PF-rollset | 10 | not measured | not measured | not measured |
-| julia | PF-stream | 4 | not measured | not measured | not measured |
+| julia | P1 | 1461 | 1458 | 3 | read_result 3 |
+| julia | P2 | 28 | 27 | 1 | read_result 1 |
+| julia | P3 | 461 | 461 | 0 | none |
+| julia | P4 | 84 | 84 | 0 | none |
+| julia | P5 | 105 | 105 | 0 | none |
+| julia | P6 | 3 | 3 | 0 | none |
+| julia | P7 | 98 | 98 | 0 | none |
+| julia | P8 | 21 | 21 | 0 | none |
+| julia | P9 | 4 | 2 | 2 | malformed: invalid first_generation_result 2 |
+| julia | PF-bundle | 4 | 4 | 0 | none |
+| julia | PF-container | 5 | 5 | 0 | none |
+| julia | PF-dist | 14 | 14 | 0 | none |
+| julia | PF-evidence | 2 | 2 | 0 | none |
+| julia | PF-files | 4 | 4 | 0 | none |
+| julia | PF-rollset | 10 | 10 | 0 | none |
+| julia | PF-stream | 4 | 4 | 0 | none |
