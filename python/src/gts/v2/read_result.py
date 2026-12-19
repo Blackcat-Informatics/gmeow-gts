@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from ._bundle_profile import BUNDLE_CHECKS, BUNDLE_PROFILE
+from ._container_profile import CONTAINER_CHECKS, CONTAINER_PROFILE
 from ._dist_profile import DIST_CHECKS, DIST_PROFILE
 from ._evidence_profile import EVIDENCE_CHECKS, EVIDENCE_PROFILE
 from ._files_profile import FILES_CHECKS, FILES_PROFILE
@@ -47,6 +48,7 @@ _IMPLEMENTED_PROFILES = {
     STREAM_PROFILE: (1, 2),
     FILES_PROFILE: tuple(range(1, FILES_CHECKS + 1)),
     ROLLSET_PROFILE: tuple(range(1, ROLLSET_CHECKS + 1)),
+    CONTAINER_PROFILE: tuple(range(1, CONTAINER_CHECKS + 1)),
 }
 
 # `limits` has eight `uint` (P7 1.1): the fields of `capacity` except
