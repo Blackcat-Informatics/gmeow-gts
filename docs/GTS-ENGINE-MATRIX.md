@@ -3,28 +3,28 @@
 
 # GTS v2 engine matrix
 
-Measured state of each engine against the v2 suite parts, restricted to the 2308 records of a selection whose sorted job IDs have SHA-256 digest `396899ba1a5b5cee2a185c278ab1066ccace69a7a73eaf2704c78ddc6b374eac`. Unmatched records are the mismatched records plus the records with no observation (not run). A cell reads `not measured` when no observations were supplied for that engine. This table records measured state and does not state that the suite is accepted. Worked fixtures appear only in the CSV report.
+Measured state of each engine against the v2 suite parts, restricted to the 2308 records of a selection whose sorted job IDs have SHA-256 digest `396899ba1a5b5cee2a185c278ab1066ccace69a7a73eaf2704c78ddc6b374eac`. Unmatched records are the mismatched records plus the records with no observation (not run). A cell reads `not measured` when no observations were supplied for that engine. This table records measured state and does not state that the suite is accepted. Worked fixtures appear only in the CSV report. The `rust` row measures the core through the C ABI, not the Rust crate's own public API, which has no whole-corpus run.
 
 Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13`. Fixture pin `289be234c418166f627c75d10f9e1f2c57e3909e313784d748f282bada001205`.
 
 | Engine | Suite | Selected | Matched | Unmatched | Unmatched by cause |
 | --- | --- | ---: | ---: | ---: | --- |
-| rust | P1 | 1461 | not measured | not measured | not measured |
-| rust | P2 | 28 | not measured | not measured | not measured |
-| rust | P3 | 461 | not measured | not measured | not measured |
-| rust | P4 | 84 | not measured | not measured | not measured |
-| rust | P5 | 105 | not measured | not measured | not measured |
-| rust | P6 | 3 | not measured | not measured | not measured |
-| rust | P7 | 98 | not measured | not measured | not measured |
-| rust | P8 | 21 | not measured | not measured | not measured |
-| rust | P9 | 4 | not measured | not measured | not measured |
-| rust | PF-bundle | 4 | not measured | not measured | not measured |
-| rust | PF-container | 5 | not measured | not measured | not measured |
-| rust | PF-dist | 14 | not measured | not measured | not measured |
-| rust | PF-evidence | 2 | not measured | not measured | not measured |
-| rust | PF-files | 4 | not measured | not measured | not measured |
-| rust | PF-rollset | 10 | not measured | not measured | not measured |
-| rust | PF-stream | 4 | not measured | not measured | not measured |
+| rust (core through the C ABI) | P1 | 1461 | 1458 | 3 | read_result 3 |
+| rust (core through the C ABI) | P2 | 28 | 27 | 1 | read_result 1 |
+| rust (core through the C ABI) | P3 | 461 | 461 | 0 | none |
+| rust (core through the C ABI) | P4 | 84 | 84 | 0 | none |
+| rust (core through the C ABI) | P5 | 105 | 105 | 0 | none |
+| rust (core through the C ABI) | P6 | 3 | 3 | 0 | none |
+| rust (core through the C ABI) | P7 | 98 | 98 | 0 | none |
+| rust (core through the C ABI) | P8 | 21 | 21 | 0 | none |
+| rust (core through the C ABI) | P9 | 4 | 2 | 2 | malformed: invalid first_generation_result 2 |
+| rust (core through the C ABI) | PF-bundle | 4 | 4 | 0 | none |
+| rust (core through the C ABI) | PF-container | 5 | 5 | 0 | none |
+| rust (core through the C ABI) | PF-dist | 14 | 14 | 0 | none |
+| rust (core through the C ABI) | PF-evidence | 2 | 2 | 0 | none |
+| rust (core through the C ABI) | PF-files | 4 | 4 | 0 | none |
+| rust (core through the C ABI) | PF-rollset | 10 | 10 | 0 | none |
+| rust (core through the C ABI) | PF-stream | 4 | 4 | 0 | none |
 | python | P1 | 1461 | 1458 | 3 | read_result 3 |
 | python | P2 | 28 | 27 | 1 | read_result 1 |
 | python | P3 | 461 | 461 | 0 | none |

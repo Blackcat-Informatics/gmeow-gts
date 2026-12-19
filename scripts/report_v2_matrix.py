@@ -187,6 +187,10 @@ def read_results(directory, languages, jobs, universe, fixtures, pin):
     return results, causes
 
 
+# Row labels for engines whose observations measure less than the engine's own API.
+ROW_LABELS = {"rust": "rust (core through the C ABI)"}
+
+
 def write_markdown(stream, languages, jobs, results, causes, revision, pin, selection):
     """Write one row per engine and suite part. Measured state only; no acceptance claim."""
     parts = sorted({key.split("/")[0] for key in jobs})
@@ -209,7 +213,8 @@ def write_markdown(stream, languages, jobs, results, causes, revision, pin, sele
         "observation (not run). A cell reads `not measured` when no observations "
         "were supplied for that engine. This table records measured state and does "
         "not state that the suite is accepted. Worked fixtures appear only in the "
-        "CSV report.",
+        "CSV report. The `rust` row measures the core through the C ABI, not the Rust "
+        "crate's own public API, which has no whole-corpus run.",
         file=stream,
     )
     print(file=stream)
@@ -221,12 +226,13 @@ def write_markdown(stream, languages, jobs, results, causes, revision, pin, sele
     )
     print("| --- | --- | ---: | ---: | ---: | --- |", file=stream)
     for name in languages:
+        label = ROW_LABELS.get(name, name)
         for part in parts:
             keys = [key for key in jobs if key.split("/")[0] == part]
             total = len(keys)
             if name not in results:
                 print(
-                    f"| {name} | {part} | {total} | not measured | not measured | not measured |",
+                    f"| {label} | {part} | {total} | not measured | not measured | not measured |",
                     file=stream,
                 )
                 continue
@@ -246,7 +252,7 @@ def write_markdown(stream, languages, jobs, results, causes, revision, pin, sele
                 or "none"
             )
             print(
-                f"| {name} | {part} | {total} | {matched} | {total - matched} | {detail} |",
+                f"| {label} | {part} | {total} | {matched} | {total - matched} | {detail} |",
                 file=stream,
             )
 
