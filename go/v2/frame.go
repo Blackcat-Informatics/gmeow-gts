@@ -73,6 +73,8 @@ type Frame struct {
 	signed bool
 	// records are retained until the wire walk settles the frames to verify.
 	records []SignatureRecord
+	// parityFindings are the findings of a parity frame that a forward read judged at its arrival.
+	parityFindings []stepFinding
 	// storedPlain is true when the storage field is well formed and stored_plain.
 	storedPlain bool
 	// Malformed is the first envelope field violation or codec constraint.

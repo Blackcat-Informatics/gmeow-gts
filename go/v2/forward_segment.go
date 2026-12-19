@@ -46,8 +46,15 @@ type forwardEvent struct {
 	note           *stepFinding
 	fileNote       bool
 	replaceClosing bool
-	opened         *SegmentResult
-	frame          *forwardFrameDelta
+	// tail replaces the unprotected_tail finding of the current segment by note, or removes it.
+	tail bool
+	// profile is a profile finding at its position; restate replaces an earlier finding
+	// of the same check there.
+	profile *Finding
+	restate bool
+	onFrame bool
+	opened  *SegmentResult
+	frame   *forwardFrameDelta
 }
 
 func newForwardSegmentReader(ctx context.Context, capacity ReadCapacity, in ReadInputs) (*forwardSegmentReader, error) {
@@ -115,6 +122,16 @@ func (r *forwardResults) receive(batch forwardBatch) {
 			r.result.File.LeftOut++
 			if event.end != 0 {
 				r.result.File.End = event.end
+			}
+		case event.profile != nil:
+			r.placeProfile(profileNote{*event.profile, event.restate, event.onFrame})
+		case event.tail:
+			if len(r.result.File.Segments) > 0 {
+				s := &r.result.File.Segments[len(r.result.File.Segments)-1]
+				s.Findings = slices.DeleteFunc(slices.Clone(s.Findings), func(f Finding) bool { return f.Code == FindingUnprotectedTail })
+				if event.note != nil {
+					s.Findings = addSegmentFinding(s.Findings, *event.note)
+				}
 			}
 		case event.closeAt != nil && len(r.result.File.Segments) > 0:
 			s := &r.result.File.Segments[len(r.result.File.Segments)-1]

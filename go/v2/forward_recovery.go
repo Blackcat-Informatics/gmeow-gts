@@ -186,7 +186,9 @@ func (r *ForwardReader) captureWitness(run *forwardRecovery, part []byte) {
 	a, b := r.segment.links.predecessors()
 	registry := r.segmentRegistry()
 	for len(part) > 0 {
+		itemStart := run.witnessCapture.input.start
 		n, o, reason := run.witnessCapture.next(part, registry, a, b)
+		r.parity.feed(itemStart, part[:n])
 		if reason != "" {
 			return
 		}
@@ -428,6 +430,7 @@ func (r *ForwardReader) projectRun(eof, failed bool) (*forwardBatch, forwardEndp
 	if err := view.segment.endKeys(&batch); err != nil {
 		return nil, forwardEndpoint{}, err
 	}
+	view.parity.tailEvent(&batch)
 	batch.at = view.wire.input.start
 	return &batch, view.endpoint(), nil
 }

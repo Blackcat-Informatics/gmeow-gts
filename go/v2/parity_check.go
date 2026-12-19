@@ -137,12 +137,14 @@ func parityShardDigest(shard []byte) []byte {
 	return hash.Sum(nil)[:16]
 }
 
-// parityItemParts returns the content and the stored payload of the frame item.
-func parityItemParts(data []byte, item Item) (content, payload []byte, payloadEnd int, ok bool) {
-	if item.End-item.Offset < 3 {
+// parityItemParts returns the content and the stored payload of the frame item from raw,
+// the bytes of the item from its first octet. raw may be a prefix of the item: a payload
+// cut short by it is returned as far as raw holds it.
+func parityItemParts(raw []byte, item Item) (content, payload []byte, payloadEnd int, ok bool) {
+	if item.End-item.Offset < 3 || len(raw) < 3 {
 		return nil, nil, 0, false
 	}
-	v := itemValues{remaining: data[item.Offset+2 : item.End]}
+	v := itemValues{remaining: raw[2:]}
 	defer func() {
 		if recover() != nil {
 			content, payload, payloadEnd, ok = nil, nil, 0, false
@@ -160,7 +162,7 @@ func parityItemParts(data []byte, item Item) (content, payload []byte, payloadEn
 		return content, nil, 0, false
 	}
 	end := min(len(v.remaining), h.end+int(h.value))
-	payloadEnd = item.End - (len(v.remaining) - end)
+	payloadEnd = item.Offset + 2 + len(raw[2:]) - (len(v.remaining) - end)
 	return content, v.remaining[h.end:end], payloadEnd, true
 }
 
@@ -210,7 +212,6 @@ func parityPayloadFinding(frame *Frame, item Item, position int) stepFinding {
 
 // parityJudge tracks the spans earlier parity frames of a segment claimed.
 type parityJudge struct {
-	data     []byte
 	root     *Digest
 	registry uint64
 	starts   map[uint64]bool
@@ -219,13 +220,14 @@ type parityJudge struct {
 
 // judge decides whether a known parity frame supplies a usable table. It returns the
 // span, or a finding, or neither for a frame of a geometry this reader does not judge.
-func (j *parityJudge) judge(frame *Frame, item Item, position int, predecessor Digest) (span *paritySpan, finding *stepFinding) {
+// raw holds the bytes of the item from its first octet, or a prefix of them.
+func (j *parityJudge) judge(frame *Frame, item Item, raw []byte, position int, predecessor Digest) (span *paritySpan, finding *stepFinding) {
 	damaged := parityFinding(FindingParityDamaged, 0, position, nil)
 	if frame.Link == Broken {
 		return nil, &damaged
 	}
 	valid := envelopeHolds(frame)
-	content, payload, payloadEnd, parts := parityItemParts(j.data, item)
+	content, payload, payloadEnd, parts := parityItemParts(raw, item)
 	if !parts {
 		return nil, &damaged
 	}
@@ -284,20 +286,33 @@ func (s *parityStream) covered(first, end int) []byte {
 // shardFindings compares the covered bytes with the digests of the table.
 func (s *parityStream) shardFindings(covered []byte, span *paritySpan, position int, findings *[]stepFinding) shardFailures {
 	size := span.layout.shardLength
-	failures := shardFailures{map[int]bool{}, map[int]bool{}, map[int]bool{}}
-	for index, digest := range span.dataDigests {
+	actual := make([][]byte, len(span.dataDigests))
+	for index := range actual {
 		offset := index * size
 		shard := make([]byte, size)
 		if offset < len(covered) {
 			copy(shard, covered[offset:min(offset+size, len(covered))])
 		}
-		if bytes.Equal(parityShardDigest(shard), digest) {
+		actual[index] = parityShardDigest(shard)
+	}
+	return compareShards(actual, span, s.failedStarts, s.failedEnd, position, findings)
+}
+
+// compareShards compares the digests of the covered data shards and of the parity shards
+// with the table of the span, and gives the findings of P5 "Checking a parity frame",
+// stage 3. A mismatched data shard is explained when an item that does not pass, one of
+// the sorted ranges failedStarts to failedEnd of the stream, overlaps it.
+func compareShards(actual [][]byte, span *paritySpan, failedStarts, failedEnd []int, position int, findings *[]stepFinding) shardFailures {
+	size := span.layout.shardLength
+	failures := shardFailures{map[int]bool{}, map[int]bool{}, map[int]bool{}}
+	for index, digest := range span.dataDigests {
+		if bytes.Equal(actual[index], digest) {
 			continue
 		}
 		failures.data[index] = true
-		start := span.first + offset
-		at := sort.SearchInts(s.failedEnd, start+1)
-		if at == len(s.failedStarts) || s.failedStarts[at] >= start+size {
+		start := span.first + index*size
+		at := sort.SearchInts(failedEnd, start+1)
+		if at == len(failedStarts) || failedStarts[at] >= start+size {
 			failures.unexplained[index] = true
 		}
 	}
@@ -343,7 +358,7 @@ func (b *resultBuild) judgeParity(index int) *segmentParity {
 	}
 	data := b.wire.data
 	predecessor := *s.Opener.ID
-	judge := &parityJudge{data: data, root: s.Opener.ID, registry: s.Opener.Registry, starts: map[uint64]bool{}}
+	judge := &parityJudge{root: s.Opener.ID, registry: s.Opener.Registry, starts: map[uint64]bool{}}
 	openerPasses := false
 	for _, item := range s.Items {
 		if frame := item.Frame; frame != nil && !frame.Transparent {
@@ -365,7 +380,7 @@ func (b *resultBuild) judgeParity(index int) *segmentParity {
 			predecessor = *frame.EffectiveID
 		}
 		if frame != nil && frame.Type == parityType {
-			span, finding := judge.judge(frame, item, position, anchor)
+			span, finding := judge.judge(frame, item, data[item.Offset:item.End], position, anchor)
 			switch {
 			case span == nil && finding == nil:
 				result.future[position] = true

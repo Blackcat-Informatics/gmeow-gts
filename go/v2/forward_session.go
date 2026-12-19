@@ -17,10 +17,11 @@ import (
 // ForwardReader accepts successive chunks of one input. Calls on one reader
 // run serially. The caller may reuse a chunk after Feed or FeedTo returns.
 // The reader implements forward access for registry 1 through 3 declarations.
-// Parity and registry 3 types other than structural indexes, state pages
-// and executables stop this reader with [errors.ErrUnsupported] before
-// their result or arrivals are handed over.
-// Each declared profile receives the P7 profile_not_checked finding.
+// Registry 3 types other than structural indexes, state pages and executables
+// stop this reader with [errors.ErrUnsupported] before their result or
+// arrivals are handed over. Parity frames are judged at their arrival.
+// A claimed stream profile is checked as PF-stream section 5 states for a read
+// as a stream; every other declared profile receives the P7 profile_not_checked finding.
 type ForwardReader struct {
 	region         *forwardRegion
 	lengths        []uint64
@@ -32,6 +33,8 @@ type ForwardReader struct {
 	pastAtStart    *blake3.Hasher
 
 	wire        wireCapture
+	parity      *forwardParity
+	stream      *forwardStreamChecks
 	segment     *forwardSegmentReader
 	historyID   *byte
 	at          uint64
@@ -64,8 +67,7 @@ type ForwardHistory struct {
 // NewForwardReader admits the supplied keys once. The reader holds the credit
 // counters. The caller owns the history of all successfully decided boundaries.
 // Set capacity.Access to AccessForward or zero. ReadInputs.Profiles accepts
-// claims supported by the Go whole reader, except a claim of stream-profile
-// checks, which require the forward R21 implementation. A failure during key
+// claims supported by the Go whole reader. A failure during key
 // admission returns a stopped reader for Spent, a nil history and the error.
 func NewForwardReader(ctx context.Context, capacity ReadCapacity, inputs ReadInputs) (*ForwardReader, *ForwardHistory, error) {
 	if capacity.Access != 0 && capacity.Access != AccessForward {
@@ -77,7 +79,7 @@ func NewForwardReader(ctx context.Context, capacity ReadCapacity, inputs ReadInp
 	}
 	for _, p := range inputs.Profiles {
 		if !slices.ContainsFunc(ImplementedProfiles(), func(implemented ProfileChecks) bool {
-			return p.Profile != ProfileStream && p.Profile == implemented.Profile && p.Checks > 0 && p.Checks <= implemented.Checks
+			return p.Profile == implemented.Profile && p.Checks > 0 && p.Checks <= implemented.Checks
 		}) {
 			return nil, nil, fmt.Errorf("%w: forward reader profile %d with %d checks", errors.ErrUnsupported, p.Profile, p.Checks)
 		}
@@ -92,6 +94,8 @@ func NewForwardReader(ctx context.Context, capacity ReadCapacity, inputs ReadInp
 	r := &ForwardReader{wire: newWireCapture(capacity), segment: segment, historyID: new(byte), ordinal: -1,
 		past: blake3.NewDeriveKey(unitContext), pastLimit: capacity.DecodedBytesPerRead,
 		legacy: inputs.ReadFirstGenerationPoint, ctx: ctx}
+	r.parity = newForwardParity(capacity, r.wire.prefixLimit)
+	r.stream = newForwardStreamChecks(inputs.Profiles)
 	if f := inputs.ReadFailure; f != nil {
 		failure := *f
 		r.readFailure = &failure
@@ -157,6 +161,7 @@ func (r *ForwardReader) FeedTo(chunk []byte, h *ForwardHistory, visit func(*Forw
 		if !notify {
 			continue
 		}
+		r.parity.tailEvent(&batch)
 		if !work.boundary() {
 			r.stop = work.stopped
 			break
@@ -200,7 +205,9 @@ func (r *ForwardReader) ingest(data []byte, batch *forwardBatch) (int, bool, err
 	a, b := r.segment.links.predecessors()
 	registry := r.segmentRegistry()
 	r.wire.lengths = r.lengths
+	itemStart := in.start
 	n, o, reason := r.wire.next(data, registry, a, b)
+	r.parity.feed(itemStart, data[:n])
 	if r.dispatch == "" {
 		r.generation.feed(data[:n])
 	}
@@ -292,6 +299,11 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 	o.headBefore = r.segment.links.head
 	item := classifyItem(o.prefix, r.ordinal < 0 || r.segment.decisions.content.fold.segment.Opener.Registry > 1)
 	item.Offset, item.End = int(o.start), int(o.end)
+	if r.ordinal >= 0 && item.Kind != HeaderItem && item.Kind != ResyncItem {
+		frame := item.Kind == FrameItem && o.fields != nil
+		transparent := frame && o.fields.Transparent
+		r.parity.commit(o, !transparent && item.Kind != OffsetsItem && item.Kind != LocatorItem, frame && o.fields.Type == parityType)
+	}
 	var witnessed *pendingLink
 	if p := r.segment.links.pending; p != nil {
 		r.segment.links.witness(o.fields)
@@ -402,15 +414,16 @@ func (r *ForwardReader) judgeClosing(item *Item, o *wireObservation) {
 }
 
 func (r *ForwardReader) release(item Item, atLimit bool, batch *forwardBatch) error {
+	pos := r.segment.decisions.position
 	if f := item.Frame; f != nil {
-		if f.Type == parityType {
-			return fmt.Errorf("%w: forward parity checks at byte %d", errors.ErrUnsupported, item.Offset)
-		}
 		if frameTypeSince(f.Type) == 3 && !f.structural && !f.stringIndex && f.Type != statePageType && f.Type != executableType && min(r.segmentRegistry(), r.segment.decisions.content.crypto.payloads.capacity.RegistryVersion) >= 3 {
 			return fmt.Errorf("%w: forward frame type %d at byte %d", errors.ErrUnsupported, f.Type, item.Offset)
 		}
 	}
-	pos := r.segment.decisions.position
+	notes, entry := r.parity.release(item, pos)
+	if notes != nil {
+		item.Frame.parityFindings = notes
+	}
 	item = r.closing.observe(item, pos, batch)
 	r.lengths = append(r.lengths, uint64(item.End-item.Offset))
 	if item.Frame != nil && item.Frame.isIndex() {
@@ -419,6 +432,7 @@ func (r *ForwardReader) release(item Item, atLimit bool, batch *forwardBatch) er
 	if err := r.segment.release(item, atLimit, batch); err != nil {
 		return err
 	}
+	r.stream.release(item, pos, entry, r.parity.places, batch)
 	describeWireItem(item, pos, r.segment.progress, batch)
 	return nil
 }
@@ -457,6 +471,8 @@ func (r *ForwardReader) open(o *wireObservation, item Item, op Opener, scanned b
 	r.closing = forwardClosing{}
 	r.lengths = []uint64{o.end - o.start}
 	r.segment.start(r.ordinal, item, op, result, batch)
+	r.parity.open(o, item, op)
+	r.stream.open(item, op)
 	r.beforePrevious, r.previous = nil, o
 	return nil
 }
@@ -469,10 +485,12 @@ func (r *ForwardReader) openerReport(o *wireObservation, item Item, op Opener, s
 		prior.Head = r.segment.links.head
 		segs = []Segment{prior, s}
 	}
-	// Forward access reports profile_not_checked for every non-stream profile,
-	// including a profile implemented for whole access. No stream check is
-	// admitted by this implementation.
+	// Forward access reports profile_not_checked for every profile but a claimed
+	// stream profile, including a profile implemented for whole access.
 	b := resultBuild{registry: max(1, r.segment.decisions.content.crypto.payloads.capacity.RegistryVersion), wire: WireResult{Segments: segs}}
+	if r.stream.claim > 0 {
+		b.inputs.Profiles = []ProfileChecks{{Profile: ProfileStream, Checks: r.stream.claim}}
+	}
 	report := OpenerResult{Tag: OpenerTagHeader}
 	if item.Kind == ResyncItem {
 		report = OpenerResult{Tag: OpenerTagResync, Reached: ReachWalked, Displaced: true, Past: PastAbsent}

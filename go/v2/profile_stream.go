@@ -90,7 +90,7 @@ func (b *resultBuild) streamParityMissing(index int) []profileFound {
 			if candidate.Frame == nil || candidate.Frame.Type != parityType || damaged[at] {
 				continue
 			}
-			content, _, _, ok := parityItemParts(b.wire.data, candidate)
+			content, _, _, ok := parityItemParts(b.wire.data[candidate.Offset:candidate.End], candidate)
 			if !ok {
 				continue
 			}
