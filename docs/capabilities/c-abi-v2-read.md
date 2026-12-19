@@ -11,6 +11,8 @@ bindings:
     - gmeow_gts::v2::ReadCapacity
     - gts::gts_v2_read_json
     - gts::v2_read_json
+    - gts::gts_v2_read_result
+    - gts::gts_v2_read_nested_results
   tests:
     - gts::tests::v2_read_reports_each_segment_and_its_stop
   examples:
@@ -30,6 +32,8 @@ A caller in a language other than Rust reads a version 2 file through the C ABI 
 **Read.** `gts_v2_read_json` reads the input with the default read capacity of the version 2 reader and returns a `gts-capi-read-v2` report. It writes nothing to the input and returns an error only for an invalid argument or a panic.
 
 **Report.** The report holds `schema`, `input_length`, `segments` and `stop`. Each segment entry holds `opener` (`header`, `header-unreadable`, `resync` or `resync-unreadable`), `scanned`, `frames`, `head` (hexadecimal, or null) and `framing_failure`. `stop` is null when the read reached the end of the input, and otherwise one of `work`, `framing`, `item-limit` or `nesting-depth`.
+
+**Read result.** `gts_v2_read_result` reads the input under a read declaration and returns the `read_result` as deterministic CBOR, with the key inputs that the declaration states. `gts_v2_read_nested_results` reads the same input under the same declaration and returns the list `nested_results` that the bundle profile delivers beside the `read_result`: an array of `[name, depth, read_result]` records, empty when no nested file is read.
 
 > [!PROPOSED change:c-abi-v2-read-bindings]
 > The language bindings over `gts_v2_read_json` return the report unchanged. Each binding is complete only when its hosted checks have run.

@@ -10,8 +10,10 @@ bindings:
   code:
     - gmeow_gts::v2::reader::read_wire
     - gmeow_gts::v2::reader::Dispatch
+    - gmeow_gts::v2::reader::FlagFields
     - gmeow_gts::v2::writer::SegmentWriter::append_structural_index
   tests:
+    - gmeow_gts::test_crate::v2_attachments::blob_unit_digest_mismatch_is_payload_digest_damage
     - gmeow_gts::test_crate::v2_wire_reader::dispatches_by_the_typed_generation_field
     - gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails
     - gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
@@ -51,6 +53,9 @@ A caller that holds the bytes of a file needs to know which format generation wr
 
 **Stored reference.** A frame stored as a reference takes the payload of an earlier ordinary frame of its segment: the target has the same frame type, carries its own payload and is linked or healed. A target that is missing, of another type, itself a reference or unlinked leaves the payload of the referring frame damaged, and a target payload that is unchecked leaves it unchecked for the same reason.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_string_index::a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment -->
+
+**Blob unit digest.** A plain `blob` frame whose stored bytes disagree with its declared unit digest reads as a damaged frame with the payload digest reason at that frame. Only a failed rebuild is a blob digest failure.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_attachments::blob_unit_digest_mismatch_is_payload_digest_damage -->
 
 ## Usage
 
@@ -110,6 +115,7 @@ The tests check dispatch, framing stops, nesting refusals and registry boundarie
 <!-- raf:generated:verification-matrix -->
 | Item | Kind | Section |
 | --- | --- | --- |
+| `gmeow_gts::test_crate::v2_attachments::blob_unit_digest_mismatch_is_payload_digest_damage` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_frame::the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_index_writer::a_broken_row_or_pack_leaves_only_its_own_index_claim_unverified` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_index_writer::a_finished_structural_segment_reads_without_a_finding` | test | [Constraints](#constraints) |

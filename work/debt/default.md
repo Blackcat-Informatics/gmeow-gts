@@ -3217,8 +3217,6 @@ lines:
     orphans: 8
   - item: gmeow_gts::test_crate::v2_attachments::value_and_blob_regions_store_shared_units_separately
     orphans: 35
-  - item: gmeow_gts::test_crate::v2_attachments::vector
-    orphans: 6
   - item: gmeow_gts::test_crate::v2_attachments::xof
     orphans: 8
   - item: gmeow_gts::test_crate::v2_close_segment::add_index_for_one_chunk

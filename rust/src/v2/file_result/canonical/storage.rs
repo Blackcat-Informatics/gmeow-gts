@@ -73,7 +73,7 @@ impl Reference {
 
 /// The reference encoder is held on x86-64 only.
 #[cfg(not(target_arch = "x86_64"))]
-struct Reference;
+struct Reference(std::convert::Infallible);
 
 #[cfg(not(target_arch = "x86_64"))]
 impl Reference {
@@ -84,9 +84,7 @@ impl Reference {
     }
 
     fn compress(&mut self, _payload: &[u8]) -> Result<Vec<u8>, ResultError> {
-        Err(ResultError::Unsupported(
-            "a reference encoder on an architecture other than x86-64",
-        ))
+        match self.0 {}
     }
 }
 

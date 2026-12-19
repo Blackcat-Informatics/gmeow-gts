@@ -51,7 +51,7 @@ use crate::v2::{
     writer::{Blob, IndexFold, SegmentWriter},
     Decoder, Header, BLAKE3_256, CANONICAL_FORM,
 };
-use crate::wire;
+use crate::wire::{self, uint};
 
 /// The `unchecked_reason` `labelling_refused` of a level (P7 4.6).
 const LABELLING_REFUSED: u64 = 3;
@@ -1106,10 +1106,6 @@ fn sort_key(kind: u64, graph: Option<u64>, columns: &[u64]) -> Vec<i128> {
     std::iter::once(graph.map_or(-1, i128::from))
         .chain(compared.iter().map(|&value| i128::from(value)))
         .collect()
-}
-
-fn uint(value: usize) -> Value {
-    Value::from(value as u64)
 }
 
 fn int(value: i128) -> Result<Value, ResultError> {

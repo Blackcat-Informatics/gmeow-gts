@@ -20,7 +20,7 @@ use crate::{
         index_claims::digest as digest_bytes,
         BLAKE3_256,
     },
-    wire,
+    wire::{self, uint},
 };
 
 const EXTERNAL: u64 = 12;
@@ -209,10 +209,6 @@ fn plan_blobs<'a>(
         }
     }
     Ok(planned)
-}
-
-fn uint(number: usize) -> Value {
-    Value::from(number as u64)
 }
 
 fn media_value(media: Option<&str>) -> Value {

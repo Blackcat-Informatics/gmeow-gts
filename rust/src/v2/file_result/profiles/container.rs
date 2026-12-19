@@ -6,6 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::wire::wide as number;
+
 use super::{
     graph::{Graph, Value, RDF_TYPE},
     Whole,
@@ -267,11 +269,6 @@ pub(super) fn violations(whole: &Whole<'_>, checks: u64) -> Result<Vec<(u64, u64
         }
     }
     Ok(found)
-}
-
-/// The number of `n`.
-fn number(n: usize) -> u64 {
-    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 /// Check `1`: the items of the file that pass the envelope test with `frame_type` `suppress`, and
