@@ -1515,7 +1515,7 @@ fn profile_checks(
         return Ok(profiles::Checked::default());
     };
     let place = profiles::SegmentFile {
-        canonical: header.canonical == Some(super::CANONICAL_FORM),
+        canonical: header.canonical,
         segments: file.segments,
         first: previous.is_none(),
         lineage_checked: lineage_checked(header, previous, lineage)?,
@@ -1571,8 +1571,9 @@ fn segment(
     let mut context = forward::Context::default();
     context.totals = std::mem::take(&mut file.totals);
     context.totals.begin_run(
+        ordinal,
         header.lineage.is_none() || matches!(segment.opener, Opener::Resync(_)),
-        previous.is_some_and(|previous| previous.opener.state().1.is_some()),
+        lineage_checked(&header, previous, &lineage)?,
     );
     let place = Place {
         tail: commits.uncommitted_tail,

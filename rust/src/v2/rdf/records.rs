@@ -128,6 +128,15 @@ pub(super) struct Hiding {
     /// The term values and referents of `binding` entries: each hides the binding of that term
     /// value and that referent.
     pub(super) bindings: BTreeSet<(usize, Referent)>,
+    /// The reifiers of `reifier` entries: each hides every `reifier_binding` and `annotation` line
+    /// whose reifier it is.
+    pub(super) reifiers: BTreeSet<usize>,
+    /// The fields of `reifier_binding` entries: each hides the `reifier_binding` line with those
+    /// fields.
+    pub(super) reifier_bindings: BTreeSet<(usize, usize, Option<usize>)>,
+    /// The fields of `annotation` entries: each hides the `annotation` line with those fields,
+    /// whatever its count.
+    pub(super) annotations: BTreeSet<(usize, usize, usize, Option<usize>)>,
 }
 
 impl Hiding {
@@ -166,6 +175,15 @@ impl Hiding {
                 if let Some(referent) = entry.referent {
                     self.bindings.insert((index, referent));
                 }
+            }
+            (Kind::Reifier, &[index]) => {
+                self.reifiers.insert(index);
+            }
+            (Kind::ReifierBinding, &[reifier, triple]) => {
+                self.reifier_bindings.insert((reifier, triple, graph));
+            }
+            (Kind::Annotation, &[reifier, predicate, object]) => {
+                self.annotations.insert((reifier, predicate, object, graph));
             }
             _ => {}
         }

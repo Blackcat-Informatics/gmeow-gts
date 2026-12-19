@@ -6,6 +6,7 @@
 //! one finding `profile_not_checked`.
 
 mod bundle;
+mod container;
 mod dist;
 mod evidence;
 mod files;
@@ -42,13 +43,18 @@ const EVIDENCE: u64 = 2;
 const BUNDLE: u64 = 4;
 const FILES: u64 = 5;
 const ROLLSET: u64 = 7;
+/// The profile `container` (PF-container section 1).
+const CONTAINER: u64 = 6;
 
 /// What the checks over the fold of the whole file read: the default graph and the bindings of its
-/// visible dataset, its blob set, and what the read decided about the bytes of each blob.
+/// visible dataset, its blob set, what the read decided about the bytes of each blob and about the
+/// graph states of its commits, and the read itself.
 struct Whole<'w> {
     graph: graph::Graph<'w>,
     projection: &'w RdfProjection,
     blobs: &'w BTreeMap<[u8; 32], BlobRebuild>,
+    totals: &'w Totals,
+    read: &'w WireRead<'w>,
 }
 
 /// The checks `1` to the claimed number of a profile over the whole file, as each failing check
@@ -57,8 +63,9 @@ type WholeFileChecks = fn(&Whole<'_>, u64) -> Result<Vec<(u64, u64)>, ResultErro
 
 /// The profiles whose checks judge the fold of the whole file, with the number of checks each
 /// defines and the checks themselves.
-const WHOLE_FILE: [(u64, u64, WholeFileChecks); 3] = [
+const WHOLE_FILE: [(u64, u64, WholeFileChecks); 4] = [
     (BUNDLE, bundle::CHECKS, bundle::violations),
+    (CONTAINER, container::CHECKS, container::violations),
     (FILES, files::CHECKS, |whole, checks| {
         Ok(files::violations(whole, checks))
     }),
@@ -123,8 +130,8 @@ pub(super) fn violation(
 /// What the checks of one segment read of its header and its file.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SegmentFile {
-    /// The header claims the canonical form that the reader holds.
-    pub(super) canonical: bool,
+    /// The value of the header's `canonical`, when it is `present`.
+    pub(super) canonical: Option<u64>,
     /// The number of segments of the file.
     pub(super) segments: usize,
     /// The segment is the first of the file.
@@ -189,13 +196,31 @@ fn checks_of(
 ) -> Result<Checked, ResultError> {
     match profile {
         STREAM if checks <= STREAM_CHECKS => stream(segment, checks),
-        DIST if checks <= dist::CHECKS => {
-            dist::checks(segment, file.canonical, file.segments, checks)
-        }
+        DIST if checks <= dist::CHECKS => dist::checks(
+            segment,
+            file.canonical == Some(crate::v2::CANONICAL_FORM),
+            file.segments,
+            checks,
+        ),
         EVIDENCE if checks <= evidence::CHECKS => {
             evidence::checks(segment, file.first, file.lineage_checked, checks)
         }
-        STREAM | DIST | EVIDENCE => Err(ResultError::Unsupported(
+        // Check 14 of PF-container runs for each segment that declares the profile; the others
+        // run over the whole file in [`whole_file`].
+        CONTAINER if checks <= container::CHECKS => Ok(Checked {
+            segment: if checks >= container::CANONICAL_CLAIM && file.canonical.is_some() {
+                vec![violation(
+                    CONTAINER,
+                    container::CANONICAL_CLAIM,
+                    None,
+                    None,
+                )?]
+            } else {
+                Vec::new()
+            },
+            frames: Vec::new(),
+        }),
+        STREAM | DIST | EVIDENCE | CONTAINER => Err(ResultError::Unsupported(
             "a claim of more checks than the profile defines",
         )),
         // The checks over the whole file run in [`whole_file`].
@@ -259,12 +284,14 @@ pub(super) fn whole_file(
             graph: graph::Graph::new(projection),
             projection,
             blobs: &totals.blobs,
+            totals,
+            read,
         };
         let found = violations(&whole, checks)?
             .into_iter()
             .map(|(check, failed)| violation(profile, check, None, Some(failed)))
             .collect::<Result<Vec<_>, _>>()?;
-        reported.insert(reporting, found);
+        reported.entry(reporting).or_default().extend(found);
     }
     Ok(reported)
 }

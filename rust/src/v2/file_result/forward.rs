@@ -89,6 +89,20 @@ pub(super) struct Totals {
     /// The rebuild states of the declarations of each blob in the folded frames of the read, by
     /// the digest of its name (P4 6.3).
     pub(super) blobs: BTreeMap<[u8; 32], BlobRebuild>,
+    /// The rebuild state of the declarations of a blob at each frame of the read, by the segment
+    /// ordinal and position of the frame and the digest of the name.
+    pub(super) declared: BTreeMap<(usize, usize, [u8; 32]), BlobRebuild>,
+    /// The ordinal of the segment being read.
+    ordinal: usize,
+}
+
+/// Where a commit that names a state stands: its segment, its position there, and the first
+/// segment of its run (P3 7.2).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) struct StatePlace {
+    pub(super) segment: usize,
+    pub(super) position: usize,
+    pub(super) first: usize,
 }
 
 /// What the declarations of one blob in the folded frames of a read decide about its bytes (P4,
@@ -105,25 +119,36 @@ pub(super) struct BlobRebuild {
 struct States {
     /// The effective identifiers of the commit frames read so far.
     seen: HashSet<[u8; 32]>,
-    /// The effective identifiers of the commits that name a state.
-    names: HashSet<[u8; 32]>,
+    /// The effective identifiers of the commits that name a state, each with the place of the
+    /// first such commit in file order, to which a `state` referent resolves (P3 7.2).
+    names: BTreeMap<[u8; 32], StatePlace>,
     /// The run of the current segment is defined.
     defined: bool,
+    /// The first segment of the run of the current segment, when the run is defined.
+    first: usize,
     /// Every ordinary frame of the run so far is linked or healed and folded or not content.
     clean: bool,
 }
 
 impl Totals {
-    /// Begin the run of a segment: a segment without a lineage, or opened by a resync item, is its
-    /// own run, a segment whose lineage is checked continues the run of the previous segment, and
-    /// any other segment has no run (P3 7.2).
-    pub(super) fn begin_run(&mut self, alone: bool, continues: bool) {
+    /// Begin the run of the segment at `ordinal`: a segment without a lineage, or opened by a
+    /// resync item, is its own run, a segment whose lineage is checked continues the run of the
+    /// previous segment, and any other segment has no run (P3 7.2).
+    pub(super) fn begin_run(&mut self, ordinal: usize, alone: bool, continues: bool) {
+        self.ordinal = ordinal;
         if alone {
             self.states.defined = true;
             self.states.clean = true;
+            self.states.first = ordinal;
         } else {
             self.states.defined = self.states.defined && continues;
         }
+    }
+
+    /// The place of the commit to which a `state` referent of `identifier` resolves: the first
+    /// commit in file order of that effective identifier that names a state (P3 7.2).
+    pub(super) fn state(&self, identifier: &[u8; 32]) -> Option<StatePlace> {
+        self.states.names.get(identifier).copied()
     }
 
     /// End the run for a segment whose opener is not readable.
@@ -149,7 +174,11 @@ impl Totals {
                 && self.states.clean
                 && !(self.held && self.values.refused)
             {
-                self.states.names.insert(identifier);
+                self.states.names.entry(identifier).or_insert(StatePlace {
+                    segment: self.ordinal,
+                    position: frame.position,
+                    first: self.states.first,
+                });
             }
         }
         self.states.clean &= clean;
@@ -612,7 +641,7 @@ impl Context {
                     "a state referent of a commit that stands later in the file",
                 ));
             }
-            unavailable |= !self.totals.states.names.contains(identifier);
+            unavailable |= !self.totals.states.names.contains_key(identifier);
         }
         if unavailable {
             let finding =
@@ -774,9 +803,11 @@ impl Context {
     ) -> Result<(), ResultError> {
         let found = self.units.unit(segment, frame.position, unit);
         if unit.kind == BLOB {
+            let digest = unit.reference.digest;
+            self.totals.blobs.entry(digest).or_default().verified |= !found.damaged;
             self.totals
-                .blobs
-                .entry(unit.reference.digest)
+                .declared
+                .entry((self.totals.ordinal, frame.position, digest))
                 .or_default()
                 .verified |= !found.damaged;
         }
@@ -855,13 +886,15 @@ impl Context {
             }
             self.integrity = self.integrity.max(state.integrity());
             if declaration.kind == RECIPE {
-                let blob = self
-                    .totals
-                    .blobs
-                    .entry(declaration.reference.digest)
-                    .or_default();
-                blob.verified |= state == units::Rebuilt::Verified;
-                blob.unchecked |= matches!(state, units::Rebuilt::Refused | units::Rebuilt::NotRun);
+                let digest = declaration.reference.digest;
+                let place = (self.totals.ordinal, frame.position, digest);
+                let decided = |blob: &mut BlobRebuild| {
+                    blob.verified |= state == units::Rebuilt::Verified;
+                    blob.unchecked |=
+                        matches!(state, units::Rebuilt::Refused | units::Rebuilt::NotRun);
+                };
+                decided(self.totals.blobs.entry(digest).or_default());
+                decided(self.totals.declared.entry(place).or_default());
             }
             let member = if kind == PACK { Some(count(at)?) } else { None };
             records.rebuilds.push((member, state));

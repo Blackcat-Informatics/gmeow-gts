@@ -122,6 +122,13 @@ pub(crate) struct DeclaredBlob {
     pub(crate) media_types: BTreeSet<Vec<u8>>,
 }
 
+impl DeclaredBlob {
+    /// The segment ordinal and frame position of each declaration of the name.
+    pub(crate) fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.declarations.iter().map(|&(place, _)| place)
+    }
+}
+
 /// A binding of a term to a referent, as a `bindings` frame states it (P3 section 7).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Binding {
@@ -158,6 +165,70 @@ pub(crate) enum FoldRow {
     },
     /// An `empty-graph` row.
     EmptyGraph { graph: usize },
+}
+
+/// An RDF line of a fold (P3 1.3) over the term indices of its projection, an annotation without
+/// its multiplicity.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Line {
+    /// A `quad` line.
+    Quad {
+        subject: usize,
+        predicate: usize,
+        object: usize,
+        graph: Option<usize>,
+    },
+    /// A `reifier_binding` line.
+    ReifierBinding {
+        reifier: usize,
+        triple: usize,
+        graph: Option<usize>,
+    },
+    /// An `annotation` line.
+    Annotation {
+        reifier: usize,
+        predicate: usize,
+        object: usize,
+        graph: Option<usize>,
+    },
+    /// An `empty_graph` line.
+    EmptyGraph { graph: usize },
+}
+
+impl Line {
+    /// The name that the graph slot of the line carries, `None` for the default graph.
+    pub(crate) fn graph(self) -> Option<usize> {
+        match self {
+            Self::Quad { graph, .. }
+            | Self::ReifierBinding { graph, .. }
+            | Self::Annotation { graph, .. } => graph,
+            Self::EmptyGraph { graph } => Some(graph),
+        }
+    }
+
+    /// The terms of the slots of the line, the graph slot last.
+    pub(crate) fn slots(self) -> [Option<usize>; 4] {
+        match self {
+            Self::Quad {
+                subject,
+                predicate,
+                object,
+                graph,
+            } => [Some(subject), Some(predicate), Some(object), graph],
+            Self::ReifierBinding {
+                reifier,
+                triple,
+                graph,
+            } => [Some(reifier), Some(triple), None, graph],
+            Self::Annotation {
+                reifier,
+                predicate,
+                object,
+                graph,
+            } => [Some(reifier), Some(predicate), Some(object), graph],
+            Self::EmptyGraph { graph } => [None, None, None, Some(graph)],
+        }
+    }
 }
 
 /// The counts that the size rule of a labelled set charges for the folded frames (P3, the folded
@@ -232,11 +303,10 @@ impl RdfProjection {
     /// `term`, `quad` or `graph` entry of the suppression record hides (P3 9.2), each once, in
     /// ascending order of their fields.
     pub(crate) fn visible_quads(&self) -> BTreeSet<(usize, usize, usize, Option<usize>)> {
-        let hiding = &self.records.hiding;
-        self.fold_rows
-            .iter()
-            .filter_map(|row| match *row {
-                FoldRow::Quad {
+        self.visible_lines()
+            .into_iter()
+            .filter_map(|line| match line {
+                Line::Quad {
                     subject,
                     predicate,
                     object,
@@ -244,21 +314,112 @@ impl RdfProjection {
                 } => Some((subject, predicate, object, graph)),
                 _ => None,
             })
-            .filter(|&(subject, predicate, object, graph)| {
-                !hiding.quads.contains(&(subject, predicate, object, graph))
-                    && !graph.is_some_and(|graph| hiding.graphs.contains(&graph))
-                    && ![Some(subject), Some(predicate), Some(object), graph]
-                        .into_iter()
-                        .flatten()
-                        .any(|slot| self.occurs(slot, &hiding.terms))
-            })
             .collect()
+    }
+
+    /// Every RDF line of the fold, hidden or visible (P3 5.1): its `quad`, `reifier_binding` and
+    /// `annotation` lines, without the multiplicity of an annotation, and its `empty_graph` lines.
+    pub(crate) fn lines(&self) -> BTreeSet<Line> {
+        let rows = self.fold_rows.iter().filter_map(|row| match *row {
+            FoldRow::Quad {
+                subject,
+                predicate,
+                object,
+                graph,
+            } => Some(Line::Quad {
+                subject,
+                predicate,
+                object,
+                graph,
+            }),
+            FoldRow::ReifierBinding {
+                reifier,
+                triple,
+                graph,
+            } => Some(Line::ReifierBinding {
+                reifier,
+                triple,
+                graph,
+            }),
+            FoldRow::Annotation {
+                reifier,
+                predicate,
+                object,
+                graph,
+                ..
+            } => Some(Line::Annotation {
+                reifier,
+                predicate,
+                object,
+                graph,
+            }),
+            FoldRow::EmptyGraph { .. } => None,
+        });
+        rows.chain(
+            self.empty_graphs
+                .iter()
+                .map(|&graph| Line::EmptyGraph { graph }),
+        )
+        .collect()
+    }
+
+    /// The RDF lines of the visible dataset (P3 9.4): the lines of the fold that no entry of the
+    /// suppression record hides by the rule of P3 9.2.
+    pub(crate) fn visible_lines(&self) -> BTreeSet<Line> {
+        let hiding = &self.records.hiding;
+        let mut lines = self.lines();
+        lines.retain(|line| {
+            let hidden = match *line {
+                Line::Quad {
+                    subject,
+                    predicate,
+                    object,
+                    graph,
+                } => hiding.quads.contains(&(subject, predicate, object, graph)),
+                Line::ReifierBinding {
+                    reifier,
+                    triple,
+                    graph,
+                } => {
+                    hiding.reifiers.contains(&reifier)
+                        || hiding.reifier_bindings.contains(&(reifier, triple, graph))
+                }
+                Line::Annotation {
+                    reifier,
+                    predicate,
+                    object,
+                    graph,
+                } => {
+                    hiding.reifiers.contains(&reifier)
+                        || hiding
+                            .annotations
+                            .contains(&(reifier, predicate, object, graph))
+                }
+                Line::EmptyGraph { graph } => hiding.terms.contains(&graph),
+            };
+            !hidden
+                && !line
+                    .graph()
+                    .is_some_and(|graph| hiding.graphs.contains(&graph))
+                && !line
+                    .slots()
+                    .into_iter()
+                    .flatten()
+                    .any(|slot| self.occurs(slot, &hiding.terms))
+        });
+        lines
+    }
+
+    /// The bindings of the fold by value whose term is a term of the projection, hidden or visible
+    /// (P3 7.1), each with its referent.
+    pub(in crate::v2) fn bindings(&self) -> &[(usize, Referent)] {
+        &self.records.bindings
     }
 
     /// The bindings of the visible dataset whose term is a term of the projection (P3 9.4): each
     /// binding of the fold by value that no `term` or `binding` entry of the suppression record
-    /// hides (P3 9.2), as its term and the name of its referent when that is a blob.
-    pub(crate) fn visible_bindings(&self) -> Vec<(usize, Option<BlobName>)> {
+    /// hides (P3 9.2), with its referent.
+    pub(in crate::v2) fn visible_referents(&self) -> Vec<(usize, Referent)> {
         let hiding = &self.records.hiding;
         self.records
             .bindings
@@ -266,7 +427,16 @@ impl RdfProjection {
             .filter(|&&(term, referent)| {
                 !hiding.bindings.contains(&(term, referent)) && !self.occurs(term, &hiding.terms)
             })
-            .map(|&(term, referent)| match referent {
+            .copied()
+            .collect()
+    }
+
+    /// The bindings of the visible dataset whose term is a term of the projection (P3 9.4), as
+    /// its term and the name of its referent when that is a blob.
+    pub(crate) fn visible_bindings(&self) -> Vec<(usize, Option<BlobName>)> {
+        self.visible_referents()
+            .into_iter()
+            .map(|(term, referent)| match referent {
                 Referent::Blob(algorithm, digest) => (term, Some((algorithm, digest))),
                 Referent::Frame(_) | Referent::State(_) => (term, None),
             })
