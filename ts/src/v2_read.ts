@@ -495,7 +495,7 @@ function labelFolds(
     const ownJudged = own.map(judge);
     const fileJudged = judge(file);
     const held = (fold: { content: ContentOutcome }): boolean =>
-        fold.content.tag === "folded" && fold.content.fold.held;
+        fold.content.tag === "folded" && fold.content.fold.ownHeld;
     return {
         own: ownJudged.map((judged, index) => ({
             digest:
@@ -960,6 +960,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     };
     // The blob declarations reserve their lines first; the rows of the frames are refused before they
     // are expanded, when they would take the labelled set above its size capacity (P3 6.5).
+    const reported = new Set<string>();
     const contents = segments.map((segment, ordinal) =>
         foldContent(
             readable[ordinal] ? segment : { ...segment, frames: [] },
@@ -973,6 +974,9 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 doubtAt: firstDoubt(segment),
                 blobErrors: blobFrames[ordinal].errors,
                 lastCommit: lastValidOf(segment) ?? 0,
+                valueAt: (position) => (digest, length) =>
+                    blobRead.valueBefore(digest, length, ordinal, position),
+                reported,
             },
         ),
     );

@@ -61,13 +61,16 @@ const KIND_IRI = 1;
 const KIND_LITERAL = 2;
 const KIND_BLANK = 3;
 const KIND_TRIPLE = 4;
+const KIND_LITERAL_REF = 5;
 const KIND_VALUE = 6;
 const KIND_VALUE_REF = 7;
 
 /** The rank of each kind in the order of terms (P3 11.1). */
 const KEY_IRI = 0;
 const KEY_LITERAL = 1;
+const KEY_LITERAL_REF = 2;
 const KEY_VALUE = 3;
+const KEY_VALUE_REF = 4;
 const KEY_BLANK = 5;
 const KEY_TRIPLE = 6;
 
@@ -171,6 +174,8 @@ export interface ContentFold {
     readonly termWeights: ReadonlyMap<number, bigint>;
     /** Whether a row that names an unreadable term was held, so that the fold has no content digest (P3 6.1). */
     readonly held: boolean;
+    /** Whether the own fold of the segment holds an item, with the values of its own segment alone (P3 2.6). */
+    readonly ownHeld: boolean;
     /** The findings of the content phase, by the position of the frame that gives them. */
     readonly findings: readonly ContentFinding[];
     /** The frames that the content phase leaves opaque, with the reasons that apply to each (P2-30). */
@@ -192,6 +197,10 @@ export interface ContentContext {
     readonly lastCommit: number;
     /** The reason that the content of each frame of the blob part is malformed, by position (P4 3). */
     readonly blobErrors: ReadonlyMap<number, string>;
+    /** The values that stand before the frame at a position of this segment (P3 2.6). */
+    readonly valueAt?: (position: number) => ValueLookup;
+    /** The pairs of a digest and a length already reported missing, over the segments of the file. */
+    readonly reported: Set<string>;
 }
 
 /**
@@ -360,6 +369,19 @@ type Block =
     | { readonly kind: typeof KIND_BLANK; readonly labels: Uint8Array[] }
     | { readonly kind: typeof KIND_VALUE; readonly values: TypedValue[] }
     | {
+          readonly kind: typeof KIND_LITERAL_REF;
+          readonly digests: Uint8Array[];
+          readonly lengths: bigint[];
+          readonly forms: number[];
+          readonly datatypes: bigint[];
+          readonly languageIndexes: bigint[];
+      }
+    | {
+          readonly kind: typeof KIND_VALUE_REF;
+          readonly digests: Uint8Array[];
+          readonly lengths: bigint[];
+      }
+    | {
           readonly kind: typeof KIND_TRIPLE;
           readonly subjects: bigint[];
           readonly predicates: bigint[];
@@ -457,6 +479,13 @@ function valueKey(typed: TypedValue): OrderKey {
     return [KEY_VALUE, typed.kind, value[0], value[1]];
 }
 
+/** A digest of a block of tag 5 or 7, whose length is the digest length of the hash algorithm (P3-10). */
+function digestOf(cursor: RdfCursor): Uint8Array {
+    const bytes = cursor.body(2);
+    requireRdf(bytes.length === 32, "wrong_length");
+    return bytes;
+}
+
 /** Reads the block of a run of `kind` (P2 2.2). Only the formed kinds are read. */
 function readBlock(cursor: RdfCursor, kind: number): Block {
     const arity = cursor.array();
@@ -498,6 +527,28 @@ function readBlock(cursor: RdfCursor, kind: number): Block {
             const predicates = cursor.list(() => cursor.uint());
             const objects = cursor.list(() => cursor.uint());
             return { kind, subjects, predicates, objects };
+        }
+        case KIND_LITERAL_REF: {
+            requireRdf(arity === 6n, "wrong_length");
+            const digests = cursor.list(() => digestOf(cursor));
+            const lengths = cursor.list(() => cursor.uint());
+            const forms = cursor.list(() => cursor.code(4n));
+            const datatypes = cursor.list(() => cursor.uint());
+            const languageIndexes = cursor.list(() => cursor.uint());
+            return {
+                kind,
+                digests,
+                lengths,
+                forms,
+                datatypes,
+                languageIndexes,
+            };
+        }
+        case KIND_VALUE_REF: {
+            requireRdf(arity === 3n, "wrong_length");
+            const digests = cursor.list(() => digestOf(cursor));
+            const lengths = cursor.list(() => cursor.uint());
+            return { kind, digests, lengths };
         }
         case KIND_VALUE: {
             requireRdf(arity === 2n, "wrong_length");
@@ -595,6 +646,8 @@ function validPosition(
  */
 export class Dictionary {
     readonly definitions: (Definition | undefined)[] = [];
+    /** The ids of terms that only a value of another segment makes readable: the own fold of a segment holds them (P3 2.6). */
+    readonly foreign = new Set<number>();
     /** The `term_kind` of each id, for the position rules (P3 1.2). */
     readonly kinds: number[] = [];
     /** The order key of each id (P3 11.1), absent for a term of a frame that is not decoded. */
@@ -638,6 +691,14 @@ export class Dictionary {
         written?: string,
     ): void {
         const id = this.kinds.length;
+        if (
+            definition?.kind === "triple" &&
+            [definition.subject, definition.predicate, definition.object].some(
+                (part) => this.foreign.has(Number(part)),
+            )
+        ) {
+            this.foreign.add(id);
+        }
         this.written.push(written);
         this.kinds.push(kind);
         this.definitions.push(definition);
@@ -665,6 +726,9 @@ export class Dictionary {
         this.folded.length = length;
         this.written.length = length;
         this.tripleObjects.length = Math.min(this.tripleObjects.length, length);
+        for (const id of [...this.foreign]) {
+            if (id >= length) this.foreign.delete(id);
+        }
         while (this.values.length > 0 && this.values.at(-1)!.id >= length) {
             this.values.pop();
         }
@@ -714,6 +778,8 @@ class Fold {
     /** The findings of the rows of the frame in hand, and whether the fold holds a row. */
     problems = new Set<FindingCode>();
     held = false;
+    /** Whether the own fold of the segment holds a row, which a value of another segment alone makes readable (P3 2.6). */
+    ownHeld = false;
 
     constructor(
         private readonly dictionary: Dictionary,
@@ -745,6 +811,9 @@ class Fold {
                 this.held = true;
                 return undefined;
             }
+        }
+        if (slots.some(([id]) => this.dictionary.foreign.has(Number(id)))) {
+            this.ownHeld = true;
         }
         for (const [id, valid] of slots) {
             const kind = this.dictionary.kinds[Number(id)];
@@ -981,10 +1050,31 @@ function decodeTerms(
     frame: WireFrame,
     dictionary: Dictionary,
     formed: FormedLedger,
-    terms: { readonly inDoubt: boolean; readonly problems: Set<FindingCode> },
+    terms: TermsFrame,
 ): bigint {
     const { content, payload } = contentOf(frame);
     return decodeTermsRecord(content, payload, dictionary, formed, terms);
+}
+
+/** The value declarations that stand before a `terms` frame provide the octets of the terms that name them (P3 2.6). */
+export type ValueLookup = (
+    digest: string,
+    length: bigint,
+) => {
+    readonly declared: boolean;
+    readonly octets: Uint8Array | undefined;
+    /** Whether a value of the frame's own segment provides the octets. */
+    readonly own: boolean;
+};
+
+/** What a `terms` frame is judged with: whether it is in doubt, the findings it gives and the values it can read. */
+export interface TermsFrame {
+    readonly inDoubt: boolean;
+    readonly problems: Set<FindingCode>;
+    /** The values that stand before the frame; absent for a frame that reads none. */
+    readonly values?: ValueLookup;
+    /** The pairs of a digest and a length that no declaration before the frame provides. */
+    readonly missing?: Set<string>;
 }
 
 /**
@@ -997,10 +1087,7 @@ export function decodeTermsRecord(
     payload: Uint8Array,
     dictionary: Dictionary,
     formed: FormedLedger,
-    terms: {
-        readonly inDoubt: boolean;
-        readonly problems: Set<FindingCode>;
-    } = {
+    terms: TermsFrame = {
         inDoubt: false,
         problems: new Set(),
     },
@@ -1032,6 +1119,8 @@ export function decodeTermsRecord(
             run.kind !== KIND_LITERAL &&
             run.kind !== KIND_BLANK &&
             run.kind !== KIND_TRIPLE &&
+            run.kind !== KIND_LITERAL_REF &&
+            run.kind !== KIND_VALUE_REF &&
             run.kind !== KIND_VALUE
         ) {
             throw notImplemented(
@@ -1108,6 +1197,196 @@ export function decodeTermsRecord(
                     subject,
                     block.predicates[index],
                     block.objects[index],
+                );
+            });
+            continue;
+        }
+        if (block.kind === KIND_LITERAL_REF || block.kind === KIND_VALUE_REF) {
+            const lookup = terms.values;
+            if (lookup === undefined) {
+                throw notImplemented(
+                    "a term of kind 5 or 7 outside the terms frames of a segment (P3 2.6)",
+                );
+            }
+            requireRdf(
+                BigInt(block.digests.length) === run.count &&
+                    BigInt(block.lengths.length) === run.count,
+                "inconsistent_counts",
+            );
+            const referenceOf = (index: number) => {
+                const digest = Buffer.from(block.digests[index]).toString(
+                    "hex",
+                );
+                const length = block.lengths[index];
+                return { digest, length, ...lookup(digest, length) };
+            };
+            if (block.kind === KIND_VALUE_REF) {
+                block.digests.forEach((digest, index) => {
+                    const reference = referenceOf(index);
+                    let definition: Definition | undefined;
+                    if (reference.octets === undefined) {
+                        if (!reference.declared) {
+                            terms.missing?.add(
+                                `${reference.digest}/${reference.length}`,
+                            );
+                        }
+                    } else if (!terms.inDoubt) {
+                        definition = {
+                            kind: "literal",
+                            lexical: [...reference.octets]
+                                .map((byte) =>
+                                    byte.toString(16).padStart(2, "0"),
+                                )
+                                .join("")
+                                .toUpperCase(),
+                            datatype: XSD + "hexBinary",
+                            language: null,
+                            direction: null,
+                        };
+                        dictionary.values.push({
+                            id: dictionary.definitions.length,
+                            kind: 5,
+                        });
+                    }
+                    if (definition !== undefined && !reference.own) {
+                        dictionary.foreign.add(dictionary.kinds.length);
+                    }
+                    dictionary.push(
+                        KIND_VALUE_REF,
+                        definition,
+                        [KEY_VALUE_REF, fromUint8(digest), reference.length],
+                        undefined,
+                        true,
+                        JSON.stringify([
+                            7,
+                            reference.digest,
+                            String(reference.length),
+                        ]),
+                    );
+                });
+                continue;
+            }
+            const typed = block.forms.filter(
+                (form) => form === FORM_TYPED,
+            ).length;
+            requireRdf(
+                BigInt(block.forms.length) === run.count,
+                "inconsistent_counts",
+            );
+            requireRdf(block.datatypes.length === typed, "inconsistent_counts");
+            requireRdf(
+                block.languageIndexes.length === block.forms.length - typed,
+                "inconsistent_counts",
+            );
+            let datatypeAt = 0;
+            let languageAt = 0;
+            block.digests.forEach((digest, index) => {
+                const own = dictionary.reserved;
+                const reference = referenceOf(index);
+                const form = block.forms[index];
+                const wellFormed =
+                    reference.octets === undefined || isUtf8(reference.octets);
+                if (!wellFormed) terms.problems.add("ill_formed_term");
+                let datatypeText: Bytes | undefined;
+                let language: Bytes | undefined;
+                let datatypeKey: string | undefined;
+                let definition: Definition | undefined;
+                let reached = wellFormed;
+                if (form === FORM_TYPED) {
+                    const datatypeId = block.datatypes[datatypeAt++];
+                    datatypeKey = dictionary.alike(datatypeId);
+                    if (datatypeId < own) {
+                        const known = dictionary.keys[Number(datatypeId)];
+                        if (dictionary.kinds[Number(datatypeId)] === KIND_IRI) {
+                            const datatype =
+                                dictionary.definitions[Number(datatypeId)];
+                            if (typeof known?.[1] === "string") {
+                                datatypeText = known[1];
+                            }
+                            if (wellFormed && datatype?.kind !== "iri") {
+                                reached = false;
+                            }
+                        } else if (wellFormed) {
+                            terms.problems.add("position_constraint");
+                            reached = false;
+                        }
+                    } else if (wellFormed) {
+                        terms.problems.add("forward_reference");
+                        reached = false;
+                    }
+                } else {
+                    language = languageOf(block.languageIndexes[languageAt++]);
+                }
+                if (reached && reference.octets === undefined) {
+                    if (!reference.declared) {
+                        terms.missing?.add(
+                            `${reference.digest}/${reference.length}`,
+                        );
+                    }
+                } else if (
+                    reached &&
+                    reference.octets !== undefined &&
+                    !terms.inDoubt
+                ) {
+                    const lexical = fromUint8(reference.octets);
+                    if (form === FORM_TYPED) {
+                        const datatype =
+                            dictionary.definitions[
+                                Number(block.datatypes[datatypeAt - 1])
+                            ];
+                        if (datatype?.kind === "iri") {
+                            definition = {
+                                kind: "literal",
+                                lexical,
+                                datatype: datatype.text,
+                                language: null,
+                                direction: null,
+                            };
+                        }
+                    } else {
+                        const direction =
+                            form === FORM_LANGUAGE
+                                ? null
+                                : form === FORM_LANGUAGE_LTR
+                                  ? "ltr"
+                                  : "rtl";
+                        definition = {
+                            kind: "literal",
+                            lexical,
+                            datatype:
+                                direction === null
+                                    ? RDF_LANG_STRING
+                                    : RDF_DIR_LANG_STRING,
+                            language: language as Bytes,
+                            direction,
+                        };
+                    }
+                }
+                const formValue = form === FORM_TYPED ? datatypeText : language;
+                if (definition !== undefined && !reference.own) {
+                    dictionary.foreign.add(dictionary.kinds.length);
+                }
+                dictionary.push(
+                    KIND_LITERAL_REF,
+                    definition,
+                    typeof formValue === "string"
+                        ? [
+                              KEY_LITERAL_REF,
+                              fromUint8(digest),
+                              reference.length,
+                              form,
+                              formValue,
+                          ]
+                        : undefined,
+                    undefined,
+                    true,
+                    JSON.stringify([
+                        5,
+                        reference.digest,
+                        String(reference.length),
+                        form,
+                        datatypeKey ?? language,
+                    ]),
                 );
             });
             continue;
@@ -1721,6 +2000,7 @@ export function foldContent(
             ),
             termWeights: fold.termWeights,
             held: fold.held,
+            ownHeld: fold.held || fold.ownHeld,
             findings,
             applies,
         },
@@ -1804,6 +2084,7 @@ export function unionFolds(folds: readonly ContentFold[]): ContentFold {
         ),
         termWeights: weights,
         held: folds.some((own) => own.held),
+        ownHeld: folds.some((own) => own.held),
         findings: [],
         applies: new Map(),
     };
@@ -1881,12 +2162,24 @@ function judgeFrames(
             const start = dictionary.definitions.length;
             if (decoded !== undefined && "frame" in frame.envelope) {
                 try {
+                    const missing = new Set<string>();
                     fold.reserveRows(
                         decodeTerms(frame, dictionary, formed, {
                             inDoubt,
                             problems,
+                            values: context.valueAt?.(frame.position),
+                            missing,
                         }),
                     );
+                    for (const pair of missing) {
+                        if (context.reported.has(pair)) continue;
+                        context.reported.add(pair);
+                        findings.push({
+                            position: frame.position,
+                            code: "missing_dependency",
+                            reason: "value",
+                        });
+                    }
                 } catch (error) {
                     if (!(error instanceof RdfProjectionError)) throw error;
                     dictionary.truncate(start);

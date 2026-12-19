@@ -223,6 +223,39 @@ export class BlobRead {
         private readonly whole: boolean,
     ) {}
 
+    /**
+     * The value declarations that stand before the frame at `position` of segment `segment`: whether
+     * any is declared and the octets of the first that rebuilt (P3 2.6).
+     */
+    valueBefore(
+        digest: string,
+        length: bigint,
+        segment: number,
+        position: number,
+    ): {
+        declared: boolean;
+        octets: Uint8Array | undefined;
+        own: boolean;
+    } {
+        const before = (this.values.get(`${digest}/${length}`) ?? []).filter(
+            (one) =>
+                one.segment < segment ||
+                (one.segment === segment && one.position < position),
+        );
+        const first = before.find((one) => one.outcome.kind === "verified");
+        return {
+            declared: before.length > 0,
+            octets:
+                first?.outcome.kind === "verified"
+                    ? Buffer.concat(first.outcome.parts)
+                    : undefined,
+            own: before.some(
+                (one) =>
+                    one.segment === segment && one.outcome.kind === "verified",
+            ),
+        };
+    }
+
     private rebuild(
         units: ReadonlyMap<string, { position: number; data: Uint8Array }>,
         position: number,
