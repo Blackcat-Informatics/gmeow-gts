@@ -359,7 +359,7 @@ test("a reader of registry 2 reports a keys frame of a registry 1 segment as mal
     );
 });
 
-for (const label of ["quads", "annotations"]) {
+for (const label of ["quads", "reifier_bindings", "annotations"]) {
     const entry = JSON.parse(
         readFileSync(
             new URL("../P3/rows-order-canonical-violated.json", P7),

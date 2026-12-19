@@ -38,6 +38,7 @@ import type { WireFrame, WireSegment } from "./v2_segment.js";
 /** The frame types of the content that this module forms (P2 4.2). */
 const TERMS_FRAME = 1n;
 const QUADS_FRAME = 2n;
+const REIFIER_BINDINGS_FRAME = 3n;
 const ANNOTATIONS_FRAME = 4n;
 const EMPTY_GRAPHS_FRAME = 5n;
 
@@ -45,6 +46,7 @@ const EMPTY_GRAPHS_FRAME = 5n;
 export const FORMED_CONTENT_TYPES: readonly bigint[] = [
     TERMS_FRAME,
     QUADS_FRAME,
+    REIFIER_BINDINGS_FRAME,
     ANNOTATIONS_FRAME,
     EMPTY_GRAPHS_FRAME,
 ];
@@ -81,6 +83,7 @@ const RDF_DIR_LANG_STRING =
 
 /** The line kinds of L1 that this module forms (L1 3.7). */
 const LINE_QUAD = 0x40 as const;
+const LINE_BINDING = 0x41 as const;
 const LINE_ANNOTATION = 0x42 as const;
 const LINE_EMPTY_GRAPH = 0x43 as const;
 const LINE_RECORD = 0x44 as const;
@@ -1562,6 +1565,53 @@ function decodeAnnotations(frame: WireFrame, fold: Fold): void {
 }
 
 /**
+ * Judges one `reifier_bindings` frame, and adds its binding lines to the fold (P3 3, 4.2): the
+ * reifier is an `iri` or a `blank` and the triple a `triple` term. An exact repeat is one line.
+ */
+function decodeReifierBindings(frame: WireFrame, fold: Fold): void {
+    const rowCount = fold.reserveRows(rowCountOf(frame, fold));
+    const columns = payloadOf(frame, (cursor) => {
+        cursor.record(3);
+        const graphs = graphRunsOf(cursor);
+        const reifiers = cursor.deltas(0n);
+        const triples = cursor.deltas(0n);
+        return { graphs, reifiers, triples };
+    });
+    requireRdf(
+        BigInt(columns.reifiers.length) === rowCount &&
+            BigInt(columns.triples.length) === rowCount,
+        "inconsistent_counts",
+    );
+    const graphs = graphOfEachRow(columns.graphs, rowCount);
+    fold.checkOrder(
+        REIFIER_BINDINGS_FRAME,
+        graphs.map((graph, index) => [
+            graph ?? -1n,
+            columns.reifiers[index],
+            columns.triples[index],
+        ]),
+    );
+    for (let index = 0; index < Number(rowCount); index++) {
+        const graph = graphs[index];
+        const ids = fold.resolve([
+            [columns.reifiers[index], [KIND_IRI, KIND_BLANK]],
+            [columns.triples[index], [KIND_TRIPLE]],
+            ...(graph === null
+                ? []
+                : [[graph, [KIND_IRI, KIND_BLANK]] as const]),
+        ]);
+        if (ids === undefined) continue;
+        const terms = ids.slice(0, 2).map((id) => fold.term(id));
+        const graphLabel = graph === null ? null : fold.term(graph);
+        fold.add(`b|${terms.join(",")}|${graphLabel ?? "-"}`, {
+            kind: LINE_BINDING,
+            terms,
+            graph: graphLabel,
+        });
+    }
+}
+
+/**
  * Judges one `empty_graphs` frame, and adds its empty-graph lines to the fold (P3 3, 5.1). Each
  * graph name is an `iri` or a `blank`; an exact repeat is one line.
  *
@@ -1767,7 +1817,9 @@ function lineWeightOf(
         0n,
     );
     const graph = line.graph == null ? 0n : (weights.get(line.graph) ?? 0n);
-    if (line.kind === LINE_QUAD) return 2n + terms + graph;
+    if (line.kind === LINE_QUAD || line.kind === LINE_BINDING) {
+        return 2n + terms + graph;
+    }
     if (line.kind === LINE_ANNOTATION) return 10n + terms + graph;
     if (line.kind === LINE_RECORD) {
         return 17n + BigInt(line.payload?.length ?? 0) + terms;
@@ -1796,6 +1848,7 @@ function judgeFrames(
         if (
             type !== TERMS_FRAME &&
             type !== QUADS_FRAME &&
+            type !== REIFIER_BINDINGS_FRAME &&
             type !== ANNOTATIONS_FRAME &&
             type !== EMPTY_GRAPHS_FRAME
         ) {
@@ -1841,9 +1894,11 @@ function judgeFrames(
             const decode =
                 type === QUADS_FRAME
                     ? decodeQuads
-                    : type === ANNOTATIONS_FRAME
-                      ? decodeAnnotations
-                      : decodeEmptyGraphs;
+                    : type === REIFIER_BINDINGS_FRAME
+                      ? decodeReifierBindings
+                      : type === ANNOTATIONS_FRAME
+                        ? decodeAnnotations
+                        : decodeEmptyGraphs;
             try {
                 decode(frame, fold);
             } catch (error) {
