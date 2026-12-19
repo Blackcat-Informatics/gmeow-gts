@@ -106,7 +106,7 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 	(known and: [ transparent ~= parity ])
 		ifTrue: [ self recordProblem: 'forbidden_combination' ].
 	content := fields next.
-	contentWellTyped := self observe: [ self checkContent: content. true ].
+	contentWellTyped := self observe: [ self checkContent: content reader: reader. true ].
 	self isStringIndex ifTrue: [ contentWellTyped := self observe: [ self checkStringIndexContent: content. true ] ].
 	self isStructuralIndex ifTrue: [
 		"The preimage uses the common grammar. Registry 3 adds the index field checks."
@@ -171,16 +171,19 @@ GtsV2FrameEnvelope >> recordProblem: reason [
 ]
 
 { #category : #validation }
-GtsV2FrameEnvelope >> checkContent: item [
+GtsV2FrameEnvelope >> checkContent: item reader: reader [
+	"P1 3.1: the content record of the frame type. A reader of registry version 2 or later knows the records of keys and sealed frames (P8 4.2, 6.1) and judges them whatever the segment's version."
 	| shape fields |
 	frameType ifNil: [ ^ item checkGrammarUpTo: item end ].
-	shape := #(
+	shape := (reader >= 2 and: [ frameType = 17 or: [ frameType = 18 ] ])
+		ifTrue: [ frameType = 17 ifTrue: [ #(uint uint) ] ifFalse: [ #(uint uint digest) ] ]
+		ifFalse: [ #(
 		(uint runs uint uint)
 		(uint uint) (uint uint) (uint uint)
 		(uint) (uint) (uint)
 		(digest) (digest media) (digest uint media uint) (digest uint uint)
 		(name uint media) (uint uint) (uint digest) (uint digest)
-		(uint uint uint digest digest)) at: frameType ifAbsent: [ nil ].
+		(uint uint uint digest digest)) at: frameType ifAbsent: [ nil ] ].
 	shape ifNil: [ ^ item checkGrammarUpTo: item end ].
 	fields := item fields: shape size.
 	shape do: [ :role | self checkField: fields next role: role ]
