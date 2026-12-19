@@ -35,6 +35,12 @@ GtsV2PackClaims >> observe: event position: position report: report [
 			self add: digest position: position index: index ] ]
 ]
 
+{ #category : #recording }
+GtsV2PackClaims >> observeStoppedFold [
+	"A covered frame that the stopped fold left opaque is not folded, so the directory is not compared (P5 4.3)."
+	self markUncompared
+]
+
 { #category : #private }
 GtsV2PackClaims >> markUncompared [
 	comparable := false.

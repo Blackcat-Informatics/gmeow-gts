@@ -3,19 +3,22 @@
 Class {
 	#name : #GtsV2IndexChecks,
 	#superclass : #Object,
-	#instVars : [ 'cursor', 'lastType' ],
+	#instVars : [ 'cursor', 'lastType', 'segment', 'reader' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #validation }
-GtsV2IndexChecks class >> check: frame bytes: bytes head: head range: range runs: expectedRuns packs: packs graphs: graphs [
-	^ self new check: frame bytes: bytes head: head range: range runs: expectedRuns packs: packs graphs: graphs
+GtsV2IndexChecks class >> check: frame bytes: bytes segment: segment reader: reader head: head range: range runs: expectedRuns packs: packs graphs: graphs [
+	"The reasons of the claims of an index payload of a segment of registry version segment that disagree with the covered frames, for a reader that implements registry version reader (P5 4.3)."
+	^ self new check: frame bytes: bytes segment: segment reader: reader head: head range: range runs: expectedRuns packs: packs graphs: graphs
 ]
 
 { #category : #validation }
-GtsV2IndexChecks >> check: frame bytes: bytes head: head range: range runs: expectedRuns packs: packs graphs: graphs [
+GtsV2IndexChecks >> check: frame bytes: bytes segment: segmentVersion reader: readerVersion head: head range: range runs: expectedRuns packs: packs graphs: graphs [
 	| header frameCount claimedHead typeRunsMatch graphDirectoryMatches rootStart membersMatch failures |
-	lastType := GtsV2UnknownContentCode lastFrameTypeFor: frame heldRegistry.
+	segment := segmentVersion.
+	reader := readerVersion.
+	lastType := GtsV2UnknownContentCode lastFrameTypeFor: (segment min: reader).
 	header := frame content fields: 2.
 	frameCount := header next uint.
 	claimedHead := GtsV2RdfColumns body: header next size: 32.
@@ -122,7 +125,14 @@ GtsV2IndexChecks >> matchesMembers: packs [
 { #category : #private }
 GtsV2IndexChecks >> readFrameType [
 	| type |
+	"A frame type of a segment above the reader's version is no violation for being unknown (P1 2.7b); the claim is compared as written."
 	type := cursor readHead: 0.
-	(type between: 1 and: lastType) ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
-	^ type
+	(type between: 1 and: lastType) ifTrue: [ ^ type ].
+	[ GtsV2UnknownContentCode
+		signalCode: type
+		segment: segment
+		reader: reader
+		introduced: (GtsV2UnknownContentCode frameTypeIntroduced: type) ]
+		on: GtsV2UnknownContentCode
+		do: [ :unknown | ^ type ]
 ]

@@ -3,18 +3,20 @@
 Class {
 	#name : #GtsV2CommitChecks,
 	#superclass : #Object,
-	#instVars : [ 'range', 'head', 'typeRuns', 'runType', 'runLength', 'packs', 'graphs', 'position', 'committedFrames', 'tailFrames', 'tailPosition', 'tailOffset', 'hasIndex', 'uncomparedDirectories', 'checkIndexes' ],
+	#instVars : [ 'range', 'head', 'typeRuns', 'runType', 'runLength', 'packs', 'graphs', 'position', 'committedFrames', 'tailFrames', 'tailPosition', 'tailOffset', 'hasIndex', 'uncomparedDirectories', 'reader', 'foldStopped' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #'instance creation' }
 GtsV2CommitChecks class >> openedBy: identifier [
-	^ self openedBy: identifier checkingIndexes: true
+	"The checks of a segment for a reader of registry version 1."
+	^ self openedBy: identifier reader: 1
 ]
 
 { #category : #'instance creation' }
-GtsV2CommitChecks class >> openedBy: identifier checkingIndexes: indexes [
-	^ self new initializeOpener: identifier checkingIndexes: indexes
+GtsV2CommitChecks class >> openedBy: identifier reader: version [
+	"The checks of a segment for a reader that implements the registry version."
+	^ self new initializeOpener: identifier reader: version
 ]
 
 { #category : #testing }
@@ -28,7 +30,7 @@ GtsV2CommitChecks class >> supportsOpener: event [
 ]
 
 { #category : #initialization }
-GtsV2CommitChecks >> initializeOpener: identifier checkingIndexes: indexes [
+GtsV2CommitChecks >> initializeOpener: identifier reader: version [
 	range := GtsV2Range new.
 	range add: identifier.
 	head := identifier.
@@ -41,8 +43,15 @@ GtsV2CommitChecks >> initializeOpener: identifier checkingIndexes: indexes [
 	committedFrames := 0.
 	tailFrames := 0.
 	hasIndex := false.
-	checkIndexes := indexes.
+	reader := version.
+	foldStopped := false.
 	^ self
+]
+
+{ #category : #configuring }
+GtsV2CommitChecks >> foldStopped: aBoolean [
+	"Whether the fold of the segment has stopped before the frame that is observed next (P5 4.3): the graph and pack directories are then not compared."
+	foldStopped := aBoolean
 ]
 
 { #category : #validating }
@@ -108,15 +117,17 @@ GtsV2CommitChecks >> observe: event rowsDo: rows classifiedFindingsDo: aBlock [
 	identifier := event effectiveIdentifier.
 	(event frameType isNotNil and: [ event frameType between: 1 and: 5 ]) ifTrue: [
 		graphs observe: event position: range leafCount - 1 rowsDo: rows report: [ :code :reason |
-			aBlock value: code value: reason value: position value: nil ] ].
-	(checkIndexes and: [ identifier isNotNil and: [ event frameType = 13 ] ]) ifTrue: [
+			aBlock value: code value: reason value: position value: nil ].
+		(foldStopped and: [ event frameType > 1 ]) ifTrue: [ graphs observeStoppedFold ] ].
+	(identifier isNotNil and: [ event frameType = 13 ]) ifTrue: [
 		packs observe: event position: range leafCount - 1 report: [ :code :reason |
-			aBlock value: code value: reason value: position value: nil ] ].
+			aBlock value: code value: reason value: position value: nil ].
+		foldStopped ifTrue: [ packs observeStoppedFold ] ].
 	event isIndex
 		ifTrue: [
 			hasIndex := true.
-			(checkIndexes and: [ event problem isNil and: [ (#(linked healed) includes: event link) and: [
-				event payload state = #verified and: [ event payload decoded isNotNil ] ] ] ]) ifTrue: [
+			(event problem isNil and: [ (#(linked healed) includes: event link) and: [
+				event payload state = #verified and: [ event payload decoded isNotNil ] ] ]) ifTrue: [
 				self checkIndex: event findingsDo: aBlock ] ]
 		ifFalse: [
 			identifier ifNotNil: [
@@ -129,20 +140,15 @@ GtsV2CommitChecks >> observe: event rowsDo: rows classifiedFindingsDo: aBlock [
 	identifier ifNotNil: [
 		range add: identifier.
 		head := identifier.
-		checkIndexes ifTrue: [ self recordType: event frameType ] ].
+		self recordType: event frameType ].
 	^ validCommit
-]
-
-{ #category : #testing }
-GtsV2CommitChecks >> checksIndexes [
-	"Whether the index and pack claims of the segment are checked, and a malformed pack is reported by them."
-	^ checkIndexes == true
 ]
 
 { #category : #private }
 GtsV2CommitChecks >> recordType: type [
 	typeRuns ifNil: [ ^ self ].
-	(type isNil or: [ (type between: 1 and: 24) not ]) ifTrue: [
+	"A frame item has a type only by a value (P1, the locator); a frame of no type belongs to no run."
+	type isNil ifTrue: [
 		typeRuns := nil.
 		^ self ].
 	type = runType ifTrue: [ runLength := runLength + 1. ^ self ].
@@ -164,7 +170,7 @@ GtsV2CommitChecks >> expectedTypeRuns [
 { #category : #validating }
 GtsV2CommitChecks >> checkIndex: event findingsDo: aBlock [
 	| reasons |
-	[ [ reasons := GtsV2IndexChecks check: event frame bytes: event payload decoded
+	[ [ reasons := GtsV2IndexChecks check: event frame bytes: event payload decoded segment: event segmentRegistry reader: reader
 			head: head range: range runs: self expectedTypeRuns packs: packs graphs: graphs ]
 		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ] ]
 		on: GtsV2EnvelopeError do: [ :error |

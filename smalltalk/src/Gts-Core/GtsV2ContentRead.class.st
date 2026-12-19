@@ -96,10 +96,11 @@ GtsV2ContentRead >> labelling: aLabellingSource [
 GtsV2ContentRead >> result [
 	"The read_result of P7 1.1 as nested arrays. A debit that a credit cannot cover signals GtsV2BudgetExhausted and the caller's signal signals GtsV2ReadCancelled; no result is then returned."
 	| budget wire result |
-	capacity access = 'whole' ifFalse: [ GtsV2EnvelopeError signal: 'only the access whole is read' ].
+	capacity access = 'sparse' ifTrue: [ GtsV2EnvelopeError signal: 'the access sparse answers a query and returns no read result' ].
 	budget := capacity payloadBudget registryVersion: registryVersion; yourself.
 	report := GtsV2WireFindings on: bytes budget: budget held: held trusted: trusted work: self workBudget.
 	report readerRegistry: registryVersion.
+	report forward: capacity access = 'forward'.
 	report sealedReader: (GtsV2SealedReader read: bytes
 		segmentKeys: (sealingKeys ifNil: [ #() ] ifNotNil: [ :keys | keys first ])
 		recipientKeys: (sealingKeys ifNil: [ #() ] ifNotNil: [ :keys | keys second ])
@@ -108,10 +109,13 @@ GtsV2ContentRead >> result [
 	wire readerGenerations: readers.
 	wire collectFindings: report work: self workBudget.
 	report isLegacy ifTrue: [ GtsV2EnvelopeError signal: 'the legacy reader has a separate result' ].
-	labelling ifNil: [ labelling := GtsV2LabellingSource on: report work: self workBudget capacity: capacity ].
+	labelling ifNil: [
+		labelling := capacity access = 'forward'
+			ifTrue: [ GtsV2ForwardLabelling new ]
+			ifFalse: [ GtsV2LabellingSource on: report work: self workBudget capacity: capacity ] ].
 	result := { readers. registryVersion. profiles. capacity record. marks. report verificationInputs.
 		(GtsV2FileResult from: report labelling: labelling canonicalFeed: (canonicalFeed ifNil: [
-			GtsV2CanonicalFeed report: report bytes: bytes holdsEncoder: holdsReferenceEncoder = true ])) record }.
+			GtsV2CanonicalFeed report: report bytes: bytes holdsEncoder: holdsReferenceEncoder = true capacity: capacity ])) record }.
 	self workBudget boundary.
 	built := result.
 	^ result

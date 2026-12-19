@@ -92,7 +92,11 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 		ifTrue: [ self recordProblem: (reader >= 3 ifTrue: [ 'forbidden_combination' ] ifFalse: [ 'unregistered_value' ]) ]
 		ifFalse: [
 			(frameType isNotNil and: [ frameType = 0 or: [ newer not and: [ frameType > 16 ] ] ])
-				ifTrue: [ self recordProblem: 'unregistered_value' ] ].
+				ifTrue: [
+					"A type that a later version the reader implements registers is a forbidden combination in a segment of version 1 (P1 2.7a)."
+					self recordProblem: ((frameType > 16 and: [ frameType <= (GtsV2UnknownContentCode lastFrameTypeFor: reader) ])
+						ifTrue: [ 'forbidden_combination' ]
+						ifFalse: [ 'unregistered_value' ]) ] ].
 	known := self isStructuralIndex or: [ self isStringIndex or: [ frameType isNotNil and: [ frameType between: 1 and: 16 ] ] ].
 	parity := frameType = 16.
 	critical := self observe: [ fields next flag ].
@@ -140,8 +144,11 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 	storedIdentifier := identifier observedIdentifier.
 	signatures := fields next.
 	signatureRecords := self observe: [
-		self checkSignatures: signatures newer: futureSignatures parity: parity.
+		self checkSignatures: signatures newer: futureSignatures.
 		signatures ].
+	"A list on a parity frame is parity damage; the list itself is still judged, and a parity frame whose transparent field is not true carries signature results (P6-3)."
+	(parity and: [ signatureRecords isNotNil and: [ signatureRecords list hasNext ] ])
+		ifTrue: [ self recordProblem: 'forbidden_combination' ].
 	(length isNotNil and: [ (frameType = 8 and: [ length = 0 ])
 		or: [ (#(12 14) includes: frameType) and: [ length ~= 0 ] ] ])
 		ifTrue: [ self recordProblem: 'out_of_range' ].
@@ -231,7 +238,7 @@ GtsV2FrameEnvelope >> checkMediaOption: field [
 ]
 
 { #category : #validation }
-GtsV2FrameEnvelope >> checkSignatures: field newer: newer parity: parity [
+GtsV2FrameEnvelope >> checkSignatures: field newer: newer [
 	| signatures previous record fields algorithm valueStart orderKey |
 	signatures := field list.
 	[ signatures hasNext ] whileTrue: [
@@ -245,8 +252,7 @@ GtsV2FrameEnvelope >> checkSignatures: field newer: newer parity: parity [
 		orderKey := record cappedAt: valueStart + 3373.
 		(previous isNotNil and: [ (previous compare: orderKey) >= 0 ])
 			ifTrue: [ GtsV2EnvelopeError signal: 'unordered_or_repeated' ].
-		previous := orderKey ].
-	(parity and: [ previous isNotNil ]) ifTrue: [ GtsV2EnvelopeError signal: 'forbidden_combination' ]
+		previous := orderKey ]
 ]
 
 { #category : #accessing }

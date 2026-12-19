@@ -26,7 +26,7 @@ GtsV2UnknownContentCode class >> frameTypeIntroduced: code [
 	"The registry version that registers a frame type above 16: keys and sealed (version 2), extension frames
 	(version 3); 0 for a code that no version registers."
 	(code = 17 or: [ code = 18 ]) ifTrue: [ ^ 2 ].
-	^ (code between: 19 and: 24) ifTrue: [ 3 ] ifFalse: [ 0 ]
+	^ (code between: 19 and: 25) ifTrue: [ 3 ] ifFalse: [ 0 ]
 ]
 
 { #category : #judging }

@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2BlobFold,
 	#superclass : #Object,
-	#instVars : [ 'limit', 'total', 'refusing' ],
+	#instVars : [ 'limit', 'total', 'refusing', 'forward' ],
 	#category : #'Gts-Core'
 }
 
@@ -84,7 +84,14 @@ GtsV2BlobFold >> setLimit: rebuiltBytesPerRead [
 	limit := rebuiltBytesPerRead.
 	total := 0.
 	refusing := false.
+	forward := false.
 	^ self
+]
+
+{ #category : #configuring }
+GtsV2BlobFold >> forward: aBoolean [
+	"A fold of the access forward checks the units and runs no rebuild (P7 3.7, R14): every declaration has the rebuild state not_run, and no unit is reported as unreferenced."
+	forward := aBoolean
 ]
 
 { #category : #folding }
@@ -116,13 +123,16 @@ GtsV2BlobFold >> foldSegment: frames [
 		member := record third.
 		member first >= 3 ifTrue: [
 			member fifth do: [ :entry | referenced add: entry first ].
-			outcome := self rebuild: member units: units position: record first.
+			outcome := forward
+				ifTrue: [ { 4. nil. nil } ]
+				ifFalse: [ self rebuild: member units: units position: record first ].
 			(self entryAt: record first in: result) first add: { record second. outcome first. outcome second }.
 			member first = 4 ifTrue: [ values add: { member second. member third. record first. outcome } ].
 			self findingsOf: outcome into: (self entryAt: record first in: result) second ] ].
 	result at: #values put: values.
-	result at: #unreferenced put: ((chunks reject: [ :chunk | referenced includes: chunk first ])
-		collect: [ :chunk | chunk second ]).
+	result at: #unreferenced put: (forward
+		ifTrue: [ #() ]
+		ifFalse: [ (chunks reject: [ :chunk | referenced includes: chunk first ]) collect: [ :chunk | chunk second ] ]).
 	^ result
 ]
 
@@ -133,7 +143,7 @@ GtsV2BlobFold >> entryAt: position in: result [
 
 { #category : #private }
 GtsV2BlobFold >> findingsOf: outcome into: findings [
-	"The findings of a rebuild: state 1 verified, 2 incomplete, 3 refused."
+	"The findings of a rebuild: state 1 verified, 2 incomplete, 3 refused, 4 not run."
 	outcome first = 3 ifTrue: [ ^ findings add: { 20. 89. outcome third } ].
 	outcome first = 2 ifFalse: [ ^ self ].
 	outcome second = 24

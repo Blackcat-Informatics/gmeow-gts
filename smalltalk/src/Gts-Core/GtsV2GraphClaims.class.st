@@ -76,6 +76,12 @@ GtsV2GraphClaims >> row: previous strictlyPrecedes: row [
 ]
 
 { #category : #recording }
+GtsV2GraphClaims >> observeStoppedFold [
+	"A covered frame that the stopped fold left opaque is not folded, so the directory is not compared (P5 4.3)."
+	self markUncompared
+]
+
+{ #category : #recording }
 GtsV2GraphClaims >> observeDamagedRegion [
 	self abandonTermIdentity.
 	self markUncompared

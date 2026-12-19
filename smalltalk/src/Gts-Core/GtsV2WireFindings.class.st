@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireFindings,
 	#superclass : #Object,
-	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy', 'stringIndexes', 'allStringIndexes' ],
+	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy', 'stringIndexes', 'allStringIndexes', 'forward' ],
 	#category : #'Gts-Core'
 }
 
@@ -23,6 +23,7 @@ GtsV2WireFindings >> initializeOn: bytes budget: budget held: held trusted: trus
 	fileFindings := OrderedCollection new.
 	segmentFacts := OrderedCollection new.
 	blobFold := GtsV2BlobFold limit: (budget ifNil: [ GtsV2PayloadBudget new ]) rebuiltLimit.
+	forward := false.
 	blobFrames := OrderedCollection new.
 	declarations := OrderedCollection new.
 	rebuildRecords := Dictionary new.
@@ -189,6 +190,19 @@ GtsV2WireFindings >> markLegacy [
 { #category : #accessing }
 GtsV2WireFindings >> isLegacy [
 	^ legacy = true
+]
+
+{ #category : #configuring }
+GtsV2WireFindings >> forward: aBoolean [
+	"Whether the read has the access forward, which runs the steps of the table STEPS BY ACCESS of P7 3.7 only."
+	forward := aBoolean.
+	blobFold forward: aBoolean.
+	openers forward: aBoolean
+]
+
+{ #category : #testing }
+GtsV2WireFindings >> isForward [
+	^ forward == true
 ]
 
 { #category : #accessing }
@@ -368,7 +382,7 @@ GtsV2WireFindings >> observe: event [
 		transparentPositions := OrderedCollection new.
 		headerIdentifier := event effectiveIdentifier.
 		claimChecks := headerIdentifier ifNotNil: [
-			GtsV2CommitChecks openedBy: headerIdentifier checkingIndexes: ((GtsV2CommitChecks supportsOpener: event) or: [ event opener registry >= 3 and: [ self readerRegistry >= 3 ] ]) ].
+			GtsV2CommitChecks openedBy: headerIdentifier reader: self readerRegistry ].
 		work boundary.
 		self remember: event.
 		^ self recordOpener: event ].
@@ -509,7 +523,7 @@ GtsV2WireFindings >> recordBlobOf: event [
 		do: [ :error | reason := error messageText ].
 	reason ifNotNil: [
 		"The commit checks report a malformed pack."
-		(event frameType = 13 and: [ claimChecks notNil and: [ claimChecks checksIndexes ] ]) ifTrue: [ ^ self ].
+		(event frameType = 13 and: [ claimChecks notNil ]) ifTrue: [ ^ self ].
 		^ self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil) to: event ].
 	members do: [ :member |
 		(member first between: 1 and: 2) ifTrue: [
@@ -599,15 +613,16 @@ GtsV2WireFindings >> recordRecordsOf: event [
 
 { #category : #private }
 GtsV2WireFindings >> markGraphFramesCommitted: event [
-	"A valid commit lifts the hidden term prefix of every graph frame before it."
+	"A valid commit lifts the hidden term prefix of every graph frame before it; a read with the access forward holds the rows as it decided them (P3-117)."
 	(event payload state = #verified and: [ event effectiveIdentifier notNil ]) ifTrue: [
 		validCommits add: event effectiveIdentifier.
 		(commitLocations at: event effectiveIdentifier ifAbsentPut: [ OrderedCollection new ]) add: { segmentOrdinal. position } ].
-	graphCommitted + 1 to: graphFrames size do: [ :index |
-		| entry |
-		entry := graphFrames at: index.
-		entry first = #rows ifTrue: [ entry at: 6 put: 0 ].
-		entry first = #records ifTrue: [ entry second at: 5 put: 0 ] ].
+	forward ifFalse: [
+		graphCommitted + 1 to: graphFrames size do: [ :index |
+			| entry |
+			entry := graphFrames at: index.
+			entry first = #rows ifTrue: [ entry at: 6 put: 0 ].
+			entry first = #records ifTrue: [ entry second at: 5 put: 0 ] ] ].
 	graphCommitted := graphFrames size
 ]
 
@@ -757,7 +772,10 @@ GtsV2WireFindings >> foldBlobFrames [
 				{ self option: record first.
 					record second = 1
 						ifTrue: [ #(1) ]
-						ifFalse: [ record second = 3 ifTrue: [ #(3) ] ifFalse: [ { 2. record third } ] ] } ]) asArray.
+						ifFalse: [
+							record second = 3
+								ifTrue: [ #(3) ]
+								ifFalse: [ record second = 4 ifTrue: [ #(4) ] ifFalse: [ { 2. record third } ] ] ] } ]) asArray.
 			entry second do: [ :found | self addBlobFinding: found of: frame ] ] ].
 	(result at: #unreferenced) do: [ :at |
 		| frame record |
@@ -817,6 +835,7 @@ GtsV2WireFindings >> checkClaimsOf: event [
 	(event kind = #framingGap and: [ event problem = 'undelimitable_input' ]) ifTrue: [
 		claimChecks observeDamagedRegion.
 		^ false ].
+	claimChecks foldStopped: foldStopped.
 	^ claimChecks observe: event rowsDo: [ :columns | self recordRowsOf: event columns: columns ]
 		classifiedFindingsDo: [ :code :reason :at :count |
 		| record |

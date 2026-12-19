@@ -46,7 +46,7 @@ GtsV2ContentReadTest >> testP2FindingReadResultsAreRebuiltExceptTheRecordedGaps 
 { #category : #tests }
 GtsV2ContentReadTest >> testP5ReadResultsAreRebuiltExceptTheRecordedGaps [
 	"P5: index claims, parity, recovery and proofs of the whole access, the closing index compared with the labelling of the own fold. Registry version 3 includes structural indexes."
-	self assertPart: 'P5' failsOnlyIn: #( 'index-after-stop.json' 'recover-header.json' )
+	self assertPart: 'P5' failsOnlyIn: #()
 ]
 
 { #category : #tests }
@@ -57,8 +57,8 @@ GtsV2ContentReadTest >> testP7ReadResultsAreRebuiltInFull [
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP6ReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P6: the signature cases of the whole access. The labelling and canonical results of the vector's own record are fed to the read; every other field is compared. The remaining gap is a parity frame whose transparency is not a boolean."
-	self assertPart: 'P6' failsOnlyIn: #( 'parity-transparent-not-bool-signed.json' )
+	"P6: the signature cases of the whole access. The labelling and canonical results of the vector's own record are fed to the read; every other field is compared."
+	self assertPart: 'P6' failsOnlyIn: #()
 ]
 
 { #category : #tests }

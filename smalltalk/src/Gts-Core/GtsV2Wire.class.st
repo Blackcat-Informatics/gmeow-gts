@@ -187,7 +187,8 @@ GtsV2Wire >> collectFindings: report work: work [
 			decodedWhen: [ :event | GtsV2CommitChecks needsDecoded: event ]
 			unprotectedTailsDo: [ :offset :length | report tailAt: offset length: length ].
 		report finishSegment.
-		repair findings do: [ :finding | report addRepair: finding ].
+		"A read with the access forward repairs nothing: no repaired and no repair_failed (P7 3.7, R9)."
+		report isForward ifFalse: [ repair findings do: [ :finding | report addRepair: finding ] ].
 		report finishOpeners.
 		work boundary.
 		^ report ].
