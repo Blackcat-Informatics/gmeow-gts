@@ -36,7 +36,7 @@ use super::{
     },
     sealing::{malformed_code, InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
-    Header, MalformedReason, SEALED_REGISTRY,
+    Decoder, Header, MalformedReason, SEALED_REGISTRY,
 };
 
 /// The code of the `access` value `whole` (P2, enumerations of the typed result).
@@ -533,6 +533,8 @@ const UNCHECKED_ACCESS: u64 = 6;
 const UNCHECKED_NOT_CLAIMED: u64 = 5;
 /// The `unchecked_reason` `exceeds_capacity` (P2).
 const UNCHECKED_EXCEEDS_CAPACITY: u64 = 2;
+/// The `unchecked_reason` `encoder_not_held` (P2).
+const UNCHECKED_ENCODER_NOT_HELD: u64 = 4;
 /// The `unchecked_reason` `unknown_codec` (P2).
 const UNCHECKED_UNKNOWN_CODEC: u64 = 1;
 
@@ -1066,7 +1068,8 @@ fn frame(
     frame: &WireFrame<'_>,
     place: Place<'_>,
     context: &mut forward::Context,
-) -> Result<(FoldState, bool), ResultError> {
+    failures: &mut canonical::Failures,
+) -> Result<FoldState, ResultError> {
     let item = segment
         .items
         .get(frame.position)
@@ -1156,21 +1159,93 @@ fn frame(
     );
     signature_results(writer, frame, &mut records)?;
     fold.write(writer)?;
-    let mut clean = frame.link.state == LinkState::Linked
-        && payload == (1, None)
-        && frame.payload.stored_matches != Some(false)
-        && !matches!(fold, FoldState::Opaque(_));
     writer.array(records.rebuilds.len())?;
-    for (member, state) in records.rebuilds {
-        clean &= matches!(state, units::Rebuilt::Verified);
+    for &(member, state) in &records.rebuilds {
         writer.array(2)?;
         writer.option_uint(member);
         state.write(writer)?;
     }
     let findings = frame_findings(segment, frame, item, place, records.findings)?;
-    clean &= findings.is_empty();
+    let rebuilds = (records.value_refused, records.rebuilds.as_slice());
+    note_failure(failures, frame, &fold, rebuilds, &findings)?;
     self::findings(writer, &findings)?;
-    Ok((fold, clean))
+    Ok(fold)
+}
+
+/// Note what `frame`, with its fold state `fold`, its rebuild states `rebuilds` after whether a
+/// `value` declaration among them is refused, and its findings `findings`, gives the canonical
+/// check of its segment (P7 4.6): whether it is not folded, whether it is a frame other than
+/// `parity` that is not folded, is healed or has a counted finding, and the facts that the
+/// capacity rule and the refusals of the check read.
+fn note_failure(
+    failures: &mut canonical::Failures,
+    frame: &WireFrame<'_>,
+    fold: &FoldState,
+    (value_refused, rebuilds): (bool, &[(Option<u64>, units::Rebuilt)]),
+    findings: &[Vec<u8>],
+) -> Result<(), ResultError> {
+    if value_refused {
+        failures.facts.insert(canonical::Fact::ValueRefused);
+    }
+    if rebuilds
+        .iter()
+        .any(|&(_, state)| state == units::Rebuilt::Refused)
+    {
+        failures.facts.insert(canonical::Fact::RebuildRefused);
+    }
+    let opaque = matches!(fold, FoldState::Opaque(_));
+    if opaque {
+        failures.unfolded.push(frame.position);
+    }
+    let mut counted = opaque || frame.link.state == LinkState::Healed;
+    for record in findings {
+        let (code, reason) = finding_code(record)?;
+        counted |= counted_finding(code, reason);
+        if code == EXCEEDS_CAPACITY && reason == Some(TOTAL_FORMED) {
+            failures.facts.insert(canonical::Fact::FormedRefused);
+        }
+        if code == CONFLICTING_DECLARATION {
+            failures.facts.insert(canonical::Fact::Conflicting);
+        }
+    }
+    if counted && frame.frame_type != Some(PARITY) {
+        failures.counted.push(frame.position);
+    }
+    Ok(())
+}
+
+/// The finding codes and reasons that the canonical check reads (P2, section 6.1).
+const EXCEEDS_CAPACITY: u64 = 20;
+const TOTAL_FORMED: u64 = 90;
+const CONFLICTING_DECLARATION: u64 = 45;
+
+/// Whether a finding of a frame other than `parity` makes it a difference of the structure level
+/// (P7 4.6): a finding of `P1`, `P3`, `P4` or `P5`, other than `stored_check_mismatch`,
+/// `index_claim_failed` with `index_offsets`, `index_locator` or `index_digest`,
+/// `uncommitted_tail`, `unprotected_tail`, the findings of RESOLUTION and `missing_dependency` with
+/// `blob`, `frame`, `state` or `state_unavailable`.
+fn counted_finding(code: u64, reason: Option<u64>) -> bool {
+    match code {
+        // malformed_value, damaged_frame, commit_count_mismatch, commit_root_mismatch,
+        // declared_order_violated, forward_reference, position_constraint, ill_formed_term,
+        // opaque_term and unreferenced_unit.
+        7 | 13 | 15 | 16 | 21..=25 | 44 => true,
+        // index_claim_failed, but for index_offsets, index_digest and index_locator.
+        18 => !matches!(reason, Some(19 | 20 | 23)),
+        // missing_dependency with chunk or value.
+        19 => matches!(reason, Some(24 | 26)),
+        _ => false,
+    }
+}
+
+/// The `code` and `reason` of an encoded finding record (P7 1.1).
+fn finding_code(record: &[u8]) -> Result<(u64, Option<u64>), ResultError> {
+    let mut cursor = Decoder::new(record, 0);
+    let unreadable = |_error| ResultError::Unsupported("a finding record that does not decode");
+    cursor.record(7).map_err(unreadable)?;
+    let code = cursor.uint().map_err(unreadable)?;
+    let reason = cursor.option(Decoder::uint).map_err(unreadable)?;
+    Ok((code, reason))
 }
 
 /// The frames of a segment, in item order, after the check of its shape.
@@ -1199,9 +1274,6 @@ fn plain_frames<'s, 'a>(segment: &'s WireSegment<'a>) -> Result<&'s [WireFrame<'
 #[derive(Clone, Copy, Debug, Default)]
 struct Unfolded {
     frames: u64,
-    /// Every frame of the segment is folded or not content, linked, verified, rebuilt and without
-    /// a finding.
-    clean: bool,
     sealed: u64,
     suppress: u64,
     untrusted: u64,
@@ -1293,29 +1365,35 @@ fn unchecked_for_capacity(frame: &WireFrame<'_>) -> bool {
     )
 }
 
-/// The canonical check of a segment read with the access `whole` (P7 4.6, P7-23): `claimed` when
-/// the header's `canonical` names the form that the reader holds. A claimed segment of a whole read
-/// that stopped at `items_per_read` or the wire depth bound is `unchecked` with `exceeds_capacity`
-/// at every level, and so is a segment in which some frame's payload is `unchecked` for capacity
-/// and some content frame is `opaque` for capacity, since the capacity rule then applies to all
-/// three levels. A segment to which no capacity rule applies is checked by [`canonical::write`].
+/// The canonical check of a segment read with the access `whole` (P7 4.6, P7-23), and its first
+/// difference: `claimed` when the header's `canonical` names the form that the reader holds. A
+/// claimed segment of a whole read that stopped at `items_per_read` or the wire depth bound is
+/// `unchecked` with `exceeds_capacity` at every level. Otherwise the capacity rule applies to
+/// structure when some frame's payload is `unchecked` for capacity, some rebuild is refused or
+/// some `terms` frame is refused by the total formed length; to labelling when some content frame
+/// is `opaque` for capacity, some `value` declaration is refused or a `terms` frame is refused by
+/// the total formed length (the index whose payload is `unchecked` for capacity is judged by
+/// [`canonical::write`]); and to storage when some frame's payload is `unchecked` for capacity.
 /// Under the access `forward` the check is not run.
 fn canonical_check(
     writer: &mut Writer,
     segment: &canonical::Segment<'_, '_>,
-) -> Result<(), ResultError> {
+) -> Result<Option<canonical::Difference>, ResultError> {
     let claimed = segment.header.canonical == Some(super::CANONICAL_FORM);
     if segment.reader.access == ReadAccess::Forward || !claimed {
-        return canonical(writer, claimed);
+        canonical(writer, claimed)?;
+        return Ok(None);
     }
     if segment.fold.is_some_and(stopped_unformed) {
-        return canonical_unchecked(writer, true, [UNCHECKED_EXCEEDS_CAPACITY; 3]);
+        canonical_unchecked(writer, true, [UNCHECKED_EXCEEDS_CAPACITY; 3])?;
+        return Ok(None);
     }
     let frames = segment.frames;
-    let capacity = frames.iter().any(unchecked_for_capacity);
+    let failures = segment.failures;
+    let payload = frames.iter().any(unchecked_for_capacity);
     // A content frame whose envelope holds and whose payload is refused for capacity is `opaque`
     // with `exceeds_capacity` (P7 1.3, FOLD).
-    let labelling = frames.iter().any(|frame| {
+    let content = frames.iter().any(|frame| {
         frame.envelope.is_ok()
             && frame.sealed.is_none()
             && frame
@@ -1323,15 +1401,30 @@ fn canonical_check(
                 .is_some_and(|kind| CONTENT_TYPES.contains(&kind))
             && unchecked_for_capacity(frame)
     });
-    if !capacity {
-        return canonical::write(writer, segment);
+    let formed = failures.has(canonical::Fact::FormedRefused);
+    let capacity = canonical::Capacity {
+        structure: payload || formed || failures.has(canonical::Fact::RebuildRefused),
+        labelling: content || formed || failures.has(canonical::Fact::ValueRefused),
+        storage: payload,
+    };
+    if capacity.structure && capacity.labelling {
+        let storage = if capacity.storage {
+            UNCHECKED_EXCEEDS_CAPACITY
+        } else {
+            UNCHECKED_ENCODER_NOT_HELD
+        };
+        canonical_unchecked(
+            writer,
+            true,
+            [
+                UNCHECKED_EXCEEDS_CAPACITY,
+                UNCHECKED_EXCEEDS_CAPACITY,
+                storage,
+            ],
+        )?;
+        return Ok(None);
     }
-    if !labelling {
-        return Err(ResultError::Unsupported(
-            "the labelling level of the canonical check",
-        ));
-    }
-    canonical_unchecked(writer, true, [UNCHECKED_EXCEEDS_CAPACITY; 3])
+    canonical::write(writer, segment, capacity)
 }
 
 /// Under an opener that is not `readable` the reader only delimits the following items, and
@@ -1420,6 +1513,7 @@ fn unjudged_segment(
         },
         findings: found,
         profile: Vec::new(),
+        canonical: None,
     })
 }
 
@@ -1440,16 +1534,13 @@ fn frame_results(
     frames: &[WireFrame<'_>],
     mut place: Place<'_>,
     context: &mut forward::Context,
-) -> Result<Unfolded, ResultError> {
+) -> Result<(Unfolded, canonical::Failures), ResultError> {
     writer.array(frames.len())?;
-    let mut unfolded = Unfolded {
-        clean: true,
-        ..Unfolded::default()
-    };
+    let mut unfolded = Unfolded::default();
+    let mut failures = canonical::Failures::default();
     for item in frames {
         place.whole_prefix = unfolded.frames == 0;
-        let (state, clean) = self::frame(writer, segment, item, place, context)?;
-        unfolded.clean &= clean;
+        let state = self::frame(writer, segment, item, place, context, &mut failures)?;
         if item.frame_type == Some(7) {
             if matches!(state, FoldState::Opaque(_)) {
                 unfolded.suppress += 1;
@@ -1468,7 +1559,7 @@ fn frame_results(
                 u64::from(item.frame_type == Some(SEALED) && place.registry >= SEALED_REGISTRY);
         }
     }
-    Ok(unfolded)
+    Ok((unfolded, failures))
 }
 
 /// A `segment_result` written up to its `findings`, which stand apart until the checks over the
@@ -1479,6 +1570,9 @@ struct Judged {
     findings: Vec<Vec<u8>>,
     /// The findings of the step PROFILE CHECKS for the segment alone, without a `position`.
     profile: Vec<Vec<u8>>,
+    /// The finding `canonical_violated` of the segment, which its canonical check gives after the
+    /// step PROFILE CHECKS (P7-24).
+    canonical: Option<Vec<u8>>,
 }
 
 struct File<'a> {
@@ -1564,7 +1658,7 @@ fn segment(
     segment_findings.extend(lineage.iter().cloned());
     index::closing(segment, &mut segment_findings)?;
     framing::item_findings(segment, &mut segment_findings)?;
-    let profile = profile_checks(file, &header, previous, segment, &lineage)?;
+    let mut profile = profile_checks(file, &header, previous, segment, &lineage)?;
     let frames = match access {
         ReadAccess::Whole => plain_frames(segment)?,
         ReadAccess::Forward => &segment.frames,
@@ -1609,7 +1703,8 @@ fn segment(
             .iter()
             .position(|item| crate::v2::rdf::doubts(item.kind)),
     );
-    let mut unfolded = frame_results(&mut encoded, segment, frames, place, &mut context)?;
+    let (mut unfolded, failures) =
+        frame_results(&mut encoded, segment, frames, place, &mut context)?;
     file.totals = context.totals;
     let mut digest = Writer::default();
     if context.held {
@@ -1626,9 +1721,11 @@ fn segment(
         frames,
         fold,
         reader: file.reader,
-        clean: unfolded.clean,
+        failures: &failures,
     };
-    canonical_check(writer, &checked)?;
+    let canonical = canonical_check(writer, &checked)?
+        .map(|difference| violated(&checked, claim, &mut profile.segment, difference))
+        .transpose()?;
     writer.raw(&digest.0);
     writer.raw(&encoded.0);
     unfolded.frames += count(
@@ -1644,7 +1741,47 @@ fn segment(
         unfolded,
         findings: segment_findings,
         profile: profile.segment,
+        canonical,
     })
+}
+
+/// The code of the finding `canonical_violated` (P2, section 6.1).
+const CANONICAL_VIOLATED: u64 = 27;
+
+/// The finding `canonical_violated` of the first difference `difference` of a segment: its reason
+/// `64` plus the `canonical_check` code and its `position` the item position (P2-40, P7-24). It
+/// stands in the segment's list when no frame stands at that position (P7 1.4). A segment that
+/// declares PF-dist adds the violation of its check `1` to the profile findings `profile`.
+fn violated(
+    segment: &canonical::Segment<'_, '_>,
+    claim: &Claim,
+    profile: &mut Vec<Vec<u8>>,
+    difference: canonical::Difference,
+) -> Result<Vec<u8>, ResultError> {
+    profile.extend(profiles::not_canonical(
+        segment.header.profile,
+        claim,
+        segment.reader.access,
+    )?);
+    if segment
+        .frames
+        .iter()
+        .any(|frame| frame.position == difference.position)
+    {
+        return Err(ResultError::Unsupported(
+            "the finding canonical_violated at a frame, which stands in the frame's list",
+        ));
+    }
+    let mut writer = Writer::default();
+    writer.array(7)?;
+    writer.uint(CANONICAL_VIOLATED);
+    writer.option_uint(Some(64 + difference.check));
+    writer.absent();
+    writer.option_uint(Some(count(difference.position)?));
+    for _ in 0..3 {
+        writer.absent();
+    }
+    Ok(writer.0)
 }
 
 /// The `end` of a file (P7 1.2) of the last segment `segment`: `no_commit` when it holds no valid
@@ -1795,6 +1932,7 @@ fn encode(
         profile.sort();
         let mut found = done.findings;
         found.extend(profile);
+        found.extend(done.canonical);
         findings(&mut writer, &found)?;
     }
     let mut file_findings = boundaries.findings;

@@ -19,9 +19,9 @@ const STORED_CEILING: u64 = 1 << 26;
 /// The checks `1` to `checks` of PF-dist on `segment`, a segment of a file of `segments` segments
 /// whose header claims the canonical form when `claimed`.
 ///
-/// Check `1` fails when the claim is absent: a canonical check of this encoder that would give
-/// its structure or labelling level the state `failed` refuses the read before any result is
-/// written. Checks `3` to `5` read the envelope of each frame that has a type.
+/// Check `1` fails here when the claim is absent; a canonical check that gives its structure or
+/// labelling level the state `failed` gives its violation in [`super::not_canonical`]. Checks `3`
+/// to `5` read the envelope of each frame that has a type.
 ///
 /// # Errors
 ///

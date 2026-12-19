@@ -198,6 +198,8 @@ impl Totals {
 pub(super) struct Records {
     pub(super) findings: Vec<(u8, Vec<u8>)>,
     pub(super) rebuilds: Vec<(Option<u64>, Rebuilt)>,
+    /// Some `value` declaration of the frame has the rebuild state `refused`.
+    pub(super) value_refused: bool,
 }
 
 pub(super) fn subject(
@@ -925,6 +927,7 @@ impl Context {
                 }
             }
             let member = if kind == PACK { Some(count(at)?) } else { None };
+            records.value_refused |= declaration.kind == VALUE && state == units::Rebuilt::Refused;
             records.rebuilds.push((member, state));
         }
         Ok(FoldState::Folded)

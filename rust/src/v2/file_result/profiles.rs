@@ -191,6 +191,25 @@ pub(super) fn segment(
     Ok(checked)
 }
 
+/// The violation of check `1` of PF-dist, `dist_not_canonical`, for a claimed segment whose
+/// canonical check gives its structure or its labelling level the state `failed` (PF-dist section
+/// 5), when its header declares `profile` PF-dist and the read runs that check; `None` otherwise.
+/// The check of a segment whose claim is absent runs in [`segment`].
+///
+/// # Errors
+///
+/// Returns [`ResultError::OutOfRange`] when a field of the finding does not fit in 64 bits.
+pub(super) fn not_canonical(
+    profile: Option<u64>,
+    claim: &Claim,
+    access: ReadAccess,
+) -> Result<Option<Vec<u8>>, ResultError> {
+    if profile != Some(DIST) || scheduled(DIST, claim, access).is_none_or(|checks| checks < 1) {
+        return Ok(None);
+    }
+    violation(DIST, 1, None, None).map(Some)
+}
+
 /// The checks `1` to `checks` of `profile` on `segment` alone.
 fn checks_of(
     profile: u64,

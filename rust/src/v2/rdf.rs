@@ -749,7 +749,8 @@ impl WireRead<'_> {
 /// Project the given segments, each with its ordinal in the file, into one projection.
 ///
 /// Refuse a segment whose opener is not a readable header of a supported registry with an
-/// identifier, or that holds an item other than a header, a frame, a locator or offsets.
+/// identifier, or that holds an item other than a header, a frame, a locator or offsets. A
+/// `lenient` fold supports every registry version from 1.
 fn check_segment_shape(
     segment: usize,
     wire: &WireSegment<'_>,
@@ -768,9 +769,14 @@ fn check_segment_shape(
         ),
         _ => return Err(ProjectionError::Opener { segment }),
     };
-    if identifier.is_none()
-        || !(REGISTRY_VERSION..=STRUCTURAL_REGISTRY_VERSION).contains(&registry_version)
-    {
+    // The fold reads a segment of a registry version above the reader's and folds what it can
+    // (P7 3.6); the projection of a whole file reads registry versions 1 to 3 only.
+    let newest = if lenient {
+        u64::MAX
+    } else {
+        STRUCTURAL_REGISTRY_VERSION
+    };
+    if identifier.is_none() || !(REGISTRY_VERSION..=newest).contains(&registry_version) {
         return Err(ProjectionError::Opener { segment });
     }
     // A lenient fold reads a segment that a resync item opens, and one whose dictionary an opaque
@@ -920,8 +926,9 @@ fn fold_end(wire: &WireSegment<'_>, lenient: bool) -> usize {
 ///
 /// # Errors
 ///
-/// Returns [`ProjectionError`] when a segment's opener is outside registry versions 1 to 3 or lacks
-/// an identifier, or when a segment's item or frame cannot be projected.
+/// Returns [`ProjectionError`] when a segment's opener lacks an identifier or, for a projection
+/// that is not lenient, is outside registry versions 1 to 3, or when a segment's item or frame
+/// cannot be projected.
 pub(crate) fn project_segments<'w>(
     segments: impl IntoIterator<Item = (usize, &'w WireSegment<'w>)>,
     value_text_bytes: u64,

@@ -53,6 +53,52 @@ pub(in crate::v2) enum ValueKey {
     Octets(Vec<u8>),
 }
 
+impl ValueKey {
+    /// The typed value whose literal has the lexical form `lexical` and the datatype `datatype`:
+    /// the inverse of the literal that a typed value generates (P3 1.5), or `None` when the
+    /// datatype is that of no typed value or the lexical form is not the one a value of its kind
+    /// generates.
+    pub(in crate::v2) fn parse(lexical: &str, datatype: &str) -> Option<Self> {
+        let key = match value_kind(datatype)? {
+            1 => Self::Boolean(match lexical {
+                "true" => true,
+                "false" => false,
+                _ => return None,
+            }),
+            2 => Self::Uint(lexical.parse().ok()?),
+            3 => Self::Int(lexical.parse().ok()?),
+            4 => {
+                let instant = OffsetDateTime::parse(lexical, &Rfc3339).ok()?;
+                Self::Time(instant.unix_timestamp(), instant.nanosecond())
+            }
+            _ => {
+                let (pairs, rest) = lexical.as_bytes().as_chunks::<2>();
+                if !rest.is_empty() {
+                    return None;
+                }
+                Self::Octets(
+                    pairs
+                        .iter()
+                        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+                        .collect::<Option<_>>()?,
+                )
+            }
+        };
+        Some(key)
+    }
+
+    /// The `value_kind` code of the typed value (P3 1.5).
+    pub(in crate::v2) fn kind(&self) -> u8 {
+        match self {
+            Self::Boolean(_) => 1,
+            Self::Uint(_) => 2,
+            Self::Int(_) => 3,
+            Self::Time(..) => 4,
+            Self::Octets(_) => 5,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct InlineValues<'a> {
     bytes: &'a [u8],
