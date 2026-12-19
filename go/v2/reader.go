@@ -103,8 +103,19 @@ type Segment struct {
 	Scanned             bool
 	FramingGap          *FramingGap
 	ResyncRefusal       *ResyncRefusal
+	// ParityRefusal is the parity candidate of the resumption scan whose charge the
+	// total decoded length refused first (P5 section 7.2, step 6, part 3).
+	ParityRefusal *ResyncRefusal
 	// ordinary is the reference table of a registry 3 segment (P1-40c).
 	ordinary []ordinaryFrame
+	// anchor is the anchor of the parity frame at which reading resumed, the
+	// predecessor until the next ordinary frame (P1 section 3.4).
+	anchor *Digest
+	// resumptions holds the anchor of each resumption by the position of its damaged
+	// region item.
+	resumptions map[int]Digest
+	// earlier is what condition 6 of P5 section 6.6 keeps of the parity frames read.
+	earlier parityEarlier
 }
 
 // FramingGap identifies the bytes between a framing failure and a recovered opener.
@@ -350,13 +361,34 @@ func walkWire(data []byte, budget *payloadBudget, retainPayload bool, work *wire
 			if last.Frame != nil && last.Frame.Link == Healed {
 				start = current.offset
 			}
-			recovered, refusal := walk.recover(&scanner, start, current, budget)
+			var parity *Segment
+			if current.reason != "" && segment.headerOutcome() == openerReadable && segment.Opener.ID != nil {
+				parity = segment
+			}
+			recovered, resumed, refusal := walk.recover(&scanner, start, current, budget, parity)
+			if resumed != nil {
+				// A parity candidate passed: the bytes before it are one damaged region of
+				// the segment, and its anchor is the predecessor of the frames after it.
+				if segment.resumptions == nil {
+					segment.resumptions = make(map[int]Digest)
+				}
+				segment.resumptions[len(segment.Items)] = resumed.anchor
+				segment.Items = append(segment.Items, Item{Kind: DamagedRegion, Offset: current.offset, End: resumed.offset})
+				segment.End = resumed.offset
+				segment.anchor = &resumed.anchor
+				continue
+			}
+			if refusal != nil && refusal.parity {
+				refusal.Position = len(segment.Items)
+				segment.ParityRefusal = &refusal.ResyncRefusal
+				refusal = nil
+			}
 			if refusal != nil {
 				refusal.Position = len(segment.Items)
 				if refusal.Offset < current.offset {
 					refusal.Position--
 				}
-				segment.ResyncRefusal = refusal
+				segment.ResyncRefusal = &refusal.ResyncRefusal
 			}
 			if recovered != nil {
 				segment.endAtResync(data, current.offset, recovered.Items[0].Offset)
@@ -410,12 +442,16 @@ func (result *WireResult) firstSegment(walk *itemWalk, scanner *resyncScanner, b
 		return nil
 	}
 
-	recovered, refusal := walk.recover(scanner, 0, first, budget)
+	recovered, _, refused := walk.recover(scanner, 0, first, budget, nil)
 	if recovered != nil {
 		result.Dispatch, result.Grammar, result.Generation = SecondGeneration, RecordGrammar, 2
 		result.Stop = ""
 		result.PrefixGap = gapBefore(walk.data, 0, recovered.Items[0].Offset)
 		return recovered
+	}
+	var refusal *ResyncRefusal
+	if refused != nil {
+		refusal = &refused.ResyncRefusal
 	}
 	if segment != nil {
 		segment.ResyncRefusal = refusal
@@ -512,7 +548,12 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 	switch item.Kind {
 	case FrameItem:
 		fields := decodeFrame(body, s.Opener.Registry, budget.capacity.RegistryVersion, budget.capacity.StoredBytesPerFrame)
-		fields.checkLink(*s.Head, nil)
+		predecessor := *s.Head
+		if s.anchor != nil {
+			predecessor = *s.anchor
+			fields.detached = !fields.Transparent && *s.anchor != *s.Head
+		}
+		fields.checkLink(predecessor, nil)
 		if !fields.Transparent && fields.Link == Broken && fields.ComputedID != nil && fields.StoredID != nil {
 			if next, ok := walk.peek(); ok && next.reason == "" {
 				fields.tryHealing(walk.data[next.offset:next.end])
@@ -552,7 +593,11 @@ func (f *frameFields) observePayload(s *Segment, budget *payloadBudget, retainPa
 func (s *Segment) appendItem(item Item) {
 	s.End = item.End
 	s.Items = append(s.Items, item)
+	if item.Frame != nil && item.Frame.Type == parityType && item.Frame.typeKnown && item.Frame.Link != Broken {
+		s.earlier.remember(item.Frame, s.Opener.Registry > 1)
+	}
 	if item.Frame != nil && item.Frame.EffectiveID != nil {
+		s.anchor = nil
 		s.Head = item.Frame.EffectiveID
 	}
 }

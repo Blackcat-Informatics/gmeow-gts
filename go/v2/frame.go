@@ -81,6 +81,10 @@ type Frame struct {
 	// signatures fields are as its type states, whatever else of the envelope fails (P5
 	// section 6.6).
 	cleanParity bool
+	// detached is true for an ordinary frame whose predecessor is the anchor of the
+	// parity frame at which reading resumed, when that anchor is not the head before it
+	// (P1 section 3.4, step 4).
+	detached bool
 	// PayloadFailure is the first typed failure of the grammar of a verified
 	// payload that holds CBOR, with its reason and its offset in the decoded
 	// payload (offset 0 for a failure of the content record). It is nil for a

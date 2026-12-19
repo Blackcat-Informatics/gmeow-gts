@@ -172,7 +172,24 @@ func (w *itemWalk) peek() (boundary, bool) {
 	return w.held[0], true
 }
 
-func (w *itemWalk) recover(s *resyncScanner, start int, failed boundary, budget *payloadBudget) (*Segment, *ResyncRefusal) {
+// scanRefusal is a candidate of the recovery scan whose charge the total decoded
+// length refused: a resync candidate, or a parity candidate when parity is set.
+type scanRefusal struct {
+	ResyncRefusal
+	parity bool
+}
+
+// parityResumption is the parity candidate at which reading resumes.
+type parityResumption struct {
+	offset int
+	anchor Digest
+}
+
+// recover scans for the first candidate that passes after the lost item failed (P5
+// section 7.2, step 6). It returns the segment that an accepted resync item opens, or
+// the parity candidate at which the segment continues, or the first refused charge.
+// Parity candidates are tested only when parity, the segment being read, is given.
+func (w *itemWalk) recover(s *resyncScanner, start int, failed boundary, budget *payloadBudget, parity *Segment) (*Segment, *parityResumption, *scanRefusal) {
 	if failed.reason == "" {
 		w.peek()
 		limit := failed.end + min(len(w.data)-failed.end, resyncMax)
@@ -181,16 +198,62 @@ func (w *itemWalk) recover(s *resyncScanner, start int, failed boundary, budget 
 		}
 	}
 	if w.count == w.limit {
-		return nil, nil
+		return nil, nil, nil
 	}
-	segment, refusal := s.scan(start, failed.end, budget)
-	if segment != nil {
+	segment, resumed, refusal := w.scanBoth(s, start, failed, budget, parity)
+	switch {
+	case segment != nil:
 		w.count++
 		w.offset, w.examined = segment.End, segment.End
 		w.framer = itemFramer{}
 		w.held = w.held[:0]
+	case resumed != nil:
+		// An incomplete item was not counted; the damaged region counts as one item.
+		if failed.reason == TornTail {
+			w.count++
+		}
+		w.offset, w.examined = resumed.offset, resumed.offset
+		w.framer = itemFramer{}
+		w.held = w.held[:0]
 	}
-	return segment, refusal
+	return segment, resumed, refusal
+}
+
+// scanBoth tests the candidates of both kinds in one pass in ascending offset: the
+// resync candidates over their own run from start, the parity candidates from the
+// first byte that cannot be delimited. The first that passes decides, or the first
+// refusal by the total decoded length.
+func (w *itemWalk) scanBoth(s *resyncScanner, start int, failed boundary, budget *payloadBudget, parity *Segment) (*Segment, *parityResumption, *scanRefusal) {
+	resyncFrom, parityFrom := start, failed.offset
+	for {
+		found := -1
+		if parity != nil {
+			found = nextParityPrefix(w.data, parityFrom)
+		}
+		bound := failed.end
+		if found >= 0 {
+			bound = found
+		}
+		segment, refusal := s.scan(resyncFrom, bound, budget)
+		if segment != nil {
+			return segment, nil, nil
+		}
+		if refusal != nil {
+			return nil, nil, &scanRefusal{ResyncRefusal: *refusal}
+		}
+		resyncFrom = max(resyncFrom, bound)
+		if found < 0 {
+			return nil, nil, nil
+		}
+		anchor, refused := parity.testParityCandidate(w.data, found, budget)
+		switch {
+		case anchor != nil:
+			return nil, &parityResumption{offset: found, anchor: *anchor}, nil
+		case refused != nil:
+			return nil, nil, &scanRefusal{ResyncRefusal: *refused, parity: true}
+		}
+		parityFrom = found + 1
+	}
 }
 
 func resyncClaimsPlace(prefix []byte, offset int) bool {

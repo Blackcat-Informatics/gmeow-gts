@@ -45,6 +45,8 @@ type resultBuild struct {
 	parities map[int]*segmentParity
 	// nestedFailure is the error that ended a nested read of PF-bundle.
 	nestedFailure error
+	// nested is the list nested_results of the nested reads of PF-bundle.
+	nested []NestedResult
 }
 
 // ReadWhole reads a byte input with the whole-access P7 event sequence. The
@@ -114,6 +116,7 @@ func readWhole(ctx context.Context, data []byte, capacity ReadCapacity, inputs R
 	if b.nestedFailure != nil {
 		return ReadResult{}, nil, b.nestedFailure
 	}
+	result.Nested = b.nested
 	stores := make([]*stringIndexStore, len(b.strings))
 	for i, fold := range b.strings {
 		stores[i] = fold.strings

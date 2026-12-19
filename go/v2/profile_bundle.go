@@ -4,8 +4,10 @@
 package v2
 
 import (
+	"cmp"
 	"context"
 	"slices"
+	"strings"
 )
 
 // bundleChecks is the number of checks of the profile bundle (PF-bundle, section 1).
@@ -115,6 +117,7 @@ func bundleBytes(fold *contentFold, name blobRef) []byte {
 // bundleNode is one nested file of the tree: the depth it has and, when it is read, what
 // its read gives the checks of the outer file.
 type bundleNode struct {
+	name  blobRef
 	depth uint64
 	read  *bundleRead
 }
@@ -128,6 +131,11 @@ type bundleRead struct {
 	// children are the nested files of the file, by the encoding of their names: none
 	// when it fails the condition of check 4 or declares no bundle.
 	children []string
+	// terms are the nested-file terms of the fold of the file when it declares bundle.
+	terms []bundleTerm
+	// result and build are the result of the nested read and the read that made it.
+	result ReadResult
+	build  *resultBuild
 }
 
 // bundleLevel holds the nested files of one depth that remain to be read, by the
@@ -212,7 +220,7 @@ func (b *resultBuild) bundleTree(fold *contentFold, terms []bundleTerm) (map[str
 				continue
 			}
 			queued := level[key]
-			node := &bundleNode{depth: depth}
+			node := &bundleNode{name: queued.name, depth: depth}
 			if queued.held {
 				read, err := b.nestedRead(queued.data, &allowance, tree, next)
 				if err != nil {
@@ -224,9 +232,9 @@ func (b *resultBuild) bundleTree(fold *contentFold, terms []bundleTerm) (map[str
 		}
 		level = next
 	}
-	for key := range level {
+	for key, queued := range level {
 		if tree[key] == nil {
-			tree[key] = &bundleNode{depth: bundleDepth + 1}
+			tree[key] = &bundleNode{name: queued.name, depth: bundleDepth + 1}
 		}
 	}
 	return tree, nil
@@ -246,9 +254,15 @@ func (b *resultBuild) nestedRead(data []byte, allowance *ReadCapacity, tree map[
 		return nil, err
 	}
 	b.spend(allowance, read)
-	out := &bundleRead{notAFile: bundleNotAFile(result.File), limited: bundleLimited(result.File)}
-	if !out.notAFile && len(read.declaringSegments(ProfileBundle)) > 0 && read.content != nil && read.content.file != nil {
-		out.children = bundleEnqueue(read.content.file, bundleTerms(read.content.file), tree, next)
+	out := &bundleRead{
+		notAFile: bundleNotAFile(result.File), limited: bundleLimited(result.File),
+		result: result, build: read,
+	}
+	if len(read.declaringSegments(ProfileBundle)) > 0 && read.content != nil && read.content.file != nil {
+		out.terms = bundleTerms(read.content.file)
+		if !out.notAFile {
+			out.children = bundleEnqueue(read.content.file, out.terms, tree, next)
+		}
 	}
 	return out, nil
 }
@@ -367,6 +381,13 @@ func (b *resultBuild) checkBundleProfile(upto uint64) []profileFound {
 		b.nestedFailure = err
 		return nil
 	}
+	b.nested = bundleNestedResults(tree, upto)
+	return bundleFindings(terms, tree, upto, declaring[len(declaring)-1])
+}
+
+// bundleFindings is one finding in segment for each of the checks 1 to upto that some term
+// fails first, with the number of those terms.
+func bundleFindings(terms []bundleTerm, tree map[string]*bundleNode, upto uint64, segment int) []profileFound {
 	var failed [bundleChecks + 1]uint64
 	for _, term := range terms {
 		if check := bundleFailure(term, tree); check != 0 && check <= upto {
@@ -376,8 +397,53 @@ func (b *resultBuild) checkBundleProfile(upto uint64) []profileFound {
 	var out []profileFound
 	for check := uint64(1); check <= bundleChecks; check++ {
 		if count := failed[check]; count != 0 {
-			out = append(out, profileFound{declaring[len(declaring)-1], profileViolation(ProfileBundle, check, nil, &count)})
+			out = append(out, profileFound{segment, profileViolation(ProfileBundle, check, nil, &count)})
 		}
 	}
 	return out
+}
+
+// bundleNestedResults is the list nested_results of the finished tree (PF-bundle section
+// 4): the result of each nested read, by ascending depth and, within a depth, by ascending
+// E(name). A nested file that declares the profile holds the findings of the checks of its
+// own terms over the finished tree, at its last declaring segment.
+func bundleNestedResults(tree map[string]*bundleNode, upto uint64) []NestedResult {
+	keys := make([]string, 0, len(tree))
+	for key, node := range tree {
+		if node.read != nil {
+			keys = append(keys, key)
+		}
+	}
+	slices.SortFunc(keys, func(x, y string) int {
+		return cmp.Or(cmp.Compare(tree[x].depth, tree[y].depth), strings.Compare(x, y))
+	})
+	out := make([]NestedResult, 0, len(keys))
+	for _, key := range keys {
+		node := tree[key]
+		read := node.read
+		result := read.result
+		if declaring := read.build.declaringSegments(ProfileBundle); len(declaring) > 0 {
+			if found := bundleFindings(read.terms, tree, upto, declaring[len(declaring)-1]); len(found) > 0 {
+				result.File = read.build.refile(found)
+			}
+		}
+		out = append(out, NestedResult{
+			Name:   BlobName{Algorithm: node.name.algorithm, Digest: node.name.digest},
+			Depth:  node.depth,
+			Result: result,
+		})
+	}
+	return out
+}
+
+// refile assembles the file_result of a finished read again with further profile
+// findings. The past count starts over, as the first assembly charged it.
+func (b *resultBuild) refile(found []profileFound) FileResult {
+	profiled := b.profileFindings()
+	for _, f := range found {
+		key := [2]int{f.segment, -1}
+		profiled[key] = append(profiled[key], f.Finding)
+	}
+	b.past = newPastCount(b.capacity.DecodedBytesPerRead)
+	return b.file()
 }

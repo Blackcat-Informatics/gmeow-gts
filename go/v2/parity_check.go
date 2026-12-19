@@ -356,6 +356,10 @@ func (b *resultBuild) judgeParity(index int) *segmentParity {
 	var repairs []*parityRepair
 	for position, item := range s.Items {
 		frame := item.Frame
+		if resumed, ok := s.resumptions[position]; ok {
+			// From the parity frame at which reading resumed, the predecessor is its anchor.
+			predecessor = resumed
+		}
 		anchor := predecessor
 		if frame != nil && frame.EffectiveID != nil {
 			predecessor = *frame.EffectiveID

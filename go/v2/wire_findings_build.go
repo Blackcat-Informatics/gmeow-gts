@@ -165,8 +165,10 @@ func (b *resultBuild) refusalFindings(s Segment) []stepFinding {
 		count          uint64
 	}
 	var refusals []refusal
-	if r := s.ResyncRefusal; r != nil {
-		refusals = append(refusals, refusal{r.Offset, r.Length, r.Count})
+	for _, r := range [...]*ResyncRefusal{s.ResyncRefusal, s.ParityRefusal} {
+		if r != nil {
+			refusals = append(refusals, refusal{r.Offset, r.Length, r.Count})
+		}
 	}
 	var out []stepFinding
 	for _, r := range refusals {

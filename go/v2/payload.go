@@ -169,6 +169,9 @@ type payloadBudget struct {
 	capacity  ReadCapacity
 	total     uint64
 	exhausted bool
+	// prepaid is the decoded length of the parity candidate at which reading resumed,
+	// which the scan charged and the payload check of its frame does not charge again.
+	prepaid *uint64
 }
 
 func (b *payloadBudget) admit(f *frameFields) (Reason, uint64) {
@@ -182,8 +185,12 @@ func (b *payloadBudget) admit(f *frameFields) (Reason, uint64) {
 			return DecodedSize, f.DecodedLength
 		}
 	}
-
-	return b.charge(f.DecodedLength)
+	owed := f.DecodedLength
+	if b.prepaid != nil && *b.prepaid == owed {
+		owed = 0
+	}
+	b.prepaid = nil
+	return b.charge(owed)
 }
 
 func (b *payloadBudget) charge(length uint64) (Reason, uint64) {
