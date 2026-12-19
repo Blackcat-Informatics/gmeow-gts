@@ -12,8 +12,9 @@ default:
 
 # --- tests ----------------------------------------------------------------- #
 
-# Run every engine's test suite.
-test: test-rust test-go test-ts test-py test-kotlin test-smalltalk
+# Run every merge-gated engine's test suite. The Smalltalk suite is run by hand:
+# `just test-smalltalk`, before a merge that touches smalltalk/ or the vectors.
+test: test-rust test-go test-ts test-py test-kotlin
 
 test-rust: census-receipt
     duckdb --version

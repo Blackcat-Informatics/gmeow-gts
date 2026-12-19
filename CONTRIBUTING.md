@@ -33,7 +33,7 @@ Run `just check` for repository hygiene, Rust lints, benchmark compilation, cens
 dependency audits. The Rust checks use Clippy, rustfmt, cargo-deny, cargo-audit and, on Linux,
 the cargo-raf-census version pinned in `rust/Cargo.toml`. The hooks require Python 3.13.
 
-Run `just merge-check` to run the checks, six engine suites and eight wrapper smoke tests. It requires Cargo,
+Run `just merge-check` to run the checks, five engine suites and eight wrapper smoke tests. It requires Cargo,
 Go, Node.js and npm, uv, a C++17 compiler, Gradle with JDK 21 and Docker for the container suites.
 Install the DuckDB CLI for the Rust database cases and put an OpenSSL executable that supports
 both P11 signature algorithms on `PATH`. CI provisions OpenSSL 4.1.1. To use the same provider,
@@ -62,6 +62,10 @@ docker build -t gmeow-gts-smalltalk smalltalk && \
   docker run --rm -v "$PWD:/workspace" --entrypoint /bin/sh gmeow-gts-smalltalk -lc \
   'sh /workspace/smalltalk/scripts/run-tests.sh'      # Pharo bootstrap tests
 ```
+
+`just merge-check` does not run the Smalltalk suite. A change that touches `smalltalk/`
+or the vectors runs it by hand, with the command above, before its merge, and the pull
+request states the pass count.
 
 The Kotlin default `gradle test` leaves out the cases tagged `heavy`. Their inputs
 exceed one JVM array (2 GiB) and each takes tens of seconds. Run them by hand with
@@ -125,7 +129,7 @@ The command exits 1 when an observation mismatches and still writes the table. A
 engine with no observation directory appears as `not measured`, not as a count.
 
 `just merge-check` does not run this comparison for every engine. It runs each
-independent engine's own test suite and each wrapper's smoke test, and a smoke pass
+independent engine's own test suite, except Smalltalk, which is run by hand, and each wrapper's smoke test, and a smoke pass
 establishes only the operations and inputs it exercises. The matrix needs every
 engine's observations for each record in the selection. Each record in the
 matrix selection declares a read capacity above 2 GiB, so producing those observations
