@@ -113,6 +113,8 @@ export interface ContentFold {
     readonly size: bigint;
     /** The weight of the lines of the fold, record lines not included (P3 6.5, the weight). */
     readonly weight: bigint;
+    /** The weight of each term of `terms` that a line names (P3 6.5). */
+    readonly termWeights: ReadonlyMap<number, bigint>;
 }
 
 /**
@@ -429,21 +431,9 @@ class Fold {
         );
     }
 
-    /** The weight of a term of the labelled set (P3 6.5). */
-    weight(label: number): bigint {
-        return this.weights.get(label) ?? 0n;
-    }
-
-    /** The weight of a line: its L1 encoding length with every blank leaf `fixed` (P3 6.5). */
-    lineWeight(line: LabellingLine): bigint {
-        const terms = line.terms.reduce(
-            (sum, label) => sum + this.weight(label),
-            0n,
-        );
-        const graph = line.graph == null ? 0n : this.weight(line.graph);
-        if (line.kind === LINE_QUAD) return 2n + terms + graph;
-        if (line.kind === LINE_ANNOTATION) return 10n + terms + graph;
-        return 1n + terms;
+    /** The weight of every term interned so far. */
+    get termWeights(): ReadonlyMap<number, bigint> {
+        return this.weights;
     }
 }
 
@@ -942,11 +932,96 @@ export function foldContent(
             lines,
             size: fold.size,
             weight: lines.reduce(
-                (sum, line) => sum + fold.lineWeight(line),
+                (sum, line) => sum + lineWeightOf(line, fold.termWeights),
                 0n,
             ),
+            termWeights: fold.termWeights,
         },
     };
+}
+
+/** The identity of a line in the union of 5.1 item 1: its kind and slots, without an annotation's count. */
+function lineKey(line: LabellingLine): string {
+    return `${line.kind}|${line.terms.join(",")}|${line.graph ?? "-"}`;
+}
+
+/**
+ * The fold of a file from the own folds of its segments in file order (P3 5.1 item 1): the union of
+ * their lines, the counts of equal annotations added, and an empty graph that another line carries
+ * removed. A blank node names its segment (P3 6.1), so equal labels of two segments stay two nodes.
+ * The size is the sum of the sizes of the own folds, taken before the union (P3 6.5).
+ *
+ * @throws RangeError when an annotation count passes `2^64 - 1`, a refusal this producer does not form.
+ */
+export function unionFolds(folds: readonly ContentFold[]): ContentFold {
+    const terms = new LabellingTerms();
+    const weights = new Map<number, bigint>();
+    const lines = new Map<string, LabellingLine>();
+    let size = 0n;
+    for (const own of folds) {
+        size += own.size;
+        const known = own.terms.terms;
+        const map = known.map((term, index) => {
+            const label = terms.add(term);
+            weights.set(label, own.termWeights.get(index) ?? 0n);
+            return label;
+        });
+        for (const line of own.lines) {
+            const moved: LabellingLine = {
+                ...line,
+                terms: line.terms.map((label) => map[label]),
+                graph: line.graph == null ? line.graph : map[line.graph],
+            };
+            const key = lineKey(moved);
+            const existing = lines.get(key);
+            if (existing === undefined) {
+                lines.set(key, moved);
+            } else if (line.kind === LINE_ANNOTATION) {
+                const total = (existing.count ?? 0n) + (line.count ?? 0n);
+                if (total > MAX_COUNT) {
+                    throw notImplemented(
+                        "an annotation count above 2^64 - 1 (P3 6.5, refusal width)",
+                    );
+                }
+                lines.set(key, { ...existing, count: total });
+            }
+        }
+    }
+    const carried = new Set<number>();
+    for (const line of lines.values()) {
+        if (line.kind !== LINE_EMPTY_GRAPH && line.graph != null) {
+            carried.add(line.graph);
+        }
+    }
+    const kept = [...lines.values()].filter(
+        (line) =>
+            !(line.kind === LINE_EMPTY_GRAPH && carried.has(line.terms[0])),
+    );
+    return {
+        terms,
+        lines: kept,
+        size,
+        weight: kept.reduce(
+            (sum, line) => sum + lineWeightOf(line, weights),
+            0n,
+        ),
+        termWeights: weights,
+    };
+}
+
+/** The weight of a line: its L1 encoding length with every blank leaf `fixed` (P3 6.5). */
+function lineWeightOf(
+    line: LabellingLine,
+    weights: ReadonlyMap<number, bigint>,
+): bigint {
+    const terms = line.terms.reduce(
+        (sum, label) => sum + (weights.get(label) ?? 0n),
+        0n,
+    );
+    const graph = line.graph == null ? 0n : (weights.get(line.graph) ?? 0n);
+    if (line.kind === LINE_QUAD) return 2n + terms + graph;
+    if (line.kind === LINE_ANNOTATION) return 10n + terms + graph;
+    return 1n + terms;
 }
 
 /** Judges the frames of a segment in item order, and adds their rows and terms to the fold (P3 2 to 5). */

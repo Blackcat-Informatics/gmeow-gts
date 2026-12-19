@@ -10,6 +10,7 @@ import { contextHash } from "./v2_integrity.js";
 import {
     FORMED_CONTENT_TYPES,
     foldContent,
+    unionFolds,
     type ContentOutcome,
     type FormedLedger,
 } from "./v2_content.js";
@@ -198,8 +199,8 @@ function readInput(read: WholeRead, forward: boolean): WholeOutcome {
     }
 }
 
-/** The one segment of a file in scope; any other shape is refused with its feature. */
-function singleSegment(data: Uint8Array, wire: WireRead): WireSegment {
+/** The segments of a file in scope, in file order; any other shape is refused with its feature. */
+function readableSegments(data: Uint8Array, wire: WireRead): WireSegment[] {
     if (wire.stop !== undefined) {
         throw notImplemented(
             `a read that stops at ${wire.stop.kind} (P7 3.1, P1 "Reading the items of a file")`,
@@ -210,29 +211,28 @@ function singleSegment(data: Uint8Array, wire: WireRead): WireSegment {
             'a resync item after damage (P1 "Finding a resync item where framing is lost")',
         );
     }
-    if (wire.segments.length !== 1) {
-        throw notImplemented(
-            `a file of ${wire.segments.length} segments (P7 3.4, the fold of the file)`,
-        );
+    if (wire.segments.length === 0) {
+        throw notImplemented("a file with no segment (P7 R1)");
     }
-    const [segment] = wire.segments;
-    if (segment.opener.kind !== "header") {
-        throw notImplemented('a resync opener (P1 "The resync item")');
+    for (const segment of wire.segments) {
+        if (segment.opener.kind !== "header") {
+            throw notImplemented('a resync opener (P1 "The resync item")');
+        }
+        if (
+            segment.framingFailure !== undefined ||
+            segment.resumptions.length > 0 ||
+            segment.parityRefusal !== undefined ||
+            segment.resyncRefusal !== undefined ||
+            segment.parityFindings.length > 0 ||
+            segment.anchor !== undefined
+        ) {
+            throw notImplemented("damaged regions and their recovery (P5 7)");
+        }
     }
-    if (segment.endOffset !== data.length) {
+    if (wire.segments[wire.segments.length - 1].endOffset !== data.length) {
         throw notImplemented("bytes after the last item (P7 3.1)");
     }
-    if (
-        segment.framingFailure !== undefined ||
-        segment.resumptions.length > 0 ||
-        segment.parityRefusal !== undefined ||
-        segment.resyncRefusal !== undefined ||
-        segment.parityFindings.length > 0 ||
-        segment.anchor !== undefined
-    ) {
-        throw notImplemented("damaged regions and their recovery (P5 7)");
-    }
-    return segment;
+    return wire.segments;
 }
 
 /**
@@ -271,9 +271,6 @@ function headerOf(
     }
     if (header.canonical !== undefined) {
         deferred.push("the canonical check of the header (P7 R22, tag 6)");
-    }
-    if (header.lineage !== undefined) {
-        deferred.push("a lineage of the header (P7 R3)");
     }
     return { header, identifier };
 }
@@ -489,15 +486,19 @@ function checkFrames(segment: WireSegment, deferred: string[]): void {
 type LabellingRefusal = "refusal_size" | "refusal_weight";
 
 /**
- * The labelling of the segment's own fold (R15, tag 3) and of the fold of the file (R18, tag 4). A
- * refused fold has no digest; its `labelling_refused` finding stands in the segment's list for the
- * own fold and in the file's list for the fold of the file (P7 3.3, 3.4).
+ * The labelling of each segment's own fold (R15, tag 3) and of the fold of the file (R18, tag 4). A
+ * refused fold has no digest; its `labelling_refused` finding stands in the segment's list for an own
+ * fold and in the file's list for the fold of the file (P7 3.3, 3.4).
  */
 interface Labelling {
-    readonly ownDigest: Uint8Array | undefined;
-    readonly fileDigest: Uint8Array | undefined;
-    readonly ownRefusal: LabellingRefusal | undefined;
-    readonly fileRefusal: LabellingRefusal | undefined;
+    readonly own: readonly FoldLabel[];
+    readonly file: FoldLabel;
+}
+
+/** The digest of one fold, or the reason that its labelling is refused. */
+interface FoldLabel {
+    readonly digest: Uint8Array | undefined;
+    readonly refusal: LabellingRefusal | undefined;
 }
 
 /** The content digest of one run of `L1` over the labelled set, debited under `stage` (P7 2.2). */
@@ -511,57 +512,74 @@ function labelOne(
 }
 
 /**
- * Judges the labelling of the own fold, then of the fold of the file (P3-105), and labels the folds
- * admitted. A fold that the size refuses is not weighed and adds nothing. The weight of a fold is
- * judged before any `L1` run; an admitted weight stays in the total, which is the sum of the admitted
- * weights. A fold refused by weight refuses every later fold. No `L1` run is made for a refused fold.
+ * Judges the labelling of the own fold of each segment in file order, then of the fold of the file
+ * (P3-105), and labels the folds admitted. A fold that the size refuses is not weighed and adds
+ * nothing. The weight of a fold is judged before any `L1` run; an admitted weight stays in the total,
+ * which is the sum of the admitted weights. A fold refused by weight refuses every later fold whose
+ * size is admitted. No `L1` run is made for a refused fold.
  *
- * The one segment's fold of the file holds the lines of its own fold, so the two folds have one
- * weight (P3 6.5, the worked example).
+ * `own` holds the content and the blob declarations of each segment; `file` holds those of the fold
+ * of the file, whose size is the sum of the sizes of the own folds (P3 6.5).
  */
 function labelFolds(
-    content: ContentOutcome,
-    declarations: readonly Declaration[],
+    own: readonly {
+        content: ContentOutcome;
+        declarations: readonly Declaration[];
+    }[],
+    file: { content: ContentOutcome; declarations: readonly Declaration[] },
     budget: WorkBudget,
     bound: bigint,
 ): Labelling {
-    if (content.tag === "size_refused") {
+    let kept = 0n;
+    let weightRefused = false;
+    const judge = (fold: {
+        content: ContentOutcome;
+        declarations: readonly Declaration[];
+    }): {
+        source: LabellingInput | undefined;
+        refusal: LabellingRefusal | undefined;
+    } => {
+        if (fold.content.tag === "size_refused") {
+            return { source: undefined, refusal: "refusal_size" };
+        }
+        const { terms, lines, weight: linesWeight } = fold.content.fold;
+        // The weight is judged before any record line is built (P3-104): the record line of a blob
+        // declaration weighs its payload and 17 more (P3 6.5), computed from the declaration alone.
+        const weight = fold.declarations.reduce(
+            (sum, entry) => sum + recordWeight(entry),
+            linesWeight,
+        );
+        if (weightRefused || kept + weight > bound) {
+            weightRefused = true;
+            return { source: undefined, refusal: "refusal_weight" };
+        }
+        kept += weight;
+        // Record lines are built only for a fold that the weight admits (P3-105).
         return {
-            ownDigest: undefined,
-            fileDigest: undefined,
-            ownRefusal: "refusal_size",
-            fileRefusal: "refusal_size",
+            source: new LabellingInput(terms, [
+                ...lines,
+                ...fold.declarations.map(recordLine),
+            ]),
+            refusal: undefined,
         };
-    }
-    const { terms, lines, weight: linesWeight } = content.fold;
-    // The weight is judged before any record line is built (P3-104): the record line of a blob
-    // declaration weighs its payload and 17 more (P3 6.5), computed from the declaration alone.
-    const weight = declarations.reduce(
-        (sum, entry) => sum + recordWeight(entry),
-        linesWeight,
-    );
-    // The own fold is the first fold weighed, so the total before it is zero.
-    const ownAdmitted = weight <= bound;
-    // The fold of the file of a one-segment file has the lines, bindings and entries of the own
-    // fold and no others (P3 5.1, 6.5 worked example), so it weighs the same; `singleSegment`
-    // refuses every other file by name. The total after an admitted own fold is its weight.
-    const fileWeight = weight;
-    const fileAdmitted = ownAdmitted && weight + fileWeight <= bound;
-    // Record lines are built only for a fold that the weight admits (P3-105).
-    const source = ownAdmitted
-        ? new LabellingInput(terms, [...lines, ...declarations.map(recordLine)])
-        : undefined;
+    };
+    const ownJudged = own.map(judge);
+    const fileJudged = judge(file);
     return {
-        ownDigest:
-            source === undefined
-                ? undefined
-                : labelOne(source, STAGE.ownFoldLabelling, budget),
-        fileDigest:
-            source === undefined || !fileAdmitted
-                ? undefined
-                : labelOne(source, STAGE.foldLabelling, budget),
-        ownRefusal: ownAdmitted ? undefined : "refusal_weight",
-        fileRefusal: fileAdmitted ? undefined : "refusal_weight",
+        own: ownJudged.map((judged) => ({
+            digest:
+                judged.source === undefined
+                    ? undefined
+                    : labelOne(judged.source, STAGE.ownFoldLabelling, budget),
+            refusal: judged.refusal,
+        })),
+        file: {
+            digest:
+                fileJudged.source === undefined
+                    ? undefined
+                    : labelOne(fileJudged.source, STAGE.foldLabelling, budget),
+            refusal: fileJudged.refusal,
+        },
     };
 }
 
@@ -637,17 +655,59 @@ function endOf(
     return commitAuthenticates ? "at_authenticated_commit" : "at_valid_commit";
 }
 
-/** The `read_result` of the one segment and of the file, once every debit is made. */
-function resultOf(
-    read: WholeRead,
-    trustedKeys: readonly Uint8Array[],
-    heldKeys: readonly HeldKey[],
+/**
+ * The findings of the lineage of a segment (R3, P1 "The header", P2-42), judged against the segment
+ * before it: `lineage_begins` for an absent lineage after the first segment, and `lineage_mismatch`
+ * for each of `head` and `ordinal` that the previous segment contradicts, `head` first.
+ */
+function lineageFindings(
+    header: Header,
+    previous: { header: Header; head: Uint8Array | undefined } | undefined,
+): Finding[] {
+    const finding = (
+        code: "lineage_begins" | "lineage_mismatch",
+        reason: "head" | "ordinal" | undefined,
+    ): Finding => ({
+        code,
+        reason,
+        subject: undefined,
+        position: undefined,
+        offset: undefined,
+        length: undefined,
+        count: undefined,
+    });
+    const { lineage } = header;
+    if (previous === undefined) {
+        return lineage === undefined
+            ? []
+            : [finding("lineage_mismatch", "ordinal")];
+    }
+    if (lineage === undefined) return [finding("lineage_begins", undefined)];
+    const findings: Finding[] = [];
+    if (
+        previous.head !== undefined &&
+        !sameBytes(lineage.previousHead, previous.head)
+    ) {
+        findings.push(finding("lineage_mismatch", "head"));
+    }
+    const before = previous.header.lineage;
+    if (before !== undefined && lineage.ordinal !== before.ordinal + 1n) {
+        findings.push(finding("lineage_mismatch", "ordinal"));
+    }
+    return findings;
+}
+
+/** The result of one segment and the `end` of the file that its commits give if it is the last. */
+function segmentResultOf(
     segment: WireSegment,
+    ordinal: number,
+    offset: number,
     header: { header: Header; identifier: Uint8Array },
     commits: CommitReport,
-    labelling: Labelling | undefined,
+    own: FoldLabel | undefined,
     opening: Map<number, Finding[]>,
-): ReadResult {
+    lineage: readonly Finding[],
+): { result: SegmentResult; end: FileEnd } {
     const signatures = segment.frames.map((frame) => frame.signatures);
     const counted = segment.frames.filter(
         (frame) => frame.frameType !== INDEX,
@@ -718,9 +778,9 @@ function resultOf(
     );
 
     const segmentResult: SegmentResult = {
-        ordinal: 0n,
-        offset: 0n,
-        length: BigInt(segment.endOffset),
+        ordinal: BigInt(ordinal),
+        offset: BigInt(offset),
+        length: BigInt(segment.endOffset - offset),
         opener: { kind: "header" },
         headerIdentifier: header.identifier,
         registryVersion: header.header.registryVersion,
@@ -739,10 +799,22 @@ function resultOf(
             storage: { state: "unchecked", reason: "not_claimed" },
             firstDifference: undefined,
         },
-        contentDigest: labelling?.ownDigest,
+        contentDigest: own?.digest,
         frames,
-        findings: labellingRefusedFindings(labelling?.ownRefusal),
+        findings: [...lineage, ...labellingRefusedFindings(own?.refusal)],
     };
+    return { result: segmentResult, end };
+}
+
+/** The `read_result` of the file from the results of its segments, once every debit is made. */
+function resultOf(
+    read: WholeRead,
+    trustedKeys: readonly Uint8Array[],
+    heldKeys: readonly HeldKey[],
+    segments: readonly SegmentResult[],
+    end: FileEnd,
+    labelling: Labelling | undefined,
+): ReadResult {
     return {
         readers: read.readers ?? "second_only",
         registryVersion: READER_REGISTRY_VERSION,
@@ -755,9 +827,9 @@ function resultOf(
         },
         file: {
             tag: "second_generation",
-            segments: [segmentResult],
-            findings: labellingRefusedFindings(labelling?.fileRefusal),
-            contentDigest: labelling?.fileDigest,
+            segments: [...segments],
+            findings: labellingRefusedFindings(labelling?.file.refusal),
+            contentDigest: labelling?.file.digest,
             visible: { state: "complete", unauthenticatedSuppress: 0n },
             end,
             leftOut: 0n,
@@ -853,6 +925,60 @@ function openPacks(
 }
 
 /**
+ * The content of the fold of the file: the union of the own folds (P3 5.1). Its size is the sum of
+ * the sizes of the own folds, so a file is refused by size when any own fold is, or when the sum
+ * passes the capacity (P3 6.5).
+ */
+function fileContent(
+    contents: readonly ContentOutcome[],
+    limit: bigint,
+): ContentOutcome {
+    let size = 0n;
+    const folds = [];
+    for (const content of contents) {
+        if (content.tag === "size_refused") {
+            return { tag: "size_refused", size: content.size };
+        }
+        size += content.fold.size;
+        folds.push(content.fold);
+    }
+    if (size > limit) return { tag: "size_refused", size };
+    return { tag: "folded", fold: unionFolds(folds) };
+}
+
+/**
+ * The blob declarations of the fold of the file: those of every segment, equal declarations of two
+ * segments being one entry (P4 5).
+ */
+function unionDeclarations(
+    declared: readonly (readonly Declaration[])[],
+): Declaration[] {
+    const byName = new Map<string, Declaration>();
+    for (const entries of declared) {
+        for (const entry of entries) {
+            const name = hexOf(entry.digest);
+            const known = byName.get(name);
+            if (
+                known !== undefined &&
+                (known.length !== entry.length ||
+                    known.mediaType !== entry.mediaType)
+            ) {
+                throw notImplemented(
+                    "blob declarations of two segments that differ (P4 5, P4-28 to P4-31)",
+                );
+            }
+            byName.set(name, entry);
+        }
+    }
+    return [...byName.values()].sort((a, b) =>
+        compareBytes(
+            encodeCanonical([SCOPE_HASH_ALGORITHM, a.digest]),
+            encodeCanonical([SCOPE_HASH_ALGORITHM, b.digest]),
+        ),
+    );
+}
+
+/**
  * One read after the checks of the access and the budget: the debits, then the result. The forward
  * read (`forward`) runs no labelling (R15, R18, P7 3.7), so it makes no labelling debit and forms no
  * digest; every other step is that of the whole read.
@@ -878,33 +1004,45 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         schedule.verifier,
     );
     budget.boundary();
-    const segment = singleSegment(data, wire);
+    const segments = readableSegments(data, wire);
     const deferred: string[] = [];
-    const header = headerOf(segment, deferred);
-    checkFrames(segment, deferred);
+    const headers = segments.map((segment) => headerOf(segment, deferred));
+    for (const segment of segments) checkFrames(segment, deferred);
     // The blob declarations are refused here when they cannot be formed, before the first labelling debit.
-    const opening = openPacks(segment, schedule, budget, capacity, forward);
+    const openings = segments.map((segment) =>
+        openPacks(segment, schedule, budget, capacity, forward),
+    );
     budget.boundary();
-    const declarations = declarationsOf(segment, deferred);
+    const declared = segments.map((segment) =>
+        declarationsOf(segment, deferred),
+    );
 
     // R11 (CONTENT): the quads of the terms and quads frames, with the formed total admitted (no debit).
+    // The formed total is the one of the read: the segments charge it in file order.
     const formed: FormedLedger = {
         kept: 0n,
         limit: capacity.formedBytesPerRead,
     };
     // The blob declarations reserve their lines first; the rows of the frames are refused before they
     // are expanded, when they would take the labelled set above its size capacity (P3 6.5).
-    const content = foldContent(segment, 0, formed, {
-        reserved: BigInt(declarations.length),
-        limit: capacity.labelledLines,
-    });
+    const contents = segments.map((segment, ordinal) =>
+        foldContent(segment, ordinal, formed, {
+            reserved: BigInt(declared[ordinal].length),
+            limit: capacity.labelledLines,
+        }),
+    );
     // R15 and R18: the labelled set is judged and labelled by the whole read only; the forward read
     // runs neither, so it makes no labelling debit and forms no digest.
+    const fileFold = fileContent(contents, capacity.labelledLines);
+    const fileDeclarations = unionDeclarations(declared);
     const labelling = forward
         ? undefined
         : labelFolds(
-              content,
-              declarations,
+              contents.map((content, ordinal) => ({
+                  content,
+                  declarations: declared[ordinal],
+              })),
+              { content: fileFold, declarations: fileDeclarations },
               budget,
               capacity.labelledBytesPerRead,
           );
@@ -918,16 +1056,36 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         schedule.verifier,
     );
 
-    const commits = judgedCommits(segment, deferred);
-    for (const frame of segment.frames) {
-        for (const signature of frame.signatures) {
-            if (signature.status !== "valid") {
-                deferred.push(
-                    `a signature of status ${signature.status} (P6 6.2)`,
-                );
+    const results = segments.map((segment, ordinal) => {
+        const commits = judgedCommits(segment, deferred);
+        for (const frame of segment.frames) {
+            for (const signature of frame.signatures) {
+                if (signature.status !== "valid") {
+                    deferred.push(
+                        `a signature of status ${signature.status} (P6 6.2)`,
+                    );
+                }
             }
         }
-    }
+        return segmentResultOf(
+            segment,
+            ordinal,
+            ordinal === 0 ? 0 : segments[ordinal - 1].endOffset,
+            headers[ordinal],
+            commits,
+            labelling?.own[ordinal],
+            openings[ordinal],
+            lineageFindings(
+                headers[ordinal].header,
+                ordinal === 0
+                    ? undefined
+                    : {
+                          header: headers[ordinal - 1].header,
+                          head: segments[ordinal - 1].head,
+                      },
+            ),
+        );
+    });
     if (deferred.length > 0) {
         throw notImplemented(deferred.join("; "));
     }
@@ -935,11 +1093,9 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         read,
         schedule.trustedKeys,
         schedule.heldKeys.map((held) => held.key),
-        segment,
-        header,
-        commits,
+        results.map((one) => one.result),
+        results[results.length - 1].end,
         labelling,
-        opening,
     );
     budget.boundary();
     return {

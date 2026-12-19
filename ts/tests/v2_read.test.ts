@@ -74,6 +74,7 @@ const FILES = [
     "read__budget__one-quad.json",
     "read__budget__sealed-example.json",
     "read__budget__guaranteed-quads.json",
+    "read__content-order-segments.json",
 ];
 
 const PREFIX = "P7 read_result not implemented:";
@@ -174,15 +175,13 @@ for (const file of FILES) {
     }
 }
 
-test("a file of two segments is refused by name, never given a result", () => {
+test("a file whose second segment opens with a resync item is refused by name", () => {
     const [{ c }] = casesOf("canonical-no-resync.json");
     assert.throws(
         () => readWhole(readOf(c)),
         (error: unknown) => {
             assert.ok(error instanceof RangeError);
-            assert.ok(
-                error.message.startsWith(`${PREFIX} a file of 2 segments`),
-            );
+            assert.ok(error.message.startsWith(`${PREFIX} a resync opener`));
             return true;
         },
     );
