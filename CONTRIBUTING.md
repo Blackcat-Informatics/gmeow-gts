@@ -109,6 +109,28 @@ test counts per fixture. Missing evidence appears as `not run`. A mismatch
 or failed test exits 1. A malformed report exits 2. A successful report may
 cover only a subset. Use the handbook's full comparison for qualification.
 
+The comparison covers all fourteen languages in the roster: the independent engines
+Rust, Go, TypeScript, Python, Kotlin and Smalltalk, and the derived C ABI wrappers C++,
+.NET, Julia, Lua, PHP, R, Ruby and Swift. The
+[engine matrix](docs/GTS-ENGINE-MATRIX.md) reports, for each engine and each suite
+part, the records matched, the records unmatched and the causes of the unmatched
+records. Regenerate it from the observation directories and a selection file of job
+IDs (one per line, or the first tab-separated column):
+
+```sh
+python scripts/report_v2_matrix.py --markdown --selection SELECTION DIRECTORY > docs/GTS-ENGINE-MATRIX.md
+```
+
+The command exits 1 when an observation mismatches and still writes the table. An
+engine with no observation directory appears as `not measured`, not as a count.
+
+`just merge-check` does not run this comparison for every engine. It runs each
+independent engine's own test suite and each wrapper's smoke test, and a smoke pass
+establishes only the operations and inputs it exercises. The matrix needs every
+engine's observations for each record in the selection. Each record in the
+matrix selection declares a read capacity above 2 GiB, so producing those observations
+is a separate run that the gate does not perform.
+
 ## Before you open a pull request
 
 - Run the relevant engine's test suite (above) and make sure it is green.
