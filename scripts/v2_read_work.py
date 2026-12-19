@@ -15,6 +15,7 @@ counted on standard error and are not written.
 import argparse
 import hashlib
 import json
+import platform
 import sys
 from collections import Counter
 from pathlib import Path
@@ -49,9 +50,19 @@ def declaration(case):
         "readers": readers,
         "registry_version": registry,
         "profiles": [list(pair) for pair in profiles],
+        "holds_reference_encoder": reference_encoder_held(),
         **top,
         "capacity": {"access": access, **limits},
     }
+
+
+def reference_encoder_held():
+    """Whether the reader this harness drives holds the P7 4.4 reference encoder.
+
+    The C ABI reader holds it on x86-64, where it links the pinned libzstd 1.5.7 and refuses
+    any other version. This is the same machine rule as python/src/gts/v2/_zstd.py.
+    """
+    return platform.machine().lower() in ("x86_64", "amd64")
 
 
 def work(inputs, out):
