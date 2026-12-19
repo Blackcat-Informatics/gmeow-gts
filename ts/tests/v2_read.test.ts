@@ -175,21 +175,28 @@ for (const file of FILES) {
     }
 }
 
-test("a file whose terms frame declares canonical order is refused by name", () => {
-    const [, { c }] = casesOf("canonical-no-resync.json");
-    assert.throws(
-        () => readWhole(readOf(c)),
-        (error: unknown) => {
-            assert.ok(error instanceof RangeError);
-            assert.ok(
-                error.message.startsWith(
-                    `${PREFIX} a terms frame that declares canonical order`,
-                ),
-            );
-            return true;
-        },
+for (const file of [
+    "terms-canonical-across-frames.json",
+    "terms-canonical-order-ties.json",
+    "terms-canonical-skipped-term.json",
+]) {
+    const entry = JSON.parse(
+        readFileSync(new URL(`../P3/${file}`, P7), "utf8"),
     );
-});
+    for (const c of entry.cases as Case[]) {
+        test(`${entry.name} ${c.label} reports declared_order_violated as recorded (P3 2.9)`, () => {
+            const outcome = readWhole(
+                readOf({ ...c, input_file: `../P3/${c.input_file}` }),
+            );
+            assert.equal(outcome.tag, "read_result");
+            if (outcome.tag !== "read_result") return;
+            assert.deepEqual(
+                encodeReadResult(outcome.result),
+                hex(c.read_result as string),
+            );
+        });
+    }
+}
 
 test("an access other than whole is refused by name", () => {
     const [{ c }] = casesOf("read__budget__signature.json");

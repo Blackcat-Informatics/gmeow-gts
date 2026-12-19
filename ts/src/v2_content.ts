@@ -57,6 +57,11 @@ const KIND_IRI = 1;
 const KIND_LITERAL = 2;
 const KIND_BLANK = 3;
 
+/** The rank of each kind in the order of terms (P3 11.1). */
+const KEY_IRI = 0;
+const KEY_LITERAL = 1;
+const KEY_BLANK = 5;
+
 /** The `literal_form` values (P2 4.3). */
 const FORM_TYPED = 1;
 const FORM_LANGUAGE = 2;
@@ -74,6 +79,23 @@ const LINE_EMPTY_GRAPH = 0x43 as const;
 
 /** The largest count and total of L1 (L1 8.6): the width refusal. */
 const MAX_COUNT = (1n << 64n) - 1n;
+
+/**
+ * The key of a term in the order of P3 11.1: its kind's rank and then the fields of the key of the
+ * kind. Byte strings compare as code units, which is the bytewise order.
+ */
+export type OrderKey = readonly (number | bigint | string)[];
+
+function compareKeys(left: OrderKey, right: OrderKey): number {
+    const length = Math.min(left.length, right.length);
+    for (let index = 0; index < length; index++) {
+        const a = left[index];
+        const b = right[index];
+        if (a < b) return -1;
+        if (a > b) return 1;
+    }
+    return left.length - right.length;
+}
 
 /** A readable term of the dictionary, in the value that P3 4.1 gives it. */
 export type Definition =
@@ -352,6 +374,10 @@ export class Dictionary {
     readonly definitions: (Definition | undefined)[] = [];
     /** The `term_kind` of each id, for the position rules (P3 1.2). */
     readonly kinds: number[] = [];
+    /** The order key of each id (P3 11.1), absent for a term of a frame that is not decoded. */
+    readonly keys: (OrderKey | undefined)[] = [];
+    /** The key that the next canonical frame follows: the last key of the frame before it (P3 2.9). */
+    previousKey: OrderKey | undefined;
 
     /** The id that the next `terms` frame expects as its base (P3 2.1). */
     get reserved(): bigint {
@@ -359,15 +385,21 @@ export class Dictionary {
     }
 
     /** Adds one term of `kind`, with its definition when it is readable. */
-    push(kind: number, definition: Definition | undefined): void {
+    push(
+        kind: number,
+        definition: Definition | undefined,
+        key?: OrderKey,
+    ): void {
         this.kinds.push(kind);
         this.definitions.push(definition);
+        this.keys.push(key);
     }
 
     /** Drops every id from `length` on. */
     truncate(length: number): void {
         this.definitions.length = length;
         this.kinds.length = length;
+        this.keys.length = length;
     }
 }
 
@@ -555,11 +587,7 @@ export function decodeTermsRecord(
         cursor.end();
         return { base, runs, order: BigInt(order), restart };
     });
-    if (record.order !== TERM_ORDER_ARRIVAL) {
-        throw notImplemented(
-            "a terms frame that declares canonical order (P3 2.9)",
-        );
-    }
+    const canonical = record.order !== TERM_ORDER_ARRIVAL;
     requireRdf(record.runs.length > 0, "out_of_range");
     record.runs.forEach((run, index) => {
         requireRdf(
@@ -640,6 +668,7 @@ export function decodeTermsRecord(
                 dictionary.push(
                     KIND_BLANK,
                     terms.inDoubt ? undefined : { kind: "blank", label },
+                    [KEY_BLANK, fromUint8(label)],
                 );
             }
             continue;
@@ -659,7 +688,10 @@ export function decodeTermsRecord(
             for (const text of texts) {
                 if (!isUtf8(text)) {
                     terms.problems.add("ill_formed_term");
-                    dictionary.push(KIND_IRI, undefined);
+                    dictionary.push(KIND_IRI, undefined, [
+                        KEY_IRI,
+                        fromUint8(text),
+                    ]);
                     continue;
                 }
                 dictionary.push(
@@ -667,6 +699,7 @@ export function decodeTermsRecord(
                     terms.inDoubt
                         ? undefined
                         : { kind: "iri", text: fromUint8(text) },
+                    [KEY_IRI, fromUint8(text)],
                 );
             }
             continue;
@@ -708,7 +741,23 @@ export function decodeTermsRecord(
                         }
                     }
                 }
-                dictionary.push(KIND_LITERAL, definition);
+                const datatypeText =
+                    datatypeId < own &&
+                    dictionary.kinds[Number(datatypeId)] === KIND_IRI
+                        ? dictionary.keys[Number(datatypeId)]?.[1]
+                        : undefined;
+                dictionary.push(
+                    KIND_LITERAL,
+                    definition,
+                    typeof datatypeText === "string"
+                        ? [
+                              KEY_LITERAL,
+                              fromUint8(text),
+                              block.forms[index],
+                              datatypeText,
+                          ]
+                        : undefined,
+                );
                 return;
             }
             const language = languageOf(block.languageIndexes[languageAt++]);
@@ -733,10 +782,27 @@ export function decodeTermsRecord(
                           direction,
                       }
                     : undefined,
+                [KEY_LITERAL, fromUint8(text), form, language],
             );
         });
     }
     requireRdf(used === parsed.languages.length, "not_deterministic");
+    const own = dictionary.keys.slice(Number(record.base));
+    if (canonical) {
+        // One linear pass that holds the previous term; a term whose key cannot be formed is skipped (P3 2.9).
+        let last = dictionary.previousKey;
+        let lastInFrame: OrderKey | undefined;
+        for (const key of own) {
+            if (key === undefined) continue;
+            if (last !== undefined && compareKeys(key, last) <= 0) {
+                terms.problems.add("declared_order_violated");
+            }
+            last = lastInFrame = key;
+        }
+        dictionary.previousKey = lastInFrame;
+    } else {
+        dictionary.previousKey = undefined;
+    }
 }
 
 /** The graph of a graph run, as the typed variant `graph_name` (P3 3.1): `null` for the default graph. */
@@ -1175,9 +1241,11 @@ function judgeFrames(
                     dictionary.truncate(start);
                     malformed(error);
                     reserveRuns(frame, dictionary);
+                    dictionary.previousKey = undefined;
                 }
             } else {
                 reserveRuns(frame, dictionary);
+                dictionary.previousKey = undefined;
             }
         } else if (decoded !== undefined) {
             fold.inDoubt = inDoubt;
