@@ -181,12 +181,14 @@ for (const file of [
     "terms-canonical-skipped-term.json",
     "terms-canonical-literal-value-order.json",
     "labelling-size-values.json",
+    "annotations-triple-components-written-alike.json",
+    "suppress-not-folded.json",
 ]) {
     const entry = JSON.parse(
         readFileSync(new URL(`../P3/${file}`, P7), "utf8"),
     );
     for (const c of entry.cases as Case[]) {
-        test(`${entry.name} ${c.label} forms the recorded result for terms in canonical order and typed values (P3 2.9, 1.5, 5.1)`, () => {
+        test(`${entry.name} ${c.label} forms the recorded result for canonical terms, typed values, triple terms and unfolded suppress frames (P3 2.9, 1.5, 3.3, 5.1)`, () => {
             const outcome = readWhole(
                 readOf({ ...c, input_file: `../P3/${c.input_file}` }),
             );

@@ -18,11 +18,13 @@
 //! empty graph whose name another line carries is not in the fold (P3 5.1). A term of the labelled
 //! set is interned when a line first names it (P3 6.1).
 
-import { isUtf8 } from "node:buffer";
+import { Buffer, isUtf8 } from "node:buffer";
+import { contextHash } from "./v2_integrity.js";
 import { encodeCanonical } from "./browser_wire.js";
 import {
     LabellingTerms,
     fromUint8,
+    toUint8,
     type Bytes,
     type LabellingLine,
     type LabellingTerm,
@@ -56,6 +58,7 @@ const ROW_ORDER_CANONICAL = 1n;
 const KIND_IRI = 1;
 const KIND_LITERAL = 2;
 const KIND_BLANK = 3;
+const KIND_TRIPLE = 4;
 const KIND_VALUE = 6;
 const KIND_VALUE_REF = 7;
 
@@ -64,6 +67,7 @@ const KEY_IRI = 0;
 const KEY_LITERAL = 1;
 const KEY_VALUE = 3;
 const KEY_BLANK = 5;
+const KEY_TRIPLE = 6;
 
 /** The `literal_form` values (P2 4.3). */
 const FORM_TYPED = 1;
@@ -80,6 +84,16 @@ const LINE_QUAD = 0x40 as const;
 const LINE_ANNOTATION = 0x42 as const;
 const LINE_EMPTY_GRAPH = 0x43 as const;
 const LINE_RECORD = 0x44 as const;
+/** The hash context of the digests of nested terms (P1 15) and the payload of their record (P3 6.2a). */
+const NESTED_TERM_CONTEXT = "gts2 nested term";
+const NESTED_TERM_PAYLOAD = fromUint8(
+    Uint8Array.of(0x82, 0x05, 0x84, 0x81, 1, 0x81, 1, 0x81, 1, 0x81, 1),
+);
+
+/** The text that a byte string of valid UTF-8 holds. */
+function utf8Text(bytes: Bytes): string {
+    return Buffer.from(bytes, "latin1").toString("utf8");
+}
 /** The `record_kind` `value` of P3 6.2. */
 const RECORD_VALUE = 4n;
 
@@ -105,6 +119,13 @@ function compareKeys(left: OrderKey, right: OrderKey): number {
 
 /** A readable term of the dictionary, in the value that P3 4.1 gives it. */
 export type Definition =
+    | {
+          /** A triple term, held by the ids of its three components (P3-106). */
+          readonly kind: "triple";
+          readonly subject: bigint;
+          readonly predicate: bigint;
+          readonly object: bigint;
+      }
     | { readonly kind: "iri"; readonly text: Bytes }
     | { readonly kind: "blank"; readonly label: Uint8Array }
     | {
@@ -219,7 +240,7 @@ function contentOf(frame: WireFrame): {
 }
 
 /** The weight of a term of the labelled set, as P3 6.5 defines it (THE WEIGHT OF A TERM). */
-function weightOf(definition: Definition): bigint {
+function weightOf(definition: Exclude<Definition, { kind: "triple" }>): bigint {
     switch (definition.kind) {
         case "iri":
             return BigInt(9 + definition.text.length);
@@ -243,7 +264,10 @@ function weightOf(definition: Definition): bigint {
 }
 
 /** The labelled term of a definition. A blank node has the source `E([ordinal, label])` (P3 6.1). */
-function labelledTerm(definition: Definition, ordinal: number): LabellingTerm {
+function labelledTerm(
+    definition: Exclude<Definition, { kind: "triple" }>,
+    ordinal: number,
+): LabellingTerm {
     switch (definition.kind) {
         case "iri":
             return { kind: "iri", value: definition.text };
@@ -329,7 +353,13 @@ type Block =
           readonly languageIndexes: bigint[];
       }
     | { readonly kind: typeof KIND_BLANK; readonly labels: Uint8Array[] }
-    | { readonly kind: typeof KIND_VALUE; readonly values: TypedValue[] };
+    | { readonly kind: typeof KIND_VALUE; readonly values: TypedValue[] }
+    | {
+          readonly kind: typeof KIND_TRIPLE;
+          readonly subjects: bigint[];
+          readonly predicates: bigint[];
+          readonly objects: bigint[];
+      };
 
 /** A typed value of P3 1.5: the `value_kind` and the value (a time is `[seconds, nanoseconds]`). */
 interface TypedValue {
@@ -457,6 +487,13 @@ function readBlock(cursor: RdfCursor, kind: number): Block {
             requireRdf(arity === 2n, "wrong_length");
             return { kind, labels: cursor.list(() => cursor.body(2)) };
         }
+        case KIND_TRIPLE: {
+            requireRdf(arity === 4n, "wrong_length");
+            const subjects = cursor.list(() => cursor.uint());
+            const predicates = cursor.list(() => cursor.uint());
+            const objects = cursor.list(() => cursor.uint());
+            return { kind, subjects, predicates, objects };
+        }
         case KIND_VALUE: {
             requireRdf(arity === 2n, "wrong_length");
             return { kind, values: cursor.list(() => readTypedValue(cursor)) };
@@ -469,6 +506,85 @@ function readBlock(cursor: RdfCursor, kind: number): Block {
 }
 
 /**
+ * Adds one triple term of a `triple` block (P3 2.4, 2.8): a component that is not smaller than the
+ * term's own id is a forward reference; a component of a kind that its position forbids breaks the
+ * position rules; a triple whose components are all readable is readable.
+ */
+function pushTriple(
+    dictionary: Dictionary,
+    terms: { readonly inDoubt: boolean; readonly problems: Set<FindingCode> },
+    subject: bigint,
+    predicate: bigint,
+    object: bigint,
+): void {
+    const own = BigInt(dictionary.definitions.length);
+    const components = [subject, predicate, object];
+    // The key and the depth of the term: a component of a term that is not decoded has no key (P3 2.9).
+    let depth: number | undefined = 0;
+    for (const component of components) {
+        if (component >= own) {
+            depth = undefined;
+            break;
+        }
+        const known = dictionary.depths[Number(component)];
+        if (known === undefined) {
+            const kind = dictionary.kinds[Number(component)];
+            if (kind === KIND_TRIPLE || kind > 7) {
+                depth = undefined;
+                break;
+            }
+        } else {
+            depth = Math.max(depth, known);
+        }
+    }
+    const key: OrderKey | undefined =
+        depth === undefined
+            ? undefined
+            : [KEY_TRIPLE, depth + 1, subject, predicate, object];
+    let definition: Definition | undefined;
+    if (components.some((component) => component >= own)) {
+        terms.problems.add("forward_reference");
+    } else if (
+        !validPosition(dictionary, subject, [KIND_IRI, KIND_BLANK]) ||
+        !validPosition(dictionary, predicate, [KIND_IRI])
+    ) {
+        terms.problems.add("position_constraint");
+    } else if (
+        !terms.inDoubt &&
+        components.every(
+            (component) =>
+                dictionary.definitions[Number(component)] !== undefined,
+        )
+    ) {
+        definition = { kind: "triple", subject, predicate, object };
+    }
+    dictionary.tripleObjects[dictionary.definitions.length] = object;
+    dictionary.push(
+        KIND_TRIPLE,
+        definition,
+        key,
+        depth === undefined ? undefined : depth + 1,
+        true,
+        JSON.stringify([
+            4,
+            dictionary.alike(subject),
+            dictionary.alike(predicate),
+            dictionary.alike(object),
+        ]),
+    );
+}
+
+/** Whether the term `id` may stand in a slot that takes the kinds `valid` (P3 1.2). */
+function validPosition(
+    dictionary: Dictionary,
+    id: bigint,
+    valid: readonly number[],
+): boolean {
+    const kind = dictionary.kinds[Number(id)];
+    return kind === undefined || kind > 7 || valid.includes(kind);
+}
+
+/**
  * The terms of a segment, by id, in the order of its `terms` frames (P3 2.1, 4.1). A term that is
  * unreadable, in doubt or reserved by an opaque frame holds an id and no definition.
  */
@@ -478,6 +594,16 @@ export class Dictionary {
     readonly kinds: number[] = [];
     /** The order key of each id (P3 11.1), absent for a term of a frame that is not decoded. */
     readonly keys: (OrderKey | undefined)[] = [];
+    /** The depth of each triple term, 0 for another term of a decoded frame, absent otherwise (P3 11.1). */
+    readonly depths: (number | undefined)[] = [];
+    /** The written form of each term of a decoded frame, by which two terms are written alike (P3 3.3). */
+    readonly written: (string | undefined)[] = [];
+    /** The object id of each triple term of a decoded frame, readable or not (P3 6.5). */
+    readonly tripleObjects: (bigint | undefined)[] = [];
+    /** The first id that each term draws on: a triple term draws on its components (P3 2.8). */
+    readonly sources: number[] = [];
+    /** Whether the frame that reserves each id is decoded and folded (P3 6.5, the nested candidates). */
+    readonly folded: boolean[] = [];
     /** The ids of the readable `literal_value` terms and their `value_kind`, the pairs of VALUES (P3 5.1). */
     readonly values: { readonly id: number; readonly kind: number }[] = [];
     /** The key that the next canonical frame follows: the last key of the frame before it (P3 2.9). */
@@ -488,15 +614,40 @@ export class Dictionary {
         return BigInt(this.definitions.length);
     }
 
+    /**
+     * The identity of an id for the repeat of annotation rows: terms written alike share it, and an
+     * id that no decoded frame defines is its own (P3 3.3).
+     */
+    alike(id: bigint): string {
+        const written = this.written[Number(id)];
+        return written === undefined ? `i${id}` : `w(${written})`;
+    }
+
     /** Adds one term of `kind`, with its definition when it is readable. */
     push(
         kind: number,
         definition: Definition | undefined,
         key?: OrderKey,
+        depth?: number,
+        folded = true,
+        written?: string,
     ): void {
+        const id = this.kinds.length;
+        this.written.push(written);
         this.kinds.push(kind);
         this.definitions.push(definition);
         this.keys.push(key);
+        this.depths.push(depth ?? (key === undefined ? undefined : 0));
+        this.folded.push(folded);
+        this.sources.push(
+            definition?.kind === "triple"
+                ? Math.min(
+                      this.sources[Number(definition.subject)],
+                      this.sources[Number(definition.predicate)],
+                      this.sources[Number(definition.object)],
+                  )
+                : id,
+        );
     }
 
     /** Drops every id from `length` on. */
@@ -504,6 +655,11 @@ export class Dictionary {
         this.definitions.length = length;
         this.kinds.length = length;
         this.keys.length = length;
+        this.depths.length = length;
+        this.sources.length = length;
+        this.folded.length = length;
+        this.written.length = length;
+        this.tripleObjects.length = Math.min(this.tripleObjects.length, length);
         while (this.values.length > 0 && this.values.at(-1)!.id >= length) {
             this.values.pop();
         }
@@ -519,6 +675,8 @@ class Fold {
     private readonly lines = new Map<string, LabellingLine>();
     private readonly weights = new Map<number, bigint>();
     private readonly labels = new Map<number, number>();
+    /** The term node of each nested term, by the digest of the term (P3 6.2a). */
+    private readonly nodes = new Map<string, number>();
     private rows: bigint;
 
     /** Whether the rows of the frame in hand are in doubt, and the first id they may name. */
@@ -552,7 +710,7 @@ class Fold {
             if (
                 this.inDoubt ||
                 this.dictionary.definitions[Number(id)] === undefined ||
-                id < this.cutoff
+                this.dictionary.sources[Number(id)] < this.cutoff
             ) {
                 this.problems.add("opaque_term");
                 this.held = true;
@@ -587,6 +745,11 @@ class Fold {
         return this.rows;
     }
 
+    /** The identity of an id for the repeat of annotation rows (P3 3.3). */
+    alike(id: bigint): string {
+        return this.dictionary.alike(id);
+    }
+
     /** The labelled term of an id, interned on its first use (P3 6.1). */
     term(id: bigint): number {
         const known = this.labels.get(Number(id));
@@ -594,10 +757,146 @@ class Fold {
         const definition = this.dictionary.definitions[
             Number(id)
         ] as Definition;
+        if (definition.kind === "triple") {
+            // A triple term of a slot has depth one: a nested component is its term node (P3 6.2a).
+            const parts = [
+                definition.subject,
+                definition.predicate,
+                definition.object,
+            ].map((component) => this.lowered(component));
+            const label = this.terms.add({
+                kind: "triple",
+                subject: parts[0],
+                predicate: parts[1],
+                object: parts[2],
+            });
+            this.labels.set(Number(id), label);
+            this.weights.set(
+                label,
+                parts.reduce(
+                    (sum, part, index) =>
+                        sum +
+                        (this.isTriple(
+                            [
+                                definition.subject,
+                                definition.predicate,
+                                definition.object,
+                            ][index],
+                        )
+                            ? 9n
+                            : (this.weights.get(part) ?? 0n)),
+                    1n,
+                ),
+            );
+            return label;
+        }
         const label = this.terms.add(labelledTerm(definition, this.ordinal));
         this.labels.set(Number(id), label);
         this.weights.set(label, weightOf(definition));
         return label;
+    }
+
+    private isTriple(id: bigint): boolean {
+        return this.dictionary.definitions[Number(id)]?.kind === "triple";
+    }
+
+    /** `N(x)` of P3 6.2a: the term node of a triple term, any other term as it is. */
+    private lowered(id: bigint): number {
+        return this.isTriple(id) ? this.node(id) : this.term(id);
+    }
+
+    /**
+     * The term node of a nested term and its record line, made once for each nested term (P3 6.2a).
+     * The node is a blank node whose source identifier is `E([d(x)])`.
+     */
+    private node(id: bigint): number {
+        const digest = fromUint8(this.digestOf(id));
+        const known = this.nodes.get(digest);
+        if (known !== undefined) return known;
+        const definition = this.dictionary.definitions[Number(id)] as Extract<
+            Definition,
+            { kind: "triple" }
+        >;
+        const label = this.terms.add({
+            kind: "blank",
+            source: fromUint8(encodeCanonical([toUint8(digest)])),
+        });
+        this.nodes.set(digest, label);
+        this.weights.set(label, 9n);
+        const parts = [
+            definition.subject,
+            definition.predicate,
+            definition.object,
+        ].map((component) => this.lowered(component));
+        this.add(`n|${label}`, {
+            kind: LINE_RECORD,
+            terms: [label, ...parts],
+            payload: NESTED_TERM_PAYLOAD,
+        });
+        return label;
+    }
+
+    /** `d(x)`: the digest of a nested term from the sources of its components (P3 6.2a). */
+    private digestOf(id: bigint): Uint8Array {
+        const definition = this.dictionary.definitions[Number(id)] as Extract<
+            Definition,
+            { kind: "triple" }
+        >;
+        return contextHash(
+            NESTED_TERM_CONTEXT,
+            encodeCanonical(
+                [
+                    definition.subject,
+                    definition.predicate,
+                    definition.object,
+                ].map((component) => this.sourceOf(component)),
+            ),
+        );
+    }
+
+    /** `K(c)`: the source of a component of a nested term (P3 6.2a). */
+    private sourceOf(id: bigint): Uint8Array {
+        const definition = this.dictionary.definitions[
+            Number(id)
+        ] as Definition;
+        switch (definition.kind) {
+            case "triple":
+                return encodeCanonical([this.digestOf(id)]);
+            case "blank":
+                return encodeCanonical([
+                    0,
+                    contextHash(
+                        NESTED_TERM_CONTEXT,
+                        encodeCanonical([this.ordinal, definition.label]),
+                    ),
+                ]);
+            case "iri":
+                return encodeCanonical(
+                    encodeCanonical([1, utf8Text(definition.text)]),
+                );
+            case "literal": {
+                const typed = definition.language === null;
+                const form = typed
+                    ? 1
+                    : definition.direction === null
+                      ? 2
+                      : definition.direction === "ltr"
+                        ? 3
+                        : 4;
+                return encodeCanonical(
+                    encodeCanonical([
+                        2,
+                        utf8Text(definition.lexical),
+                        form,
+                        utf8Text(
+                            typed
+                                ? definition.datatype
+                                : (definition.language),
+                        ),
+                    ]),
+                );
+            }
+        }
     }
 
     /** Adds a line whose identity is `key`; an equal line is one line (P3 5.1, item 1). */
@@ -705,6 +1004,7 @@ export function decodeTermsRecord(
             run.kind !== KIND_IRI &&
             run.kind !== KIND_LITERAL &&
             run.kind !== KIND_BLANK &&
+            run.kind !== KIND_TRIPLE &&
             run.kind !== KIND_VALUE
         ) {
             throw notImplemented(
@@ -767,6 +1067,24 @@ export function decodeTermsRecord(
     };
 
     for (const { run, block } of parsed.blocks) {
+        if (block.kind === KIND_TRIPLE) {
+            requireRdf(
+                BigInt(block.subjects.length) === run.count &&
+                    BigInt(block.predicates.length) === run.count &&
+                    BigInt(block.objects.length) === run.count,
+                "inconsistent_counts",
+            );
+            block.subjects.forEach((subject, index) => {
+                pushTriple(
+                    dictionary,
+                    terms,
+                    subject,
+                    block.predicates[index],
+                    block.objects[index],
+                );
+            });
+            continue;
+        }
         if (block.kind === KIND_VALUE) {
             requireRdf(
                 BigInt(block.values.length) === run.count,
@@ -792,6 +1110,9 @@ export function decodeTermsRecord(
                               direction: null,
                           },
                     valueKey(typed),
+                    undefined,
+                    true,
+                    JSON.stringify([6, String(valueKey(typed))]),
                 );
             }
             continue;
@@ -806,6 +1127,9 @@ export function decodeTermsRecord(
                     KIND_BLANK,
                     terms.inDoubt ? undefined : { kind: "blank", label },
                     [KEY_BLANK, fromUint8(label)],
+                    undefined,
+                    true,
+                    JSON.stringify([3, fromUint8(label)]),
                 );
             }
             continue;
@@ -825,10 +1149,14 @@ export function decodeTermsRecord(
             for (const text of texts) {
                 if (!isUtf8(text)) {
                     terms.problems.add("ill_formed_term");
-                    dictionary.push(KIND_IRI, undefined, [
-                        KEY_IRI,
-                        fromUint8(text),
-                    ]);
+                    dictionary.push(
+                        KIND_IRI,
+                        undefined,
+                        [KEY_IRI, fromUint8(text)],
+                        undefined,
+                        true,
+                        JSON.stringify([1, fromUint8(text)]),
+                    );
                     continue;
                 }
                 dictionary.push(
@@ -837,6 +1165,9 @@ export function decodeTermsRecord(
                         ? undefined
                         : { kind: "iri", text: fromUint8(text) },
                     [KEY_IRI, fromUint8(text)],
+                    undefined,
+                    true,
+                    JSON.stringify([1, fromUint8(text)]),
                 );
             }
             continue;
@@ -894,6 +1225,14 @@ export function decodeTermsRecord(
                               datatypeText,
                           ]
                         : undefined,
+                    undefined,
+                    true,
+                    JSON.stringify([
+                        2,
+                        fromUint8(text),
+                        1,
+                        dictionary.alike(datatypeId),
+                    ]),
                 );
                 return;
             }
@@ -920,6 +1259,9 @@ export function decodeTermsRecord(
                       }
                     : undefined,
                 [KEY_LITERAL, fromUint8(text), form, language],
+                undefined,
+                true,
+                JSON.stringify([2, fromUint8(text), form, language]),
             );
         });
     }
@@ -1150,7 +1492,14 @@ function decodeAnnotations(frame: WireFrame, fold: Fold): void {
     for (let index = 0; index < Number(rowCount); index++) {
         requireRdf(columns.counts[index] > 0n, "out_of_range");
         const graph = graphs[index];
-        const key = `${columns.reifiers[index]},${columns.predicates[index]},${columns.objects[index]}|${graph ?? "-"}`;
+        const key = JSON.stringify(
+            [
+                columns.reifiers[index],
+                columns.predicates[index],
+                columns.objects[index],
+                graph,
+            ].map((id) => (id === null ? null : fold.alike(id))),
+        );
         requireRdf(!identities.has(key), "unordered_or_repeated");
         identities.add(key);
     }
@@ -1238,6 +1587,18 @@ export function foldContent(
             findings,
             applies,
         );
+        // The nested candidates of the terms frames count in the size (P3 6.5).
+        let candidates = 0n;
+        dictionary.tripleObjects.forEach((object) => {
+            if (
+                object !== undefined &&
+                dictionary.kinds[Number(object)] === KIND_TRIPLE &&
+                dictionary.folded[Number(object)]
+            ) {
+                candidates += 1n;
+            }
+        });
+        fold.reserveRows(candidates);
     } catch (error) {
         if (error instanceof SizeRefused) {
             return { tag: "size_refused", size: error.size };
@@ -1299,10 +1660,20 @@ export function unionFolds(folds: readonly ContentFold[]): ContentFold {
     for (const own of folds) {
         size += own.size;
         const known = own.terms.terms;
-        const map = known.map((term, index) => {
-            const label = terms.add(term);
+        const map: number[] = [];
+        known.forEach((term, index) => {
+            const label = terms.add(
+                term.kind === "triple"
+                    ? {
+                          kind: "triple",
+                          subject: map[term.subject],
+                          predicate: map[term.predicate],
+                          object: map[term.object],
+                      }
+                    : term,
+            );
+            map.push(label);
             weights.set(label, own.termWeights.get(index) ?? 0n);
-            return label;
         });
         for (const line of own.lines) {
             const moved: LabellingLine = {
@@ -1479,7 +1850,13 @@ function reserveRuns(frame: WireFrame, dictionary: Dictionary): void {
         requireRdf(dictionary.reserved + total <= 1n << 64n, "out_of_range");
         for (const run of runs) {
             for (let index = 0n; index < run.count; index++) {
-                dictionary.push(Number(run.kind), undefined);
+                dictionary.push(
+                    Number(run.kind),
+                    undefined,
+                    undefined,
+                    undefined,
+                    false,
+                );
             }
         }
     } catch (error) {

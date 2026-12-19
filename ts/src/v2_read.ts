@@ -65,9 +65,11 @@ import type {
     ProfileChecks,
     ReadResult,
     SegmentResult,
+    Visibility,
 } from "./v2_read_result.js";
 
 const SCOPE_HASH_ALGORITHM = 1n;
+const SUPPRESS = 7n;
 const KEYS = 17n;
 const SEALED = 18n;
 
@@ -637,6 +639,26 @@ function lastValidOf(segment: WireSegment): number | undefined {
 }
 
 /** The `read_result` of the file from the results of its segments, once every debit is made. */
+/**
+ * The visibility of the file (P7 1.3, P3 "The visible dataset and visibility"): every `suppress` frame
+ * that this reader reaches is unfolded, since a folded one is refused by name, so each is counted.
+ */
+function visibilityOf(segments: readonly SegmentResult[]): Visibility {
+    const unfolded = BigInt(
+        segments
+            .flatMap((segment) => segment.frames)
+            .filter((frame) => frame.frameType === SUPPRESS).length,
+    );
+    return unfolded === 0n
+        ? { state: "complete", unauthenticatedSuppress: 0n }
+        : {
+              state: "incomplete",
+              unfoldedSuppress: unfolded,
+              unopenedSealed: 0n,
+              unauthenticatedSuppress: 0n,
+          };
+}
+
 function resultOf(
     read: WholeRead,
     registry: bigint,
@@ -663,7 +685,7 @@ function resultOf(
             segments: [...segments],
             findings,
             contentDigest: labelling?.file.digest,
-            visible: { state: "complete", unauthenticatedSuppress: 0n },
+            visible: visibilityOf(segments),
             end,
             leftOut: left,
         },
