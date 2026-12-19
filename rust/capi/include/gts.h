@@ -52,6 +52,7 @@ gts_status gts_capabilities_json(gts_buffer *out, gts_error **error);
 gts_status gts_formats_json(gts_buffer *out, gts_error **error);
 gts_status gts_read_json(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_v2_read_json(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
+/* The declaration is JSON; its key inputs trusted_keys, held_keys and sealing_input are optional and hex-encoded. */
 gts_status gts_v2_read_result(const uint8_t *data,
                               size_t len,
                               const char *declaration,

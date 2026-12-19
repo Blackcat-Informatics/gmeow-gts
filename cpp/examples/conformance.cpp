@@ -9,7 +9,9 @@
 //
 // Each work line holds five tab-separated fields: the job identifier, the suite digest, the input
 // digest, the path of the input bytes and the compact JSON read declaration. A sixth field,
-// `nested_results`, asks for the list `nested_results` beside the `read_result`.
+// `nested_results`, asks for the list `nested_results` beside the `read_result`. The declaration is
+// passed to the ABI unchanged: a job whose case reads under keys carries the `trusted_keys`,
+// `held_keys` and `sealing_input` fields of the vector `read` object in it.
 
 #include "gts/gts.hpp"
 

@@ -36,7 +36,8 @@ use gmeow_gts::v2::file_result::{
 use gmeow_gts::v2::reader::{
     read_wire, read_wire_with_inputs, Opener, ReadAccess, ReadInputError, ReadStop, WireRead,
 };
-use gmeow_gts::v2::signature::KeyInputs;
+use gmeow_gts::v2::sealing::{RecipientKey, SealingInput, SegmentKey};
+use gmeow_gts::v2::signature::{HeldKey, KeyInputs};
 use gmeow_gts::v2::ReadCapacity;
 use gmeow_gts::verify::{verify_file, VerificationResult};
 use gmeow_gts::wire::hex;
@@ -865,7 +866,14 @@ pub unsafe extern "C" fn gts_v2_read_json(
 /// `profiles` of `[profile, checks]` pairs, and the object `capacity`. The `capacity` object
 /// holds `access` (`whole` or `forward`) and the integer limits `stored_bytes_per_frame`,
 /// `decoded_bytes_per_frame`, `decoded_bytes_per_read`, `items_per_read`, `labelling_units`,
-/// `labelled_lines` and `labelled_bytes_per_read`. The read takes no key inputs.
+/// `labelled_lines` and `labelled_bytes_per_read`. The optional boolean `holds_reference_encoder`
+/// states that the reader holds the reference encoder of the storage level.
+///
+/// The read takes the key inputs of the vector `read` object, all optional and all hex-encoded; an
+/// absent field is no keys. `trusted_keys` is an array of 32-byte key identifiers. `held_keys` is an
+/// array of `[key_id, algorithm, public_key]` triples. `sealing_input` is an object with the arrays
+/// `segment_keys` of `{key_id, segment_key}` and `recipient_keys` of `{suite, recipient_key_id,
+/// seed}`; an empty array stands for an empty `sealing_input`.
 ///
 /// # Safety
 ///
@@ -890,12 +898,19 @@ pub unsafe extern "C" fn gts_v2_read_result(
 }
 
 /// The `read_result` and the list `nested_results` of `input` under the declaration `text`, with
-/// no key inputs.
+/// the key inputs the declaration states.
 fn v2_read_results(input: &[u8], text: &str) -> Result<(Vec<u8>, Vec<u8>), ApiError> {
     let value: serde_json::Value = serde_json::from_str(text)
         .map_err(|err| ApiError::invalid_argument(format!("declaration is not JSON: {err}")))?;
     let declared = ReadDeclaration::parse(&value)?;
-    let keys = KeyInputs::default();
+    let keys = KeyInputs {
+        trusted_keys: &declared.trusted_keys,
+        held_keys: &declared.held_keys,
+        sealing: SealingInput {
+            segment_keys: &declared.segment_keys,
+            recipient_keys: &declared.recipient_keys,
+        },
+    };
     let read = read_wire_with_inputs(
         input,
         declared.capacity,
@@ -953,12 +968,12 @@ pub unsafe extern "C" fn gts_v2_read_nested_results(
     })
 }
 
-/// The `read_result` of `input` under the declaration `text`, with no key inputs.
+/// The `read_result` of `input` under the declaration `text`.
 fn v2_read_result(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
     Ok(v2_read_results(input, text)?.0)
 }
 
-/// The list `nested_results` of `input` under the declaration `text`, with no key inputs.
+/// The list `nested_results` of `input` under the declaration `text`.
 fn v2_nested_results(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
     Ok(v2_read_results(input, text)?.1)
 }
@@ -971,6 +986,10 @@ struct ReadDeclaration {
     cryptographic_units: u64,
     rebuilt_bytes_per_read: u64,
     formed_bytes_per_read: u64,
+    trusted_keys: Vec<[u8; 32]>,
+    held_keys: Vec<HeldKey>,
+    segment_keys: Vec<SegmentKey>,
+    recipient_keys: Vec<RecipientKey>,
 }
 
 impl ReadDeclaration {
@@ -1002,6 +1021,7 @@ impl ReadDeclaration {
             }
         };
         let registry_version = declared_u64(value, "registry_version")?;
+        let (segment_keys, recipient_keys) = declared_sealing(value.get("sealing_input"))?;
         Ok(Self {
             claim: Claim {
                 readers: declared_u64(value, "readers")?,
@@ -1028,8 +1048,128 @@ impl ReadDeclaration {
             cryptographic_units: declared_u64(value, "cryptographic_units")?,
             rebuilt_bytes_per_read: declared_u64(value, "rebuilt_bytes_per_read")?,
             formed_bytes_per_read: declared_u64(value, "formed_bytes_per_read")?,
+            trusted_keys: declared_list(value, "trusted_keys")?
+                .iter()
+                .map(|key| hex_array(key, "trusted_keys entry"))
+                .collect::<Result<_, _>>()?,
+            held_keys: declared_list(value, "held_keys")?
+                .iter()
+                .map(declared_held_key)
+                .collect::<Result<_, _>>()?,
+            segment_keys,
+            recipient_keys,
         })
     }
+}
+
+/// The array field `field` of a declaration object, empty when the field is absent.
+fn declared_list<'v>(
+    object: &'v serde_json::Value,
+    field: &str,
+) -> Result<&'v [serde_json::Value], ApiError> {
+    match object.get(field) {
+        None => Ok(&[]),
+        Some(value) => value
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or_else(|| ApiError::invalid_argument(format!("{field} must be an array"))),
+    }
+}
+
+/// The bytes of a hex string value, named by `what` in the error.
+fn hex_bytes(value: &serde_json::Value, what: &str) -> Result<Vec<u8>, ApiError> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| ApiError::invalid_argument(format!("{what} must be a hex string")))?;
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return Err(ApiError::invalid_argument(format!(
+            "{what} must be an even number of hex digits"
+        )));
+    }
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            std::str::from_utf8(pair)
+                .map_err(|err| err.to_string())
+                .and_then(|digits| u8::from_str_radix(digits, 16).map_err(|err| err.to_string()))
+                .map_err(|err| ApiError::invalid_argument(format!("{what} is not hex: {err}")))
+        })
+        .collect()
+}
+
+/// A 32-byte value given as hex, named by `what` in the error.
+fn hex_array(value: &serde_json::Value, what: &str) -> Result<[u8; 32], ApiError> {
+    hex_bytes(value, what)?
+        .try_into()
+        .map_err(|bytes: Vec<u8>| {
+            ApiError::invalid_argument(format!("{what} must be 32 bytes, not {}", bytes.len()))
+        })
+}
+
+/// One `[key_id, algorithm, public_key]` entry of `held_keys`.
+fn declared_held_key(entry: &serde_json::Value) -> Result<HeldKey, ApiError> {
+    match entry.as_array().map(Vec::as_slice) {
+        Some([key_id, algorithm, public_key]) => Ok(HeldKey {
+            key_id: hex_array(key_id, "held key id")?,
+            algorithm: json_u64(algorithm, "held key algorithm")?,
+            public_key: hex_bytes(public_key, "held public key")?,
+        }),
+        _ => Err(ApiError::invalid_argument(
+            "each held key is a [key_id, algorithm, public_key] triple",
+        )),
+    }
+}
+
+/// The segment keys and recipient keys of a `sealing_input` field. An absent field or an empty
+/// array is an empty input.
+fn declared_sealing(
+    value: Option<&serde_json::Value>,
+) -> Result<(Vec<SegmentKey>, Vec<RecipientKey>), ApiError> {
+    let object = match value {
+        None => return Ok((Vec::new(), Vec::new())),
+        Some(serde_json::Value::Array(empty)) if empty.is_empty() => {
+            return Ok((Vec::new(), Vec::new()))
+        }
+        Some(object @ serde_json::Value::Object(_)) => object,
+        Some(_) => {
+            return Err(ApiError::invalid_argument(
+                "sealing_input must be an object or an empty array",
+            ))
+        }
+    };
+    let segment_keys = declared_list(object, "segment_keys")?
+        .iter()
+        .map(|key| {
+            Ok(SegmentKey {
+                key_id: hex_array(declared_field(key, "key_id")?, "segment key id")?,
+                segment_key: hex_array(declared_field(key, "segment_key")?, "segment key")?,
+            })
+        })
+        .collect::<Result<_, ApiError>>()?;
+    let recipient_keys = declared_list(object, "recipient_keys")?
+        .iter()
+        .map(|key| {
+            Ok(RecipientKey {
+                suite: declared_u64(key, "suite")?,
+                recipient_key_id: hex_array(
+                    declared_field(key, "recipient_key_id")?,
+                    "recipient key id",
+                )?,
+                seed: hex_array(declared_field(key, "seed")?, "recipient seed")?,
+            })
+        })
+        .collect::<Result<_, ApiError>>()?;
+    Ok((segment_keys, recipient_keys))
+}
+
+/// A required field of a declaration object.
+fn declared_field<'v>(
+    object: &'v serde_json::Value,
+    field: &str,
+) -> Result<&'v serde_json::Value, ApiError> {
+    object
+        .get(field)
+        .ok_or_else(|| ApiError::invalid_argument(format!("{field} is required")))
 }
 
 /// A non-negative integer field of a declaration object.
