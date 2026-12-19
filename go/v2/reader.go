@@ -556,7 +556,7 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 		fields.checkLink(predecessor, nil)
 		if !fields.Transparent && fields.Link == Broken && fields.ComputedID != nil && fields.StoredID != nil {
 			if next, ok := walk.peek(); ok && next.reason == "" {
-				fields.tryHealing(walk.data[next.offset:next.end])
+				fields.tryHealing(walk.data[next.offset:next.end], budget.capacity.RegistryVersion)
 			}
 		}
 		fields.observePayload(s, budget, retainPayload)

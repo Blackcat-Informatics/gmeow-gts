@@ -125,7 +125,7 @@ type identityReasons struct {
 
 // readIdentity consumes the six fields in the P1 frame identifier preimage.
 // Later registry and envelope rules do not change whether that preimage exists.
-func (f *frameFields) readIdentity(v *itemValues) identityReasons {
+func (f *frameFields) readIdentity(v *itemValues, reader uint64) identityReasons {
 	start := v.remaining
 	var r identityReasons
 	f.Type, r.kind = uintValue(v.next())
@@ -137,7 +137,9 @@ func (f *frameFields) readIdentity(v *itemValues) identityReasons {
 	f.typeKnown, f.flagsKnown = r.kind == "", r.critical == "" && r.transparent == ""
 	f.Content = v.next()
 	f.contentSize = uint64(len(f.Content))
-	r.content = checkContent(f.Type, f.Content)
+	shape := shapeFor(f.Type, reader)
+	shape.feed(f.Content)
+	r.content = shape.verdict()
 	f.DecodedLength, r.length = uintValue(v.next())
 	f.payloadDigest, r.digest = byteValue(v.next(), 32)
 	if firstReason(r.kind, r.critical, r.transparent, r.content, r.length, r.digest) == "" {
@@ -149,7 +151,7 @@ func (f *frameFields) readIdentity(v *itemValues) identityReasons {
 func decodeFrame(item []byte, segment, reader, signatureLimit uint64) frameFields {
 	var f frameFields
 	v := itemValues{remaining: item[2:]}
-	r := f.readIdentity(&v)
+	r := f.readIdentity(&v, reader)
 	var storageReason, payloadReason Reason
 	f.storage, storageReason = decodeStorage(v.next(), segment > 1, reader >= 3)
 	f.storedPlain = storageReason == "" && f.storage.tag == 1
@@ -387,13 +389,13 @@ func (f *frameFields) checkLink(pred Digest, witness *frameFields) {
 
 // tryHealing tests a complete immediate successor against the pending frame's
 // computed identifier. P1 §5.2 permits a witness with later envelope violations.
-func (f *frameFields) tryHealing(item []byte) {
+func (f *frameFields) tryHealing(item []byte, reader uint64) {
 	if len(item) < 2 || item[0] != 0x8b || item[1] != 2 {
 		return
 	}
 	v := itemValues{remaining: item[2:]}
 	var witness frameFields
-	witness.readIdentity(&v)
+	witness.readIdentity(&v, reader)
 	if witness.identity == nil {
 		return
 	}
