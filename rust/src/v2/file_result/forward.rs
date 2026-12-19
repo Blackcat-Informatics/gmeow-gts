@@ -86,6 +86,18 @@ pub(super) struct Totals {
     pub(super) values: Values,
     /// The commits of the read and the run of the current segment (P3 7.2).
     states: States,
+    /// The rebuild states of the declarations of each blob in the folded frames of the read, by
+    /// the digest of its name (P4 6.3).
+    pub(super) blobs: BTreeMap<[u8; 32], BlobRebuild>,
+}
+
+/// What the declarations of one blob in the folded frames of a read decide about its bytes (P4,
+/// "Rebuilding a blob or a value"): whether one is verified, and whether one is refused by the
+/// total rebuilt length of the read or not run.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct BlobRebuild {
+    pub(super) verified: bool,
+    pub(super) unchecked: bool,
 }
 
 /// The commits that name a state to the reader, and the run of the segment being read (P3 7.2).
@@ -761,6 +773,13 @@ impl Context {
         records: &mut Records,
     ) -> Result<(), ResultError> {
         let found = self.units.unit(segment, frame.position, unit);
+        if unit.kind == BLOB {
+            self.totals
+                .blobs
+                .entry(unit.reference.digest)
+                .or_default()
+                .verified |= !found.damaged;
+        }
         // The `damaged_frame` of a `blob` frame is reported where the frame is judged.
         if found.damaged && (unit.kind != BLOB || frame.frame_type == Some(PACK)) {
             records.item(
@@ -835,6 +854,15 @@ impl Context {
                     .push((UNITS_STEP, positioned_finding(&finding, item)?));
             }
             self.integrity = self.integrity.max(state.integrity());
+            if declaration.kind == RECIPE {
+                let blob = self
+                    .totals
+                    .blobs
+                    .entry(declaration.reference.digest)
+                    .or_default();
+                blob.verified |= state == units::Rebuilt::Verified;
+                blob.unchecked |= matches!(state, units::Rebuilt::Refused | units::Rebuilt::NotRun);
+            }
             let member = if kind == PACK { Some(count(at)?) } else { None };
             records.rebuilds.push((member, state));
         }

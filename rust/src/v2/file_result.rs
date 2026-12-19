@@ -15,6 +15,7 @@ mod forward;
 mod framing;
 mod index;
 mod order;
+mod profiles;
 mod units;
 
 use std::fmt;
@@ -42,8 +43,6 @@ use super::{
 const ACCESS_WHOLE: u64 = 1;
 /// The code of the `access` value `forward`.
 const ACCESS_FORWARD: u64 = 2;
-/// The code of the profile `stream` (P2, the profile table).
-const PROFILE_STREAM: u64 = 3;
 /// The code of the finding `profile_not_checked` (P2, section 6.1).
 const PROFILE_NOT_CHECKED: u64 = 48;
 /// The code of the frame type `commit`.
@@ -273,24 +272,6 @@ fn bare_finding(code: u64, reason: Option<u64>) -> Result<Vec<u8>, ResultError> 
     Ok(writer.0)
 }
 
-/// The finding `profile_not_checked` for the declared profile `profile`: its subject is
-/// `[4, profile, absent]` and no other field is present (P2-47).
-fn profile_not_checked(profile: u64) -> Result<Vec<u8>, ResultError> {
-    let mut writer = Writer::default();
-    writer.array(7)?;
-    writer.uint(PROFILE_NOT_CHECKED);
-    writer.absent();
-    writer.present();
-    writer.array(3)?;
-    writer.uint(4);
-    writer.uint(profile);
-    writer.absent();
-    for _ in 0..4 {
-        writer.absent();
-    }
-    Ok(writer.0)
-}
-
 /// The finding that a fold adds to its list: `labelling_refused` with the reason of a refused
 /// labelled set (P3, P7 1.4).
 fn fold_finding(fold: Option<&FoldOutcome>) -> Result<Option<Vec<u8>>, ResultError> {
@@ -355,6 +336,25 @@ fn lineage_findings(
         found.push(bare_finding(LINEAGE_MISMATCH, Some(ORDINAL_REASON))?);
     }
     Ok(found)
+}
+
+/// Whether the lineage of a readable segment after `previous` is CHECKED (P1): `lineage` is
+/// `present`, the previous segment's opener is `readable`, and `found`, the lineage findings of the
+/// segment, hold no `lineage_mismatch`.
+fn lineage_checked(
+    header: &Header<'_>,
+    previous: Option<&WireSegment<'_>>,
+    found: &[Vec<u8>],
+) -> Result<bool, ResultError> {
+    let mismatch = [
+        bare_finding(LINEAGE_MISMATCH, Some(HEAD_REASON))?,
+        bare_finding(LINEAGE_MISMATCH, Some(ORDINAL_REASON))?,
+    ];
+    Ok(header.lineage.is_some()
+        && previous.is_some_and(|previous| {
+            framing::header(previous).is_some() && previous.opener.state().1.is_some()
+        })
+        && !found.iter().any(|record| mismatch.contains(record)))
 }
 
 fn capacity(
@@ -592,7 +592,7 @@ fn frame_findings(
     segment: &WireSegment<'_>,
     frame: &WireFrame<'_>,
     item: &WireItem,
-    tail: Option<UncommittedTail>,
+    place: Place<'_>,
     mut found: Vec<(u8, Vec<u8>)>,
 ) -> Result<Vec<Vec<u8>>, ResultError> {
     for finding in segment
@@ -622,12 +622,20 @@ fn frame_findings(
             }
         }
     }
-    if let Some(tail) = tail.filter(|tail| tail.position == frame.position) {
+    if let Some(tail) = place.tail.filter(|tail| tail.position == frame.position) {
         let finding = SealedFinding {
             count: Some(tail.count),
             ..SealedFinding::at_position(frame.position, UNCOMMITTED_TAIL).at_step(13)
         };
         found.push((finding.step, positioned_finding(&finding, item)?));
+    }
+    // The findings of the step PROFILE CHECKS (P7 `R21`).
+    for (_, record) in place
+        .profile
+        .iter()
+        .filter(|(position, _)| *position == frame.position)
+    {
+        found.push((21, record.clone()));
     }
     found.sort();
     Ok(found.into_iter().map(|(_, record)| record).collect())
@@ -682,6 +690,9 @@ struct Place<'k> {
     access: ReadAccess,
     registry: u64,
     whole_prefix: bool,
+    /// The findings of the step PROFILE CHECKS that name a frame of the segment, each with the
+    /// position of its frame (P7 `R21`).
+    profile: &'k [(usize, Vec<u8>)],
 }
 
 /// The findings of a plain frame whose payload is damaged by its digest or its decoded length:
@@ -1138,7 +1149,7 @@ fn frame(
         writer.option_uint(member);
         state.write(writer)?;
     }
-    let findings = frame_findings(segment, frame, item, place.tail, records.findings)?;
+    let findings = frame_findings(segment, frame, item, place, records.findings)?;
     clean &= findings.is_empty();
     self::findings(writer, &findings)?;
     Ok((fold, clean))
@@ -1318,7 +1329,7 @@ fn unjudged_segment(
     ordinal: usize,
     previous: Option<&WireSegment<'_>>,
     segment: &WireSegment<'_>,
-) -> Result<Unfolded, ResultError> {
+) -> Result<Judged, ResultError> {
     let item = segment
         .items
         .first()
@@ -1369,7 +1380,6 @@ fn unjudged_segment(
     writer.absent();
     writer.array(0)?;
     framing::item_findings(segment, &mut found)?;
-    findings(writer, &found)?;
     let typed = |frame_type: u64| {
         let found = segment.items.iter().skip(1).filter(|delimited| {
             file.input
@@ -1383,11 +1393,15 @@ fn unjudged_segment(
     } else {
         0
     };
-    Ok(Unfolded {
-        frames: count(segment.items.len() - 1)?,
-        suppress: typed(SUPPRESS)?,
-        sealed,
-        ..Unfolded::default()
+    Ok(Judged {
+        unfolded: Unfolded {
+            frames: count(segment.items.len() - 1)?,
+            suppress: typed(SUPPRESS)?,
+            sealed,
+            ..Unfolded::default()
+        },
+        findings: found,
+        profile: Vec::new(),
     })
 }
 
@@ -1439,12 +1453,24 @@ fn frame_results(
     Ok(unfolded)
 }
 
+/// A `segment_result` written up to its `findings`, which stand apart until the checks over the
+/// whole file have run after the closing phase of every segment (P7 `R21`).
+struct Judged {
+    unfolded: Unfolded,
+    /// The findings of the segment before the step PROFILE CHECKS, in the order of P7 1.4.
+    findings: Vec<Vec<u8>>,
+    /// The findings of the step PROFILE CHECKS for the segment alone, without a `position`.
+    profile: Vec<Vec<u8>>,
+}
+
 struct File<'a> {
     reader: canonical::Reader,
     input: &'a [u8],
     claim: &'a Claim,
     records: &'a RecordFindings,
     totals: forward::Totals,
+    /// The number of segments of the file.
+    segments: usize,
 }
 
 /// Count anchored and authenticated ordinary frames separately from transparent positions.
@@ -1475,6 +1501,28 @@ fn segment_counts(
     Ok(())
 }
 
+/// The step PROFILE CHECKS of a segment whose header outcome is `readable` (P7 `R21`): the checks
+/// of the segment alone of the profile that `header` declares, whose lineage findings are
+/// `lineage`. The checks over the whole file run once all segments are read.
+fn profile_checks(
+    file: &File<'_>,
+    header: &Header<'_>,
+    previous: Option<&WireSegment<'_>>,
+    segment: &WireSegment<'_>,
+    lineage: &[Vec<u8>],
+) -> Result<profiles::Checked, ResultError> {
+    let Some(profile) = header.profile else {
+        return Ok(profiles::Checked::default());
+    };
+    let place = profiles::SegmentFile {
+        canonical: header.canonical == Some(super::CANONICAL_FORM),
+        segments: file.segments,
+        first: previous.is_none(),
+        lineage_checked: lineage_checked(header, previous, lineage)?,
+    };
+    profiles::segment(profile, file.claim, file.reader.access, segment, place)
+}
+
 /// One `segment_result` of a segment (P7 1.1).
 fn segment(
     writer: &mut Writer,
@@ -1482,7 +1530,7 @@ fn segment(
     ordinal: usize,
     previous: Option<&WireSegment<'_>>,
     segment: &WireSegment<'_>,
-) -> Result<Unfolded, ResultError> {
+) -> Result<Judged, ResultError> {
     let access = file.reader.access;
     let claim = file.claim;
     let (Some(header), Some(identifier)) = (framing::header(segment), segment.opener.state().1)
@@ -1494,20 +1542,11 @@ fn segment(
     if header.registry_version > claim.registry_version {
         segment_findings.push(bare_finding(UNSUPPORTED_REGISTRY_VERSION, None)?);
     }
-    segment_findings.extend(lineage_findings(&header, previous)?);
+    let lineage = lineage_findings(&header, previous)?;
+    segment_findings.extend(lineage.iter().cloned());
     index::closing(segment, &mut segment_findings)?;
     framing::item_findings(segment, &mut segment_findings)?;
-    if let Some(profile) = header.profile {
-        let claimed = claim.profiles.iter().any(|&(held, _)| held == profile);
-        if claimed && access == ReadAccess::Whole {
-            return Err(ResultError::Unsupported(
-                "a header that declares a profile the claim implements",
-            ));
-        }
-        if profile != PROFILE_STREAM || !claimed {
-            segment_findings.push(profile_not_checked(profile)?);
-        }
-    }
+    let profile = profile_checks(file, &header, previous, segment, &lineage)?;
     let frames = match access {
         ReadAccess::Whole => plain_frames(segment)?,
         ReadAccess::Forward => &segment.frames,
@@ -1541,6 +1580,7 @@ fn segment(
         access,
         registry: claim.registry_version,
         whole_prefix: true,
+        profile: &profile.frames,
     };
     context.newer = header.registry_version > place.registry;
     context.set_access(access, commits.last_valid_position);
@@ -1581,8 +1621,11 @@ fn segment(
             .count(),
     )?;
     segment_findings.extend(fold_finding(fold)?);
-    findings(writer, &segment_findings)?;
-    Ok(unfolded)
+    Ok(Judged {
+        unfolded,
+        findings: segment_findings,
+        profile: profile.segment,
+    })
 }
 
 /// The `end` of a file (P7 1.2) of the last segment `segment`: `no_commit` when it holds no valid
@@ -1680,18 +1723,35 @@ pub fn encode_read_result(
         claim,
         records: &read.record_findings,
         totals: forward::Totals::default(),
+        segments: read.segments.len(),
     };
     file.totals.limit = capacity_record.formed_bytes_per_read;
     file.totals.values.limit = capacity_record.rebuilt_bytes_per_read;
+    let mut judged = Vec::with_capacity(read.segments.len());
     for (ordinal, item) in read.segments.iter().enumerate() {
         let previous = ordinal
             .checked_sub(1)
             .and_then(|index| read.segments.get(index));
-        let counts = segment(&mut writer, &mut file, ordinal, previous, item)?;
-        unfolded.frames += counts.frames;
-        unfolded.sealed += counts.sealed;
-        unfolded.suppress += counts.suppress;
-        unfolded.untrusted += counts.untrusted;
+        let mut body = Writer::default();
+        let done = segment(&mut body, &mut file, ordinal, previous, item)?;
+        unfolded.frames += done.unfolded.frames;
+        unfolded.sealed += done.unfolded.sealed;
+        unfolded.suppress += done.unfolded.suppress;
+        unfolded.untrusted += done.unfolded.untrusted;
+        judged.push((body.0, done));
+    }
+    // The checks over the whole file run once, after the closing phase of every segment, and
+    // stand in the list of the last segment that declares their profile (P7 `R21`).
+    let mut whole_file =
+        profiles::whole_file(read, claim, access, &file.totals, unfolded.untrusted)?;
+    for (ordinal, (body, done)) in judged.into_iter().enumerate() {
+        writer.raw(&body);
+        let mut profile = done.profile;
+        profile.extend(whole_file.remove(&ordinal).unwrap_or_default());
+        profile.sort();
+        let mut found = done.findings;
+        found.extend(profile);
+        findings(&mut writer, &found)?;
     }
     let mut file_findings = boundaries.findings;
     file_findings.extend(fold_finding(file_fold)?);

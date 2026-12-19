@@ -39,6 +39,7 @@ use super::{
         ReadStop, WireFrame, WireRead, WireSegment,
     },
     sealing::{SealedOutcome, KEYS, SEALED},
+    sparse::Referent,
     wire, HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION,
 };
 use crate::model::{Quad, Triple3};
@@ -225,6 +226,66 @@ impl RdfProjection {
     /// P3-48).
     pub(crate) fn record_findings(&self) -> &RecordFindings {
         &self.records.findings
+    }
+
+    /// The `quad` rows of the fold that belong to its visible dataset (P3 9.4): those that no
+    /// `term`, `quad` or `graph` entry of the suppression record hides (P3 9.2), each once, in
+    /// ascending order of their fields.
+    pub(crate) fn visible_quads(&self) -> BTreeSet<(usize, usize, usize, Option<usize>)> {
+        let hiding = &self.records.hiding;
+        self.fold_rows
+            .iter()
+            .filter_map(|row| match *row {
+                FoldRow::Quad {
+                    subject,
+                    predicate,
+                    object,
+                    graph,
+                } => Some((subject, predicate, object, graph)),
+                _ => None,
+            })
+            .filter(|&(subject, predicate, object, graph)| {
+                !hiding.quads.contains(&(subject, predicate, object, graph))
+                    && !graph.is_some_and(|graph| hiding.graphs.contains(&graph))
+                    && ![Some(subject), Some(predicate), Some(object), graph]
+                        .into_iter()
+                        .flatten()
+                        .any(|slot| self.occurs(slot, &hiding.terms))
+            })
+            .collect()
+    }
+
+    /// The bindings of the visible dataset whose term is a term of the projection (P3 9.4): each
+    /// binding of the fold by value that no `term` or `binding` entry of the suppression record
+    /// hides (P3 9.2), as its term and the name of its referent when that is a blob.
+    pub(crate) fn visible_bindings(&self) -> Vec<(usize, Option<BlobName>)> {
+        let hiding = &self.records.hiding;
+        self.records
+            .bindings
+            .iter()
+            .filter(|&&(term, referent)| {
+                !hiding.bindings.contains(&(term, referent)) && !self.occurs(term, &hiding.terms)
+            })
+            .map(|&(term, referent)| match referent {
+                Referent::Blob(algorithm, digest) => (term, Some((algorithm, digest))),
+                Referent::Frame(_) | Referent::State(_) => (term, None),
+            })
+            .collect()
+    }
+
+    /// Whether some term of `terms` is the term `slot` or a component of it at any depth (P3 9.2,
+    /// a term OCCURS in a line).
+    fn occurs(&self, slot: usize, terms: &BTreeSet<usize>) -> bool {
+        let mut pending = vec![slot];
+        while let Some(term) = pending.pop() {
+            if terms.contains(&term) {
+                return true;
+            }
+            if let Some(Term::Triple((subject, predicate, object))) = self.terms.get(term) {
+                pending.extend([*subject, *predicate, *object]);
+            }
+        }
+        false
     }
 }
 

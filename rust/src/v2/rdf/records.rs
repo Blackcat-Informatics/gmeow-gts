@@ -106,6 +106,70 @@ pub(super) struct RecordFolds {
     /// (P3 6.2).
     pub(super) lines: Vec<(Vec<u8>, Vec<usize>)>,
     pub(super) findings: RecordFindings,
+    /// What the entries of the suppression record that name terms of the projection hide from a
+    /// `quad` line or a binding (P3 9.2).
+    pub(super) hiding: Hiding,
+    /// The bindings of the fold by value whose term is a term of the projection, each with its
+    /// referent (P3 7.1).
+    pub(super) bindings: Vec<(usize, Referent)>,
+}
+
+/// The entries of the suppression record whose leaves all name terms of the projection, as the
+/// hiding rule of P3 9.2 compares them with a `quad` line. An entry with an unnamed leaf matches
+/// nothing and has no part here.
+#[derive(Debug, Default)]
+pub(super) struct Hiding {
+    /// The terms of `term` entries: each hides every line in which it occurs.
+    pub(super) terms: BTreeSet<usize>,
+    /// The fields of `quad` entries: each hides the `quad` line with those fields.
+    pub(super) quads: BTreeSet<(usize, usize, usize, Option<usize>)>,
+    /// The graphs of `graph` entries: each hides every line whose graph slot holds it.
+    pub(super) graphs: BTreeSet<usize>,
+    /// The term values and referents of `binding` entries: each hides the binding of that term
+    /// value and that referent.
+    pub(super) bindings: BTreeSet<(usize, Referent)>,
+}
+
+impl Hiding {
+    /// Take in the resolved entry `entry` of the suppression record.
+    fn add(&mut self, entry: &Suppression) {
+        let term = |slot: &Slot| match slot {
+            Slot::Term(index) => Some(*index),
+            Slot::Pair { .. } | Slot::Triple(_) => None,
+        };
+        let Some(named) = entry
+            .leaves
+            .iter()
+            .map(term)
+            .collect::<Option<Vec<usize>>>()
+        else {
+            return;
+        };
+        let graph = match &entry.graph {
+            None => None,
+            Some(slot) => match term(slot) {
+                Some(index) => Some(index),
+                None => return,
+            },
+        };
+        match (entry.kind, named.as_slice()) {
+            (Kind::Term, &[index]) => {
+                self.terms.insert(index);
+            }
+            (Kind::Quad, &[subject, predicate, object]) => {
+                self.quads.insert((subject, predicate, object, graph));
+            }
+            (Kind::Graph, &[index]) => {
+                self.graphs.insert(index);
+            }
+            (Kind::Binding, &[index]) => {
+                if let Some(referent) = entry.referent {
+                    self.bindings.insert((index, referent));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl RecordFolds {
@@ -395,6 +459,9 @@ impl Projector {
         }
         let occurring = self.occurring_terms(&bindings);
         for (term, referent) in &bindings {
+            if let Slot::Term(index) = term {
+                self.projection.records.bindings.push((*index, *referent));
+            }
             let mut payload = vec![0x82, 0x01, 0x82];
             let mut terms = Vec::new();
             write_slot(term, &mut payload, &mut terms);
@@ -412,6 +479,7 @@ impl Projector {
                     );
                 }
             }
+            self.projection.records.hiding.add(entry);
             self.projection.records.lines.push(suppression_line(entry));
         }
     }
