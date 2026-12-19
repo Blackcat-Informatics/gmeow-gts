@@ -5,6 +5,7 @@
 //! admits the raw key lists, opening, the two whole-read folds and signature
 //! verification in that order. A typed stop replaces every partial outcome.
 
+import { Buffer } from "node:buffer";
 import { encodeCanonical } from "./browser_wire.js";
 import { contextHash } from "./v2_integrity.js";
 import {
@@ -16,6 +17,7 @@ import {
 } from "./v2_content.js";
 import { notImplemented, READER_REGISTRY_VERSION } from "./v2_scope.js";
 import { readFirstGeneration } from "./v2_first_generation.js";
+import { FileRecords } from "./v2_record_file.js";
 import { forwardFields } from "./v2_stream.js";
 import { openSealedSegment } from "./v2_sealed_segment.js";
 import { decodePack } from "./v2_rdf_rebuild.js";
@@ -62,7 +64,7 @@ import {
 } from "./v2_blobs.js";
 import { RdfProjectionError } from "./v2_rdf_cursor.js";
 import { PastCount } from "./v2_result_opener.js";
-import { segmentResult } from "./v2_result_build.js";
+import { authentication, segmentResult } from "./v2_result_build.js";
 import { endOf, framingFindings, leftOut } from "./v2_result_file.js";
 import type { Header } from "./v2_header.js";
 import type { HeldKey } from "./v2_signature.js";
@@ -406,6 +408,47 @@ function checkSegment(segment: WireSegment, deferred: string[]): void {
     }
 }
 
+/** The segments that hold each frame, by effective identifier (P3 6.3). */
+function holdersOf(
+    segments: readonly WireSegment[],
+    readable: readonly boolean[],
+): Map<string, number[]> {
+    const holders = new Map<string, number[]>();
+    segments.forEach((segment, ordinal) => {
+        if (!readable[ordinal]) return;
+        for (const frame of segment.frames) {
+            const identifier = frame.link.effectiveIdentifier;
+            if (
+                frame.transparent ||
+                identifier === undefined ||
+                frame.link.state === "broken"
+            ) {
+                continue;
+            }
+            const key = Buffer.from(identifier).toString("hex");
+            const list = holders.get(key) ?? [];
+            if (!list.includes(ordinal)) list.push(ordinal);
+            holders.set(key, list);
+        }
+    });
+    return holders;
+}
+
+/** The effective identifiers of the ordinary frames of the file (P3 7.1). */
+function framesOf(segments: readonly WireSegment[]): Set<string> {
+    const frames = new Set<string>();
+    for (const segment of segments) {
+        for (const frame of segment.frames) {
+            if (!frame.transparent && frame.link.effectiveIdentifier) {
+                frames.add(
+                    Buffer.from(frame.link.effectiveIdentifier).toString("hex"),
+                );
+            }
+        }
+    }
+    return frames;
+}
+
 /** The reason of a refused labelling (P2-97, P3 6.5). */
 type LabellingRefusal = "refusal_size" | "refusal_weight";
 
@@ -616,19 +659,28 @@ function lastValidOf(segment: WireSegment): number | undefined {
  * The visibility of the file (P7 1.3, P3 "The visible dataset and visibility"): every `suppress` frame
  * that this reader reaches is unfolded, since a folded one is refused by name, so each is counted.
  */
-function visibilityOf(segments: readonly SegmentResult[]): Visibility {
-    const unfolded = BigInt(
-        segments
-            .flatMap((segment) => segment.frames)
-            .filter((frame) => frame.frameType === SUPPRESS).length,
-    );
+function visibilityOf(
+    segments: readonly SegmentResult[],
+    authenticated: readonly ReadonlySet<number>[],
+): Visibility {
+    let unfolded = 0n;
+    let unauthenticated = 0n;
+    segments.forEach((segment, ordinal) => {
+        for (const frame of segment.frames) {
+            if (frame.frameType !== SUPPRESS) continue;
+            if (frame.fold.state !== "folded") unfolded++;
+            else if (!authenticated[ordinal]?.has(Number(frame.position))) {
+                unauthenticated++;
+            }
+        }
+    });
     return unfolded === 0n
-        ? { state: "complete", unauthenticatedSuppress: 0n }
+        ? { state: "complete", unauthenticatedSuppress: unauthenticated }
         : {
               state: "incomplete",
               unfoldedSuppress: unfolded,
               unopenedSealed: 0n,
-              unauthenticatedSuppress: 0n,
+              unauthenticatedSuppress: unauthenticated,
           };
 }
 
@@ -642,6 +694,7 @@ function resultOf(
     end: FileEnd,
     left: bigint,
     labelling: Labelling | undefined,
+    authenticated: readonly ReadonlySet<number>[] = [],
 ): ReadResult {
     return {
         readers: read.readers ?? "second_only",
@@ -658,7 +711,7 @@ function resultOf(
             segments: [...segments],
             findings,
             contentDigest: labelling?.file.digest,
-            visible: visibilityOf(segments),
+            visible: visibilityOf(segments, authenticated),
             end,
             leftOut: left,
         },
@@ -760,6 +813,7 @@ function openPacks(
 function fileContent(
     contents: readonly ContentOutcome[],
     limit: bigint,
+    records: FileRecords,
 ): ContentOutcome {
     let size = 0n;
     const folds = [];
@@ -771,7 +825,10 @@ function fileContent(
         folds.push(content.fold);
     }
     if (size > limit) return { tag: "size_refused", size };
-    return { tag: "folded", fold: unionFolds(folds) };
+    return {
+        tag: "folded",
+        fold: unionFolds(folds, (values, add) => records.extend(values, add)),
+    };
 }
 
 /**
@@ -952,6 +1009,8 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         ),
     );
 
+    const fileDeclarations = fileBlobs.entries;
+
     // R11 (CONTENT): the quads of the terms and quads frames, with the formed total admitted (no debit).
     // The formed total is the one of the read: the segments charge it in file order.
     const formed: FormedLedger = {
@@ -982,8 +1041,22 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     );
     // R15 and R18: the labelled set is judged and labelled by the whole read only; the forward read
     // runs neither, so it makes no labelling debit and forms no digest.
-    const fileFold = fileContent(contents, capacity.labelledLines);
-    const fileDeclarations = fileBlobs.entries;
+    const records = new FileRecords({
+        folds: contents.map((content) =>
+            content.tag === "folded" ? content.fold : undefined,
+        ),
+        holders: holdersOf(segments, readable),
+        frames: framesOf(segments),
+        blobs: new Set(
+            fileDeclarations.map(
+                (entry) =>
+                    `${entry.algorithm}:${Buffer.from(entry.digest).toString("hex")}`,
+            ),
+        ),
+    });
+    const fileFold = fileContent(contents, capacity.labelledLines, records);
+    const recordFindings =
+        fileFold.tag === "folded" ? records.findings(fileFold.fold) : [];
     const labelling = forward
         ? undefined
         : labelFolds(
@@ -1005,6 +1078,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         capacity.access === "forward",
     );
     const opaqueSets: Map<number, OpaqueReason>[] = [];
+    const authenticatedSets: ReadonlySet<number>[] = [];
     const results = segments.map((segment, ordinal) => {
         const header = headers[ordinal];
         const commits =
@@ -1029,6 +1103,18 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 ? new Map()
                 : classifyOpaque(segment, applies, new Set(applies.keys()));
         opaqueSets.push(opaque);
+        authenticatedSets.push(
+            header === undefined
+                ? new Set()
+                : authentication(
+                      segment,
+                      new Set(
+                          commits?.checks
+                              .filter((check) => check.valid)
+                              .map((check) => check.position) ?? [],
+                      ),
+                  ).positions,
+        );
         const placed = new Map<number, StepFinding[]>();
         for (const finding of content.tag === "folded"
             ? content.fold.findings
@@ -1077,6 +1163,16 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     }),
                 })),
         ];
+        for (const note of recordFindings) {
+            if (note.segment !== ordinal) continue;
+            blobFindings.push({
+                position: note.position,
+                finding: found(note.code, {
+                    reason: note.reason,
+                    position: BigInt(note.position),
+                }),
+            });
+        }
         for (const { position, finding } of blobFindings) {
             placed.set(position, [...(placed.get(position) ?? []), finding]);
         }
@@ -1162,6 +1258,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             opaqueSets.map((set) => set.size),
         ),
         labelling,
+        authenticatedSets,
     );
     budget.boundary();
     return {

@@ -34,6 +34,17 @@ import { notImplemented } from "./v2_scope.js";
 import { decodedOf } from "./v2_result_opaque.js";
 import type { FindingCode, OpaqueReason, Reason } from "./v2_read_result.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
+import {
+    recordOf,
+    slotOf,
+    type Resolver,
+    type Value,
+} from "./v2_record_lines.js";
+import {
+    readRecordFrame,
+    type Leaf,
+    type WireEntry,
+} from "./v2_record_wire.js";
 
 /** The frame types of the content that this module forms (P2 4.2). */
 const TERMS_FRAME = 1n;
@@ -41,6 +52,8 @@ const QUADS_FRAME = 2n;
 const REIFIER_BINDINGS_FRAME = 3n;
 const ANNOTATIONS_FRAME = 4n;
 const EMPTY_GRAPHS_FRAME = 5n;
+const BINDINGS_FRAME = 6n;
+const SUPPRESS_FRAME = 7n;
 
 /** The frame types whose content this module forms; their fold state is `folded` (P7 1.3). */
 export const FORMED_CONTENT_TYPES: readonly bigint[] = [
@@ -49,6 +62,8 @@ export const FORMED_CONTENT_TYPES: readonly bigint[] = [
     REIFIER_BINDINGS_FRAME,
     ANNOTATIONS_FRAME,
     EMPTY_GRAPHS_FRAME,
+    BINDINGS_FRAME,
+    SUPPRESS_FRAME,
 ];
 
 /** The `term_order` value `arrival` (P2 4.3). */
@@ -85,14 +100,14 @@ const RDF_DIR_LANG_STRING =
     "http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString";
 
 /** The line kinds of L1 that this module forms (L1 3.7). */
-const LINE_QUAD = 0x40 as const;
-const LINE_BINDING = 0x41 as const;
-const LINE_ANNOTATION = 0x42 as const;
-const LINE_EMPTY_GRAPH = 0x43 as const;
-const LINE_RECORD = 0x44 as const;
+export const LINE_QUAD = 0x40 as const;
+export const LINE_BINDING = 0x41 as const;
+export const LINE_ANNOTATION = 0x42 as const;
+export const LINE_EMPTY_GRAPH = 0x43 as const;
+export const LINE_RECORD = 0x44 as const;
 /** The hash context of the digests of nested terms (P1 15) and the payload of their record (P3 6.2a). */
 const NESTED_TERM_CONTEXT = "gts2 nested term";
-const NESTED_TERM_PAYLOAD = fromUint8(
+export const NESTED_TERM_PAYLOAD = fromUint8(
     Uint8Array.of(0x82, 0x05, 0x84, 0x81, 1, 0x81, 1, 0x81, 1, 0x81, 1),
 );
 
@@ -176,10 +191,31 @@ export interface ContentFold {
     readonly held: boolean;
     /** Whether the own fold of the segment holds an item, with the values of its own segment alone (P3 2.6). */
     readonly ownHeld: boolean;
+    /** The lines of `lines` that are the record lines of bindings and entries, which the fold of the file builds anew (P3 6.3). */
+    readonly recordLines: ReadonlySet<LabellingLine>;
+    /** The dictionary of the segment, in which a pair of another segment finds its node (P3 6.3). */
+    readonly dictionary: Dictionary;
+    /** The bindings and entries of the folded frames of the segment, in item order. */
+    readonly records: readonly RecordFrame[];
     /** The findings of the content phase, by the position of the frame that gives them. */
     readonly findings: readonly ContentFinding[];
     /** The frames that the content phase leaves opaque, with the reasons that apply to each (P2-30). */
     readonly applies: ReadonlyMap<number, ReadonlySet<OpaqueReason>>;
+}
+
+/** A binding or an entry of a folded frame, with the status that P3-47 gives it. */
+export interface RecordItem {
+    readonly entry: WireEntry;
+    readonly status: "kept" | "dropped" | "held";
+    /** Whether a value of another segment alone makes a term of it readable (P3 2.6). */
+    readonly foreign: boolean;
+}
+
+/** The items of a folded `bindings` or `suppress` frame. */
+export interface RecordFrame {
+    readonly position: number;
+    readonly suppress: boolean;
+    readonly items: readonly RecordItem[];
 }
 
 /** A finding of the content phase at the frame at `position`. */
@@ -667,6 +703,42 @@ export class Dictionary {
     /** The key that the next canonical frame follows: the last key of the frame before it (P3 2.9). */
     previousKey: OrderKey | undefined;
 
+    private blanks: Set<string> | undefined;
+
+    /** Whether a readable blank term has `label` (P3 6.3): a node of the segment named by a pair. */
+    hasBlank(label: Uint8Array): boolean {
+        if (this.blanks === undefined) {
+            this.blanks = new Set();
+            this.definitions.forEach((definition) => {
+                if (definition?.kind === "blank") {
+                    this.blanks!.add(
+                        Buffer.from(definition.label).toString("hex"),
+                    );
+                }
+            });
+        }
+        return this.blanks.has(Buffer.from(label).toString("hex"));
+    }
+
+    /** The typed value of a readable term (P3 1.1); a blank node names `ordinal` (P3 6.1). */
+    valueOf(id: bigint, ordinal: number): Value {
+        const definition = this.definitions[Number(id)] as Definition;
+        switch (definition.kind) {
+            case "triple":
+                return {
+                    kind: "triple",
+                    subject: this.valueOf(definition.subject, ordinal),
+                    predicate: this.valueOf(definition.predicate, ordinal),
+                    object: this.valueOf(definition.object, ordinal),
+                };
+            case "blank":
+                return { kind: "blank", ordinal, label: definition.label };
+            case "iri":
+            case "literal":
+                return definition;
+        }
+    }
+
     /** The id that the next `terms` frame expects as its base (P3 2.1). */
     get reserved(): bigint {
         return BigInt(this.definitions.length);
@@ -736,6 +808,133 @@ export class Dictionary {
 }
 
 /**
+ * Interns typed values into a labelled set (P3 6.2a): a triple term in a slot has depth one and a
+ * nested component is its term node, whose record line is added once.
+ */
+export class ValueTerms {
+    constructor(
+        readonly terms: LabellingTerms,
+        private readonly weights: Map<number, bigint>,
+        private readonly nodes: Map<string, number>,
+        private readonly addLine: (key: string, line: LabellingLine) => void,
+    ) {}
+
+    /** The label of a term as it stands in a slot or in a record's term list. */
+    term(value: Value): number {
+        if (value.kind !== "triple") return this.plain(value);
+        const components = [value.subject, value.predicate, value.object];
+        const parts = components.map((component) => this.lowered(component));
+        const label = this.terms.add({
+            kind: "triple",
+            subject: parts[0],
+            predicate: parts[1],
+            object: parts[2],
+        });
+        this.weights.set(
+            label,
+            parts.reduce(
+                (sum, part, index) =>
+                    sum +
+                    (components[index].kind === "triple"
+                        ? 9n
+                        : (this.weights.get(part) ?? 0n)),
+                1n,
+            ),
+        );
+        return label;
+    }
+
+    private plain(value: Exclude<Value, { kind: "triple" }>): number {
+        const definition: Exclude<Definition, { kind: "triple" }> =
+            value.kind === "blank"
+                ? { kind: "blank", label: value.label }
+                : value;
+        const label = this.terms.add(
+            labelledTerm(
+                definition,
+                value.kind === "blank" ? value.ordinal : 0,
+            ),
+        );
+        this.weights.set(label, weightOf(definition));
+        return label;
+    }
+
+    private lowered(value: Value): number {
+        return value.kind === "triple" ? this.node(value) : this.plain(value);
+    }
+
+    private node(value: Extract<Value, { kind: "triple" }>): number {
+        const digest = this.digestOf(value);
+        const key = fromUint8(digest);
+        const known = this.nodes.get(key);
+        if (known !== undefined) return known;
+        const label = this.terms.add({
+            kind: "blank",
+            source: fromUint8(encodeCanonical([digest])),
+        });
+        this.nodes.set(key, label);
+        this.weights.set(label, 9n);
+        const parts = [value.subject, value.predicate, value.object].map(
+            (component) => this.lowered(component),
+        );
+        this.addLine(`n|${label}`, {
+            kind: LINE_RECORD,
+            terms: [label, ...parts],
+            payload: NESTED_TERM_PAYLOAD,
+        });
+        return label;
+    }
+
+    private digestOf(value: Extract<Value, { kind: "triple" }>): Uint8Array {
+        return contextHash(
+            NESTED_TERM_CONTEXT,
+            encodeCanonical(
+                [value.subject, value.predicate, value.object].map(
+                    (component) => this.sourceOf(component),
+                ),
+            ),
+        );
+    }
+
+    private sourceOf(value: Value): Uint8Array {
+        switch (value.kind) {
+            case "triple":
+                return encodeCanonical([this.digestOf(value)]);
+            case "blank":
+                return encodeCanonical([
+                    0,
+                    contextHash(
+                        NESTED_TERM_CONTEXT,
+                        encodeCanonical([value.ordinal, value.label]),
+                    ),
+                ]);
+            case "iri":
+                return encodeCanonical(
+                    encodeCanonical([1, utf8Text(value.text)]),
+                );
+            case "literal": {
+                const typed = value.language === null;
+                const form = typed
+                    ? 1
+                    : value.direction === null
+                      ? 2
+                      : value.direction === "ltr"
+                        ? 3
+                        : 4;
+                return encodeCanonical(
+                    encodeCanonical([
+                        2,
+                        utf8Text(value.lexical),
+                        form,
+                        utf8Text(typed ? value.datatype : value.language),
+                    ]),
+                );
+            }
+        }
+    }
+}
+
+/**
  * The labelled set under construction: its terms, interned on first use with their weights, and its
  * lines keyed by their identity (P3 5.1, item 1; 6.1).
  */
@@ -747,6 +946,16 @@ class Fold {
     /** The term node of each nested term, by the digest of the term (P3 6.2a). */
     private readonly nodes = new Map<string, number>();
     private rows: bigint;
+    /** The bindings and entries of the folded frames, the record lines they give and the ids their leaves name. */
+    readonly recordFrames: RecordFrame[] = [];
+    readonly recordLines = new Set<LabellingLine>();
+    readonly leafIds: bigint[] = [];
+    readonly values = new ValueTerms(
+        this.terms,
+        this.weights,
+        this.nodes,
+        (key, line) => this.add(key, line),
+    );
 
     /** Whether the frame in hand declares canonical order, and the last row of the nearest earlier frame of each type. */
     canonical = false;
@@ -823,6 +1032,113 @@ class Fold {
             }
         }
         return slots.map(([id]) => id);
+    }
+
+    /**
+     * Judges one `bindings` or `suppress` frame (P3 7.1, 9.1): the grammar and the counts refuse the
+     * frame as malformed; each item is then dropped for an id that is not defined at the frame, held
+     * for an unreadable term or leaf, or kept (P3-47, P3-73), and a kept item adds the record line that
+     * the segment's own fold gives it, whose pairs name no node there (P3 6.3).
+     */
+    recordFrame(frame: WireFrame, suppress: boolean): void {
+        const label = suppress ? "a suppress frame" : "a bindings frame";
+        const count = strict(`${label} content record (P3 7.1, 9.1)`, () => {
+            const cursor = new RdfCursor(contentOf(frame).content);
+            cursor.record(1);
+            const entries = cursor.uint();
+            cursor.end();
+            return entries;
+        });
+        const entries = readRecordFrame(
+            suppress,
+            contentOf(frame).payload,
+            count,
+        );
+        // The nested candidates of the leaves count in the size (P3 6.5): a component that is a leaf of
+        // tag 3 now, a component that is a term id when the dictionary is complete.
+        let nested = 0n;
+        const walk = (leaf: Leaf | null): void => {
+            if (leaf === null || leaf.tag !== 3) return;
+            for (const part of leaf.parts) {
+                if (part.tag === 3) nested += 1n;
+                else if (part.tag === 1) this.leafIds.push(part.id);
+                walk(part);
+            }
+        };
+        entries.forEach((entry) => entry.leaves.forEach(walk));
+        this.reserveRows(count + nested);
+        const resolver: Resolver = {
+            id: (id) => this.dictionary.valueOf(id, this.ordinal),
+            pair: () => undefined,
+        };
+        const items: RecordItem[] = entries.map((entry) => {
+            const leaves = entry.leaves.filter(
+                (leaf): leaf is Leaf => leaf !== null,
+            );
+            const ids = leaves.flatMap(idsOf);
+            let status: RecordItem["status"] = "kept";
+            if (ids.some((id) => id >= this.dictionary.reserved)) {
+                this.problems.add("forward_reference");
+                status = "dropped";
+            } else if (
+                ids.some(
+                    (id) =>
+                        this.inDoubt ||
+                        this.dictionary.definitions[Number(id)] === undefined ||
+                        this.dictionary.sources[Number(id)] < this.cutoff,
+                ) ||
+                leaves.some((leaf) => this.unreadableLeaf(leaf))
+            ) {
+                this.problems.add("opaque_term");
+                this.held = true;
+                status = "held";
+            }
+            const foreign =
+                status === "kept" &&
+                ids.some((id) => this.dictionary.foreign.has(Number(id)));
+            if (foreign) this.ownHeld = true;
+            if (status === "kept" && !foreign) {
+                const body = recordOf(
+                    entry,
+                    entry.leaves.map((leaf) =>
+                        leaf === null ? null : slotOf(leaf, resolver),
+                    ),
+                );
+                const labels = body.terms.map((term) => this.values.term(term));
+                const payload = fromUint8(body.payload);
+                const key = `r|${labels.join(",")}|${payload}`;
+                if (!this.lines.has(key)) {
+                    const line: LabellingLine = {
+                        kind: LINE_RECORD,
+                        terms: labels,
+                        payload,
+                    };
+                    this.lines.set(key, line);
+                    this.recordLines.add(line);
+                }
+            }
+            return { entry, status, foreign };
+        });
+        this.recordFrames.push({ position: frame.position, suppress, items });
+    }
+
+    /** Whether a leaf of tag 3 breaks the position rules at some depth (P3 6.3, POSITIONS IN A LEAF). */
+    private unreadableLeaf(leaf: Leaf): boolean {
+        if (leaf.tag !== 3) return false;
+        const [subject, predicate] = leaf.parts;
+        const kindOf = (part: Leaf): number | undefined =>
+            part.tag === 1 ? this.dictionary.kinds[Number(part.id)] : undefined;
+        const subjectOk =
+            subject.tag === 2 ||
+            (subject.tag === 1 &&
+                [KIND_IRI, KIND_BLANK].includes(kindOf(subject) ?? 0));
+        const predicateOk =
+            predicate.tag === 1 && kindOf(predicate) === KIND_IRI;
+        return (
+            !subjectOk ||
+            !predicateOk ||
+            leaf.parts.some((part) => this.unreadableLeaf(part))
+        );
     }
 
     /**
@@ -1615,6 +1931,12 @@ export function decodeTermsRecord(
         .reduce((sum, run) => sum + run.count, 0n);
 }
 
+/** The term ids that a leaf names, at any depth. */
+function idsOf(leaf: Leaf): bigint[] {
+    if (leaf.tag === 1) return [leaf.id];
+    return leaf.tag === 3 ? leaf.parts.flatMap(idsOf) : [];
+}
+
 /** The graph of a graph run, as the typed variant `graph_name` (P3 3.1): `null` for the default graph. */
 function readGraphName(cursor: RdfCursor): bigint | null {
     const arity = cursor.array();
@@ -1965,6 +2287,16 @@ export function foldContent(
                 candidates += 1n;
             }
         });
+        // The nested candidates of the leaves of the bindings and entries: a component that is a term id
+        // reserved with the kind `triple` by a folded `terms` frame (P3 6.5).
+        for (const id of fold.leafIds) {
+            if (
+                dictionary.kinds[Number(id)] === KIND_TRIPLE &&
+                dictionary.folded[Number(id)]
+            ) {
+                candidates += 1n;
+            }
+        }
         fold.reserveRows(candidates);
     } catch (error) {
         if (error instanceof SizeRefused) {
@@ -2001,6 +2333,9 @@ export function foldContent(
             termWeights: fold.termWeights,
             held: fold.held,
             ownHeld: fold.held || fold.ownHeld,
+            recordLines: fold.recordLines,
+            dictionary,
+            records: fold.recordFrames,
             findings,
             applies,
         },
@@ -2020,7 +2355,10 @@ function lineKey(line: LabellingLine): string {
  *
  * @throws RangeError when an annotation count passes `2^64 - 1`, a refusal this producer does not form.
  */
-export function unionFolds(folds: readonly ContentFold[]): ContentFold {
+export function unionFolds(
+    folds: readonly ContentFold[],
+    extend?: (values: ValueTerms, add: (line: LabellingLine) => void) => void,
+): ContentFold {
     const terms = new LabellingTerms();
     const weights = new Map<number, bigint>();
     const lines = new Map<string, LabellingLine>();
@@ -2044,6 +2382,8 @@ export function unionFolds(folds: readonly ContentFold[]): ContentFold {
             weights.set(label, own.termWeights.get(index) ?? 0n);
         });
         for (const line of own.lines) {
+            // The record lines of bindings and entries are built anew, with the pairs resolved (P3 6.3).
+            if (own.recordLines.has(line)) continue;
             const moved: LabellingLine = {
                 ...line,
                 terms: line.terms.map((label) => map[label]),
@@ -2064,6 +2404,16 @@ export function unionFolds(folds: readonly ContentFold[]): ContentFold {
             }
         }
     }
+    extend?.(
+        new ValueTerms(terms, weights, new Map(), (_, line) => {
+            const key = lineKey(line);
+            if (!lines.has(key)) lines.set(key, line);
+        }),
+        (line) => {
+            const key = lineKey(line);
+            if (!lines.has(key)) lines.set(key, line);
+        },
+    );
     const carried = new Set<number>();
     for (const line of lines.values()) {
         if (line.kind !== LINE_EMPTY_GRAPH && line.graph != null) {
@@ -2085,6 +2435,9 @@ export function unionFolds(folds: readonly ContentFold[]): ContentFold {
         termWeights: weights,
         held: folds.some((own) => own.held),
         ownHeld: folds.some((own) => own.held),
+        recordLines: new Set(),
+        dictionary: new Dictionary(),
+        records: [],
         findings: [],
         applies: new Map(),
     };
@@ -2143,7 +2496,9 @@ function judgeFrames(
             type !== QUADS_FRAME &&
             type !== REIFIER_BINDINGS_FRAME &&
             type !== ANNOTATIONS_FRAME &&
-            type !== EMPTY_GRAPHS_FRAME
+            type !== EMPTY_GRAPHS_FRAME &&
+            type !== BINDINGS_FRAME &&
+            type !== SUPPRESS_FRAME
         ) {
             continue;
         }
@@ -2203,7 +2558,10 @@ function judgeFrames(
                       ? decodeReifierBindings
                       : type === ANNOTATIONS_FRAME
                         ? decodeAnnotations
-                        : decodeEmptyGraphs;
+                        : type === BINDINGS_FRAME || type === SUPPRESS_FRAME
+                          ? (one: WireFrame, into: Fold) =>
+                                into.recordFrame(one, type === SUPPRESS_FRAME)
+                          : decodeEmptyGraphs;
             try {
                 decode(frame, fold);
             } catch (error) {

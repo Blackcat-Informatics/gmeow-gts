@@ -390,10 +390,14 @@ function segmentFindings(
 }
 
 /** The authentication of a segment (P6 section 7): the authenticated frames and the authenticity. */
-function authentication(
+export function authentication(
     segment: WireSegment,
     valid: ReadonlySet<number>,
-): { authenticity: AuthenticityState; frames: bigint } {
+): {
+    authenticity: AuthenticityState;
+    frames: bigint;
+    positions: ReadonlySet<number>;
+} {
     interface Entry {
         position: number;
         frame: WireFrame;
@@ -425,6 +429,7 @@ function authentication(
     }
     let counted = 0n;
     let authenticated = 0n;
+    const positions = new Set<number>();
     entries.forEach((entry, place) => {
         const holds =
             entry.frame.link.state !== "broken" &&
@@ -433,6 +438,7 @@ function authentication(
             counted++;
             if (holds) authenticated++;
         }
+        if (holds) positions.add(entry.position);
     });
     const authenticity: AuthenticityState =
         authenticated === 0n
@@ -440,7 +446,7 @@ function authentication(
             : authenticated === counted
               ? "authenticated"
               : "partly_authenticated";
-    return { authenticity, frames: authenticated };
+    return { authenticity, frames: authenticated, positions };
 }
 
 /** The ordinary frames before the first detached or unlinked one (P7 section 1.2, `anchored_frames`). */
@@ -597,7 +603,11 @@ export function segmentResult(input: SegmentInput): SegmentResult {
     );
     const auth = readable
         ? authentication(segment, validCommits)
-        : { authenticity: "unauthenticated" as const, frames: 0n };
+        : {
+              authenticity: "unauthenticated" as const,
+              frames: 0n,
+              positions: new Set<number>(),
+          };
     const lastValid = input.commits?.lastValidPosition;
     return {
         ordinal: BigInt(ordinal),
