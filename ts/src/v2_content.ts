@@ -56,10 +56,13 @@ const ROW_ORDER_CANONICAL = 1n;
 const KIND_IRI = 1;
 const KIND_LITERAL = 2;
 const KIND_BLANK = 3;
+const KIND_VALUE = 6;
+const KIND_VALUE_REF = 7;
 
 /** The rank of each kind in the order of terms (P3 11.1). */
 const KEY_IRI = 0;
 const KEY_LITERAL = 1;
+const KEY_VALUE = 3;
 const KEY_BLANK = 5;
 
 /** The `literal_form` values (P2 4.3). */
@@ -76,6 +79,9 @@ const RDF_DIR_LANG_STRING =
 const LINE_QUAD = 0x40 as const;
 const LINE_ANNOTATION = 0x42 as const;
 const LINE_EMPTY_GRAPH = 0x43 as const;
+const LINE_RECORD = 0x44 as const;
+/** The `record_kind` `value` of P3 6.2. */
+const RECORD_VALUE = 4n;
 
 /** The largest count and total of L1 (L1 8.6): the width refusal. */
 const MAX_COUNT = (1n << 64n) - 1n;
@@ -322,7 +328,99 @@ type Block =
           readonly datatypes: bigint[];
           readonly languageIndexes: bigint[];
       }
-    | { readonly kind: typeof KIND_BLANK; readonly labels: Uint8Array[] };
+    | { readonly kind: typeof KIND_BLANK; readonly labels: Uint8Array[] }
+    | { readonly kind: typeof KIND_VALUE; readonly values: TypedValue[] };
+
+/** A typed value of P3 1.5: the `value_kind` and the value (a time is `[seconds, nanoseconds]`). */
+interface TypedValue {
+    readonly kind: number;
+    readonly value: boolean | bigint | readonly [bigint, bigint] | Uint8Array;
+}
+
+const OLDEST_SECOND = -62135596800n;
+const LATEST_SECOND = 253402300799n;
+const MAX_NANOSECOND = 999999999n;
+
+/** Reads one `typed_value` (P3 1.5) and judges its range (P3-86). */
+function readTypedValue(cursor: RdfCursor): TypedValue {
+    const size = cursor.array();
+    requireRdf(size > 0n, "wrong_length");
+    const kind = cursor.code(5n);
+    requireRdf(size === (kind === 4 ? 3n : 2n), "wrong_length");
+    switch (kind) {
+        case 1:
+            return { kind, value: cursor.bool() };
+        case 2:
+            return { kind, value: cursor.uint() };
+        case 3:
+            return { kind, value: cursor.int() };
+        case 4: {
+            const seconds = cursor.int();
+            requireRdf(
+                seconds >= OLDEST_SECOND && seconds <= LATEST_SECOND,
+                "out_of_range",
+            );
+            const nanoseconds = cursor.uint();
+            requireRdf(nanoseconds <= MAX_NANOSECOND, "out_of_range");
+            return { kind, value: [seconds, nanoseconds] };
+        }
+        default:
+            return { kind, value: cursor.body(2) };
+    }
+}
+
+const XSD = "http://www.w3.org/2001/XMLSchema#";
+const VALUE_DATATYPES = [
+    "boolean",
+    "nonNegativeInteger",
+    "integer",
+    "dateTime",
+    "hexBinary",
+];
+
+/** The lexical form and the datatype that a typed value generates (P3 1.5). */
+function literalOfValue(typed: TypedValue): {
+    lexical: Bytes;
+    datatype: Bytes;
+} {
+    const datatype = XSD + VALUE_DATATYPES[typed.kind - 1];
+    const value = typed.value;
+    let lexical: string;
+    if (typeof value === "boolean") {
+        lexical = value ? "true" : "false";
+    } else if (typeof value === "bigint") {
+        lexical = value.toString();
+    } else if (value instanceof Uint8Array) {
+        lexical = [...value]
+            .map((byte) => byte.toString(16).padStart(2, "0"))
+            .join("")
+            .toUpperCase();
+    } else {
+        const [seconds, nanoseconds] = value;
+        const date = new Date(Number(seconds) * 1000)
+            .toISOString()
+            .slice(0, 19);
+        const fraction =
+            nanoseconds === 0n
+                ? ""
+                : `.${nanoseconds.toString().padStart(9, "0").replace(/0+$/u, "")}`;
+        lexical = `${date}${fraction}Z`;
+    }
+    return { lexical, datatype };
+}
+
+/** The key of a typed value in the order of P3 11.1. */
+function valueKey(typed: TypedValue): OrderKey {
+    const value = typed.value;
+    if (typeof value === "boolean") {
+        return [KEY_VALUE, typed.kind, value ? 1n : 0n];
+    }
+    if (typeof value === "bigint") return [KEY_VALUE, typed.kind, value];
+    if (value instanceof Uint8Array) {
+        return [KEY_VALUE, typed.kind, fromUint8(value)];
+    }
+    return [KEY_VALUE, typed.kind, value[0], value[1]];
+}
 
 /** Reads the block of a run of `kind` (P2 2.2). Only the formed kinds are read. */
 function readBlock(cursor: RdfCursor, kind: number): Block {
@@ -359,6 +457,10 @@ function readBlock(cursor: RdfCursor, kind: number): Block {
             requireRdf(arity === 2n, "wrong_length");
             return { kind, labels: cursor.list(() => cursor.body(2)) };
         }
+        case KIND_VALUE: {
+            requireRdf(arity === 2n, "wrong_length");
+            return { kind, values: cursor.list(() => readTypedValue(cursor)) };
+        }
         default:
             throw notImplemented(
                 `a term of kind ${kind} (P3 2.4 to 2.6, the blocks of tags 4 to 7)`,
@@ -376,6 +478,8 @@ export class Dictionary {
     readonly kinds: number[] = [];
     /** The order key of each id (P3 11.1), absent for a term of a frame that is not decoded. */
     readonly keys: (OrderKey | undefined)[] = [];
+    /** The ids of the readable `literal_value` terms and their `value_kind`, the pairs of VALUES (P3 5.1). */
+    readonly values: { readonly id: number; readonly kind: number }[] = [];
     /** The key that the next canonical frame follows: the last key of the frame before it (P3 2.9). */
     previousKey: OrderKey | undefined;
 
@@ -400,6 +504,9 @@ export class Dictionary {
         this.definitions.length = length;
         this.kinds.length = length;
         this.keys.length = length;
+        while (this.values.length > 0 && this.values.at(-1)!.id >= length) {
+            this.values.pop();
+        }
     }
 }
 
@@ -549,9 +656,9 @@ function decodeTerms(
     dictionary: Dictionary,
     formed: FormedLedger,
     terms: { readonly inDoubt: boolean; readonly problems: Set<FindingCode> },
-): void {
+): bigint {
     const { content, payload } = contentOf(frame);
-    decodeTermsRecord(content, payload, dictionary, formed, terms);
+    return decodeTermsRecord(content, payload, dictionary, formed, terms);
 }
 
 /**
@@ -571,7 +678,7 @@ export function decodeTermsRecord(
         inDoubt: false,
         problems: new Set(),
     },
-): void {
+): bigint {
     const record = strict("a terms content record (P3 2.1)", () => {
         const cursor = new RdfCursor(content);
         cursor.record(4);
@@ -597,7 +704,8 @@ export function decodeTermsRecord(
         if (
             run.kind !== KIND_IRI &&
             run.kind !== KIND_LITERAL &&
-            run.kind !== KIND_BLANK
+            run.kind !== KIND_BLANK &&
+            run.kind !== KIND_VALUE
         ) {
             throw notImplemented(
                 `a term of kind ${run.kind} (P3 2.4 to 2.6, the blocks of tags 4 to 7)`,
@@ -631,7 +739,7 @@ export function decodeTermsRecord(
     // The charge of the frame is admitted before any text of it is formed (P3-101, P3-102).
     let charge = 0n;
     for (const { block } of parsed.blocks) {
-        if (block.kind !== KIND_BLANK) {
+        if ("prefixes" in block) {
             charge += block.prefixes.reduce((sum, prefix) => sum + prefix, 0n);
         }
     }
@@ -659,6 +767,35 @@ export function decodeTermsRecord(
     };
 
     for (const { run, block } of parsed.blocks) {
+        if (block.kind === KIND_VALUE) {
+            requireRdf(
+                BigInt(block.values.length) === run.count,
+                "inconsistent_counts",
+            );
+            for (const typed of block.values) {
+                const { lexical, datatype } = literalOfValue(typed);
+                if (!terms.inDoubt) {
+                    dictionary.values.push({
+                        id: dictionary.definitions.length,
+                        kind: typed.kind,
+                    });
+                }
+                dictionary.push(
+                    KIND_VALUE,
+                    terms.inDoubt
+                        ? undefined
+                        : {
+                              kind: "literal",
+                              lexical,
+                              datatype,
+                              language: null,
+                              direction: null,
+                          },
+                    valueKey(typed),
+                );
+            }
+            continue;
+        }
         if (block.kind === KIND_BLANK) {
             requireRdf(
                 BigInt(block.labels.length) === run.count,
@@ -800,9 +937,34 @@ export function decodeTermsRecord(
             last = lastInFrame = key;
         }
         dictionary.previousKey = lastInFrame;
+        // One literal stored in two kinds breaks the declaration (P3-89).
+        const storedAs = new Map<string, number>();
+        for (
+            let id = Number(record.base);
+            id < dictionary.definitions.length;
+            id++
+        ) {
+            const definition = dictionary.definitions[id];
+            if (definition?.kind !== "literal") continue;
+            const identity = JSON.stringify([
+                definition.lexical,
+                definition.datatype,
+                definition.language,
+                definition.direction,
+            ]);
+            const kind = dictionary.kinds[id];
+            if ((storedAs.get(identity) ?? kind) !== kind) {
+                terms.problems.add("declared_order_violated");
+            }
+            storedAs.set(identity, storedAs.get(identity) ?? kind);
+        }
     } else {
         dictionary.previousKey = undefined;
     }
+    // The terms stored as typed values count in the size of the fold (P3 6.5).
+    return record.runs
+        .filter((run) => run.kind === KIND_VALUE || run.kind === KIND_VALUE_REF)
+        .reduce((sum, run) => sum + run.count, 0n);
 }
 
 /** The graph of a graph run, as the typed variant `graph_name` (P3 3.1): `null` for the default graph. */
@@ -1085,6 +1247,18 @@ export function foldContent(
     if (fold.size > ledger.limit) {
         return { tag: "size_refused", size: fold.size };
     }
+    // Each readable typed value gives one record line, the pair of VALUES (P3 5.1, 6.2).
+    for (const { id, kind } of dictionary.values) {
+        const label = fold.term(BigInt(id));
+        const payload = fromUint8(
+            encodeCanonical([RECORD_VALUE, [BigInt(kind), [1n]]]),
+        );
+        fold.add(`r|${label}|${payload}`, {
+            kind: LINE_RECORD,
+            terms: [label],
+            payload,
+        });
+    }
     const lines = fold.finalLines();
     return {
         tag: "folded",
@@ -1106,7 +1280,7 @@ export function foldContent(
 
 /** The identity of a line in the union of 5.1 item 1: its kind and slots, without an annotation's count. */
 function lineKey(line: LabellingLine): string {
-    return `${line.kind}|${line.terms.join(",")}|${line.graph ?? "-"}`;
+    return `${line.kind}|${line.terms.join(",")}|${line.graph ?? "-"}|${line.payload ?? ""}`;
 }
 
 /**
@@ -1188,6 +1362,9 @@ function lineWeightOf(
     const graph = line.graph == null ? 0n : (weights.get(line.graph) ?? 0n);
     if (line.kind === LINE_QUAD) return 2n + terms + graph;
     if (line.kind === LINE_ANNOTATION) return 10n + terms + graph;
+    if (line.kind === LINE_RECORD) {
+        return 17n + BigInt(line.payload?.length ?? 0) + terms;
+    }
     return 1n + terms;
 }
 
@@ -1232,10 +1409,12 @@ function judgeFrames(
             const start = dictionary.definitions.length;
             if (decoded !== undefined && "frame" in frame.envelope) {
                 try {
-                    decodeTerms(frame, dictionary, formed, {
-                        inDoubt,
-                        problems,
-                    });
+                    fold.reserveRows(
+                        decodeTerms(frame, dictionary, formed, {
+                            inDoubt,
+                            problems,
+                        }),
+                    );
                 } catch (error) {
                     if (!(error instanceof RdfProjectionError)) throw error;
                     dictionary.truncate(start);

@@ -179,12 +179,14 @@ for (const file of [
     "terms-canonical-across-frames.json",
     "terms-canonical-order-ties.json",
     "terms-canonical-skipped-term.json",
+    "terms-canonical-literal-value-order.json",
+    "labelling-size-values.json",
 ]) {
     const entry = JSON.parse(
         readFileSync(new URL(`../P3/${file}`, P7), "utf8"),
     );
     for (const c of entry.cases as Case[]) {
-        test(`${entry.name} ${c.label} reports declared_order_violated as recorded (P3 2.9)`, () => {
+        test(`${entry.name} ${c.label} forms the recorded result for terms in canonical order and typed values (P3 2.9, 1.5, 5.1)`, () => {
             const outcome = readWhole(
                 readOf({ ...c, input_file: `../P3/${c.input_file}` }),
             );
