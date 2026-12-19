@@ -305,3 +305,21 @@ test("the weight of a blob declaration is the length of its record line payload 
         }
     }
 });
+
+test("a first_and_second reader returns the first-generation reader's result for a first-generation file (P9-3)", () => {
+    const entry = JSON.parse(
+        readFileSync(
+            new URL("../P9/reader__first-and-second.json", P7),
+            "utf8",
+        ),
+    );
+    const c = entry.cases[0] as Case;
+    const read = {
+        ...readOf({ ...c, input_file: "../P9/reader__first-and-second.bin" }),
+    };
+    const outcome = readWhole(read);
+    assert.equal(outcome.tag, "read_result");
+    if (outcome.tag !== "read_result") return;
+    assert.equal(outcome.result.file.tag, "first_generation");
+    assert.equal(outcome.result.readers, "first_and_second");
+});

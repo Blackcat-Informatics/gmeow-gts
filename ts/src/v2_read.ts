@@ -15,6 +15,7 @@ import {
     type FormedLedger,
 } from "./v2_content.js";
 import { notImplemented, READER_REGISTRY_VERSION } from "./v2_scope.js";
+import { readFirstGeneration } from "./v2_first_generation.js";
 import { forwardFields } from "./v2_stream.js";
 import { openSealedSegment } from "./v2_sealed_segment.js";
 import { decodePack } from "./v2_rdf_rebuild.js";
@@ -832,12 +833,42 @@ function noSegmentOutcome(
         (stop !== undefined &&
             stop.kind !== "framing" &&
             stop.kind !== "lost_item") ||
-        opening?.decision === "first_generation" ||
         wire.resyncRefusal !== undefined
     ) {
         throw notImplemented(
             `an input that no segment opens (${stop?.kind ?? opening?.decision ?? "the item limit"}, P7 3.1)`,
         );
+    }
+    if (opening?.decision === "first_generation") {
+        if (read.readers === "first_and_second") {
+            if (forward) {
+                throw notImplemented(
+                    "a forward read of a first-generation file (P7 3.8, the generation dispatch)",
+                );
+            }
+            budget.boundary();
+            const result = resultOf(
+                read,
+                registry,
+                schedule.trustedKeys,
+                schedule.heldKeys.map((held) => held.key),
+                [],
+                [],
+                "no_commit",
+                0n,
+                undefined,
+            );
+            return {
+                tag: "read_result",
+                result: {
+                    ...result,
+                    file: {
+                        tag: "first_generation",
+                        firstGenerationResult: readFirstGeneration(data),
+                    },
+                },
+            };
+        }
     }
     const findings: StepFinding[] = [];
     if (data.length === 0) {
@@ -848,7 +879,9 @@ function noSegmentOutcome(
     if (opening !== undefined) {
         findings.push(
             found(
-                opening.decision,
+                opening.decision === "first_generation"
+                    ? "unsupported_generation"
+                    : opening.decision,
                 {
                     offset: BigInt(opening.offset),
                     length: BigInt(opening.end - opening.offset),
