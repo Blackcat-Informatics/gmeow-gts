@@ -7,10 +7,15 @@
 //! each distinct blob once, under the allowance that the outer read and all its nested reads
 //! share.
 //!
-//! The results of the nested reads decide the findings of the outer result and are not delivered:
-//! the encoder returns the outer `read_result` alone, without the list `nested_results`.
+//! The results of the nested reads decide the findings of the outer result, which carries none of
+//! their findings, and are delivered as the list `nested_results` beside it: each is encoded
+//! again over the finished tree, so that its profile checks are those that they give once every
+//! nested read has been made (PF-bundle-12).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use ciborium::value::Value;
 
@@ -43,6 +48,11 @@ pub(in crate::v2::file_result) struct Outer<'o> {
     pub(in crate::v2::file_result) claim: &'o Claim,
     pub(in crate::v2::file_result) capacity: &'o ResultCapacity,
     pub(in crate::v2::file_result) keys: &'o KeyInputs<'o>,
+    /// The finished tree, for the second encoding of a nested result; `None` for the outer read,
+    /// which builds it.
+    pub(in crate::v2::file_result) tree: Option<&'o BTreeMap<Vec<u8>, Node>>,
+    /// Where the outer read leaves the encoded records of `nested_results`, in their order.
+    pub(in crate::v2::file_result) delivered: &'o RefCell<Vec<Vec<u8>>>,
 }
 
 /// What the facts of the fold say of one nested-file term, before any nested read: the first of
@@ -182,7 +192,7 @@ impl Allowance {
 
 /// One nested file of the tree: the depth it has and, when it is read, what its read gives.
 #[derive(Debug)]
-struct Node {
+pub(in crate::v2::file_result) struct Node {
     depth: u64,
     read: Option<Read>,
 }
@@ -190,6 +200,11 @@ struct Node {
 /// What the nested read of one file gives the checks of the outer file.
 #[derive(Debug)]
 struct Read {
+    /// The blob name of the nested file, and its bytes.
+    name: BlobName,
+    bytes: Vec<u8>,
+    /// The capacity that its read was made with: what remained of the shared allowance.
+    capacity: ResultCapacity,
     /// The read fails the condition of check `4`.
     not_a_file: bool,
     /// The result holds a finding `exceeds_capacity`.
@@ -261,7 +276,7 @@ fn tree(
             }
             let read = match held {
                 Some(bytes) => Some(nested(
-                    &bytes,
+                    bytes,
                     name,
                     depth,
                     outer,
@@ -293,7 +308,7 @@ fn tree(
 /// Returns [`ResultError::Nested`] when the read ends at a stop of the work budget or fails, and
 /// the error of its encoding when the encoder does not decide its result.
 fn nested(
-    bytes: &[u8],
+    bytes: Vec<u8>,
     name: BlobName,
     depth: u64,
     outer: &Outer<'_>,
@@ -303,7 +318,7 @@ fn nested(
 ) -> Result<Read, ResultError> {
     let capacity = allowance.capacity(outer.capacity);
     let read = read_wire_with_inputs(
-        bytes,
+        &bytes,
         capacity.read,
         outer.keys,
         capacity.cryptographic_units,
@@ -331,6 +346,9 @@ fn nested(
         children = enqueue(&whole, &terms(&whole), tree, next)?;
     }
     Ok(Read {
+        name,
+        bytes,
+        capacity,
         not_a_file,
         limited,
         children,
@@ -416,6 +434,55 @@ fn below(tree: &BTreeMap<Vec<u8>, Node>, key: &[u8], holds: impl Fn(&Node) -> bo
     false
 }
 
+/// Encode the result of every nested read that the finished tree `tree` holds, over the tree, and
+/// leave the records `[name, depth, read_result]` in `outer.delivered` by ascending depth and,
+/// within a depth, by ascending encoded name. Each file is read again with the capacity that its
+/// first read had, so that nothing is charged to the shared allowance a second time.
+fn deliver(tree: &BTreeMap<Vec<u8>, Node>, outer: &Outer<'_>) -> Result<(), ResultError> {
+    let mut order: Vec<(u64, &Vec<u8>, &Read)> = tree
+        .iter()
+        .filter_map(|(key, node)| node.read.as_ref().map(|read| (node.depth, key, read)))
+        .collect();
+    order.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
+    let finished = Outer {
+        claim: outer.claim,
+        capacity: outer.capacity,
+        keys: outer.keys,
+        tree: Some(tree),
+        delivered: outer.delivered,
+    };
+    let mut records = Vec::with_capacity(order.len());
+    for (depth, key, read) in order {
+        let wire = read_wire_with_inputs(
+            &read.bytes,
+            read.capacity.read,
+            outer.keys,
+            read.capacity.cryptographic_units,
+            None,
+        )
+        .map_err(|failure| ResultError::Nested {
+            name: read.name,
+            depth,
+            failure,
+        })?;
+        let (result, _) = encode(
+            &wire,
+            outer.claim,
+            &read.capacity,
+            outer.keys,
+            Some(&finished),
+        )?;
+        let mut record = Writer::default();
+        record.array(3)?;
+        record.raw(key);
+        record.uint(depth);
+        record.raw(&result);
+        records.push(record.0);
+    }
+    *outer.delivered.borrow_mut() = records;
+    Ok(())
+}
+
 /// The checks `1` to `checks` of PF-bundle, as each failing check and the number of nested-file
 /// terms for which it is the first failing check, in ascending order of check. The nested reads
 /// are made only for an outer read: a nested read gives no finding of this profile.
@@ -429,10 +496,17 @@ pub(super) fn violations(whole: &Whole<'_>, checks: u64) -> Result<Vec<(u64, u64
         return Ok(Vec::new());
     };
     let terms = terms(whole);
-    let tree = tree(whole, &terms, outer)?;
+    let built;
+    let tree = if let Some(finished) = outer.tree {
+        finished
+    } else {
+        built = tree(whole, &terms, outer)?;
+        deliver(&built, outer)?;
+        &built
+    };
     let mut failed: BTreeMap<u64, u64> = BTreeMap::new();
     for term in terms {
-        if let Some(check) = first_failure(term, &tree)?.filter(|&check| check <= checks) {
+        if let Some(check) = first_failure(term, tree)?.filter(|&check| check <= checks) {
             *failed.entry(check).or_default() += 1;
         }
     }
@@ -452,10 +526,15 @@ fn first_failure(term: Term, tree: &BTreeMap<Vec<u8>, Node>) -> Result<Option<u6
         Term::Readable(name) => name,
     };
     let key = encoded(name)?;
-    let Some(Node {
-        read: Some(read), ..
-    }) = tree.get(&key)
-    else {
+    let Some(node) = tree.get(&key) else {
+        // A file below the depth bound or one that fails check `4` has no nested files in the
+        // tree: its nested result is judged by the nested files that it has there.
+        return Ok(None);
+    };
+    let Some(read) = &node.read else {
+        if node.depth > DEPTH {
+            return Ok(Some(5));
+        }
         return Err(ResultError::Unsupported(
             "a readable nested file of the outer file that was not read",
         ));

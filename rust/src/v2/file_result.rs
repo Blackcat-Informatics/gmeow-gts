@@ -1889,8 +1889,8 @@ fn file_end(segment: &WireSegment<'_>, reader: u64) -> Result<u64, ResultError> 
 ///
 /// A header that declares PF-bundle, under a claim of it, has the nested reads of PF-bundle
 /// section 4 made under the shared allowance, with the same claim, capacity limits and `keys`;
-/// they decide the findings of the profile. The result is the outer `read_result` alone: the list
-/// `nested_results` is not delivered.
+/// they decide the findings of the profile. The result is the outer `read_result` alone; use
+/// [`encode_read_result_with_nested`] for the list `nested_results` beside it.
 ///
 /// # Errors
 ///
@@ -1904,12 +1904,41 @@ pub fn encode_read_result(
     capacity_record: &ResultCapacity,
     keys: &KeyInputs<'_>,
 ) -> Result<Vec<u8>, ResultError> {
+    Ok(encode_read_result_with_nested(read, claim, capacity_record, keys)?.0)
+}
+
+/// The outer `read_result` of `read`, as [`encode_read_result`] gives it, and the list
+/// `nested_results` that PF-bundle section 4 delivers beside it: one deterministic CBOR array of
+/// the records `[name, depth, read_result]`, one for each nested file that is read, by ascending
+/// depth and, within a depth, by ascending encoded blob name. The list is empty when no nested
+/// file is read. The findings of the profile checks of each nested result are those that its
+/// checks give once every nested read has been made.
+///
+/// # Errors
+///
+/// The errors of [`encode_read_result`].
+pub fn encode_read_result_with_nested(
+    read: &WireRead<'_>,
+    claim: &Claim,
+    capacity_record: &ResultCapacity,
+    keys: &KeyInputs<'_>,
+) -> Result<(Vec<u8>, Vec<u8>), ResultError> {
+    let delivered = std::cell::RefCell::new(Vec::new());
     let outer = profiles::Outer {
         claim,
         capacity: capacity_record,
         keys,
+        tree: None,
+        delivered: &delivered,
     };
-    Ok(encode(read, claim, capacity_record, keys, Some(&outer))?.0)
+    let result = encode(read, claim, capacity_record, keys, Some(&outer))?.0;
+    let records = delivered.into_inner();
+    let mut list = Writer::default();
+    list.array(records.len())?;
+    for record in &records {
+        list.raw(record);
+    }
+    Ok((result, list.0))
 }
 
 /// The `read_result` of `read`, with the totals that its encoding kept. `outer` is what the nested

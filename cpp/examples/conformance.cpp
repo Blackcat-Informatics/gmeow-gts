@@ -8,7 +8,8 @@
 // Usage: conformance WORK_TSV OBSERVATIONS_JSONL
 //
 // Each work line holds five tab-separated fields: the job identifier, the suite digest, the input
-// digest, the path of the input bytes and the compact JSON read declaration.
+// digest, the path of the input bytes and the compact JSON read declaration. A sixth field,
+// `nested_results`, asks for the list `nested_results` beside the `read_result`.
 
 #include "gts/gts.hpp"
 
@@ -70,7 +71,11 @@ std::string observation(const std::vector<std::string> &fields) {
   try {
     const gts::Bytes data = read_file(fields[3]);
     const gts::Bytes result = gts::v2_read_result(data, fields[4]);
-    return prefix + ",\"read_result\":" + json_string(hex(result)) + "}";
+    std::string nested;
+    if (fields.size() == 6) {
+      nested = ",\"nested_results\":" + json_string(hex(gts::v2_read_nested_results(data, fields[4])));
+    }
+    return prefix + ",\"read_result\":" + json_string(hex(result)) + nested + "}";
   } catch (const gts::Error &error) {
     std::cerr << fields[0] << ": " << error.code() << ": " << error.message() << '\n';
     return prefix + ",\"error\":" + json_string(error.code()) + "}";
@@ -103,8 +108,8 @@ int main(int argc, char **argv) {
         continue;
       }
       const std::vector<std::string> fields = split_tabs(line);
-      if (fields.size() != 5) {
-        std::cerr << "work line " << line_number << " does not hold five fields\n";
+      if (fields.size() != 5 && !(fields.size() == 6 && fields[5] == "nested_results")) {
+        std::cerr << "work line " << line_number << " does not hold five fields, or six with nested_results\n";
         return 2;
       }
       out << observation(fields) << '\n';

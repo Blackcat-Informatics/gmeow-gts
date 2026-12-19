@@ -30,7 +30,9 @@ use gmeow_gts::rdf_codecs::{
     to_turtle,
 };
 use gmeow_gts::reader::read;
-use gmeow_gts::v2::file_result::{encode_read_result, Claim, ResultCapacity, ResultError};
+use gmeow_gts::v2::file_result::{
+    encode_read_result_with_nested, Claim, ResultCapacity, ResultError,
+};
 use gmeow_gts::v2::reader::{
     read_wire, read_wire_with_inputs, Opener, ReadAccess, ReadInputError, ReadStop, WireRead,
 };
@@ -887,8 +889,9 @@ pub unsafe extern "C" fn gts_v2_read_result(
     })
 }
 
-/// The `read_result` of `input` under the declaration `text`, with no key inputs.
-fn v2_read_result(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
+/// The `read_result` and the list `nested_results` of `input` under the declaration `text`, with
+/// no key inputs.
+fn v2_read_results(input: &[u8], text: &str) -> Result<(Vec<u8>, Vec<u8>), ApiError> {
     let value: serde_json::Value = serde_json::from_str(text)
         .map_err(|err| ApiError::invalid_argument(format!("declaration is not JSON: {err}")))?;
     let declared = ReadDeclaration::parse(&value)?;
@@ -912,14 +915,52 @@ fn v2_read_result(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
         rebuilt_bytes_per_read: declared.rebuilt_bytes_per_read,
         formed_bytes_per_read: declared.formed_bytes_per_read,
     };
-    encode_read_result(&read, &declared.claim, &capacity, &keys).map_err(|err| match err {
-        ResultError::Nested {
-            failure: ReadInputError::Stopped(_),
-            ..
-        } => ApiError::refused("read-stopped", err.to_string()),
-        ResultError::Nested { .. } => ApiError::internal(err.to_string()),
-        _ => ApiError::refused("unsupported-read", err.to_string()),
+    encode_read_result_with_nested(&read, &declared.claim, &capacity, &keys).map_err(
+        |err| match err {
+            ResultError::Nested {
+                failure: ReadInputError::Stopped(_),
+                ..
+            } => ApiError::refused("read-stopped", err.to_string()),
+            ResultError::Nested { .. } => ApiError::internal(err.to_string()),
+            _ => ApiError::refused("unsupported-read", err.to_string()),
+        },
+    )
+}
+
+/// Read GTS v2 bytes under a read declaration and return the list `nested_results` that PF-bundle
+/// delivers beside the `read_result`, as deterministic CBOR: an array of `[name, depth,
+/// read_result]` records, empty when no nested file is read.
+///
+/// The declaration, the safety contract and the ownership of `out` are those of
+/// `gts_v2_read_result`.
+///
+/// # Safety
+///
+/// As `gts_v2_read_result`.
+#[no_mangle]
+pub unsafe extern "C" fn gts_v2_read_nested_results(
+    data: *const u8,
+    len: usize,
+    declaration: *const c_char,
+    out: *mut GtsBuffer,
+    error: *mut *mut GtsError,
+) -> c_int {
+    ffi_entry(error, || {
+        require_out(out)?;
+        let input = input_slice(data, len)?;
+        let declaration = input_cstr(declaration, "declaration")?;
+        write_buffer(out, v2_nested_results(input, declaration)?)
     })
+}
+
+/// The `read_result` of `input` under the declaration `text`, with no key inputs.
+fn v2_read_result(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
+    Ok(v2_read_results(input, text)?.0)
+}
+
+/// The list `nested_results` of `input` under the declaration `text`, with no key inputs.
+fn v2_nested_results(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
+    Ok(v2_read_results(input, text)?.1)
 }
 
 /// The read declaration of `gts_v2_read_result`: the claim the reader states and the limits of
