@@ -191,6 +191,11 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 	}
 	if r.kind == "" && (f.Type == 0 || (!newer && f.Type > parityType)) {
 		r.kind = UnregisteredValue
+		// A type that a later version the reader implements registers is a forbidden
+		// combination in this segment (P1 section 2.7).
+		if since := frameTypeSince(f.Type); f.Type != 0 && since > segment && since <= reader {
+			r.kind = ForbiddenCombination
+		}
 	}
 	if f.Type > 0 && f.Type <= parityType {
 		if r.critical == "" && f.Critical != (f.Type < commitType) {
