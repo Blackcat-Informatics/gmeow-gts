@@ -183,12 +183,13 @@ for (const file of [
     "labelling-size-values.json",
     "annotations-triple-components-written-alike.json",
     "suppress-not-folded.json",
+    "rows-order-canonical-across-frames.json",
 ]) {
     const entry = JSON.parse(
         readFileSync(new URL(`../P3/${file}`, P7), "utf8"),
     );
     for (const c of entry.cases as Case[]) {
-        test(`${entry.name} ${c.label} forms the recorded result for canonical terms, typed values, triple terms and unfolded suppress frames (P3 2.9, 1.5, 3.3, 5.1)`, () => {
+        test(`${entry.name} ${c.label} forms the recorded result for canonical terms, typed values, triple terms and unfolded suppress frames and canonical rows (P3 2.9, 1.5, 3.3, 3.4, 5.1)`, () => {
             const outcome = readWhole(
                 readOf({ ...c, input_file: `../P3/${c.input_file}` }),
             );
@@ -357,3 +358,26 @@ test("a reader of registry 2 reports a keys frame of a registry 1 segment as mal
         hex(c.read_result as string),
     );
 });
+
+for (const label of ["quads", "annotations"]) {
+    const entry = JSON.parse(
+        readFileSync(
+            new URL("../P3/rows-order-canonical-violated.json", P7),
+            "utf8",
+        ),
+    );
+    const c = (entry.cases as Case[]).find(
+        (one) => one.label === label,
+    ) as Case;
+    test(`${entry.name} ${label} reports declared_order_violated and folds the frame (P3-28)`, () => {
+        const outcome = readWhole(
+            readOf({ ...c, input_file: `../P3/${c.input_file}` }),
+        );
+        assert.equal(outcome.tag, "read_result");
+        if (outcome.tag !== "read_result") return;
+        assert.deepEqual(
+            encodeReadResult(outcome.result),
+            hex(c.read_result as string),
+        );
+    });
+}

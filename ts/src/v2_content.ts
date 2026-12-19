@@ -679,6 +679,30 @@ class Fold {
     private readonly nodes = new Map<string, number>();
     private rows: bigint;
 
+    /** Whether the frame in hand declares canonical order, and the last row of the nearest earlier frame of each type. */
+    canonical = false;
+    readonly lastRow = new Map<bigint, readonly bigint[] | undefined>();
+
+    /**
+     * Checks the declared order of the rows of a frame of `type`, whose keys are `keys` in the
+     * order of the frame: strictly ascending, and above the last row of the nearest earlier frame
+     * of the type when that frame declared canonical order and was decoded (P3 3.4).
+     */
+    checkOrder(type: bigint, keys: readonly (readonly bigint[])[]): void {
+        if (!this.canonical) {
+            this.lastRow.set(type, undefined);
+            return;
+        }
+        let last = this.lastRow.get(type);
+        for (const key of keys) {
+            if (last !== undefined && compareKeys(key, last) <= 0) {
+                this.problems.add("declared_order_violated");
+            }
+            last = key;
+        }
+        this.lastRow.set(type, last);
+    }
+
     /** Whether the rows of the frame in hand are in doubt, and the first id they may name. */
     inDoubt = false;
     cutoff = 0n;
@@ -1332,7 +1356,7 @@ function graphRunsOf(
 }
 
 /** The row count of a row frame whose content is `[order, row_count]` (P3 3.1, 3.4). */
-function rowCountOf(frame: WireFrame): bigint {
+function rowCountOf(frame: WireFrame, fold: Fold): bigint {
     const { content } = contentOf(frame);
     return strict("a row frame content record (P3 3.1)", () => {
         const cursor = new RdfCursor(content);
@@ -1340,11 +1364,7 @@ function rowCountOf(frame: WireFrame): bigint {
         const order = cursor.code(2n);
         const count = cursor.positive();
         cursor.end();
-        if (BigInt(order) === ROW_ORDER_CANONICAL) {
-            throw notImplemented(
-                "a row frame that declares canonical order (P3 3.4)",
-            );
-        }
+        fold.canonical = BigInt(order) === ROW_ORDER_CANONICAL;
         return count;
     });
 }
@@ -1417,7 +1437,7 @@ function graphKey(graph: bigint | null): string {
  * @returns the row count of the frame, which the size of the fold counts (P3 6.5).
  */
 function decodeQuads(frame: WireFrame, fold: Fold): void {
-    const rowCount = fold.reserveRows(rowCountOf(frame));
+    const rowCount = fold.reserveRows(rowCountOf(frame, fold));
     const columns = payloadOf(frame, (cursor) => {
         cursor.record(4);
         const graphs = graphRunsOf(cursor);
@@ -1438,6 +1458,15 @@ function decodeQuads(frame: WireFrame, fold: Fold): void {
     );
     const graphs = graphOfEachRow(columns.graphs, rowCount);
     const predicates = valueOfEachRow(columns.predicates, rowCount);
+    fold.checkOrder(
+        QUADS_FRAME,
+        graphs.map((graph, index) => [
+            graph ?? -1n,
+            predicates[index],
+            columns.objects[index],
+            columns.subjects[index],
+        ]),
+    );
     for (let index = 0; index < Number(rowCount); index++) {
         const graph = graphs[index];
         const ids = fold.resolve([
@@ -1467,7 +1496,7 @@ function decodeQuads(frame: WireFrame, fold: Fold): void {
  * @returns the row count of the frame, which the size of the fold counts (P3 6.5).
  */
 function decodeAnnotations(frame: WireFrame, fold: Fold): void {
-    const rowCount = fold.reserveRows(rowCountOf(frame));
+    const rowCount = fold.reserveRows(rowCountOf(frame, fold));
     const columns = payloadOf(frame, (cursor) => {
         cursor.record(5);
         const graphs = graphRunsOf(cursor);
@@ -1501,6 +1530,15 @@ function decodeAnnotations(frame: WireFrame, fold: Fold): void {
         requireRdf(!identities.has(key), "unordered_or_repeated");
         identities.add(key);
     }
+    fold.checkOrder(
+        ANNOTATIONS_FRAME,
+        graphs.map((graph, index) => [
+            graph ?? -1n,
+            columns.reifiers[index],
+            columns.predicates[index],
+            columns.objects[index],
+        ]),
+    );
     for (let index = 0; index < Number(rowCount); index++) {
         const graph = graphs[index];
         const ids = fold.resolve([
@@ -1811,7 +1849,10 @@ function judgeFrames(
             } catch (error) {
                 if (!(error instanceof RdfProjectionError)) throw error;
                 malformed(error);
+                fold.lastRow.set(type, undefined);
             }
+        } else {
+            fold.lastRow.set(type, undefined);
         }
         for (const code of problems) {
             findings.push({ position: frame.position, code });
