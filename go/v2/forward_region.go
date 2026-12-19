@@ -210,6 +210,13 @@ func (r *ForwardReader) recoverRegion(region *forwardRegion, s Segment, end int,
 		note := Finding{Code: code, Offset: uintPointer(region.start), Length: uintPointer(length)}
 		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 2}, fileNote: true})
 	}
+	if r.ordinal >= 0 && pos < region.start && region.before != nil {
+		// The bytes between the previous item and the accepted item are a torn tail of the
+		// previous segment (P1-103); the segment closes at the start of those bytes.
+		closeAt = region.before.start
+		note := Finding{Code: FindingTornTail, Offset: uintPointer(region.before.start), Length: uintPointer(pos - region.before.start)}
+		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 2}, fileNote: true})
+	}
 	if r.ordinal >= 0 {
 		batch.events = append(batch.events, forwardEvent{closeAt: &closeAt})
 	}
