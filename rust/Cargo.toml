@@ -157,7 +157,7 @@ libc = "0.2"
 # zstd-sys bundles; Cargo.lock holds the zstd-sys of libzstd 1.5.7 and the encoder refuses to run
 # against another library version.
 [target.'cfg(target_arch = "x86_64")'.dependencies]
-zstd-safe = { version = "=7.2.4", default-features = false, features = ["std"] }
+zstd-safe = { version = "=8.2.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }
