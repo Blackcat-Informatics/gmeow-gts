@@ -88,12 +88,14 @@ census-receipt:
 # and debt record. Not in the commit hook; the workspace test also runs the census
 # test, so `check-rust` captures the receipt first.
 census: census-receipt
+    cargo raf-census --workspace "{{justfile_directory()}}/rust" check --lint-evidence "{{justfile_directory()}}/.stage/census/production.ttl"
     cd rust && cargo test --locked --test census
+    cd rust && cargo test --locked --test census -- --ignored debt_record_is_canonical
 
 # Workplan gate: capability documents and changes in progress against the sources.
 # Not in the commit hook; `check-rust` runs it.
 workplan:
-    cd rust && cargo test --locked --test workplan
+    cargo raf-workplan --root "{{justfile_directory()}}" check
 
 test-go:
     cd go && CGO_ENABLED=0 go test ./...
