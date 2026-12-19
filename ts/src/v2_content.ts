@@ -889,9 +889,7 @@ class Fold {
                         utf8Text(definition.lexical),
                         form,
                         utf8Text(
-                            typed
-                                ? definition.datatype
-                                : (definition.language),
+                            typed ? definition.datatype : definition.language,
                         ),
                     ]),
                 );
