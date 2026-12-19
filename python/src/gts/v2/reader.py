@@ -340,6 +340,8 @@ class WireRead:
     initial_scan: tuple[_Boundary, ...] = ()
     recovery_prefixes: tuple[RecoveryPrefix, ...] = ()
     end_declared: bool = True
+    # The items the read delimited and counted against `items_per_read`.
+    items: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1198,6 +1200,7 @@ def _read_segments(
             item_limit_reached=walk.item_limit_reached,
             initial_scan=walk.held_boundaries(),
             recovery_prefixes=tuple(walk.recovery_prefixes),
+            items=walk._count,
         )
 
     segments: list[WireSegment] = []
@@ -1451,4 +1454,5 @@ def _read_segments(
         undecided_run_from=walk.undecided_run_from,
         recovery_prefixes=tuple(walk.recovery_prefixes),
         end_declared=walk._end_declared,
+        items=walk._count,
     )

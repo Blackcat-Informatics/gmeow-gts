@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Literal, assert_never
 
 from ._decode import WireError
+from .access import Access
 from .authentication import Authenticity, SignatureResult
 from .canonical_check import CanonicalResult
 from .content import ContentCapacity, ContentRead
@@ -77,8 +78,11 @@ def opener_outcome(segment: WireSegment) -> OpenerOutcome:
 class _PastCount:
     """The bytes hashed for past checks, kept apart from every total of the read."""
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, *, forward: bool) -> None:
         self._limit = limit
+        # Under `forward` only an item whose `offset` field equals its place is
+        # checked, by the one running hash from byte 0 (P7 1.2, `opener.past`).
+        self.forward = forward
         self._total = 0
         self._reach: dict[int, int] = {}
         self._exhausted = False
@@ -112,7 +116,12 @@ def _past(
     if value.past is None:
         return "absent"
     place = segment.opener.item.offset
-    if outcome == "links_unavailable" or place < value.offset:
+    if (
+        outcome == "links_unavailable"
+        or place < value.offset
+        or count.forward
+        and value.offset != place
+    ):
         return "not_checked"
     start = place - value.offset
     if not count.admit(start, place):
@@ -197,6 +206,7 @@ def _integrity(
         finding.segment == ordinal
         and finding.code == "exceeds_capacity"
         and finding.reason in _REFUSED_TOTALS | {"decoded_size"}
+        and finding.position not in transparent
         for finding in read.findings
     ):
         return "intact_unchecked"
@@ -219,7 +229,9 @@ def segment_results(
     read: ContentRead, data: bytes, capacity: ContentCapacity
 ) -> tuple[SegmentResult, ...]:
     """Return the opener fields of each segment of a read of `data`, in file order."""
-    count = _PastCount(capacity.decoded_bytes_per_read)
+    count = _PastCount(
+        capacity.decoded_bytes_per_read, forward=capacity.access == Access.FORWARD
+    )
     results: list[SegmentResult] = []
     for ordinal, segment in enumerate(read.wire.segments):
         outcome = opener_outcome(segment)

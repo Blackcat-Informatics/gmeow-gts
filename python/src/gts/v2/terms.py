@@ -118,6 +118,11 @@ class FormedBudget:
         self._used = 0
         self._refused = False
 
+    @property
+    def used(self) -> int:
+        """Return the bytes of prefixes copied so far."""
+        return self._used
+
     def _charge(self, length: int) -> None:
         total = self._used + length
         if self._refused or total > self._limit:

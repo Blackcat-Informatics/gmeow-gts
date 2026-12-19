@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from typing import Literal, cast
 
+from ._bundle_profile import BUNDLE_PROFILE
 from ._content import ContentError, UnknownContentCode, judged
 from ._decode import WireError, _Decoder
 from ._dist_profile import DIST_PROFILE
@@ -49,7 +50,9 @@ from .blobs import (
 )
 from .budget import (
     CANONICAL_CHECK,
+    CRYPTOGRAPHIC,
     FOLD_LABELLING,
+    LABELLING,
     OWN_FOLD_LABELLING,
     UINT_MAX,
     BudgetExhausted,
@@ -92,6 +95,7 @@ from .framing import NESTING_LIMIT
 from .graph import GraphContent, GraphFold, GraphFrame
 from .index import ClosingIndex, IndexPayload, check_index_payload, check_prefix_claims
 from .index_claims import IndexStatistics
+from .items import Item
 from .lineage import SegmentLineage, check_lineages
 from .lines import LineFold, LineResult
 from .operations import check_operation
@@ -161,6 +165,19 @@ _KEYS_FRAME = 17
 _SEALED_FRAME = 18
 # The frame type of a pack, which a sealed pack's inner frame takes (P8 3.2).
 _PACK_FRAME = 13
+_SUPPRESS_FRAME = 7
+
+
+def _suppress_item(data: bytes, item: Item) -> bool:
+    """Return whether a frame item's envelope element 1 is the `suppress` type.
+
+    The frame type is a value only in its one `uint` form (P1, "The locator").
+    """
+    try:
+        return _Decoder(data, item.offset + 2, WireError).uint() == _SUPPRESS_FRAME
+    except WireError:
+        return False
+
 
 # The `opaque_reason` values of P2, in the precedence order of P2-30.
 OpaqueReason = Literal[
@@ -334,6 +351,19 @@ class GraphState:
 
 
 @dataclass(frozen=True, slots=True)
+class ReadUsage:
+    """What one read consumed of the values that a PF-bundle traversal shares."""
+
+    items: int
+    decoded_bytes: int
+    rebuilt_bytes: int
+    formed_bytes: int
+    labelled_bytes: int
+    labelling_units: int
+    cryptographic_units: int
+
+
+@dataclass(frozen=True, slots=True)
 class ContentRead:
     wire: WireRead
     lineages: tuple[SegmentLineage, ...]
@@ -358,6 +388,7 @@ class ContentRead:
     summaries: tuple[Summary, ...] = ()
     string_indexes: tuple[StringIndex, ...] = ()
     _summary_binding: _SummaryBinding | None = field(default=None, repr=False)
+    usage: ReadUsage | None = None
 
     def checks_run(self, profile: int) -> int:
         """Return the number of checks of `profile` that this read ran, or `0`."""
@@ -736,7 +767,9 @@ def _read_segment_content(
             return judged(error, opener.header.registry_version, reader_registry)
         return error
 
-    graph = GraphContent(formed, registry_version=registry)
+    # The graph grammar reads a code above version 1 as unknown under the header's
+    # version, so `judge` decides it: case (b) when the header is above the reader.
+    graph = GraphContent(formed, registry_version=opener.header.registry_version)
     graph_frames: list[_GraphAt] = []
     blob_frames: list[tuple[int, BlobContent]] = []
     record_frames: list[RecordFrame] = []
@@ -2067,7 +2100,7 @@ class _AdmittedRead:
         `forward` and is reported `profile_not_checked` (P2-21, P7 3.7).
         """
         if (
-            profile in (ROLLSET_PROFILE, FILES_PROFILE)
+            profile in (BUNDLE_PROFILE, ROLLSET_PROFILE, FILES_PROFILE)
             and self.capacity.access is Access.FORWARD
         ):
             return 0
@@ -2651,6 +2684,18 @@ def _fold_file(
         labelled_bytes_per_read=capacity.labelled_bytes_per_read,
         budget=budget,
     )
+
+    def usage() -> ReadUsage:
+        return ReadUsage(
+            wire.items,
+            wire.payload_budget.decoded_total,
+            blob_read.rebuilt,
+            formed.used,
+            labelling_budget.used_weight,
+            budget.spent(LABELLING),
+            budget.spent(CRYPTOGRAPHIC),
+        )
+
     segments: dict[int, _SegmentContent] = {}
     coverage_observations: dict[int, SegmentCoverage] = {}
     blob_segments: list[BlobSegment | None] = []
@@ -2799,6 +2844,15 @@ def _fold_file(
         if isinstance(opener, WireError) or opener.identifier is None:
             authentication.append(
                 SegmentAuthentication((), frozenset(), 0, "unauthenticated")
+            )
+            # A `suppress` frame item of a segment whose opener is not readable is
+            # delimited and never folded (P7 1.3, VISIBILITY).
+            unfolded += sum(
+                1
+                for item in segment.items
+                if isinstance(item, Item)
+                and item.kind == "frame"
+                and _suppress_item(data, item)
             )
             return
         segment_content = segments[ordinal]
@@ -3251,6 +3305,7 @@ def _fold_file(
             opaque_reasons=opaque_reasons,
             last_commits=last_commits,
             profiles=admitted.profiles_run,
+            usage=usage(),
         )
         budget.boundary()
         return result
@@ -3403,6 +3458,7 @@ def _fold_file(
         sealed_payloads=sealed_payloads,
         summaries=summaries,
         string_indexes=string_indexes,
+        usage=usage(),
     )
     budget.boundary()
     return result
