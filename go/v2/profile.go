@@ -19,6 +19,7 @@ const (
 	ProfileBundle    uint64 = 4
 	ProfileFiles     uint64 = 5
 	ProfileContainer uint64 = 6
+	ProfileRollset   uint64 = 7
 )
 
 // profileSpec is a profile the reader implements: its value, the number of its checks
@@ -43,8 +44,10 @@ type profileFound struct {
 // procedure as the outer read.
 func profileRegistry() []profileSpec {
 	return []profileSpec{
+		{ProfileDist, distChecks, (*resultBuild).checkDistProfile},
 		{ProfileEvidence, 8, (*resultBuild).checkEvidenceProfile},
 		{ProfileFiles, filesChecks, (*resultBuild).checkFilesProfile},
+		{ProfileRollset, rollsetChecks, (*resultBuild).checkRollsetProfile},
 	}
 }
 

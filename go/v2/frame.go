@@ -88,6 +88,10 @@ type Frame struct {
 	// set and no envelope field is malformed, Malformed holds its reason.
 	PayloadFailure        *PayloadFailure
 	contentWithinCapacity bool
+	// contentSize, storedSize and signaturesSize are the lengths of the content
+	// element, the stored payload and the signatures element as the envelope reads
+	// them; the profile checks of PF-dist read them from the envelope of an item.
+	contentSize, storedSize, signaturesSize uint64
 }
 
 // PayloadFailure is a violation of the typed grammar of a decoded payload.
@@ -99,13 +103,12 @@ type PayloadFailure struct {
 
 type frameFields struct {
 	Frame
-	streamingIDs                            []computedID
-	identity                                []byte
-	storage                                 storage
-	payloadDigest                           []byte
-	storedPayload                           []byte
-	encodedPayload                          []byte
-	contentSize, storedSize, signaturesSize uint64
+	streamingIDs   []computedID
+	identity       []byte
+	storage        storage
+	payloadDigest  []byte
+	storedPayload  []byte
+	encodedPayload []byte
 	// signaturesTyped is true when the signatures element is inside the grammar.
 	signaturesTyped bool
 	payloadTyped    bool
