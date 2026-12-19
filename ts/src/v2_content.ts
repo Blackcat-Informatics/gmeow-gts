@@ -190,6 +190,8 @@ export interface ContentContext {
     readonly doubtAt: number;
     /** The position of the last valid commit, 0 when none. */
     readonly lastCommit: number;
+    /** The reason that the content of each frame of the blob part is malformed, by position (P4 3). */
+    readonly blobErrors: ReadonlyMap<number, string>;
 }
 
 /**
@@ -1844,6 +1846,16 @@ function judgeFrames(
         // A broken ordinary link hides the ids that came before it from the frames after it (P3 2.8).
         if (frame.link.state === "broken" && !frame.transparent) {
             hiddenBefore = dictionary.reserved;
+        }
+        const blobError = context.blobErrors.get(frame.position);
+        if (blobError !== undefined) {
+            findings.push({
+                position: frame.position,
+                code: "malformed_value",
+                reason: blobError as Reason,
+            });
+            applies.set(frame.position, new Set(["malformed"]));
+            continue;
         }
         if (
             type !== TERMS_FRAME &&

@@ -189,9 +189,12 @@ for (const file of [
         readFileSync(new URL(`../P3/${file}`, P7), "utf8"),
     );
     for (const c of entry.cases as Case[]) {
-        test(`${entry.name} ${c.label} forms the recorded result for canonical terms, typed values, triple terms and unfolded suppress frames and canonical rows (P3 2.9, 1.5, 3.3, 3.4, 5.1)`, () => {
+        test(`${entry.name} ${c.label} forms the recorded result for canonical terms, typed values, triple terms and unfolded suppress frames and canonical rows, and blob frames (P3 2.9, 1.5, 3.3, 3.4, 5.1; P4 3 to 6)`, () => {
             const outcome = readWhole(
-                readOf({ ...c, input_file: `../P3/${c.input_file}` }),
+                readOf({
+                    ...c,
+                    input_file: `${file.startsWith("../") ? file.slice(0, file.lastIndexOf("/")) : "../P3"}/${c.input_file}`,
+                }),
             );
             assert.equal(outcome.tag, "read_result");
             if (outcome.tag !== "read_result") return;
@@ -305,9 +308,11 @@ test("the weight of a blob declaration is the length of its record line payload 
             "x".repeat(300),
         ]) {
             const entry = {
+                algorithm: 1n,
                 digest: new Uint8Array(32).fill(7),
                 length,
-                mediaType,
+                mediaTypes: mediaType === undefined ? [] : [mediaType],
+                state: "complete" as const,
             };
             assert.equal(
                 recordWeight(entry),

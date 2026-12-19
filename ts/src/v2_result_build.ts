@@ -15,6 +15,7 @@ import { found, sortFindings, type StepFinding } from "./v2_result_findings.js";
 import type { CommitReport } from "./v2_prefix.js";
 import type { WireFrame, WireItem, WireSegment } from "./v2_segment.js";
 import type {
+    RebuildResult,
     AuthenticityState,
     CanonicalResult,
     Finding,
@@ -63,6 +64,8 @@ export interface SegmentInput {
     contentDigest: Uint8Array | undefined;
     /** The findings of the labelling and of the opening of sealed frames, by position (-1: the segment). */
     placed: ReadonlyMap<number, readonly StepFinding[]>;
+    /** The rebuild records of the frames, by position. */
+    rebuilds: ReadonlyMap<number, readonly RebuildResult[]>;
     /** The findings of the lineage of the segment. */
     lineage: readonly StepFinding[];
     /** Whether the reader checks the profile that the header declares. */
@@ -580,7 +583,7 @@ export function segmentResult(input: SegmentInput): SegmentResult {
                           : "mismatch",
                 signatures: frame.signatures,
                 fold: foldStateOf(frame, input.opaque),
-                rebuilds: [],
+                rebuilds: input.rebuilds.get(frame.position) ?? [],
                 findings: sortFindings(wire),
             });
         }

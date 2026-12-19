@@ -5,7 +5,7 @@
 //! admits the raw key lists, opening, the two whole-read folds and signature
 //! verification in that order. A typed stop replaces every partial outcome.
 
-import { decodeFirst, encodeCanonical } from "./browser_wire.js";
+import { encodeCanonical } from "./browser_wire.js";
 import { contextHash } from "./v2_integrity.js";
 import {
     FORMED_CONTENT_TYPES,
@@ -40,7 +40,6 @@ import { LabellingMeter, labelBudgeted } from "./v2_labelling_budget.js";
 import {
     readWireStructure,
     verifyWireSignatures,
-    type WireFrame,
     type WireRead,
     type WireSegment,
 } from "./v2_segment.js";
@@ -52,6 +51,16 @@ import {
     stepOf,
     type StepFinding,
 } from "./v2_result_findings.js";
+import {
+    BlobRead,
+    blobSet,
+    isBlobFrame,
+    judgeBlobFrame,
+    type BlobContent,
+    type BlobSegment,
+    type BlobEntry,
+} from "./v2_blobs.js";
+import { RdfProjectionError } from "./v2_rdf_cursor.js";
 import { PastCount } from "./v2_result_opener.js";
 import { segmentResult } from "./v2_result_build.js";
 import { endOf, framingFindings, leftOut } from "./v2_result_file.js";
@@ -64,6 +73,8 @@ import type {
     OpaqueReason,
     ProfileChecks,
     ReadResult,
+    RebuildResult,
+    RebuildState,
     SegmentResult,
     Visibility,
 } from "./v2_read_result.js";
@@ -74,7 +85,6 @@ const KEYS = 17n;
 const SEALED = 18n;
 
 /** The frame types of the scope: `blob` (P4) and `commit` (P5), and the types it defers. */
-const BLOB = 9n;
 const COMMIT = 14n;
 const INDEX = 15n;
 const PARITY = 16n;
@@ -82,6 +92,7 @@ const PARITY = 16n;
 /** The `blob_declaration` record kind and the presence `present` (P3 6.2, P4 5). */
 const RECORD_BLOB_DECLARATION = 3n;
 const PRESENCE_PRESENT = 1n;
+const PRESENCE_EXTERNAL = 2n;
 
 /** The `record` line kind of L1 (P3 6.1). */
 const RECORD_LINE = 0x44 as const;
@@ -123,14 +134,6 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
         left.length === right.length &&
         left.every((byte, index) => byte === right[index])
     );
-}
-
-function compareBytes(left: Uint8Array, right: Uint8Array): number {
-    const n = Math.min(left.length, right.length);
-    for (let index = 0; index < n; index++) {
-        if (left[index] !== right[index]) return left[index] - right[index];
-    }
-    return left.length - right.length;
 }
 
 function hexOf(bytes: Uint8Array): string {
@@ -274,135 +277,110 @@ function headerOf(
 }
 
 /**
- * The content record of a `blob` frame, `[unit_digest, media_type: option(text)]` (P4 3): its
- * digest and its media type, which is absent or the text of `[2, text]`.
+ * The `blob_declaration` record of one entry of the blob set (P3 6.2, P4-32): the payload
+ * `E([3, [presence, [algorithm, digest], length, media_types]])`, and an empty term list.
  */
-function blobContent(frame: WireFrame): {
-    digest: Uint8Array;
-    mediaType: string | undefined;
-    length: bigint;
-} {
-    const grammar = () =>
-        notImplemented("a blob content record outside its grammar (P4 3)");
-    if (!("frame" in frame.envelope)) {
-        throw notImplemented(
-            'a malformed blob frame (P1 "The frame envelope")',
-        );
-    }
-    const { content, decodedLength: length } = frame.envelope.frame;
-    const decoded = decodeFirst(content);
-    if (!Array.isArray(decoded) || decoded.length !== 2) throw grammar();
-    const [digest, media] = decoded as [unknown, unknown];
-    if (!(digest instanceof Uint8Array) || !Array.isArray(media))
-        throw grammar();
-    const tag = Number(media[0]);
-    if (tag === 1 && media.length === 1) {
-        return { digest, mediaType: undefined, length };
-    }
-    if (tag === 2 && media.length === 2 && typeof media[1] === "string") {
-        return { digest, mediaType: media[1], length };
-    }
-    throw grammar();
-}
-
-/** One blob declaration of the segment, the entry of the blob set (P4 5). */
-export interface Declaration {
-    digest: Uint8Array;
-    length: bigint;
-    mediaType: string | undefined;
-}
-
-/**
- * The `blob_declaration` record of one entry (P3 6.2, P4-32): the payload
- * `E([3, [presence, name, length, media_types]])` with `name` the qualified name
- * `[algorithm, digest]`, and an empty term list.
- */
-export function recordLine(entry: Declaration): LabellingLine {
-    const mediaTypes = entry.mediaType === undefined ? [] : [entry.mediaType];
-    const payload = encodeCanonical([
+function recordPayload(entry: BlobEntry): Uint8Array {
+    return encodeCanonical([
         RECORD_BLOB_DECLARATION,
         [
-            PRESENCE_PRESENT,
-            [SCOPE_HASH_ALGORITHM, entry.digest],
+            entry.state === "external" ? PRESENCE_EXTERNAL : PRESENCE_PRESENT,
+            [entry.algorithm, entry.digest],
             entry.length,
-            mediaTypes,
+            [...entry.mediaTypes],
         ],
     ]);
-    return { kind: RECORD_LINE, terms: [], payload: fromUint8(payload) };
 }
 
-/** The length of the canonical head of an unsigned value or of the length of a text, bytes or array. */
-function headLength(value: bigint | number): bigint {
-    const n = BigInt(value);
-    if (n < 24n) return 1n;
-    if (n < 0x100n) return 2n;
-    if (n < 0x10000n) return 3n;
-    if (n < 0x100000000n) return 5n;
-    return 9n;
+export function recordLine(entry: BlobEntry): LabellingLine {
+    return {
+        kind: RECORD_LINE,
+        terms: [],
+        payload: fromUint8(recordPayload(entry)),
+    };
 }
 
-/**
- * The weight of the record line of a blob declaration (P3 6.5): the length of its payload plus 17.
- * The payload is `E([3, [presence, [algorithm, digest], length, media_types]])` of `recordLine`;
- * its length is computed from the declaration so that no record line is built to weigh a fold
- * (P3-104).
- */
-export function recordWeight(entry: Declaration): bigint {
-    const mediaBytes =
-        entry.mediaType === undefined
-            ? 0n
-            : BigInt(new TextEncoder().encode(entry.mediaType).length);
-    const media =
-        entry.mediaType === undefined
-            ? 0n
-            : headLength(mediaBytes) + mediaBytes;
-    const digest =
-        headLength(entry.digest.length) + BigInt(entry.digest.length);
-    // The tag, the two arrays of the record, the presence, the name array and the algorithm are one
-    // byte each, as is the array head of the media types.
-    const payload =
-        1n +
-        1n +
-        1n +
-        1n +
-        (1n + 1n + digest) +
-        headLength(entry.length) +
-        1n +
-        media;
-    return 17n + payload;
+/** The weight of the record line of a blob declaration (P3 6.5): the length of its payload plus 17. */
+export function recordWeight(entry: BlobEntry): bigint {
+    return 17n + BigInt(recordPayload(entry).length);
 }
 
-/** The blob declarations of the segment, in the order of P4-32, and the deferred checks. */
-function declarationsOf(
-    segment: WireSegment,
-    deferred: string[],
-): Declaration[] {
-    const byName = new Map<string, Declaration>();
+/** The blob frames of a segment, judged (P4 3), and the reasons of those that are malformed. */
+function blobFramesOf(segment: WireSegment): {
+    contents: (readonly [number, BlobContent])[];
+    errors: Map<number, string>;
+} {
+    const contents: (readonly [number, BlobContent])[] = [];
+    const errors = new Map<number, string>();
+    for (const frame of segment.frames) {
+        const type = frame.frameType;
+        if (type === undefined || !isBlobFrame(type)) continue;
+        const decoded = decodedOf(frame);
+        if (decoded === undefined || !("frame" in frame.envelope)) continue;
+        try {
+            contents.push([
+                frame.position,
+                judgeBlobFrame(type, frame.envelope.frame.content, decoded),
+            ]);
+        } catch (error) {
+            if (!(error instanceof RdfProjectionError)) throw error;
+            errors.set(frame.position, error.message);
+        }
+    }
+    return { contents, errors };
+}
+
+/** The rebuild records of the frames of a segment, by position (P7 1.2, `frame_result.rebuilds`). */
+function rebuildsOf(
+    blobSegment: BlobSegment,
+): ReadonlyMap<number, RebuildResult[]> {
+    const out = new Map<number, RebuildResult[]>();
+    for (const [location, outcome] of blobSegment.rebuilds) {
+        const state: RebuildState =
+            outcome.kind === "verified"
+                ? { state: "verified" }
+                : outcome.kind === "incomplete"
+                  ? { state: "incomplete", reason: outcome.reason }
+                  : outcome.kind === "refused"
+                    ? { state: "refused" }
+                    : { state: "not_run" };
+        const list = out.get(location.position) ?? [];
+        list.push({
+            member:
+                location.member === undefined
+                    ? undefined
+                    : BigInt(location.member),
+            state,
+        });
+        out.set(location.position, list);
+    }
+    return out;
+}
+
+/** The number of declarations of a blob that the frames reserve in the labelled set (P3 6.5). */
+function declarationCount(
+    contents: readonly (readonly [number, BlobContent])[],
+): bigint {
+    let count = 0n;
+    for (const [, content] of contents) {
+        if (content.tag === "external") count += 1n;
+        else
+            count += BigInt(
+                content.members.filter(
+                    (member) => member.kind === 9 || member.kind === 10,
+                ).length,
+            );
+    }
+    return count;
+}
+
+/** The checks of a segment that this reader defers, and the frames it does not read. */
+function checkSegment(segment: WireSegment, deferred: string[]): void {
     for (const frame of segment.frames) {
         if (frame.frameType === PARITY) continue;
         // A frame without its content is opaque and declares nothing (P7 1.3).
         if (decodedOf(frame) === undefined) continue;
-        if (frame.frameType === BLOB) {
-            const { digest, mediaType, length } = blobContent(frame);
-            const payload = frame.payload.state;
-            if (payload.kind !== "verified") {
-                throw notImplemented(
-                    'a blob whose payload is not verified (P1 "The payload check")',
-                );
-            }
-            if (!sameBytes(contextHash("gts2 unit", payload.decoded), digest)) {
-                deferred.push(
-                    "a blob whose bytes disagree with its unit digest (P7 R14)",
-                );
-            }
-            const name = hexOf(digest);
-            if (byName.has(name)) {
-                throw notImplemented(
-                    "blob declarations that share a name (P4 5, P4-28 to P4-31)",
-                );
-            }
-            byName.set(name, { digest, length, mediaType });
-        } else if (frame.frameType === INDEX) {
+        if (frame.frameType === INDEX) {
             const check = segment.indexes.find(
                 (index) => index.position === frame.position,
             );
@@ -418,19 +396,14 @@ function declarationsOf(
             frame.frameType !== KEYS &&
             frame.frameType !== SEALED &&
             frame.frameType !== COMMIT &&
-            !isFormedContent(frame.frameType)
+            !isFormedContent(frame.frameType) &&
+            !isBlobFrame(frame.frameType)
         ) {
             throw notImplemented(
                 `a frame of type ${frame.frameType} (P3 and P4 content, P8 sealed and keys frames)`,
             );
         }
     }
-    return [...byName.values()].sort((a, b) =>
-        compareBytes(
-            encodeCanonical([SCOPE_HASH_ALGORITHM, a.digest]),
-            encodeCanonical([SCOPE_HASH_ALGORITHM, b.digest]),
-        ),
-    );
 }
 
 /** The reason of a refused labelling (P2-97, P3 6.5). */
@@ -475,10 +448,10 @@ function labelOne(
 function labelFolds(
     own: readonly {
         content: ContentOutcome;
-        declarations: readonly Declaration[];
+        declarations: readonly BlobEntry[];
         skip?: boolean;
     }[],
-    file: { content: ContentOutcome; declarations: readonly Declaration[] },
+    file: { content: ContentOutcome; declarations: readonly BlobEntry[] },
     budget: WorkBudget,
     bound: bigint,
 ): Labelling {
@@ -486,7 +459,7 @@ function labelFolds(
     let weightRefused = false;
     const judge = (fold: {
         content: ContentOutcome;
-        declarations: readonly Declaration[];
+        declarations: readonly BlobEntry[];
         skip?: boolean;
     }): {
         source: LabellingInput | undefined;
@@ -802,38 +775,6 @@ function fileContent(
 }
 
 /**
- * The blob declarations of the fold of the file: those of every segment, equal declarations of two
- * segments being one entry (P4 5).
- */
-function unionDeclarations(
-    declared: readonly (readonly Declaration[])[],
-): Declaration[] {
-    const byName = new Map<string, Declaration>();
-    for (const entries of declared) {
-        for (const entry of entries) {
-            const name = hexOf(entry.digest);
-            const known = byName.get(name);
-            if (
-                known !== undefined &&
-                (known.length !== entry.length ||
-                    known.mediaType !== entry.mediaType)
-            ) {
-                throw notImplemented(
-                    "blob declarations of two segments that differ (P4 5, P4-28 to P4-31)",
-                );
-            }
-            byName.set(name, entry);
-        }
-    }
-    return [...byName.values()].sort((a, b) =>
-        compareBytes(
-            encodeCanonical([SCOPE_HASH_ALGORITHM, a.digest]),
-            encodeCanonical([SCOPE_HASH_ALGORITHM, b.digest]),
-        ),
-    );
-}
-
-/**
  * The result of an input that no segment opens (P7 1.2 and 3.1): an empty input, an input whose first
  * item is not of this format or of a generation this reader does not read, or whose first item is torn
  * or cannot be delimited. The findings stand in the list of the file.
@@ -973,8 +914,42 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             : new Map<number, Finding[]>(),
     );
     budget.boundary();
-    const declared = segments.map((segment, ordinal) =>
-        readable[ordinal] ? declarationsOf(segment, deferred) : [],
+    segments.forEach((segment, ordinal) => {
+        if (readable[ordinal]) checkSegment(segment, deferred);
+    });
+    // The blob frames of each segment are judged, then folded in file order under one rebuild budget (P4 6.3).
+    const blobRead = new BlobRead(
+        capacity.rebuiltBytesPerRead,
+        capacity.access === "whole",
+    );
+    const blobFrames = segments.map((segment, ordinal) =>
+        readable[ordinal]
+            ? blobFramesOf(segment)
+            : { contents: [], errors: new Map<number, string>() },
+    );
+    const blobSegments = segments.map((_, ordinal) =>
+        blobRead.foldSegment(
+            ordinal,
+            blobFrames[ordinal].contents,
+            headers[ordinal]?.header.hashAlgorithm ?? 1n,
+        ),
+    );
+    const declared = blobSegments.map(
+        (blobSegment, ordinal) =>
+            blobSet(
+                blobSegment.declarations.map((one) => ({
+                    ...one,
+                    segment: ordinal,
+                })),
+            ).entries,
+    );
+    const fileBlobs = blobSet(
+        blobSegments.flatMap((blobSegment, ordinal) =>
+            blobSegment.declarations.map((one) => ({
+                ...one,
+                segment: ordinal,
+            })),
+        ),
     );
 
     // R11 (CONTENT): the quads of the terms and quads frames, with the formed total admitted (no debit).
@@ -991,11 +966,12 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             ordinal,
             formed,
             {
-                reserved: BigInt(declared[ordinal].length),
+                reserved: declarationCount(blobFrames[ordinal].contents),
                 limit: capacity.labelledLines,
             },
             {
                 doubtAt: firstDoubt(segment),
+                blobErrors: blobFrames[ordinal].errors,
                 lastCommit: lastValidOf(segment) ?? 0,
             },
         ),
@@ -1003,7 +979,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     // R15 and R18: the labelled set is judged and labelled by the whole read only; the forward read
     // runs neither, so it makes no labelling debit and forms no digest.
     const fileFold = fileContent(contents, capacity.labelledLines);
-    const fileDeclarations = unionDeclarations(declared);
+    const fileDeclarations = fileBlobs.entries;
     const labelling = forward
         ? undefined
         : labelFolds(
@@ -1069,6 +1045,37 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             );
             placed.set(finding.position, list);
         }
+        const blobFindings = [
+            ...blobSegments[ordinal].findings.map((note) => {
+                const item = segment.items[note.position];
+                return {
+                    position: note.position,
+                    finding: found(note.code, {
+                        reason: note.reason,
+                        position: BigInt(note.position),
+                        count: note.count,
+                        ...(note.code === "damaged_frame" ||
+                        note.code === "exceeds_capacity"
+                            ? {
+                                  offset: BigInt(item.offset),
+                                  length: BigInt(item.end - item.offset),
+                              }
+                            : {}),
+                    }),
+                };
+            }),
+            ...fileBlobs.conflicts
+                .filter((conflict) => conflict.segment === ordinal)
+                .map((conflict) => ({
+                    position: conflict.position,
+                    finding: found("conflicting_declaration", {
+                        position: BigInt(conflict.position),
+                    }),
+                })),
+        ];
+        for (const { position, finding } of blobFindings) {
+            placed.set(position, [...(placed.get(position) ?? []), finding]);
+        }
         for (const [position, list] of openings[ordinal]) {
             placed.set(
                 position,
@@ -1094,6 +1101,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     ? undefined
                     : labelling?.own[ordinal]?.digest,
             placed,
+            rebuilds: rebuildsOf(blobSegments[ordinal]),
             lineage: lineageFindings(
                 segment,
                 ordinal === 0 ? undefined : segments[ordinal - 1],
