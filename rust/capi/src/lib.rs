@@ -30,7 +30,7 @@ use gmeow_gts::rdf_codecs::{
     to_turtle,
 };
 use gmeow_gts::reader::read;
-use gmeow_gts::v2::file_result::{encode_read_result, Claim, ResultCapacity};
+use gmeow_gts::v2::file_result::{encode_read_result, Claim, ResultCapacity, ResultError};
 use gmeow_gts::v2::reader::{
     read_wire, read_wire_with_inputs, Opener, ReadAccess, ReadInputError, ReadStop, WireRead,
 };
@@ -912,8 +912,14 @@ fn v2_read_result(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
         rebuilt_bytes_per_read: declared.rebuilt_bytes_per_read,
         formed_bytes_per_read: declared.formed_bytes_per_read,
     };
-    encode_read_result(&read, &declared.claim, &capacity, &keys)
-        .map_err(|err| ApiError::refused("unsupported-read", err.to_string()))
+    encode_read_result(&read, &declared.claim, &capacity, &keys).map_err(|err| match err {
+        ResultError::Nested {
+            failure: ReadInputError::Stopped(_),
+            ..
+        } => ApiError::refused("read-stopped", err.to_string()),
+        ResultError::Nested { .. } => ApiError::internal(err.to_string()),
+        _ => ApiError::refused("unsupported-read", err.to_string()),
+    })
 }
 
 /// The read declaration of `gts_v2_read_result`: the claim the reader states and the limits of

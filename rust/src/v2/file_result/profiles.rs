@@ -13,6 +13,8 @@ mod files;
 mod graph;
 mod rollset;
 
+pub(super) use bundle::Outer;
+
 use std::collections::BTreeMap;
 
 use super::{
@@ -48,13 +50,15 @@ const CONTAINER: u64 = 6;
 
 /// What the checks over the fold of the whole file read: the default graph and the bindings of its
 /// visible dataset, its blob set, what the read decided about the bytes of each blob and about the
-/// graph states of its commits, and the read itself.
+/// graph states of its commits, and the read itself, with what a nested read of PF-bundle takes of
+/// it when it is an outer read.
 struct Whole<'w> {
     graph: graph::Graph<'w>,
     projection: &'w RdfProjection,
     blobs: &'w BTreeMap<[u8; 32], BlobRebuild>,
     totals: &'w Totals,
     read: &'w WireRead<'w>,
+    outer: Option<&'w Outer<'w>>,
 }
 
 /// The checks `1` to the claimed number of a profile over the whole file, as each failing check
@@ -239,13 +243,16 @@ fn checks_of(
 /// # Errors
 ///
 /// Returns [`ResultError::Unsupported`] for a claim of more checks than the profile defines and
-/// for a fold of the file that is not formed.
+/// for a fold of the file that is not formed, and [`ResultError::Nested`] for a nested read of
+/// PF-bundle that ends without a result. `outer` is what a nested read takes of an outer read, and
+/// `None` for a nested read, which makes no nested read of its own.
 pub(super) fn whole_file(
     read: &WireRead<'_>,
     claim: &Claim,
     access: ReadAccess,
     totals: &Totals,
     untrusted: u64,
+    outer: Option<&Outer<'_>>,
 ) -> Result<BTreeMap<usize, Vec<Vec<u8>>>, ResultError> {
     let mut reported: BTreeMap<usize, Vec<Vec<u8>>> = BTreeMap::new();
     // PF-evidence check 7: the folded `suppress` frames of the file that are not authenticated
@@ -286,6 +293,7 @@ pub(super) fn whole_file(
             blobs: &totals.blobs,
             totals,
             read,
+            outer,
         };
         let found = violations(&whole, checks)?
             .into_iter()

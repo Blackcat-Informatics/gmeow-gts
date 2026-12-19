@@ -128,6 +128,12 @@ impl Folds {
         }
     }
 
+    /// The weight of the labelled lines of the folds labelled so far, in bytes: what the read has
+    /// used of `labelled_bytes_per_read`.
+    pub(crate) fn labelled_bytes(&self) -> u64 {
+        self.budget.used()
+    }
+
     /// Label the own fold of the segment at `ordinal` (P7 R15) and store its outcome on the segment.
     ///
     /// # Errors

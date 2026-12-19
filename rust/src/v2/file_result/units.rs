@@ -105,6 +105,11 @@ pub(super) struct Values {
 }
 
 impl Values {
+    /// The total rebuilt length that the read has admitted, in bytes.
+    pub(super) fn charged(&self) -> u64 {
+        self.charged
+    }
+
     /// The candidates of `pair` that stand before the point the read has reached, or `None` when
     /// no declaration provides it.
     pub(super) fn pair(&self, pair: &Reference) -> Option<Pair> {
@@ -114,7 +119,7 @@ impl Values {
 
 /// The location of a unit in its segment: the position of its frame and the range of its bytes in
 /// the decoded payload of the frame, the whole payload or the body of a member of a pack (P4 6.1).
-type Location = (usize, std::ops::Range<usize>);
+pub(super) type Location = (usize, std::ops::Range<usize>);
 
 /// The unit index of one segment, as far as the read has reached (P4 6.1), and the pairs that a
 /// verified declaration of the segment provides for its own fold.
@@ -134,6 +139,15 @@ impl Units {
     /// WHICH FOLD).
     pub(super) fn own(&self, pair: &Reference) -> bool {
         self.own.contains(pair)
+    }
+
+    /// The locations of the verified units that `entries` name, in order, or `None` when one of
+    /// them has no verified unit in the segment (P4 6.2).
+    pub(super) fn locations(&self, entries: &[Reference]) -> Option<Vec<Location>> {
+        entries
+            .iter()
+            .map(|entry| self.verified.get(&entry.digest).cloned())
+            .collect()
     }
 
     /// Take in the unit of a folded `chunk` or `blob` frame at `position`, or of such a member of
@@ -292,7 +306,10 @@ fn incomplete(reason: u64) -> (Rebuilt, Option<DeclarationFinding>) {
 }
 
 /// The bytes of the verified unit at `location` of `segment`.
-fn unit_bytes<'s>(segment: &'s WireSegment<'_>, (position, range): &Location) -> Option<&'s [u8]> {
+pub(super) fn unit_bytes<'s>(
+    segment: &'s WireSegment<'_>,
+    (position, range): &Location,
+) -> Option<&'s [u8]> {
     let frame = segment
         .frames
         .binary_search_by_key(position, |frame| frame.position)

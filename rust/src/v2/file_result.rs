@@ -31,8 +31,8 @@ use super::{
     read_result::head,
     reader::{
         Authenticity, ClosingFinding, FlagFields, ItemKind, Judgement, LinkState, Opener,
-        PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, ReadStop, UncommittedTail,
-        WireFrame, WireItem, WireRead, WireSegment,
+        PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, ReadInputError, ReadStop,
+        UncommittedTail, WireFrame, WireItem, WireRead, WireSegment,
     },
     sealing::{malformed_code, InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
@@ -118,6 +118,17 @@ pub enum ResultError {
     Unsupported(&'static str),
     /// A count does not fit in 64 bits.
     OutOfRange(std::num::TryFromIntError),
+    /// A nested read of PF-bundle ended without a result (PF-bundle section 4): at a stop of the
+    /// work budget that the outer read and its nested reads share, which ends the whole read with
+    /// that stop, or at a failure of the read. `name` and `depth` identify the nested file.
+    Nested {
+        /// The qualified name of the blob that holds the nested file.
+        name: (u64, [u8; 32]),
+        /// The depth of the nested file.
+        depth: u64,
+        /// Why the nested read has no result.
+        failure: ReadInputError,
+    },
 }
 
 impl fmt::Display for ResultError {
@@ -127,6 +138,12 @@ impl fmt::Display for ResultError {
                 write!(formatter, "the read result of {feature} is not decided yet")
             }
             Self::OutOfRange(_) => write!(formatter, "a count of the read does not fit in 64 bits"),
+            Self::Nested { depth, failure, .. } => {
+                write!(
+                    formatter,
+                    "the nested read at depth {depth} has no result: {failure}"
+                )
+            }
         }
     }
 }
@@ -136,6 +153,7 @@ impl std::error::Error for ResultError {
         match self {
             Self::Unsupported(_) => None,
             Self::OutOfRange(source) => Some(source),
+            Self::Nested { failure, .. } => Some(failure),
         }
     }
 }
@@ -1670,16 +1688,41 @@ fn file_end(segment: &WireSegment<'_>, reader: u64) -> Result<u64, ResultError> 
 /// `capacity` describe, encoded deterministically (P7 1.1 and P7-1). For `forward` it is the result
 /// of the stream point whose end is declared at the end of the input.
 ///
+/// A header that declares PF-bundle, under a claim of it, has the nested reads of PF-bundle
+/// section 4 made under the shared allowance, with the same claim, capacity limits and `keys`;
+/// they decide the findings of the profile. The result is the outer `read_result` alone: the list
+/// `nested_results` is not delivered.
+///
 /// # Errors
 ///
 /// Returns [`ResultError::Unsupported`] for a read whose fields this reader does not yet decide,
-/// and [`ResultError::OutOfRange`] when a count does not fit in 64 bits.
+/// [`ResultError::OutOfRange`] when a count does not fit in 64 bits, and
+/// [`ResultError::Nested`] when a nested read ends at a stop of the shared work budget, which
+/// is then the outcome of the whole read, or fails.
 pub fn encode_read_result(
     read: &WireRead<'_>,
     claim: &Claim,
     capacity_record: &ResultCapacity,
     keys: &KeyInputs<'_>,
 ) -> Result<Vec<u8>, ResultError> {
+    let outer = profiles::Outer {
+        claim,
+        capacity: capacity_record,
+        keys,
+    };
+    Ok(encode(read, claim, capacity_record, keys, Some(&outer))?.0)
+}
+
+/// The `read_result` of `read`, with the totals that its encoding kept. `outer` is what the nested
+/// reads of PF-bundle take of an outer read; a nested read, for which it is `None`, makes none and
+/// gives no finding of that profile.
+fn encode(
+    read: &WireRead<'_>,
+    claim: &Claim,
+    capacity_record: &ResultCapacity,
+    keys: &KeyInputs<'_>,
+    outer: Option<&profiles::Outer<'_>>,
+) -> Result<(Vec<u8>, forward::Totals), ResultError> {
     let access = capacity_record.read.access;
     if read.sealing_refused.is_some() {
         return Err(ResultError::Unsupported(
@@ -1744,7 +1787,7 @@ pub fn encode_read_result(
     // The checks over the whole file run once, after the closing phase of every segment, and
     // stand in the list of the last segment that declares their profile (P7 `R21`).
     let mut whole_file =
-        profiles::whole_file(read, claim, access, &file.totals, unfolded.untrusted)?;
+        profiles::whole_file(read, claim, access, &file.totals, unfolded.untrusted, outer)?;
     for (ordinal, (body, done)) in judged.into_iter().enumerate() {
         writer.raw(&body);
         let mut profile = done.profile;
@@ -1780,5 +1823,5 @@ pub fn encode_read_result(
         .transpose()?;
     writer.uint(boundaries.end.or(last).unwrap_or(4)); // end
     writer.uint(unfolded.frames + boundaries.left_out); // left out
-    Ok(writer.0)
+    Ok((writer.0, file.totals))
 }

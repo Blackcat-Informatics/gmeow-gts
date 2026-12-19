@@ -148,6 +148,12 @@ impl<'s> WorkBudget<'s> {
         }
     }
 
+    /// The credit of `resource` that the debits so far leave.
+    #[must_use]
+    pub fn remaining(&self, resource: Resource) -> u64 {
+        self.remaining[resource as usize]
+    }
+
     /// Observe the caller's signal at a stage boundary.
     ///
     /// # Errors

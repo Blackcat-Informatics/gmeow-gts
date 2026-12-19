@@ -92,6 +92,10 @@ pub(super) struct Totals {
     /// The rebuild state of the declarations of a blob at each frame of the read, by the segment
     /// ordinal and position of the frame and the digest of the name.
     pub(super) declared: BTreeMap<(usize, usize, [u8; 32]), BlobRebuild>,
+    /// Where the bytes of each blob stand that a verified declaration in the folded frames of the
+    /// read gives, by the digest of its name: the units of the first such declaration in file
+    /// order, each as the ordinal of its segment and its location there (P4 6.2).
+    pub(super) kept: BTreeMap<[u8; 32], Vec<(usize, units::Location)>>,
     /// The ordinal of the segment being read.
     ordinal: usize,
 }
@@ -131,6 +135,11 @@ struct States {
 }
 
 impl Totals {
+    /// The total formed length that the read has admitted, in bytes (P3-102).
+    pub(super) fn formed(&self) -> u64 {
+        self.formed
+    }
+
     /// Begin the run of the segment at `ordinal`: a segment without a lineage, or opened by a
     /// resync item, is its own run, a segment whose lineage is checked continues the run of the
     /// previous segment, and any other segment has no run (P3 7.2).
@@ -805,6 +814,13 @@ impl Context {
         if unit.kind == BLOB {
             let digest = unit.reference.digest;
             self.totals.blobs.entry(digest).or_default().verified |= !found.damaged;
+            if !found.damaged {
+                let location = (frame.position, unit.offset..unit.offset + unit.bytes.len());
+                self.totals
+                    .kept
+                    .entry(digest)
+                    .or_insert_with(|| vec![(self.totals.ordinal, location)]);
+            }
             self.totals
                 .declared
                 .entry((self.totals.ordinal, frame.position, digest))
@@ -895,6 +911,18 @@ impl Context {
                 };
                 decided(self.totals.blobs.entry(digest).or_default());
                 decided(self.totals.declared.entry(place).or_default());
+                if state == units::Rebuilt::Verified && !self.totals.kept.contains_key(&digest) {
+                    if let Some(locations) = self.units.locations(&declaration.entries) {
+                        let ordinal = self.totals.ordinal;
+                        self.totals.kept.insert(
+                            digest,
+                            locations
+                                .into_iter()
+                                .map(|location| (ordinal, location))
+                                .collect(),
+                        );
+                    }
+                }
             }
             let member = if kind == PACK { Some(count(at)?) } else { None };
             records.rebuilds.push((member, state));

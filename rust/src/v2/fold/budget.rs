@@ -42,6 +42,11 @@ impl FoldBudget {
         }
     }
 
+    /// The weight of the labelled lines of every fold that the read has labelled, in bytes.
+    pub(super) fn used(&self) -> u64 {
+        u64::try_from(self.used_weight).unwrap_or(u64::MAX)
+    }
+
     /// Refuse or label one fold, in the order that the reference engine tests its refusals: the
     /// folded size, the total weight, the term node collision and the width. A refused fold debits
     /// nothing. A labelled fold debits its labelling at `stage`.

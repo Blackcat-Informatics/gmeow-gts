@@ -339,6 +339,28 @@ pub struct WireRead<'a> {
     /// The repaired copy (P5 7.1): the input with the bytes of every accepted repair written in
     /// place, in segment order. It is `None` when no span is repaired.
     pub repaired_copy: Option<Vec<u8>>,
+    /// What the read used of the limits of its capacity that the reads of one bundle share
+    /// (PF-bundle section 4, THE SHARED ALLOWANCE).
+    pub usage: ReadUsage,
+}
+
+/// What one read used of the limits of its capacity that the reader enforces as it reads: the
+/// items it delimited, the decoded bytes that its total admitted, the weight of the folds it
+/// labelled and the units it debited from its two credits. A read that ends at a stop has no
+/// usage.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ReadUsage {
+    /// The items delimited, counted against `items_per_read`.
+    pub items: u64,
+    /// The decoded bytes admitted by the total of `decoded_bytes_per_read`.
+    pub decoded_bytes: u64,
+    /// The weight of the labelled lines of the labelled folds, counted against
+    /// `labelled_bytes_per_read`.
+    pub labelled_bytes: u64,
+    /// The units debited from `labelling_units`.
+    pub labelling_units: u64,
+    /// The units debited from the cryptographic credit.
+    pub cryptographic_units: u64,
 }
 
 /// Write the byte patches of every segment into a copy of `data`, in segment order (P5 7.1).
@@ -1739,6 +1761,9 @@ trait Labelling {
         read: &mut WireRead<'_>,
         work: &mut crate::v2::budget::WorkBudget<'_>,
     ) -> Result<(), Self::Failure>;
+
+    /// The weight of the labelled lines of the folds labelled so far, in bytes.
+    fn labelled_bytes(&self) -> u64;
 }
 
 /// No labelling: the wire-level readers leave [`WireSegment::fold`] and [`WireRead::file_fold`]
@@ -1768,6 +1793,10 @@ impl Labelling for Unlabelled {
     ) -> Result<(), WireWorkStop> {
         Ok(())
     }
+
+    fn labelled_bytes(&self) -> u64 {
+        0
+    }
 }
 
 impl Labelling for fold::Folds {
@@ -1792,6 +1821,10 @@ impl Labelling for fold::Folds {
         work: &mut crate::v2::budget::WorkBudget<'_>,
     ) -> Result<(), ReadInputError> {
         Ok(Self::file(self, read, work)?)
+    }
+
+    fn labelled_bytes(&self) -> u64 {
+        Self::labelled_bytes(self)
     }
 }
 
@@ -1822,18 +1855,20 @@ fn read_admitted<'a, L: Labelling>(
     let (mut result, mut budget) =
         read_segments(&mut walk, capacity, &verifier, PayloadBudget::new(capacity))?;
     verifier.boundary()?;
+    let mut labelled_bytes = 0;
     match capacity.access {
         ReadAccess::Whole => {
             read_past(&mut result, data, capacity);
-            let labelling = L::begin(&result, capacity);
+            let mut labelling = L::begin(&result, capacity);
             whole_phases(
                 &mut result,
                 data,
                 capacity,
                 &mut verifier,
                 &mut budget,
-                labelling,
+                &mut labelling,
             )?;
+            labelled_bytes = labelling.labelled_bytes();
         }
         ReadAccess::Forward => {
             for prefix in walk.prefixes {
@@ -1857,6 +1892,17 @@ fn read_admitted<'a, L: Labelling>(
     verifier.boundary()?;
     result.repaired_copy = repaired_copy(data, &result.segments);
     verifier.boundary()?;
+    let (_, work) = verifier.sealing_and_work();
+    result.usage = ReadUsage {
+        items: walk.count,
+        decoded_bytes: budget.total(),
+        labelled_bytes,
+        labelling_units: capacity
+            .labelling_units
+            .saturating_sub(work.remaining(crate::v2::budget::Resource::Labelling)),
+        cryptographic_units: cryptographic_units
+            .saturating_sub(work.remaining(crate::v2::budget::Resource::Cryptographic)),
+    };
     Ok(result)
 }
 
@@ -1937,7 +1983,7 @@ fn whole_phases<'a, L: Labelling>(
     capacity: ReadCapacity,
     verifier: &mut WireVerifier<'_, '_>,
     budget: &mut PayloadBudget,
-    mut folds: L,
+    folds: &mut L,
 ) -> Result<(), L::Failure> {
     let mut failed = FailedOpenings::new();
     for ordinal in 0..result.segments.len() {

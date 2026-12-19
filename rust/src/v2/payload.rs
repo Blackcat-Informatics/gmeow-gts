@@ -335,6 +335,11 @@ impl PayloadBudget {
         self.refused
     }
 
+    /// The decoded bytes that the total of the read has admitted.
+    pub(super) fn total(&self) -> u64 {
+        self.total
+    }
+
     pub(super) fn charge(&mut self, length: u64) -> Result<(), u64> {
         let next = self.total.checked_add(length);
         if let Some(admitted) =
