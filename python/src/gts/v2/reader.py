@@ -143,10 +143,27 @@ def _read_signatures(
     if end - start > stored_limit:
         return ()
     # P6 judges signatures on ordinary frames even if another field is invalid.
+    return _decode_signatures(data, start, newer) or ()
+
+
+def _decode_signatures(
+    data: bytes, start: int, newer: bool
+) -> tuple[Signature, ...] | None:
+    """Return the signatures field at `start`, or None when it is malformed."""
     try:
         return _signatures(_Decoder(data, start, FrameError), newer=newer)
     except FrameError:
-        return ()
+        return None
+
+
+def _signatures_malformed(
+    data: bytes, offset: int, frame: WireFrame, newer: bool
+) -> bool:
+    """Whether the signatures field of an ordinary frame is malformed (P6)."""
+    if isinstance(frame.envelope, Frame):
+        return False
+    start = _frame_field_offsets(data, offset)[-2]
+    return _decode_signatures(data, start, newer) is None
 
 
 def _segment_registry(segment: WireSegment, reader_registry: int) -> int:

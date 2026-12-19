@@ -14,6 +14,8 @@ from ._content import ContentError, UnknownContentCode, judged
 from ._decode import WireError, _Decoder
 from ._dist_profile import DIST_PROFILE
 from ._dist_profile import violations as dist_violations
+from ._evidence_profile import EVIDENCE_PROFILE
+from ._evidence_profile import violations as evidence_violations
 from ._files_profile import FILES_PROFILE
 from ._files_profile import violations as files_violations
 from ._fold_record_lines import record_bodies
@@ -103,6 +105,7 @@ from .reader import (
     WireRead,
     WireSegment,
     _read_signatures,
+    _signatures_malformed,
     read_wire,
 )
 from .rebuild import RefusedRebuild
@@ -2161,6 +2164,22 @@ def _admit_read(
     )
 
 
+def _last_declaring(
+    wire: WireRead, definitive: Mapping[int, WireSegment], profile: int
+) -> int | None:
+    """Return the last segment whose header is readable and declares `profile`."""
+    reporting = None
+    for ordinal, base in enumerate(wire.segments):
+        opener = definitive.get(ordinal, base).opener.value
+        if (
+            not isinstance(opener, WireError)
+            and opener.identifier is not None
+            and opener.header.profile == profile
+        ):
+            reporting = ordinal
+    return reporting
+
+
 def _whole_file_findings(
     wire: WireRead,
     definitive: Mapping[int, WireSegment],
@@ -2177,15 +2196,7 @@ def _whole_file_findings(
     checks = admitted.checks_run(profile)
     if not checks:
         return
-    reporting = None
-    for ordinal, base in enumerate(wire.segments):
-        opener = definitive.get(ordinal, base).opener.value
-        if (
-            not isinstance(opener, WireError)
-            and opener.identifier is not None
-            and opener.header.profile == profile
-        ):
-            reporting = ordinal
+    reporting = _last_declaring(wire, definitive, profile)
     if reporting is None:
         return
     for check, count in violations(fold, checks):
@@ -2867,6 +2878,44 @@ def _fold_file(
                 )
             )
 
+        evidence_checks = admitted.checks_run(EVIDENCE_PROFILE)
+        if evidence_checks and opener.header.profile == EVIDENCE_PROFILE:
+            tail = next(
+                (
+                    (note.position, note.count)
+                    for note in findings
+                    if note.segment == ordinal and note.code == "uncommitted_tail"
+                ),
+                None,
+            )
+            newer = opener.header.registry_version > registry_version
+            malformed = {
+                frame.position
+                for frame in segment.frames
+                if frame.frame_type == 14
+                and _signatures_malformed(
+                    data, segment.items[frame.position].offset, frame, newer
+                )
+            }
+            findings.extend(
+                ContentFinding(
+                    ordinal,
+                    position,
+                    "profile_violation",
+                    count=count,
+                    subject=(4, EVIDENCE_PROFILE, check_number),
+                )
+                for check_number, position, count in evidence_violations(
+                    segment,
+                    valid_by_segment[ordinal],
+                    evidence_checks,
+                    lineage_unchecked=ordinal > 0 and not lineages[ordinal].checked,
+                    tail=tail,
+                    signatures=dict(authenticity.signatures),
+                    malformed=malformed,
+                )
+            )
+
     def close_file() -> ReadCoverage | None:
         if not forward:
             for ordinal in range(len(wire.segments)):
@@ -3320,6 +3369,18 @@ def _fold_file(
         findings.extend(
             _whole_file_findings(wire, definitive, fold, admitted, profile, violations)
         )
+    if unauthenticated and admitted.checks_run(EVIDENCE_PROFILE) >= 7:
+        reporting = _last_declaring(wire, definitive, EVIDENCE_PROFILE)
+        if reporting is not None:
+            findings.append(
+                ContentFinding(
+                    reporting,
+                    None,
+                    "profile_violation",
+                    count=unauthenticated,
+                    subject=(4, EVIDENCE_PROFILE, 7),
+                )
+            )
     summaries = tuple(s for segment in segments.values() for s in segment.summaries)
     string_indexes = tuple(
         s for segment in segments.values() for s in segment.string_indexes
