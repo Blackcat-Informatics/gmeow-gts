@@ -33,7 +33,7 @@ def selected(job, fields):
     )
 
 
-def declaration(case):
+def declaration(case, note):
     """The declaration of one case, or a reason it needs more than the input bytes."""
     readers, registry, profiles, _, marks, keys, _ = cbor2.loads(
         bytes.fromhex(case["read_result"])
@@ -50,18 +50,29 @@ def declaration(case):
         "readers": readers,
         "registry_version": registry,
         "profiles": [list(pair) for pair in profiles],
-        "holds_reference_encoder": reference_encoder_held(),
+        "holds_reference_encoder": holds_reference_encoder(note),
         **top,
         "capacity": {"access": access, **limits},
     }
 
 
-def reference_encoder_held():
-    """Whether the reader this harness drives holds the P7 4.4 reference encoder.
+NO_ENCODER_NOTES = (
+    "no reference encoder held",
+    "holds no reference encoder",
+    "reader that does not hold it",
+)
 
-    The C ABI reader holds it on x86-64, where it links the pinned libzstd 1.5.7 and refuses
-    any other version. This is the same machine rule as python/src/gts/v2/_zstd.py.
+
+def holds_reference_encoder(note):
+    """Whether the reader holds the P7 4.4 reference encoder for a case with this note.
+
+    The C ABI reader holds it on x86-64, where it links the pinned libzstd 1.5.7 and
+    refuses any other version; this is the machine rule of python/src/gts/v2/_zstd.py. A
+    case whose vector note states that the reader holds no encoder is declared without
+    it, because the vector then describes that reader.
     """
+    if any(phrase in note.lower() for phrase in NO_ENCODER_NOTES):
+        return False
     return platform.machine().lower() in ("x86_64", "amd64")
 
 
@@ -74,17 +85,18 @@ def work(inputs, out):
     store.mkdir(parents=True, exist_ok=True)
     lines = []
     cases_by_entry = {}
+    notes = {}
     for ident, (job, fields) in sorted(jobs.items()):
         if not selected(job, fields):
             tally["not selected"] += 1
             continue
         entry, _, index = ident.rpartition("#")
         if entry not in cases_by_entry:
-            cases_by_entry[entry] = suite.description(
-                suite.ROOT / entry, files[entry]
-            )["cases"]
+            described = suite.description(suite.ROOT / entry, files[entry])
+            cases_by_entry[entry] = described["cases"]
+            notes[entry] = described.get("note", "")
         try:
-            decl = declaration(cases_by_entry[entry][int(index)])
+            decl = declaration(cases_by_entry[entry][int(index)], notes[entry])
         except ValueError as error:
             tally[str(error)] += 1
             continue
