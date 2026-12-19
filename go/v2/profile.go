@@ -46,7 +46,10 @@ func profileRegistry() []profileSpec {
 	return []profileSpec{
 		{ProfileDist, distChecks, (*resultBuild).checkDistProfile},
 		{ProfileEvidence, 8, (*resultBuild).checkEvidenceProfile},
+		{ProfileStream, streamChecks, (*resultBuild).checkStreamProfile},
+		{ProfileBundle, bundleChecks, (*resultBuild).checkBundleProfile},
 		{ProfileFiles, filesChecks, (*resultBuild).checkFilesProfile},
+		{ProfileContainer, containerChecks, (*resultBuild).checkContainerProfile},
 		{ProfileRollset, rollsetChecks, (*resultBuild).checkRollsetProfile},
 	}
 }

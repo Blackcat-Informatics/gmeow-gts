@@ -43,6 +43,8 @@ type resultBuild struct {
 	strings []*segmentFold
 	// parities holds the judgment of the parity frames of each segment, made on first use.
 	parities map[int]*segmentParity
+	// nestedFailure is the error that ended a nested read of PF-bundle.
+	nestedFailure error
 }
 
 // ReadWhole reads a byte input with the whole-access P7 event sequence. The
@@ -108,6 +110,9 @@ func readWhole(ctx context.Context, data []byte, capacity ReadCapacity, inputs R
 	result := ReadResult{
 		Readers: readers, RegistryVersion: b.registry, Profiles: canonicalProfiles(inputs.Profiles),
 		Capacity: capacity, Marks: inputs.Marks, Inputs: canonicalInputs(inputs), File: b.file(),
+	}
+	if b.nestedFailure != nil {
+		return ReadResult{}, nil, b.nestedFailure
 	}
 	stores := make([]*stringIndexStore, len(b.strings))
 	for i, fold := range b.strings {

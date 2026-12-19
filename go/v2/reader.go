@@ -158,6 +158,8 @@ type ReadInputs struct {
 	TrustedKeys              []Digest
 	HeldKeys                 []HeldKey
 	Sealing                  SealingInput
+	// nested marks the read of a nested file of PF-bundle, which makes no nested read.
+	nested bool
 }
 
 // ReadWith uses the supplied trust, verification and sealing inputs. It charges
