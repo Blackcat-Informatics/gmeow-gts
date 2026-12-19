@@ -1000,7 +1000,7 @@ def _read_frame(
     known: int,
 ) -> tuple[WireFrame, FrameLink]:
     starts = _frame_field_offsets(data, offset)
-    fields = _inspect_frame_link(data, offset, starts)
+    fields = _inspect_frame_link(data, offset, starts, known)
     link = without_witness = check_frame_link(fields, predecessor)
     if (
         link.state == "broken"
@@ -1015,7 +1015,10 @@ def _read_frame(
             and data.startswith(b"\x8b\x02", following.offset)
         ):
             witness = _inspect_frame_link(
-                data, following.offset, _frame_field_offsets(data, following.offset)
+                data,
+                following.offset,
+                _frame_field_offsets(data, following.offset),
+                known,
             )
             link = check_frame_link(fields, predecessor, witness)
 

@@ -21,6 +21,7 @@ from .framing import (
 
 _LAST_FRAME_TYPE = 16
 # The last frame type of registry version 2 (P8 3.1), which this reader implements.
+_KEYS = 17
 _SEALED = 18
 _REGISTRY_2_LAST_FRAME_TYPE = _SEALED
 _REGISTRY_3_LAST_FRAME_TYPE = 25
@@ -217,6 +218,19 @@ def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:
         decoder.uint()
         decoder.uint()
         decoder.uint()
+        return
+    # The keys and sealed content records (P8 4.2, 6.1) are known to a reader of
+    # registry version 2 or later, whatever the segment's version (P1 3.1).
+    if frame_type == _KEYS and known is not None and known >= frame_type:
+        decoder.record(2)
+        decoder.uint()
+        decoder.uint()
+        return
+    if frame_type == _SEALED and known is not None and known >= frame_type:
+        decoder.record(3)
+        decoder.uint()
+        decoder.uint()
+        decoder.bytes(32)
         return
     if frame_type == _STRUCTURAL_INDEX and known is not None and known >= frame_type:
         decoder.record(2)
