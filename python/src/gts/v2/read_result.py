@@ -31,7 +31,12 @@ from .content import (
 from .nested import Bundle, Offered, read_tree
 from .read_encoding import encode_file
 from .signatures import HeldKey, SignatureVerifier
-from .typed_file import FileResult, file_result
+from .typed_file import (
+    FileResult,
+    FirstGenerationResult,
+    file_result,
+    first_generation_result,
+)
 
 # The `readers_claim` enumeration of P2.
 SECOND_ONLY = 1
@@ -161,7 +166,9 @@ def _admit_declaration(
 
 
 def encode_read_result(
-    declaration: ReadDeclaration, capacity: ContentCapacity, file: FileResult
+    declaration: ReadDeclaration,
+    capacity: ContentCapacity,
+    file: FileResult | FirstGenerationResult,
 ) -> list[object]:
     """Encode a caller-supplied file result, admitting its keys under capacity.
 
@@ -180,7 +187,7 @@ def _encode_admitted_result(
     declaration: ReadDeclaration,
     capacity: ContentCapacity,
     verifier: SignatureVerifier,
-    file: FileResult,
+    file: FileResult | FirstGenerationResult,
 ) -> list[object]:
     """Build the record using the canonical key sets of the read that produced it."""
     return [
@@ -268,9 +275,12 @@ def _read(
                 findings=read.findings
                 + tuple(bundle.findings(bundle.outer, bundle.reporting)),
             )
-        result = _encode_admitted_result(
-            declaration, capacity, admitted.verifier, file_result(read, data, capacity)
+        file = (
+            first_generation_result(data)
+            if read.wire.opening.decision == "first_generation"
+            else file_result(read, data, capacity)
         )
+        result = _encode_admitted_result(declaration, capacity, admitted.verifier, file)
         nested = (
             []
             if bundle is None or not deliver
