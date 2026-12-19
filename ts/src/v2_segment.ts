@@ -10,6 +10,7 @@
 //! and payload are read from its raw fields, and it is lost.
 
 import {
+    dispatch,
     CBOR_PAYLOAD_TYPES,
     depthRefusal,
     FramingError,
@@ -226,6 +227,17 @@ export interface WireRead {
     resyncRefusal: ResyncRefusal | undefined;
     /** The input with the accepted repairs written in place, absent when none is accepted (P5 7.1). */
     repairedCopy: Uint8Array | undefined;
+    /** What the first item of an input that no segment opens states (P1 section 2.1). */
+    opening:
+        | {
+              decision:
+                  | "not_this_format"
+                  | "unsupported_generation"
+                  | "first_generation";
+              offset: number;
+              end: number;
+          }
+        | undefined;
 }
 
 function headerOf(opener: SegmentOpener): {
@@ -969,6 +981,7 @@ export function readWireStructure(
         prefixFailure: undefined,
         resyncRefusal: undefined,
         repairedCopy: undefined,
+        opening: undefined,
     };
     const bounded = readerVersion >= 3n;
     const walk = new ItemWalk(
@@ -985,8 +998,31 @@ export function readWireStructure(
         return result;
     }
     let segment: WireSegment;
+    let format: ReturnType<typeof dispatch> | undefined;
+    if (first.failure === undefined) {
+        try {
+            format = dispatch(data.subarray(first.offset, first.end));
+        } catch (error) {
+            if (!(error instanceof FramingError)) throw error;
+            format = { kind: "unknown" };
+        }
+    }
+    if (
+        format !== undefined &&
+        (format.kind === "v1" || format.kind === "unsupported")
+    ) {
+        result.opening = {
+            decision:
+                format.kind === "v1"
+                    ? "first_generation"
+                    : "unsupported_generation",
+            offset: first.offset,
+            end: first.end,
+        };
+        return result;
+    }
     const firstKind =
-        first.failure === undefined
+        first.failure === undefined && format?.kind === "v2"
             ? classify(data, first.offset, false).kind
             : undefined;
     const firstOpener: SegmentOpener | undefined =
@@ -1016,6 +1052,13 @@ export function readWireStructure(
                 };
             }
             if (firstOpener === undefined) {
+                if (first.failure === undefined) {
+                    result.opening = {
+                        decision: "not_this_format",
+                        offset: first.offset,
+                        end: first.end,
+                    };
+                }
                 result.stop =
                     first.failure !== undefined
                         ? {

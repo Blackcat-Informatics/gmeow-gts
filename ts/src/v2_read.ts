@@ -61,6 +61,7 @@ import type {
     FileEnd,
     Finding,
     OpaqueReason,
+    ProfileChecks,
     ReadResult,
     SegmentResult,
 } from "./v2_read_result.js";
@@ -85,6 +86,10 @@ const RECORD_LINE = 0x44 as const;
 /** The input of a read with the access `whole` or `forward`. The credits of `budget` are those of `capacity`. */
 export interface WholeRead {
     readers?: ReadResult["readers"];
+    /** The registry version of the reader, 1 to 3; the registry of this producer when absent (P7 3.6). */
+    registryVersion?: bigint;
+    /** The profile checks that the read declares (P7 1.1), in any order. */
+    profiles?: readonly ProfileChecks[];
     /** The bytes of the file. */
     data: Uint8Array;
     /** The capacity of the read, with the access `whole` or `forward`. */
@@ -230,6 +235,8 @@ function readableSegments(data: Uint8Array, wire: WireRead): WireSegment[] {
 function headerOf(
     segment: WireSegment,
     deferred: string[],
+    registry: bigint,
+    profiles: readonly ProfileChecks[],
 ): { header: Header; identifier: Uint8Array } | undefined {
     const opener = segment.opener;
     if (opener.kind === "unreadable") return undefined;
@@ -239,10 +246,7 @@ function headerOf(
             : { ...opener.value.header, canonical: undefined };
     const identifier =
         opener.kind === "header" ? opener.identifier : opener.value.identifier;
-    if (
-        header.registryVersion < 1n ||
-        header.registryVersion > READER_REGISTRY_VERSION
-    ) {
+    if (header.registryVersion < 1n || header.registryVersion > registry) {
         throw notImplemented(
             `a header of registry version ${header.registryVersion}`,
         );
@@ -257,7 +261,12 @@ function headerOf(
             `hash algorithm ${header.hashAlgorithm} (P1 "The header")`,
         );
     }
-    if (header.profile !== undefined) {
+    if (
+        header.profile !== undefined &&
+        profiles.some(
+            (entry) => entry.profile === header.profile && entry.checks > 0n,
+        )
+    ) {
         deferred.push("a declared profile (P7 R21)");
     }
     if (opener.kind === "header" && header.canonical !== undefined) {
@@ -541,17 +550,10 @@ function labellingRefusedFindings(
 }
 
 /** The commit report of the segment, judged: every commit must be valid (P5, "The checks of a commit"). */
-function judgedCommits(segment: WireSegment, deferred: string[]): CommitReport {
+function judgedCommits(segment: WireSegment): CommitReport {
     const report = segment.commits;
     if (report === undefined || !("checks" in report)) {
         throw notImplemented("a commit claim that cannot be read (P5)");
-    }
-    for (const check of report.checks) {
-        if (!check.valid) deferred.push("a commit that is not valid (P5)");
-    }
-    const commitFrames = segment.frames.filter((f) => f.frameType === COMMIT);
-    if (commitFrames.length !== report.checks.length) {
-        deferred.push("a commit without a check (P5)");
     }
     return report;
 }
@@ -562,37 +564,65 @@ function judgedCommits(segment: WireSegment, deferred: string[]): CommitReport {
  * for each of `head` and `ordinal` that the previous segment contradicts, `head` first.
  */
 function lineageFindings(
-    header: Header,
-    previous: { header: Header; head: Uint8Array | undefined } | undefined,
+    segment: WireSegment,
+    previous: WireSegment | undefined,
 ): StepFinding[] {
     const finding = (
         code: "lineage_begins" | "lineage_mismatch",
         reason: "head" | "ordinal" | undefined,
     ): StepFinding => found(code, { reason, step: 3 });
+    const opener = segment.opener;
+    if (opener.kind === "unreadable") return [];
+    const header =
+        opener.kind === "header" ? opener.header : opener.value.header;
+    const identifier =
+        opener.kind === "header" ? opener.identifier : opener.value.identifier;
     const { lineage } = header;
-    if (previous === undefined) {
-        return lineage === undefined
+    if (lineage === undefined) {
+        return previous === undefined
             ? []
-            : [finding("lineage_mismatch", "ordinal")];
+            : [finding("lineage_begins", undefined)];
     }
-    if (lineage === undefined) return [finding("lineage_begins", undefined)];
+    if (identifier === undefined) return [];
+    if (previous === undefined) return [finding("lineage_mismatch", "ordinal")];
+    const prior = previous.opener;
+    if (prior.kind === "unreadable" || previous.head === undefined) return [];
     const findings: StepFinding[] = [];
-    if (
-        previous.head !== undefined &&
-        !sameBytes(lineage.previousHead, previous.head)
-    ) {
+    if (!sameBytes(lineage.previousHead, previous.head)) {
         findings.push(finding("lineage_mismatch", "head"));
     }
-    const before = previous.header.lineage;
+    const before = (prior.kind === "header" ? prior.header : prior.value.header)
+        .lineage;
     if (before !== undefined && lineage.ordinal !== before.ordinal + 1n) {
         findings.push(finding("lineage_mismatch", "ordinal"));
     }
     return findings;
 }
 
+/** The declared profiles in ascending order of profile, the first of two entries for one profile standing (P7-2). */
+function canonicalProfiles(
+    profiles: readonly ProfileChecks[],
+): ProfileChecks[] {
+    const sorted = profiles
+        .map((entry, index) => ({ entry, index }))
+        .sort((a, b) =>
+            a.entry.profile === b.entry.profile
+                ? a.index - b.index
+                : a.entry.profile < b.entry.profile
+                  ? -1
+                  : 1,
+        )
+        .map(({ entry }) => entry);
+    return sorted.filter(
+        (entry, index) =>
+            index === 0 || sorted[index - 1].profile !== entry.profile,
+    );
+}
+
 /** The `read_result` of the file from the results of its segments, once every debit is made. */
 function resultOf(
     read: WholeRead,
+    registry: bigint,
     trustedKeys: readonly Uint8Array[],
     heldKeys: readonly HeldKey[],
     segments: readonly SegmentResult[],
@@ -603,8 +633,8 @@ function resultOf(
 ): ReadResult {
     return {
         readers: read.readers ?? "second_only",
-        registryVersion: READER_REGISTRY_VERSION,
-        profiles: [],
+        registryVersion: registry,
+        profiles: canonicalProfiles(read.profiles ?? []),
         capacity: { ...read.capacity },
         marks: undefined,
         inputs: {
@@ -765,12 +795,84 @@ function unionDeclarations(
 }
 
 /**
+ * The result of an input that no segment opens (P7 1.2 and 3.1): an empty input, an input whose first
+ * item is not of this format or of a generation this reader does not read, or whose first item is torn
+ * or cannot be delimited. The findings stand in the list of the file.
+ */
+function noSegmentOutcome(
+    read: WholeRead,
+    registry: bigint,
+    schedule: Extract<
+        ReturnType<typeof scheduleKeyInput>,
+        { tag: "validated" }
+    >,
+    wire: WireRead,
+    forward: boolean,
+): WholeOutcome {
+    const { data, budget } = read;
+    const stop = wire.stop;
+    const opening = wire.opening;
+    if (
+        (stop !== undefined &&
+            stop.kind !== "framing" &&
+            stop.kind !== "lost_item") ||
+        opening?.decision === "first_generation" ||
+        wire.resyncRefusal !== undefined
+    ) {
+        throw notImplemented(
+            `an input that no segment opens (${stop?.kind ?? opening?.decision ?? "the item limit"}, P7 3.1)`,
+        );
+    }
+    const findings: StepFinding[] = [];
+    if (data.length === 0) {
+        findings.push(found("empty_input"));
+    } else if (read.capacity.itemsPerRead === 0n) {
+        throw notImplemented("an item limit of zero (P7 3.1)");
+    }
+    if (opening !== undefined) {
+        findings.push(
+            found(
+                opening.decision as
+                    "not_this_format" | "unsupported_generation",
+                {
+                    offset: BigInt(opening.offset),
+                    length: BigInt(opening.end - opening.offset),
+                },
+            ),
+        );
+    }
+    findings.push(...framingFindings(wire, data.length));
+    const torn = stop?.kind === "framing" ? stop.reason : undefined;
+    const result = resultOf(
+        read,
+        registry,
+        schedule.trustedKeys,
+        schedule.heldKeys.map((held) => held.key),
+        [],
+        sortFindings(findings),
+        torn === "torn_tail"
+            ? "torn"
+            : torn === undefined
+              ? "no_commit"
+              : "undelimitable",
+        torn === "torn_tail" ? 1n : 0n,
+        undefined,
+    );
+    budget.boundary();
+    return {
+        tag: "read_result",
+        result: forward ? forwardFields(result) : result,
+    };
+}
+
+/**
  * One read after the checks of the access and the budget: the debits, then the result. The forward
  * read (`forward`) runs no labelling (R15, R18, P7 3.7), so it makes no labelling debit and forms no
  * digest; every other step is that of the whole read.
  */
 function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     const { data, capacity, input, budget } = read;
+    const registry = read.registryVersion ?? READER_REGISTRY_VERSION;
     // Tag 9 (P7 2.2): the key inputs are debited before the first byte of the file is read.
     const schedule = scheduleKeyInput(input, budget);
     if (schedule.tag === "sealing_input_refused") {
@@ -783,16 +885,16 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
 
     // The wire phase R1 to R10 of the one segment (no debit).
     budget.boundary();
-    const wire = readWireStructure(
-        data,
-        capacity,
-        READER_REGISTRY_VERSION,
-        schedule.verifier,
-    );
+    const wire = readWireStructure(data, capacity, registry, schedule.verifier);
     budget.boundary();
+    if (wire.segments.length === 0) {
+        return noSegmentOutcome(read, registry, schedule, wire, forward);
+    }
     const segments = readableSegments(data, wire);
     const deferred: string[] = [];
-    const headers = segments.map((segment) => headerOf(segment, deferred));
+    const headers = segments.map((segment) =>
+        headerOf(segment, deferred, registry, read.profiles ?? []),
+    );
     const readable = headers.map((header) => header !== undefined);
     // The blob declarations are refused here when they cannot be formed, before the first labelling debit.
     const openings = segments.map((segment, ordinal) =>
@@ -842,13 +944,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
           );
 
     // R20: the signature verifications in file order, debited under tag 5.
-    verifyWireSignatures(
-        wire,
-        data,
-        capacity,
-        READER_REGISTRY_VERSION,
-        schedule.verifier,
-    );
+    verifyWireSignatures(wire, data, capacity, registry, schedule.verifier);
 
     const count = new PastCount(
         capacity.decodedBytesPerRead,
@@ -858,7 +954,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     const results = segments.map((segment, ordinal) => {
         const header = headers[ordinal];
         const commits =
-            header === undefined ? undefined : judgedCommits(segment, deferred);
+            header === undefined ? undefined : judgedCommits(segment);
         for (const frame of header === undefined ? [] : segment.frames) {
             for (const signature of frame.signatures) {
                 if (
@@ -892,7 +988,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             data,
             segment,
             ordinal,
-            readerRegistry: READER_REGISTRY_VERSION,
+            readerRegistry: registry,
             count,
             commits,
             contentDigest:
@@ -900,19 +996,15 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     ? undefined
                     : labelling?.own[ordinal]?.digest,
             placed,
-            lineage:
-                header === undefined
-                    ? []
-                    : lineageFindings(
-                          header.header,
-                          ordinal === 0 || headers[ordinal - 1] === undefined
-                              ? undefined
-                              : {
-                                    header: headers[ordinal - 1]!.header,
-                                    head: segments[ordinal - 1].head,
-                                },
-                      ),
-            profileChecked: false,
+            lineage: lineageFindings(
+                segment,
+                ordinal === 0 ? undefined : segments[ordinal - 1],
+            ),
+            profileChecked: (read.profiles ?? []).some(
+                (entry) =>
+                    entry.checks > 0n &&
+                    entry.profile === header?.header.profile,
+            ),
             opaque,
             canonical: {
                 claimed: false,
@@ -938,7 +1030,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     const end = endOf(
         wire,
         lastSegment,
-        READER_REGISTRY_VERSION,
+        registry,
         lastValid,
         lastFrame?.signatures.some((signature) => signature.authenticated) ??
             false,
@@ -949,6 +1041,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     ]);
     const result = resultOf(
         read,
+        registry,
         schedule.trustedKeys,
         schedule.heldKeys.map((held) => held.key),
         results,
