@@ -133,7 +133,7 @@ GtsV2BundleChecks >> below: key holds: aBlock [
 
 { #category : #tree }
 GtsV2BundleChecks >> readTree [
-	"Make the nested reads breadth first (PF-bundle section 4): by ascending depth, within a depth by ascending E(name) of the blob name, each distinct blob once, under the allowance that the outer read and all its nested reads share. Each node of the tree maps E(name) to { depth. name. read or nil }, a read being { fails the condition of check 4. capacity-limited. E(name) of each nested file }."
+	"Make the nested reads breadth first (PF-bundle section 4): by ascending depth, within a depth by ascending E(name) of the blob name, each distinct blob once, under the allowance that the outer read and all its nested reads share. Each node of the tree maps E(name) to { depth. name. read or nil }, a read being { fails the condition of check 4. capacity-limited. E(name) of each nested file. read_result or nil }."
 	| allowance level |
 	tree := Dictionary new.
 	allowance := self class sharedFields collect: [ :field | reader capacity at: field ].
@@ -151,7 +151,24 @@ GtsV2BundleChecks >> readTree [
 				tree at: key put: { depth. pair first.
 					pair second ifNotNil: [ :term | self read: term depth: depth allowance: allowance into: following ] } ] ].
 		level := following ].
-	level keysAndValuesDo: [ :key :pair | tree at: key ifAbsentPut: [ { self class depth + 1. pair first. nil } ] ]
+	level keysAndValuesDo: [ :key :pair | tree at: key ifAbsentPut: [ { self class depth + 1. pair first. nil } ] ].
+	reader nestedResults: self nestedRecords
+]
+
+{ #category : #tree }
+GtsV2BundleChecks >> nestedRecords [
+	"The nested_results of the finished tree: { name. depth. read_result } of each nested file that was read, by ascending depth and, within a depth, by ascending E(name) (PF-bundle-12). The result of a nested file of the first generation is nil."
+	| keys |
+	keys := (tree keys select: [ :key | (tree at: key) third notNil ]) asSortedCollection: [ :left :right |
+		| depthLeft depthRight |
+		depthLeft := (tree at: left) first.
+		depthRight := (tree at: right) first.
+		depthLeft = depthRight
+			ifTrue: [ (GtsCose compareBytes: left with: right) <= 0 ]
+			ifFalse: [ depthLeft < depthRight ] ].
+	^ keys asArray collect: [ :key | | node |
+		node := tree at: key.
+		{ node second. node first. node third fourth } ]
 ]
 
 { #category : #tree }
@@ -192,7 +209,7 @@ GtsV2BundleChecks >> read: term depth: depth allowance: allowance into: followin
 	children := #().
 	(notAFile not and: [ child foldOfFile notNil and: [ self declaresBundle: child wireReport ] ]) ifTrue: [
 		children := self enqueue: (self class termsOf: child foldOfFile) into: following ].
-	^ { notAFile. limited. children }
+	^ { notAFile. limited. children. result }
 ]
 
 { #category : #tree }

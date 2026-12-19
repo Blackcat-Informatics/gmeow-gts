@@ -65,6 +65,12 @@ GtsV2WireFindings >> initializeOn: bytes budget: budget held: held trusted: trus
 	^ self
 ]
 
+{ #category : #accessing }
+GtsV2WireFindings >> formedTotal [
+	"The bytes of front-coded text the read formed and counted against formed_bytes_per_read."
+	^ termBudget formedTotal
+]
+
 { #category : #private }
 GtsV2WireFindings >> orderedOffers: entries length: lengthBlock copy: copyBlock [
 	"Take a caller list entry by entry, debiting each scan before the entry is inspected, then its ordering: R(m) times the sum of the scan charges (P7 2.2, tag 9)."

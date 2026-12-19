@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2ContentRead,
 	#superclass : #Object,
-	#instVars : [ 'canonicalFeed', 'sealingKeys', 'bytes', 'capacity', 'readers', 'registryVersion', 'profiles', 'marks', 'trusted', 'held', 'work', 'labelling', 'holdsReferenceEncoder', 'report', 'built', 'wire', 'payload', 'nested' ],
+	#instVars : [ 'canonicalFeed', 'sealingKeys', 'bytes', 'capacity', 'readers', 'registryVersion', 'profiles', 'marks', 'trusted', 'held', 'work', 'labelling', 'holdsReferenceEncoder', 'report', 'built', 'wire', 'payload', 'nested', 'nestedResults' ],
 	#category : #'Gts-Core'
 }
 
@@ -147,6 +147,20 @@ GtsV2ContentRead >> nestedReadOf: aByteArray capacity: aReadCapacity [
 ]
 
 { #category : #'nested reads' }
+GtsV2ContentRead >> nestedResults [
+	"The nested_results of the last result: { name. depth. read_result } of each nested file that the read made, by ascending depth and, within a depth, by ascending E(name) (PF-bundle-12), as nested arrays. It is empty when the read made no nested read. Signals GtsV2EnvelopeError when a nested file is of the first generation."
+	nestedResults ifNil: [ ^ #() ].
+	nestedResults do: [ :record |
+		record third ifNil: [ GtsV2EnvelopeError signal: 'a nested file of the first generation has no nested read result' ] ].
+	^ nestedResults
+]
+
+{ #category : #'nested reads' }
+GtsV2ContentRead >> nestedResults: records [
+	nestedResults := records
+]
+
+{ #category : #'nested reads' }
 GtsV2ContentRead >> beNested [
 	nested := true
 ]
@@ -159,7 +173,10 @@ GtsV2ContentRead >> setSealingKeys: keys [
 { #category : #'nested reads' }
 GtsV2ContentRead >> usage [
 	"What the last result consumed of the five per-read values that the reads of a PF-bundle traversal share: { items_per_read. decoded_bytes_per_read. rebuilt_bytes_per_read. formed_bytes_per_read. labelled_bytes_per_read }. The two work credits are shared through the work budget itself. A first-generation file runs no labelling and weighs nothing."
-	^ { wire delimitedItems. payload decodedTotal. report blobFold rebuiltTotal. payload formedTotal. (labelling ifNil: [ 0 ] ifNotNil: [ :source | source usedWeight ]) }
+	| spent |
+	"The wire pass charges its own copy of the payload budget, so the totals come from the budget that a pass over the events leaves."
+	spent := wire payloadBudgetAfterEventsDo: [ :event | ] decodedWhen: [ :event | false ].
+	^ { wire delimitedItems. spent decodedTotal. report blobFold rebuiltTotal. report formedTotal. (labelling ifNil: [ 0 ] ifNotNil: [ :source | source usedWeight ]) }
 ]
 
 { #category : #'nested reads' }
