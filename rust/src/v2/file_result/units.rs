@@ -11,11 +11,12 @@ use std::collections::{HashMap, HashSet};
 use super::{ResultError, WireFrame, WireSegment, Writer};
 use crate::v2::{
     attachments::{
-        decode_attachment, decode_pack, unit_digest, Attachment, Reference, BLOB, PACK, RECIPE,
-        UNIT_CONTEXT, VALUE,
+        decode_attachment, decode_pack, named_units, unit_digest, Attachment, Reference, BLOB,
+        CHUNK, PACK, UNIT_CONTEXT, VALUE,
     },
     rdf::valid_utf8,
     reader::{LinkState, PayloadState},
+    sealing::{InnerDetail, InnerFrame, SealedOutcome},
     HeaderError,
 };
 
@@ -132,6 +133,8 @@ pub(super) struct Units {
     referenced: Option<HashSet<[u8; 32]>>,
     /// The pairs that a verified declaration of the segment provides, for its own fold.
     own: HashSet<Reference>,
+    /// The unit digests that only the opened sealed packs of the segment hold (P8 8.2).
+    sealed_only: Option<HashSet<[u8; 32]>>,
 }
 
 impl Units {
@@ -175,38 +178,82 @@ impl Units {
     }
 
     fn referenced(&mut self, segment: &WireSegment<'_>) -> &HashSet<[u8; 32]> {
-        self.referenced.get_or_insert_with(|| {
-            let mut digests = HashSet::new();
-            for frame in &segment.frames {
-                let (Ok(envelope), PayloadState::Verified(bytes)) =
-                    (&frame.envelope, &frame.payload.state)
-                else {
-                    continue;
-                };
-                if frame.link.state == LinkState::Broken
-                    || frame.transparent
-                    || frame.payload.typed_failure.is_some()
-                {
-                    continue;
-                }
-                let members = match envelope.frame_type {
-                    BLOB | RECIPE | VALUE => {
-                        decode_attachment(envelope.frame_type, envelope.content, bytes)
-                            .map(|member| vec![member])
-                    }
-                    PACK => decode_pack(envelope.content, bytes),
-                    _ => continue,
-                };
-                for member in members.into_iter().flatten() {
-                    if member.kind == BLOB {
-                        digests.insert(member.reference.digest);
-                    }
-                    digests.extend(member.entries.iter().map(|entry| entry.digest));
-                }
-            }
-            digests
-        })
+        self.referenced
+            .get_or_insert_with(|| named_units(&segment.frames))
     }
+
+    /// Take in the verified `chunk` and `blob` members of the sealed pack that an opened sealed
+    /// frame at `position` holds, exactly as the members of a clear pack (P8-40). The opening has
+    /// already given their `damaged_frame` and `unreferenced_unit` findings.
+    pub(super) fn sealed(&mut self, position: usize, members: &[Attachment<'_>]) {
+        for unit in members.iter().filter(|member| member.kind <= BLOB) {
+            if unit_digest(unit.bytes) == unit.reference.digest {
+                self.verified
+                    .entry(unit.reference.digest)
+                    .or_insert((position, unit.offset..unit.offset + unit.bytes.len()));
+            }
+        }
+    }
+
+    /// Whether an entry of `declaration` names a unit that only the opened sealed packs of the
+    /// segment hold (P8-42): no clear `chunk` or `blob` frame and no member of a clear pack holds
+    /// it.
+    pub(super) fn names_sealed_only(
+        &mut self,
+        segment: &WireSegment<'_>,
+        declaration: &Attachment<'_>,
+    ) -> bool {
+        let sealed_only = self
+            .sealed_only
+            .get_or_insert_with(|| sealed_only(&segment.frames));
+        declaration
+            .entries
+            .iter()
+            .any(|entry| sealed_only.contains(&entry.digest))
+    }
+}
+
+/// The unit digests that the members of the opened sealed packs of a segment hold and that no clear
+/// `chunk` or `blob` frame and no member of a clear pack holds (P8 8.2).
+fn sealed_only(frames: &[WireFrame<'_>]) -> HashSet<[u8; 32]> {
+    let mut clear = HashSet::new();
+    let mut sealed = HashSet::new();
+    for frame in frames {
+        if let Some(SealedOutcome::Opened(InnerFrame {
+            detail: InnerDetail::Pack(pack),
+            unfolded: None,
+            ..
+        })) = &frame.sealed
+        {
+            sealed.extend(pack.units.iter().map(|unit| unit.digest));
+            continue;
+        }
+        let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
+        else {
+            continue;
+        };
+        if frame.link.state == LinkState::Broken
+            || frame.transparent
+            || frame.payload.typed_failure.is_some()
+        {
+            continue;
+        }
+        let members = match envelope.frame_type {
+            CHUNK | BLOB => decode_attachment(envelope.frame_type, envelope.content, bytes)
+                .map(|member| vec![member]),
+            PACK => decode_pack(envelope.content, bytes),
+            _ => continue,
+        };
+        clear.extend(
+            members
+                .into_iter()
+                .flatten()
+                .filter(|member| member.kind <= BLOB)
+                .map(|member| member.reference.digest),
+        );
+    }
+    sealed.retain(|digest| !clear.contains(digest));
+    sealed
 }
 
 /// The findings of a unit at UNITS AND VALUES.
@@ -315,8 +362,10 @@ pub(super) fn unit_bytes<'s>(
         .binary_search_by_key(position, |frame| frame.position)
         .ok()
         .and_then(|index| segment.frames.get(index))?;
-    match &frame.payload.state {
-        PayloadState::Verified(bytes) => bytes.get(range.clone()),
+    // A member of an opened sealed pack is read from the decoded inner payload (P8-40).
+    match (&frame.sealed, &frame.payload.state) {
+        (Some(SealedOutcome::Opened(inner)), _) => inner.payload.get(range.clone()),
+        (None, PayloadState::Verified(bytes)) => bytes.get(range.clone()),
         _ => None,
     }
 }

@@ -20,7 +20,7 @@ use crate::v2::{
     rdf::{decode_terms, reserved_ids, LiteralShape, TermsFault, WireTerm},
     read_result,
     reader::{LinkState, PayloadDamage, PayloadRefusal, PayloadState},
-    sealing::malformed_code,
+    sealing::{malformed_code, SealedOutcome},
     signature::SignatureReason,
     sparse::{decode_bindings, decode_rows, decode_suppression, Dictionary},
     HeaderError, MalformedReason,
@@ -36,6 +36,8 @@ const OPAQUE_TERM: u64 = 25;
 const BINDINGS: u64 = 6;
 /// The code of the finding `conflicting_declaration` (P2, section 6.1).
 const CONFLICTING_DECLARATION: u64 = 45;
+/// The code of the finding `seal_scope_violated` (P8 3.4).
+const SEAL_SCOPE_VIOLATED: u64 = 53;
 
 #[derive(Default)]
 pub(super) struct Context {
@@ -813,22 +815,7 @@ impl Context {
         records: &mut Records,
     ) -> Result<(), ResultError> {
         let found = self.units.unit(segment, frame.position, unit);
-        if unit.kind == BLOB {
-            let digest = unit.reference.digest;
-            self.totals.blobs.entry(digest).or_default().verified |= !found.damaged;
-            if !found.damaged {
-                let location = (frame.position, unit.offset..unit.offset + unit.bytes.len());
-                self.totals
-                    .kept
-                    .entry(digest)
-                    .or_insert_with(|| vec![(self.totals.ordinal, location)]);
-            }
-            self.totals
-                .declared
-                .entry((self.totals.ordinal, frame.position, digest))
-                .or_default()
-                .verified |= !found.damaged;
-        }
+        self.blob_unit(frame.position, unit, found.damaged);
         // The `damaged_frame` of a `blob` frame is reported where the frame is judged.
         if found.damaged && (unit.kind != BLOB || frame.frame_type == Some(PACK)) {
             records.item(
@@ -846,6 +833,49 @@ impl Context {
             records
                 .findings
                 .push((UNITS_STEP, positioned_finding(&finding, item)?));
+        }
+        Ok(())
+    }
+
+    /// Note the unit of a `blob` frame or member at `position` among the blobs of the read: a
+    /// verified one is kept at its location (P4 6.1).
+    fn blob_unit(&mut self, position: usize, unit: &Attachment<'_>, damaged: bool) {
+        if unit.kind != BLOB {
+            return;
+        }
+        let digest = unit.reference.digest;
+        self.totals.blobs.entry(digest).or_default().verified |= !damaged;
+        if !damaged {
+            let location = (position, unit.offset..unit.offset + unit.bytes.len());
+            self.totals
+                .kept
+                .entry(digest)
+                .or_insert_with(|| vec![(self.totals.ordinal, location)]);
+        }
+        self.totals
+            .declared
+            .entry((self.totals.ordinal, position, digest))
+            .or_default()
+            .verified |= !damaged;
+    }
+
+    /// Take the `chunk` and `blob` members of the opened sealed pack `frame` into the unit index of
+    /// the segment at the position of the sealed frame, exactly as the members of a clear pack
+    /// (P8-40). Their `damaged_frame` and `unreferenced_unit` findings are the opening's.
+    pub(super) fn sealed_pack(&mut self, frame: &WireFrame<'_>) -> Result<(), ResultError> {
+        let Some(SealedOutcome::Opened(inner)) = &frame.sealed else {
+            return Err(ResultError::Unsupported("a sealed pack that is not opened"));
+        };
+        let members = decode_pack(&inner.content, &inner.payload).map_err(|_error| {
+            ResultError::Unsupported("a sealed pack whose members do not decode")
+        })?;
+        self.units.sealed(frame.position, &members);
+        for unit in &members {
+            self.blob_unit(
+                frame.position,
+                unit,
+                unit_digest(unit.bytes) != unit.reference.digest,
+            );
         }
         Ok(())
     }
@@ -880,6 +910,17 @@ impl Context {
         };
         for unit in members.iter().filter(|member| member.kind <= BLOB) {
             self.take_unit(segment, frame, item, unit, records)?;
+        }
+        // A clear declaration that names a unit that only sealed packs hold discloses its digest:
+        // `seal_scope_violated` once at the frame, and the fold is unchanged (P8-42).
+        if members
+            .iter()
+            .any(|member| member.kind > BLOB && self.units.names_sealed_only(segment, member))
+        {
+            let finding = SealedFinding::at_position(frame.position, SEAL_SCOPE_VIOLATED);
+            records
+                .findings
+                .push((UNITS_STEP, positioned_finding(&finding, item)?));
         }
         for (at, declaration) in members.iter().enumerate() {
             if declaration.kind <= BLOB {

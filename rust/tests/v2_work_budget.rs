@@ -136,6 +136,15 @@ fn capacity(case: &Value, access: ReadAccess) -> ReadCapacity {
     }
 }
 
+/// Whether the reader of a case holds the reference encoder of P7 4.4: as the case's `read`
+/// declares it, and otherwise as this build links it, libzstd 1.5.7 on x86-64 (the rule of the
+/// conformance work list).
+fn holds_reference_encoder(case: &Value) -> bool {
+    case["read"]["holds_reference_encoder"]
+        .as_bool()
+        .unwrap_or(cfg!(target_arch = "x86_64"))
+}
+
 /// The implementation claim that a case records: the `readers` and `registry_version` fields and
 /// the profiles of its `read_result`, which a comparison keeps equal (P7-10).
 fn recorded_claim(recorded: &[u8]) -> Claim {
@@ -315,7 +324,10 @@ fn read_case(
     let result = match case["read_result"].as_str() {
         Some(recorded) => encode_read_result(
             &read,
-            &recorded_claim(&bytes(recorded)),
+            &Claim {
+                holds_reference_encoder: holds_reference_encoder(case),
+                ..recorded_claim(&bytes(recorded))
+            },
             &ResultCapacity {
                 read: capacity(case, access),
                 cryptographic_units,
@@ -535,53 +547,15 @@ fn check_vectors(names: &[String], known: Known<'_>) {
 }
 
 /// The cases of each check that the check does not compare, by `<vector>#<label>`, grouped by the
-/// wording of the outcome (see [`Known::outcomes`]).
-///
-/// `P7/left-out-sealed` is read at the registry version of its recorded claim (1) and differs from the
-/// recording in the integrity and findings of its segment: the reader decides its sealed frame as
-/// not opened because malformed (a malformed-value finding, integrity damaged) where the recording
-/// decides a sealed frame it cannot open, integrity intact. That is a disagreement of the engine
-/// with the recording, not of the harness.
-const LABELLING_OUTCOMES: &[(&str, &[&str])] = &[
-    (
-        "the read result of a fold that is not formed is not decided yet",
-        &[
-            "P3/labelling-held-fold#",
-            "P3/labelling-size-at-capacity#",
-            "P3/labelling-size-family#at-capacity",
-            "P3/labelling-size-family#refused",
-            "P3/labelling-weight-records#",
-            "P3/lowering-doubling#",
-            "P3/lowering-doubling-leaf#",
-        ],
-    ),
-    (
-        "the computed result is not the recorded result",
-        &["P3/lowering-literal-source#"],
-    ),
-    (
-        "the read result of a header that claims the canonical form is not decided yet",
-        &["P7/read__labelling__size#"],
-    ),
-];
-
+/// wording of the outcome (see [`Known::outcomes`]). Each wording names a feature that the encoder
+/// does not hold: a sealed pack with a `recipe` or `value` member (P8-63), the result of the
+/// first-generation reader that a `first_and_second` reader embeds (P9-3), and the canonical
+/// `bindings` frames of a suppression entry or an unresolved binding term (P3 11.3, P7 4.3).
 const SEALED_OUTCOMES: &[(&str, &[&str])] = &[
     ("the case records no result", &["P8/p8-input-precedence#"]),
     (
-        "the read result of a fold that is not formed is not decided yet",
-        &[
-            "P8/p8-private-dictionary#first-held-keyless",
-            "P8/p8-private-dictionary#first-keyless",
-            "P8/p8-seal-scope#",
-        ],
-    ),
-    (
         "the read result of a sealed pack with a recipe or a value member is not decided yet",
         &["P8/p8-sealed-pack#", "P8/p8-sealed-pack-charge#"],
-    ),
-    (
-        "the read result of a lineage in the first segment is not decided yet",
-        &["P8/p8-wrap-tamper#"],
     ),
 ];
 
@@ -591,22 +565,15 @@ const P7_SEALED_OUTCOMES: &[(&str, &[&str])] = &[
         &["P7/idx-sealed#", "P7/idx-sealed#version-1-reader"],
     ),
     (
-        "the computed result is not the recorded result",
-        &["P7/left-out-sealed#"],
-    ),
-    (
         "the read result of a sealed pack with a recipe or a value member is not decided yet",
         &["P7/read__capacity__rebuilt-sealed#"],
-    ),
-    (
-        "the read result of a fold that is not formed is not decided yet",
-        &["P7/read__capacity__total-sealed-at-capacity#"],
     ),
 ];
 
 const P9_READ_OUTCOMES: &[(&str, &[&str])] = &[
     (
-        "the read result of a header that claims the canonical form is not decided yet",
+        "the read result of a suppression entry or an unresolved binding term in the canonical \
+         check is not decided yet",
         &[
             "P9/convert__storage-two-converters#encoder.holder",
             "P9/convert__storage-two-converters#encoder.no-holder",
@@ -615,18 +582,8 @@ const P9_READ_OUTCOMES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "the read result of a file of another generation is not decided yet",
-        &[
-            "P9/reader__first-and-second#",
-            "P9/reader__mixed#",
-            "P9/reader__second-only#",
-            "P9/reader__version-two-map#first_and_second",
-            "P9/reader__version-two-map#second_only",
-        ],
-    ),
-    (
-        "the read result of an item that is not a frame is not decided yet",
-        &["P9/reader__header-late#"],
+        "the read result of the result of the first-generation reader is not decided yet",
+        &["P9/reader__first-and-second#", "P9/reader__mixed#"],
     ),
 ];
 
@@ -728,20 +685,13 @@ fn every_structural_index_vector_reads_at_its_recorded_version() {
 
 /// INVARIANT: every labelling vector of P3 (its guaranteed, limit, size, weight and lowering
 /// cases) and of P7 stops with the recorded labelling stop or gives the recorded `read_result` byte
-/// for byte, except the cases that the encoder does not judge and the one case whose labelled set
-/// lacks a VALUES record, each named above (P3 6.4, P7 1.1 and 2.2, L1 8.6).
+/// for byte (P3 6.4, P7 1.1 and 2.2, L1 8.6).
 #[test]
 fn every_labelling_vector_stops_or_reads_as_recorded() {
     let mut names = vector_names("P3", "labelling-");
     names.extend(vector_names("P3", "lowering-"));
     names.extend(vector_names("P7", "read__labelling__"));
-    check_vectors(
-        &names,
-        Known {
-            outcomes: LABELLING_OUTCOMES,
-            ..Known::default()
-        },
-    );
+    check_vectors(&names, Known::default());
 }
 
 /// The P8 vectors that read a file with sealed frames, by the start of their names: the key wrap, the

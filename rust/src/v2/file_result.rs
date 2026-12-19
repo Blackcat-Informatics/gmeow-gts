@@ -18,15 +18,17 @@ mod order;
 mod profiles;
 mod units;
 
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 use super::{
     attachments::{BLOB, CHUNK, EXTERNAL, PACK, RECIPE, VALUE},
     fold::{FoldOutcome, FoldRefusal},
     frame::{
-        is_closing_index, last_frame_type, FrameError, Storage, INDEX, PARITY, STRUCTURAL_INDEX,
+        is_closing_index, last_frame_type, Frame, FrameError, Storage, INDEX, PARITY,
+        STRUCTURAL_INDEX,
     },
     index::IndexOutcome,
+    payload::PayloadCheck,
     rdf::{ProjectionError, RecordFindings},
     read_result::head,
     reader::{
@@ -497,6 +499,42 @@ impl FoldState {
         }
         Ok(())
     }
+}
+
+/// The inner frame of an opened sealed frame as the clear frame of its inner type at the position,
+/// link and stored check of the sealed frame, with the inner content record and the verified inner
+/// payload (P8 6.7). `None` for any other frame, for a sealed member index and for an inner frame
+/// that a rule of step 10 leaves unfolded. The typed grammar of the inner payload is judged by the
+/// decoding of its type.
+fn inner_view<'f>(frame: &'f WireFrame<'_>) -> Option<WireFrame<'f>> {
+    let (Some(SealedOutcome::Opened(inner)), Ok(envelope)) = (&frame.sealed, &frame.envelope)
+    else {
+        return None;
+    };
+    let kind = inner.frame_type.filter(|_| inner.unfolded.is_none())?;
+    Some(WireFrame {
+        position: frame.position,
+        frame_type: Some(kind),
+        transparent: frame.transparent,
+        envelope: Ok(Frame {
+            frame_type: kind,
+            content: &inner.content,
+            ..envelope.clone()
+        }),
+        malformed_content: None,
+        link: frame.link,
+        payload: PayloadCheck {
+            stored_matches: frame.payload.stored_matches,
+            state: PayloadState::Verified(Cow::Borrowed(&inner.payload)),
+            typed_failure: None,
+        },
+        judgement: None,
+        unknown_type_stops_fold: false,
+        flags: frame.flags,
+        detached: frame.detached,
+        signatures: Vec::new(),
+        sealed: None,
+    })
 }
 
 /// The fold state of an opened sealed frame, whose inner frame the fold reads as a clear frame of
@@ -1076,6 +1114,54 @@ fn judged_payload(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultErr
     })
 }
 
+/// The fold state of a frame of a whole read that the fold reaches, with the judgement of its
+/// content, its units and declarations and its records (P7 1.3, FOLD; P7 `R14` to `R17`).
+fn whole_content(
+    segment: &WireSegment<'_>,
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    place: Place<'_>,
+    context: &mut forward::Context,
+    records: &mut forward::Records,
+) -> Result<FoldState, ResultError> {
+    records.parity(segment, frame, true)?;
+    let mut fold = if frame.unknown_type_stops_fold {
+        context.stop(frame, records)?
+    } else {
+        whole_frame(segment, frame, item, place, &mut records.findings, context)?
+    };
+    // An opened sealed frame is judged as the clear frame of its inner type at its
+    // position (P8 6.7): the terms and rows of its inner frame enter the dictionary and
+    // the rows of the segment, and the members of its sealed pack the unit index (P8-40).
+    let inner = inner_view(frame);
+    let view = inner.as_ref().unwrap_or(frame);
+    if let (Some(kind @ 1..=5), FoldState::Folded) = (view.frame_type, &fold) {
+        fold = context.content(kind, view, item, records)?;
+    }
+    if let (Some(SEALED), Some(PACK), FoldState::Folded) =
+        (frame.frame_type, view.frame_type, &fold)
+    {
+        context.sealed_pack(frame)?;
+    }
+    if let (Some(BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
+        fold = context.declaration(BLOB, frame, item, records)?;
+    }
+    if let (Some(kind @ (RECIPE | VALUE | PACK)), FoldState::Folded) = (frame.frame_type, &fold) {
+        fold = context.declarations(kind, segment, frame, item, records)?;
+    }
+    if let (Some(BLOB | RECIPE | EXTERNAL | PACK), FoldState::Folded) = (frame.frame_type, &fold) {
+        forward::Context::conflicts(frame, item, place, records)?;
+    }
+    if let (Some(CHUNK | BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
+        context.unit(segment, frame, item, records)?;
+    }
+    if let (Some(kind @ (BINDINGS | SUPPRESS)), FoldState::Folded) = (frame.frame_type, &fold) {
+        fold = context.records(kind, frame, item, place, records)?;
+    }
+    context.check_order(view, item, &fold, records)?;
+    Ok(fold)
+}
+
 /// One frame result, including independent observations of damaged or refused bytes.
 fn frame(
     writer: &mut Writer,
@@ -1100,40 +1186,10 @@ fn frame(
             context.judge(segment, frame, item, place, &mut records)?,
             judged_payload(frame)?,
         ),
-        ReadAccess::Whole => {
-            records.parity(segment, frame, true)?;
-            let mut fold = if frame.unknown_type_stops_fold {
-                context.stop(frame, &mut records)?
-            } else {
-                whole_frame(segment, frame, item, place, &mut records.findings, context)?
-            };
-            if let (Some(kind @ 1..=5), FoldState::Folded) = (frame.frame_type, &fold) {
-                fold = context.content(kind, frame, item, &mut records)?;
-            }
-            if let (Some(BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
-                fold = context.declaration(BLOB, frame, item, &mut records)?;
-            }
-            if let (Some(kind @ (RECIPE | VALUE | PACK)), FoldState::Folded) =
-                (frame.frame_type, &fold)
-            {
-                fold = context.declarations(kind, segment, frame, item, &mut records)?;
-            }
-            if let (Some(BLOB | RECIPE | EXTERNAL | PACK), FoldState::Folded) =
-                (frame.frame_type, &fold)
-            {
-                forward::Context::conflicts(frame, item, place, &mut records)?;
-            }
-            if let (Some(CHUNK | BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
-                context.unit(segment, frame, item, &mut records)?;
-            }
-            if let (Some(kind @ (BINDINGS | SUPPRESS)), FoldState::Folded) =
-                (frame.frame_type, &fold)
-            {
-                fold = context.records(kind, frame, item, place, &mut records)?;
-            }
-            context.check_order(frame, item, &fold, &mut records)?;
-            (fold, payload_state(frame)?)
-        }
+        ReadAccess::Whole => (
+            whole_content(segment, frame, item, place, context, &mut records)?,
+            payload_state(frame)?,
+        ),
         ReadAccess::Forward => (
             context.judge(segment, frame, item, place, &mut records)?,
             judged_payload(frame)?,

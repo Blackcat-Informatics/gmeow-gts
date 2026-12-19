@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use std::collections::HashSet;
+
 use super::{
+    payload::PayloadState,
+    reader::{LinkState, WireFrame},
     Decoder, HeaderError,
     MalformedReason::{InconsistentCounts, OutOfRange, UnregisteredValue, WrongLength},
 };
@@ -143,6 +147,41 @@ fn read_entries(
         return Err(cursor.error(InconsistentCounts));
     }
     Ok(entries)
+}
+
+/// The unit digests that the clear frames of a segment name (P4-41): the unit of each `blob` frame
+/// and `blob` member of a pack, and each entry of a `recipe` or `value` frame or member. A frame
+/// whose link is broken, a transparent frame and a frame whose payload is not verified or fails
+/// its typed checks name nothing.
+pub(super) fn named_units(frames: &[WireFrame<'_>]) -> HashSet<[u8; 32]> {
+    let mut digests = HashSet::new();
+    for frame in frames {
+        let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
+        else {
+            continue;
+        };
+        if frame.link.state == LinkState::Broken
+            || frame.transparent
+            || frame.payload.typed_failure.is_some()
+        {
+            continue;
+        }
+        let members = match envelope.frame_type {
+            BLOB | RECIPE | VALUE => {
+                decode_attachment(envelope.frame_type, envelope.content, bytes)
+                    .map(|member| vec![member])
+            }
+            PACK => decode_pack(envelope.content, bytes),
+            _ => continue,
+        };
+        for member in members.into_iter().flatten() {
+            if member.kind == BLOB {
+                digests.insert(member.reference.digest);
+            }
+            digests.extend(member.entries.iter().map(|entry| entry.digest));
+        }
+    }
+    digests
 }
 
 pub(super) fn decode_attachment<'a>(
