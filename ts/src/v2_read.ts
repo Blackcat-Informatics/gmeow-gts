@@ -848,8 +848,7 @@ function noSegmentOutcome(
     if (opening !== undefined) {
         findings.push(
             found(
-                opening.decision as
-                    "not_this_format" | "unsupported_generation",
+                opening.decision,
                 {
                     offset: BigInt(opening.offset),
                     length: BigInt(opening.end - opening.offset),
