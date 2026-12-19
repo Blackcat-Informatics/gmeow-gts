@@ -2326,9 +2326,9 @@ lines:
   - item: gmeow_gts::test_crate::census::ledger_path
     orphans: 3
   - item: gmeow_gts::test_crate::census::production_clippy_receipt_covers_this_snapshot_and_passed
-    orphans: 21
+    orphans: 19
   - item: gmeow_gts::test_crate::census::workspace_census_is_clean_with_the_representation_rules_required
-    orphans: 14
+    orphans: 12
   - item: gmeow_gts::test_crate::census::workspace_dir
     orphans: 4
   - item: gmeow_gts::test_crate::cli::accretive_file
@@ -3398,7 +3398,7 @@ lines:
   - item: gmeow_gts::test_crate::verify::verify_with_wrong_out_of_band_key_reports_unverified
     orphans: 23
   - item: gmeow_gts::test_crate::workplan::capability_documents_and_changes_match_the_sources
-    orphans: 13
+    orphans: 12
   - item: gmeow_gts::test_crate::writer_transforms::bool_map
     orphans: 3
   - item: gmeow_gts::test_crate::writer_transforms::encrypted_writer_frame_is_opaque_without_key_and_clear_with_key

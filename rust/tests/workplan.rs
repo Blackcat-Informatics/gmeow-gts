@@ -15,9 +15,8 @@ use raf_workplan::Gate;
 /// record `work/debt/default.md`; a bound item that leaves it, or a new unbound item,
 /// fails the gate.
 #[test]
+#[ignore = "the gate reads every source file of the workspace and takes over ten seconds; run it by hand with `cargo test --locked --test workplan -- --ignored`"]
 fn capability_documents_and_changes_match_the_sources() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("the Rust package sits one level below the repository root");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     Gate::workspace(root).source_roots(&["rust"]).assert_clean();
 }

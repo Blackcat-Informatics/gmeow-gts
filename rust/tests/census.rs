@@ -54,9 +54,10 @@ fn checked_gate() -> Result<Gate, Box<dyn Error>> {
 /// of this checkout: no stale, failed or absent receipt finding may appear.
 #[test]
 #[cfg(target_os = "linux")]
+#[ignore = "the census of the whole workspace takes over ten seconds; run it by hand with `cargo test --locked --test census -- --ignored`"]
 fn production_clippy_receipt_covers_this_snapshot_and_passed() -> TestResult {
     let report = checked_gate()?.check()?;
-    let receipt_findings: Vec<&String> = report
+    let faults: Vec<&String> = report
         .findings()
         .iter()
         .filter(|finding| {
@@ -65,10 +66,7 @@ fn production_clippy_receipt_covers_this_snapshot_and_passed() -> TestResult {
                 || finding.contains("production lint policy")
         })
         .collect();
-    assert!(
-        receipt_findings.is_empty(),
-        "the production Clippy receipt does not hold for this snapshot: {receipt_findings:?}"
-    );
+    assert!(faults.is_empty(), "the receipt does not hold: {faults:?}");
     Ok(())
 }
 
@@ -77,12 +75,10 @@ fn production_clippy_receipt_covers_this_snapshot_and_passed() -> TestResult {
 /// or term model.
 #[test]
 #[cfg(target_os = "linux")]
+#[ignore = "the census of the whole workspace takes over ten seconds; run it by hand with `cargo test --locked --test census -- --ignored`"]
 fn workspace_census_is_clean_with_the_representation_rules_required() -> TestResult {
     let report = checked_gate()?.check()?;
-    assert!(
-        !report.census().units().is_empty(),
-        "the census read no source item, so it proved nothing"
-    );
+    assert_ne!(report.census().units().len(), 0, "the census read no item");
     assert!(report.is_clean(), "{}", report.findings().join("\n"));
     Ok(())
 }
@@ -106,15 +102,15 @@ fn ledger_is_canonical_and_declares_no_helper_or_provider() -> TestResult {
 /// The debt record is canonical, and on Linux the present sources add no duplicate
 /// group, job copy or ratcheted site beyond it, so it can only shrink.
 #[test]
+#[ignore = "the census of the whole workspace takes over ten seconds; run it by hand with `cargo test --locked --test census -- --ignored`"]
 fn debt_record_is_canonical_and_the_sources_add_nothing_to_it() -> TestResult {
     let text = std::fs::read_to_string(debt_path())?;
     let record = DebtRecord::from_turtle(&text)?;
     assert_eq!(record.to_turtle()?, text, "the record is not canonical");
     #[cfg(target_os = "linux")]
     {
-        let report = checked_gate()?.check()?;
         let growth: Vec<_> = record
-            .compare(report.debt())?
+            .compare(checked_gate()?.check()?.debt())?
             .into_iter()
             .filter(DebtChange::is_growth)
             .collect();

@@ -9,9 +9,19 @@
 //! `read_result` that the P7 encoder gives, unless the read holds a feature whose fields the reader
 //! does not yet decide: the encoder then refuses it, and the case is counted as not checked.
 
-mod common;
+#[path = "common/capacity.rs"]
+mod capacity;
+#[path = "common/digits.rs"]
+mod digits;
+#[path = "common/hex_text.rs"]
+mod hex_text;
+#[path = "common/vectors.rs"]
+mod vectors;
 
-use common::{bytes, corpus, declared, has_json_extension, hex, vector_path};
+use capacity::{declared, has_json_extension};
+use digits::bytes;
+use hex_text::hex;
+use vectors::{corpus, input_bytes, vector_path};
 
 use std::{cell::Cell, fmt::Write as _, fs};
 
@@ -231,7 +241,7 @@ fn recorded_keys(recorded: &str) -> (Vec<[u8; 32]>, Vec<HeldKey>) {
 fn edited_input(directory: &str, edit: &Value) -> Vec<u8> {
     use sha2::{Digest, Sha256};
     let file = edit["file"].as_str().expect("a source file");
-    let mut raw = common::input_bytes(&vector_path(&format!("{directory}/{file}")))
+    let mut raw = input_bytes(&vector_path(&format!("{directory}/{file}")))
         .expect("the source input of a byte edit");
     assert_eq!(
         edit["edit"],
@@ -252,10 +262,10 @@ fn read_bytes(directory: &str, case: &Value) -> Option<Vec<u8>> {
         return Some(edited_input(directory, &case["input_edit"]));
     }
     if let Some(file) = case["input_file"].as_str() {
-        return common::input_bytes(&vector_path(&format!("{directory}/{file}")));
+        return input_bytes(&vector_path(&format!("{directory}/{file}")));
     }
     let cut = &case["input_cut"];
-    let mut raw = common::input_bytes(&vector_path(cut["file"].as_str()?))?;
+    let mut raw = input_bytes(&vector_path(cut["file"].as_str()?))?;
     raw.truncate(declared_length(cut));
     Some(raw)
 }

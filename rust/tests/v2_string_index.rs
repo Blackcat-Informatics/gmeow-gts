@@ -4,13 +4,16 @@
 //! The P5 4.6 string index, the P7 3.9b substring probe and the P1 3.1a stored reference against
 //! the shared vectors, under each access that a case lists.
 
-#[expect(
-    dead_code,
-    reason = "the helpers are shared by several vector tests and this one uses a subset"
-)]
-mod common;
+#[path = "common/digits.rs"]
+mod digits;
+#[path = "common/hex_text.rs"]
+mod hex_text;
+#[path = "common/vectors.rs"]
+mod vectors;
 
-use common::{bytes, corpus, hex, input_bytes, vector_path};
+use digits::bytes;
+use hex_text::hex;
+use vectors::{corpus, input_bytes, vector_path};
 
 use gmeow_gts::v2::{
     reader::{
