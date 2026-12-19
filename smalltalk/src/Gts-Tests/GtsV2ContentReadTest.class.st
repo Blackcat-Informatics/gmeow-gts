@@ -71,6 +71,12 @@ GtsV2ContentReadTest >> testFilesAndRollsetProfileChecksAreRebuiltInFull [
 ]
 
 { #category : #tests }
+GtsV2ContentReadTest >> testContainerProfileChecksAreRebuiltInFull [
+	"PF-container judges the visible dataset and the graph states that its exports name, once for the file, and the canonical claim of each segment header. Every case is rebuilt byte for byte."
+	self assertPart: 'PF-container' failsOnlyIn: #()
+]
+
+{ #category : #tests }
 GtsV2ContentReadTest >> testP6ReadResultsAreRebuiltExceptTheRecordedGaps [
 	"P6: the signature cases of the whole access. The labelling and canonical results of the vector's own record are fed to the read; every other field is compared."
 	self assertPart: 'P6' failsOnlyIn: #()

@@ -396,6 +396,8 @@ GtsV2WireFindings >> observe: event [
 			at: #lineageChecked put: false;
 			at: #tail put: nil;
 			at: #delimitedSuppress put: 0;
+			at: #suppressItems put: 0;
+			at: #runStart put: nil;
 			yourself).
 		blobFrames := OrderedCollection new.
 		unitBodies := Set new.
@@ -454,6 +456,8 @@ GtsV2WireFindings >> observe: event [
 		self markGraphFramesCommitted: event ].
 	event isSuppressItem ifTrue: [
 		segmentFacts last at: #delimitedSuppress put: (segmentFacts last at: #delimitedSuppress) + 1 ].
+	(event isFramedSuppress and: [ headerIdentifier notNil ]) ifTrue: [
+		segmentFacts last at: #suppressItems put: (segmentFacts last at: #suppressItems) + 1 ].
 	self recordProfileItemOf: event valid: validCommit.
 	event frame ifNotNil: [ self recordWireFoldStateOf: event ].
 	self observeEndAt: event validCommit: validCommit.
@@ -748,9 +752,57 @@ GtsV2WireFindings >> resolveTermsFrame: entry in: terms [
 { #category : #private }
 GtsV2WireFindings >> stateAvailable: identifier [
 	"A state exists for a valid commit when the fold up to it holds no term whose value the rebuild refused (P3, state_unavailable)."
-	^ (commitLocations at: identifier ifAbsent: [ ^ false ]) anySatisfy: [ :commit |
-		refusedTerms noneSatisfy: [ :term |
-			term first < commit first or: [ term first = commit first and: [ term second < commit second ] ] ] ]
+	^ (self stateCommitOf: identifier) notNil
+]
+
+{ #category : #private }
+GtsV2WireFindings >> isEligibleCommit: commit [
+	"Whether a commit { ordinal. position } can name a graph state: its segment has a run, no segment of the run before it and no frame of its own segment up to it is one the fold leaves opaque, and the fold up to it holds no refused term."
+	| start |
+	start := self runStartAt: commit first.
+	start ifNil: [ ^ false ].
+	(self isStateCommit: commit) ifFalse: [ ^ false ].
+	start to: commit first - 1 do: [ :ordinal |
+		(self firstOpaqueFrameAt: ordinal) ifNotNil: [ ^ false ] ].
+	^ (self firstOpaqueFrameAt: commit first) ifNil: [ true ] ifNotNil: [ :first | commit last < first ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> firstOpaqueFrameAt: ordinal [
+	"The position of the first frame of a segment, transparent frames apart, whose fold state is opaque (P7, the fold state of a frame), or nil."
+	| facts |
+	facts := segmentFacts at: ordinal + 1.
+	^ facts at: #firstOpaque ifAbsent: [
+		| found transparent |
+		transparent := (self transparentFramesAt: ordinal) asSet.
+		found := ((self frameWireFieldsAt: ordinal) detect: [ :fields |
+			(transparent includes: fields first) not and: [ (self foldStateOfFrame: fields at: ordinal) first = 3 ] ] ifNone: [ nil ])
+			ifNotNil: [ :fields | fields first ].
+		facts at: #firstOpaque put: found.
+		found ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> foldStateOfFrame: fields at: ordinal [
+	"The fold state of a frame of the P7 result, a sealed or keys frame as the sealing layer judged it."
+	| sealed |
+	sealed := self sealedFrameAt: ordinal position: fields first.
+	sealed ifNil: [ ^ (self wireFoldStateAt: fields second) ifNil: [ #(1) ] ].
+	(sealed opaqueReason isNil and: [ sealed isResolved not and: [ sealed isApplied not ] ]) ifTrue: [ ^ #(1) ].
+	^ (sealed isFolded or: [ sealed isApplied ]) ifTrue: [ #(1) ] ifFalse: [ { 3. sealed opaqueReason } ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> isStateCommit: commit [
+	"Whether the fold up to a commit { ordinal. position } holds no term whose value the rebuild refused."
+	^ refusedTerms noneSatisfy: [ :term |
+		term first < commit first or: [ term first = commit first and: [ term second < commit second ] ] ]
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> stateCommitOf: identifier [
+	"The first commit { ordinal. position } that names the graph state of an identifier in a segment with a run, or nil when no state exists (PF-container 3, the state of an export)."
+	^ (commitLocations at: identifier ifAbsent: [ ^ nil ]) detect: [ :commit | self isEligibleCommit: commit ] ifNone: [ nil ]
 ]
 
 { #category : #private }
@@ -951,6 +1003,30 @@ GtsV2WireFindings >> signatureReason: reason [
 
 { #category : #private }
 GtsV2WireFindings >> recordOpener: event [
+	self recordOpenerFindings: event.
+	self noteRunStartOf: event
+]
+
+{ #category : #private }
+GtsV2WireFindings >> noteRunStartOf: event [
+	"The first segment of the run that a segment belongs to (P3): its own ordinal when the opener names an identifier and is a resync item or declares no lineage, the run start of the segment before it when its lineage is checked, and none otherwise."
+	| ordinal start |
+	event effectiveIdentifier ifNil: [ ^ self ].
+	ordinal := segmentFacts size - 1.
+	start := (event kind = #resync or: [ event opener lineage isNil ])
+		ifTrue: [ ordinal ]
+		ifFalse: [ (self lineageCheckedAt: ordinal) ifTrue: [ ordinal > 0 ifTrue: [ self runStartAt: ordinal - 1 ] ] ].
+	segmentFacts last at: #runStart put: start
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> runStartAt: ordinal [
+	"The first file ordinal of the run of a segment, or nil when the segment has no run."
+	^ (segmentFacts at: ordinal + 1) at: #runStart
+]
+
+{ #category : #private }
+GtsV2WireFindings >> recordOpenerFindings: event [
 	| previousHead previousOrdinal lineage mismatched |
 	openers observe: event.
 	previousHead := head.
@@ -1019,6 +1095,12 @@ GtsV2WireFindings >> profileItemsAt: ordinal [
 GtsV2WireFindings >> delimitedSuppressAt: ordinal [
 	"The number of suppress frame items of a segment whose header is not readable: delimited and never folded."
 	^ (segmentFacts at: ordinal + 1) at: #delimitedSuppress
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> suppressItemCount [
+	"The suppress frame items of the segments whose header is readable and names an identifier, counted for PF-container check 1; the items that follow another header are delimited and never folded."
+	^ segmentFacts inject: 0 into: [ :sum :facts | sum + (facts at: #suppressItems) ]
 ]
 
 { #category : #accessing }

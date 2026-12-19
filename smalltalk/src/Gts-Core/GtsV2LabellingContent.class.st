@@ -37,16 +37,31 @@ GtsV2LabellingContent >> fileFold [
 
 { #category : #folding }
 GtsV2LabellingContent >> foldOver: ordinals own: own [
+	^ self foldOver: ordinals own: own through: nil
+]
+
+{ #category : #folding }
+GtsV2LabellingContent >> stateFoldOf: identifier [
+	"The fold of the graph state that a commit identifier names (PF-container 3): the segments of the run of the first commit that names it, up to and including that commit, or nil when no state exists."
+	| commit |
+	commit := report stateCommitOf: identifier.
+	commit ifNil: [ ^ nil ].
+	^ self foldOver: ((report runStartAt: commit first) to: commit first) own: false through: commit
+]
+
+{ #category : #folding }
+GtsV2LabellingContent >> foldOver: ordinals own: own through: boundary [
+	"The fold of the segments in the order given; with a boundary { ordinal. position } the frames of the segment at the boundary count only up to and including the frame at its position, and a refused recipe stands as unchecked only when its last unit lies before it."
 	| graph size triples declarations entries records frames |
 	graph := GtsV2LabellingGraph new.
 	size := 0.
 	triples := Dictionary new.
 	ordinals do: [ :ordinal |
-		size := size + (self replay: ordinal into: graph own: own triples: triples) ].
-	declarations := ordinals gather: [ :ordinal | self declarationsOf: ordinal ].
+		size := size + (self replay: ordinal into: graph own: own triples: triples through: boundary) ].
+	declarations := ordinals gather: [ :ordinal | self declarationsOf: ordinal through: boundary ].
 	size := size + declarations size.
 	frames := OrderedCollection new.
-	(report labellingRecordFrames select: [ :frame | ordinals includes: frame first ]) do: [ :frame |
+	(report labellingRecordFrames select: [ :frame | (ordinals includes: frame first) and: [ self includes: frame first position: frame second through: boundary ] ]) do: [ :frame |
 		size := size + (self sizeOfRecordFrame: frame triples: (triples at: frame first ifAbsent: [ Dictionary new ])).
 		frames add: (own ifTrue: [ frame copy at: 1 put: 0; yourself ] ifFalse: [ frame ]) ].
 	entries := self blobEntriesOf: declarations.
@@ -56,15 +71,36 @@ GtsV2LabellingContent >> foldOver: ordinals own: own [
 ]
 
 { #category : #folding }
+GtsV2LabellingContent >> includes: ordinal position: position through: boundary [
+	^ boundary isNil or: [ ordinal < boundary first or: [ ordinal = boundary first and: [ position <= boundary last ] ] ]
+]
+
+{ #category : #folding }
+GtsV2LabellingContent >> positionOfGraphEntry: entry [
+	"The position of a graph frame entry of a segment, or nil for an entry that belongs to no frame of the replay."
+	| kind |
+	kind := entry first.
+	(kind = #reserve or: [ kind = #terms ]) ifTrue: [ ^ entry at: 2 ].
+	kind = #rows ifTrue: [ ^ entry at: 4 ].
+	^ nil
+]
+
+{ #category : #folding }
 GtsV2LabellingContent >> replay: ordinal into: graph own: own triples: triples [
+	^ self replay: ordinal into: graph own: own triples: triples through: nil
+]
+
+{ #category : #folding }
+GtsV2LabellingContent >> replay: ordinal into: graph own: own triples: triples through: boundary [
 	"Resolve the graph frames of a segment in item order against its dictionary, as the read does, and answer the folded size they contribute (P3 6.1)."
 	| terms content index reserved size |
 	terms := graph termsOf: (own ifTrue: [ 0 ] ifFalse: [ ordinal ]).
 	content := report labellingContentAt: ordinal.
-	index := self valueIndexOver: (own ifTrue: [ { ordinal } ] ifFalse: [ self readableOrdinals ]).
+	index := self valueIndexOver: (own ifTrue: [ { ordinal } ] ifFalse: [ boundary ifNil: [ self readableOrdinals ] ifNotNil: [ (report runStartAt: boundary first) to: boundary first ] ]).
 	reserved := triples at: ordinal put: Dictionary new.
 	size := 0.
-	(content at: #graph) do: [ :entry |
+	((content at: #graph) select: [ :entry |
+		(self positionOfGraphEntry: entry) ifNil: [ true ] ifNotNil: [ :at | self includes: ordinal position: at through: boundary ] ]) do: [ :entry |
 		| kind |
 		kind := entry first.
 		kind = #reserve ifTrue: [ terms reserve: (entry at: 3) ].
@@ -145,11 +181,16 @@ GtsV2LabellingContent >> typedValuesOf: graph [
 
 { #category : #blobs }
 GtsV2LabellingContent >> declarationsOf: ordinal [
+	^ self declarationsOf: ordinal through: nil
+]
+
+{ #category : #blobs }
+GtsV2LabellingContent >> declarationsOf: ordinal through: boundary [
 	"The blob declarations of a segment as { name. length. media type or nil. state. source or nil }, the name being { algorithm. digest }, the state one of #complete, #incomplete, #unchecked and #external (P4), and the source of a complete declaration a block answering the bytes that the read verified or rebuilt."
 	| content result |
 	content := report labellingContentAt: ordinal.
 	result := OrderedCollection new.
-	(content at: #blobs) do: [ :frame |
+	((content at: #blobs) select: [ :frame | self includes: ordinal position: frame first through: boundary ]) do: [ :frame |
 		frame second doWithIndex: [ :member :index |
 			| kind |
 			kind := member first.
@@ -164,10 +205,21 @@ GtsV2LabellingContent >> declarationsOf: ordinal [
 				| record |
 				record := self rebuildOfRecipeAt: frame first member: (frame third ifTrue: [ index - 1 ]) in: content.
 				result add: { { 1. member second }. member third. (member at: 6).
-					(record ifNil: [ #unchecked ] ifNotNil: [ #(#complete #incomplete #unchecked) at: record second ]).
+					(self stateOfRecipe: record ordinal: ordinal through: boundary).
 					((record notNil and: [ record second = 1 ]) ifTrue: [
 						[ ByteArray streamContents: [ :stream | record fourth do: [ :part | stream nextPutAll: part ] ] ] ]) } ] ] ].
 	^ result
+]
+
+{ #category : #blobs }
+GtsV2LabellingContent >> stateOfRecipe: record ordinal: ordinal through: boundary [
+	"The state of a recipe declaration from its rebuild record, or nil when the read ran no rebuild. In a graph state a refused rebuild stays unchecked only when every unit it names lies before the commit; otherwise the declaration is incomplete."
+	record ifNil: [ ^ #unchecked ].
+	(boundary notNil and: [ record second = 3 ]) ifTrue: [
+		^ (record size > 4 and: [ record fifth notNil and: [ ordinal < boundary first or: [ ordinal = boundary first and: [ record fifth < boundary last ] ] ] ])
+			ifTrue: [ #unchecked ]
+			ifFalse: [ #incomplete ] ].
+	^ #(#complete #incomplete #unchecked) at: record second
 ]
 
 { #category : #blobs }

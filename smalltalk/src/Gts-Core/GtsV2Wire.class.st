@@ -582,13 +582,14 @@ GtsV2Wire >> check: event witness: peek predecessor: predecessor [
 
 { #category : #classifying }
 GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
-	| array code kind problem field opener frame framingFailure unreadableOpenerOffset suppressItem |
+	| array code kind problem field opener frame framingFailure unreadableOpenerOffset suppressItem framedSuppress |
 	array := walker headAt: offset limit: limit.
 	code := self recordKind: array limit: limit.
 	kind := #opaque.
 	code ifNotNil: [
 		kind := #(header frame locator offsets resync) at: code argument ifAbsent: [ #opaque ] ].
 	field := GtsV2Field walker: walker from: offset to: limit.
+	framedSuppress := kind = #frame and: [ self isSuppress: field ].
 	(kind = #header or: [ kind = #resync ])
 		ifTrue: [
 			opener := GtsV2Opener new.
@@ -623,6 +624,7 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
 		unreadableOpenerOffset: unreadableOpenerOffset;
 		unknownItemKind: (problem = 'unknown_item_kind' ifTrue: [ code argument ]);
 		suppressItem: suppressItem == true;
+		framedSuppress: framedSuppress;
 		framingFailure: framingFailure
 ]
 

@@ -102,7 +102,7 @@ GtsV2BlobFold >> forward: aBoolean [
 
 { #category : #folding }
 GtsV2BlobFold >> foldSegment: frames [
-	"The rebuilds and findings of the blob frames of one segment, in file order. Each frame is { position. members. whether it is a pack }. The answer maps a frame position to { rebuild records. findings }, a rebuild record being { member index or nil. state code. reason code or nil. the verified unit bodies or nil } and a finding { code. reason code or nil. count or nil } in the P2 numbering; and an entry under #unreferenced lists the positions of the chunks no declaration names, and #values lists { digest. length. position. rebuild } for each value declaration, a verified rebuild carrying its unit bodies as a fourth element."
+	"The rebuilds and findings of the blob frames of one segment, in file order. Each frame is { position. members. whether it is a pack }. The answer maps a frame position to { rebuild records. findings }, a rebuild record being { member index or nil. state code. reason code or nil. the verified unit bodies or nil. the position of the last unit of a refused rebuild or nil } and a finding { code. reason code or nil. count or nil } in the P2 numbering; and an entry under #unreferenced lists the positions of the chunks no declaration names, and #values lists { digest. length. position. rebuild } for each value declaration, a verified rebuild carrying its unit bodies as a fourth element."
 	| units records result chunks referenced values |
 	values := OrderedCollection new.
 	units := Dictionary new.
@@ -132,7 +132,8 @@ GtsV2BlobFold >> foldSegment: frames [
 			outcome := forward
 				ifTrue: [ { 4. nil. nil } ]
 				ifFalse: [ self rebuild: member units: units position: record first ].
-			(self entryAt: record first in: result) first add: { record second. outcome first. outcome second. (outcome size > 3 ifTrue: [ outcome fourth ]) }.
+			(self entryAt: record first in: result) first add: { record second. outcome first. outcome second. (outcome size > 3 ifTrue: [ outcome fourth ]).
+				(outcome first = 3 ifTrue: [ self lastUnitOf: member in: units ]) }.
 			member first = 4 ifTrue: [ values add: { member second. member third. record first. outcome } ].
 			self findingsOf: outcome into: (self entryAt: record first in: result) second ] ].
 	result at: #values put: values.
@@ -140,6 +141,18 @@ GtsV2BlobFold >> foldSegment: frames [
 		ifTrue: [ #() ]
 		ifFalse: [ (chunks reject: [ :chunk | referenced includes: chunk first ]) collect: [ :chunk | chunk second ] ]).
 	^ result
+]
+
+{ #category : #private }
+GtsV2BlobFold >> lastUnitOf: member in: units [
+	"The position of the last of the verified units a recipe names, each at its first position, or nil when a unit is missing: a refused recipe stands as unchecked in a graph state only when every unit lies before the commit."
+	| end |
+	end := 0.
+	member fifth do: [ :entry |
+		| unit |
+		unit := units at: entry first ifAbsent: [ ^ nil ].
+		end := end max: unit first ].
+	^ end
 ]
 
 { #category : #private }

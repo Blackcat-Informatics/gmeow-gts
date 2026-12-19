@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2ProfileDataset,
 	#superclass : #Object,
-	#instVars : [ 'graph', 'statements', 'inbound', 'values', 'bindingCounts', 'blobBindingCounts', 'referents' ],
+	#instVars : [ 'graph', 'statements', 'inbound', 'values', 'bindingCounts', 'blobBindingCounts', 'referents', 'hiddenLines', 'visibleLines' ],
 	#category : #'Gts-Core'
 }
 
@@ -23,7 +23,7 @@ GtsV2ProfileDataset >> setFolded: folded [
 	bindingCounts := Dictionary new.
 	blobBindingCounts := Dictionary new.
 	referents := Dictionary new.
-	hidden := folded records hiddenLines.
+	hidden := hiddenLines := folded records hiddenLines.
 	hiddenBindings := folded records hiddenBindings.
 	graph lines do: [ :line |
 		(line first = #quad and: [ line last isNil and: [ (hidden includes: line) not ] ]) ifTrue: [
@@ -37,6 +37,17 @@ GtsV2ProfileDataset >> setFolded: folded [
 			binding second first = #blob ifTrue: [
 				blobBindingCounts at: binding first put: (blobBindingCounts at: binding first ifAbsent: [ 0 ]) + 1 ] ] ].
 	folded typedValues do: [ :entry | values at: entry first put: entry third ]
+]
+
+{ #category : #accessing }
+GtsV2ProfileDataset >> visibleLines [
+	"Every line of the visible dataset, in any graph, that no suppression hides: { #quad. s. p. o. g }, { #reifierBinding. reifier. triple. g }, { #annotation. reifier. p. o. g } and { #graph. g } for an empty graph no line names; the graph of a line in the default graph is nil."
+	^ visibleLines ifNil: [ visibleLines := graph lines asArray reject: [ :line | hiddenLines includes: line ] ]
+]
+
+{ #category : #accessing }
+GtsV2ProfileDataset >> graph [
+	^ graph
 ]
 
 { #category : #accessing }
@@ -130,6 +141,12 @@ GtsV2ProfileDataset >> valueOf: term kind: kind [
 	record first = kind ifFalse: [ ^ nil ].
 	kind = 2 ifTrue: [ ^ record second isInteger ifTrue: [ record second ] ].
 	^ (record second isKindOf: ByteArray) ifTrue: [ record second ]
+]
+
+{ #category : #values }
+GtsV2ProfileDataset >> valueKindOf: term [
+	"The kind of the pair that the values of the fold hold for a term (1 truth, 2 unsigned integer, 4 time, 5 octets), or nil when it holds none."
+	^ (values at: term ifAbsent: [ ^ nil ]) first
 ]
 
 { #category : #values }

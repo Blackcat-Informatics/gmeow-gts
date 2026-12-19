@@ -224,8 +224,11 @@ GtsV2FileResult >> profileFindingsAt: ordinal readable: readable canonical: cano
 	framed := Dictionary new.
 	profile := readable ifTrue: [ report profileOf: ordinal ].
 	profile ifNil: [ ^ { segmentFindings. framed } ].
-	(GtsV2ProfileChecks judgesWholeFile: profile) ifTrue: [ ^ { segmentFindings. framed } ].
 	checks := report checksRunOf: profile.
+	"PF-container check 14 judges the header of the segment: a header that claims canonical form (PF-container section 6)."
+	(profile = 6 and: [ checks >= 14 and: [ report segmentFact: #claimsCanonical at: ordinal ] ]) ifTrue: [
+		segmentFindings add: (GtsV2ProfileChecks finding: { 14. nil. nil } profile: 6) ].
+	(GtsV2ProfileChecks judgesWholeFile: profile) ifTrue: [ ^ { segmentFindings. framed } ].
 	run := GtsV2ProfileChecks over: (report profileItemsAt: ordinal).
 	violations := profile caseOf: {
 		[ 1 ] -> [ run distViolationsOf: canonical segments: report segmentCount checks: checks ].
@@ -257,7 +260,7 @@ GtsV2FileResult >> addUnauthenticatedSuppressFindingTo: segments visibility: vis
 { #category : #private }
 GtsV2FileResult >> addWholeFileProfileFindingsTo: segments [
 	"The checks of PF-bundle, PF-rollset and PF-files judge the fold of the file, so they run once, after the closing phase of every segment, and stand in the findings of the last segment whose readable header declares the profile (P7 R21)."
-	#(7 5 4) do: [ :profile |
+	#(7 5 6 4) do: [ :profile |
 		| checks reporting |
 		checks := report checksRunOf: profile.
 		(checks > 0 and: [ profile ~= 4 or: [ bundleReader notNil ] ]) ifTrue: [
@@ -267,10 +270,26 @@ GtsV2FileResult >> addWholeFileProfileFindingsTo: segments [
 				violations := profile = 4
 					ifTrue: [ ((GtsV2BundleChecks over: labelling foldOfFile reader: bundleReader) violationsChecks: checks)
 						collect: [ :each | { each first. nil. each second } ] ]
-					ifFalse: [ GtsV2ProfileChecks wholeFileViolationsOf: profile over: labelling foldOfFile checks: checks ].
+					ifFalse: [
+						profile = 6
+							ifTrue: [ self containerViolationsChecks: checks ]
+							ifFalse: [ GtsV2ProfileChecks wholeFileViolationsOf: profile over: labelling foldOfFile checks: checks ] ].
 				violations isEmpty ifFalse: [
 					reporting at: 18 put: (report orderedFindings: (reporting at: 18) , (violations collect: [ :violation |
 						GtsV2ProfileChecks finding: violation profile: profile ])) ] ] ] ]
+]
+
+{ #category : #private }
+GtsV2FileResult >> containerViolationsChecks: checks [
+	"PF-container checks 1 to 13 and 15 to 17 over the fold of the file and the graph states that its exports name, as { check. nil. count }; check 1 counts the suppress frame items of the segments with a readable header and the inner frames opened from sealed frames."
+	| folded |
+	folded := labelling foldOfFile.
+	^ ((GtsV2ContainerChecks
+		over: (GtsV2ProfileDataset over: folded)
+		folded: folded
+		content: (GtsV2LabellingContent on: report)
+		suppressFrames: report suppressItemCount + report openedSuppressFrames size) violationsChecks: checks)
+		collect: [ :each | { each first. nil. each second } ]
 ]
 
 { #category : #private }

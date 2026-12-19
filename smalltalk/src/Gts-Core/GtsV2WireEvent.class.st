@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireEvent,
 	#superclass : #Object,
-	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry' ],
+	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'framedSuppress', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry' ],
 	#category : #'Gts-Core'
 }
 
@@ -63,6 +63,17 @@ GtsV2WireEvent >> unknownItemKind: code [
 GtsV2WireEvent >> isSuppressItem [
 	"Whether the event is a frame item of type suppress that no header makes readable, which is delimited and never folded (P7 1.3, VISIBILITY)."
 	^ suppressItem == true
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> isFramedSuppress [
+	"Whether the item is a frame item whose frame type is the uint 7, suppress, whatever its envelope holds (PF-container check 1 counts such items of a readable segment)."
+	^ framedSuppress == true
+]
+
+{ #category : #initialization }
+GtsV2WireEvent >> framedSuppress: aBoolean [
+	framedSuppress := aBoolean
 ]
 
 { #category : #initialization }

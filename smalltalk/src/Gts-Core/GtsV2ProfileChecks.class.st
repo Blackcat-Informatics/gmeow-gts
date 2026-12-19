@@ -22,18 +22,19 @@ GtsV2ProfileChecks class >> checksOf: profile [
 		[ 3 ] -> [ 2 ].
 		[ 4 ] -> [ 5 ].
 		[ 5 ] -> [ 11 ].
+		[ 6 ] -> [ 17 ].
 		[ 7 ] -> [ 6 ] } otherwise: [ 0 ]
 ]
 
 { #category : #constants }
 GtsV2ProfileChecks class >> judgesWholeFile: profile [
-	"Whether the checks of a profile judge the fold of the whole file, once for the file (PF-bundle 4, PF-files 5, PF-rollset 3)."
-	^ #(4 5 7) includes: profile
+	"Whether the checks of a profile judge the fold of the whole file, once for the file (PF-bundle 4, PF-files 5, PF-container 6, PF-rollset 3); the one check of PF-container that judges a segment header, check 14, is not among them."
+	^ #(4 5 6 7) includes: profile
 ]
 
 { #category : #'whole file' }
 GtsV2ProfileChecks class >> wholeFileViolationsOf: profile over: folded checks: checks [
-	"The checks of PF-files (5) or PF-rollset (7) over the fold of the file, as { check. nil. count of subjects }. PF-bundle (4) judges the tree of nested reads and runs in GtsV2BundleChecks."
+	"The checks of PF-files (5) or PF-rollset (7) over the fold of the file, as { check. nil. count of subjects }. PF-bundle (4) judges the tree of nested reads and runs in GtsV2BundleChecks; PF-container (6) judges the graph states of the file and runs in GtsV2ContainerChecks."
 	| data found |
 	data := GtsV2ProfileDataset over: folded.
 	found := profile = 7
