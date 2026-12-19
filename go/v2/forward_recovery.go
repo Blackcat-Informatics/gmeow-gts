@@ -296,6 +296,8 @@ func (r *ForwardReader) reportRunRefusal(run *forwardRecovery, refusal *ResyncRe
 		position := r.segment.decisions.position
 		if refusal.Offset < int(run.failed.start) {
 			position--
+		} else {
+			position += itemsBefore(run.after, int(run.failed.end), refusal.Offset) + 1
 		}
 		note := Finding{Code: FindingExceedsCapacity, Reason: ReasonTotalDecoded, Position: uintPointer(uint64(max(0, position))), Offset: uintPointer(uint64(refusal.Offset)), Length: uintPointer(resyncMax), Count: uintPointer(refusal.Count)}
 		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 7}, fileNote: r.ordinal < 0})
@@ -456,4 +458,20 @@ func (r *ForwardReader) replay(data []byte, batch *forwardBatch) error {
 		data = data[n:]
 	}
 	return nil
+}
+
+// itemsBefore counts the complete items that start at or after base and end at or before
+// offset, walking the bytes after the failed item.
+func itemsBefore(after []byte, base, offset int) int {
+	count := 0
+	at := 0
+	for base+at < offset && at < len(after) {
+		size, reason := itemEnd(after[at:], 0)
+		if reason != "" || base+at+size > offset {
+			break
+		}
+		at += size
+		count++
+	}
+	return count
 }
