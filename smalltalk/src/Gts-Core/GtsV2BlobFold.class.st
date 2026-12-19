@@ -88,6 +88,12 @@ GtsV2BlobFold >> setLimit: rebuiltBytesPerRead [
 	^ self
 ]
 
+{ #category : #accessing }
+GtsV2BlobFold >> rebuiltTotal [
+	"The bytes the read rebuilt and counted against rebuilt_bytes_per_read."
+	^ total
+]
+
 { #category : #configuring }
 GtsV2BlobFold >> forward: aBoolean [
 	"A fold of the access forward checks the units and runs no rebuild (P7 3.7, R14): every declaration has the rebuild state not_run, and no unit is reported as unreferenced."
@@ -96,7 +102,7 @@ GtsV2BlobFold >> forward: aBoolean [
 
 { #category : #folding }
 GtsV2BlobFold >> foldSegment: frames [
-	"The rebuilds and findings of the blob frames of one segment, in file order. Each frame is { position. members. whether it is a pack }. The answer maps a frame position to { rebuild records. findings }, a rebuild record being { member index or nil. state code. reason code or nil } and a finding { code. reason code or nil. count or nil } in the P2 numbering; and an entry under #unreferenced lists the positions of the chunks no declaration names, and #values lists { digest. length. position. rebuild } for each value declaration, a verified rebuild carrying its unit bodies as a fourth element."
+	"The rebuilds and findings of the blob frames of one segment, in file order. Each frame is { position. members. whether it is a pack }. The answer maps a frame position to { rebuild records. findings }, a rebuild record being { member index or nil. state code. reason code or nil. the verified unit bodies or nil } and a finding { code. reason code or nil. count or nil } in the P2 numbering; and an entry under #unreferenced lists the positions of the chunks no declaration names, and #values lists { digest. length. position. rebuild } for each value declaration, a verified rebuild carrying its unit bodies as a fourth element."
 	| units records result chunks referenced values |
 	values := OrderedCollection new.
 	units := Dictionary new.
@@ -126,7 +132,7 @@ GtsV2BlobFold >> foldSegment: frames [
 			outcome := forward
 				ifTrue: [ { 4. nil. nil } ]
 				ifFalse: [ self rebuild: member units: units position: record first ].
-			(self entryAt: record first in: result) first add: { record second. outcome first. outcome second }.
+			(self entryAt: record first in: result) first add: { record second. outcome first. outcome second. (outcome size > 3 ifTrue: [ outcome fourth ]) }.
 			member first = 4 ifTrue: [ values add: { member second. member third. record first. outcome } ].
 			self findingsOf: outcome into: (self entryAt: record first in: result) second ] ].
 	result at: #values put: values.

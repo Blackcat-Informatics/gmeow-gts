@@ -145,7 +145,7 @@ GtsV2LabellingContent >> typedValuesOf: graph [
 
 { #category : #blobs }
 GtsV2LabellingContent >> declarationsOf: ordinal [
-	"The blob declarations of a segment as { name. length. media type or nil. state }, the name being { algorithm. digest } and the state one of #complete, #incomplete, #unchecked and #external (P4)."
+	"The blob declarations of a segment as { name. length. media type or nil. state. source or nil }, the name being { algorithm. digest }, the state one of #complete, #incomplete, #unchecked and #external (P4), and the source of a complete declaration a block answering the bytes that the read verified or rebuilt."
 	| content result |
 	content := report labellingContentAt: ordinal.
 	result := OrderedCollection new.
@@ -153,42 +153,50 @@ GtsV2LabellingContent >> declarationsOf: ordinal [
 		frame second doWithIndex: [ :member :index |
 			| kind |
 			kind := member first.
-			kind = 0 ifTrue: [ result add: { { 1. member second }. member third. (member at: 6). #external } ].
+			kind = 0 ifTrue: [ result add: { { 1. member second }. member third. (member at: 6). #external. nil } ].
 			kind = 2 ifTrue: [
+				| verified |
+				verified := (GtsBlake3 deriveWith: 'gts2 unit' bytes: member fourth) = member second.
 				result add: { { 1. member second }. member third. (member at: 6).
-					((GtsBlake3 deriveWith: 'gts2 unit' bytes: member fourth) = member second ifTrue: [ #complete ] ifFalse: [ #incomplete ]) } ].
+					(verified ifTrue: [ #complete ] ifFalse: [ #incomplete ]).
+					(verified ifTrue: [ [ member fourth ] ]) } ].
 			kind = 3 ifTrue: [
+				| record |
+				record := self rebuildOfRecipeAt: frame first member: (frame third ifTrue: [ index - 1 ]) in: content.
 				result add: { { 1. member second }. member third. (member at: 6).
-					(self stateOfRecipeAt: frame first member: (frame third ifTrue: [ index - 1 ]) in: content) } ] ] ].
+					(record ifNil: [ #unchecked ] ifNotNil: [ #(#complete #incomplete #unchecked) at: record second ]).
+					((record notNil and: [ record second = 1 ]) ifTrue: [
+						[ ByteArray streamContents: [ :stream | record fourth do: [ :part | stream nextPutAll: part ] ] ] ]) } ] ] ].
 	^ result
 ]
 
 { #category : #blobs }
-GtsV2LabellingContent >> stateOfRecipeAt: position member: memberIndex in: content [
-	| found record |
-	found := (content at: #rebuilds) at: position ifAbsent: [ nil ].
-	found ifNil: [ ^ #unchecked ].
-	record := found first detect: [ :each | each first = memberIndex ] ifNone: [ ^ #unchecked ].
-	^ #(#complete #incomplete #unchecked) at: record second
+GtsV2LabellingContent >> rebuildOfRecipeAt: position member: memberIndex in: content [
+	"The rebuild record of a recipe member, or nil when the read ran no rebuild for it."
+	| found |
+	found := (content at: #rebuilds) at: position ifAbsent: [ ^ nil ].
+	^ found first detect: [ :each | each first = memberIndex ] ifNone: [ nil ]
 ]
 
 { #category : #blobs }
 GtsV2LabellingContent >> blobEntriesOf: declarations [
-	"The blob entries as { present. name. length. media types }, sorted by the encoding of the name (P4)."
+	"The blob entries as { present. name. length. media types. state. source or nil }, sorted by the encoding of the name (P4). The state is the one of blob_set: complete, else unchecked, else incomplete, else external; the source answers the bytes of the first complete declaration."
 	| byName names |
 	byName := Dictionary new.
 	declarations do: [ :declaration | (byName at: declaration first ifAbsentPut: [ OrderedCollection new ]) add: declaration ].
 	names := byName keys asArray collect: [ :name | { GtsCborWriter encode: name. name } ].
 	names := names asSortedCollection: [ :left :right | (GtsCose compareBytes: left first with: right first) <= 0 ].
 	^ names asArray collect: [ :each |
-		| group states media |
+		| group states media state |
 		group := byName at: each second.
 		states := group collect: [ :declaration | declaration fourth ].
 		media := (group collect: [ :declaration | declaration third ]) reject: [ :text | text isNil ].
 		media := (media asSet asArray collect: [ :text | { GtsCborWriter encode: text. text } ])
 			asSortedCollection: [ :left :right | (GtsCose compareBytes: left first with: right first) <= 0 ].
-		{ (states anySatisfy: [ :state | state ~~ #external ]). each second. (group inject: SmallInteger maxVal into: [ :least :declaration | least min: declaration second ]).
-			(media asArray collect: [ :pair | pair second ]) } ]
+		state := #(#complete #unchecked #incomplete) detect: [ :candidate | states includes: candidate ] ifNone: [ #external ].
+		{ (states anySatisfy: [ :each | each ~~ #external ]). each second. (group inject: SmallInteger maxVal into: [ :least :declaration | least min: declaration second ]).
+			(media asArray collect: [ :pair | pair second ]). state.
+			(group detect: [ :declaration | declaration fourth = #complete ] ifNone: [ nil ]) ifNotNil: [ :declaration | declaration fifth ] } ]
 ]
 
 { #category : #records }

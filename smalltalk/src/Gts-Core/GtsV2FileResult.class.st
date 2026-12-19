@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2FileResult,
 	#superclass : #Object,
-	#instVars : [ 'report', 'labelling', 'visibility', 'canonicalFeed' ],
+	#instVars : [ 'report', 'labelling', 'visibility', 'canonicalFeed', 'bundleReader' ],
 	#category : #'Gts-Core'
 }
 
@@ -20,6 +20,12 @@ GtsV2FileResult class >> from: aWireFindings labelling: aLabellingSource canonic
 { #category : #initialization }
 GtsV2FileResult >> setCanonicalFeed: aFeed [
 	canonicalFeed := aFeed
+]
+
+{ #category : #initialization }
+GtsV2FileResult >> bundleReader: aContentRead [
+	"The outer read whose nested reads PF-bundle checks 4 and 5 judge, or nil for a nested read, whose result runs no check of PF-bundle (PF-bundle section 4)."
+	bundleReader := aContentRead
 ]
 
 { #category : #initialization }
@@ -250,15 +256,18 @@ GtsV2FileResult >> addUnauthenticatedSuppressFindingTo: segments visibility: vis
 
 { #category : #private }
 GtsV2FileResult >> addWholeFileProfileFindingsTo: segments [
-	"The checks of PF-rollset and PF-files judge the visible dataset of the fold of the file, so they run once, after the closing phase of every segment, and stand in the findings of the last segment whose readable header declares the profile (P7 R21)."
-	#(7 5) do: [ :profile |
+	"The checks of PF-bundle, PF-rollset and PF-files judge the fold of the file, so they run once, after the closing phase of every segment, and stand in the findings of the last segment whose readable header declares the profile (P7 R21)."
+	#(7 5 4) do: [ :profile |
 		| checks reporting |
 		checks := report checksRunOf: profile.
-		checks > 0 ifTrue: [
+		(checks > 0 and: [ profile ~= 4 or: [ bundleReader notNil ] ]) ifTrue: [
 			reporting := segments reverse detect: [ :segment | (report profileOf: segment first) = profile ] ifNone: [ nil ].
 			reporting ifNotNil: [
 				| violations |
-				violations := GtsV2ProfileChecks wholeFileViolationsOf: profile over: labelling foldOfFile checks: checks.
+				violations := profile = 4
+					ifTrue: [ ((GtsV2BundleChecks over: labelling foldOfFile reader: bundleReader) violationsChecks: checks)
+						collect: [ :each | { each first. nil. each second } ] ]
+					ifFalse: [ GtsV2ProfileChecks wholeFileViolationsOf: profile over: labelling foldOfFile checks: checks ].
 				violations isEmpty ifFalse: [
 					reporting at: 18 put: (report orderedFindings: (reporting at: 18) , (violations collect: [ :violation |
 						GtsV2ProfileChecks finding: violation profile: profile ])) ] ] ] ]

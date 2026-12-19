@@ -5,7 +5,7 @@ Class {
 	#superclass : #Object,
 	#instVars : [ 'bytes', 'walker', 'format', 'generation', 'stopReason',
 		'initialBudget', 'firstOpener', 'initialGap', 'initialItemCount', 'initialResyncRefusal', 'firstScanEnd',
-		'initialLookahead', 'initialHeldItems', 'dispatchEnd', 'framingWalker', 'depthRefusals', 'references' ],
+		'initialLookahead', 'initialHeldItems', 'dispatchEnd', 'framingWalker', 'depthRefusals', 'references', 'delimitedItems' ],
 	#category : #'Gts-Core'
 }
 
@@ -123,6 +123,12 @@ GtsV2Wire >> format [
 { #category : #accessing }
 GtsV2Wire >> generation [
 	^ generation
+]
+
+{ #category : #accessing }
+GtsV2Wire >> delimitedItems [
+	"The items the read delimited and counted against items_per_read."
+	^ delimitedItems ifNil: [ initialItemCount ]
 ]
 
 { #category : #accessing }
@@ -415,6 +421,7 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 	held := Dictionary new: initialHeldItems size.
 	initialHeldItems keysAndValuesDo: [ :start :state | held at: start put: state copy ].
 	[ offset < limit ] whileTrue: [
+		delimitedItems := count.
 		count >= itemLimit ifTrue: [
 			aBlock value: (self stopAt: offset reason: 'items_per_read').
 			^ self ].
@@ -484,7 +491,8 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 		refusal ifNotNil: [ report value: event value: refusal ].
 		previous := event.
 		offset := finish.
-		count := count + 1 ]
+		count := count + 1 ].
+	delimitedItems := count
 ]
 
 { #category : #enumerating }

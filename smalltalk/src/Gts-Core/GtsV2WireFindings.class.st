@@ -183,6 +183,12 @@ GtsV2WireFindings >> orderedSealed: findings [
 ]
 
 { #category : #accessing }
+GtsV2WireFindings >> blobFold [
+	"The blob fold of the read, which counts the rebuilt bytes."
+	^ blobFold
+]
+
+{ #category : #accessing }
 GtsV2WireFindings >> work [
 	"The work budget of the read."
 	^ work

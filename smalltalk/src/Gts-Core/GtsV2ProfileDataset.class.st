@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2ProfileDataset,
 	#superclass : #Object,
-	#instVars : [ 'graph', 'statements', 'inbound', 'values', 'bindingCounts', 'blobBindingCounts' ],
+	#instVars : [ 'graph', 'statements', 'inbound', 'values', 'bindingCounts', 'blobBindingCounts', 'referents' ],
 	#category : #'Gts-Core'
 }
 
@@ -22,6 +22,7 @@ GtsV2ProfileDataset >> setFolded: folded [
 	values := Dictionary new.
 	bindingCounts := Dictionary new.
 	blobBindingCounts := Dictionary new.
+	referents := Dictionary new.
 	hidden := folded records hiddenLines.
 	hiddenBindings := folded records hiddenBindings.
 	graph lines do: [ :line |
@@ -32,6 +33,7 @@ GtsV2ProfileDataset >> setFolded: folded [
 	folded records boundBindings do: [ :binding |
 		((hiddenBindings includes: binding) not and: [ binding first isInteger ]) ifTrue: [
 			bindingCounts at: binding first put: (bindingCounts at: binding first ifAbsent: [ 0 ]) + 1.
+			(referents at: binding first ifAbsentPut: [ OrderedCollection new ]) add: binding second.
 			binding second first = #blob ifTrue: [
 				blobBindingCounts at: binding first put: (blobBindingCounts at: binding first ifAbsent: [ 0 ]) + 1 ] ] ].
 	folded typedValues do: [ :entry | values at: entry first put: entry third ]
@@ -64,6 +66,12 @@ GtsV2ProfileDataset >> bindingsOf: term [
 { #category : #accessing }
 GtsV2ProfileDataset >> blobBindingsOf: term [
 	^ blobBindingCounts at: term ifAbsent: [ 0 ]
+]
+
+{ #category : #accessing }
+GtsV2ProfileDataset >> referentsOf: term [
+	"The referents of the visible bindings of a term, in binding order; none for a term without a visible binding."
+	^ referents at: term ifAbsent: [ #() ]
 ]
 
 { #category : #terms }

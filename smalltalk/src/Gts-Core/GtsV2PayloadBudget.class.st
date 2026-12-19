@@ -85,6 +85,18 @@ GtsV2PayloadBudget >> registryVersion [
 	^ registryVersion
 ]
 
+{ #category : #accessing }
+GtsV2PayloadBudget >> decodedTotal [
+	"The bytes the read decoded and counted against decoded_bytes_per_read."
+	^ total
+]
+
+{ #category : #accessing }
+GtsV2PayloadBudget >> formedTotal [
+	"The bytes of front-coded text the read formed and counted against formed_bytes_per_read."
+	^ formed
+]
+
 { #category : #testing }
 GtsV2PayloadBudget >> boundsNesting [
 	^ registryVersion >= 3

@@ -82,6 +82,12 @@ GtsV2LabellingSource >> formFileFold [
 	^ content fileFold
 ]
 
+{ #category : #accessing }
+GtsV2LabellingSource >> usedWeight [
+	"The bytes of labelled lines the read weighed and counted against labelled_bytes_per_read."
+	^ usedWeight
+]
+
 { #category : #labelling }
 GtsV2LabellingSource >> foldOfFile [
 	"The fold of the whole file, which the profile checks of the whole file judge; a fold that the labelling refused for its size or weight is still the fold of the file."
