@@ -431,10 +431,10 @@ private class ItemWalk(
     }
 }
 
-private fun walkedOpener(data: WireBytes, item: Boundary, kind: OpenerKind, reader: ULong): Opener {
+private fun walkedOpener(data: WireBytes, item: Boundary, kind: OpenerKind): Opener {
     val value: Any =
         try {
-            if (kind == OpenerKind.HEADER) decodeHeader(data, item.offset, reader) else decodeResync(data, item.offset, reader)
+            if (kind == OpenerKind.HEADER) decodeHeader(data, item.offset) else decodeResync(data, item.offset)
         } catch (error: WireError) {
             error
         }
@@ -480,7 +480,7 @@ private fun WireWalk.openInput(firstAndSecond: Boolean): Opening {
         } else {
             val kindAt = readHead(data, 0, 0).end
             val kind = readHead(data, kindAt, 0).argument
-            val opener = walkedOpener(data, first, if (kind == 5uL) OpenerKind.RESYNC else OpenerKind.HEADER, readerRegistry)
+            val opener = walkedOpener(data, first, if (kind == 5uL) OpenerKind.RESYNC else OpenerKind.HEADER)
             decision = opener
             if (opener.value !is WireError) return Opening(opener)
         }
@@ -706,7 +706,7 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
             item = classified
             val kind = classified.kind
             if (kind == ItemKind.HEADER || kind == ItemKind.RESYNC) {
-                val walked = walkedOpener(data, boundary, if (kind == ItemKind.HEADER) OpenerKind.HEADER else OpenerKind.RESYNC, readerRegistry)
+                val walked = walkedOpener(data, boundary, if (kind == ItemKind.HEADER) OpenerKind.HEADER else OpenerKind.RESYNC)
                 opener = walked
                 failed = walked.value is WireError
             } else if (kind == ItemKind.OPAQUE) {
