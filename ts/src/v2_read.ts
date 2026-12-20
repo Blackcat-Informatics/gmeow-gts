@@ -15,7 +15,11 @@ import {
     type ContentOutcome,
     type FormedLedger,
 } from "./v2_content.js";
-import { notImplemented, READER_REGISTRY_VERSION } from "./v2_scope.js";
+import {
+    LAST_KNOWN_TYPE,
+    notImplemented,
+    READER_REGISTRY_VERSION,
+} from "./v2_scope.js";
 import { readFirstGeneration } from "./v2_first_generation.js";
 import { FileRecords } from "./v2_record_file.js";
 import { namedStates } from "./v2_state_names.js";
@@ -377,6 +381,11 @@ function declarationCount(
     return count;
 }
 
+/** Whether `type` is one that this reader does not hold. */
+function isUnknownType(type: bigint | undefined): boolean {
+    return type !== undefined && type > LAST_KNOWN_TYPE;
+}
+
 /** The checks of a segment that this reader defers, and the frames it does not read. */
 function checkSegment(segment: WireSegment, deferred: string[]): void {
     for (const frame of segment.frames) {
@@ -400,7 +409,8 @@ function checkSegment(segment: WireSegment, deferred: string[]): void {
             frame.frameType !== SEALED &&
             frame.frameType !== COMMIT &&
             !isFormedContent(frame.frameType) &&
-            !isBlobFrame(frame.frameType)
+            !isBlobFrame(frame.frameType) &&
+            !isUnknownType(frame.frameType)
         ) {
             throw notImplemented(
                 `a frame of type ${frame.frameType} (P3 and P4 content, P8 sealed and keys frames)`,

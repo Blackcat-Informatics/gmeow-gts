@@ -30,7 +30,7 @@ import {
     type LabellingTerm,
 } from "./v2_labelling.js";
 import { RdfCursor, RdfProjectionError, requireRdf } from "./v2_rdf_cursor.js";
-import { notImplemented } from "./v2_scope.js";
+import { LAST_KNOWN_TYPE, notImplemented } from "./v2_scope.js";
 import { decodedOf } from "./v2_result_opaque.js";
 import type { FindingCode, OpaqueReason, Reason } from "./v2_read_result.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
@@ -2486,8 +2486,30 @@ function judgeFrames(
     applies: Map<number, Set<OpaqueReason>>,
 ): void {
     let hiddenBefore = 0n;
+    let stopped = false;
     for (const frame of segment.frames) {
         const type = frame.frameType;
+        if (stopped && !frame.transparent) {
+            // A frame after a stop is opaque and folds nothing (P3 7.2).
+            applies.set(frame.position, new Set(["stopped"]));
+            continue;
+        }
+        if (
+            type !== undefined &&
+            type > LAST_KNOWN_TYPE &&
+            "frame" in frame.envelope
+        ) {
+            // A frame of a type that this reader does not hold is opaque; a critical one stops the fold.
+            const critical = frame.envelope.frame.critical;
+            applies.set(
+                frame.position,
+                new Set([
+                    critical ? "unsupported_critical" : "unknown_frame_type",
+                ]),
+            );
+            if (critical) stopped = true;
+            continue;
+        }
         const previousCutoff = hiddenBefore;
         // A broken ordinary link hides the ids that came before it from the frames after it (P3 2.8).
         if (frame.link.state === "broken" && !frame.transparent) {

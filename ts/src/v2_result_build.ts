@@ -5,6 +5,7 @@
 //! authentication, the frame results with their link, payload and fold states, and the findings of
 //! the wire checks of each segment, frame and file, each list in the order of section 1.4.
 
+import { LAST_KNOWN_TYPE } from "./v2_scope.js";
 import {
     openerOutcome,
     openerResult,
@@ -143,6 +144,27 @@ function frameWireFindings(
                 item,
                 codecConstraint ? 7 : 4,
             ),
+        );
+    }
+    if (
+        malformed === undefined &&
+        "frame" in frame.envelope &&
+        frame.frameType !== undefined &&
+        frame.frameType > LAST_KNOWN_TYPE
+    ) {
+        // A frame of a type that this reader does not hold (P1 6.7, P2-30).
+        const subject = { kind: "frame_type" as const, code: frame.frameType };
+        out.push(
+            frame.envelope.frame.critical
+                ? found("unsupported_critical", {
+                      subject,
+                      position: BigInt(frame.position),
+                  })
+                : found("unknown_enumeration_value", {
+                      reason: "unknown_frame_type",
+                      subject,
+                      position: BigInt(frame.position),
+                  }),
         );
     }
     if (malformed === undefined && frame.link.state === "broken") {

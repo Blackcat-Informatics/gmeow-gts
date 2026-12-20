@@ -19,3 +19,6 @@ export const NOT_IMPLEMENTED_PREFIX = "P7 read_result not implemented:";
 export function notImplemented(feature: string): RangeError {
     return new RangeError(`${NOT_IMPLEMENTED_PREFIX} ${feature}`);
 }
+
+/** The last frame type that registry version `3` defines: a larger one is of a later registry (P2 4.2). */
+export const LAST_KNOWN_TYPE = 26n;
