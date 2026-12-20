@@ -27,6 +27,7 @@ use crate::v2::{
 };
 
 use budget::FoldBudget;
+pub(in crate::v2) use terms::blank_source;
 
 /// Why a labelling phase ended without its outcome.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
