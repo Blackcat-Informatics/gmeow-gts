@@ -58,10 +58,18 @@ cd go     && go test ./...                            # unit + conformance
 cd ts     && npm ci && npm test                       # compiles, runs against vectors/
 cd python && uv sync --extra rdf && uv run pytest     # reference + conformance
 cd kotlin && gradle test                             # JVM unit + conformance
-docker build -t gmeow-gts-smalltalk smalltalk && \
+eval "$(scripts/zstd-reference.sh | sed 's/^/export /')" && \
+  docker build --build-context "zstdref=${GTS_ZSTD_PREFIX}" -t gmeow-gts-smalltalk smalltalk && \
   docker run --rm -v "$PWD:/workspace" --entrypoint /bin/sh gmeow-gts-smalltalk -lc \
   'sh /workspace/smalltalk/scripts/run-tests.sh'      # Pharo bootstrap tests
 ```
+
+The storage profile's checks need the reference encoder, libzstd 1.5.7 (P7 section 4.4).
+`scripts/zstd-reference.sh` builds it from its release archive, checked against a pinned
+digest, and prints the settings that select it. For Go, export `PKG_CONFIG_PATH` from that
+output and run `CGO_ENABLED=1 go test -tags zstdref ./...`. For TypeScript, export
+`GTS_ZSTD_REFERENCE`. Without the encoder, those engines report `encoder_not_held` and claim
+no storage case.
 
 `just merge-check` does not run the Smalltalk suite. A change that touches `smalltalk/`
 or the vectors runs it by hand, with the command above, before its merge, and the pull
