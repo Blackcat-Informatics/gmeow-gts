@@ -30,4 +30,5 @@
 | Capability | Description | Gaps |
 | --- | --- | --- |
 | [c-abi-v2-read](./c-abi-v2-read.md) | Reads whole-input version 2 bytes through the C ABI and returns a gts-capi-read-v2 report of each segment's opener, scan state, frames, head and framing failure, and the stop reason. |  |
+| [rust-conformance-observer](./rust-conformance-observer.md) | Reads the shared v2 read work list through the C ABI library and writes one JSON observation per job, with the profile report of each read that asks for one. | bindings.code is empty; bindings.tests is empty |
 <!-- raf:generated:end -->
