@@ -43,6 +43,16 @@ import {
 } from "./v2_profile_evidence.js";
 import { FILES_PROFILE, filesViolations } from "./v2_profile_files.js";
 import { ROLLSET_PROFILE, rollsetViolations } from "./v2_profile_rollset.js";
+import {
+    BUNDLE_PROFILE,
+    bundleFailures,
+    nestedCapacity,
+    nestedTerms,
+    type Allowance,
+    type NestedRead,
+    type NestedTerm,
+    type Usage,
+} from "./v2_nested.js";
 import { forwardFields } from "./v2_stream.js";
 import { openSealedSegment } from "./v2_sealed_segment.js";
 import type { SealFinding } from "./v2_keys.js";
@@ -160,12 +170,49 @@ export interface WholeRead {
      * the encoder is refused.
      */
     holdsReferenceEncoder?: boolean;
+    /**
+     * Set for a nested read (PF-bundle section 4): the read makes no nested reads of its own and
+     * reports what the checks of the files above it need.
+     */
+    probe?: ReadProbe;
+}
+
+/** What a nested read reports of itself to the read that made it. */
+export interface ReadProbe {
+    /** The nested-file terms of the fold of the file, when a readable header declares the profile. */
+    terms?: readonly NestedTerm[];
+    /** What the read consumed of the allowance that it shares. */
+    usage?: Usage;
+}
+
+/** The stop of a nested read: the whole traversal ends with it (PF-bundle section 4). */
+class NestedStop extends Error {
+    constructor(
+        readonly stopped: ReadStopped,
+        readonly nested: {
+            name: readonly [bigint, Uint8Array];
+            depth: number;
+            stage: bigint | undefined;
+        },
+    ) {
+        super("a nested read stopped");
+        this.name = "NestedStop";
+    }
 }
 
 /** The outcome of a whole read: a result, a stop, or the refusal of the sealing input (P7 3). */
 export type WholeOutcome =
     | { tag: "read_result"; result: ReadResult }
-    | { tag: "read_stopped"; stopped: ReadStopped }
+    | {
+          tag: "read_stopped";
+          stopped: ReadStopped;
+          /** The nested file whose read stopped, outside the `read_stopped` value (PF-bundle section 4). */
+          nested?: {
+              name: readonly [bigint, Uint8Array];
+              depth: number;
+              stage: bigint | undefined;
+          };
+      }
     | {
           tag: "sealing_input_refused";
           reason: SealingRefusalReason;
@@ -271,8 +318,95 @@ function readInput(read: WholeRead, forward: boolean): WholeOutcome {
         ) {
             return { tag: "read_stopped", stopped: error.stopped() };
         }
+        if (error instanceof NestedStop) {
+            return {
+                tag: "read_stopped",
+                stopped: error.stopped,
+                nested: error.nested,
+            };
+        }
         throw error;
     }
+}
+
+/** The finding codes that make a nested read fail the condition of check 4 (PF-bundle section 6). */
+const NOT_A_FILE = ["torn_tail", "undelimitable_input", "read_failed"];
+
+/**
+ * One nested read of PF-bundle section 4: the bytes of the blob read under what remains of the shared
+ * allowance with the inputs of the outer read, which are charged again (P7 2.2).
+ *
+ * @throws NestedStop when a debit of the nested read fails or the caller's signal is observed.
+ */
+function readNestedFile(
+    outer: WholeRead,
+    bytes: Uint8Array,
+    left: Allowance,
+    name: readonly [bigint, Uint8Array],
+    depth: number,
+): NestedRead {
+    const capacity = nestedCapacity(outer.capacity, left);
+    const probe: ReadProbe = {};
+    const outcome = readOne(
+        {
+            ...outer,
+            data: bytes,
+            capacity,
+            budget: outer.budget.child(
+                capacity.labellingUnits,
+                capacity.cryptographicUnits,
+            ),
+            probe,
+        },
+        false,
+    );
+    outer.budget.boundary();
+    if (outcome.tag === "read_stopped") {
+        throw new NestedStop(outcome.stopped, {
+            name,
+            depth,
+            stage:
+                outcome.stopped.tag === "budget"
+                    ? outcome.stopped.stage
+                    : undefined,
+        });
+    }
+    if (outcome.tag !== "read_result") {
+        throw new RangeError("a nested read refused the sealing input");
+    }
+    const file = outcome.result.file;
+    let notAFile = file.tag !== "second_generation";
+    let limited = false;
+    if (file.tag === "second_generation") {
+        const codes = file.findings.map((finding) => finding.code);
+        notAFile ||=
+            file.segments.length === 0 ||
+            file.segments.some(
+                (segment) => segment.headerIdentifier === undefined,
+            );
+        for (const segment of file.segments) {
+            codes.push(...segment.findings.map((finding) => finding.code));
+            for (const frame of segment.frames) {
+                codes.push(...frame.findings.map((finding) => finding.code));
+            }
+        }
+        notAFile ||= codes.some((code) => NOT_A_FILE.includes(code));
+        limited = codes.includes("exceeds_capacity");
+    }
+    return {
+        notAFile,
+        limited,
+        terms: probe.terms ?? [],
+        usage: probe.usage ?? {
+            items: 0n,
+            decodedBytes: 0n,
+            rebuiltBytes: 0n,
+            formedBytes: 0n,
+            labelledBytes: 0n,
+            labellingUnits: 0n,
+            cryptographicUnits: 0n,
+        },
+    };
 }
 
 /** The segments of a file in scope, in file order; any other shape is refused with its feature. */
@@ -342,7 +476,8 @@ function headerOf(
         header.profile !== DIST_PROFILE &&
         (forward ||
             (!WHOLE_FILE_PROFILES.has(header.profile) &&
-                header.profile !== EVIDENCE_PROFILE)) &&
+                header.profile !== EVIDENCE_PROFILE &&
+                header.profile !== BUNDLE_PROFILE)) &&
         profiles.some(
             (entry) => entry.profile === header.profile && entry.checks > 0n,
         )
@@ -664,6 +799,8 @@ type LabellingRefusal = "refusal_size" | "refusal_weight" | "refusal_width";
 interface Labelling {
     readonly own: readonly FoldLabel[];
     readonly file: FoldLabel;
+    /** The weight of the folds that the labelling admitted (P3 6.5). */
+    readonly weight: bigint;
 }
 
 /** The digest of one fold, or the reason that its labelling is refused. */
@@ -819,6 +956,7 @@ function labelFolds(
             refusal: fileJudged.refusal,
             counts: fileJudged.counts,
         },
+        weight: kept,
     };
 }
 
@@ -1584,21 +1722,28 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     const fileFold = fileContent(contents, capacity.labelledLines, records);
     const recordFindings =
         fileFold.tag === "folded" ? records.findings(fileFold.fold) : [];
-    const profileFindings = wholeFileProfiles(
-        segments,
-        headers,
-        read.profiles ?? [],
-        fileFold,
-        () => {
+    // The fold of the file that the size refuses for labelling is still the fold that the profiles judge.
+    let unrefusedFold: ContentFold | undefined;
+    const unrefused = (): ContentFold => {
+        if (unrefusedFold === undefined) {
             contents.forEach((content, ordinal) => {
                 if (content.tag !== "folded") {
                     ownFolds[ordinal] = refolded(ordinal);
                 }
             });
-            return unionFolds(ownFolds as ContentFold[], (values, add) =>
-                records.extend(values, add),
+            unrefusedFold = unionFolds(
+                ownFolds as ContentFold[],
+                (values, add) => records.extend(values, add),
             );
-        },
+        }
+        return unrefusedFold;
+    };
+    const profileFindings = wholeFileProfiles(
+        segments,
+        headers,
+        read.profiles ?? [],
+        fileFold,
+        unrefused,
         () => records.hidden,
         { suppressFrames, blobEntries: fileDeclarations, state: stateOf },
         forward || wire.stop?.kind === "item_limit",
@@ -1687,7 +1832,8 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     );
     const opaqueSets: Map<number, OpaqueReason>[] = [];
     const authenticatedSets: ReadonlySet<number>[] = [];
-    const results = segments.map((segment, ordinal) => {
+    const placedAll: Map<number, StepFinding[]>[] = [];
+    const builders = segments.map((segment, ordinal) => {
         const header = headers[ordinal];
         const commits =
             header === undefined || openerOutcome(segment) !== "readable"
@@ -1721,6 +1867,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                   ).positions,
         );
         const placed = new Map<number, StepFinding[]>();
+        placedAll.push(placed);
         for (const finding of content.tag === "folded"
             ? content.fold.findings
             : []) {
@@ -2056,35 +2203,101 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             ...(profileFindings.get(ordinal) ?? []),
             ...(ordinal === evidenceReporting ? evidenceSuppress : []),
         ]);
-        return segmentResult({
-            data,
-            segment,
-            ordinal,
-            readerRegistry: registry,
-            count,
-            commits,
-            contentDigest:
-                header === undefined
-                    ? undefined
-                    : labelling?.own[ordinal]?.digest,
-            placed,
-            rebuilds: rebuildsOf(blobSegments[ordinal]),
-            lineage: lineageFindings(
+        return () =>
+            segmentResult({
+                data,
                 segment,
-                ordinal === 0 ? undefined : segments[ordinal - 1],
-            ),
-            profileChecked: (read.profiles ?? []).some(
-                (entry) =>
-                    entry.checks > 0n &&
-                    entry.profile === header?.header.profile,
-            ),
-            opaque,
-            canonical,
-        });
+                ordinal,
+                readerRegistry: registry,
+                count,
+                commits,
+                contentDigest:
+                    header === undefined
+                        ? undefined
+                        : labelling?.own[ordinal]?.digest,
+                placed,
+                rebuilds: rebuildsOf(blobSegments[ordinal]),
+                lineage: lineageFindings(
+                    segment,
+                    ordinal === 0 ? undefined : segments[ordinal - 1],
+                ),
+                profileChecked: (read.profiles ?? []).some(
+                    (entry) =>
+                        entry.checks > 0n &&
+                        entry.profile === header?.header.profile,
+                ),
+                opaque,
+                canonical,
+            });
     });
     if (deferred.length > 0) {
         throw notImplemented(deferred.join("; "));
     }
+    const usage: Usage = {
+        items: wire.usage().items,
+        decodedBytes: wire.usage().decoded,
+        rebuiltBytes: blobRead.rebuilt,
+        formedBytes: formed.kept,
+        labelledBytes: labelling?.weight ?? 0n,
+        labellingUnits: capacity.labellingUnits - budget.remaining("labelling"),
+        cryptographicUnits:
+            capacity.cryptographicUnits - budget.remaining("cryptographic"),
+    };
+    // The terms of the fold of the file that declares the profile, for the read that made this one.
+    let bundleReporting: number | undefined;
+    segments.forEach((_, ordinal) => {
+        if (
+            readable[ordinal] &&
+            headers[ordinal]?.header.profile === BUNDLE_PROFILE
+        ) {
+            bundleReporting = ordinal;
+        }
+    });
+    const fileTerms = (): NestedTerm[] =>
+        nestedTerms(
+            unrefused(),
+            records.hidden,
+            fileDeclarations,
+            blobSegments.flatMap((one) => one.declarations),
+        );
+    if (read.probe !== undefined) {
+        read.probe.usage = usage;
+        if (bundleReporting !== undefined) read.probe.terms = fileTerms();
+    }
+    const bundleClaim = (read.profiles ?? []).find(
+        (entry) => entry.profile === BUNDLE_PROFILE,
+    );
+    if (
+        read.probe === undefined &&
+        !forward &&
+        bundleReporting !== undefined &&
+        bundleClaim !== undefined &&
+        bundleClaim.checks > 0n
+    ) {
+        const failures = bundleFailures(
+            fileTerms(),
+            usage,
+            capacity,
+            Number(bundleClaim.checks),
+            (bytes, left, name, depth) =>
+                readNestedFile(read, bytes, left, name, depth),
+        );
+        const reporting = placedAll[bundleReporting];
+        reporting.set(-1, [
+            ...(reporting.get(-1) ?? []),
+            ...[...failures].map(([check, total]) =>
+                found("profile_violation", {
+                    subject: {
+                        kind: "profile",
+                        code: BUNDLE_PROFILE,
+                        check: BigInt(check),
+                    },
+                    count: total,
+                }),
+            ),
+        ]);
+    }
+    const results = builders.map((build) => build());
     const lastSegment = segments[segments.length - 1];
     const lastCommits = lastSegment.commits;
     const lastValid =

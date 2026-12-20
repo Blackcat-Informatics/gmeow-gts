@@ -229,6 +229,11 @@ export class PayloadBudget {
         readonly readerVersion = 1n,
     ) {}
 
+    /** The decoded bytes charged to the total so far. */
+    get total(): bigint {
+        return this.#total;
+    }
+
     /** Whether a charge has refused the total of the read. */
     get totalRefused(): boolean {
         return this.#refused;

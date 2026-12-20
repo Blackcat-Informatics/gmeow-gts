@@ -227,6 +227,8 @@ export interface WireRead {
     resyncRefusal: ResyncRefusal | undefined;
     /** The input with the accepted repairs written in place, absent when none is accepted (P5 7.1). */
     repairedCopy: Uint8Array | undefined;
+    /** The items delimited and the decoded bytes charged by the read so far. */
+    usage: () => { items: bigint; decoded: bigint };
     /** What the first item of an input that no segment opens states (P1 section 2.1). */
     opening:
         | {
@@ -1010,6 +1012,7 @@ export function readWireStructure(
         resyncRefusal: undefined,
         repairedCopy: undefined,
         opening: undefined,
+        usage: () => ({ items: 0n, decoded: 0n }),
     };
     const bounded = readerVersion >= 3n;
     const walk = new ItemWalk(
@@ -1019,6 +1022,10 @@ export function readWireStructure(
     );
     const scanner = new ResyncScanner(data);
     const budget = new PayloadBudget(capacity, readerVersion);
+    result.usage = () => ({
+        items: BigInt(walk.taken),
+        decoded: budget.total,
+    });
     const first = walk.take();
     if (first === undefined) return result;
     if (first.failure === "nesting_depth") {

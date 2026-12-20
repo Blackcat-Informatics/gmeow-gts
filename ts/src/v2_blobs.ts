@@ -173,6 +173,8 @@ export interface BlobDeclaration {
     readonly length: bigint;
     readonly mediaType: string | undefined;
     readonly state: BlobState;
+    /** The bytes of a complete declaration, rebuilt on demand (P4 6). */
+    readonly bytes?: () => Uint8Array;
 }
 
 /** A finding of the blob phase, with its place. */
@@ -245,6 +247,11 @@ function hex(bytes: Uint8Array): string {
 /** The blob phase of a whole read: one rebuild budget over every segment, charged in file order. */
 export class BlobRead {
     private charged = 0n;
+
+    /** The bytes charged to the rebuild budget so far. */
+    get rebuilt(): bigint {
+        return this.charged;
+    }
     private refusing = false;
     /** The `value` declarations by digest and length, in file order. */
     readonly values = new Map<string, ValueCandidate[]>();
@@ -413,6 +420,7 @@ export class BlobRead {
                     state: verifiedBlobs.has(location)
                         ? "complete"
                         : "incomplete",
+                    bytes: () => content.body,
                 });
                 continue;
             }
@@ -461,6 +469,10 @@ export class BlobRead {
                     length: content.length,
                     mediaType: content.mediaType,
                     state,
+                    bytes:
+                        outcome.kind === "verified"
+                            ? () => Buffer.concat(outcome.parts)
+                            : undefined,
                 });
             } else {
                 const key = `${hex(content.digest)}/${content.length}`;
