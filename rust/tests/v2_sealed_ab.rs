@@ -1,0 +1,275 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Selective erasure across two sealed files (P8 4.4, 6 and 7.2), read with and without each
+//! file's own key input. The files come from the test-side writer in `common/sealed_file.rs`.
+//!
+//! Metadata exposure of the files, which a keyless reader sees: the header and the `keys` frame
+//! are clear, so the key identifiers, the key contexts, the number of recipient entries and the
+//! count of sealed frames are visible. Each sealed frame shows its key index, its ordinal and its
+//! ciphertext length, which is the padded plaintext length plus the tag. The record names are sealed inside the padded plaintext.
+//! These are the envelope leaks of P8 10.
+//!
+//! Residual custody assumptions: the segment keys here are fixed test values and are not random;
+//! the tests show what a key reproduces, not what a custodian destroyed. A holder of any segment
+//! secret, recipient seed or retained master reopens the file, so the tests pin what each surviving
+//! path reproduces and never report a file erased while one of them remains.
+
+#[path = "common/sealed_file.rs"]
+mod sealed_file;
+
+use gmeow_gts::v2::{
+    reader::{read_wire_with_inputs, ReadCapacity},
+    sealing::{
+        hpke, xwing, NotOpened, RecipientKey, SealedOutcome, SealingInput, SegmentKey as ReadKey,
+        SEALED,
+    },
+    signature::KeyInputs,
+};
+use sealed_file::{sealed_segment, sealed_segment_with_recipients, Record, SegmentKey};
+
+/// The key of file A: a distinct identifier, a distinct segment key and a distinct context.
+fn key_a() -> SegmentKey {
+    SegmentKey {
+        key_id: [0xa1; 32],
+        segment_key: [0xa2; 32],
+        context: b"file-a".to_vec(),
+    }
+}
+
+/// The key of file B.
+fn key_b() -> SegmentKey {
+    SegmentKey {
+        key_id: [0xb1; 32],
+        segment_key: [0xb2; 32],
+        context: b"file-b".to_vec(),
+    }
+}
+
+/// Read `raw` with the given segment keys and return the outcome of each sealed frame, in order.
+fn sealed_outcomes(raw: &[u8], keys: &[ReadKey]) -> Vec<SealedOutcome> {
+    sealed_outcomes_with_recipients(raw, keys, &[])
+}
+
+/// Read `raw` with the given segment keys and recipient keys and return the outcome of each sealed
+/// frame, in order.
+fn sealed_outcomes_with_recipients(
+    raw: &[u8],
+    keys: &[ReadKey],
+    recipients: &[RecipientKey],
+) -> Vec<SealedOutcome> {
+    let inputs = KeyInputs {
+        sealing: SealingInput {
+            segment_keys: keys,
+            recipient_keys: recipients,
+        },
+        ..KeyInputs::default()
+    };
+    let capacity = ReadCapacity {
+        registry_version: 2,
+        ..ReadCapacity::default()
+    };
+    let read = read_wire_with_inputs(raw, capacity, &inputs, u64::MAX, None)
+        .expect("the credits are not exhausted");
+    read.segments[0]
+        .frames
+        .iter()
+        .filter(|frame| frame.frame_type == Some(SEALED))
+        .map(|frame| frame.sealed.clone().expect("a sealed frame has an outcome"))
+        .collect()
+}
+
+fn read_key(key: &SegmentKey) -> ReadKey {
+    ReadKey {
+        key_id: key.key_id,
+        segment_key: key.segment_key,
+    }
+}
+
+/// INVARIANT: a sealed file opens to its records with the key input of its own file (P8 4.4, 7.2).
+#[test]
+fn a_sealed_file_opens_with_its_own_key_input() {
+    let records = [Record { name: [1; 32] }, Record { name: [2; 32] }];
+    let raw = sealed_segment(&key_a(), &records);
+    let outcomes = sealed_outcomes(&raw, &[read_key(&key_a())]);
+    assert_eq!(outcomes.len(), records.len());
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, SealedOutcome::Opened(_))),
+        "{outcomes:?}"
+    );
+}
+
+/// INVARIANT: without the key of a file, each of its sealed frames is opaque with `missing_key`
+/// and gives no record (P8 7.2 step 2), whatever the other file's key does.
+#[test]
+fn a_sealed_file_without_its_key_is_missing_key() {
+    let records = [Record { name: [1; 32] }, Record { name: [2; 32] }];
+    let raw_a = sealed_segment(&key_a(), &records);
+    let outcomes = sealed_outcomes(&raw_a, &[read_key(&key_b())]);
+    assert_eq!(
+        outcomes,
+        vec![SealedOutcome::NotOpened(NotOpened::MissingKey); records.len()]
+    );
+}
+
+/// INVARIANT: once the key of file A is withdrawn, every view of A that the writer builds has each
+/// sealed frame opaque with `missing_key`, while file B still opens with its own key and gives its
+/// record unchanged (P8 7.2 step 2, the withdrawal of item 2 of issue 1045). The views are the full
+/// file, an earlier prefix of it and a byte-identical restored copy. Checkpoint and predecessor
+/// lineage files are not written by this writer and are not covered here.
+#[test]
+fn a_withdrawn_key_leaves_every_view_of_a_missing_key_and_file_b_open() {
+    let records = [
+        Record { name: [1; 32] },
+        Record { name: [2; 32] },
+        Record { name: [3; 32] },
+    ];
+    let original = sealed_segment(&key_a(), &records);
+    let earlier = sealed_segment(&key_a(), &records[..2]);
+    let restored = original.clone();
+    let file_b = sealed_segment(&key_b(), &[Record { name: [9; 32] }]);
+
+    for (view, raw, count) in [
+        ("original", &original, records.len()),
+        ("earlier", &earlier, 2),
+        ("restored", &restored, records.len()),
+    ] {
+        let outcomes = sealed_outcomes(raw, &[read_key(&key_b())]);
+        assert_eq!(
+            outcomes,
+            vec![SealedOutcome::NotOpened(NotOpened::MissingKey); count],
+            "view {view}"
+        );
+    }
+    let b_outcomes = sealed_outcomes(&file_b, &[read_key(&key_b())]);
+    assert_eq!(b_outcomes.len(), 1);
+    assert!(
+        matches!(b_outcomes[0], SealedOutcome::Opened(_)),
+        "{b_outcomes:?}"
+    );
+}
+
+/// INVARIANT: a surviving recipient wrap of the segment key of A keeps A readable with no segment
+/// key for A (P8 9.1 and 9.4), so A is never reported erased while such a wrap exists (item 3 of
+/// issue 1045). Without the recipient's seed the same bytes are missing their key.
+#[test]
+fn a_surviving_recipient_wrap_keeps_a_readable_without_its_segment_key() {
+    let records = [Record { name: [1; 32] }, Record { name: [2; 32] }];
+    let seed = [0x31; 32];
+    let public = xwing::public_key(&seed);
+    let recipient_key_id = hpke::recipient_key_id(hpke::HPKE_BASE_XWING, &public);
+    let raw = sealed_segment_with_recipients(&key_a(), &[seed], &records);
+
+    let recipient = RecipientKey {
+        suite: hpke::HPKE_BASE_XWING,
+        recipient_key_id,
+        seed,
+    };
+    let outcomes = sealed_outcomes_with_recipients(&raw, &[], &[recipient]);
+    assert_eq!(outcomes.len(), records.len());
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, SealedOutcome::Opened(_))),
+        "{outcomes:?}"
+    );
+
+    let without = sealed_outcomes(&raw, &[]);
+    assert_eq!(
+        without,
+        vec![SealedOutcome::NotOpened(NotOpened::MissingKey); records.len()]
+    );
+}
+
+/// INVARIANT: a segment secret that scope B holds also opens file A under A's original identifier
+/// and context, so withdrawing A's identifier does not erase A while that secret survives (the
+/// shared-secret path of GUIDE 5.13; item 3 of issue 1045).
+#[test]
+fn a_shared_secret_retained_from_b_reopens_a_under_a_original_identifier() {
+    let records = [Record { name: [1; 32] }, Record { name: [2; 32] }];
+    let shared_secret = key_b().segment_key;
+    let file_a = sealed_segment(
+        &SegmentKey {
+            key_id: key_a().key_id,
+            segment_key: shared_secret,
+            context: key_a().context,
+        },
+        &records,
+    );
+    let outcomes = sealed_outcomes(
+        &file_a,
+        &[ReadKey {
+            key_id: key_a().key_id,
+            segment_key: shared_secret,
+        }],
+    );
+    assert_eq!(outcomes.len(), records.len());
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, SealedOutcome::Opened(_))),
+        "{outcomes:?}"
+    );
+}
+
+/// INVARIANT: a segment key that a retained master secret reproduces opens file A, so A is never
+/// reported erased while the master and A's identifier survive (the derivation-root path of GUIDE
+/// 5.13; item 3 of issue 1045). The derivation is the test's own: HMAC-free BLAKE3 keyed derivation
+/// over the master and the key identifier.
+#[test]
+fn a_segment_key_reproduced_from_a_retained_master_reopens_a() {
+    let records = [Record { name: [1; 32] }, Record { name: [2; 32] }];
+    let master = [0x7e; 32];
+    let derived = blake3::derive_key(
+        "gts2 test master",
+        &[master.as_slice(), &key_a().key_id].concat(),
+    );
+    let file_a = sealed_segment(
+        &SegmentKey {
+            key_id: key_a().key_id,
+            segment_key: derived,
+            context: key_a().context,
+        },
+        &records,
+    );
+    let reproduced = blake3::derive_key(
+        "gts2 test master",
+        &[master.as_slice(), &key_a().key_id].concat(),
+    );
+    let outcomes = sealed_outcomes(
+        &file_a,
+        &[ReadKey {
+            key_id: key_a().key_id,
+            segment_key: reproduced,
+        }],
+    );
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, SealedOutcome::Opened(_))),
+        "{outcomes:?}"
+    );
+    assert_eq!(outcomes.len(), records.len());
+}
+
+/// The length and the BLAKE3 digest of file A of the three records of
+/// `the_writer_reproduces_the_pinned_bytes_of_file_a`.
+const PINNED_LENGTH: usize = 779;
+const PINNED_DIGEST: &str = "33218ecfcd20d9b3d44bdcff85ef669fecbfdddcf8afc56272d6a4a39a3430c4";
+
+/// INVARIANT: the writer reproduces the pinned bytes of file A, so the same inputs give the same
+/// length and digest (issue 1045 item 5: the exact bytes are published by this pin). A change to the
+/// framing or the sealing changes the pin and must be made deliberately.
+#[test]
+fn the_writer_reproduces_the_pinned_bytes_of_file_a() {
+    let records = [
+        Record { name: [1; 32] },
+        Record { name: [2; 32] },
+        Record { name: [3; 32] },
+    ];
+    let raw = sealed_segment(&key_a(), &records);
+    assert_eq!(raw.len(), PINNED_LENGTH);
+    assert_eq!(blake3::hash(&raw).to_hex().as_str(), PINNED_DIGEST);
+}
