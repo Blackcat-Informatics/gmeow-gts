@@ -227,6 +227,7 @@ export interface ContentFinding {
     readonly position: number;
     readonly code: FindingCode;
     readonly reason?: Reason;
+    readonly subject?: { readonly kind: "frame_type"; readonly code: bigint };
 }
 
 /** What the content phase needs to know of the segment and of the read (P3 2.8, 3.4). */
@@ -239,8 +240,10 @@ export interface ContentContext {
     readonly blobErrors: ReadonlyMap<number, string>;
     /** The values that stand before the frame at a position of this segment (P3 2.6). */
     readonly valueAt?: (position: number) => ValueLookup;
-    /** The registry version of the header of the segment. */
+    /** The registry version that the reader implements. */
     readonly registry: bigint;
+    /** The registry version of the header of the segment, when it is readable. */
+    readonly segmentRegistry?: bigint;
     /** The pairs of a digest and a length already reported missing, over the segments of the file. */
     readonly reported: Set<string>;
 }
@@ -261,18 +264,6 @@ class SizeRefused extends Error {
         super("a labelled set above the size capacity (P3 6.5, refusal_size)");
         this.name = "SizeRefused";
         this.size = size;
-    }
-}
-
-/** Runs `read`, and turns a decoding error of the strict cursor into a named refusal. */
-function strict<T>(feature: string, read: () => T): T {
-    try {
-        return read();
-    } catch (error) {
-        if (error instanceof RdfProjectionError) {
-            throw notImplemented(`${feature} (${error.message})`);
-        }
-        throw error;
     }
 }
 
@@ -528,11 +519,10 @@ function digestOf(cursor: RdfCursor): Uint8Array {
     return bytes;
 }
 
-/** Reads the block of a run of `kind` (P2 2.2). Only the formed kinds are read. */
-function readBlock(cursor: RdfCursor, kind: number): Block {
+/** Reads one block as its own tag shapes it (P3 2.2, step 2 of 1.4); the tag is judged against its run later (P3-9). */
+function readBlock(cursor: RdfCursor): Block {
     const arity = cursor.array();
-    const tag = cursor.code(7n);
-    requireRdf(tag === kind, "forbidden_combination");
+    const kind = cursor.code(7n);
     switch (kind) {
         case KIND_IRI: {
             requireRdf(arity === 4n, "wrong_length");
@@ -597,9 +587,37 @@ function readBlock(cursor: RdfCursor, kind: number): Block {
             return { kind, values: cursor.list(() => readTypedValue(cursor)) };
         }
         default:
-            throw notImplemented(
-                `a term of kind ${kind} (P3 2.4 to 2.6, the blocks of tags 4 to 7)`,
-            );
+            throw new Error(`a block tag ${kind} is not a term kind`);
+    }
+}
+
+/** The lists of a block against the count of its run, in the order of its fields (P3-8). */
+function countBlock(block: Block, count: bigint): void {
+    const lists: (readonly unknown[])[] =
+        block.kind === KIND_IRI
+            ? [block.prefixes, block.lengths]
+            : block.kind === KIND_BLANK
+              ? [block.labels]
+              : block.kind === KIND_TRIPLE
+                ? [block.subjects, block.predicates, block.objects]
+                : block.kind === KIND_VALUE
+                  ? [block.values]
+                  : block.kind === KIND_VALUE_REF
+                    ? [block.digests, block.lengths]
+                    : block.kind === KIND_LITERAL
+                      ? [block.prefixes, block.lengths]
+                      : [block.digests, block.lengths];
+    for (const list of lists) {
+        requireRdf(BigInt(list.length) === count, "inconsistent_counts");
+    }
+    if (block.kind === KIND_LITERAL || block.kind === KIND_LITERAL_REF) {
+        requireRdf(BigInt(block.forms.length) === count, "inconsistent_counts");
+        const typed = block.forms.filter((form) => form === FORM_TYPED).length;
+        requireRdf(block.datatypes.length === typed, "inconsistent_counts");
+        requireRdf(
+            block.languageIndexes.length === block.forms.length - typed,
+            "inconsistent_counts",
+        );
     }
 }
 
@@ -1050,14 +1068,13 @@ class Fold {
      * the segment's own fold gives it, whose pairs name no node there (P3 6.3).
      */
     recordFrame(frame: WireFrame, suppress: boolean): void {
-        const label = suppress ? "a suppress frame" : "a bindings frame";
-        const count = strict(`${label} content record (P3 7.1, 9.1)`, () => {
+        const count = (() => {
             const cursor = new RdfCursor(contentOf(frame).content);
             cursor.record(1);
             const entries = cursor.uint();
             cursor.end();
             return entries;
-        });
+        })();
         const entries = readRecordFrame(
             suppress,
             contentOf(frame).payload,
@@ -1421,65 +1438,60 @@ export function decodeTermsRecord(
         problems: new Set(),
     },
 ): bigint {
-    const record = strict("a terms content record (P3 2.1)", () => {
+    // Step 1 of P3 1.4: the fields in the order of the record, each judged at its place.
+    const record = (() => {
         const cursor = new RdfCursor(content);
         cursor.record(4);
         const base = cursor.uint();
-        const runs = cursor.list(() => {
+        requireRdf(base === dictionary.reserved, "inconsistent_counts");
+        const listed = cursor.array();
+        requireRdf(listed > 0n, "out_of_range");
+        const runs: { kind: number; count: bigint }[] = [];
+        for (let index = 0n; index < listed; index++) {
             cursor.record(2);
             const kind = cursor.code(7n);
-            const count = cursor.positive();
-            return { kind, count };
-        });
+            requireRdf(
+                index === 0n || kind !== runs[runs.length - 1].kind,
+                "not_deterministic",
+            );
+            runs.push({ kind, count: cursor.positive() });
+        }
+        const reserving = runs.reduce((sum, run) => sum + run.count, 0n);
+        requireRdf(base + reserving <= 1n << 64n, "out_of_range");
         const order = cursor.code(2n);
         const restart = cursor.positive();
         cursor.end();
         return { base, runs, order: BigInt(order), restart };
-    });
+    })();
     const canonical = record.order !== TERM_ORDER_ARRIVAL;
-    requireRdf(record.runs.length > 0, "out_of_range");
-    record.runs.forEach((run, index) => {
-        requireRdf(
-            index === 0 || run.kind !== record.runs[index - 1].kind,
-            "not_deterministic",
-        );
-        if (
-            run.kind !== KIND_IRI &&
-            run.kind !== KIND_LITERAL &&
-            run.kind !== KIND_BLANK &&
-            run.kind !== KIND_TRIPLE &&
-            run.kind !== KIND_LITERAL_REF &&
-            run.kind !== KIND_VALUE_REF &&
-            run.kind !== KIND_VALUE
-        ) {
-            throw notImplemented(
-                `a term of kind ${run.kind} (P3 2.4 to 2.6, the blocks of tags 4 to 7)`,
-            );
-        }
-    });
-    requireRdf(record.base === dictionary.reserved, "inconsistent_counts");
-    const reserving = record.runs.reduce((sum, run) => sum + run.count, 0n);
-    requireRdf(record.base + reserving <= 1n << 64n, "out_of_range");
 
-    const parsed = strict("a terms payload (P3 2.2)", () => {
+    const parsed = (() => {
         const cursor = new RdfCursor(payload);
         cursor.record(2);
-        requireRdf(
-            cursor.array() === BigInt(record.runs.length),
-            "inconsistent_counts",
-        );
-        const blocks = record.runs.map((run) => ({
-            run,
-            block: readBlock(cursor, run.kind),
-        }));
+        const listed = cursor.list(() => readBlock(cursor));
         const languages = cursor.list(() => {
             const bytes = cursor.body(3);
             requireRdf(isUtf8(bytes), "wrong_type");
             return fromUint8(bytes);
         });
         cursor.end();
+        // Step 3 of P3 1.4: the number of blocks, the lists of each block, then the tags (P3-8, P3-9).
+        requireRdf(listed.length === record.runs.length, "inconsistent_counts");
+        listed.forEach((block, index) =>
+            countBlock(block, record.runs[index].count),
+        );
+        listed.forEach((block, index) =>
+            requireRdf(
+                block.kind === record.runs[index].kind,
+                "forbidden_combination",
+            ),
+        );
+        const blocks = record.runs.map((run, index) => ({
+            run,
+            block: listed[index],
+        }));
         return { blocks, languages };
-    });
+    })();
 
     // The charge of the frame is admitted before any text of it is formed (P3-101, P3-102).
     let charge = 0n;
@@ -1979,7 +1991,7 @@ function graphRunsOf(
 /** The row count of a row frame whose content is `[order, row_count]` (P3 3.1, 3.4). */
 function rowCountOf(frame: WireFrame, fold: Fold): bigint {
     const { content } = contentOf(frame);
-    return strict("a row frame content record (P3 3.1)", () => {
+    return (() => {
         const cursor = new RdfCursor(content);
         cursor.record(2);
         const order = cursor.code(2n);
@@ -1987,18 +1999,18 @@ function rowCountOf(frame: WireFrame, fold: Fold): bigint {
         cursor.end();
         fold.canonical = BigInt(order) === ROW_ORDER_CANONICAL;
         return count;
-    });
+    })();
 }
 
 /** The payload of a row frame, decoded by `read` (P3 3.1). */
 function payloadOf<T>(frame: WireFrame, read: (cursor: RdfCursor) => T): T {
     const { payload } = contentOf(frame);
-    return strict("a row frame payload (P3 3.1)", () => {
+    return (() => {
         const cursor = new RdfCursor(payload);
         const value = read(cursor);
         cursor.end();
         return value;
-    });
+    })();
 }
 
 /** The graph of each row, expanded from the graph runs (P3 3.1). */
@@ -2242,13 +2254,13 @@ function decodeReifierBindings(frame: WireFrame, fold: Fold): void {
 function decodeEmptyGraphs(frame: WireFrame, fold: Fold): void {
     const { content } = contentOf(frame);
     const rowCount = fold.reserveRows(
-        strict("an empty_graphs content record (P3 3.1)", () => {
+        (() => {
             const cursor = new RdfCursor(content);
             cursor.record(1);
             const count = cursor.positive();
             cursor.end();
             return count;
-        }),
+        })(),
     );
     const graphs = payloadOf(frame, (cursor) => {
         cursor.record(1);
@@ -2564,6 +2576,33 @@ function judgeFrames(
         const inDoubt = frame.position >= context.doubtAt;
         const problems = new Set<FindingCode>();
         const malformed = (error: RdfProjectionError): void => {
+            // A value that only a newer registry holds makes the frame one of unknown type (P2-62).
+            if (
+                error.unknown &&
+                type !== undefined &&
+                (context.segmentRegistry ?? 0n) > context.registry &&
+                "frame" in frame.envelope
+            ) {
+                const critical = frame.envelope.frame.critical;
+                findings.push({
+                    position: frame.position,
+                    code: critical
+                        ? "unsupported_critical"
+                        : "unknown_enumeration_value",
+                    ...(critical ? {} : { reason: "unknown_frame_type" }),
+                    subject: { kind: "frame_type", code: type },
+                });
+                applies.set(
+                    frame.position,
+                    new Set([
+                        critical
+                            ? "unsupported_critical"
+                            : "unknown_frame_type",
+                    ]),
+                );
+                if (critical) stopped = true;
+                return;
+            }
             findings.push({
                 position: frame.position,
                 code: "malformed_value",
@@ -2640,6 +2679,9 @@ function judgeFrames(
     }
 }
 
+/** The most ids that one malformed `terms` frame may reserve in the dictionary of this reader. */
+const MAX_HELD_RESERVATION = 1n << 22n;
+
 /**
  * Reserves the ids that the runs of the content record of a `terms` frame name, for a frame that is
  * opaque or malformed: its terms are unknown but the ids of the frames after it are not moved.
@@ -2667,6 +2709,11 @@ function reserveRuns(frame: WireFrame, dictionary: Dictionary): void {
             total += run.count;
         });
         requireRdf(dictionary.reserved + total <= 1n << 64n, "out_of_range");
+        if (total > MAX_HELD_RESERVATION) {
+            throw notImplemented(
+                "a reservation of more ids than the dictionary holds (P3 2.1, AN ID IS A uint)",
+            );
+        }
         for (const run of runs) {
             for (let index = 0n; index < run.count; index++) {
                 dictionary.push(

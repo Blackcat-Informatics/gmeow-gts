@@ -4,7 +4,18 @@
 import { Buffer, isUtf8 } from "node:buffer";
 import { FramingError, head } from "./v2_framing.js";
 
-export class RdfProjectionError extends Error {}
+/**
+ * A violation of the grammar or the rules of a payload. `unknown` is set for an enumeration value
+ * above the registry that the reader implements, which a segment of a newer registry may hold (P2-62).
+ */
+export class RdfProjectionError extends Error {
+    readonly unknown: boolean;
+
+    constructor(reason: string, unknown: boolean | ErrorOptions = false) {
+        super(reason, typeof unknown === "boolean" ? undefined : unknown);
+        this.unknown = unknown === true;
+    }
+}
 
 export function requireRdf(ok: unknown, reason: string): asserts ok {
     if (!ok) throw new RdfProjectionError(reason);
@@ -88,7 +99,9 @@ export class RdfCursor {
 
     code(max: bigint): number {
         const value = this.uint();
-        requireRdf(value > 0n && value <= max, "unregistered_value");
+        requireRdf(value > 0n, "unregistered_value");
+        if (value > max)
+            throw new RdfProjectionError("unregistered_value", true);
         return Number(value);
     }
 

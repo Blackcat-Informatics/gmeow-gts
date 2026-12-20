@@ -925,8 +925,10 @@ function openPacks(
         read: { failedOpenings: new Map() },
         decodedLimit: capacity.decodedBytesPerFrame,
     });
-    if (opened.keys.some((key) => !key.applied))
-        throw notImplemented("an invalid key table (P8 4.3)");
+    // A `keys` frame that the table does not apply is opaque and malformed (P8 4.3).
+    for (const key of opened.keys) {
+        if (!key.applied) opaque.set(key.position, "malformed");
+    }
     for (const frame of opened.frames) {
         if (frame.fold.state === "opaque") {
             opaque.set(frame.position, frame.fold.reason);
@@ -1206,6 +1208,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     blobRead.valueBefore(digest, length, ordinal, position),
                 reported,
                 registry,
+                segmentRegistry: headers[ordinal]?.header.registryVersion,
             },
         ),
     );
@@ -1348,6 +1351,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             list.push(
                 found(finding.code, {
                     reason: finding.reason,
+                    subject: finding.subject,
                     position: BigInt(finding.position),
                     ...(finding.code === "malformed_value"
                         ? {
