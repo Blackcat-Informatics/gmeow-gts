@@ -131,6 +131,12 @@ export interface WireFrame {
     unknownTypeStopsFold: boolean;
     /** The stage 1 judgement of a parity frame in order, absent for any other frame. */
     judgement: ParityJudgement | undefined;
+    /**
+     * Whether the frame is a parity frame of a later registry version whose geometry is above `1`
+     * and whose envelope is as the type states: the reader handles it as a frame of unknown type
+     * (P1 section 3.1, THE EXCEPTION OF PARITY FRAMES).
+     */
+    futureGeometry: boolean;
     /** Whether the frame is read after a resumption and its anchor is not its predecessor. */
     detached: boolean;
     /** The result of each signature of the frame, empty when the frame is not eligible. */
@@ -528,6 +534,10 @@ function observeFrame(
             position,
             unknownTypeStopsFold,
             judgement,
+            futureGeometry:
+                frameType === PARITY &&
+                parity !== undefined &&
+                judgement === undefined,
             signatures: [],
             detached: false,
             frameType,

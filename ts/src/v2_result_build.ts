@@ -115,6 +115,31 @@ function foldStateOf(
         : { state: "folded" };
 }
 
+/** The findings of the signatures of a frame that did not verify (P6). */
+function signatureFindings(frame: WireFrame): StepFinding[] {
+    const out: StepFinding[] = [];
+    for (const signature of frame.signatures) {
+        if (signature.status === "valid") continue;
+        out.push(
+            found(
+                signature.status === "invalid"
+                    ? "signature_invalid"
+                    : "signature_unverified",
+                {
+                    reason: signature.reason,
+                    subject: {
+                        kind: "signature_algorithm",
+                        code: signature.algorithm,
+                    },
+                    position: BigInt(frame.position),
+                    step: 20,
+                },
+            ),
+        );
+    }
+    return out;
+}
+
 /** The findings that the wire checks give one frame: envelope, link, payload, stored check, signatures. */
 function frameWireFindings(
     segment: WireSegment,
@@ -123,7 +148,8 @@ function frameWireFindings(
 ): StepFinding[] {
     const item = segment.items[frame.position];
     const out: StepFinding[] = [];
-    if (frame.frameType === PARITY) return out;
+    // A parity frame has its own findings; its signatures are judged as every frame's are.
+    if (frame.frameType === PARITY) return signatureFindings(frame);
     const state = frame.payload.state;
     let malformed: Reason | undefined;
     let codecConstraint = false;
@@ -222,25 +248,7 @@ function frameWireFindings(
             located("stored_check_mismatch", undefined, frame.position, item),
         );
     }
-    for (const signature of frame.signatures) {
-        if (signature.status === "valid") continue;
-        out.push(
-            found(
-                signature.status === "invalid"
-                    ? "signature_invalid"
-                    : "signature_unverified",
-                {
-                    reason: signature.reason,
-                    subject: {
-                        kind: "signature_algorithm",
-                        code: signature.algorithm,
-                    },
-                    position: BigInt(frame.position),
-                    step: 20,
-                },
-            ),
-        );
-    }
+    out.push(...signatureFindings(frame));
     return out;
 }
 

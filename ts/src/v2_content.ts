@@ -2578,6 +2578,26 @@ function judgeFrames(
     let stopped = false;
     for (const frame of segment.frames) {
         const type = frame.frameType;
+        if (frame.futureGeometry) {
+            // A parity frame of a later geometry is a frame of unknown type, opaque (P1 3.1).
+            applies.set(
+                frame.position,
+                new Set(
+                    stopped
+                        ? ["unknown_frame_type", "stopped"]
+                        : ["unknown_frame_type"],
+                ),
+            );
+            if (!stopped && decodedOf(frame) !== undefined) {
+                findings.push({
+                    position: frame.position,
+                    code: "unknown_enumeration_value",
+                    reason: "unknown_frame_type",
+                    subject: { kind: "frame_type", code: 16n },
+                });
+            }
+            continue;
+        }
         if (stopped && !frame.transparent) {
             // A frame after a stop is opaque and folds nothing (P3 7.2).
             applies.set(frame.position, new Set(["stopped"]));

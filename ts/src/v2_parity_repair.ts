@@ -28,6 +28,7 @@ import {
 /** The code of a parity finding, in the registry of finding codes. */
 export type ParityCode =
     | "exceeds_capacity"
+    | "damaged_frame"
     | "parity_damaged"
     | "parity_mismatch"
     | "parity_unexplained"
@@ -42,6 +43,10 @@ export type ParityReason =
     | "stored_size"
     | "total_decoded"
     | "nesting_depth"
+    | "decode_failed"
+    | "decoded_length"
+    | "payload_digest"
+    | "reference_target"
     | "data"
     | "parity"
     | "too_many_erasures"
@@ -223,6 +228,14 @@ function passes(frame: WireFrame): boolean {
         : frame.payload.storedMatches === true;
 }
 
+/** The payload damage that a `damaged_frame` finding states (P1 section 5). */
+const PAYLOAD_DAMAGE = new Set([
+    "decode_failed",
+    "decoded_length",
+    "payload_digest",
+    "reference_target",
+]);
+
 /** The `exceeds_capacity` finding of a parity frame whose payload a size limit refused. */
 function exceedsCapacity(
     position: number,
@@ -241,6 +254,27 @@ function exceedsCapacity(
         offset: item.offset,
         length: item.end - item.offset,
     };
+}
+
+/** The finding of a payload that did not verify: damage, or a refusal by a size limit. */
+function payloadFinding(
+    position: number,
+    item: WireItem,
+    frame: WireFrame,
+): ParityFinding | undefined {
+    const state = frame.payload.state;
+    if (state.kind === "damaged") {
+        return PAYLOAD_DAMAGE.has(state.damage)
+            ? {
+                  code: "damaged_frame",
+                  reason: state.damage as ParityReason,
+                  position,
+                  offset: item.offset,
+                  length: item.end - item.offset,
+              }
+            : undefined;
+    }
+    return exceedsCapacity(position, item, frame);
 }
 
 class Judge {
@@ -262,6 +296,10 @@ class Judge {
             if (frame.judgement !== undefined) {
                 this.judged = true;
                 this.judgeParity(position, item, frame, frame.judgement);
+            } else if (frame.futureGeometry) {
+                // The payload of a frame of unknown type is judged by no condition (P1 3.1).
+                const finding = payloadFinding(position, item, frame);
+                if (finding !== undefined) this.findings.push(finding);
             }
         }
         if (

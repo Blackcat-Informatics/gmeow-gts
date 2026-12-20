@@ -13,6 +13,7 @@ import type {
 
 const CODES: Record<ParityCode, number> = {
     exceeds_capacity: 20,
+    damaged_frame: 13,
     parity_damaged: 30,
     parity_mismatch: 31,
     parity_unexplained: 32,
@@ -27,6 +28,10 @@ const REASONS: Record<ParityReason, number> = {
     stored_size: 31,
     total_decoded: 86,
     nesting_depth: 100,
+    payload_digest: 12,
+    decoded_length: 13,
+    decode_failed: 16,
+    reference_target: 103,
     data: 40,
     parity: 41,
     too_many_erasures: 42,
@@ -36,6 +41,7 @@ const REASONS: Record<ParityReason, number> = {
 /** The step of the read that produces a finding (P7 section 1.4). */
 const STEPS: Record<ParityCode, number> = {
     exceeds_capacity: 7,
+    damaged_frame: 7,
     parity_damaged: 8,
     parity_mismatch: 8,
     parity_unexplained: 8,

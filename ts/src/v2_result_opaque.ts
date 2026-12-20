@@ -74,7 +74,7 @@ export function classifyOpaque(
     const out = new Map<number, OpaqueReason>();
     for (const frame of segment.frames) {
         const type = frame.frameType;
-        if (type === PARITY) continue;
+        if (type === PARITY && !frame.futureGeometry) continue;
         const wire = wireReasons(frame);
         const opaque =
             type === undefined ||
