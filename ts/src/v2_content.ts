@@ -18,6 +18,7 @@
 //! empty graph whose name another line carries is not in the fold (P3 5.1). A term of the labelled
 //! set is interned when a line first names it (P3 6.1).
 
+import { V2InvariantError } from "./v2_invariant.js";
 import { Buffer, isUtf8 } from "node:buffer";
 import { contextHash } from "./v2_integrity.js";
 import { encodeCanonical } from "./browser_wire.js";
@@ -601,7 +602,7 @@ function readBlock(cursor: RdfCursor): Block {
             return { kind, values: cursor.list(() => readTypedValue(cursor)) };
         }
         default:
-            throw new Error(`a block tag ${kind} is not a term kind`);
+            throw new V2InvariantError(`a block tag ${kind} is not a term kind`);
     }
 }
 

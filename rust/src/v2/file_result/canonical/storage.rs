@@ -219,15 +219,16 @@ fn byte_string(bytes: &[u8], out: &mut Vec<u8>) -> Result<(), ResultError> {
     Ok(())
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
-    use super::*;
-
     /// The reference encoder is libzstd 1.5.7: its output for a payload of `D` bytes is one frame
     /// that begins with `H(D)`, and the storage choice keeps a payload that saves 16 bytes or more
-    /// compressed and a short one plain (P7 4.2 and 4.4).
+    /// compressed and a short one plain (P7 4.2 and 4.4). The encoder is not held on wasm32.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn reference_encoder_gives_the_generated_header_and_the_storage_choice() {
+        use super::*;
+
         let mut encoder = Reference::new().expect("libzstd 1.5.7 is linked");
         assert_eq!(zstd_safe::version_number(), 10_507);
         let payload = vec![b'a'; 4096];

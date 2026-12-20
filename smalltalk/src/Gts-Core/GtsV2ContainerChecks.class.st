@@ -98,7 +98,7 @@ GtsV2ContainerChecks >> inRange: term kind: kind [
 	kind = #truth ifTrue: [ ^ (data valueKindOf: term) = 1 ].
 	kind = #count ifTrue: [ ^ (data valueKindOf: term) = 2 ].
 	kind = #octets ifTrue: [ ^ (data valueOf: term kind: 5) ifNil: [ false ] ifNotNil: [ :octets | octets size > 0 ] ].
-	^ self error: 'unknown range ' , kind printString
+	GtsV2EnvelopeError signal: 'unknown range ' , kind printString
 ]
 
 { #category : #private }

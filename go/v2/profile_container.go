@@ -894,8 +894,6 @@ func (b *resultBuild) checkContainerProfile(upto uint64) []profileFound {
 			failed = late[1]
 		case 17:
 			failed = late[2]
-		default:
-			panic("gts: container check outside the counts of its checks")
 		}
 		if failed > 0 {
 			out = append(out, profileFound{reporting, profileViolation(ProfileContainer, check, nil, &failed)})

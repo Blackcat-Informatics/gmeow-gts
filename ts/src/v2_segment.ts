@@ -9,6 +9,7 @@
 //! checks come in later slices. A frame whose fields do not decode is still a frame: its link
 //! and payload are read from its raw fields, and it is lost.
 
+import { V2InvariantError } from "./v2_invariant.js";
 import {
     dispatch,
     CBOR_PAYLOAD_TYPES,
@@ -1254,7 +1255,7 @@ export function readWireStructure(
             break;
         }
         if (kind.kind === "header" || kind.kind === "resync") {
-            if (begun === undefined) throw new Error("an opener is classified");
+            if (begun === undefined) throw new V2InvariantError("an opener is classified");
             segment.endOffset = next.offset;
             finish(segment, data, capacity, budget, verifier, recovery);
             result.segments.push(segment);

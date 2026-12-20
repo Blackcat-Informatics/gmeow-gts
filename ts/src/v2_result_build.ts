@@ -5,6 +5,7 @@
 //! authentication, the frame results with their link, payload and fold states, and the findings of
 //! the wire checks of each segment, frame and file, each list in the order of section 1.4.
 
+import { V2InvariantError } from "./v2_invariant.js";
 import { unknownType } from "./v2_scope.js";
 import {
     openerOutcome,
@@ -226,7 +227,7 @@ function frameWireFindings(
                 ? frame.envelope.frame.storage
                 : undefined;
         if (storage?.kind !== "compressed" && storage?.kind !== "unknown") {
-            throw new Error("an unknown codec is named by the storage");
+            throw new V2InvariantError("an unknown codec is named by the storage");
         }
         out.push(
             found("unknown_enumeration_value", {

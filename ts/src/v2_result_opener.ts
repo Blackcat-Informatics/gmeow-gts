@@ -5,6 +5,7 @@
 //! the opener, how a resync opener was reached, whether it is displaced, the check of its `past`
 //! bytes and the number of its marks that do not apply to the reader.
 
+import { V2InvariantError } from "./v2_invariant.js";
 import { decodePrefixOf } from "./v2_resync.js";
 import { Decoder, HeaderError } from "./v2_decoder.js";
 import { contextHash } from "./v2_integrity.js";
@@ -179,7 +180,7 @@ export function openerResult(
             marksIgnored: 0n,
         };
     }
-    if (opener.kind !== "resync") throw new Error("an opener is classified");
+    if (opener.kind !== "resync") throw new V2InvariantError("an opener is classified");
     const value = opener.value;
     return {
         kind: "resync",

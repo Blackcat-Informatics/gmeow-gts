@@ -4,6 +4,7 @@
 //! The frames that a segment's fold leaves opaque and the reason of each (P7 section 1.3, FOLD;
 //! P2-30): the reasons that apply to a frame are ranked by the precedence of P2 and the first stands.
 
+import { V2InvariantError } from "./v2_invariant.js";
 import type { OpaqueReason } from "./v2_read_result.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
 
@@ -57,7 +58,7 @@ export function wireReasons(frame: WireFrame): Set<OpaqueReason> {
 export function topReason(found: ReadonlySet<OpaqueReason>): OpaqueReason {
     const reason = PRECEDENCE.find((candidate) => found.has(candidate));
     if (reason === undefined)
-        throw new Error("an opaque frame gives a P2 reason");
+        throw new V2InvariantError("an opaque frame gives a P2 reason");
     return reason;
 }
 
