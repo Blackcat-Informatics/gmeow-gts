@@ -55,13 +55,35 @@ internal static class Program
             }
             File.WriteAllText(args[1], body.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
-        catch (Exception error)
+        catch (IOException error)
         {
-            Console.Error.WriteLine(error);
-            return 1;
+            return Fail(error);
+        }
+        catch (UnauthorizedAccessException error)
+        {
+            return Fail(error);
+        }
+        catch (ArgumentException error)
+        {
+            return Fail(error);
+        }
+        catch (NotSupportedException error)
+        {
+            return Fail(error);
+        }
+        catch (InvalidDataException error)
+        {
+            return Fail(error);
         }
 
         return 0;
+    }
+
+    // Reports a failure of the work list or the output file, and returns the exit status.
+    private static int Fail(Exception error)
+    {
+        Console.Error.WriteLine(error);
+        return 1;
     }
 
     // Reads one work-list line and returns its observation. A failed read is an observation with
