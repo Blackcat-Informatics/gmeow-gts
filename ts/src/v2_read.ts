@@ -230,7 +230,11 @@ function readInput(read: WholeRead, forward: boolean): WholeOutcome {
 
 /** The segments of a file in scope, in file order; any other shape is refused with its feature. */
 function readableSegments(data: Uint8Array, wire: WireRead): WireSegment[] {
-    if (wire.stop !== undefined && wire.stop.kind !== "framing") {
+    if (
+        wire.stop !== undefined &&
+        wire.stop.kind !== "framing" &&
+        wire.stop.kind !== "item_limit"
+    ) {
         throw notImplemented(
             `a read that stops at ${wire.stop.kind} (P7 3.1, P1 "Reading the items of a file")`,
         );
@@ -1126,18 +1130,20 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     const fileFold = fileContent(contents, capacity.labelledLines, records);
     const recordFindings =
         fileFold.tag === "folded" ? records.findings(fileFold.fold) : [];
-    const labelling = forward
-        ? undefined
-        : labelFolds(
-              contents.map((content, ordinal) => ({
-                  content,
-                  declarations: declared[ordinal],
-                  skip: !readable[ordinal],
-              })),
-              { content: fileFold, declarations: fileDeclarations },
-              budget,
-              capacity.labelledBytesPerRead,
-          );
+    // A read that stops at the item limit forms no fold: the content digests are absent (P7 3.1).
+    const labelling =
+        forward || wire.stop?.kind === "item_limit"
+            ? undefined
+            : labelFolds(
+                  contents.map((content, ordinal) => ({
+                      content,
+                      declarations: declared[ordinal],
+                      skip: !readable[ordinal],
+                  })),
+                  { content: fileFold, declarations: fileDeclarations },
+                  budget,
+                  capacity.labelledBytesPerRead,
+              );
 
     // R20: the signature verifications in file order, debited under tag 5.
     verifyWireSignatures(wire, data, capacity, registry, schedule.verifier);
@@ -1367,7 +1373,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             false,
     );
     const fileFindings = sortFindings([
-        ...framingFindings(wire, data.length),
+        ...framingFindings(wire, data.length, capacity.itemsPerRead),
         ...labellingRefusedFindings(labelling?.file.refusal),
     ]);
     const result = resultOf(

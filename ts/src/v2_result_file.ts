@@ -11,7 +11,11 @@ import type { FileEnd } from "./v2_read_result.js";
 import type { WireRead, WireSegment } from "./v2_segment.js";
 
 /** The framing findings of the file that no segment holds (P7 1.4, item 3). */
-export function framingFindings(wire: WireRead, length: number): StepFinding[] {
+export function framingFindings(
+    wire: WireRead,
+    length: number,
+    itemsPerRead = 0n,
+): StepFinding[] {
     const spans = new Map<string, StepFinding>();
     const add = (reason: string, offset: number, end: number): void => {
         const code =
@@ -46,7 +50,18 @@ export function framingFindings(wire: WireRead, length: number): StepFinding[] {
     }
     const stop = wire.stop;
     if (stop?.kind === "framing") add(stop.reason, stop.offset, length);
-    return [...spans.values()];
+    const found_ = [...spans.values()];
+    if (stop?.kind === "item_limit") {
+        found_.push(
+            found("exceeds_capacity", {
+                reason: "item_count",
+                offset: BigInt(stop.offset),
+                length: BigInt(length - stop.offset),
+                count: itemsPerRead + 1n,
+            }),
+        );
+    }
+    return found_;
 }
 
 /** The number of items that the read leaves out of the fold (P7 1.2, `left_out`). */
@@ -91,6 +106,7 @@ export function endOf(
     lastValid: number | undefined,
     authenticatesCommit: boolean,
 ): FileEnd {
+    if (wire.stop?.kind === "item_limit") return "not_read";
     if (wire.stop?.kind === "framing") {
         return wire.stop.reason === "torn_tail" ? "torn" : "undelimitable";
     }
