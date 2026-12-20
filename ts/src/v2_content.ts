@@ -2596,13 +2596,14 @@ function judgeFrames(
             applies.set(frame.position, new Set(["malformed"]));
             continue;
         }
-        if (
-            type !== undefined &&
-            unknownType(type, context.registry) &&
-            "frame" in frame.envelope
-        ) {
+        const previousCutoff = hiddenBefore;
+        // A broken ordinary link hides the ids that came before it from the frames after it (P3 2.8).
+        if (frame.link.state === "broken" && !frame.transparent) {
+            hiddenBefore = dictionary.reserved;
+        }
+        if (type !== undefined && unknownType(type, context.registry)) {
             // A frame of a type that this reader does not hold is opaque; a critical one stops the fold.
-            const critical = frame.envelope.frame.critical;
+            const critical = frame.critical;
             applies.set(
                 frame.position,
                 new Set([
@@ -2611,11 +2612,6 @@ function judgeFrames(
             );
             if (critical) stopped = true;
             continue;
-        }
-        const previousCutoff = hiddenBefore;
-        // A broken ordinary link hides the ids that came before it from the frames after it (P3 2.8).
-        if (frame.link.state === "broken" && !frame.transparent) {
-            hiddenBefore = dictionary.reserved;
         }
         const blobError = context.blobErrors.get(frame.position);
         if (blobError !== undefined) {

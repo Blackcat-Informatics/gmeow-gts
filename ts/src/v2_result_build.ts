@@ -148,15 +148,14 @@ function frameWireFindings(
         );
     }
     if (
-        malformed === undefined &&
-        "frame" in frame.envelope &&
         frame.frameType !== undefined &&
-        unknownType(frame.frameType, readerRegistry)
+        unknownType(frame.frameType, readerRegistry) &&
+        frame.critical !== undefined
     ) {
         // A frame of a type that this reader does not hold (P1 6.7, P2-30).
         const subject = { kind: "frame_type" as const, code: frame.frameType };
         out.push(
-            frame.envelope.frame.critical
+            frame.critical
                 ? found("unsupported_critical", {
                       subject,
                       position: BigInt(frame.position),

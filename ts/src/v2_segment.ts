@@ -110,6 +110,11 @@ export interface WireFrame {
     /** The type of the frame, absent when the item's type field cannot be read. */
     frameType: bigint | undefined;
     transparent: boolean;
+    /**
+     * The `critical` flag: the decoded one, or for a frame whose envelope fails the raw one when
+     * both flags are single octets and the segment is of a later registry version, absent otherwise (P1 section 6.7).
+     */
+    critical: boolean | undefined;
     /** The decoded frame, or the first malformed field (including a length invalid for its type). */
     envelope: { frame: Frame } | { error: FrameError };
     /** The identifier stored in the frame, read from its raw bytes when the envelope fails. */
@@ -396,8 +401,10 @@ function observeFrame(
         stored: Uint8Array | undefined;
     };
     let offsets: readonly number[] | undefined;
+    let critical: boolean | undefined;
     if (decoded !== undefined) {
         frameType = decoded.frame.frameType;
+        critical = decoded.frame.critical;
         fields = {
             transparent: decoded.frame.transparent,
             identity: decoded.frame.identityFields,
@@ -411,6 +418,16 @@ function observeFrame(
             if (!(error instanceof HeaderError)) throw error;
         }
         fields = inspectLink(data, offsets, budget.readerVersion);
+        const flag = data[offsets[1]];
+        if (
+            registryVersion > REGISTRY_VERSION &&
+            offsets[2] - offsets[1] === 1 &&
+            offsets[3] - offsets[2] === 1 &&
+            (flag === 0xf4 || flag === 0xf5) &&
+            (data[offsets[2]] === 0xf4 || data[offsets[2]] === 0xf5)
+        ) {
+            critical = flag === 0xf5;
+        }
     }
     const link = linkOf(fields, predecessor, (candidate) =>
         followingConfirms(data, walk, candidate, budget.readerVersion),
@@ -515,6 +532,7 @@ function observeFrame(
             detached: false,
             frameType,
             transparent: fields.transparent,
+            critical,
             envelope,
             stored: fields.stored,
             link,
@@ -1078,14 +1096,17 @@ export function readWireStructure(
             result.prefixFailure = damageBefore(data, 0, candidate.offset);
             segment = recoveredSegment(candidate.offset, candidate);
         } else {
-            if (candidate?.kind === "refused") {
-                result.resyncRefusal = {
-                    position: 0,
-                    offset: candidate.offset,
-                    length: RESYNC_MAX,
-                    count: candidate.count,
-                };
-            }
+            const refusal =
+                candidate?.kind === "refused"
+                    ? {
+                          position: 0,
+                          offset: candidate.offset,
+                          length: RESYNC_MAX,
+                          count: candidate.count,
+                      }
+                    : undefined;
+            // The refusal stands in the file when no segment opens, otherwise in the first segment (P1 6.7).
+            if (firstOpener === undefined) result.resyncRefusal = refusal;
             if (firstOpener === undefined) {
                 if (first.failure === undefined) {
                     result.opening = {
@@ -1105,6 +1126,7 @@ export function readWireStructure(
                 return result;
             }
             segment = emptySegment(firstOpener);
+            segment.resyncRefusal = refusal;
             segment.items.push({
                 kind: firstKind as "header" | "resync",
                 offset: first.offset,
