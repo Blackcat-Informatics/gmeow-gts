@@ -262,7 +262,7 @@ function headerOf(
     deferred: string[],
     registry: bigint,
     profiles: readonly ProfileChecks[],
-): { header: Header; identifier: Uint8Array } | undefined {
+): { header: Header; identifier: Uint8Array | undefined } | undefined {
     const opener = segment.opener;
     if (opener.kind === "unreadable") return undefined;
     const header: Header =
@@ -271,12 +271,10 @@ function headerOf(
             : { ...opener.value.header, canonical: undefined };
     const identifier =
         opener.kind === "header" ? opener.identifier : opener.value.identifier;
-    if (identifier === undefined) {
-        throw notImplemented(
-            'a header whose identifier is unknown (P1 "The header")',
-        );
-    }
-    if (header.hashAlgorithm !== SCOPE_HASH_ALGORITHM) {
+    if (
+        identifier !== undefined &&
+        header.hashAlgorithm !== SCOPE_HASH_ALGORITHM
+    ) {
         throw notImplemented(
             `hash algorithm ${header.hashAlgorithm} (P1 "The header")`,
         );
@@ -545,7 +543,7 @@ function framesOf(segments: readonly WireSegment[]): Set<string> {
 }
 
 /** The reason of a refused labelling (P2-97, P3 6.5). */
-type LabellingRefusal = "refusal_size" | "refusal_weight";
+type LabellingRefusal = "refusal_size" | "refusal_weight" | "refusal_width";
 
 /**
  * The labelling of each segment's own fold (R15, tag 3) and of the fold of the file (R18, tag 4). A
@@ -655,6 +653,10 @@ function labelFolds(
             return { source: undefined, refusal: "refusal_weight" };
         }
         kept += weight;
+        // A count above 2^64 - 1 is refused after the weight, which stays in the total (P3 6.5).
+        if (fold.content.fold.widthRefused) {
+            return { source: undefined, refusal: "refusal_width" };
+        }
         // Record lines are built only for a fold that the weight admits (P3-105).
         const all = [...lines, ...fold.declarations.map(recordLine)];
         const source = new LabellingInput(terms, all);
@@ -1134,7 +1136,12 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     const headers = segments.map((segment) =>
         headerOf(segment, deferred, registry, read.profiles ?? []),
     );
-    const readable = headers.map((header) => header !== undefined);
+    // A segment whose links cannot be checked folds nothing (P2-56).
+    const readable = headers.map(
+        (header, ordinal) =>
+            header !== undefined &&
+            openerOutcome(segments[ordinal]) === "readable",
+    );
     // The blob declarations are refused here when they cannot be formed, before the first labelling debit.
     const openings = segments.map((segment, ordinal): Openings =>
         readable[ordinal] && registry >= FIRST_SEALED_REGISTRY
@@ -1314,7 +1321,9 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     const results = segments.map((segment, ordinal) => {
         const header = headers[ordinal];
         const commits =
-            header === undefined ? undefined : judgedCommits(segment);
+            header === undefined || openerOutcome(segment) !== "readable"
+                ? undefined
+                : judgedCommits(segment);
         for (const frame of header === undefined ? [] : segment.frames) {
             for (const signature of frame.signatures) {
                 if (
@@ -1352,8 +1361,10 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 found(finding.code, {
                     reason: finding.reason,
                     subject: finding.subject,
+                    count: finding.count,
                     position: BigInt(finding.position),
-                    ...(finding.code === "malformed_value"
+                    ...(finding.code === "malformed_value" ||
+                    finding.code === "exceeds_capacity"
                         ? {
                               offset: BigInt(item.offset),
                               length: BigInt(item.end - item.offset),

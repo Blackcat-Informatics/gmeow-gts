@@ -164,6 +164,15 @@ export type Definition =
 export interface FormedLedger {
     kept: bigint;
     readonly limit: bigint;
+    /** Set at the first refusal: every later `terms` frame that reaches its charge is refused (P3-102). */
+    refused?: boolean;
+}
+
+/** Raised for a `terms` frame that the total formed length refuses, with the `count` of its finding (P3 2.3). */
+class FormedRefused extends Error {
+    constructor(readonly count: bigint) {
+        super("total_formed");
+    }
 }
 
 /**
@@ -201,6 +210,8 @@ export interface ContentFold {
     readonly records: readonly RecordFrame[];
     /** The rows that the fold accepts from `quads` frames, by the term id of their predicate (P5 4.1). */
     readonly predicateRows: ReadonlyMap<bigint, bigint>;
+    /** Whether the count of an annotation line passed `2^64 - 1`, the width refusal of the labelling (P3 6.5). */
+    readonly widthRefused: boolean;
     /** The findings of the content phase, by the position of the frame that gives them. */
     readonly findings: readonly ContentFinding[];
     /** The frames that the content phase leaves opaque, with the reasons that apply to each (P2-30). */
@@ -228,6 +239,7 @@ export interface ContentFinding {
     readonly code: FindingCode;
     readonly reason?: Reason;
     readonly subject?: { readonly kind: "frame_type"; readonly code: bigint };
+    readonly count?: bigint;
 }
 
 /** What the content phase needs to know of the segment and of the read (P3 2.8, 3.4). */
@@ -977,6 +989,7 @@ class Fold {
     /** The terms frames that hold an unreadable term whose value a refused rebuild would give (P3 7.2). */
     readonly refusedValues = new Set<number>();
     readonly predicateRows = new Map<bigint, bigint>();
+    widthRefused = false;
     readonly values = new ValueTerms(
         this.terms,
         this.weights,
@@ -1344,7 +1357,7 @@ class Fold {
 
     /**
      * Adds an annotation line, whose count adds up with the counts of equal lines (P3 5.1). A sum
-     * above `2^64 - 1` is the width refusal (P3 6.5), which this producer does not form.
+     * above `2^64 - 1` is delivered as `2^64 - 1` and is the width refusal (P3 6.5).
      */
     addCounted(key: string, line: LabellingLine): void {
         const existing = this.lines.get(key);
@@ -1353,12 +1366,11 @@ class Fold {
             return;
         }
         const total = (existing.count ?? 0n) + (line.count ?? 0n);
-        if (total > MAX_COUNT) {
-            throw notImplemented(
-                "an annotation count above 2^64 - 1 (P3 6.5, refusal width)",
-            );
-        }
-        this.lines.set(key, { ...existing, count: total });
+        if (total > MAX_COUNT) this.widthRefused = true;
+        this.lines.set(key, {
+            ...existing,
+            count: total > MAX_COUNT ? MAX_COUNT : total,
+        });
     }
 
     /**
@@ -1500,10 +1512,10 @@ export function decodeTermsRecord(
             charge += block.prefixes.reduce((sum, prefix) => sum + prefix, 0n);
         }
     }
-    if (formed.kept + charge > formed.limit) {
-        throw notImplemented(
-            "a terms frame above the formed capacity (P3 2.3, exceeds_capacity with total_formed)",
-        );
+    if (formed.refused === true || formed.kept + charge > formed.limit) {
+        formed.refused = true;
+        const total = formed.kept + charge;
+        throw new FormedRefused(total > MAX_COUNT ? MAX_COUNT : total);
     }
     formed.kept += charge;
 
@@ -2369,6 +2381,7 @@ export function foldContent(
             dictionary,
             records: fold.recordFrames,
             predicateRows: fold.predicateRows,
+            widthRefused: fold.widthRefused,
             findings,
             applies,
         },
@@ -2385,8 +2398,6 @@ function lineKey(line: LabellingLine): string {
  * their lines, the counts of equal annotations added, and an empty graph that another line carries
  * removed. A blank node names its segment (P3 6.1), so equal labels of two segments stay two nodes.
  * The size is the sum of the sizes of the own folds, taken before the union (P3 6.5).
- *
- * @throws RangeError when an annotation count passes `2^64 - 1`, a refusal this producer does not form.
  */
 export function unionFolds(
     folds: readonly ContentFold[],
@@ -2396,6 +2407,7 @@ export function unionFolds(
     const weights = new Map<number, bigint>();
     const lines = new Map<string, LabellingLine>();
     let size = 0n;
+    let widthRefused = false;
     for (const own of folds) {
         size += own.size;
         const known = own.terms.terms;
@@ -2428,12 +2440,11 @@ export function unionFolds(
                 lines.set(key, moved);
             } else if (line.kind === LINE_ANNOTATION) {
                 const total = (existing.count ?? 0n) + (line.count ?? 0n);
-                if (total > MAX_COUNT) {
-                    throw notImplemented(
-                        "an annotation count above 2^64 - 1 (P3 6.5, refusal width)",
-                    );
-                }
-                lines.set(key, { ...existing, count: total });
+                if (total > MAX_COUNT) widthRefused = true;
+                lines.set(key, {
+                    ...existing,
+                    count: total > MAX_COUNT ? MAX_COUNT : total,
+                });
             }
         }
     }
@@ -2473,6 +2484,7 @@ export function unionFolds(
         dictionary: new Dictionary(),
         records: [],
         predicateRows: new Map(),
+        widthRefused: widthRefused || folds.some((own) => own.widthRefused),
         findings: [],
         applies: new Map(),
     };
@@ -2637,8 +2649,23 @@ function judgeFrames(
                         });
                     }
                 } catch (error) {
-                    if (!(error instanceof RdfProjectionError)) throw error;
                     dictionary.truncate(start);
+                    if (error instanceof FormedRefused) {
+                        findings.push({
+                            position: frame.position,
+                            code: "exceeds_capacity",
+                            reason: "total_formed",
+                            count: error.count,
+                        });
+                        applies.set(
+                            frame.position,
+                            new Set(["exceeds_capacity"]),
+                        );
+                        reserveRuns(frame, dictionary);
+                        dictionary.previousKey = undefined;
+                        continue;
+                    }
+                    if (!(error instanceof RdfProjectionError)) throw error;
                     malformed(error);
                     reserveRuns(frame, dictionary);
                     dictionary.previousKey = undefined;
