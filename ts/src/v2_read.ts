@@ -23,6 +23,7 @@ import {
 import { readFirstGeneration } from "./v2_first_generation.js";
 import { FileRecords } from "./v2_record_file.js";
 import { namedStates } from "./v2_state_names.js";
+import { STREAM_PROFILE, streamViolations } from "./v2_profile_stream.js";
 import { forwardFields } from "./v2_stream.js";
 import { openSealedSegment } from "./v2_sealed_segment.js";
 import { decodePack } from "./v2_rdf_rebuild.js";
@@ -272,6 +273,7 @@ function headerOf(
     }
     if (
         header.profile !== undefined &&
+        header.profile !== STREAM_PROFILE &&
         profiles.some(
             (entry) => entry.profile === header.profile && entry.checks > 0n,
         )
@@ -1225,6 +1227,37 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     }),
                 })),
         ];
+        const declared =
+            header?.header.profile === STREAM_PROFILE
+                ? (read.profiles ?? []).find(
+                      (entry) => entry.profile === STREAM_PROFILE,
+                  )
+                : undefined;
+        if (declared !== undefined && commits !== undefined) {
+            const valid = new Set(
+                commits.checks
+                    .filter((check) => check.valid)
+                    .map((check) => check.position),
+            );
+            for (const violation of streamViolations(
+                segment,
+                valid,
+                declared.checks,
+            )) {
+                blobFindings.push({
+                    position: violation.position,
+                    finding: found("profile_violation", {
+                        subject: {
+                            kind: "profile",
+                            code: STREAM_PROFILE,
+                            check: violation.check,
+                        },
+                        position: BigInt(violation.position),
+                        count: violation.count,
+                    }),
+                });
+            }
+        }
         for (const check of segment.indexes) {
             const outcome = check.outcome;
             const frame = segment.frames.find(
