@@ -219,18 +219,13 @@ def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:
         decoder.uint()
         decoder.uint()
         return
-    # The keys and sealed content records (P8 4.2, 6.1) are known to a reader of
-    # registry version 2 or later, whatever the segment's version (P1 3.1).
+    # The keys record (P8 4.2) is known to a reader of registry version 2 or later,
+    # whatever the segment's version (P1 3.1). The content of a sealed frame is judged
+    # by P8 7.2 step 2, not here, so the envelope stays whatever the content holds.
     if frame_type == _KEYS and known is not None and known >= frame_type:
         decoder.record(2)
         decoder.uint()
         decoder.uint()
-        return
-    if frame_type == _SEALED and known is not None and known >= frame_type:
-        decoder.record(3)
-        decoder.uint()
-        decoder.uint()
-        decoder.bytes(32)
         return
     if frame_type == _STRUCTURAL_INDEX and known is not None and known >= frame_type:
         decoder.record(2)
