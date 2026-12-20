@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Compaction (P7 4.5) against the shared vectors: for each case that records an `output_file`,
+//! the canonical file that `compact` writes from the input has the SHA-256 digest that
+//! `vectors/v2/SHA256SUMS` lists for that output.
+
+#[path = "common/digits.rs"]
+mod digits;
+#[path = "common/hex_text.rs"]
+mod hex_text;
+#[path = "common/vectors.rs"]
+mod vectors;
+
+use digits::bytes;
+use hex_text::hex;
+use vectors::{corpus, input_bytes, vector_path};
+
+use std::fs;
+
+use gmeow_gts::v2::{
+    compaction::compact,
+    file_result::ReadAccess,
+    reader::{read_wire_with_inputs, ReadCapacity},
+    sealing::{RecipientKey, SealingInput, SegmentKey},
+    signature::{HeldKey, KeyInputs},
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+/// A credit or limit that a case declares in its `capacity` object.
+fn declared(case: &Value, key: &str) -> u64 {
+    case["capacity"][key]
+        .as_u64()
+        .unwrap_or_else(|| panic!("the case declares {key}"))
+}
+
+fn identifier(hex: &Value) -> [u8; 32] {
+    bytes(hex.as_str().expect("a hex key identifier"))
+        .try_into()
+        .expect("a 32-byte key identifier")
+}
+
+/// The registry version that a case reads at: its `read` object, else the claim of its recorded
+/// `read_result`.
+fn registry_version(case: &Value) -> u64 {
+    if let Some(version) = case["read"]["registry_version"].as_u64() {
+        return version;
+    }
+    let recorded = bytes(
+        case["read_result"]
+            .as_str()
+            .expect("a recorded read result"),
+    );
+    let record: ciborium::value::Value =
+        ciborium::from_reader(recorded.as_slice()).expect("the recorded read result is CBOR");
+    let fields = record.as_array().expect("a read result is an array");
+    u64::try_from(fields[1].as_integer().expect("a registry version")).expect("unsigned")
+}
+
+fn digest_of_listed(path: &str) -> String {
+    let sums = fs::read_to_string(vector_path("SHA256SUMS")).expect("read SHA256SUMS");
+    sums.lines()
+        .filter_map(|line| line.split_once("  "))
+        .find(|(_, listed)| *listed == path)
+        .map_or_else(
+            || panic!("{path} is listed in SHA256SUMS"),
+            |(digest, _)| digest.to_owned(),
+        )
+}
+
+/// Compact the input of `case` and return the path of its output and the digest of the result.
+fn compacted(directory: &str, case: &Value) -> (String, String) {
+    let input = input_bytes(&vector_path(&format!(
+        "{directory}/{}",
+        case["input_file"].as_str().expect("an input file")
+    )))
+    .expect("the input is present or packed");
+    let read = &case["read"];
+    let trusted: Vec<[u8; 32]> = read["trusted_keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(identifier)
+        .collect();
+    let held: Vec<HeldKey> = read["held_keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| HeldKey {
+            key_id: identifier(&entry["key_id"]),
+            algorithm: entry["algorithm"].as_u64().expect("a signature algorithm"),
+            public_key: bytes(entry["public_key"].as_str().expect("a hex public key")),
+        })
+        .collect();
+    let input_keys = &read["sealing_input"];
+    let segment_keys: Vec<SegmentKey> = input_keys["segment_keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| SegmentKey {
+            key_id: identifier(&entry["key_id"]),
+            segment_key: identifier(&entry["segment_key"]),
+        })
+        .collect();
+    let recipient_keys: Vec<RecipientKey> = input_keys["recipient_keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| RecipientKey {
+            suite: entry["suite"].as_u64().expect("a key-wrap suite"),
+            recipient_key_id: identifier(&entry["recipient_key_id"]),
+            seed: identifier(&entry["seed"]),
+        })
+        .collect();
+    let inputs = KeyInputs {
+        trusted_keys: &trusted,
+        held_keys: &held,
+        sealing: SealingInput {
+            segment_keys: &segment_keys,
+            recipient_keys: &recipient_keys,
+        },
+    };
+    let capacity = ReadCapacity {
+        access: ReadAccess::Whole,
+        stored_bytes_per_frame: declared(case, "stored_bytes_per_frame"),
+        decoded_bytes_per_frame: declared(case, "decoded_bytes_per_frame"),
+        decoded_bytes_per_read: declared(case, "decoded_bytes_per_read"),
+        items_per_read: declared(case, "items_per_read"),
+        registry_version: registry_version(case),
+        labelling_units: declared(case, "labelling_units"),
+        labelled_lines: declared(case, "labelled_lines"),
+        labelled_bytes_per_read: declared(case, "labelled_bytes_per_read"),
+    };
+    let whole = read_wire_with_inputs(
+        &input,
+        capacity,
+        &inputs,
+        declared(case, "cryptographic_units"),
+        None,
+    )
+    .expect("the case reads");
+    let profile = case["compaction"]["profile"].as_u64();
+    let file = compact(&whole, profile).expect("the fold compacts");
+    let output = format!(
+        "{directory}/{}",
+        case["output_file"].as_str().expect("an output file")
+    );
+    (output, hex(&Sha256::digest(&file)))
+}
+
+/// Compact every case of the vector `name` that records an output, and compare its digest.
+fn check(name: &str) {
+    let (directory, _) = name.split_once('/').expect("a vector name has a directory");
+    let document = corpus(name);
+    let mut compared = 0;
+    for case in document["cases"].as_array().expect("cases") {
+        if case["output_file"].is_null() {
+            continue;
+        }
+        let (output, digest) = compacted(directory, case);
+        assert_eq!(
+            digest,
+            digest_of_listed(&output),
+            "{name} {}: the canonical file differs from {output}",
+            case["label"]
+        );
+        compared += 1;
+    }
+    assert!(compared > 0, "{name} records a compaction output");
+}
+
+#[test]
+fn blob_set_is_preserved() {
+    check("P4/canon-blob-set-preserved");
+}
+
+#[test]
+fn hidden_blob_is_written_once() {
+    check("P4/canon-hidden");
+}
+
+#[test]
+fn literal_at_the_threshold_is_a_value() {
+    check("P4/canon-value-region-literals");
+}
+
+#[test]
+fn typed_octets_share_one_value() {
+    check("P4/canon-value-region-typed-octets");
+}
+
+#[test]
+fn keyed_source_is_written_in_clear() {
+    check("P7/canonical__compaction__keyed-source");
+}
+
+#[test]
+fn state_referent_binding_is_kept() {
+    check("P7/canonical__compaction__state-referent");
+}
+
+#[test]
+fn blob_declared_twice_rebuilds_from_one() {
+    check("P7/canonical__compaction__two-declarations");
+}
+
+#[test]
+#[ignore = "one million rows: tens of seconds unoptimized, over the gate budget; run with --ignored"]
+fn row_frames_hold_one_row_frame_size() {
+    check("P7/canonical__constants__rows");
+}
+
+#[test]
+fn terms_frames_are_cut_by_the_budget() {
+    check("P7/canonical__constants__terms-budget");
+}
+
+#[test]
+fn literal_and_value_thresholds() {
+    check("P7/canonical__constants__threshold");
+}
+
+#[test]
+fn storage_form_follows_values() {
+    check("P7/canonical__constants__value-form");
+}
+
+#[test]
+fn hidden_content_is_kept() {
+    check("P7/canonical__hidden-kept");
+}

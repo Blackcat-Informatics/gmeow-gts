@@ -110,9 +110,9 @@ impl SegmentWriter {
     /// Returns [`AttachmentWriteError`] when a value is empty, when a blob's
     /// bytes differ from its declared length or digest, when a blob is
     /// duplicated, or when a frame cannot be appended.
-    pub fn append_attachment_regions<'a>(
+    pub fn append_attachment_regions<'a, 'v>(
         &mut self,
-        values: impl IntoIterator<Item = &'a [u8]>,
+        values: impl IntoIterator<Item = &'v [u8]>,
         blobs: impl IntoIterator<Item = Blob<'a>>,
     ) -> Result<(), AttachmentWriteError> {
         let mut sorted_values = BTreeMap::new();

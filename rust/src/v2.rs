@@ -13,6 +13,8 @@ use self::frame::STRUCTURAL_REGISTRY_VERSION;
 
 mod attachments;
 pub mod budget;
+mod canonical_form;
+pub mod compaction;
 pub mod convert;
 mod durability;
 pub mod file_result;
@@ -32,6 +34,7 @@ mod range;
 pub mod rdf;
 pub mod read_result;
 pub mod reader;
+mod reference_encoder;
 mod resync;
 pub mod sealing;
 pub mod signature;
