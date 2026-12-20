@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2OpenerResults,
 	#superclass : #Object,
-	#instVars : [ 'bytes', 'limit', 'pastCount', 'exhausted', 'checksByStart', 'records', 'forward' ],
+	#instVars : [ 'bytes', 'limit', 'pastCount', 'exhausted', 'checksByStart', 'records', 'forward', 'readerRegistry' ],
 	#category : #'Gts-Core'
 }
 
@@ -21,6 +21,7 @@ GtsV2OpenerResults >> initializeOn: input limit: readLimit [
 	checksByStart := Dictionary new.
 	records := OrderedCollection new.
 	forward := false.
+	readerRegistry := 1.
 	^ self
 ]
 
@@ -28,6 +29,12 @@ GtsV2OpenerResults >> initializeOn: input limit: readLimit [
 GtsV2OpenerResults >> forward: aBoolean [
 	"A read with the access forward hashes the bytes from offset 0 once, so the past of an item that stands where it states is checked and the past of a displaced item is not checked (P7 3.7)."
 	forward := aBoolean
+]
+
+{ #category : #configuring }
+GtsV2OpenerResults >> readerRegistry: aVersion [
+	"The registry version of the reader, whose finding and reason codes decide which marks are applicable (P1-96)."
+	readerRegistry := aVersion
 ]
 
 { #category : #accessing }
@@ -45,7 +52,7 @@ GtsV2OpenerResults >> observe: event [
 		ifFalse: [
 			{ 2. event scanned ifTrue: [ 2 ] ifFalse: [ 1 ].
 				event statedOpenerOffset ~= event offset. 1.
-				opener ifNil: [ 0 ] ifNotNil: [ opener marksIgnored ] } ].
+				opener ifNil: [ 0 ] ifNotNil: [ opener marksIgnoredFor: readerRegistry ] } ].
 	records add: { record. self option: event effectiveIdentifier.
 		self option: (opener ifNotNil: [ opener registry ]).
 		self option: (opener ifNotNil: [ opener hashAlgorithm ]).

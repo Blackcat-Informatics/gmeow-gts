@@ -1521,7 +1521,7 @@ fn unjudged_segment(
     writer.uint(count(ordinal)?);
     writer.uint(count(item.offset)?);
     writer.uint(count(segment.end_offset - item.offset)?);
-    framing::opener(writer, segment, file.input)?;
+    framing::opener(writer, segment, file.input, file.reader.registry)?;
     let mut found = Vec::new();
     let integrity = match (&segment.opener, framing::header(segment)) {
         (Opener::Header(Err(error)) | Opener::Resync(Err(error)), _) => {
@@ -1746,7 +1746,7 @@ fn segment(
     writer.uint(count(ordinal)?);
     writer.uint(count(offset)?);
     writer.uint(count(segment.end_offset - offset)?);
-    framing::opener(writer, segment, file.input)?;
+    framing::opener(writer, segment, file.input, file.reader.registry)?;
     writer.option_digest(Some(&identifier))?;
     writer.option_uint(Some(header.registry_version));
     writer.option_uint(Some(header.hash_algorithm));

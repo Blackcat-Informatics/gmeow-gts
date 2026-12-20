@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2Opener,
 	#superclass : #Object,
-	#instVars : [ 'registry', 'hashAlgorithm', 'identifier', 'digestLength', 'statedOffset', 'end', 'lineage', 'profile', 'past', 'marksIgnored', 'canonicalClaim' ],
+	#instVars : [ 'registry', 'hashAlgorithm', 'identifier', 'digestLength', 'statedOffset', 'end', 'lineage', 'profile', 'past', 'marksIgnored', 'observedCodes', 'canonicalClaim' ],
 	#category : #'Gts-Core'
 }
 
@@ -62,6 +62,15 @@ GtsV2Opener >> past [
 { #category : #accessing }
 GtsV2Opener >> marksIgnored [
 	^ marksIgnored
+]
+
+{ #category : #accessing }
+GtsV2Opener >> marksIgnoredFor: readerRegistry [
+	"The marks that a reader of registry version readerRegistry does not apply: those that are not applicable by grammar and those that name a finding or a reason that its version does not hold (P1-96, P2 5.1 and 6.1, P8 3.4 and 3.5)."
+	| findings reasons |
+	findings := readerRegistry <= 1 ifTrue: [ 48 ] ifFalse: [ 53 ].
+	reasons := readerRegistry <= 1 ifTrue: [ 92 ] ifFalse: [ readerRegistry = 2 ifTrue: [ 98 ] ifFalse: [ 104 ] ].
+	^ marksIgnored + (observedCodes count: [ :code | code key > findings or: [ code value > reasons ] ])
 ]
 
 { #category : #accessing }
@@ -164,6 +173,7 @@ GtsV2Opener >> checkMarks: field bound: bound [
 	| marks count previous mark |
 	marks := field list.
 	marksIgnored := 0.
+	observedCodes := OrderedCollection new.
 	count := 0.
 	[ marks hasNext ] whileTrue: [
 		mark := marks next.
@@ -225,12 +235,17 @@ GtsV2Opener >> appliesHostileMark: fields [
 
 { #category : #validation }
 GtsV2Opener >> appliesObservedMark: fields [
-	| reason |
+	| reason finding reasonCode |
 	(self appliesTarget: fields next allowScope: false) ifFalse: [ ^ false ].
-	(fields next uint between: 1 and: 48) ifFalse: [ ^ false ].
+	"Decoding admits the codes of the highest registry version; marksIgnoredFor: counts the marks that the reader's version does not know (P1-96)."
+	finding := fields next uint.
+	(finding between: 1 and: 53) ifFalse: [ ^ false ].
 	reason := fields next.
+	reasonCode := 0.
 	reason optionUpTo: reason end do: [ :value |
-		(value uint between: 1 and: 92) ifFalse: [ ^ false ] ].
+		reasonCode := value uint.
+		(reasonCode between: 1 and: 104) ifFalse: [ ^ false ] ].
 	fields next uint.
+	observedCodes add: finding -> reasonCode.
 	^ true
 ]

@@ -20,6 +20,7 @@ GtsV2WireFindings >> initializeOn: bytes budget: budget held: held trusted: trus
 	itemLimit := budget ifNil: [ 0 ] ifNotNil: [ budget itemLimit ].
 	termBudget := budget copy.
 	openers := GtsV2OpenerResults on: bytes limit: (budget ifNil: [ 0 ] ifNotNil: [ budget readLimit ]).
+	openers readerRegistry: (budget ifNil: [ 1 ] ifNotNil: [ budget registryVersion ]).
 	fileFindings := OrderedCollection new.
 	segmentFacts := OrderedCollection new.
 	blobFold := GtsV2BlobFold limit: (budget ifNil: [ GtsV2PayloadBudget new ]) rebuiltLimit.

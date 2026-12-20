@@ -143,7 +143,7 @@ func (b *resultBuild) pastState(s Segment) PastState {
 // The codes that a mark may name: the capacity_field codes follow the nine fields of
 // the capacity record that a mark can strain (P1 section 2.4b), and the finding codes
 // and reasons are those of the reader's registry version (P2 sections 5.1 and 6.1, P8
-// sections 3.4 and 3.5).
+// sections 3.4 and 3.5, and the log of P2 "Registry versions").
 const (
 	markCapacityFields = 9
 	markMax            = 64
@@ -151,10 +151,10 @@ const (
 
 func registryFindings(registry uint64) (findings, reasons uint64) {
 	if registry >= 3 {
-		return 52, 100
+		return 53, 104
 	}
 	if registry >= 2 {
-		return 52, 98
+		return 53, 98
 	}
 	return 48, 92
 }

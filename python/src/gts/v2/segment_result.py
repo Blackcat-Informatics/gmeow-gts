@@ -130,7 +130,11 @@ def _past(
 
 
 def _opener(
-    segment: WireSegment, outcome: OpenerOutcome, data: bytes, count: _PastCount
+    segment: WireSegment,
+    outcome: OpenerOutcome,
+    data: bytes,
+    count: _PastCount,
+    registry: int,
 ) -> HeaderOpener | ResyncOpener:
     if segment.opener.kind == "header":
         return HeaderOpener()
@@ -138,7 +142,7 @@ def _opener(
     stated = _stated_offset(segment)
     if isinstance(value, DecodedResync):
         displaced = value.displaced
-        marks_ignored = value.marks_ignored
+        marks_ignored = value.marks_ignored_by(registry)
     else:
         # An item unreadable before its `offset` field is displaced (P7, 1.2).
         displaced = stated != segment.opener.item.offset
@@ -245,7 +249,7 @@ def segment_results(
                 ordinal,
                 segment.opener.item.offset,
                 segment.end_offset - segment.opener.item.offset,
-                _opener(segment, outcome, data, count),
+                _opener(segment, outcome, data, count, read.wire.reader_registry),
                 None if isinstance(value, WireError) else value.identifier,
                 None if header is None else header.registry_version,
                 None if header is None else header.hash_algorithm,

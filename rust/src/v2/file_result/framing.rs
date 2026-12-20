@@ -180,6 +180,7 @@ pub(super) fn opener(
     writer: &mut Writer,
     segment: &WireSegment<'_>,
     input: &[u8],
+    registry: u64,
 ) -> Result<(), ResultError> {
     let item = segment
         .items
@@ -203,7 +204,7 @@ pub(super) fn opener(
                 (_, None) => 4,
             });
             writer.uint(
-                ignored_marks(value.marks, value.claimed_offset)
+                ignored_marks(value.marks, value.claimed_offset, registry)
                     .map_err(|_error| ResultError::Unsupported("malformed marks"))?,
             );
         }
@@ -224,19 +225,35 @@ pub(super) fn opener(
 
 /// An inapplicable advisory mark contributes to the count even when the read
 /// requests no marks of its own (P1 2.4a). The opener checked the closed grammar.
-fn ignored_marks(bytes: &[u8], offset: u64) -> Result<u64, crate::v2::HeaderError> {
+fn ignored_marks(bytes: &[u8], offset: u64, registry: u64) -> Result<u64, crate::v2::HeaderError> {
+    let codes = mark_codes(registry);
     let mut cursor = Decoder::new(bytes, 0);
     let mut ignored = 0;
     for _ in 0..cursor.head(4)? {
         let start = cursor.offset;
         cursor.closed_item()?;
         let mut mark = Decoder::new(&bytes[start..cursor.offset], 0);
-        ignored += u64::from(!applicable(&mut mark, offset).unwrap_or(false));
+        ignored += u64::from(!applicable(&mut mark, offset, codes).unwrap_or(false));
     }
     Ok(ignored)
 }
 
-fn applicable(mark: &mut Decoder<'_>, offset: u64) -> Result<bool, crate::v2::HeaderError> {
+/// The highest finding and reason code of the reader's registry version (P2 5.1 and 6.1, P8
+/// 3.4 and 3.5, and the log of P2 "Registry versions"). A mark that names a code above them
+/// is not applicable (P1-96).
+fn mark_codes(registry: u64) -> (u64, u64) {
+    match registry {
+        0 | 1 => (48, 92),
+        2 => (53, 98),
+        _ => (53, 104),
+    }
+}
+
+fn applicable(
+    mark: &mut Decoder<'_>,
+    offset: u64,
+    (findings, reasons): (u64, u64),
+) -> Result<bool, crate::v2::HeaderError> {
     let arity = mark.head(4)?;
     let tag = mark.uint()?;
     if !matches!((tag, arity), (1, 4) | (2, 5) | (3, 2)) {
@@ -268,8 +285,8 @@ fn applicable(mark: &mut Decoder<'_>, offset: u64) -> Result<bool, crate::v2::He
             }
         }
         2 => {
-            mark.code(48)?;
-            mark.option(|cursor| cursor.code(92))?;
+            mark.code(findings)?;
+            mark.option(|cursor| cursor.code(reasons))?;
             mark.uint()?;
         }
         _ => {}

@@ -80,7 +80,7 @@ def test_resync_opener_matches_corpus(name: str) -> None:
                 decoded = decode_resync(data, start)
                 assert decoded.header.registry_version == registry[1]
                 assert decoded.displaced == displaced
-                assert decoded.marks_ignored == marks_ignored
+                assert decoded.marks_ignored_by(report[1]) == marks_ignored
                 assert decoded.identifier == (
                     identifier[1] if identifier[0] == 2 else None
                 )
@@ -215,3 +215,10 @@ def test_scan_charges_failed_shape_once_across_overlapping_runs() -> None:
     assert scanner.scan(1, len(data)) == decode_resync(data, len(next_segment))
     assert not budget.total_refused
     assert budget.charge_decoded(1) == 2 * RESYNC_MAX + 1
+
+
+def test_mark_naming_a_later_finding_is_ignored_only_below_its_registry() -> None:
+    """P1-96: a code is known when the reader's own registry version holds it."""
+    data = (P1 / "marks-registry-version-not-raised.bin").read_bytes()
+    opener = decode_resync(data, data.index(RESYNC_PATTERN))
+    assert [opener.marks_ignored_by(version) for version in (1, 2, 3)] == [1, 0, 0]

@@ -57,13 +57,13 @@ export class PastCount {
 /** The mark tags and the capacity fields that a mark may name (P1 section 2.4b). */
 const CAPACITY_FIELDS = 9n;
 
-/** The finding codes and reasons of the reader's registry version (P2 sections 5.1 and 6.1). */
+/** The highest finding and reason codes of the reader's registry version (P2 5.1 and 6.1, P8 3.4 and 3.5, the log of P2 "Registry versions"). */
 function registryLimits(registry: bigint): {
     findings: bigint;
     reasons: bigint;
 } {
-    if (registry >= 3n) return { findings: 52n, reasons: 100n };
-    if (registry >= 2n) return { findings: 52n, reasons: 98n };
+    if (registry >= 3n) return { findings: 53n, reasons: 104n };
+    if (registry >= 2n) return { findings: 53n, reasons: 98n };
     return { findings: 48n, reasons: 92n };
 }
 
