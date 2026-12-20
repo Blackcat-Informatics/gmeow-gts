@@ -32,7 +32,7 @@ use sealed_file::{sealed_segment, sealed_segment_with_recipients, Record, Segmen
 fn key_a() -> SegmentKey {
     SegmentKey {
         key_id: [0xa1; 32],
-        segment_key: [0xa2; 32],
+        secret: [0xa2; 32],
         context: b"file-a".to_vec(),
     }
 }
@@ -41,7 +41,7 @@ fn key_a() -> SegmentKey {
 fn key_b() -> SegmentKey {
     SegmentKey {
         key_id: [0xb1; 32],
-        segment_key: [0xb2; 32],
+        secret: [0xb2; 32],
         context: b"file-b".to_vec(),
     }
 }
@@ -82,7 +82,7 @@ fn sealed_outcomes_with_recipients(
 fn read_key(key: &SegmentKey) -> ReadKey {
     ReadKey {
         key_id: key.key_id,
-        segment_key: key.segment_key,
+        segment_key: key.secret,
     }
 }
 
@@ -189,11 +189,11 @@ fn a_surviving_recipient_wrap_keeps_a_readable_without_its_segment_key() {
 #[test]
 fn a_shared_secret_retained_from_b_reopens_a_under_a_original_identifier() {
     let records = [Record { name: [1; 32] }, Record { name: [2; 32] }];
-    let shared_secret = key_b().segment_key;
+    let shared_secret = key_b().secret;
     let file_a = sealed_segment(
         &SegmentKey {
             key_id: key_a().key_id,
-            segment_key: shared_secret,
+            secret: shared_secret,
             context: key_a().context,
         },
         &records,
@@ -229,7 +229,7 @@ fn a_segment_key_reproduced_from_a_retained_master_reopens_a() {
     let file_a = sealed_segment(
         &SegmentKey {
             key_id: key_a().key_id,
-            segment_key: derived,
+            secret: derived,
             context: key_a().context,
         },
         &records,

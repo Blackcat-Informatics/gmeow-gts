@@ -36,7 +36,7 @@ pub(crate) struct SegmentKey {
     /// The 32-byte key identifier (P8 4.1).
     pub key_id: [u8; 32],
     /// The 32-byte segment key `SK` (P8 4.1).
-    pub segment_key: [u8; 32],
+    pub secret: [u8; 32],
     /// The key context of the key entry (P8 4.2, `P8-29`).
     pub context: Vec<u8>,
 }
@@ -121,8 +121,8 @@ fn recipient_entry(h0: &[u8; 32], key: &SegmentKey, seed: &[u8; 32]) -> Value {
     let public = xwing::public_key(seed);
     let recipient_id = hpke::recipient_key_id(hpke::HPKE_BASE_XWING, &public);
     let info = hpke::wrap_info(h0, hpke::HPKE_BASE_XWING, &recipient_id, &key.key_id);
-    let wrapped = hpke::wrap(&public, &ENCAPSULATION_SEED, &info, &key.segment_key)
-        .expect("a valid public key");
+    let wrapped =
+        hpke::wrap(&public, &ENCAPSULATION_SEED, &info, &key.secret).expect("a valid public key");
     Value::Array(vec![
         Value::from(hpke::HPKE_BASE_XWING),
         Value::Bytes(recipient_id.to_vec()),
@@ -195,7 +195,7 @@ pub(crate) fn sealed_segment_with_recipients(
     );
     file.extend(keys);
 
-    let keys_material = SealKeys::derive(&key.segment_key);
+    let keys_material = SealKeys::derive(&key.secret);
     for (index, record) in records.iter().enumerate() {
         let ordinal = u64::try_from(index + 1).expect("a small ordinal");
         let ad = associated_data(&h0, &key.key_id, &key.context, 0, ordinal);
