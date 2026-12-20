@@ -200,13 +200,19 @@ function frameWireFindings(
             "frame" in frame.envelope
                 ? frame.envelope.frame.storage
                 : undefined;
-        if (storage?.kind !== "compressed") {
+        if (storage?.kind !== "compressed" && storage?.kind !== "unknown") {
             throw new Error("an unknown codec is named by the storage");
         }
         out.push(
             found("unknown_enumeration_value", {
                 reason: "unknown_codec",
-                subject: { kind: "codec", code: storage.codec },
+                subject: {
+                    kind: "codec",
+                    code:
+                        storage.kind === "unknown"
+                            ? storage.tag
+                            : storage.codec,
+                },
                 position: BigInt(frame.position),
                 step: 7,
             }),

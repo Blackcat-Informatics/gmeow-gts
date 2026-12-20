@@ -1023,10 +1023,9 @@ function noSegmentOutcome(
     const stop = wire.stop;
     const opening = wire.opening;
     if (
-        (stop !== undefined &&
-            stop.kind !== "framing" &&
-            stop.kind !== "lost_item") ||
-        wire.resyncRefusal !== undefined
+        stop !== undefined &&
+        stop.kind !== "framing" &&
+        stop.kind !== "lost_item"
     ) {
         throw notImplemented(
             `an input that no segment opens (${stop?.kind ?? opening?.decision ?? "the item limit"}, P7 3.1)`,
@@ -1080,6 +1079,18 @@ function noSegmentOutcome(
                     length: BigInt(opening.end - opening.offset),
                 },
             ),
+        );
+    }
+    if (wire.resyncRefusal !== undefined) {
+        // The charge of a scan candidate that the capacity refuses (P2-82).
+        findings.push(
+            found("exceeds_capacity", {
+                reason: "total_decoded",
+                position: BigInt(wire.resyncRefusal.position),
+                offset: BigInt(wire.resyncRefusal.offset),
+                length: BigInt(wire.resyncRefusal.length),
+                count: wire.resyncRefusal.count,
+            }),
         );
     }
     findings.push(...framingFindings(wire, data.length));
