@@ -33,7 +33,7 @@ Run `just check` for repository hygiene, Rust lints, benchmark compilation, cens
 dependency audits. The Rust checks use Clippy, rustfmt, cargo-deny, cargo-audit and, on Linux,
 the cargo-raf-census version pinned in `rust/Cargo.toml`. The hooks require Python 3.13.
 
-Run `just merge-check` to run the checks, five engine suites and eight wrapper smoke tests. It requires Cargo,
+Run `just merge-check` to run the `check` recipe, the `contracts` and `interop` checks, the five engine suites of `just test` and the wrapper smoke tests. It requires Cargo,
 Go, Node.js and npm, uv, a C++17 compiler, Gradle with JDK 21 and Docker for the container suites.
 Install the DuckDB CLI for the Rust database cases and put an OpenSSL executable that supports
 both P11 signature algorithms on `PATH`. CI provisions OpenSSL 4.1.1. To use the same provider,
@@ -154,12 +154,14 @@ the read work list from `scripts/v2_read_work.py`: 2396 whole and forward reads 
 only expected field is `read_result`, plus the profile-only reads that carry `result`.
 The suites outside it (P10, P11 and P12) are named in the matrix.
 
-Each observer is left out of the gate because one run over the work list does not fit
-the ten-second limit on a gate step. Measured wall time on the development host:
+No observer runs in the gate. Twelve observers are left out because one run over the work list
+exceeds the ten-second limit on a gate step. The Go observer's run fits that limit and is not run by
+the gate, which has no observer step. The C++ observer was not timed and is not run by the gate.
+Measured wall time on the development host:
 
 | Engine | Seconds | Also needs |
 | --- | --- | --- |
-| Go | 8 | The Go toolchain. It alone fits the limit, but the matrix compares all fourteen engines, and one engine's run does not check the comparison. |
+| Go | 8 | The Go toolchain. Its run fits the limit; the gate has no observer step. |
 | Lua | 32 | The built C ABI library. |
 | Julia | 35 | The built C ABI library and its container image. |
 | Python | 36 | The cache of v2 inputs. |
