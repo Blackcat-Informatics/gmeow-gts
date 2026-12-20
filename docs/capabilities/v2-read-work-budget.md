@@ -17,7 +17,7 @@ bindings:
     - gmeow_gts::v2::file_result::ReadAccess
   tests:
     - gmeow_gts::test_crate::v2_wire_reader::wire_signature_credit_uses_raw_offers_and_stops_before_verification
-    - gmeow_gts::v2::file_result::canonical::storage::tests::reference_encoder_gives_the_generated_header_and_the_storage_choice
+    - gmeow_gts::v2::reference_encoder::tests::reference_encoder_gives_the_generated_header_and_the_storage_choice
     - gmeow_gts::test_crate::v2_work_budget::a_signature_read_stops_at_the_debit_the_cryptographic_credit_cannot_cover
     - gmeow_gts::test_crate::v2_work_budget::repeated_signatures_stop_at_the_first_verification_the_credit_cannot_cover
     - gmeow_gts::test_crate::v2_work_budget::a_signal_observed_at_a_failed_debit_reports_cancelled_and_not_budget
@@ -58,7 +58,7 @@ A read of a file that it does not trust must stop at a bound that the caller cho
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::wire_signature_credit_uses_raw_offers_and_stops_before_verification -->
 
 **Reference encoder.** The canonical storage judgement holds the reference encoder of the storage level on x86-64 only, and refuses elsewhere. The encoder gives the generated header and the storage choice.
-<!-- raf:tested-by gmeow_gts::v2::file_result::canonical::storage::tests::reference_encoder_gives_the_generated_header_and_the_storage_choice -->
+<!-- raf:tested-by gmeow_gts::v2::reference_encoder::tests::reference_encoder_gives_the_generated_header_and_the_storage_choice -->
 
 ## Usage
 
@@ -104,8 +104,8 @@ The tests read the shared vectors at each recorded credit and compare the stops 
 | `gmeow_gts::test_crate::v2_work_budget::repeated_signatures_stop_at_the_first_verification_the_credit_cannot_cover` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_work_budget::the_p7_sealed_vectors_read_as_recorded_or_are_named_gaps` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_work_budget::the_sealed_example_reads_as_recorded_at_the_credit_that_covers_it` | test | [Contract](#contract) |
-| `gmeow_gts::v2::file_result::canonical::storage::tests::reference_encoder_gives_the_generated_header_and_the_storage_choice` | test | [Contract](#contract) |
 | `gmeow_gts::v2::fold::lines::tests::annotation_multiplicities_sum_and_a_sum_above_the_width_is_refused` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::fold::lines::tests::repeated_quads_are_kept_once_and_an_empty_graph_a_row_names_is_dropped` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::reader::read_wire_with_inputs` | doctest | [Usage](#usage) |
+| `gmeow_gts::v2::reference_encoder::tests::reference_encoder_gives_the_generated_header_and_the_storage_choice` | test | [Contract](#contract) |
 <!-- raf:generated:end -->
