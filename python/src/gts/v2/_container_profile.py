@@ -565,6 +565,7 @@ class _Archive:
 
 def _slots(row: Row) -> tuple[int, ...]:
     """Return every term slot of a line, the graph slot included."""
+    terms: tuple[int, ...]
     match row:
         case QuadRow():
             terms = (row.subject, row.predicate, row.object)

@@ -21,6 +21,7 @@ from .records import BlobReference
 from .rows import QuadRow
 
 if TYPE_CHECKING:
+    from .blobs import BlobDeclaration
     from .content import ContentCapacity, ContentFold, ContentRead
 
 BUNDLE_PROFILE = 4
@@ -53,6 +54,20 @@ class Term:
     source: Callable[[], bytes] | None = None
 
 
+def _verified_source(declaration: BlobDeclaration) -> Callable[[], bytes]:
+    """Return the source of a verified declaration, which holds its bytes."""
+
+    def source() -> bytes:
+        data = declaration.bytes()
+        if data is None:
+            raise ValueError(
+                f"verified nested file {declaration.name!r} holds no bytes"
+            )
+        return data
+
+    return source
+
+
 def terms(fold: ContentFold) -> list[Term]:
     """Return the nested-file terms of `fold`, each judged by checks 1 to 3."""
     pool = fold.terms
@@ -76,7 +91,7 @@ def terms(fold: ContentFold) -> list[Term]:
         if isinstance(binding.term, int):
             bound[binding.term].append(binding.referent)
     entries = {entry.name: entry for entry in fold.blobs.entries}
-    verified = {}
+    verified: dict[BlobName, BlobDeclaration] = {}
     for declaration in fold.blob_declarations:
         if declaration.state == "complete":
             verified.setdefault(declaration.name, declaration)
@@ -95,7 +110,7 @@ def terms(fold: ContentFold) -> list[Term]:
         elif entry.state == "unchecked":
             found.append(Term("unchecked", name))
         else:
-            found.append(Term("readable", name, verified[name].bytes))
+            found.append(Term("readable", name, _verified_source(verified[name])))
     return found
 
 
