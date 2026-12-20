@@ -12,8 +12,21 @@ import java.util.Arrays
 const val RESYNC_MAX = 4096
 private const val RESYNC_MARKS_MAX = 64
 private const val CAPACITY_FIELDS = 9uL
-private const val REGISTRY_FINDINGS = 48uL
-private const val REGISTRY_REASONS = 92uL
+
+/**
+ * The highest finding and reason code of each registry version (P2 5.1 and 6.1, P8 3.4 and 3.5, the log of P2
+ * "Registry versions"). A mark that names a code above the reader's own version is not applicable (P1-96).
+ * Decoding admits the highest version; the result counts the marks that the reader's version does not know.
+ */
+private fun registryCodes(registry: ULong): Pair<ULong, ULong> =
+    when {
+        registry <= 1uL -> 48uL to 92uL
+        registry == 2uL -> 53uL to 98uL
+        else -> 53uL to 104uL
+    }
+
+private val REGISTRY_FINDINGS = registryCodes(3uL).first
+private val REGISTRY_REASONS = registryCodes(3uL).second
 private const val HEADER_CONTEXT = "gts2 header"
 private const val BLAKE3_256 = 1uL
 private const val DIGEST_SIZE = 32
@@ -32,7 +45,13 @@ class ResyncError(reason: WireReason, offset: Long) : WireError(reason, offset) 
 /** The byte range an advisory mark refers to: `length` bytes at `offset`, ending at or before the opener's stated offset. */
 data class ByteTarget(val offset: ULong, val length: ULong)
 
-data class AdvisoryMark(val tag: ULong, val target: ByteTarget?, val encoded: ByteString)
+data class AdvisoryMark(
+    val tag: ULong,
+    val target: ByteTarget?,
+    val encoded: ByteString,
+    val finding: ULong? = null,
+    val reason: ULong? = null,
+)
 
 /**
  * A decoded resync opener. `offset` is the stated offset as read (a uint); `nextOffset` is the input
@@ -48,7 +67,14 @@ data class DecodedResync(
     val displaced: Boolean,
     val marks: List<AdvisoryMark>,
     val marksIgnored: Int,
-) : ResyncScan
+) : ResyncScan {
+    /** The marks that a reader of `registry` does not apply (P1-96). */
+    fun marksIgnoredBy(registry: ULong): Int {
+        val (findings, reasons) = registryCodes(registry)
+        return marksIgnored +
+            marks.count { mark -> mark.finding != null && (mark.finding > findings || (mark.reason?.let { it > reasons } ?: false)) }
+    }
+}
 
 /** The first candidate refused by the read total, at its input offset. */
 data class ResyncRefusal(val offset: Long, val count: ULong) : ResyncScan
@@ -228,6 +254,8 @@ private fun applicableMark(encoded: ByteArray, statedOffset: ULong): AdvisoryMar
     }
     if (length != expected) return null
     val target: ByteTarget?
+    var finding: ULong? = null
+    var reason: ULong? = null
     try {
         target = markTarget(decoder, statedOffset)
         if (tag == 1uL) {
@@ -241,15 +269,15 @@ private fun applicableMark(encoded: ByteArray, statedOffset: ULong): AdvisoryMar
         } else {
             if (target == null) return null
             if (tag == 2uL) {
-                decoder.uint(1uL, REGISTRY_FINDINGS)
-                decoder.option { decoder.uint(1uL, REGISTRY_REASONS) }
+                finding = decoder.uint(1uL, REGISTRY_FINDINGS)
+                reason = decoder.option { decoder.uint(1uL, REGISTRY_REASONS) }
                 decoder.uint()
             }
         }
     } catch (_: WireError) {
         return null
     }
-    return AdvisoryMark(tag, target, ByteString(encoded))
+    return AdvisoryMark(tag, target, ByteString(encoded), finding, reason)
 }
 
 private fun readMarks(decoder: ResyncDecoder, statedOffset: ULong): Pair<List<AdvisoryMark>, Int> {
