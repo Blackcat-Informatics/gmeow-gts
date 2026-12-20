@@ -57,22 +57,22 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | go | PF-files | 4 | 4 | 0 | none |
 | go | PF-rollset | 10 | 10 | 0 | none |
 | go | PF-stream | 4 | 4 | 0 | none |
-| typescript | P1 | 1461 | 1420 | 41 | error 34; read_result 7 |
-| typescript | P2 | 28 | 17 | 11 | error 10; read_result 1 |
-| typescript | P3 | 461 | 104 | 357 | error 350; read_result 7 |
-| typescript | P4 | 84 | 9 | 75 | error 75 |
-| typescript | P5 | 105 | 59 | 46 | error 39; read_result 7 |
-| typescript | P6 | 3 | 2 | 1 | read_result 1 |
-| typescript | P7 | 98 | 46 | 52 | error 48; read_result 4 |
-| typescript | P8 | 21 | 0 | 21 | error 20; read_result 1 |
-| typescript | P9 | 4 | 1 | 3 | malformed: invalid first_generation_result 2; error 1 |
-| typescript | PF-bundle | 4 | 0 | 4 | error 4 |
-| typescript | PF-container | 5 | 0 | 5 | error 5 |
-| typescript | PF-dist | 14 | 0 | 14 | error 14 |
-| typescript | PF-evidence | 2 | 0 | 2 | error 2 |
-| typescript | PF-files | 4 | 0 | 4 | error 4 |
-| typescript | PF-rollset | 10 | 0 | 10 | error 10 |
-| typescript | PF-stream | 4 | 0 | 4 | error 4 |
+| typescript | P1 | 1461 | 1457 | 4 | read_result 4 |
+| typescript | P2 | 28 | 28 | 0 | none |
+| typescript | P3 | 461 | 461 | 0 | none |
+| typescript | P4 | 84 | 84 | 0 | none |
+| typescript | P5 | 105 | 105 | 0 | none |
+| typescript | P6 | 3 | 3 | 0 | none |
+| typescript | P7 | 98 | 98 | 0 | none |
+| typescript | P8 | 21 | 21 | 0 | none |
+| typescript | P9 | 4 | 4 | 0 | none |
+| typescript | PF-bundle | 4 | 4 | 0 | none |
+| typescript | PF-container | 5 | 5 | 0 | none |
+| typescript | PF-dist | 14 | 14 | 0 | none |
+| typescript | PF-evidence | 2 | 2 | 0 | none |
+| typescript | PF-files | 4 | 4 | 0 | none |
+| typescript | PF-rollset | 10 | 10 | 0 | none |
+| typescript | PF-stream | 4 | 4 | 0 | none |
 | smalltalk | P1 | 1461 | 1458 | 3 | read_result 3 |
 | smalltalk | P2 | 28 | 28 | 0 | none |
 | smalltalk | P3 | 461 | 461 | 0 | none |
