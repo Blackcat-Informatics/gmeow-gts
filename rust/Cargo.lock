@@ -1317,6 +1317,7 @@ dependencies = [
 name = "gmeow-gts-capi"
 version = "1.0.0-rc.1"
 dependencies = [
+ "ciborium",
  "gmeow-gts",
  "serde_json",
 ]
