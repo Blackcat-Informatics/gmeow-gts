@@ -147,17 +147,16 @@ quick-xml = { version = "0.42.0", optional = true }
 
 # The random-IV `encrypt0` convenience needs an OS CSPRNG; restrict it to
 # non-wasm targets so `wasm32-unknown-unknown` never tries to link getrandom.
+#
+# The reference encoder of P7 4.4 is libzstd 1.5.7. zstd-safe builds the libzstd that its
+# zstd-sys bundles on every target with a C toolchain; Cargo.lock holds the zstd-sys of libzstd
+# 1.5.7, and the encoder refuses to run against another library version.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.4"
+zstd-safe = { version = "=8.2.0", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-# The reference encoder of P7 4.4 is libzstd 1.5.7 on x86-64. zstd-safe builds the libzstd that its
-# zstd-sys bundles; Cargo.lock holds the zstd-sys of libzstd 1.5.7 and the encoder refuses to run
-# against another library version.
-[target.'cfg(target_arch = "x86_64")'.dependencies]
-zstd-safe = { version = "=8.2.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }

@@ -147,12 +147,12 @@ fn capacity(case: &Value, access: ReadAccess) -> ReadCapacity {
 }
 
 /// Whether the reader of a case holds the reference encoder of P7 4.4: as the case's `read`
-/// declares it, and otherwise as this build links it, libzstd 1.5.7 on x86-64 (the rule of the
-/// conformance work list).
+/// declares it, and otherwise as this build links it: libzstd 1.5.7 on every target but wasm32
+/// (the rule of the conformance work list).
 fn holds_reference_encoder(case: &Value) -> bool {
     case["read"]["holds_reference_encoder"]
         .as_bool()
-        .unwrap_or(cfg!(target_arch = "x86_64"))
+        .unwrap_or(cfg!(not(target_arch = "wasm32")))
 }
 
 /// The implementation claim that a case records: the `readers` and `registry_version` fields and

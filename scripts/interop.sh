@@ -35,7 +35,10 @@ TS_BIN="$ROOT/ts/dist/bin/gts.js"
 
 ( cd "$ROOT/python" && uv sync --quiet )
 
-docker build -t gmeow-gts-smalltalk:interop "$ROOT/smalltalk" >/dev/null
+# The Smalltalk image links the pinned libzstd 1.5.7 of the reference encoder.
+eval "$("$ROOT/scripts/zstd-reference.sh" | sed 's/^/export /')"
+docker build --build-context "zstdref=${GTS_ZSTD_PREFIX}" \
+  -t gmeow-gts-smalltalk:interop "$ROOT/smalltalk" >/dev/null
 
 docker run --rm \
   --user "$(id -u):$(id -g)" \

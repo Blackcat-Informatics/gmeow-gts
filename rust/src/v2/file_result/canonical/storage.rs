@@ -5,7 +5,7 @@
 //! claimed segment against the canonical bytes that the reference encoder gives.
 //!
 //! The reference encoder is libzstd 1.5.7 at the compression level 12 and the window log 26,
-//! called through `ZSTD_compress2` with no worker thread, on x86-64. It runs here and nowhere else:
+//! called through `ZSTD_compress2` with no worker thread, on every target but wasm32. It runs here and nowhere else:
 //! the codecs of the reading and writing paths keep their own encoder.
 
 use std::collections::HashMap;
@@ -34,11 +34,11 @@ const COMPRESSION_FLOOR: usize = 64;
 /// What a compressed form must save over the decoded length (P7 4.2).
 const SAVING: usize = 16;
 
-/// The reference encoder of P7 4.4.
-#[cfg(target_arch = "x86_64")]
+/// The reference encoder of P7 4.4, the libzstd 1.5.7 of the target (not wasm32).
+#[cfg(not(target_arch = "wasm32"))]
 struct Reference(zstd_safe::CCtx<'static>);
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(not(target_arch = "wasm32"))]
 impl Reference {
     /// `ZSTD_versionNumber` of libzstd 1.5.7.
     const LIBRARY: u32 = 10_507;
@@ -71,15 +71,15 @@ impl Reference {
     }
 }
 
-/// The reference encoder is held on x86-64 only.
-#[cfg(not(target_arch = "x86_64"))]
+/// The reference encoder is not held on wasm32.
+#[cfg(target_arch = "wasm32")]
 struct Reference(std::convert::Infallible);
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(target_arch = "wasm32")]
 impl Reference {
     fn new() -> Result<Self, ResultError> {
         Err(ResultError::Unsupported(
-            "a reference encoder on an architecture other than x86-64",
+            "a reference encoder on wasm32, which has no C toolchain",
         ))
     }
 
@@ -219,7 +219,7 @@ fn byte_string(bytes: &[u8], out: &mut Vec<u8>) -> Result<(), ResultError> {
     Ok(())
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
