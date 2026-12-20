@@ -14,6 +14,7 @@ import {
     NESTED_TERM_PAYLOAD,
     foldContent,
     unionFolds,
+    type ContentFold,
     type ContentOutcome,
     type FormedLedger,
 } from "./v2_content.js";
@@ -26,6 +27,7 @@ import { readFirstGeneration } from "./v2_first_generation.js";
 import { FileRecords } from "./v2_record_file.js";
 import { namedStates } from "./v2_state_names.js";
 import { STREAM_PROFILE, streamViolations } from "./v2_profile_stream.js";
+import { ROLLSET_PROFILE, rollsetViolations } from "./v2_profile_rollset.js";
 import { forwardFields } from "./v2_stream.js";
 import { openSealedSegment } from "./v2_sealed_segment.js";
 import type { SealFinding } from "./v2_keys.js";
@@ -252,6 +254,16 @@ function readableSegments(data: Uint8Array, wire: WireRead): WireSegment[] {
     return wire.segments;
 }
 
+/** The profiles whose checks run over the fold of the whole file, with the function that runs them. */
+const WHOLE_FILE_PROFILES: ReadonlyMap<
+    bigint,
+    (
+        fold: ContentFold,
+        hidden: ReadonlySet<LabellingLine>,
+        checks: number,
+    ) => readonly { check: number; count: bigint }[]
+> = new Map([[ROLLSET_PROFILE, rollsetViolations]]);
+
 /**
  * The header of the one segment, judged by the scope of this producer. A declared profile, a
  * canonical claim and a lineage are judged by steps that run after the debits (R3, R21, R22), so
@@ -262,6 +274,7 @@ function headerOf(
     deferred: string[],
     registry: bigint,
     profiles: readonly ProfileChecks[],
+    forward: boolean,
 ): { header: Header; identifier: Uint8Array | undefined } | undefined {
     const opener = segment.opener;
     if (opener.kind === "unreadable") return undefined;
@@ -282,6 +295,7 @@ function headerOf(
     if (
         header.profile !== undefined &&
         header.profile !== STREAM_PROFILE &&
+        (forward || !WHOLE_FILE_PROFILES.has(header.profile)) &&
         profiles.some(
             (entry) => entry.profile === header.profile && entry.checks > 0n,
         )
@@ -499,6 +513,60 @@ function ownClaims(
                 : claim.contentDigest !== undefined &&
                   Buffer.from(claim.contentDigest).equals(digest),
     };
+}
+
+/**
+ * The checks of the declared profiles that read the fold of the whole file (P7 R21): each runs once,
+ * after the closing phase of every segment, and reports in the last segment whose readable header
+ * declares the profile, with the count of the nodes that it judged.
+ */
+function wholeFileProfiles(
+    segments: readonly WireSegment[],
+    headers: readonly ({ header: Header } | undefined)[],
+    claims: readonly ProfileChecks[],
+    fileFold: ContentOutcome,
+    hidden: ReadonlySet<LabellingLine>,
+    skipped: boolean,
+): Map<number, StepFinding[]> {
+    const out = new Map<number, StepFinding[]>();
+    if (skipped) return out;
+    for (const [profile, run] of WHOLE_FILE_PROFILES) {
+        const checks = claims.find(
+            (entry) => entry.profile === profile,
+        )?.checks;
+        let reporting: number | undefined;
+        headers.forEach((header, ordinal) => {
+            if (
+                header !== undefined &&
+                header.header.profile === profile &&
+                openerOutcome(segments[ordinal]) === "readable"
+            ) {
+                reporting = ordinal;
+            }
+        });
+        if (checks === undefined || checks === 0n || reporting === undefined) {
+            continue;
+        }
+        if (fileFold.tag !== "folded") {
+            throw notImplemented(
+                "a profile check over a fold refused by size (P7 R21)",
+            );
+        }
+        out.set(
+            reporting,
+            run(fileFold.fold, hidden, Number(checks)).map((violation) =>
+                found("profile_violation", {
+                    subject: {
+                        kind: "profile",
+                        code: profile,
+                        check: BigInt(violation.check),
+                    },
+                    count: violation.count,
+                }),
+            ),
+        );
+    }
+    return out;
 }
 
 /** The segments that hold each frame, by effective identifier (P3 6.3). */
@@ -1145,7 +1213,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     const segments = readableSegments(data, wire);
     const deferred: string[] = [];
     const headers = segments.map((segment) =>
-        headerOf(segment, deferred, registry, read.profiles ?? []),
+        headerOf(segment, deferred, registry, read.profiles ?? [], forward),
     );
     // A segment whose links cannot be checked folds nothing (P2-56).
     const readable = headers.map(
@@ -1305,6 +1373,14 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     const fileFold = fileContent(contents, capacity.labelledLines, records);
     const recordFindings =
         fileFold.tag === "folded" ? records.findings(fileFold.fold) : [];
+    const profileFindings = wholeFileProfiles(
+        segments,
+        headers,
+        read.profiles ?? [],
+        fileFold,
+        records.hidden,
+        forward || wire.stop?.kind === "item_limit",
+    );
     // A read that stops at the item limit forms no fold: the content digests are absent (P7 3.1).
     const labelling =
         forward || wire.stop?.kind === "item_limit"
@@ -1512,10 +1588,10 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 })),
             );
         }
-        placed.set(
-            -1,
-            labellingRefusedFindings(labelling?.own[ordinal]?.refusal),
-        );
+        placed.set(-1, [
+            ...labellingRefusedFindings(labelling?.own[ordinal]?.refusal),
+            ...(profileFindings.get(ordinal) ?? []),
+        ]);
         return segmentResult({
             data,
             segment,

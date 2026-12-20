@@ -61,6 +61,8 @@ interface Resolved {
 /** The bindings and entries of one read, resolved for the fold of the file. */
 export class FileRecords {
     private resolved: Resolved[] = [];
+    /** The RDF lines that an entry hides, known once `findings` has run (P3 9.2). */
+    readonly hidden = new Set<LabellingLine>();
 
     constructor(private readonly scope: FileScope) {}
 
@@ -275,6 +277,11 @@ export class FileRecords {
         }
         // An entry with an unnamed leaf matches nothing (P3 9.2).
         if (item.labels.some((label) => label === undefined)) return false;
+        const hide = (test: (line: LabellingLine) => boolean): boolean => {
+            const hit = rdfLines.filter(test);
+            hit.forEach((line) => this.hidden.add(line));
+            return hit.length > 0;
+        };
         const at = (index: number): number => item.labels[index] as number;
         const graph = (index: number): number | null =>
             item.labels[index] as number | null;
@@ -285,44 +292,47 @@ export class FileRecords {
             wanted.length === line.terms.length &&
             wanted.every((label, index) => line.terms[index] === label);
         switch (entry.kind) {
-            case 1:
+            case 1: {
+                const hit = rdfLines.filter((line) => inLine(at(0), line));
+                hit.forEach((line) => this.hidden.add(line));
                 return (
-                    rdfLines.some((line) => inLine(at(0), line)) ||
+                    hit.length > 0 ||
                     bindings.some(
                         (binding) =>
                             binding.labels[0] !== undefined &&
                             occurs(at(0), binding.labels[0] as number),
                     )
                 );
+            }
             case 2:
-                return rdfLines.some(
+                return hide(
                     (line) =>
                         line.kind === LINE_QUAD &&
                         same(line, [at(0), at(1), at(2)]) &&
                         (line.graph ?? null) === graph(3),
                 );
             case 3:
-                return rdfLines.some(
+                return hide(
                     (line) =>
                         (line.kind === LINE_BINDING ||
                             line.kind === LINE_ANNOTATION) &&
                         line.terms[0] === at(0),
                 );
             case 4:
-                return rdfLines.some((line) =>
+                return hide((line) =>
                     line.kind === LINE_EMPTY_GRAPH
                         ? line.terms[0] === at(0)
                         : line.graph === at(0),
                 );
             case 6:
-                return rdfLines.some(
+                return hide(
                     (line) =>
                         line.kind === LINE_BINDING &&
                         same(line, [at(0), at(1)]) &&
                         (line.graph ?? null) === graph(2),
                 );
             case 7:
-                return rdfLines.some(
+                return hide(
                     (line) =>
                         line.kind === LINE_ANNOTATION &&
                         same(line, [at(0), at(1), at(2)]) &&
