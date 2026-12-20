@@ -248,6 +248,8 @@ export interface ContentContext {
     readonly doubtAt: number;
     /** The position of the last valid commit, 0 when none. */
     readonly lastCommit: number;
+    /** Whether the read has the access `forward`: a commit then releases no hidden id (P3-117). */
+    readonly forward: boolean;
     /** The reason that the content of each frame of the blob part is malformed, by position (P4 3). */
     readonly blobErrors: ReadonlyMap<number, string>;
     /** The values that stand before the frame at a position of this segment (P3 2.6). */
@@ -2747,7 +2749,9 @@ function judgeFrames(
         } else if (decoded !== undefined) {
             fold.inDoubt = inDoubt;
             fold.cutoff =
-                frame.position >= context.lastCommit ? previousCutoff : 0n;
+                context.forward || frame.position >= context.lastCommit
+                    ? previousCutoff
+                    : 0n;
             fold.problems = problems;
             const decode =
                 type === QUADS_FRAME
@@ -2784,12 +2788,12 @@ const MAX_HELD_RESERVATION = 1n << 22n;
  * opaque or malformed: its terms are unknown but the ids of the frames after it are not moved.
  */
 function reserveRuns(frame: WireFrame, dictionary: Dictionary): void {
-    if (!("frame" in frame.envelope)) return;
     try {
-        const cursor = new RdfCursor(frame.envelope.frame.content);
+        const cursor = new RdfCursor(frame.content);
         const size = cursor.array();
         if (size < 2n) return;
-        cursor.uint();
+        // The `id_base` is judged by the frame, not by its reservation (P3-6).
+        cursor.skip();
         const runs = cursor.list(() => {
             cursor.record(2);
             const kind = cursor.uint();

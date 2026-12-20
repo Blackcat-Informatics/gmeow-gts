@@ -1495,6 +1495,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         doubtAt: firstDoubt(segment),
         blobErrors: blobFrames[ordinal].errors,
         lastCommit: lastValidOf(segment) ?? 0,
+        forward,
         valueAt: (position) => (digest, length) =>
             blobRead.valueBefore(digest, length, ordinal, position),
         reported: seen,
@@ -1720,8 +1721,6 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         0,
     );
     const fileFold = fileContent(contents, capacity.labelledLines, records);
-    const recordFindings =
-        fileFold.tag === "folded" ? records.findings(fileFold.fold) : [];
     // The fold of the file that the size refuses for labelling is still the fold that the profiles judge.
     let unrefusedFold: ContentFold | undefined;
     const unrefused = (): ContentFold => {
@@ -1738,6 +1737,10 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         }
         return unrefusedFold;
     };
+    // A fold that the size refuses withholds the labelled set only: its records are judged (P3 6.5).
+    const recordFindings = records.findings(
+        fileFold.tag === "folded" ? fileFold.fold : unrefused(),
+    );
     const profileFindings = wholeFileProfiles(
         segments,
         headers,

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 import { Buffer, isUtf8 } from "node:buffer";
-import { FramingError, head } from "./v2_framing.js";
+import { FramingError, head, itemEnd } from "./v2_framing.js";
 
 /**
  * A violation of the grammar or the rules of a payload. `unknown` is set for an enumeration value
@@ -72,6 +72,16 @@ export class RdfCursor {
 
     uint(): bigint {
         return this.head(0);
+    }
+
+    /** Passes one item of any type without judging it. */
+    skip(): void {
+        try {
+            this.offset = itemEnd(this.data, this.offset);
+        } catch (error) {
+            if (!(error instanceof FramingError)) throw error;
+            throw new RdfProjectionError("wrong_length");
+        }
     }
 
     int(): bigint {

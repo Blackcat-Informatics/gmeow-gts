@@ -115,6 +115,8 @@ export interface WireFrame {
      * both flags are single octets and the segment is of a later registry version, absent otherwise (P1 section 6.7).
      */
     critical: boolean | undefined;
+    /** The bytes of the `content` element, read from the raw item when the envelope fails. */
+    content: Uint8Array;
     /** The decoded frame, or the first malformed field (including a length invalid for its type). */
     envelope: { frame: Frame } | { error: FrameError };
     /** The identifier stored in the frame, read from its raw bytes when the envelope fails. */
@@ -529,6 +531,8 @@ function observeFrame(
                   newer,
               )
             : undefined;
+    const raw = decoded === undefined ? (offsets ?? []) : [];
+    const content = decoded?.frame.content ?? data.subarray(raw[3], raw[4]);
     return {
         wire: {
             position,
@@ -543,6 +547,7 @@ function observeFrame(
             frameType,
             transparent: fields.transparent,
             critical,
+            content,
             envelope,
             stored: fields.stored,
             link,
