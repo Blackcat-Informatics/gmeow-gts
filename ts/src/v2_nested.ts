@@ -10,7 +10,7 @@ import { encodeCanonical } from "./browser_wire.js";
 import type { ContentFold } from "./v2_content.js";
 import type { LabellingLine } from "./v2_labelling.js";
 import { Catalogue, RDF_TYPE } from "./v2_profile_catalogue.js";
-import type { Capacity } from "./v2_read_result.js";
+import type { Capacity, ReadResult } from "./v2_read_result.js";
 
 /** The value `bundle` of the profile table (P2 4.1). */
 export const BUNDLE_PROFILE = 4n;
@@ -167,6 +167,18 @@ export interface NestedRead {
     /** The nested-file terms of the file: none unless it declares the profile. */
     readonly terms: readonly NestedTerm[];
     readonly usage: Usage;
+    /**
+     * The result of the read, completed with the findings that the checks of the profile give for
+     * the nested-file terms of the file once the tree of nested reads is done (PF-bundle-12).
+     */
+    readonly finish: (failures: ReadonlyMap<number, bigint>) => ReadResult;
+}
+
+/** One `nested_result` of PF-bundle section 4: the blob name, the depth and the result of the nested read. */
+export interface NestedResult {
+    readonly name: readonly [bigint, Uint8Array];
+    readonly depth: number;
+    readonly result: ReadResult;
 }
 
 /** Reads one nested file under `left` and returns what it gives, or throws the stop of its read. */
@@ -179,6 +191,7 @@ export type ReadNested = (
 
 interface Node {
     readonly depth: number;
+    readonly name?: readonly [bigint, Uint8Array];
     readonly read?: NestedRead & { readonly children: readonly string[] };
 }
 
@@ -268,7 +281,7 @@ function enqueue(
  * Reads the nested files of the outer terms by ascending depth and, within a depth, by ascending
  * `E(name)`, each distinct blob once, under the allowance that the outer read and its nested reads
  * share, and returns the count of terms for which each check is the first to fail (PF-bundle
- * sections 4 and 6). Nested reads do not recurse.
+ * sections 4 and 6) with the `nested_results` of PF-bundle-12. Nested reads do not recurse.
  */
 export function bundleFailures(
     outer: readonly NestedTerm[],
@@ -276,7 +289,7 @@ export function bundleFailures(
     capacity: Capacity,
     checks: number,
     readNested: ReadNested,
-): Map<number, bigint> {
+): { failures: Map<number, bigint>; nested: NestedResult[] } {
     const tree: Tree = new Map();
     let allowance = spend(allowanceOf(capacity), outerUsage);
     let level: Level = new Map();
@@ -298,15 +311,35 @@ export function bundleFailures(
             const children = read.notAFile
                 ? []
                 : enqueue(read.terms, tree, following);
-            tree.set(key, { depth, read: { ...read, children } });
+            tree.set(key, { depth, name, read: { ...read, children } });
         }
         level = following;
     }
     for (const [key] of level) {
         if (!tree.has(key)) tree.set(key, { depth: DEPTH + 1 });
     }
+    const nested = [...tree]
+        .filter(([, node]) => node.read !== undefined)
+        .sort((a, b) => a[1].depth - b[1].depth || (a[0] < b[0] ? -1 : 1))
+        .map(([, node]) => {
+            const read = node.read as NonNullable<Node["read"]>;
+            return {
+                name: node.name as readonly [bigint, Uint8Array],
+                depth: node.depth,
+                result: read.finish(failuresOf(read.terms, tree, checks)),
+            };
+        });
+    return { failures: failuresOf(outer, tree, checks), nested };
+}
+
+/** The count of the terms for which each of the checks `1` to `checks` is the first to fail. */
+function failuresOf(
+    terms: readonly NestedTerm[],
+    tree: Tree,
+    checks: number,
+): Map<number, bigint> {
     const failed = new Map<number, bigint>();
-    for (const term of outer) {
+    for (const term of terms) {
         const check = firstFailure(term, tree);
         if (check !== undefined && check <= checks) {
             failed.set(check, (failed.get(check) ?? 0n) + 1n);

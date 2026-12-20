@@ -11,7 +11,7 @@ import {
     type ReadNested,
     type Usage,
 } from "../src/v2_nested.js";
-import type { Capacity } from "../src/v2_read_result.js";
+import type { Capacity, ReadResult } from "../src/v2_read_result.js";
 
 const NONE: Usage = {
     items: 0n,
@@ -47,6 +47,11 @@ function term(byte: number): NestedTerm {
     };
 }
 
+/** The result that a nested read of the test completes, named by the failures it was given. */
+function completed(failures: ReadonlyMap<number, bigint>): ReadResult {
+    return [...failures] as unknown as ReadResult;
+}
+
 /** A nested read that gives `terms` and the stated flags, by the first byte of its blob. */
 function reading(
     files: Record<number, Partial<NestedRead> & { terms?: NestedTerm[] }>,
@@ -59,13 +64,14 @@ function reading(
             limited: false,
             terms: [],
             usage: NONE,
+            finish: completed,
             ...files[bytes[0]],
         };
     };
 }
 
 test("a nested file that is no file fails check 4 and a chain past the depth fails check 5", () => {
-    const failed = bundleFailures(
+    const { failures: failed } = bundleFailures(
         [term(1), term(2)],
         NONE,
         CAPACITY,
@@ -89,7 +95,7 @@ test("a nested file that is no file fails check 4 and a chain past the depth fai
 
 test("a blob bound at several depths is read once, at the smallest depth, in ascending name order", () => {
     const seen: number[] = [];
-    const failed = bundleFailures(
+    const { failures: failed } = bundleFailures(
         [term(9), term(2)],
         NONE,
         CAPACITY,
@@ -101,7 +107,7 @@ test("a blob bound at several depths is read once, at the smallest depth, in asc
 });
 
 test("a capacity-limited read holds back check 4 for its own term and the terms above it", () => {
-    const failed = bundleFailures(
+    const { failures: failed } = bundleFailures(
         [term(1), term(3)],
         NONE,
         CAPACITY,
@@ -129,6 +135,7 @@ test("a nested read takes what the reads before it left of the shared allowance"
                 limited: false,
                 terms: [],
                 usage: { ...NONE, items: BigInt(bytes[0]) * 20n },
+                finish: completed,
             };
         },
     );
@@ -137,4 +144,26 @@ test("a nested read takes what the reads before it left of the shared allowance"
         spend({ ...NONE, items: 5n }, { ...NONE, items: 9n }).items,
         0n,
     );
+});
+
+test("each nested read is delivered in the order of the reads and completed with the failures of its own terms", () => {
+    const { failures, nested } = bundleFailures(
+        [term(9), term(2)],
+        NONE,
+        CAPACITY,
+        5,
+        reading({ 9: { terms: [term(7)] }, 7: { notAFile: true } }),
+    );
+    assert.deepEqual(
+        nested.map((one) => [one.name[1][0], one.depth]),
+        [
+            [2, 1],
+            [9, 1],
+            [7, 2],
+        ],
+    );
+    // The file 9 holds the term 7 that fails check 4; the outer file holds the terms 9 and 2.
+    assert.deepEqual(nested[1].result, [[4, 1n]]);
+    assert.deepEqual(nested[0].result, []);
+    assert.equal(failures.size, 0);
 });

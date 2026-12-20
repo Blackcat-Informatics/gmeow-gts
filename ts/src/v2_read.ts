@@ -48,6 +48,7 @@ import {
     bundleFailures,
     nestedCapacity,
     nestedTerms,
+    type NestedResult,
     type Allowance,
     type NestedRead,
     type NestedTerm,
@@ -183,6 +184,11 @@ export interface ReadProbe {
     terms?: readonly NestedTerm[];
     /** What the read consumed of the allowance that it shares. */
     usage?: Usage;
+    /**
+     * Completes the result of the read once the tree of nested reads is done, with the findings
+     * that the checks of the profile give for the nested-file terms of the file (PF-bundle-12).
+     */
+    finish?: (failures: ReadonlyMap<number, bigint>) => ReadResult;
 }
 
 /** The stop of a nested read: the whole traversal ends with it (PF-bundle section 4). */
@@ -202,7 +208,12 @@ class NestedStop extends Error {
 
 /** The outcome of a whole read: a result, a stop, or the refusal of the sealing input (P7 3). */
 export type WholeOutcome =
-    | { tag: "read_result"; result: ReadResult }
+    | {
+          tag: "read_result";
+          result: ReadResult;
+          /** The `nested_results` of PF-bundle-12: one for each nested file read, empty when none is. */
+          nested?: readonly NestedResult[];
+      }
     | {
           tag: "read_stopped";
           stopped: ReadStopped;
@@ -397,6 +408,8 @@ function readNestedFile(
         notAFile,
         limited,
         terms: probe.terms ?? [],
+        // A read that ends before the checks of the profile has its result as it stands.
+        finish: probe.finish ?? ((): ReadResult => outcome.result),
         usage: probe.usage ?? {
             items: 0n,
             decodedBytes: 0n,
@@ -2273,24 +2286,9 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         read.probe.usage = usage;
         if (bundleReporting !== undefined) read.probe.terms = fileTerms();
     }
-    const bundleClaim = (read.profiles ?? []).find(
-        (entry) => entry.profile === BUNDLE_PROFILE,
-    );
-    if (
-        read.probe === undefined &&
-        !forward &&
-        bundleReporting !== undefined &&
-        bundleClaim !== undefined &&
-        bundleClaim.checks > 0n
-    ) {
-        const failures = bundleFailures(
-            fileTerms(),
-            usage,
-            capacity,
-            Number(bundleClaim.checks),
-            (bytes, left, name, depth) =>
-                readNestedFile(read, bytes, left, name, depth),
-        );
+    // The findings of the checks of the profile `bundle`, placed at the last segment that declares it.
+    const reportViolations = (failures: ReadonlyMap<number, bigint>): void => {
+        if (bundleReporting === undefined) return;
         const reporting = placedAll[bundleReporting];
         reporting.set(-1, [
             ...(reporting.get(-1) ?? []),
@@ -2305,63 +2303,98 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 }),
             ),
         ]);
+    };
+    let nestedResults: readonly NestedResult[] = [];
+    const bundleClaim = (read.profiles ?? []).find(
+        (entry) => entry.profile === BUNDLE_PROFILE,
+    );
+    if (
+        read.probe === undefined &&
+        !forward &&
+        bundleReporting !== undefined &&
+        bundleClaim !== undefined &&
+        bundleClaim.checks > 0n
+    ) {
+        const tree = bundleFailures(
+            fileTerms(),
+            usage,
+            capacity,
+            Number(bundleClaim.checks),
+            (bytes, left, name, depth) =>
+                readNestedFile(read, bytes, left, name, depth),
+        );
+        reportViolations(tree.failures);
+        nestedResults = tree.nested;
     }
-    const results = builders.map((build) => build());
-    const lastSegment = segments[segments.length - 1];
-    const lastCommits = lastSegment.commits;
-    const lastValid =
-        lastCommits !== undefined && "checks" in lastCommits
-            ? lastCommits.lastValidPosition
-            : undefined;
-    const lastFrame = lastSegment.frames.find(
-        (frame) => frame.position === lastValid,
-    );
-    const end = endOf(
-        wire,
-        lastSegment,
-        registry,
-        lastValid,
-        lastFrame?.signatures.some((signature) => signature.authenticated) ??
-            false,
-    );
-    const fileFindings = sortFindings([
-        ...framingFindings(wire, data.length, capacity.itemsPerRead),
-        ...labellingRefusedFindings(labelling?.file.refusal),
-    ]);
-    const result = resultOf(
-        read,
-        registry,
-        schedule.trustedKeys,
-        schedule.heldKeys.map((held) => held.key),
-        results,
-        fileFindings,
-        end,
-        leftOut(
+    const finishResult = (): ReadResult => {
+        const results = builders.map((build) => build());
+        const lastSegment = segments[segments.length - 1];
+        const lastCommits = lastSegment.commits;
+        const lastValid =
+            lastCommits !== undefined && "checks" in lastCommits
+                ? lastCommits.lastValidPosition
+                : undefined;
+        const lastFrame = lastSegment.frames.find(
+            (frame) => frame.position === lastValid,
+        );
+        const end = endOf(
             wire,
-            opaqueSets.map((set) => set.size),
-        ),
-        labelling,
-        authenticatedSets,
-        // A `suppress` item after an opener that is not readable is delimited and never folded (P7 1.3).
-        BigInt(
-            segments.reduce(
-                (total, segment, ordinal) =>
-                    readable[ordinal]
-                        ? total
-                        : total +
-                          segment.items.filter(
-                              (item) =>
-                                  (item.kind === "frame" ||
-                                      item.kind === "unchecked") &&
-                                  data[item.offset + 2] === Number(SUPPRESS),
-                          ).length,
-                0,
+            lastSegment,
+            registry,
+            lastValid,
+            lastFrame?.signatures.some(
+                (signature) => signature.authenticated,
+            ) ?? false,
+        );
+        const fileFindings = sortFindings([
+            ...framingFindings(wire, data.length, capacity.itemsPerRead),
+            ...labellingRefusedFindings(labelling?.file.refusal),
+        ]);
+        const result = resultOf(
+            read,
+            registry,
+            schedule.trustedKeys,
+            schedule.heldKeys.map((held) => held.key),
+            results,
+            fileFindings,
+            end,
+            leftOut(
+                wire,
+                opaqueSets.map((set) => set.size),
             ),
-        ),
-    );
+            labelling,
+            authenticatedSets,
+            // A `suppress` item after an opener that is not readable is delimited and never folded (P7 1.3).
+            BigInt(
+                segments.reduce(
+                    (total, segment, ordinal) =>
+                        readable[ordinal]
+                            ? total
+                            : total +
+                              segment.items.filter(
+                                  (item) =>
+                                      (item.kind === "frame" ||
+                                          item.kind === "unchecked") &&
+                                      data[item.offset + 2] ===
+                                          Number(SUPPRESS),
+                              ).length,
+                    0,
+                ),
+            ),
+        );
+        return result;
+    };
+    const result = finishResult();
+    if (read.probe !== undefined) {
+        read.probe.finish = (failures) => {
+            reportViolations(failures);
+            return finishResult();
+        };
+    }
     budget.boundary();
     return {
         tag: "read_result",
         result: forward ? forwardFields(result) : result,
+        nested: nestedResults,
     };
 }
