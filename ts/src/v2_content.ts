@@ -645,7 +645,7 @@ function pushTriple(
     predicate: bigint,
     object: bigint,
 ): void {
-    const own = BigInt(dictionary.definitions.length);
+    const own = dictionary.reserved;
     const components = [subject, predicate, object];
     // The key and the depth of the term: a component of a term that is not decoded has no key (P3 2.9).
     let depth: number | undefined = 0;
@@ -654,10 +654,10 @@ function pushTriple(
             depth = undefined;
             break;
         }
-        const known = dictionary.depths[Number(component)];
+        const known = dictionary.depths[dictionary.slot(component)];
         if (known === undefined) {
-            const kind = dictionary.kinds[Number(component)];
-            if (kind === KIND_TRIPLE || kind > 7) {
+            const kind = dictionary.kindOf(component);
+            if (kind !== undefined && (kind === KIND_TRIPLE || kind > 7)) {
                 depth = undefined;
                 break;
             }
@@ -681,7 +681,8 @@ function pushTriple(
         !terms.inDoubt &&
         components.every(
             (component) =>
-                dictionary.definitions[Number(component)] !== undefined,
+                dictionary.definitions[dictionary.slot(component)] !==
+                undefined,
         )
     ) {
         definition = { kind: "triple", subject, predicate, object };
@@ -708,7 +709,7 @@ function validPosition(
     id: bigint,
     valid: readonly number[],
 ): boolean {
-    const kind = dictionary.kinds[Number(id)];
+    const kind = dictionary.kindOf(id);
     return kind === undefined || kind > 7 || valid.includes(kind);
 }
 
@@ -758,7 +759,7 @@ export class Dictionary {
 
     /** The typed value of a readable term (P3 1.1); a blank node names `ordinal` (P3 6.1). */
     valueOf(id: bigint, ordinal: number): Value {
-        const definition = this.definitions[Number(id)] as Definition;
+        const definition = this.definitions[this.slot(id)] as Definition;
         switch (definition.kind) {
             case "triple":
                 return {
@@ -775,9 +776,45 @@ export class Dictionary {
         }
     }
 
+    /**
+     * The count of ids that a reservation too large to hold stands for: they come first, hold no
+     * definition and are read as unreadable terms of the kind of their run (P3 2.1, AN ID IS A uint).
+     * The arrays of the dictionary start at the id `base`.
+     */
+    base = 0n;
+
+    /** The kind of each run of the ids before `base`, with the first id after the run. */
+    private readonly gaps: { readonly end: bigint; readonly kind: number }[] =
+        [];
+
+    /** Reserves `count` ids of `kind` that no array holds, before any id that an array holds. */
+    reserveGap(count: bigint, kind: number): void {
+        this.base += count;
+        this.gaps.push({ end: this.base, kind });
+    }
+
+    /** The index in the arrays of an id, which is negative for an id before `base`. */
+    slot(id: bigint): number {
+        return Number(id - this.base);
+    }
+
+    /** The `term_kind` of an id, for the ids before `base` as well. */
+    kindOf(id: bigint): number | undefined {
+        if (id >= this.base) return this.kinds[this.slot(id)];
+        return this.gaps.find((gap) => id < gap.end)?.kind;
+    }
+
+    /** Whether the term `id` draws on an id before `cutoff` (P3 2.8). */
+    drawnBefore(id: bigint, cutoff: bigint): boolean {
+        const source = this.sources[this.slot(id)];
+        return source === undefined
+            ? id < cutoff
+            : this.base + BigInt(source) < cutoff;
+    }
+
     /** The id that the next `terms` frame expects as its base (P3 2.1). */
     get reserved(): bigint {
-        return BigInt(this.definitions.length);
+        return this.base + BigInt(this.definitions.length);
     }
 
     /**
@@ -785,7 +822,7 @@ export class Dictionary {
      * id that no decoded frame defines is its own (P3 3.3).
      */
     alike(id: bigint): string {
-        const written = this.written[Number(id)];
+        const written = this.written[this.slot(id)];
         return written === undefined ? `i${id}` : `w(${written})`;
     }
 
@@ -802,7 +839,7 @@ export class Dictionary {
         if (
             definition?.kind === "triple" &&
             [definition.subject, definition.predicate, definition.object].some(
-                (part) => this.foreign.has(Number(part)),
+                (part) => this.foreign.has(this.slot(part)),
             )
         ) {
             this.foreign.add(id);
@@ -816,9 +853,9 @@ export class Dictionary {
         this.sources.push(
             definition?.kind === "triple"
                 ? Math.min(
-                      this.sources[Number(definition.subject)],
-                      this.sources[Number(definition.predicate)],
-                      this.sources[Number(definition.object)],
+                      this.sources[this.slot(definition.subject)],
+                      this.sources[this.slot(definition.predicate)],
+                      this.sources[this.slot(definition.object)],
                   )
                 : id,
         );
@@ -1053,20 +1090,29 @@ class Fold {
         for (const [id] of slots) {
             if (
                 this.inDoubt ||
-                this.dictionary.definitions[Number(id)] === undefined ||
-                this.dictionary.sources[Number(id)] < this.cutoff
+                this.dictionary.definitions[this.dictionary.slot(id)] ===
+                    undefined ||
+                this.dictionary.drawnBefore(id, this.cutoff)
             ) {
                 this.problems.add("opaque_term");
                 this.held = true;
                 return undefined;
             }
         }
-        if (slots.some(([id]) => this.dictionary.foreign.has(Number(id)))) {
+        if (
+            slots.some(([id]) =>
+                this.dictionary.foreign.has(this.dictionary.slot(id)),
+            )
+        ) {
             this.ownHeld = true;
         }
         for (const [id, valid] of slots) {
-            const kind = this.dictionary.kinds[Number(id)];
-            if (valid.length > 0 && !valid.includes(kind)) {
+            const kind = this.dictionary.kindOf(id);
+            if (
+                kind !== undefined &&
+                valid.length > 0 &&
+                !valid.includes(kind)
+            ) {
                 this.problems.add("position_constraint");
                 return undefined;
             }
@@ -1123,8 +1169,10 @@ class Fold {
                 ids.some(
                     (id) =>
                         this.inDoubt ||
-                        this.dictionary.definitions[Number(id)] === undefined ||
-                        this.dictionary.sources[Number(id)] < this.cutoff,
+                        this.dictionary.definitions[
+                            this.dictionary.slot(id)
+                        ] === undefined ||
+                        this.dictionary.drawnBefore(id, this.cutoff),
                 ) ||
                 leaves.some((leaf) => this.unreadableLeaf(leaf))
             ) {
@@ -1134,7 +1182,9 @@ class Fold {
             }
             const foreign =
                 status === "kept" &&
-                ids.some((id) => this.dictionary.foreign.has(Number(id)));
+                ids.some((id) =>
+                    this.dictionary.foreign.has(this.dictionary.slot(id)),
+                );
             if (foreign) this.ownHeld = true;
             if (status === "kept" && !foreign) {
                 const body = recordOf(
@@ -1166,7 +1216,7 @@ class Fold {
         if (leaf.tag !== 3) return false;
         const [subject, predicate] = leaf.parts;
         const kindOf = (part: Leaf): number | undefined =>
-            part.tag === 1 ? this.dictionary.kinds[Number(part.id)] : undefined;
+            part.tag === 1 ? this.dictionary.kindOf(part.id) : undefined;
         const subjectOk =
             subject.tag === 2 ||
             (subject.tag === 1 &&
@@ -1205,10 +1255,10 @@ class Fold {
 
     /** The labelled term of an id, interned on its first use (P3 6.1). */
     term(id: bigint): number {
-        const known = this.labels.get(Number(id));
+        const known = this.labels.get(this.dictionary.slot(id));
         if (known !== undefined) return known;
         const definition = this.dictionary.definitions[
-            Number(id)
+            this.dictionary.slot(id)
         ] as Definition;
         if (definition.kind === "triple") {
             // A triple term of a slot has depth one: a nested component is its term node (P3 6.2a).
@@ -1223,7 +1273,7 @@ class Fold {
                 predicate: parts[1],
                 object: parts[2],
             });
-            this.labels.set(Number(id), label);
+            this.labels.set(this.dictionary.slot(id), label);
             this.weights.set(
                 label,
                 parts.reduce(
@@ -1244,13 +1294,16 @@ class Fold {
             return label;
         }
         const label = this.terms.add(labelledTerm(definition, this.ordinal));
-        this.labels.set(Number(id), label);
+        this.labels.set(this.dictionary.slot(id), label);
         this.weights.set(label, weightOf(definition));
         return label;
     }
 
     private isTriple(id: bigint): boolean {
-        return this.dictionary.definitions[Number(id)]?.kind === "triple";
+        return (
+            this.dictionary.definitions[this.dictionary.slot(id)]?.kind ===
+            "triple"
+        );
     }
 
     /** `N(x)` of P3 6.2a: the term node of a triple term, any other term as it is. */
@@ -1266,10 +1319,9 @@ class Fold {
         const digest = fromUint8(this.digestOf(id));
         const known = this.nodes.get(digest);
         if (known !== undefined) return known;
-        const definition = this.dictionary.definitions[Number(id)] as Extract<
-            Definition,
-            { kind: "triple" }
-        >;
+        const definition = this.dictionary.definitions[
+            this.dictionary.slot(id)
+        ] as Extract<Definition, { kind: "triple" }>;
         const label = this.terms.add({
             kind: "blank",
             source: fromUint8(encodeCanonical([toUint8(digest)])),
@@ -1291,10 +1343,9 @@ class Fold {
 
     /** `d(x)`: the digest of a nested term from the sources of its components (P3 6.2a). */
     private digestOf(id: bigint): Uint8Array {
-        const definition = this.dictionary.definitions[Number(id)] as Extract<
-            Definition,
-            { kind: "triple" }
-        >;
+        const definition = this.dictionary.definitions[
+            this.dictionary.slot(id)
+        ] as Extract<Definition, { kind: "triple" }>;
         return contextHash(
             NESTED_TERM_CONTEXT,
             encodeCanonical(
@@ -1310,7 +1361,7 @@ class Fold {
     /** `K(c)`: the source of a component of a nested term (P3 6.2a). */
     private sourceOf(id: bigint): Uint8Array {
         const definition = this.dictionary.definitions[
-            Number(id)
+            this.dictionary.slot(id)
         ] as Definition;
         switch (definition.kind) {
             case "triple":
@@ -1650,10 +1701,13 @@ export function decodeTermsRecord(
                     const datatypeId = block.datatypes[datatypeAt++];
                     datatypeKey = dictionary.alike(datatypeId);
                     if (datatypeId < own) {
-                        const known = dictionary.keys[Number(datatypeId)];
-                        if (dictionary.kinds[Number(datatypeId)] === KIND_IRI) {
+                        const known =
+                            dictionary.keys[dictionary.slot(datatypeId)];
+                        if (dictionary.kindOf(datatypeId) === KIND_IRI) {
                             const datatype =
-                                dictionary.definitions[Number(datatypeId)];
+                                dictionary.definitions[
+                                    dictionary.slot(datatypeId)
+                                ];
                             if (typeof known?.[1] === "string") {
                                 datatypeText = known[1];
                             }
@@ -1687,7 +1741,7 @@ export function decodeTermsRecord(
                     if (form === FORM_TYPED) {
                         const datatype =
                             dictionary.definitions[
-                                Number(block.datatypes[datatypeAt - 1])
+                                dictionary.slot(block.datatypes[datatypeAt - 1])
                             ];
                         if (datatype?.kind === "iri") {
                             definition = {
@@ -1854,9 +1908,9 @@ export function decodeTermsRecord(
                     if (datatypeId >= own) {
                         terms.problems.add("forward_reference");
                     } else {
-                        const kind = dictionary.kinds[Number(datatypeId)];
+                        const kind = dictionary.kindOf(datatypeId);
                         const datatype =
-                            dictionary.definitions[Number(datatypeId)];
+                            dictionary.definitions[dictionary.slot(datatypeId)];
                         if (kind !== KIND_IRI) {
                             terms.problems.add("position_constraint");
                         } else if (datatype?.kind === "iri" && !terms.inDoubt) {
@@ -1872,8 +1926,8 @@ export function decodeTermsRecord(
                 }
                 const datatypeText =
                     datatypeId < own &&
-                    dictionary.kinds[Number(datatypeId)] === KIND_IRI
-                        ? dictionary.keys[Number(datatypeId)]?.[1]
+                    dictionary.kindOf(datatypeId) === KIND_IRI
+                        ? dictionary.keys[dictionary.slot(datatypeId)]?.[1]
                         : undefined;
                 dictionary.push(
                     KIND_LITERAL,
@@ -1927,7 +1981,7 @@ export function decodeTermsRecord(
         });
     }
     requireRdf(used === parsed.languages.length, "not_deterministic");
-    const own = dictionary.keys.slice(Number(record.base));
+    const own = dictionary.keys.slice(dictionary.slot(record.base));
     if (canonical) {
         // One linear pass that holds the previous term; a term whose key cannot be formed is skipped (P3 2.9).
         let last = dictionary.previousKey;
@@ -1943,7 +1997,7 @@ export function decodeTermsRecord(
         // One literal stored in two kinds breaks the declaration (P3-89).
         const storedAs = new Map<string, number>();
         for (
-            let id = Number(record.base);
+            let id = dictionary.slot(record.base);
             id < dictionary.definitions.length;
             id++
         ) {
@@ -2324,8 +2378,8 @@ export function foldContent(
         dictionary.tripleObjects.forEach((object) => {
             if (
                 object !== undefined &&
-                dictionary.kinds[Number(object)] === KIND_TRIPLE &&
-                dictionary.folded[Number(object)]
+                dictionary.kindOf(object) === KIND_TRIPLE &&
+                dictionary.folded[dictionary.slot(object)]
             ) {
                 candidates += 1n;
             }
@@ -2334,8 +2388,8 @@ export function foldContent(
         // reserved with the kind `triple` by a folded `terms` frame (P3 6.5).
         for (const id of fold.leafIds) {
             if (
-                dictionary.kinds[Number(id)] === KIND_TRIPLE &&
-                dictionary.folded[Number(id)]
+                dictionary.kindOf(id) === KIND_TRIPLE &&
+                dictionary.folded[dictionary.slot(id)]
             ) {
                 candidates += 1n;
             }
@@ -2352,7 +2406,7 @@ export function foldContent(
     }
     // Each readable typed value gives one record line, the pair of VALUES (P3 5.1, 6.2).
     for (const { id, kind } of dictionary.values) {
-        const label = fold.term(BigInt(id));
+        const label = fold.term(dictionary.base + BigInt(id));
         const payload = fromUint8(
             encodeCanonical([RECORD_VALUE, [BigInt(kind), [1n]]]),
         );
@@ -2736,12 +2790,28 @@ function reserveRuns(frame: WireFrame, dictionary: Dictionary): void {
             total += run.count;
         });
         requireRdf(dictionary.reserved + total <= 1n << 64n, "out_of_range");
-        if (total > MAX_HELD_RESERVATION) {
+        // A run too large to hold stands for ids that no array holds; only the ids before every held
+        // term can be such a gap (P3 2.1).
+        let dense = 0n;
+        for (const run of runs) {
+            if (run.count <= MAX_HELD_RESERVATION) {
+                dense += run.count;
+            } else if (dictionary.definitions.length > 0 || dense > 0n) {
+                throw notImplemented(
+                    "a reservation of more ids than the dictionary holds after terms that it holds (P3 2.1, AN ID IS A uint)",
+                );
+            }
+        }
+        if (dense > MAX_HELD_RESERVATION) {
             throw notImplemented(
                 "a reservation of more ids than the dictionary holds (P3 2.1, AN ID IS A uint)",
             );
         }
         for (const run of runs) {
+            if (run.count > MAX_HELD_RESERVATION) {
+                dictionary.reserveGap(run.count, Number(run.kind));
+                continue;
+            }
             for (let index = 0n; index < run.count; index++) {
                 dictionary.push(
                     Number(run.kind),
