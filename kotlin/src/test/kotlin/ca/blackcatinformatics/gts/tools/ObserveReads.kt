@@ -77,7 +77,7 @@ private class Decoder(private val data: ByteArray) {
                 25 -> 2
                 26 -> 4
                 27 -> 8
-                else -> throw IllegalStateException("CBOR: unsupported additional information $info")
+                else -> error("CBOR: unsupported additional information $info")
             }
         var value = 0uL
         repeat(size) { value = (value shl 8) or byte().toULong() }
@@ -114,7 +114,7 @@ private class Decoder(private val data: ByteArray) {
                     20 -> false
                     21 -> true
                     22 -> null
-                    else -> throw IllegalStateException("CBOR: unsupported simple value or float $info")
+                    else -> error("CBOR: unsupported simple value or float $info")
                 }
         }
     }
@@ -131,11 +131,11 @@ private fun violation(node: List<*>): Pair<ULong, ULong>? {
     if (node.size != 7 || node[0] != PROFILE_VIOLATION) return null
     val subject = present(node[2]) as? List<*> ?: return null
     if (subject.size != 3 || subject[0] != PROFILE_SUBJECT) return null
-    val check = present(subject[2]) as? ULong ?: throw IllegalStateException("profile_violation without a check")
+    val check = present(subject[2]) as? ULong ?: error("profile_violation without a check")
     val count =
         when (val value = present(node[6])) {
             is ULong -> value
-            is Negative -> throw IllegalStateException("profile_violation with a negative count")
+            is Negative -> error("profile_violation with a negative count")
             else -> 0uL
         }
     return check to count
