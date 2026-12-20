@@ -27,6 +27,7 @@ import { readFirstGeneration } from "./v2_first_generation.js";
 import { FileRecords } from "./v2_record_file.js";
 import { namedStates } from "./v2_state_names.js";
 import { STREAM_PROFILE, streamViolations } from "./v2_profile_stream.js";
+import { DIST_PROFILE, distViolations } from "./v2_profile_dist.js";
 import { ROLLSET_PROFILE, rollsetViolations } from "./v2_profile_rollset.js";
 import { forwardFields } from "./v2_stream.js";
 import { openSealedSegment } from "./v2_sealed_segment.js";
@@ -295,6 +296,7 @@ function headerOf(
     if (
         header.profile !== undefined &&
         header.profile !== STREAM_PROFILE &&
+        header.profile !== DIST_PROFILE &&
         (forward || !WHOLE_FILE_PROFILES.has(header.profile)) &&
         profiles.some(
             (entry) => entry.profile === header.profile && entry.checks > 0n,
@@ -1520,6 +1522,42 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 });
             }
         }
+        const segmentProfile: StepFinding[] = [];
+        const distClaim =
+            header?.header.profile === DIST_PROFILE && !forward
+                ? (read.profiles ?? []).find(
+                      (entry) => entry.profile === DIST_PROFILE,
+                  )
+                : undefined;
+        if (distClaim !== undefined && commits !== undefined) {
+            for (const violation of distViolations(
+                segment,
+                distClaim.checks,
+                segments.length,
+                header?.header.canonical !== undefined,
+            )) {
+                const finding = found("profile_violation", {
+                    subject: {
+                        kind: "profile",
+                        code: DIST_PROFILE,
+                        check: violation.check,
+                    },
+                    position:
+                        violation.position === undefined
+                            ? undefined
+                            : BigInt(violation.position),
+                    count: violation.count,
+                });
+                if (violation.position === undefined) {
+                    segmentProfile.push(finding);
+                } else {
+                    blobFindings.push({
+                        position: violation.position,
+                        finding,
+                    });
+                }
+            }
+        }
         for (const check of segment.indexes) {
             const outcome = check.outcome;
             const frame = segment.frames.find(
@@ -1590,6 +1628,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         }
         placed.set(-1, [
             ...labellingRefusedFindings(labelling?.own[ordinal]?.refusal),
+            ...segmentProfile,
             ...(profileFindings.get(ordinal) ?? []),
         ]);
         return segmentResult({
