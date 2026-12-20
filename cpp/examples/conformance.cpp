@@ -9,7 +9,10 @@
 //
 // Each work line holds five tab-separated fields: the job identifier, the suite digest, the input
 // digest, the path of the input bytes and the compact JSON read declaration. A sixth field,
-// `nested_results`, asks for the list `nested_results` beside the `read_result`. The declaration is
+// `nested_results`, asks for the list `nested_results` beside the `read_result`; the sixth field
+// `profile` asks for the profile report `result` beside it, projected from the findings of the
+// `read_result` (each `profile_violation` finding whose subject is a profile contributes its
+// `count` to its check; checks are summed and listed in ascending order). The declaration is
 // passed to the ABI unchanged: a job whose case reads under keys carries the `trusted_keys`,
 // `held_keys` and `sealing_input` fields of the vector `read` object in it.
 
@@ -19,7 +22,9 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -66,6 +71,134 @@ gts::Bytes read_file(const std::string &path) {
   return gts::Bytes(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 }
 
+// A decoded CBOR value, reduced to what the projection reads: unsigned integers and arrays. Every
+// other item is consumed and kept as `other`.
+struct Node {
+  enum class Kind { Uint, Array, Other } kind = Kind::Other;
+  std::uint64_t number = 0;
+  std::vector<Node> items;
+};
+
+Node decode(const gts::Bytes &bytes, std::size_t &at, int depth = 0) {
+  if (depth > 64 || at >= bytes.size()) {
+    throw std::runtime_error("read_result is not well-formed CBOR");
+  }
+  const std::uint8_t head = bytes[at++];
+  const unsigned major = head >> 5;
+  const unsigned info = head & 0x1f;
+  std::uint64_t argument = info;
+  if (info >= 24 && info <= 27) {
+    const std::size_t width = std::size_t{1} << (info - 24);
+    if (bytes.size() - at < width) {
+      throw std::runtime_error("read_result is not well-formed CBOR");
+    }
+    argument = 0;
+    for (std::size_t n = 0; n < width; ++n) {
+      argument = (argument << 8) | bytes[at++];
+    }
+  } else if (info > 27) {
+    throw std::runtime_error("read_result is not deterministic CBOR");
+  }
+  Node node;
+  switch (major) {
+  case 0:
+    node.kind = Node::Kind::Uint;
+    node.number = argument;
+    break;
+  case 2:
+  case 3:
+    if (bytes.size() - at < argument) {
+      throw std::runtime_error("read_result is not well-formed CBOR");
+    }
+    at += static_cast<std::size_t>(argument);
+    break;
+  case 4:
+    node.kind = Node::Kind::Array;
+    for (std::uint64_t n = 0; n < argument; ++n) {
+      node.items.push_back(decode(bytes, at, depth + 1));
+    }
+    break;
+  case 5:
+    for (std::uint64_t n = 0; n < argument * 2; ++n) {
+      decode(bytes, at, depth + 1);
+    }
+    break;
+  case 6:
+    decode(bytes, at, depth + 1);
+    break;
+  default:
+    break;
+  }
+  return node;
+}
+
+// The `profile_violation` finding code (P2 section 5.1) and the profile subject kind (P2 section 6).
+constexpr std::uint64_t kProfileViolation = 46;
+constexpr std::uint64_t kProfileSubject = 4;
+
+// Adds a finding to the per-check counts when it is a `profile_violation` of a profile check. A
+// finding is [code, reason, subject, position, offset, length, count], each field after the code an
+// option: [1] absent or [2, value] present.
+void add_finding(const Node &finding, std::map<std::uint64_t, std::uint64_t> &failed) {
+  if (finding.kind != Node::Kind::Array || finding.items.size() != 7 ||
+      finding.items[0].kind != Node::Kind::Uint || finding.items[0].number != kProfileViolation) {
+    return;
+  }
+  const Node &subject = finding.items[2];
+  if (subject.items.size() != 2 || subject.items[0].number != 2) {
+    return;
+  }
+  const Node &profile = subject.items[1];
+  if (profile.items.size() != 3 || profile.items[0].number != kProfileSubject ||
+      profile.items[2].items.size() != 2) {
+    return;
+  }
+  const Node &count = finding.items[6];
+  failed[profile.items[2].items[1].number] += count.items.size() == 2 ? count.items[1].number : 0;
+}
+
+void add_findings(const Node &list, std::map<std::uint64_t, std::uint64_t> &failed) {
+  for (const Node &finding : list.items) {
+    add_finding(finding, failed);
+  }
+}
+
+// The profile report of a `read_result`: the findings of the file, of each segment and of each
+// frame, as the read result lays them out (P7 section 1.1).
+std::string profile_report(const gts::Bytes &result) {
+  std::size_t at = 0;
+  const Node root = decode(result, at);
+  if (at != result.size() || root.items.size() != 7) {
+    throw std::runtime_error("read_result is not a seven-field record");
+  }
+  std::map<std::uint64_t, std::uint64_t> failed;
+  const Node &file = root.items[6];
+  // A first-generation file [1, bytes] has no findings; a second-generation file is [2, segments,
+  // findings, ...].
+  if (file.items.size() == 7 && file.items[0].number == 2) {
+    add_findings(file.items[2], failed);
+    for (const Node &segment : file.items[1].items) {
+      if (segment.items.size() != 18) {
+        throw std::runtime_error("segment_result is not an eighteen-field record");
+      }
+      add_findings(segment.items[17], failed);
+      for (const Node &frame : segment.items[16].items) {
+        if (frame.items.size() != 11) {
+          throw std::runtime_error("frame_result is not an eleven-field record");
+        }
+        add_findings(frame.items[10], failed);
+      }
+    }
+  }
+  std::string out = "{\"profile\":[";
+  bool first = true;
+  for (const auto &[check, count] : failed) {
+    out += (first ? "[" : ",[") + std::to_string(check) + "," + std::to_string(count) + "]";
+    first = false;
+  }
+  return out + "],\"core\":[]}";
+}
+
 std::string observation(const std::vector<std::string> &fields) {
   const std::string prefix = "{\"id\":" + json_string(fields[0]) +
                              ",\"suite_sha256\":" + json_string(fields[1]) +
@@ -74,8 +207,10 @@ std::string observation(const std::vector<std::string> &fields) {
     const gts::Bytes data = read_file(fields[3]);
     const gts::Bytes result = gts::v2_read_result(data, fields[4]);
     std::string nested;
-    if (fields.size() == 6) {
+    if (fields.size() == 6 && fields[5] == "nested_results") {
       nested = ",\"nested_results\":" + json_string(hex(gts::v2_read_nested_results(data, fields[4])));
+    } else if (fields.size() == 6 && fields[5] == "profile") {
+      nested = ",\"result\":" + profile_report(result);
     }
     return prefix + ",\"read_result\":" + json_string(hex(result)) + nested + "}";
   } catch (const gts::Error &error) {
@@ -110,8 +245,8 @@ int main(int argc, char **argv) {
         continue;
       }
       const std::vector<std::string> fields = split_tabs(line);
-      if (fields.size() != 5 && !(fields.size() == 6 && fields[5] == "nested_results")) {
-        std::cerr << "work line " << line_number << " does not hold five fields, or six with nested_results\n";
+      if (fields.size() != 5 && !(fields.size() == 6 && (fields[5] == "nested_results" || fields[5] == "profile"))) {
+        std::cerr << "work line " << line_number << " does not hold five fields, or six with nested_results or profile\n";
         return 2;
       }
       out << observation(fields) << '\n';

@@ -2277,7 +2277,8 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     });
     const fileTerms = (): NestedTerm[] =>
         nestedTerms(
-            unrefused(),
+            // The fold whose lines `records.hidden` holds: the lines of another union are other objects.
+            fileFold.tag === "folded" ? fileFold.fold : unrefused(),
             records.hidden,
             fileDeclarations,
             blobSegments.flatMap((one) => one.declarations),

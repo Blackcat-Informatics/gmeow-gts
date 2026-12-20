@@ -22,7 +22,7 @@ test-rust: census-receipt
     cd rust && cargo test --workspace --all-features --locked
 
 # Run the checks and behavioral tests for a merge, in order.
-merge-check: check test test-wrappers
+merge-check: check contracts test test-wrappers interop
 
 # Exercise every C ABI wrapper with the same smoke cases as the Linux job.
 test-wrappers:
@@ -136,12 +136,11 @@ test-smalltalk:
 # --- lint / format --------------------------------------------------------- #
 
 # Run every engine's lint + the repo-wide pre-commit hooks.
-lint: check-quality-budget
+lint: check-quality-budget go-lint py-mypy
     cd rust && cargo fmt --check
     just clippy-all
-    cd go && go vet ./... && golangci-lint run ./...
     cd ts && npm run lint
-    cd python && uv run ruff check . && uv run mypy
+    cd python && uv run ruff check .
     cd kotlin && gradle detekt
     pre-commit run --all-files
 
@@ -159,6 +158,29 @@ clippy-all:
 # Fail if production-code quality budgets regress.
 check-quality-budget:
     python scripts/check_quality_budget.py
+
+# Lint the Go engine: vet and golangci-lint.
+go-lint:
+    cd go && go vet ./... && golangci-lint run ./...
+
+# Type-check the Python engine with mypy.
+py-mypy:
+    cd python && uv run mypy
+
+# Run the repository contract scripts that CI's "Repository contracts" step runs.
+contracts:
+    python scripts/check_cli_parity.py
+    python scripts/check_api_parity.py
+    python scripts/check_advanced_contract.py
+    python scripts/check_ecosystem_contract.py
+    python scripts/check_rust_wasm_dependency_audit.py
+    python scripts/check_security_contract.py
+    python scripts/check_crypto_deferrals.py
+    python scripts/check_quality_budget.py
+    python scripts/check_vector_manifest.py
+    python scripts/check_vector_manifest.py --self-test
+    python scripts/check_v2_conformance.py
+    python scripts/test_v2_conformance.py
 
 # Auto-format every engine.
 fmt:

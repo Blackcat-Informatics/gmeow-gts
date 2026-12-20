@@ -34,8 +34,8 @@ data class Header(
 data class DecodedHeader(val header: Header, val nextOffset: Long, val identifier: ByteString?)
 
 /** The registry code of an opener field: bounded by `last` for registry version 1, only by 1 for a newer registry. */
-fun openerRegistryCode(decoder: Decoder, registryVersion: ULong, last: ULong, reader: ULong): ULong =
-    if (registryVersion <= reader) {
+fun openerRegistryCode(decoder: Decoder, registryVersion: ULong, last: ULong): ULong =
+    if (registryVersion <= 1uL) {
         decoder.uint(minimum = 1uL, maximum = last, reason = WireReason.UNREGISTERED_VALUE)
     } else {
         decoder.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
@@ -44,9 +44,9 @@ fun openerRegistryCode(decoder: Decoder, registryVersion: ULong, last: ULong, re
 /** The registry version, hash algorithm and optional profile of an opener. */
 data class OpenerFields(val registry: ULong, val algorithm: ULong, val profile: ULong?)
 
-private fun decodeOpenerFields(decoder: Decoder, reader: ULong): OpenerFields {
+private fun decodeOpenerFields(decoder: Decoder): OpenerFields {
     val registry = decoder.uint(minimum = 1uL)
-    val algorithm = openerRegistryCode(decoder, registry, BLAKE3_256, reader)
+    val algorithm = openerRegistryCode(decoder, registry, BLAKE3_256)
     val profile = decoder.option { decoder.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE) }
     return OpenerFields(registry, algorithm, profile)
 }
@@ -63,18 +63,18 @@ fun decodeLineage(decoder: Decoder, digestSize: Int?): Lineage? =
  * evaluated on the original bytes. A newer registry with an unknown hash returns a header whose
  * identifier is absent.
  */
-fun decodeHeader(data: ByteArray, offset: Int = 0, reader: ULong = DEFAULT_READER_REGISTRY): DecodedHeader =
-    decodeHeader(WireBytes.of(data), offset.toLong(), reader)
+fun decodeHeader(data: ByteArray, offset: Int = 0): DecodedHeader =
+    decodeHeader(WireBytes.of(data), offset.toLong())
 
-fun decodeHeader(data: WireBytes, offset: Long = 0, reader: ULong = DEFAULT_READER_REGISTRY): DecodedHeader {
+fun decodeHeader(data: WireBytes, offset: Long = 0): DecodedHeader {
     require(offset in 0..data.size) { "header offset is outside the input" }
     val decoder = Decoder(data, offset, ::HeaderError)
     decoder.record(7)
     decoder.uint(minimum = 1uL, maximum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
     decoder.uint(minimum = 2uL, maximum = 2uL)
-    val (registryVersion, algorithm, profile) = decodeOpenerFields(decoder, reader)
+    val (registryVersion, algorithm, profile) = decodeOpenerFields(decoder)
     val hasHash = algorithm == BLAKE3_256
-    val canonical = decoder.option { openerRegistryCode(decoder, registryVersion, CANONICAL_FORM, reader) }
+    val canonical = decoder.option { openerRegistryCode(decoder, registryVersion, CANONICAL_FORM) }
     val lineage = decodeLineage(decoder, if (hasHash) DIGEST_SIZE else null)
     val header = Header(registryVersion, algorithm, profile, canonical, lineage)
     var identifier: ByteString? = null

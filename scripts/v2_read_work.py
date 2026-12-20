@@ -25,10 +25,26 @@ import check_v2_conformance as suite
 from v2_inputs import Corpus
 
 
-def selected(job, fields):
+def profile_only(result):
+    """Whether a `result` expectation is a profile report with no core findings.
+
+    The TypeScript observer projects only profile checks, so the core list must be empty.
+    """
+    return (
+        isinstance(result, dict)
+        and set(result) == {"profile", "core"}
+        and result["core"] == []
+    )
+
+
+def selected(job, expected):
+    fields = set(expected)
     return (
         job["access"] in ("whole", "forward")
-        and set(fields) == {"read_result"}
+        and (
+            fields == {"read_result"}
+            or (fields == {"read_result", "result"} and profile_only(expected["result"]))
+        )
         and "recipe" not in job
     )
 
@@ -86,8 +102,8 @@ def work(inputs, out):
     lines = []
     cases_by_entry = {}
     notes = {}
-    for ident, (job, fields) in sorted(jobs.items()):
-        if not selected(job, fields):
+    for ident, (job, expected) in sorted(jobs.items()):
+        if not selected(job, expected):
             tally["not selected"] += 1
             continue
         entry, _, index = ident.rpartition("#")
@@ -113,6 +129,7 @@ def work(inputs, out):
                     digest,
                     str(path.resolve()),
                     json.dumps(decl, sort_keys=True, separators=(",", ":")),
+                    "profile" if "result" in expected else "",
                 ]
             )
         )

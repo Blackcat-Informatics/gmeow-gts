@@ -64,6 +64,15 @@ val referenceProfileTest = tasks.register<Test>("referenceProfileTest") {
 
 tasks.test { dependsOn(referenceProfileTest) }
 
+// Runs the read vectors of a work list (scripts/v2_read_work.py) on the P7 reference encoder, as referenceProfileTest does.
+val observeReads = tasks.register<JavaExec>("observeReads") {
+    description = "Write the observations of a read work list (--args=\"WORK_TSV OBSERVATIONS_JSONL\")."
+    group = "verification"
+    dependsOn(tasks.testClasses)
+    mainClass.set("ca.blackcatinformatics.gts.tools.ObserveReadsKt")
+    classpath = files(sourceSets.test.get().runtimeClasspath.filterNot { it.name.startsWith("zstd-jni-") }, referenceZstd)
+}
+
 detekt {
     buildUponDefaultConfig = true
     config.setFrom(files("config/detekt.yml"))

@@ -168,6 +168,7 @@ raf-workplan = "=0.10.0"
 
 # Versions shared by more than one member are declared once, here.
 [workspace.dependencies]
+ciborium = "0.2"
 serde_json = "1"
 
 [workspace.lints.rust]

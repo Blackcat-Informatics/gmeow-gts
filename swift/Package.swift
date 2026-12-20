@@ -25,6 +25,11 @@ let package = Package(
             name: "GmeowGTSSmoke",
             dependencies: ["GmeowGTS"],
             path: "Tests/GmeowGTSSmoke"
+        ),
+        .executableTarget(
+            name: "GmeowGTSObserveReads",
+            dependencies: ["GmeowGTS"],
+            path: "Tests/GmeowGTSObserveReads"
         )
     ]
 )

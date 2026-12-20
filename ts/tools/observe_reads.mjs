@@ -69,6 +69,24 @@ function plan(text) {
     };
 }
 
+// The profile report of a read (PF suites): each failed check of a profile, with its count of
+// items, summed over every finding that names it, in ascending order of the check.
+function profileReport(result) {
+    const failed = new Map();
+    const visit = (value) => {
+        if (value === null || typeof value !== "object") return;
+        if (value.code === "profile_violation" && value.subject?.kind === "profile") {
+            const check = BigInt(value.subject.check);
+            const count = value.count === undefined ? 0n : BigInt(value.count);
+            failed.set(check, (failed.get(check) ?? 0n) + count);
+        }
+        for (const child of Object.values(value)) visit(child);
+    };
+    visit(result);
+    const profile = [...failed.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    return { profile: profile.map((check) => [Number(check), Number(failed.get(check))]), core: [] };
+}
+
 function observation(fields) {
     const row = { id: fields[0], suite_sha256: fields[1], input_sha256: fields[2] };
     try {
@@ -81,6 +99,7 @@ function observation(fields) {
             row.error = "sealing-input-refused";
         } else {
             row.read_result = toHex(encodeReadResult(outcome.result));
+            if (fields[5] === "profile") row.result = profileReport(outcome.result);
         }
     } catch (e) {
         process.stderr.write(`${fields[0]}: ${e?.name}: ${e?.message}\n`);
@@ -99,7 +118,7 @@ const out = [];
 for (let n = 0; n < lines.length; n++) {
     if (lines[n] === "") continue;
     const f = lines[n].split("\t");
-    if (f.length !== 5) {
+    if (f.length !== 6) {
         process.stderr.write(`work line ${n + 1}: bad field count\n`);
         process.exit(2);
     }
