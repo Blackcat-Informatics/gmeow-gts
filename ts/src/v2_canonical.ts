@@ -276,6 +276,26 @@ function nodeKey(
     return node.key;
 }
 
+/** The keys of the literals that the fold holds as typed values (P3 1.5). */
+function typedKeys(fold: ContentFold): Set<string> {
+    const keys = new Set<string>();
+    for (const { id } of fold.dictionary.values) {
+        const definition = fold.dictionary.definitions[id];
+        if (definition?.kind === "literal") {
+            keys.add(
+                JSON.stringify([
+                    "l",
+                    definition.lexical,
+                    definition.datatype,
+                    null,
+                    null,
+                ]),
+            );
+        }
+    }
+    return keys;
+}
+
 /** The bodies of the units that the frames of the segment hold, by digest. */
 function unitBodies(segment: WireSegment): Map<string, Uint8Array> {
     const units = new Map<string, Uint8Array>();
@@ -595,13 +615,8 @@ function structureSource(
     labelled: boolean,
     label: CanonicalLabel | undefined,
 ): StructureSource {
-    if (fold.dictionary.values.length > 0) {
-        throw notImplemented(
-            "the canonical value region of an own fold with typed values (P3 11.1, P4)",
-        );
-    }
     const graph = canonicalGraph(
-        new FoldTerms(fold.terms, fold.lines),
+        new FoldTerms(fold.terms, fold.lines, typedKeys(fold)),
         fold.lines,
         fold.recordLines,
     );

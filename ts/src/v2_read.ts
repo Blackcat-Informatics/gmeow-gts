@@ -29,6 +29,7 @@ import { FileRecords } from "./v2_record_file.js";
 import { namedStates } from "./v2_state_names.js";
 import { STREAM_PROFILE, streamViolations } from "./v2_profile_stream.js";
 import { DIST_PROFILE, distViolations } from "./v2_profile_dist.js";
+import { FILES_PROFILE, filesViolations } from "./v2_profile_files.js";
 import { ROLLSET_PROFILE, rollsetViolations } from "./v2_profile_rollset.js";
 import { forwardFields } from "./v2_stream.js";
 import { openSealedSegment } from "./v2_sealed_segment.js";
@@ -285,7 +286,10 @@ const WHOLE_FILE_PROFILES: ReadonlyMap<
         hidden: ReadonlySet<LabellingLine>,
         checks: number,
     ) => readonly { check: number; count: bigint }[]
-> = new Map([[ROLLSET_PROFILE, rollsetViolations]]);
+> = new Map([
+    [ROLLSET_PROFILE, rollsetViolations],
+    [FILES_PROFILE, filesViolations],
+]);
 
 /**
  * The header of the one segment, judged by the scope of this producer. A declared profile, a
@@ -546,7 +550,8 @@ function wholeFileProfiles(
     headers: readonly ({ header: Header } | undefined)[],
     claims: readonly ProfileChecks[],
     fileFold: ContentOutcome,
-    hidden: ReadonlySet<LabellingLine>,
+    unrefused: () => ContentFold,
+    hidden: () => ReadonlySet<LabellingLine>,
     skipped: boolean,
 ): Map<number, StepFinding[]> {
     const out = new Map<number, StepFinding[]>();
@@ -568,14 +573,11 @@ function wholeFileProfiles(
         if (checks === undefined || checks === 0n || reporting === undefined) {
             continue;
         }
-        if (fileFold.tag !== "folded") {
-            throw notImplemented(
-                "a profile check over a fold refused by size (P7 R21)",
-            );
-        }
+        // A fold that the size refuses for labelling is still the fold that the check judges.
+        const fold = fileFold.tag === "folded" ? fileFold.fold : unrefused();
         out.set(
             reporting,
-            run(fileFold.fold, hidden, Number(checks)).map((violation) =>
+            run(fold, hidden(), Number(checks)).map((violation) =>
                 found("profile_violation", {
                     subject: {
                         kind: "profile",
@@ -1421,11 +1423,12 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             };
         }),
     );
+    const ownFolds = contents.map((content) =>
+        content.tag === "folded" ? content.fold : undefined,
+    );
     const records = new FileRecords({
         states,
-        folds: contents.map((content) =>
-            content.tag === "folded" ? content.fold : undefined,
-        ),
+        folds: ownFolds,
         holders: holdersOf(segments, readable),
         frames: framesOf(segments),
         blobs: new Set(
@@ -1443,7 +1446,17 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         headers,
         read.profiles ?? [],
         fileFold,
-        records.hidden,
+        () => {
+            contents.forEach((content, ordinal) => {
+                if (content.tag !== "folded") {
+                    ownFolds[ordinal] = refolded(ordinal);
+                }
+            });
+            return unionFolds(ownFolds as ContentFold[], (values, add) =>
+                records.extend(values, add),
+            );
+        },
+        () => records.hidden,
         forward || wire.stop?.kind === "item_limit",
     );
     // A read that stops at the item limit forms no fold: the content digests are absent (P7 3.1).

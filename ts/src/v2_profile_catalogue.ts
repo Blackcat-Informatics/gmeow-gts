@@ -18,6 +18,8 @@ export const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
 /** The record kind of a pair of VALUES (P3 5.1). */
 const RECORD_VALUE = 4n;
+/** The record kind of a binding (P3 6.2). */
+const RECORD_BINDING = 1n;
 
 /** The value kinds of P3 1.5 that the checks read. */
 export const VALUE_UINT = 2;
@@ -34,6 +36,11 @@ export class Catalogue {
     readonly terms: readonly LabellingTerm[];
     readonly out = new Map<number, Map<number, number[]>>();
     private readonly kinds = new Map<number, number>();
+    /** The number of default-graph statements that name each term as their object. */
+    readonly into = new Map<number, number>();
+    /** The bindings of each term, and those of them that bind a blob (P3 7.1). */
+    readonly bindings = new Map<number, number>();
+    readonly blobBindings = new Map<number, number>();
     private readonly iris = new Map<string, number>();
 
     constructor(
@@ -56,6 +63,7 @@ export class Catalogue {
                 const list = byPredicate.get(predicate) ?? [];
                 list.push(object);
                 byPredicate.set(predicate, list);
+                this.into.set(object, (this.into.get(object) ?? 0) + 1);
             } else if (
                 line.kind === LINE_RECORD &&
                 line.payload != null &&
@@ -68,6 +76,22 @@ export class Catalogue {
                     Array.isArray(record[1])
                 ) {
                     this.kinds.set(line.terms[0], Number(record[1][0]));
+                } else if (
+                    Array.isArray(record) &&
+                    BigInt(record[0]) === RECORD_BINDING &&
+                    Array.isArray(record[1]) &&
+                    Array.isArray(record[1][0]) &&
+                    BigInt(record[1][0][0]) === 1n
+                ) {
+                    const term = line.terms[0];
+                    this.bindings.set(term, (this.bindings.get(term) ?? 0) + 1);
+                    const referent = record[1][1] as unknown[];
+                    if (BigInt(referent[0] as bigint) === 1n) {
+                        this.blobBindings.set(
+                            term,
+                            (this.blobBindings.get(term) ?? 0) + 1,
+                        );
+                    }
                 }
             }
         }
@@ -101,6 +125,11 @@ export class Catalogue {
             )
             .map(([node]) => node)
             .sort((a, b) => a - b);
+    }
+
+    /** The `value_kind` of a term that the fold holds as a typed value. */
+    valueKind(ref: number): number | undefined {
+        return this.kinds.get(ref);
     }
 
     /** The typed value of a term of `kind`, if the fold holds it as a VALUES term of that kind. */
