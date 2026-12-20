@@ -26,9 +26,16 @@ import {
 } from "./v2_scope.js";
 import { readFirstGeneration } from "./v2_first_generation.js";
 import { FileRecords } from "./v2_record_file.js";
-import { namedStates } from "./v2_state_names.js";
+import { statePrefixes } from "./v2_state_names.js";
 import { STREAM_PROFILE, streamViolations } from "./v2_profile_stream.js";
 import { DIST_PROFILE, distViolations } from "./v2_profile_dist.js";
+import {
+    CANONICAL_CLAIM,
+    CONTAINER_PROFILE,
+    containerViolations,
+    type ContainerContext,
+    type StateFold,
+} from "./v2_profile_container.js";
 import { FILES_PROFILE, filesViolations } from "./v2_profile_files.js";
 import { ROLLSET_PROFILE, rollsetViolations } from "./v2_profile_rollset.js";
 import { forwardFields } from "./v2_stream.js";
@@ -78,6 +85,8 @@ import {
     BlobRead,
     blobSet,
     isBlobFrame,
+    locationKey,
+    refusedInState,
     judgeBlobFrame,
     type BlobContent,
     type BlobSegment,
@@ -285,10 +294,12 @@ const WHOLE_FILE_PROFILES: ReadonlyMap<
         fold: ContentFold,
         hidden: ReadonlySet<LabellingLine>,
         checks: number,
+        context: ContainerContext,
     ) => readonly { check: number; count: bigint }[]
 > = new Map([
     [ROLLSET_PROFILE, rollsetViolations],
     [FILES_PROFILE, filesViolations],
+    [CONTAINER_PROFILE, containerViolations],
 ]);
 
 /**
@@ -552,6 +563,7 @@ function wholeFileProfiles(
     fileFold: ContentOutcome,
     unrefused: () => ContentFold,
     hidden: () => ReadonlySet<LabellingLine>,
+    context: ContainerContext,
     skipped: boolean,
 ): Map<number, StepFinding[]> {
     const out = new Map<number, StepFinding[]>();
@@ -577,7 +589,7 @@ function wholeFileProfiles(
         const fold = fileFold.tag === "folded" ? fileFold.fold : unrefused();
         out.set(
             reporting,
-            run(fold, hidden(), Number(checks)).map((violation) =>
+            run(fold, hidden(), Number(checks), context).map((violation) =>
                 found("profile_violation", {
                     subject: {
                         kind: "profile",
@@ -902,14 +914,16 @@ function lastValidOf(segment: WireSegment): number | undefined {
 /** The `read_result` of the file from the results of its segments, once every debit is made. */
 /**
  * The visibility of the file (P7 1.3, P3 "The visible dataset and visibility"): every `suppress` frame
- * that this reader reaches is unfolded, since a folded one is refused by name, so each is counted.
+ * that this reader reaches is unfolded, since a folded one is refused by name, so each is counted,
+ * and so is each `suppress` item that follows an opener that is not readable (`delimited`).
  */
 function visibilityOf(
     segments: readonly SegmentResult[],
     authenticated: readonly ReadonlySet<number>[],
     registry: bigint,
+    delimited: bigint,
 ): Visibility {
-    let unfolded = 0n;
+    let unfolded = delimited;
     let unopened = 0n;
     let unauthenticated = 0n;
     segments.forEach((segment, ordinal) => {
@@ -949,6 +963,7 @@ function resultOf(
     left: bigint,
     labelling: Labelling | undefined,
     authenticated: readonly ReadonlySet<number>[] = [],
+    delimitedSuppress = 0n,
 ): ReadResult {
     return {
         readers: read.readers ?? "second_only",
@@ -965,7 +980,12 @@ function resultOf(
             segments: [...segments],
             findings,
             contentDigest: labelling?.file.digest,
-            visible: visibilityOf(segments, authenticated, registry),
+            visible: visibilityOf(
+                segments,
+                authenticated,
+                registry,
+                delimitedSuppress,
+            ),
             end,
             leftOut: left,
         },
@@ -1388,7 +1408,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         }
         return classified;
     });
-    const states = namedStates(
+    const named = statePrefixes(
         segments.map((segment, ordinal) => {
             const opener = segment.opener;
             const outcome = openerOutcome(segment) === "readable";
@@ -1423,21 +1443,130 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             };
         }),
     );
+    const states = named.states;
     const ownFolds = contents.map((content) =>
         content.tag === "folded" ? content.fold : undefined,
+    );
+    const holders = holdersOf(segments, readable);
+    const frames = framesOf(segments);
+    const blobNames = new Set(
+        fileDeclarations.map(
+            (entry) =>
+                `${entry.algorithm}:${Buffer.from(entry.digest).toString("hex")}`,
+        ),
     );
     const records = new FileRecords({
         states,
         folds: ownFolds,
-        holders: holdersOf(segments, readable),
-        frames: framesOf(segments),
-        blobs: new Set(
-            fileDeclarations.map(
-                (entry) =>
-                    `${entry.algorithm}:${Buffer.from(entry.digest).toString("hex")}`,
-            ),
-        ),
+        holders,
+        frames,
+        blobs: blobNames,
     });
+    // The fold of the graph state that a commit names: the frames of its run up to the commit, with the
+    // blob declarations of the run projected onto that prefix (P3 7.2, PF-container 6).
+    const stateFolds = new Map<string, StateFold | undefined>();
+    const stateOf = (identifier: string): StateFold | undefined => {
+        if (stateFolds.has(identifier)) return stateFolds.get(identifier);
+        const prefix = named.prefixes.get(identifier);
+        let result: StateFold | undefined;
+        if (prefix !== undefined) {
+            const scope = {
+                first: prefix.run[0],
+                commit: { segment: prefix.segment, position: prefix.position },
+            };
+            const within = (ordinal: number, position: number): boolean =>
+                ordinal !== prefix.segment || position <= prefix.position;
+            const own: (ContentFold | undefined)[] = segments.map(
+                () => undefined,
+            );
+            for (const ordinal of prefix.run) {
+                const segment = {
+                    ...segments[ordinal],
+                    frames: segments[ordinal].frames.filter((frame) =>
+                        within(ordinal, frame.position),
+                    ),
+                };
+                const outcome = foldContent(
+                    segment,
+                    ordinal,
+                    { kept: 0n, limit: unlimited },
+                    {
+                        reserved: declarationCount(
+                            blobFrames[ordinal].contents.filter(([position]) =>
+                                within(ordinal, position),
+                            ),
+                        ),
+                        limit: unlimited,
+                    },
+                    {
+                        ...contextOf(segment, ordinal, new Set()),
+                        valueAt: (position) => (digest, length) =>
+                            blobRead.valueBefore(
+                                digest,
+                                length,
+                                ordinal,
+                                position,
+                                scope,
+                            ),
+                    },
+                );
+                if (outcome.tag !== "folded") {
+                    throw notImplemented(
+                        "the own fold of a graph state refused by size",
+                    );
+                }
+                own[ordinal] = outcome.fold;
+            }
+            const stateRecords = new FileRecords({
+                states,
+                folds: own,
+                holders,
+                frames,
+                blobs: blobNames,
+            });
+            const fold = unionFolds(
+                prefix.run.map((ordinal) => own[ordinal] as ContentFold),
+                (values, add) => stateRecords.extend(values, add),
+            );
+            const declarations = prefix.run.flatMap((ordinal) =>
+                blobSegments[ordinal].declarations
+                    .filter((one) => within(ordinal, one.location.position))
+                    .map((one) => ({
+                        ...one,
+                        segment: ordinal,
+                        state:
+                            blobSegments[ordinal].refusedUnits.has(
+                                locationKey(one.location),
+                            ) &&
+                            !refusedInState(
+                                {
+                                    segment: ordinal,
+                                    unitEnd: blobSegments[
+                                        ordinal
+                                    ].refusedUnits.get(
+                                        locationKey(one.location),
+                                    ),
+                                },
+                                scope,
+                            )
+                                ? ("incomplete" as const)
+                                : one.state,
+                    })),
+            );
+            result = { fold, entries: blobSet(declarations).entries };
+        }
+        stateFolds.set(identifier, result);
+        return result;
+    };
+    const suppressFrames = segments.reduce(
+        (total, segment, ordinal) =>
+            readable[ordinal]
+                ? total +
+                  segment.frames.filter((frame) => frame.frameType === SUPPRESS)
+                      .length
+                : total,
+        0,
+    );
     const fileFold = fileContent(contents, capacity.labelledLines, records);
     const recordFindings =
         fileFold.tag === "folded" ? records.findings(fileFold.fold) : [];
@@ -1457,6 +1586,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             );
         },
         () => records.hidden,
+        { suppressFrames, blobEntries: fileDeclarations, state: stateOf },
         forward || wire.stop?.kind === "item_limit",
     );
     // A read that stops at the item limit forms no fold: the content digests are absent (P7 3.1).
@@ -1746,6 +1876,28 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 }
             }
         }
+        // Check 14 of the container judges the header of each segment that declares the profile.
+        const containerClaim =
+            header?.header.profile === CONTAINER_PROFILE && !forward
+                ? (read.profiles ?? []).find(
+                      (entry) => entry.profile === CONTAINER_PROFILE,
+                  )
+                : undefined;
+        if (
+            containerClaim !== undefined &&
+            containerClaim.checks >= BigInt(CANONICAL_CLAIM) &&
+            header?.header.canonical !== undefined
+        ) {
+            segmentProfile.push(
+                found("profile_violation", {
+                    subject: {
+                        kind: "profile",
+                        code: CONTAINER_PROFILE,
+                        check: BigInt(CANONICAL_CLAIM),
+                    },
+                }),
+            );
+        }
         for (const { position, finding } of blobFindings) {
             placed.set(position, [...(placed.get(position) ?? []), finding]);
         }
@@ -1827,6 +1979,22 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         ),
         labelling,
         authenticatedSets,
+        // A `suppress` item after an opener that is not readable is delimited and never folded (P7 1.3).
+        BigInt(
+            segments.reduce(
+                (total, segment, ordinal) =>
+                    readable[ordinal]
+                        ? total
+                        : total +
+                          segment.items.filter(
+                              (item) =>
+                                  (item.kind === "frame" ||
+                                      item.kind === "unchecked") &&
+                                  data[item.offset + 2] === Number(SUPPRESS),
+                          ).length,
+                0,
+            ),
+        ),
     );
     budget.boundary();
     return {

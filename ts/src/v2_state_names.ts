@@ -29,6 +29,24 @@ export interface SegmentStates {
     readonly refusedValues: ReadonlySet<number>;
 }
 
+/** The run of segments and the commit that give a graph state its content (P3 7.2). */
+export interface StatePrefix {
+    /** The segments of the run, in file order; the last holds the commit. */
+    readonly run: readonly number[];
+    /** The ordinal of the segment of the commit. */
+    readonly segment: number;
+    /** The position of the commit in its segment. */
+    readonly position: number;
+}
+
+/** What the commits of a file name to a reader. */
+export interface NamedStates {
+    /** For each effective identifier that a commit has, whether some commit with it names a state. */
+    readonly states: Map<string, boolean>;
+    /** For each identifier that names a state, the first commit that names it, in file order. */
+    readonly prefixes: Map<string, StatePrefix>;
+}
+
 /**
  * For each effective identifier that a commit of the file has, whether some commit with it names a
  * state to the reader (P3 7.2, P3-62, P3-65).
@@ -36,6 +54,11 @@ export interface SegmentStates {
 export function namedStates(
     segments: readonly SegmentStates[],
 ): Map<string, boolean> {
+    return statePrefixes(segments).states;
+}
+
+/** The commits that name a state, with the run of segments and the position that give its content. */
+export function statePrefixes(segments: readonly SegmentStates[]): NamedStates {
     const runs: (readonly number[] | undefined)[] = [];
     segments.forEach((one, ordinal) => {
         if (!one.readable) {
@@ -50,6 +73,7 @@ export function namedStates(
         }
     });
     const states = new Map<string, boolean>();
+    const prefixes = new Map<string, StatePrefix>();
     segments.forEach((one, ordinal) => {
         if (!one.readable) return;
         for (const frame of one.segment.frames) {
@@ -82,7 +106,14 @@ export function namedStates(
                 }
             }
             states.set(key, (states.get(key) ?? false) || names);
+            if (names && !prefixes.has(key)) {
+                prefixes.set(key, {
+                    run: run ?? [],
+                    segment: ordinal,
+                    position: frame.position,
+                });
+            }
         }
     });
-    return states;
+    return { states, prefixes };
 }

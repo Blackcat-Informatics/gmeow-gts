@@ -193,8 +193,31 @@ export interface BlobFinding {
     readonly count: bigint | undefined;
 }
 
+/** Whether a refused rebuild stays refused in a graph state: all its units stand before the commit. */
+export function refusedInState(
+    one: { segment: number; unitEnd: number | undefined },
+    state: StateScope,
+): boolean {
+    return (
+        one.unitEnd !== undefined &&
+        (one.segment < state.commit.segment ||
+            (one.segment === state.commit.segment &&
+                one.unitEnd < state.commit.position))
+    );
+}
+
+/** The name of a location for a map. */
+export function locationKey(location: Location): string {
+    return `${location.position}/${location.member ?? ""}`;
+}
+
 /** What the blob phase of one segment gives. */
 export interface BlobSegment {
+    /**
+     * For each recipe whose rebuild the total of the read refused, by `locationKey`, the greatest
+     * position of the units of its entries, `undefined` when a unit is missing (P4 6.3).
+     */
+    readonly refusedUnits: ReadonlyMap<string, number | undefined>;
     readonly declarations: readonly BlobDeclaration[];
     readonly rebuilds: readonly (readonly [Location, RebuildOutcome])[];
     readonly findings: readonly BlobFinding[];
@@ -205,6 +228,14 @@ export interface ValueCandidate {
     readonly segment: number;
     readonly position: number;
     readonly outcome: RebuildOutcome;
+    /** For a refused rebuild, the greatest position of the units of its entries (see `refusedUnits`). */
+    readonly unitEnd: number | undefined;
+}
+
+/** The part of a file that a graph state holds: the run of its segments and its commit (P3 7.2). */
+export interface StateScope {
+    readonly first: number;
+    readonly commit: { readonly segment: number; readonly position: number };
 }
 
 function hex(bytes: Uint8Array): string {
@@ -232,6 +263,7 @@ export class BlobRead {
         length: bigint,
         segment: number,
         position: number,
+        state?: StateScope,
     ): {
         declared: boolean;
         octets: Uint8Array | undefined;
@@ -240,8 +272,9 @@ export class BlobRead {
     } {
         const before = (this.values.get(`${digest}/${length}`) ?? []).filter(
             (one) =>
-                one.segment < segment ||
-                (one.segment === segment && one.position < position),
+                (state === undefined || one.segment >= state.first) &&
+                (one.segment < segment ||
+                    (one.segment === segment && one.position < position)),
         );
         const first = before.find((one) => one.outcome.kind === "verified");
         return {
@@ -254,7 +287,12 @@ export class BlobRead {
                 (one) =>
                     one.segment === segment && one.outcome.kind === "verified",
             ),
-            refused: before.some((one) => one.outcome.kind === "refused"),
+            // In a graph state a refusal whose units do not all stand before the commit is incomplete.
+            refused: before.some(
+                (one) =>
+                    one.outcome.kind === "refused" &&
+                    (state === undefined || refusedInState(one, state)),
+            ),
         };
     }
 
@@ -349,6 +387,7 @@ export class BlobRead {
                 if (verified) verifiedBlobs.add(location);
             }
         }
+        const refusedUnits = new Map<string, number | undefined>();
         const declarations: BlobDeclaration[] = [];
         const rebuilds: (readonly [Location, RebuildOutcome])[] = [];
         for (const { location, content } of records) {
@@ -382,6 +421,15 @@ export class BlobRead {
             rebuilds.push([location, outcome]);
             let state: BlobState;
             if (outcome.kind === "refused") {
+                let end: number | undefined = 0;
+                for (const entry of content.entries) {
+                    const unit = units.get(entry.digest);
+                    end =
+                        unit === undefined || end === undefined
+                            ? undefined
+                            : Math.max(end, unit.position);
+                }
+                refusedUnits.set(locationKey(location), end);
                 findings.push({
                     position: location.position,
                     code: "exceeds_capacity",
@@ -417,7 +465,12 @@ export class BlobRead {
             } else {
                 const key = `${hex(content.digest)}/${content.length}`;
                 const list = this.values.get(key) ?? [];
-                list.push({ segment, position: location.position, outcome });
+                list.push({
+                    segment,
+                    position: location.position,
+                    outcome,
+                    unitEnd: refusedUnits.get(locationKey(location)),
+                });
                 this.values.set(key, list);
             }
         }
@@ -433,7 +486,7 @@ export class BlobRead {
                 }
             }
         }
-        return { declarations, rebuilds, findings };
+        return { declarations, rebuilds, findings, refusedUnits };
     }
 }
 

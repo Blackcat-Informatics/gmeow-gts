@@ -2389,7 +2389,7 @@ export function foldContent(
 }
 
 /** The identity of a line in the union of 5.1 item 1: its kind and slots, without an annotation's count. */
-function lineKey(line: LabellingLine): string {
+export function lineKey(line: LabellingLine): string {
     return `${line.kind}|${line.terms.join(",")}|${line.graph ?? "-"}|${line.payload ?? ""}`;
 }
 

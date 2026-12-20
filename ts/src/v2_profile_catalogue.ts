@@ -41,6 +41,13 @@ export class Catalogue {
     /** The bindings of each term, and those of them that bind a blob (P3 7.1). */
     readonly bindings = new Map<number, number>();
     readonly blobBindings = new Map<number, number>();
+    /** The lines of the visible dataset that are not records: quads, reifier bindings, annotations, empty graphs. */
+    readonly visible: LabellingLine[] = [];
+    /** The referent of each binding of a term, as its wire form `[tag, ...]`, with its record line, in line order. */
+    readonly referents = new Map<
+        number,
+        { referent: unknown[]; line: LabellingLine }[]
+    >();
     private readonly iris = new Map<string, number>();
 
     constructor(
@@ -53,6 +60,7 @@ export class Catalogue {
         });
         for (const line of fold.lines) {
             if (hidden.has(line)) continue;
+            if (line.kind !== LINE_RECORD) this.visible.push(line);
             if (line.kind === LINE_QUAD && line.graph == null) {
                 const [subject, predicate, object] = line.terms;
                 let byPredicate = this.out.get(subject);
@@ -86,6 +94,9 @@ export class Catalogue {
                     const term = line.terms[0];
                     this.bindings.set(term, (this.bindings.get(term) ?? 0) + 1);
                     const referent = record[1][1] as unknown[];
+                    const held = this.referents.get(term) ?? [];
+                    held.push({ referent, line });
+                    this.referents.set(term, held);
                     if (BigInt(referent[0] as bigint) === 1n) {
                         this.blobBindings.set(
                             term,
