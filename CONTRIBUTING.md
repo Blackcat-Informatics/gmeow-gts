@@ -71,6 +71,17 @@ output and run `CGO_ENABLED=1 go test -tags zstdref ./...`. For TypeScript, expo
 `GTS_ZSTD_REFERENCE`. Without the encoder, those engines report `encoder_not_held` and claim
 no storage case.
 
+One command counts the shared read vectors the TypeScript engine matches, with the reference
+encoder and the first-generation step included, and names every unmatched job:
+
+```bash
+cd python && uv run python ../scripts/count_ts_reads.py ../.stage/count-ts
+```
+
+It covers the work list of `scripts/v2_read_work.py`: whole and forward reads whose only
+expected field is `read_result`. It does not cover jobs that need other read inputs or compare
+other fields.
+
 `just merge-check` does not run the Smalltalk suite. A change that touches `smalltalk/`
 or the vectors runs it by hand, with the command above, before its merge, and the pull
 request states the pass count.
