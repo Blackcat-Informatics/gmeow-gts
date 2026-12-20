@@ -82,7 +82,7 @@ export function shardAt(
 }
 
 /** The parity contribution of the known columns of a stripe to `row`. */
-function combine(
+export function combine(
     columns: readonly (Uint8Array | undefined)[],
     row: number,
     size: number,

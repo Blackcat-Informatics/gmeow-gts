@@ -4,6 +4,7 @@
 //! The checks of the profile `dist` (PF-dist section 5): a segment that stands alone, claims the
 //! canonical form and holds no frame above the per-frame minimum capacity or of a sealing type.
 
+import type { CanonicalResult } from "./v2_read_result.js";
 import type { WireSegment } from "./v2_segment.js";
 
 /** The value `dist` of the profile table (P2 4.1). */
@@ -26,17 +27,22 @@ export interface DistViolation {
 }
 
 /**
- * The failed checks `1` to `checks` of a segment, in the order of the checks (PF-dist-8). `claimed`
- * is the `claimed` of the canonical result of the segment.
+ * The failed checks `1` to `checks` of a segment, in the order of the checks (PF-dist-8). `canonical`
+ * is the canonical result of the segment.
  */
 export function distViolations(
     segment: WireSegment,
     checks: bigint,
     segments: number,
-    claimed: boolean,
+    canonical: CanonicalResult,
 ): DistViolation[] {
     const found: DistViolation[] = [];
-    if (checks >= 1n && !claimed) {
+    if (
+        checks >= 1n &&
+        (!canonical.claimed ||
+            canonical.structure.state === "failed" ||
+            canonical.labelling.state === "failed")
+    ) {
         found.push({ check: 1n, position: undefined, count: undefined });
     }
     if (checks >= 2n && segments !== 1) {

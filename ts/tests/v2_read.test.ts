@@ -386,3 +386,66 @@ for (const label of ["quads", "reifier_bindings", "annotations"]) {
         );
     });
 }
+
+/** The first case of a recorded entry of another directory of the corpus. */
+function recorded(directory: string, file: string): Case {
+    const entry = JSON.parse(
+        readFileSync(new URL(`../${directory}/${file}`, P7), "utf8"),
+    );
+    const c = (entry.cases as Case[])[0];
+    return { ...c, input_file: `../${directory}/${c.input_file}` };
+}
+
+test("a reader without the reference encoder verifies the structure and labelling of a canonical segment and reports no encoder (P7 4.4, 4.6)", () => {
+    const c = recorded("P7", "canonical__check__no-encoder.json");
+    const outcome = readWhole(readOf(c));
+    assert.equal(outcome.tag, "read_result");
+    if (
+        outcome.tag !== "read_result" ||
+        outcome.result.file.tag !== "second_generation"
+    )
+        return;
+    const expected = decodeReadResult(hex(c.read_result as string));
+    assert.equal(expected.file.tag, "second_generation");
+    if (expected.file.tag !== "second_generation") return;
+    assert.deepEqual(
+        outcome.result.file.segments[0].canonical,
+        expected.file.segments[0].canonical,
+    );
+});
+
+test("a canonical segment whose items differ from the construction fails the structure level and keeps the labelling level (P7 4.6)", () => {
+    const c = recorded("PF-dist", "dist-refuted.json");
+    const outcome = readWhole(readOf(c));
+    assert.equal(outcome.tag, "read_result");
+    if (
+        outcome.tag !== "read_result" ||
+        outcome.result.file.tag !== "second_generation"
+    )
+        return;
+    const canonical = outcome.result.file.segments[0].canonical;
+    assert.deepEqual(canonical.structure, { state: "failed" });
+    assert.deepEqual(canonical.labelling, { state: "verified" });
+    assert.deepEqual(canonical.storage, {
+        state: "unchecked",
+        reason: "encoder_not_held",
+    });
+    assert.deepEqual(canonical.firstDifference, {
+        check: "frame_sequence",
+        itemPosition: 4n,
+    });
+});
+
+test("a read that claims the reference encoder without holding it is refused (P7 4.4)", () => {
+    const c = recorded("P7", "canonical__check__no-encoder.json");
+    const saved = process.env.GTS_ZSTD_REFERENCE;
+    delete process.env.GTS_ZSTD_REFERENCE;
+    try {
+        assert.throws(
+            () => readWhole({ ...readOf(c), holdsReferenceEncoder: true }),
+            /holdsReferenceEncoder requires the reference encoder/,
+        );
+    } finally {
+        if (saved !== undefined) process.env.GTS_ZSTD_REFERENCE = saved;
+    }
+});

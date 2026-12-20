@@ -14,6 +14,7 @@ import {
     NESTED_TERM_PAYLOAD,
     foldContent,
     unionFolds,
+    type ContentContext,
     type ContentFold,
     type ContentOutcome,
     type FormedLedger,
@@ -51,6 +52,13 @@ import {
     type LabellingLine,
 } from "./v2_labelling.js";
 import { LabellingMeter, labelBudgeted } from "./v2_labelling_budget.js";
+import {
+    ACCESS_NOT_CHECKED,
+    NOT_CLAIMED,
+    canonicalCheck,
+    type CanonicalLabel,
+} from "./v2_canonical.js";
+import { referenceEncoderProgram } from "./v2_reference_encoder.js";
 import {
     readWireStructure,
     verifyWireSignatures,
@@ -130,6 +138,12 @@ export interface WholeRead {
     input: CallerKeyInput;
     /** The work budget of the read, holding the two credits of `capacity` and nothing else. */
     budget: WorkBudget;
+    /**
+     * Whether the reader holds the reference encoder of the storage level (P7 4.4). It holds it
+     * only when `GTS_ZSTD_REFERENCE` names the pinned encoder; a read that claims it without
+     * the encoder is refused.
+     */
+    holdsReferenceEncoder?: boolean;
 }
 
 /** The outcome of a whole read: a result, a stop, or the refusal of the sealing input (P7 3). */
@@ -224,6 +238,14 @@ function readInput(read: WholeRead, forward: boolean): WholeOutcome {
             "the work budget must hold the credits of the capacity",
         );
     }
+    if (
+        read.holdsReferenceEncoder === true &&
+        referenceEncoderProgram() === undefined
+    ) {
+        throw new RangeError(
+            "holdsReferenceEncoder requires the reference encoder of P7 4.4: libzstd 1.5.7 on x86-64, named by GTS_ZSTD_REFERENCE",
+        );
+    }
     try {
         return readOne(read, forward);
     } catch (error) {
@@ -303,9 +325,6 @@ function headerOf(
         )
     ) {
         deferred.push("a declared profile (P7 R21)");
-    }
-    if (opener.kind === "header" && header.canonical !== undefined) {
-        deferred.push("the canonical check of the header (P7 R22, tag 6)");
     }
     return { header, identifier };
 }
@@ -626,7 +645,7 @@ interface Labelling {
 }
 
 /** The digest of one fold, or the reason that its labelling is refused. */
-interface FoldLabel {
+interface FoldLabel extends Partial<Pick<CanonicalLabel, "labels" | "debits">> {
     readonly digest: Uint8Array | undefined;
     readonly refusal: LabellingRefusal | undefined;
     /** The counts of the labelled set that an index states, when the fold is labelled (P5 4.1). */
@@ -664,14 +683,29 @@ function countsOf(
     return { lines: rdf, records, blankNodes };
 }
 
-/** The content digest of one run of `L1` over the labelled set, debited under `stage` (P7 2.2). */
+/** A meter that keeps the debits that it passes on, so that a later check can debit them again. */
+class RecordingMeter extends LabellingMeter {
+    readonly entries: [string, bigint][] = [];
+
+    override debit(item: string, units: number | bigint): void {
+        super.debit(item, units);
+        this.entries.push([item, BigInt(units)]);
+    }
+}
+
+/** The labelling of one run of `L1` over the labelled set, debited under `stage` (P7 2.2). */
 function labelOne(
     source: LabellingInput,
     stage: 3n | 4n,
     budget: WorkBudget,
-): Uint8Array {
-    return labelBudgeted(source, new LabellingMeter(budget, stage)).sequence
-        .digest;
+): Pick<CanonicalLabel, "labels" | "debits"> & { digest: Uint8Array } {
+    const meter = new RecordingMeter(budget, stage);
+    const result = labelBudgeted(source, meter);
+    return {
+        digest: result.sequence.digest,
+        labels: result.labels,
+        debits: meter.entries,
+    };
 }
 
 /**
@@ -741,19 +775,25 @@ function labelFolds(
     const held = (fold: { content: ContentOutcome }): boolean =>
         fold.content.tag === "folded" && fold.content.fold.ownHeld;
     return {
-        own: ownJudged.map((judged, index) => ({
-            digest:
+        own: ownJudged.map((judged, index) => {
+            const run =
                 judged.source === undefined || held(own[index])
                     ? undefined
-                    : labelOne(judged.source, STAGE.ownFoldLabelling, budget),
-            refusal: judged.refusal,
-            counts: judged.counts,
-        })),
+                    : labelOne(judged.source, STAGE.ownFoldLabelling, budget);
+            return {
+                digest: run?.digest,
+                labels: run?.labels,
+                debits: run?.debits,
+                refusal: judged.refusal,
+                counts: judged.counts,
+            };
+        }),
         file: {
             digest:
                 fileJudged.source === undefined || held(file)
                     ? undefined
-                    : labelOne(fileJudged.source, STAGE.foldLabelling, budget),
+                    : labelOne(fileJudged.source, STAGE.foldLabelling, budget)
+                          .digest,
             refusal: fileJudged.refusal,
             counts: fileJudged.counts,
         },
@@ -1279,6 +1319,20 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     // The blob declarations reserve their lines first; the rows of the frames are refused before they
     // are expanded, when they would take the labelled set above its size capacity (P3 6.5).
     const reported = new Set<string>();
+    const contextOf = (
+        segment: WireSegment,
+        ordinal: number,
+        seen: Set<string>,
+    ): ContentContext => ({
+        doubtAt: firstDoubt(segment),
+        blobErrors: blobFrames[ordinal].errors,
+        lastCommit: lastValidOf(segment) ?? 0,
+        valueAt: (position) => (digest, length) =>
+            blobRead.valueBefore(digest, length, ordinal, position),
+        reported: seen,
+        registry,
+        segmentRegistry: headers[ordinal]?.header.registryVersion,
+    });
     const contents = segments.map((segment, ordinal) =>
         foldContent(
             readable[ordinal] ? segment : { ...segment, frames: [] },
@@ -1288,18 +1342,27 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 reserved: declarationCount(blobFrames[ordinal].contents),
                 limit: capacity.labelledLines,
             },
-            {
-                doubtAt: firstDoubt(segment),
-                blobErrors: blobFrames[ordinal].errors,
-                lastCommit: lastValidOf(segment) ?? 0,
-                valueAt: (position) => (digest, length) =>
-                    blobRead.valueBefore(digest, length, ordinal, position),
-                reported,
-                registry,
-                segmentRegistry: headers[ordinal]?.header.registryVersion,
-            },
+            contextOf(segment, ordinal, reported),
         ),
     );
+    // The canonical check forms the own fold of a segment that the size refuses (P7 4.6).
+    const unlimited = 1n << 128n;
+    const refolded = (ordinal: number): ContentFold => {
+        const outcome = foldContent(
+            segments[ordinal],
+            ordinal,
+            { kept: 0n, limit: unlimited },
+            {
+                reserved: declarationCount(blobFrames[ordinal].contents),
+                limit: unlimited,
+            },
+            contextOf(segments[ordinal], ordinal, new Set()),
+        );
+        if (outcome.tag !== "folded") {
+            throw notImplemented("the own fold of a segment refused by size");
+        }
+        return outcome.fold;
+    };
     // R15 and R18: the labelled set is judged and labelled by the whole read only; the forward read
     // runs neither, so it makes no labelling debit and forms no digest.
     const opaqueAll = segments.map((segment, ordinal) => {
@@ -1390,6 +1453,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             : labelFolds(
                   contents.map((content, ordinal) => ({
                       content,
+                      refold: () => refolded(ordinal),
                       declarations: declared[ordinal],
                       skip: !readable[ordinal],
                   })),
@@ -1491,13 +1555,13 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     }),
                 })),
         ];
-        const declared =
+        const streamClaim =
             header?.header.profile === STREAM_PROFILE
                 ? (read.profiles ?? []).find(
                       (entry) => entry.profile === STREAM_PROFILE,
                   )
                 : undefined;
-        if (declared !== undefined && commits !== undefined) {
+        if (streamClaim !== undefined && commits !== undefined) {
             const valid = new Set(
                 commits.checks
                     .filter((check) => check.valid)
@@ -1506,7 +1570,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             for (const violation of streamViolations(
                 segment,
                 valid,
-                declared.checks,
+                streamClaim.checks,
             )) {
                 blobFindings.push({
                     position: violation.position,
@@ -1523,41 +1587,6 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             }
         }
         const segmentProfile: StepFinding[] = [];
-        const distClaim =
-            header?.header.profile === DIST_PROFILE && !forward
-                ? (read.profiles ?? []).find(
-                      (entry) => entry.profile === DIST_PROFILE,
-                  )
-                : undefined;
-        if (distClaim !== undefined && commits !== undefined) {
-            for (const violation of distViolations(
-                segment,
-                distClaim.checks,
-                segments.length,
-                header?.header.canonical !== undefined,
-            )) {
-                const finding = found("profile_violation", {
-                    subject: {
-                        kind: "profile",
-                        code: DIST_PROFILE,
-                        check: violation.check,
-                    },
-                    position:
-                        violation.position === undefined
-                            ? undefined
-                            : BigInt(violation.position),
-                    count: violation.count,
-                });
-                if (violation.position === undefined) {
-                    segmentProfile.push(finding);
-                } else {
-                    blobFindings.push({
-                        position: violation.position,
-                        finding,
-                    });
-                }
-            }
-        }
         for (const check of segment.indexes) {
             const outcome = check.outcome;
             const frame = segment.frames.find(
@@ -1614,6 +1643,96 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 }),
             });
         }
+        const program =
+            read.holdsReferenceEncoder === true
+                ? referenceEncoderProgram()
+                : undefined;
+        let canonical = NOT_CLAIMED;
+        if (
+            header !== undefined &&
+            segment.opener.kind === "header" &&
+            header.identifier !== undefined &&
+            header.header.canonical === 1n &&
+            openerOutcome(segment) === "readable"
+        ) {
+            canonical = forward
+                ? ACCESS_NOT_CHECKED
+                : canonicalCheck({
+                      data,
+                      segment,
+                      ordinal,
+                      header: header.header,
+                      forward,
+                      stopped: wire.stop?.kind === "item_limit",
+                      content,
+                      refold: () => refolded(ordinal),
+                      declarations: declared[ordinal],
+                      blobs: blobSegments[ordinal],
+                      opaque,
+                      findings: [
+                          ...[...placed].flatMap(([position, list]) =>
+                              list.map((item) => ({
+                                  position,
+                                  code: item.code,
+                                  reason: item.reason,
+                              })),
+                          ),
+                          ...blobFindings.map(({ position, finding }) => ({
+                              position,
+                              code: finding.code,
+                              reason: finding.reason,
+                          })),
+                      ],
+                      label: labelling?.own[ordinal],
+                      program,
+                      budget,
+                  });
+            const difference = canonical.firstDifference;
+            if (difference !== undefined) {
+                blobFindings.push({
+                    position: Number(difference.itemPosition),
+                    finding: found("canonical_violated", {
+                        reason: difference.check,
+                        position: difference.itemPosition,
+                    }),
+                });
+            }
+        }
+        const distClaim =
+            header?.header.profile === DIST_PROFILE && !forward
+                ? (read.profiles ?? []).find(
+                      (entry) => entry.profile === DIST_PROFILE,
+                  )
+                : undefined;
+        if (distClaim !== undefined && commits !== undefined) {
+            for (const violation of distViolations(
+                segment,
+                distClaim.checks,
+                segments.length,
+                canonical,
+            )) {
+                const finding = found("profile_violation", {
+                    subject: {
+                        kind: "profile",
+                        code: DIST_PROFILE,
+                        check: violation.check,
+                    },
+                    position:
+                        violation.position === undefined
+                            ? undefined
+                            : BigInt(violation.position),
+                    count: violation.count,
+                });
+                if (violation.position === undefined) {
+                    segmentProfile.push(finding);
+                } else {
+                    blobFindings.push({
+                        position: violation.position,
+                        finding,
+                    });
+                }
+            }
+        }
         for (const { position, finding } of blobFindings) {
             placed.set(position, [...(placed.get(position) ?? []), finding]);
         }
@@ -1654,13 +1773,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     entry.profile === header?.header.profile,
             ),
             opaque,
-            canonical: {
-                claimed: false,
-                structure: { state: "unchecked", reason: "not_claimed" },
-                labelling: { state: "unchecked", reason: "not_claimed" },
-                storage: { state: "unchecked", reason: "not_claimed" },
-                firstDifference: undefined,
-            },
+            canonical,
         });
     });
     if (deferred.length > 0) {
