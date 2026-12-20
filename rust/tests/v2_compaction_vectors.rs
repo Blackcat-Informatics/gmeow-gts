@@ -29,18 +29,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// A credit or limit that a case declares in its `capacity` object.
-fn declared(case: &Value, key: &str) -> u64 {
-    case["capacity"][key]
-        .as_u64()
-        .unwrap_or_else(|| panic!("the case declares {key}"))
-}
-
-fn identifier(hex: &Value) -> [u8; 32] {
-    bytes(hex.as_str().expect("a hex key identifier"))
-        .try_into()
-        .expect("a 32-byte key identifier")
-}
-
 /// The registry version that a case reads at: its `read` object, else the claim of its recorded
 /// `read_result`.
 fn registry_version(case: &Value) -> u64 {
@@ -69,6 +57,36 @@ fn digest_of_listed(path: &str) -> String {
         )
 }
 
+/// The trusted key identifiers of a read declaration.
+fn trusted_keys(read: &Value) -> Vec<[u8; 32]> {
+    read["trusted_keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|hex| {
+            <[u8; 32]>::try_from(bytes(hex.as_str().expect("a hex key identifier")))
+                .expect("a 32-byte key identifier")
+        })
+        .collect()
+}
+
+/// The held keys of a read declaration.
+fn held_keys(read: &Value) -> Vec<HeldKey> {
+    read["held_keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| HeldKey {
+            key_id: <[u8; 32]>::try_from(bytes(
+                entry["key_id"].as_str().expect("a hex key identifier"),
+            ))
+            .expect("a 32-byte key identifier"),
+            algorithm: entry["algorithm"].as_u64().expect("a signature algorithm"),
+            public_key: bytes(entry["public_key"].as_str().expect("a hex public key")),
+        })
+        .collect()
+}
+
 /// Compact the input of `case` and return the path of its output and the digest of the result.
 fn compacted(directory: &str, case: &Value) -> (String, String) {
     let input = input_bytes(&vector_path(&format!(
@@ -77,30 +95,22 @@ fn compacted(directory: &str, case: &Value) -> (String, String) {
     )))
     .expect("the input is present or packed");
     let read = &case["read"];
-    let trusted: Vec<[u8; 32]> = read["trusted_keys"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(identifier)
-        .collect();
-    let held: Vec<HeldKey> = read["held_keys"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|entry| HeldKey {
-            key_id: identifier(&entry["key_id"]),
-            algorithm: entry["algorithm"].as_u64().expect("a signature algorithm"),
-            public_key: bytes(entry["public_key"].as_str().expect("a hex public key")),
-        })
-        .collect();
+    let trusted = trusted_keys(read);
+    let held = held_keys(read);
     let input_keys = &read["sealing_input"];
     let segment_keys: Vec<SegmentKey> = input_keys["segment_keys"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|entry| SegmentKey {
-            key_id: identifier(&entry["key_id"]),
-            segment_key: identifier(&entry["segment_key"]),
+            key_id: <[u8; 32]>::try_from(bytes(
+                entry["key_id"].as_str().expect("a hex key identifier"),
+            ))
+            .expect("a 32-byte key identifier"),
+            segment_key: <[u8; 32]>::try_from(bytes(
+                entry["segment_key"].as_str().expect("a hex key identifier"),
+            ))
+            .expect("a 32-byte key identifier"),
         })
         .collect();
     let recipient_keys: Vec<RecipientKey> = input_keys["recipient_keys"]
@@ -109,8 +119,16 @@ fn compacted(directory: &str, case: &Value) -> (String, String) {
         .flatten()
         .map(|entry| RecipientKey {
             suite: entry["suite"].as_u64().expect("a key-wrap suite"),
-            recipient_key_id: identifier(&entry["recipient_key_id"]),
-            seed: identifier(&entry["seed"]),
+            recipient_key_id: <[u8; 32]>::try_from(bytes(
+                entry["recipient_key_id"]
+                    .as_str()
+                    .expect("a hex key identifier"),
+            ))
+            .expect("a 32-byte key identifier"),
+            seed: <[u8; 32]>::try_from(bytes(
+                entry["seed"].as_str().expect("a hex key identifier"),
+            ))
+            .expect("a 32-byte key identifier"),
         })
         .collect();
     let inputs = KeyInputs {
@@ -123,20 +141,36 @@ fn compacted(directory: &str, case: &Value) -> (String, String) {
     };
     let capacity = ReadCapacity {
         access: ReadAccess::Whole,
-        stored_bytes_per_frame: declared(case, "stored_bytes_per_frame"),
-        decoded_bytes_per_frame: declared(case, "decoded_bytes_per_frame"),
-        decoded_bytes_per_read: declared(case, "decoded_bytes_per_read"),
-        items_per_read: declared(case, "items_per_read"),
+        stored_bytes_per_frame: case["capacity"]["stored_bytes_per_frame"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the case declares stored_bytes_per_frame")),
+        decoded_bytes_per_frame: case["capacity"]["decoded_bytes_per_frame"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the case declares decoded_bytes_per_frame")),
+        decoded_bytes_per_read: case["capacity"]["decoded_bytes_per_read"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the case declares decoded_bytes_per_read")),
+        items_per_read: case["capacity"]["items_per_read"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the case declares items_per_read")),
         registry_version: registry_version(case),
-        labelling_units: declared(case, "labelling_units"),
-        labelled_lines: declared(case, "labelled_lines"),
-        labelled_bytes_per_read: declared(case, "labelled_bytes_per_read"),
+        labelling_units: case["capacity"]["labelling_units"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the case declares labelling_units")),
+        labelled_lines: case["capacity"]["labelled_lines"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the case declares labelled_lines")),
+        labelled_bytes_per_read: case["capacity"]["labelled_bytes_per_read"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the case declares labelled_bytes_per_read")),
     };
     let whole = read_wire_with_inputs(
         &input,
         capacity,
         &inputs,
-        declared(case, "cryptographic_units"),
+        case["capacity"]["cryptographic_units"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the case declares cryptographic_units")),
         None,
     )
     .expect("the case reads");
