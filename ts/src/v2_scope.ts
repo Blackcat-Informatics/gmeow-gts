@@ -23,7 +23,11 @@ export function notImplemented(feature: string): RangeError {
 /** The last frame type that registry version `3` defines: a larger one is of a later registry (P2 4.2). */
 export const LAST_KNOWN_TYPE = 26n;
 
-/** Whether `type` is one that a reader of registry version `registry` does not define (P2 4.2): a type above 26, or one of version 3 for an older reader. */
+/** Whether `type` is one that a reader of registry version `registry` does not define (P2 4.2): a type above 26, or one that a later registry defines. */
 export function unknownType(type: bigint, registry: bigint): boolean {
-    return type > LAST_KNOWN_TYPE || (type >= 21n && registry < 3n);
+    return (
+        type > LAST_KNOWN_TYPE ||
+        (type >= 21n && registry < 3n) ||
+        (type >= 17n && registry < 2n)
+    );
 }
