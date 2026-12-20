@@ -147,12 +147,32 @@ python scripts/report_v2_matrix.py --markdown --selection SELECTION DIRECTORY > 
 The command exits 1 when an observation mismatches and still writes the table. An
 engine with no observation directory appears as `not measured`, not as a count.
 
-`just merge-check` does not run this comparison for every engine. It runs each
-independent engine's own test suite, except Smalltalk, which is run by hand, and each wrapper's smoke test, and a smoke pass
-establishes only the operations and inputs it exercises. The matrix needs every
-engine's observations for each record in the selection. Each record in the
-matrix selection declares a read capacity above 2 GiB, so producing those observations
-is a separate run that the gate does not perform.
+`just merge-check` runs each independent engine's own test suite except Smalltalk's,
+which is run by hand, and each wrapper's smoke test. It runs no observer, and a smoke
+pass establishes only the operations and inputs it exercises. The matrix selection is
+the read work list from `scripts/v2_read_work.py`: 2396 whole and forward reads whose
+only expected field is `read_result`, plus the profile-only reads that carry `result`.
+The suites outside it (P10, P11 and P12) are named in the matrix.
+
+Each observer is left out of the gate because one run over the work list does not fit
+the ten-second limit on a gate step. Measured wall time on the development host:
+
+| Engine | Seconds | Also needs |
+| --- | --- | --- |
+| Go | 8 | The Go toolchain. It alone fits the limit, but the matrix compares all fourteen engines, and one engine's run does not check the comparison. |
+| Lua | 32 | The built C ABI library. |
+| Julia | 35 | The built C ABI library and its container image. |
+| Python | 36 | The cache of v2 inputs. |
+| Rust | 43 | A cargo build of the C ABI crate example. |
+| PHP | 43 | The built C ABI library and its container image. |
+| .NET | 45 | The built C ABI library and its container image. |
+| R | 49 | The built C ABI library, its container image and an installed package. |
+| TypeScript | 59 | The zstd reference environment from `scripts/zstd-reference.sh`. |
+| Kotlin | 63 | Its container image. |
+| Swift | 66 | The built C ABI library and its container image. |
+| Ruby | 68 | The built C ABI library and its container image. |
+| Smalltalk | 100 | Its container image. |
+| C++ | not timed | A C++ build against the built C ABI library. |
 
 ## Before you open a pull request
 
