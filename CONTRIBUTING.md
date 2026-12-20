@@ -33,7 +33,7 @@ Run `just check` for repository hygiene, Rust lints, benchmark compilation, cens
 dependency audits. The Rust checks use Clippy, rustfmt, cargo-deny, cargo-audit and, on Linux,
 the cargo-raf-census version pinned in `rust/Cargo.toml`. The hooks require Python 3.13.
 
-Run `just merge-check` to run the checks, six engine suites and eight wrapper smoke tests. It requires Cargo,
+Run `just merge-check` to run the checks, five engine suites and eight wrapper smoke tests. It requires Cargo,
 Go, Node.js and npm, uv, a C++17 compiler, Gradle with JDK 21 and Docker for the container suites.
 Install the DuckDB CLI for the Rust database cases and put an OpenSSL executable that supports
 both P11 signature algorithms on `PATH`. CI provisions OpenSSL 4.1.1. To use the same provider,
@@ -58,10 +58,40 @@ cd go     && go test ./...                            # unit + conformance
 cd ts     && npm ci && npm test                       # compiles, runs against vectors/
 cd python && uv sync --extra rdf && uv run pytest     # reference + conformance
 cd kotlin && gradle test                             # JVM unit + conformance
-docker build -t gmeow-gts-smalltalk smalltalk && \
+eval "$(scripts/zstd-reference.sh | sed 's/^/export /')" && \
+  docker build --build-context "zstdref=${GTS_ZSTD_PREFIX}" -t gmeow-gts-smalltalk smalltalk && \
   docker run --rm -v "$PWD:/workspace" --entrypoint /bin/sh gmeow-gts-smalltalk -lc \
   'sh /workspace/smalltalk/scripts/run-tests.sh'      # Pharo bootstrap tests
 ```
+
+The storage profile's checks need the reference encoder, libzstd 1.5.7 (P7 section 4.4).
+`scripts/zstd-reference.sh` builds it from its release archive, checked against a pinned
+digest, and prints the settings that select it. For Go, export `PKG_CONFIG_PATH` from that
+output and run `CGO_ENABLED=1 go test -tags zstdref ./...`. For TypeScript, export
+`GTS_ZSTD_REFERENCE`. Without the encoder, those engines report `encoder_not_held` and claim
+no storage case.
+
+One command counts the shared read vectors the TypeScript engine matches, with the reference
+encoder and the first-generation step included, and names every unmatched job:
+
+```bash
+cd python && uv run python ../scripts/count_ts_reads.py ../.stage/count-ts
+```
+
+It covers the work list of `scripts/v2_read_work.py`: whole and forward reads whose only
+expected field is `read_result`. It does not cover jobs that need other read inputs or compare
+other fields.
+
+`just merge-check` does not run the Smalltalk suite. A change that touches `smalltalk/`
+or the vectors runs it by hand, with the command above, before its merge, and the pull
+request states the pass count.
+
+The Kotlin default `gradle test` leaves out the cases tagged `heavy`. Their inputs
+exceed one JVM array (2 GiB) and each takes tens of seconds. Run them by hand with
+`cd kotlin && gradle heavyTest` whenever a change touches the large-value or weight
+path: rebuilt values, labelling weight, wide frame fields or the first-generation
+report. A heavy case keeps its expected values unchanged, because shrinking its
+input would stop it crossing the array bound it exists to prove.
 
 The eight C ABI wrappers are C++ (`cpp`), .NET (`dotnet`), Julia (`julia`), Lua
 (`lua`), PHP (`php`), R (`r`), Ruby (`ruby`) and Swift (`swift`). Run
@@ -101,6 +131,28 @@ The CSV reports matches and mismatches per job, totals per part and actual
 test counts per fixture. Missing evidence appears as `not run`. A mismatch
 or failed test exits 1. A malformed report exits 2. A successful report may
 cover only a subset. Use the handbook's full comparison for qualification.
+
+The comparison covers all fourteen languages in the roster: the independent engines
+Rust, Go, TypeScript, Python, Kotlin and Smalltalk, and the derived C ABI wrappers C++,
+.NET, Julia, Lua, PHP, R, Ruby and Swift. The
+[engine matrix](docs/GTS-ENGINE-MATRIX.md) reports, for each engine and each suite
+part, the records matched, the records unmatched and the causes of the unmatched
+records. Regenerate it from the observation directories and a selection file of job
+IDs (one per line, or the first tab-separated column):
+
+```sh
+python scripts/report_v2_matrix.py --markdown --selection SELECTION DIRECTORY > docs/GTS-ENGINE-MATRIX.md
+```
+
+The command exits 1 when an observation mismatches and still writes the table. An
+engine with no observation directory appears as `not measured`, not as a count.
+
+`just merge-check` does not run this comparison for every engine. It runs each
+independent engine's own test suite, except Smalltalk, which is run by hand, and each wrapper's smoke test, and a smoke pass
+establishes only the operations and inputs it exercises. The matrix needs every
+engine's observations for each record in the selection. Each record in the
+matrix selection declares a read capacity above 2 GiB, so producing those observations
+is a separate run that the gate does not perform.
 
 ## Before you open a pull request
 

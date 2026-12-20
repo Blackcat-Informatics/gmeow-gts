@@ -64,12 +64,16 @@ RUN apt-get update \
         ca-certificates \
         libsodium-dev \
         libssl3t64 \
-        libzstd-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=blake3-build /usr/local/lib/libblake3.so /usr/local/lib/libblake3.so
 COPY --from=blake3-build /usr/local/include/blake3.h /usr/local/include/blake3.h
 COPY --from=sodium-build /usr/local/lib/libgts_sodium.so /usr/local/lib/libgts_sodium.so
+# libzstd 1.5.7, the reference encoder of P7 section 4.4, built by scripts/zstd-reference.sh and
+# supplied as the build context zstdref.
+COPY --from=zstdref lib/libzstd.so.1.5.7 /usr/local/lib/libzstd.so.1.5.7
+RUN ln -s libzstd.so.1.5.7 /usr/local/lib/libzstd.so.1 \
+    && ln -s libzstd.so.1.5.7 /usr/local/lib/libzstd.so
 
 RUN ldconfig
 

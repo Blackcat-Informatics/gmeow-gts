@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2OpenerResults,
 	#superclass : #Object,
-	#instVars : [ 'bytes', 'limit', 'pastCount', 'exhausted', 'checksByStart', 'records' ],
+	#instVars : [ 'bytes', 'limit', 'pastCount', 'exhausted', 'checksByStart', 'records', 'forward' ],
 	#category : #'Gts-Core'
 }
 
@@ -20,7 +20,14 @@ GtsV2OpenerResults >> initializeOn: input limit: readLimit [
 	exhausted := false.
 	checksByStart := Dictionary new.
 	records := OrderedCollection new.
+	forward := false.
 	^ self
+]
+
+{ #category : #configuring }
+GtsV2OpenerResults >> forward: aBoolean [
+	"A read with the access forward hashes the bytes from offset 0 once, so the past of an item that stands where it states is checked and the past of a displaced item is not checked (P7 3.7)."
+	forward := aBoolean
 ]
 
 { #category : #accessing }
@@ -57,6 +64,7 @@ GtsV2OpenerResults >> option: value [
 GtsV2OpenerResults >> schedulePastOf: opener at: offset record: record [
 	| start checks chargedEnd charge |
 	(exhausted or: [ opener identifier isNil or: [ offset < opener statedOffset ] ]) ifTrue: [ ^ self ].
+	(forward and: [ offset ~= opener statedOffset ]) ifTrue: [ ^ self ].
 	start := offset - opener statedOffset.
 	checks := checksByStart at: start ifAbsentPut: [ OrderedCollection new ].
 	chargedEnd := checks ifEmpty: [ start ] ifNotEmpty: [ checks last first ].

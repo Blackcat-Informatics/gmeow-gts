@@ -4,7 +4,7 @@
 package ca.blackcatinformatics.gts.v2.read
 
 /** Run the declared prefix of each profile's checks on the results of the core read (P7 R21). */
-internal val profileCheckCounts = mapOf(1uL to 5uL, 2uL to 8uL, 3uL to 2uL, 4uL to 5uL, 5uL to 11uL, 6uL to 17uL)
+internal val profileCheckCounts = mapOf(1uL to 5uL, 2uL to 8uL, 3uL to 2uL, 4uL to 5uL, 5uL to 11uL, 6uL to 17uL, 7uL to ROLLSET_CHECKS)
 
 internal class ProfileFindings(val profile: ULong, private val checks: ULong) {
     val records = ArrayList<FindingRecord>()
@@ -45,6 +45,11 @@ internal fun profileFindings(
             if (profile == 6uL && output.includes(14) && segment.opener.header?.canonical != null) output.report(14)
             if (read.wire.segments.indexOfLast { it.opener.identifier != null && it.opener.header?.profile == profile } == ordinal) {
                 if (profile == 5uL) read.fold?.let { filesChecks(it, output) } else containerChecks(read, output)
+            }
+        }
+        7uL -> {
+            if (read.wire.segments.indexOfLast { it.opener.identifier != null && it.opener.header?.profile == profile } == ordinal) {
+                rollsetChecks(read, output)
             }
         }
     }

@@ -183,6 +183,58 @@ function v2_read_json(data; library::AbstractString = default_library())
     end
 end
 
+"""
+Read a v2 GTS archive byte vector under a JSON declaration and return the CBOR read result bytes.
+"""
+function v2_read_result(data, declaration::AbstractString; library::AbstractString = default_library())
+    declaration_string = checked_string(declaration, "declaration")
+    ensure_no_nul(declaration_string, "declaration")
+
+    GC.@preserve declaration_string begin
+        declaration_pointer = checked_cstring(declaration_string, "declaration")
+        with_bytes(data, "data") do data_pointer, len
+            raw_call("gts_v2_read_result", library) do out, error
+                ccall(
+                    native_symbol(library, :gts_v2_read_result),
+                    Cint,
+                    (Ptr{UInt8}, Csize_t, Cstring, Ref{GtsBuffer}, Ref{Ptr{Cvoid}}),
+                    data_pointer,
+                    len,
+                    declaration_pointer,
+                    out,
+                    error,
+                )
+            end
+        end
+    end
+end
+
+"""
+Read a v2 GTS archive byte vector under a JSON declaration and return the CBOR nested results bytes.
+"""
+function v2_read_nested_results(data, declaration::AbstractString; library::AbstractString = default_library())
+    declaration_string = checked_string(declaration, "declaration")
+    ensure_no_nul(declaration_string, "declaration")
+
+    GC.@preserve declaration_string begin
+        declaration_pointer = checked_cstring(declaration_string, "declaration")
+        with_bytes(data, "data") do data_pointer, len
+            raw_call("gts_v2_read_nested_results", library) do out, error
+                ccall(
+                    native_symbol(library, :gts_v2_read_nested_results),
+                    Cint,
+                    (Ptr{UInt8}, Csize_t, Cstring, Ref{GtsBuffer}, Ref{Ptr{Cvoid}}),
+                    data_pointer,
+                    len,
+                    declaration_pointer,
+                    out,
+                    error,
+                )
+            end
+        end
+    end
+end
+
 function read_json(data; library::AbstractString = default_library())
     with_bytes(data, "data") do data_pointer, len
         text_call("gts_read_json", library) do out, error

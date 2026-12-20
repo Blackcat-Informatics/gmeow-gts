@@ -10,7 +10,7 @@ mistaken for a success or a partial success.
 """
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import cbor2
@@ -71,11 +71,30 @@ def sort_charge(sizes: Iterable[int]) -> int:
 
 
 @dataclass(frozen=True, slots=True)
+class NestedStop:
+    """The PF-bundle diagnostic of a stop in a nested read, outside `read_stopped`.
+
+    `name` is the qualified blob name of the nested file, `depth` its assigned
+    depth, and `stage` the P7 stage tag: present for a debit, absent at an
+    untagged boundary.
+    """
+
+    name: tuple[int, bytes]
+    depth: int
+    stage: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class BudgetRefusal:
-    """The refusal `budget` of P7: the resource of the credit and the stage tag."""
+    """The refusal `budget` of P7: the resource of the credit and the stage tag.
+
+    `nested` names the nested read that stopped (PF-bundle section 4); it is no part
+    of the encoded `read_stopped`.
+    """
 
     resource: int
     stage: int
+    nested: NestedStop | None = field(default=None, compare=False)
 
     def encode(self) -> bytes:
         """Return the deterministic encoding of the `read_stopped` variant `1`."""
@@ -87,7 +106,13 @@ CANCELLED_ENCODING = cbor2.dumps([2], canonical=True)
 
 @dataclass(frozen=True, slots=True)
 class Cancelled:
-    """The typed result `cancelled` of P7: the read stopped on the caller's signal."""
+    """The typed result `cancelled` of P7: the read stopped on the caller's signal.
+
+    `nested` names the nested read that observed the signal (PF-bundle section 4);
+    it is no part of the encoded `read_stopped`.
+    """
+
+    nested: NestedStop | None = field(default=None, compare=False)
 
     def encode(self) -> bytes:
         return CANCELLED_ENCODING
@@ -106,6 +131,10 @@ class BudgetExhausted(Exception):
 
 class ReadCancelled(Exception):
     """The caller's signal was observed at an observation point."""
+
+    def __init__(self, nested: NestedStop | None = None) -> None:
+        self.nested = nested
+        super().__init__("read cancelled")
 
     def encode(self) -> bytes:
         """Return the deterministic encoding of the `read_stopped` variant `2`."""
@@ -146,6 +175,16 @@ class WorkBudget:
         self._cancelled = cancelled
         self._relabel = dict(relabel or {})
         self.ledger: list[Debit] | None = [] if record else None
+
+    def child(self, labelling_units: int, cryptographic_units: int) -> "WorkBudget":
+        """Return a budget of these credits that observes the same signal."""
+        return WorkBudget(
+            labelling_units,
+            cryptographic_units,
+            cancelled=self._cancelled,
+            relabel=self._relabel,
+            record=self.ledger is not None,
+        )
 
     def spent(self, resource: int) -> int:
         return self.credits[resource] - self.remaining[resource]

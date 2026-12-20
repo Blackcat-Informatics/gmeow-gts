@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2ContentRead,
 	#superclass : #Object,
-	#instVars : [ 'canonicalFeed', 'sealingKeys', 'bytes', 'capacity', 'readers', 'registryVersion', 'profiles', 'marks', 'trusted', 'held', 'work', 'labelling', 'holdsReferenceEncoder', 'report', 'built' ],
+	#instVars : [ 'canonicalFeed', 'sealingKeys', 'bytes', 'capacity', 'readers', 'registryVersion', 'profiles', 'marks', 'trusted', 'held', 'work', 'labelling', 'holdsReferenceEncoder', 'report', 'built', 'wire', 'payload', 'nested', 'nestedResults' ],
 	#category : #'Gts-Core'
 }
 
@@ -22,6 +22,7 @@ GtsV2ContentRead >> setBytes: aByteArray [
 	marks := #(1).
 	trusted := #().
 	held := #().
+	nested := false.
 	^ self
 ]
 
@@ -50,8 +51,10 @@ GtsV2ContentRead >> readers: aCode registryVersion: aVersion [
 
 { #category : #configuring }
 GtsV2ContentRead >> profiles: records marks: anOption [
-	"The profiles the reader implements, as { profile. version } records; this reader checks none, so a profile a segment declares is reported as not checked."
-	records isEmpty ifFalse: [ GtsV2EnvelopeError signal: 'this reader implements no profile check' ].
+	"The profiles the reader implements, as { profile. checks } records: dist (1) with up to 5 checks, evidence (2) with up to 8, stream (3) with up to 2, bundle (4) with up to 5, files (5) with up to 11, container (6) with up to 17 and rollset (7) with up to 6. A profile that a segment declares and the reader does not implement is reported as not checked; a claim of another profile, or of more checks than this reader runs, is refused."
+	records do: [ :record |
+		((GtsV2ProfileChecks checksOf: record first) >= record second and: [ record second >= 1 ])
+			ifFalse: [ GtsV2EnvelopeError signal: 'this reader does not implement ', record second printString, ' checks of profile ', record first printString ] ].
 	profiles := records.
 	marks := anOption
 ]
@@ -95,26 +98,108 @@ GtsV2ContentRead >> labelling: aLabellingSource [
 { #category : #reading }
 GtsV2ContentRead >> result [
 	"The read_result of P7 1.1 as nested arrays. A debit that a credit cannot cover signals GtsV2BudgetExhausted and the caller's signal signals GtsV2ReadCancelled; no result is then returned."
-	| budget wire result |
-	capacity access = 'whole' ifFalse: [ GtsV2EnvelopeError signal: 'only the access whole is read' ].
+	| budget result |
+	capacity access = 'sparse' ifTrue: [ GtsV2EnvelopeError signal: 'the access sparse answers a query and returns no read result' ].
 	budget := capacity payloadBudget registryVersion: registryVersion; yourself.
 	report := GtsV2WireFindings on: bytes budget: budget held: held trusted: trusted work: self workBudget.
 	report readerRegistry: registryVersion.
+	report profiles: profiles.
+	report forward: capacity access = 'forward'.
 	report sealedReader: (GtsV2SealedReader read: bytes
 		segmentKeys: (sealingKeys ifNil: [ #() ] ifNotNil: [ :keys | keys first ])
 		recipientKeys: (sealingKeys ifNil: [ #() ] ifNotNil: [ :keys | keys second ])
 		work: self workBudget payloadBudget: budget copy registry: registryVersion).
+	payload := budget.
 	wire := GtsV2Wire inspect: bytes budget: budget.
 	wire readerGenerations: readers.
 	wire collectFindings: report work: self workBudget.
-	report isLegacy ifTrue: [ GtsV2EnvelopeError signal: 'the legacy reader has a separate result' ].
-	labelling ifNil: [ labelling := GtsV2LabellingSource on: report work: self workBudget capacity: capacity ].
+	report isLegacy ifTrue: [
+		"A nested read of a first-generation file gives no second-generation file_result (PF-bundle check 4)."
+		nested ifTrue: [ ^ nil ].
+		"P9-3: the first-generation reader's result, unchanged, in the variant first_generation."
+		result := { readers. registryVersion. profiles. capacity record. marks. report verificationInputs.
+			{ 1. self firstGenerationResult } }.
+		self workBudget boundary.
+		built := result.
+		^ result ].
+	labelling ifNil: [
+		labelling := capacity access = 'forward'
+			ifTrue: [ GtsV2ForwardLabelling new ]
+			ifFalse: [ GtsV2LabellingSource on: report work: self workBudget capacity: capacity ] ].
 	result := { readers. registryVersion. profiles. capacity record. marks. report verificationInputs.
 		(GtsV2FileResult from: report labelling: labelling canonicalFeed: (canonicalFeed ifNil: [
-			GtsV2CanonicalFeed report: report bytes: bytes holdsEncoder: holdsReferenceEncoder = true ])) record }.
+			GtsV2CanonicalFeed report: report bytes: bytes holdsEncoder: holdsReferenceEncoder = true capacity: capacity ]))
+				bundleReader: (nested ifFalse: [ self ]);
+				record }.
 	self workBudget boundary.
 	built := result.
 	^ result
+]
+
+{ #category : #reading }
+GtsV2ContentRead >> firstGenerationResult [
+	"The result of this package's first-generation reader (S1) over the input, in that reader's own form (P9-3, P9-4): the deterministic CBOR array [nquads, diagnostics], where nquads is the text of the folded graph in N-Quads and each diagnostic is [code, detail, frame_index], the index being null when the diagnostic names no frame. No rule of the second generation applies."
+	| graph |
+	graph := GtsReader read: bytes.
+	^ GtsCborWriter encode: {
+		GtsNQuads toNQuads: graph.
+		(graph diagnostics collect: [ :diagnostic |
+			{ diagnostic code. diagnostic detail. diagnostic frameIndex } ]) asArray }
+]
+
+{ #category : #'nested reads' }
+GtsV2ContentRead >> nestedReadOf: aByteArray capacity: aReadCapacity [
+	"The nested read of PF-bundle section 4 of a nested file: the registry version, inputs, marks, profiles and sealing input of this read, the given capacity, and this read's work budget, which the outer read and all its nested reads share. Its result runs no check of PF-bundle; the traversal of the outer read judges the tree."
+	^ (self class on: aByteArray)
+		capacity: aReadCapacity;
+		readers: readers registryVersion: registryVersion;
+		profiles: profiles marks: marks;
+		trusted: trusted held: held;
+		setSealingKeys: sealingKeys;
+		holdsReferenceEncoder: holdsReferenceEncoder;
+		work: self workBudget;
+		beNested;
+		yourself
+]
+
+{ #category : #'nested reads' }
+GtsV2ContentRead >> nestedResults [
+	"The nested_results of the last result: { name. depth. read_result } of each nested file that the read made, by ascending depth and, within a depth, by ascending E(name) (PF-bundle-12), as nested arrays. It is empty when the read made no nested read. Signals GtsV2EnvelopeError when a nested file is of the first generation."
+	nestedResults ifNil: [ ^ #() ].
+	nestedResults do: [ :record |
+		record third ifNil: [ GtsV2EnvelopeError signal: 'a nested file of the first generation has no nested read result' ] ].
+	^ nestedResults
+]
+
+{ #category : #'nested reads' }
+GtsV2ContentRead >> nestedResults: records [
+	nestedResults := records
+]
+
+{ #category : #'nested reads' }
+GtsV2ContentRead >> beNested [
+	nested := true
+]
+
+{ #category : #'nested reads' }
+GtsV2ContentRead >> setSealingKeys: keys [
+	sealingKeys := keys
+]
+
+{ #category : #'nested reads' }
+GtsV2ContentRead >> usage [
+	"What the last result consumed of the five per-read values that the reads of a PF-bundle traversal share: { items_per_read. decoded_bytes_per_read. rebuilt_bytes_per_read. formed_bytes_per_read. labelled_bytes_per_read }. The two work credits are shared through the work budget itself. A first-generation file runs no labelling and weighs nothing."
+	| spent |
+	"The wire pass charges its own copy of the payload budget, so the totals come from the budget that a pass over the events leaves."
+	spent := wire payloadBudgetAfterEventsDo: [ :event | ] decodedWhen: [ :event | false ].
+	^ { wire delimitedItems. spent decodedTotal. report blobFold rebuiltTotal. report formedTotal. (labelling ifNil: [ 0 ] ifNotNil: [ :source | source usedWeight ]) }
+]
+
+{ #category : #'nested reads' }
+GtsV2ContentRead >> foldOfFile [
+	"The fold of the whole file of the last result, or nil when the file has no fold (no segment, or a read that ended before its first segment)."
+	(report segmentCount = 0 or: [ report fileEnd = 7 ]) ifTrue: [ ^ nil ].
+	^ labelling foldOfFile
 ]
 
 { #category : #accessing }

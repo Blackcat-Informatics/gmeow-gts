@@ -5,7 +5,7 @@ Class {
 	#superclass : #Object,
 	#instVars : [ 'bytes', 'walker', 'format', 'generation', 'stopReason',
 		'initialBudget', 'firstOpener', 'initialGap', 'initialItemCount', 'initialResyncRefusal', 'firstScanEnd',
-		'initialLookahead', 'initialHeldItems', 'dispatchEnd', 'framingWalker', 'depthRefusals', 'references' ],
+		'initialLookahead', 'initialHeldItems', 'dispatchEnd', 'framingWalker', 'depthRefusals', 'references', 'delimitedItems' ],
 	#category : #'Gts-Core'
 }
 
@@ -126,6 +126,12 @@ GtsV2Wire >> generation [
 ]
 
 { #category : #accessing }
+GtsV2Wire >> delimitedItems [
+	"The items the read delimited and counted against items_per_read."
+	^ delimitedItems ifNil: [ initialItemCount ]
+]
+
+{ #category : #accessing }
 GtsV2Wire >> stopReason [
 	^ stopReason
 ]
@@ -187,7 +193,8 @@ GtsV2Wire >> collectFindings: report work: work [
 			decodedWhen: [ :event | GtsV2CommitChecks needsDecoded: event ]
 			unprotectedTailsDo: [ :offset :length | report tailAt: offset length: length ].
 		report finishSegment.
-		repair findings do: [ :finding | report addRepair: finding ].
+		"A read with the access forward repairs nothing: no repaired and no repair_failed (P7 3.7, R9)."
+		report isForward ifFalse: [ repair findings do: [ :finding | report addRepair: finding ] ].
 		report finishOpeners.
 		work boundary.
 		^ report ].
@@ -414,6 +421,7 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 	held := Dictionary new: initialHeldItems size.
 	initialHeldItems keysAndValuesDo: [ :start :state | held at: start put: state copy ].
 	[ offset < limit ] whileTrue: [
+		delimitedItems := count.
 		count >= itemLimit ifTrue: [
 			aBlock value: (self stopAt: offset reason: 'items_per_read').
 			^ self ].
@@ -483,7 +491,8 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 		refusal ifNotNil: [ report value: event value: refusal ].
 		previous := event.
 		offset := finish.
-		count := count + 1 ]
+		count := count + 1 ].
+	delimitedItems := count
 ]
 
 { #category : #enumerating }
@@ -573,13 +582,14 @@ GtsV2Wire >> check: event witness: peek predecessor: predecessor [
 
 { #category : #classifying }
 GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
-	| array code kind problem field opener frame framingFailure unreadableOpenerOffset |
+	| array code kind problem field opener frame framingFailure unreadableOpenerOffset suppressItem framedSuppress |
 	array := walker headAt: offset limit: limit.
 	code := self recordKind: array limit: limit.
 	kind := #opaque.
 	code ifNotNil: [
 		kind := #(header frame locator offsets resync) at: code argument ifAbsent: [ #opaque ] ].
 	field := GtsV2Field walker: walker from: offset to: limit.
+	framedSuppress := kind = #frame and: [ self isSuppress: field ].
 	(kind = #header or: [ kind = #resync ])
 		ifTrue: [
 			opener := GtsV2Opener new.
@@ -594,7 +604,10 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
 			problem := self itemProblemFor: array code: code kind: kind registry: (registry ifNil: [ 2 ]).
 			framingFailure := problem notNil and: [ problem ~= 'unknown_item_kind' ].
 			registry
-				ifNil: [ kind := #unchecked. problem := nil ]
+				ifNil: [
+					suppressItem := kind = #frame and: [ problem isNil and: [ self isSuppress: field ] ].
+					kind := #unchecked.
+					problem := nil ]
 				ifNotNil: [
 					problem ifNotNil: [ kind := #opaque ].
 					(#(offsets locator) includes: kind) ifTrue: [
@@ -610,7 +623,18 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
 		opener: opener frame: frame;
 		unreadableOpenerOffset: unreadableOpenerOffset;
 		unknownItemKind: (problem = 'unknown_item_kind' ifTrue: [ code argument ]);
+		suppressItem: suppressItem == true;
+		framedSuppress: framedSuppress;
 		framingFailure: framingFailure
+]
+
+{ #category : #classifying }
+GtsV2Wire >> isSuppress: item [
+	"Whether the frame type of a frame item is the uint 7, suppress: a frame type is a value only in its one uint form (P1, the locator)."
+	^ [ | fields |
+		fields := item fields: 11.
+		fields next uint.
+		fields next uint = 7 ] on: GtsV2EnvelopeError do: [ :error | false ]
 ]
 
 { #category : #classifying }

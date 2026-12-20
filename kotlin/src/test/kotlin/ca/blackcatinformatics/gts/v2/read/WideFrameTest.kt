@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import org.junit.jupiter.api.Tag
 
 internal fun physicalFrame(
     previous: ByteArray, type: Int, content: List<Any>, payload: WireBytes, digest: ByteArray,
@@ -25,6 +26,7 @@ class WideFrameTest {
     private fun hex(text: String): ByteArray = java.util.HexFormat.of().parseHex(text)
 
     @Test
+    @Tag("heavy")
     fun foldAndCanonicalBlobRegionsKeepMediaTextAcrossTheArrayBoundary() {
         val piece = ByteArray(1 shl 18) { 'x'.code.toByte() }
         val media = Utf8Field(ByteKey(WireBytes.of(List(8192) { piece })))

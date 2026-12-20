@@ -67,6 +67,11 @@ func (r *ForwardReader) regionRefusal(region *forwardRegion, batch *forwardBatch
 			pos--
 		}
 		note := Finding{Code: FindingExceedsCapacity, Reason: ReasonTotalDecoded, Position: uintPointer(uint64(max(0, pos))), Offset: uintPointer(uint64(refusal.Offset)), Length: uintPointer(resyncMax), Count: uintPointer(refusal.Count)}
+		if r.ordinal >= 0 {
+			closeAt := region.start
+			batch.events = append(batch.events, forwardEvent{closeAt: &closeAt})
+			batch.at = region.start
+		}
 		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 7}, fileNote: r.ordinal < 0})
 		region.refusal = nil
 	}
@@ -98,7 +103,10 @@ func (r *ForwardReader) advanceRegion(data []byte, batch *forwardBatch) (int, bo
 	}
 	r.wire.input.at += uint64(n)
 	batch.at = r.wire.input.at
-	return n, region.refusal != nil, r.regionRefusal(region, batch)
+	// The refusal is read before regionRefusal clears it: Go leaves the order of a
+	// plain operand against a call unspecified, and a late read reports no refusal.
+	refused := region.refusal != nil
+	return n, refused, r.regionRefusal(region, batch)
 }
 
 func (g *forwardRegion) parts() []scanPart {
@@ -200,6 +208,13 @@ func (r *ForwardReader) recoverRegion(region *forwardRegion, s Segment, end int,
 			}
 		}
 		note := Finding{Code: code, Offset: uintPointer(region.start), Length: uintPointer(length)}
+		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 2}, fileNote: true})
+	}
+	if r.ordinal >= 0 && pos < region.start && region.before != nil {
+		// The bytes between the previous item and the accepted item are a torn tail of the
+		// previous segment (P1-103); the segment closes at the start of those bytes.
+		closeAt = region.before.start
+		note := Finding{Code: FindingTornTail, Offset: uintPointer(region.before.start), Length: uintPointer(pos - region.before.start)}
 		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 2}, fileNote: true})
 	}
 	if r.ordinal >= 0 {

@@ -157,7 +157,10 @@ export function checkPayload(
     const stored = frame.storedPayload;
     const length = frame.decodedLength;
     let decoded: Uint8Array;
-    const storage = frame.storage;
+    // The payload check of a sealed frame runs no codec: the stored bytes are `C` (P8 7.2, step 1).
+    const sealed =
+        frame.frameType === 18n && readerVersion >= 2n && registryVersion >= 2n;
+    const storage = sealed ? ({ kind: "plain" } as const) : frame.storage;
     if (storage.kind === "plain") {
         if (BigInt(stored.length) !== length) {
             return { kind: "damaged", damage: "decoded_length" };
@@ -225,6 +228,11 @@ export class PayloadBudget {
         readonly capacity: ReadCapacity = DEFAULT_CAPACITY,
         readonly readerVersion = 1n,
     ) {}
+
+    /** The decoded bytes charged to the total so far. */
+    get total(): bigint {
+        return this.#total;
+    }
 
     /** Whether a charge has refused the total of the read. */
     get totalRefused(): boolean {

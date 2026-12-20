@@ -235,6 +235,30 @@ inline std::string v2_read_json(const std::uint8_t *data, std::size_t len) {
 
 inline std::string v2_read_json(const Bytes &data) { return v2_read_json(detail::nullable_data(data), data.size()); }
 
+inline Bytes v2_read_result(const std::uint8_t *data, std::size_t len, const std::string &declaration) {
+  return detail::call_buffer("gts_v2_read_result",
+                             [data, len, &declaration](gts_buffer *out, gts_error **error) {
+                               return gts_v2_read_result(data, len, declaration.c_str(), out, error);
+                             })
+      .bytes();
+}
+
+inline Bytes v2_read_result(const Bytes &data, const std::string &declaration) {
+  return v2_read_result(detail::nullable_data(data), data.size(), declaration);
+}
+
+inline Bytes v2_read_nested_results(const std::uint8_t *data, std::size_t len, const std::string &declaration) {
+  return detail::call_buffer("gts_v2_read_nested_results",
+                             [data, len, &declaration](gts_buffer *out, gts_error **error) {
+                               return gts_v2_read_nested_results(data, len, declaration.c_str(), out, error);
+                             })
+      .bytes();
+}
+
+inline Bytes v2_read_nested_results(const Bytes &data, const std::string &declaration) {
+  return v2_read_nested_results(detail::nullable_data(data), data.size(), declaration);
+}
+
 inline std::string verify_json(const std::uint8_t *data, std::size_t len) {
   return detail::call_buffer("gts_verify_json",
                              [data, len](gts_buffer *out, gts_error **error) {

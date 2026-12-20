@@ -6,6 +6,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::wire::wide as count;
+
 use super::{
     frame::PARITY,
     parity::{self, Lists, Record, Shape},
@@ -591,8 +593,4 @@ fn exceeds_capacity(
         length: Some(item.end - item.offset),
         ..ParityFinding::at(ParityCode::ExceedsCapacity, position)
     })
-}
-
-fn count(value: usize) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
 }

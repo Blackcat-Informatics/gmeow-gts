@@ -7,7 +7,10 @@ use std::{error::Error, fmt, str};
 
 use ciborium::value::Value;
 
-use super::{Decoder, HeaderError, MalformedReason, REGISTRY_VERSION};
+use super::{
+    sealing::open::{KEYS, SEALED},
+    Decoder, HeaderError, MalformedReason, REGISTRY_VERSION,
+};
 use crate::wire;
 
 const FRAME: u64 = 2;
@@ -159,12 +162,22 @@ pub(super) fn check_stored_chunks<'a>(
     else {
         return None;
     };
+    Some(stored_check_of(codec, chunks) == stored_check[..])
+}
+
+/// The 16 bytes of the stored check of a payload stored under `codec` (P1).
+pub(super) fn stored_check_of<'a>(
+    codec: u64,
+    chunks: impl IntoIterator<Item = &'a [u8]>,
+) -> [u8; 16] {
     let mut hash = blake3::Hasher::new_derive_key("gts2 stored");
     hash.update(&wire::encode(&Value::Array(vec![Value::from(codec)])));
     for chunk in chunks {
         hash.update(chunk);
     }
-    Some(hash.finalize().as_bytes()[..16] == stored_check[..])
+    let mut check = [0; 16];
+    check.copy_from_slice(&hash.finalize().as_bytes()[..16]);
+    check
 }
 
 pub(super) fn frame_identifier(predecessor: &[u8; 32], fields: &[u8]) -> [u8; 32] {
@@ -191,6 +204,13 @@ pub(super) const fn last_frame_type(version: u64) -> u64 {
         2 => 18,
         _ => 26,
     }
+}
+
+/// Whether a frame of `frame_type` and `critical` is of a type that registry version `reader` does
+/// not hold and is not critical: it is opaque with `unknown_frame_type`, gives the fold nothing and
+/// the fold goes on (P2-58; P7 1.3, FOLD, rule 1).
+pub(super) const fn unknown_ancillary(frame_type: u64, critical: bool, reader: u64) -> bool {
+    !critical && frame_type > last_frame_type(reader)
 }
 
 /// Whether a reader of `reader` reading a segment of `segment` holds the `structural_index`
@@ -364,10 +384,17 @@ impl<'a> Decoder<'a> {
 
     /// The content record of a `structural_index`: that of an `index` (P5 4.1a).
     pub(super) fn structural_index_content(&mut self) -> Result<(), HeaderError> {
-        self.frame_content(INDEX)
+        self.frame_content(INDEX, false)
     }
 
-    pub(super) fn frame_content(&mut self, frame_type: u64) -> Result<(), HeaderError> {
+    /// The content record of `frame_type`. `sealing` states that the reader implements registry
+    /// version 2, so that it knows the records of `keys` and `sealed` frames (P8 4.2, 6.1) and judges
+    /// them whatever the segment's version (P1 3.1); otherwise their content stays opaque.
+    pub(super) fn frame_content(
+        &mut self,
+        frame_type: u64,
+        sealing: bool,
+    ) -> Result<(), HeaderError> {
         if frame_type == 1 {
             self.record(4)?;
             self.uint()?;
@@ -391,6 +418,8 @@ impl<'a> Decoder<'a> {
             12 => b"num",
             14 | 15 => b"ud",
             16 => b"uuudd",
+            KEYS if sealing => b"uu",
+            SEALED if sealing => b"uud",
             _ => return self.closed_item(),
         };
         self.record(shape.len() as u64)?;
@@ -506,10 +535,12 @@ impl<'a> Decoder<'a> {
     /// Read the identity fields of a frame. `held` states that the reader holds the registry
     /// version 3 frame types `structural_index` and `string_index` for the segment, so that each has
     /// its own flags and content record; otherwise the type is unknown and its content stays opaque.
+    /// `sealing` states that the reader implements registry version 2 ([`Self::frame_content`]).
     pub(super) fn frame_identity(
         &mut self,
         newer: Option<bool>,
         held: bool,
+        sealing: bool,
     ) -> Result<Identity<'a>, HeaderError> {
         let start = self.offset;
         let frame_type = match newer {
@@ -535,7 +566,7 @@ impl<'a> Decoder<'a> {
         } else if string_index {
             self.string_index_content()?;
         } else {
-            self.frame_content(frame_type)?;
+            self.frame_content(frame_type, sealing)?;
         }
         let content = &self.bytes[content_start..self.offset];
         let length_offset = self.offset;
@@ -663,6 +694,7 @@ fn decode_envelope(
     } = decoder.frame_identity(
         Some(newer),
         holds_structural_index(registry_version, reader_version),
+        reader_version >= 2,
     )?;
 
     let error = decoder.error(MalformedReason::ForbiddenCombination);
@@ -763,7 +795,7 @@ pub(super) fn encode_plain_frame_with_identifier(
     if frame_type == STRUCTURAL_INDEX {
         decoder.structural_index_content()
     } else {
-        decoder.frame_content(frame_type)
+        decoder.frame_content(frame_type, false)
     }
     .map_err(|error| FrameError {
         reason: error.reason,

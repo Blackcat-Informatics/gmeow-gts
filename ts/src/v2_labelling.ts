@@ -306,12 +306,7 @@ export class LabellingTerms {
     readonly #sizes: ShapeSize[] = [];
     readonly #ids = new Map<string, number>();
 
-    /**
-     * Returns the shared ID of a valid term.
-     *
-     * @throws LabellingRefused with `input` when a triple names an unknown term.
-     */
-    add(term: LabellingTerm): number {
+    static #fields(term: LabellingTerm): readonly (Bytes | number | null)[] {
         // Use semantic fields in registry order even when callers construct objects in a different order.
         let fields: readonly (Bytes | number | null)[];
         switch (term.kind) {
@@ -336,6 +331,21 @@ export class LabellingTerms {
             default:
                 throw new LabellingRefused("input", "slot");
         }
+        return fields;
+    }
+
+    /** The shared ID of a term that this table already holds, or `undefined`. */
+    find(term: LabellingTerm): number | undefined {
+        return this.#ids.get(JSON.stringify(LabellingTerms.#fields(term)));
+    }
+
+    /**
+     * Returns the shared ID of a valid term.
+     *
+     * @throws LabellingRefused with `input` when a triple names an unknown term.
+     */
+    add(term: LabellingTerm): number {
+        const fields = LabellingTerms.#fields(term);
         const size = this.#size(term);
         const key = JSON.stringify(fields);
         const found = this.#ids.get(key);

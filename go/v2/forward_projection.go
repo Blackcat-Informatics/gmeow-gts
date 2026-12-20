@@ -54,6 +54,8 @@ func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, func()) {
 		seg.decisions.keys = &saved
 	}
 	view.previous = cloneOption(r.previous)
+	view.parity = r.parity.clone()
+	view.stream = r.stream.clone()
 	view.beforePrevious = cloneOption(r.beforePrevious)
 
 	content := &seg.decisions.content

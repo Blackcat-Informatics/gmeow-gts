@@ -15,6 +15,7 @@ from .segment_result import (
 from .typed_file import (
     CompleteVisibility,
     FileResult,
+    FirstGenerationResult,
     IncompleteVisibility,
     SegmentRecord,
 )
@@ -220,12 +221,13 @@ def _visible(
     ]
 
 
-def encode_file(file: FileResult) -> list[object]:
-    """Return the second-generation `file_result` (tag `2`) as its P7 record.
+def encode_file(file: FileResult | FirstGenerationResult) -> list[object]:
+    """Return the `file_result` as its P7 record: tag `1` or tag `2`.
 
     The result is deterministic CBOR when given to `cbor2.dumps(..., canonical=True)`.
-    The first-generation tag is not encoded here: the typed reader does not produce it.
     """
+    if isinstance(file, FirstGenerationResult):
+        return [1, file.result]
     return [
         2,
         [_segment(segment) for segment in file.segments],

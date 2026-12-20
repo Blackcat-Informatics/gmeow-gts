@@ -4,7 +4,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use super::{
-    terms::{resolve, Dictionary},
+    terms::{Dictionary, Named},
     Binding, FoldRow, Projector, Term, RDF_REIFIES,
 };
 use crate::v2::{Decoder, HeaderError, MalformedReason};
@@ -13,6 +13,14 @@ const QUADS: u64 = 2;
 const REIFIER_BINDINGS: u64 = 3;
 const ANNOTATIONS: u64 = 4;
 const EMPTY_GRAPHS: u64 = 5;
+
+/// The check that the payload of a row frame is one item and no byte follows it (P3 1.4, step 2),
+/// which is judged before any column of the item.
+pub(in crate::v2) fn one_item(payload: &[u8]) -> Result<(), HeaderError> {
+    let mut cursor = Decoder::new(payload, 0);
+    cursor.closed_item()?;
+    cursor.end()
+}
 
 pub(in crate::v2) fn run_values<'a, T: Copy + Eq>(
     cursor: &mut Decoder<'a>,
@@ -57,12 +65,17 @@ impl Projector {
             fields.record(1)?;
             let count = fields.positive()?;
             fields.end()?;
-            self.projection.fold_counts.rows += count;
+            one_item(bytes)?;
             cursor.record(1)?;
             let graphs = delta_column(&mut cursor, count)?;
             cursor.end()?;
+            self.projection.fold_counts.rows += count;
             for graph in graphs {
-                let graph = self.node(dictionary, graph, &cursor)?;
+                let Some(placed) = self.place(dictionary, &[(graph, Position::Node)], &cursor)?
+                else {
+                    continue;
+                };
+                let graph = placed[0];
                 self.projection.empty_graphs.insert(graph);
                 self.projection
                     .fold_rows
@@ -75,7 +88,7 @@ impl Projector {
         fields.code(2)?;
         let count = fields.positive()?;
         fields.end()?;
-        self.projection.fold_counts.rows += count;
+        one_item(bytes)?;
         let arity = match kind {
             QUADS => 4,
             ANNOTATIONS => 5,
@@ -94,11 +107,19 @@ impl Projector {
                     .zip(expand_runs(&predicates))
                     .zip(objects)
                     .zip(subjects);
+                self.projection.fold_counts.rows += count;
                 for (((graph, predicate), object), subject) in rows {
-                    let graph = self.resolve_graph(dictionary, graph, &cursor)?;
-                    let subject = self.node(dictionary, subject, &cursor)?;
-                    let predicate = self.iri(dictionary, predicate, &cursor)?;
-                    let object = resolve(dictionary, object, &cursor)?;
+                    let mut slots = vec![
+                        (subject, Position::Node),
+                        (predicate, Position::Iri),
+                        (object, Position::Any),
+                    ];
+                    slots.extend(graph.map(|graph| (graph, Position::Node)));
+                    let Some(placed) = self.place(dictionary, &slots, &cursor)? else {
+                        continue;
+                    };
+                    let (subject, predicate, object, graph) =
+                        (placed[0], placed[1], placed[2], placed.get(3).copied());
                     self.projection
                         .quads
                         .insert((subject, predicate, object, graph));
@@ -217,16 +238,24 @@ impl Projector {
                 return Err(cursor.error(MalformedReason::UnorderedOrRepeated));
             }
         }
+        self.projection.fold_counts.rows += count;
         for ((((graph, reifier), predicate), object), count) in expand_runs(graphs)
             .zip(reifiers)
             .zip(predicates)
             .zip(objects)
             .zip(counts)
         {
-            let graph = self.resolve_graph(dictionary, graph, cursor)?;
-            let subject = self.node(dictionary, reifier, cursor)?;
-            let predicate = self.iri(dictionary, predicate, cursor)?;
-            let object = resolve(dictionary, object, cursor)?;
+            let mut slots = vec![
+                (reifier, Position::Node),
+                (predicate, Position::Iri),
+                (object, Position::Any),
+            ];
+            slots.extend(graph.map(|graph| (graph, Position::Node)));
+            let Some(placed) = self.place(dictionary, &slots, cursor)? else {
+                continue;
+            };
+            let (subject, predicate, object, graph) =
+                (placed[0], placed[1], placed[2], placed.get(3).copied());
             self.projection
                 .quads
                 .insert((subject, predicate, object, graph));
@@ -253,12 +282,14 @@ impl Projector {
         let triples = delta_column(cursor, count)?;
         cursor.end()?;
         let predicate = self.intern(Term::Iri(Arc::from(RDF_REIFIES)));
+        self.projection.fold_counts.rows += count;
         for ((graph, reifier), triple) in expand_runs(graphs).zip(reifiers).zip(triples) {
-            let graph = self.resolve_graph(dictionary, graph, cursor)?;
-            let subject = self.node(dictionary, reifier, cursor)?;
-            let object = self.position(dictionary, triple, cursor, |term| {
-                matches!(term, Term::Triple(_))
-            })?;
+            let mut slots = vec![(reifier, Position::Node), (triple, Position::Triple)];
+            slots.extend(graph.map(|graph| (graph, Position::Node)));
+            let Some(placed) = self.place(dictionary, &slots, cursor)? else {
+                continue;
+            };
+            let (subject, object, graph) = (placed[0], placed[1], placed.get(2).copied());
             self.projection
                 .quads
                 .insert((subject, predicate, object, graph));
@@ -271,14 +302,66 @@ impl Projector {
         Ok(())
     }
 
-    fn resolve_graph(
+    /// The term of the projection that each of `slots` names, or none when the rules of P3 4.2
+    /// leave the row out of the fold: a row that names an id that is not defined is dropped, a row
+    /// that names an unreadable term is held, and a row that breaks a position rule is dropped. A
+    /// projection that is not lenient refuses the frame instead.
+    fn place(
         &self,
         dictionary: &Dictionary,
-        graph: Option<u64>,
+        slots: &[(u64, Position)],
         cursor: &Decoder<'_>,
-    ) -> Result<Option<usize>, HeaderError> {
-        graph
-            .map(|id| self.node(dictionary, id, cursor))
-            .transpose()
+    ) -> Result<Option<Vec<usize>>, HeaderError> {
+        let mut indexes = Vec::with_capacity(slots.len());
+        let mut refusal = None;
+        for &(id, _) in slots {
+            match dictionary.named(id) {
+                Named::Term(index) => indexes.push(index),
+                Named::Undefined | Named::Unreadable => {
+                    refusal = Some(MalformedReason::OutOfRange);
+                    break;
+                }
+            }
+        }
+        if refusal.is_none()
+            && slots
+                .iter()
+                .zip(&indexes)
+                .any(|(&(_, position), &index)| !position.admits(&self.projection.terms[index]))
+        {
+            refusal = Some(MalformedReason::ForbiddenCombination);
+        }
+        let Some(refusal) = refusal else {
+            return Ok(Some(indexes));
+        };
+        if self.lenient {
+            Ok(None)
+        } else {
+            Err(cursor.error(refusal))
+        }
+    }
+}
+
+/// What a field of a row may name (P3 1.2).
+#[derive(Clone, Copy)]
+enum Position {
+    /// An `iri` or a `blank`.
+    Node,
+    /// An `iri`.
+    Iri,
+    /// A `triple`.
+    Triple,
+    /// Any term.
+    Any,
+}
+
+impl Position {
+    fn admits(self, term: &Term) -> bool {
+        match self {
+            Self::Node => matches!(term, Term::Iri(_) | Term::Blank { .. }),
+            Self::Iri => matches!(term, Term::Iri(_)),
+            Self::Triple => matches!(term, Term::Triple(_)),
+            Self::Any => true,
+        }
     }
 }

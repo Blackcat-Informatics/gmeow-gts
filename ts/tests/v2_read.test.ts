@@ -74,6 +74,7 @@ const FILES = [
     "read__budget__one-quad.json",
     "read__budget__sealed-example.json",
     "read__budget__guaranteed-quads.json",
+    "read__content-order-segments.json",
 ];
 
 const PREFIX = "P7 read_result not implemented:";
@@ -174,19 +175,36 @@ for (const file of FILES) {
     }
 }
 
-test("a file of two segments is refused by name, never given a result", () => {
-    const [{ c }] = casesOf("canonical-no-resync.json");
-    assert.throws(
-        () => readWhole(readOf(c)),
-        (error: unknown) => {
-            assert.ok(error instanceof RangeError);
-            assert.ok(
-                error.message.startsWith(`${PREFIX} a file of 2 segments`),
-            );
-            return true;
-        },
+for (const file of [
+    "terms-canonical-across-frames.json",
+    "terms-canonical-order-ties.json",
+    "terms-canonical-skipped-term.json",
+    "terms-canonical-literal-value-order.json",
+    "labelling-size-values.json",
+    "annotations-triple-components-written-alike.json",
+    "suppress-not-folded.json",
+    "rows-order-canonical-across-frames.json",
+]) {
+    const entry = JSON.parse(
+        readFileSync(new URL(`../P3/${file}`, P7), "utf8"),
     );
-});
+    for (const c of entry.cases as Case[]) {
+        test(`${entry.name} ${c.label} forms the recorded result for canonical terms, typed values, triple terms and unfolded suppress frames and canonical rows, and blob frames (P3 2.9, 1.5, 3.3, 3.4, 5.1; P4 3 to 6)`, () => {
+            const outcome = readWhole(
+                readOf({
+                    ...c,
+                    input_file: `${file.startsWith("../") ? file.slice(0, file.lastIndexOf("/")) : "../P3"}/${c.input_file}`,
+                }),
+            );
+            assert.equal(outcome.tag, "read_result");
+            if (outcome.tag !== "read_result") return;
+            assert.deepEqual(
+                encodeReadResult(outcome.result),
+                hex(c.read_result as string),
+            );
+        });
+    }
+}
 
 test("an access other than whole is refused by name", () => {
     const [{ c }] = casesOf("read__budget__signature.json");
@@ -290,9 +308,11 @@ test("the weight of a blob declaration is the length of its record line payload 
             "x".repeat(300),
         ]) {
             const entry = {
+                algorithm: 1n,
                 digest: new Uint8Array(32).fill(7),
                 length,
-                mediaType,
+                mediaTypes: mediaType === undefined ? [] : [mediaType],
+                state: "complete" as const,
             };
             assert.equal(
                 recordWeight(entry),
@@ -300,5 +320,132 @@ test("the weight of a blob declaration is the length of its record line payload 
                 `${length} ${mediaType?.length}`,
             );
         }
+    }
+});
+
+test("a first_and_second reader returns the first-generation reader's result for a first-generation file (P9-3)", () => {
+    const entry = JSON.parse(
+        readFileSync(
+            new URL("../P9/reader__first-and-second.json", P7),
+            "utf8",
+        ),
+    );
+    const c = entry.cases[0] as Case;
+    const read = {
+        ...readOf({ ...c, input_file: "../P9/reader__first-and-second.bin" }),
+    };
+    const outcome = readWhole(read);
+    assert.equal(outcome.tag, "read_result");
+    if (outcome.tag !== "read_result") return;
+    assert.equal(outcome.result.file.tag, "first_generation");
+    assert.equal(outcome.result.readers, "first_and_second");
+});
+
+test("a reader of registry 2 reports a keys frame of a registry 1 segment as malformed and its link broken (P1 3.1)", () => {
+    const entry = JSON.parse(
+        readFileSync(
+            new URL("../P2/registry__version__forbidden.json", P7),
+            "utf8",
+        ),
+    );
+    const c = entry.cases[0] as Case;
+    const outcome = readWhole({
+        ...readOf({
+            ...c,
+            input_file: "../P2/registry__version__forbidden.bin",
+        }),
+        registryVersion: 2n,
+    });
+    assert.equal(outcome.tag, "read_result");
+    if (outcome.tag !== "read_result") return;
+    assert.deepEqual(
+        encodeReadResult(outcome.result),
+        hex(c.read_result as string),
+    );
+});
+
+for (const label of ["quads", "reifier_bindings", "annotations"]) {
+    const entry = JSON.parse(
+        readFileSync(
+            new URL("../P3/rows-order-canonical-violated.json", P7),
+            "utf8",
+        ),
+    );
+    const c = (entry.cases as Case[]).find(
+        (one) => one.label === label,
+    ) as Case;
+    test(`${entry.name} ${label} reports declared_order_violated and folds the frame (P3-28)`, () => {
+        const outcome = readWhole(
+            readOf({ ...c, input_file: `../P3/${c.input_file}` }),
+        );
+        assert.equal(outcome.tag, "read_result");
+        if (outcome.tag !== "read_result") return;
+        assert.deepEqual(
+            encodeReadResult(outcome.result),
+            hex(c.read_result as string),
+        );
+    });
+}
+
+/** The first case of a recorded entry of another directory of the corpus. */
+function recorded(directory: string, file: string): Case {
+    const entry = JSON.parse(
+        readFileSync(new URL(`../${directory}/${file}`, P7), "utf8"),
+    );
+    const c = (entry.cases as Case[])[0];
+    return { ...c, input_file: `../${directory}/${c.input_file}` };
+}
+
+test("a reader without the reference encoder verifies the structure and labelling of a canonical segment and reports no encoder (P7 4.4, 4.6)", () => {
+    const c = recorded("P7", "canonical__check__no-encoder.json");
+    const outcome = readWhole(readOf(c));
+    assert.equal(outcome.tag, "read_result");
+    if (
+        outcome.tag !== "read_result" ||
+        outcome.result.file.tag !== "second_generation"
+    )
+        return;
+    const expected = decodeReadResult(hex(c.read_result as string));
+    assert.equal(expected.file.tag, "second_generation");
+    if (expected.file.tag !== "second_generation") return;
+    assert.deepEqual(
+        outcome.result.file.segments[0].canonical,
+        expected.file.segments[0].canonical,
+    );
+});
+
+test("a canonical segment whose items differ from the construction fails the structure level and keeps the labelling level (P7 4.6)", () => {
+    const c = recorded("PF-dist", "dist-refuted.json");
+    const outcome = readWhole(readOf(c));
+    assert.equal(outcome.tag, "read_result");
+    if (
+        outcome.tag !== "read_result" ||
+        outcome.result.file.tag !== "second_generation"
+    )
+        return;
+    const canonical = outcome.result.file.segments[0].canonical;
+    assert.deepEqual(canonical.structure, { state: "failed" });
+    assert.deepEqual(canonical.labelling, { state: "verified" });
+    assert.deepEqual(canonical.storage, {
+        state: "unchecked",
+        reason: "encoder_not_held",
+    });
+    assert.deepEqual(canonical.firstDifference, {
+        check: "frame_sequence",
+        itemPosition: 4n,
+    });
+});
+
+test("a read that claims the reference encoder without holding it is refused (P7 4.4)", () => {
+    const c = recorded("P7", "canonical__check__no-encoder.json");
+    const saved = process.env.GTS_ZSTD_REFERENCE;
+    delete process.env.GTS_ZSTD_REFERENCE;
+    try {
+        assert.throws(
+            () => readWhole({ ...readOf(c), holdsReferenceEncoder: true }),
+            /holdsReferenceEncoder requires the reference encoder/,
+        );
+    } finally {
+        if (saved !== undefined) process.env.GTS_ZSTD_REFERENCE = saved;
     }
 });

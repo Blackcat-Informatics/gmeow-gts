@@ -16,11 +16,8 @@
 
 #![cfg(unix)]
 
-#[expect(
-    dead_code,
-    reason = "the helpers are shared by several vector tests and this one uses a subset"
-)]
-mod common;
+#[path = "common/hex_text.rs"]
+mod hex_text;
 
 #[path = "v2_state_handoff/release.rs"]
 mod release;
@@ -88,7 +85,7 @@ fn unhex<const N: usize>(text: &str) -> [u8; N] {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    common::hex(bytes)
+    hex_text::hex(bytes)
 }
 
 fn sha256(bytes: &[u8]) -> String {

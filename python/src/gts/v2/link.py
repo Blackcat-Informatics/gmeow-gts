@@ -64,13 +64,13 @@ def inspect_link_item(
 
 
 def _inspect_frame_link(
-    data: bytes, offset: int, starts: tuple[int, ...]
+    data: bytes, offset: int, starts: tuple[int, ...], known: int | None = None
 ) -> FrameLinkFields:
     # Elements one through six are exactly the identity field run.
     identity_start, identity_end = starts[0], starts[6]
     decoder = _Decoder(data, identity_start, FrameError)
     try:
-        _identity(decoder, newer=None)
+        _identity(decoder, newer=None, known=known)
     except FrameError:
         # With value checks deferred, this is a type, length or encoding error.
         identity = None

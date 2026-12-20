@@ -103,6 +103,12 @@ GtsV2ParityChecks >> check: event predecessor: predecessor [
 
 { #category : #private }
 GtsV2ParityChecks >> contentOf: frame [
+	^ self class parityContentOf: frame
+]
+
+{ #category : #accessing }
+GtsV2ParityChecks class >> parityContentOf: frame [
+	"The content of a parity frame as { geometry. first. end. anchor. table digest }, or nil when it is not a record of three uint and two digests."
 	[
 		| fields |
 		fields := frame content fields: 5.
@@ -112,8 +118,13 @@ GtsV2ParityChecks >> contentOf: frame [
 ]
 
 { #category : #private }
-GtsV2ParityChecks >> readDigest: field [
+GtsV2ParityChecks class >> readDigest: field [
 	^ field bytesStartingAt: (field byteBodyOfSize: 32)
+]
+
+{ #category : #private }
+GtsV2ParityChecks >> readDigest: field [
+	^ self class readDigest: field
 ]
 
 { #category : #validation }

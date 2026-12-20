@@ -59,6 +59,11 @@ export class ItemWalk {
         private readonly depthLimit?: number,
     ) {}
 
+    /** The number of items taken so far, which count against the limit. */
+    get taken(): number {
+        return this.count;
+    }
+
     /** The boundary of the next item that ends by `end`, or `undefined` when there is none. */
     private delimitTo(end: number): Boundary | undefined {
         const offset = this.offset;

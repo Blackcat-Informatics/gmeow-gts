@@ -143,10 +143,27 @@ def _read_signatures(
     if end - start > stored_limit:
         return ()
     # P6 judges signatures on ordinary frames even if another field is invalid.
+    return _decode_signatures(data, start, newer) or ()
+
+
+def _decode_signatures(
+    data: bytes, start: int, newer: bool
+) -> tuple[Signature, ...] | None:
+    """Return the signatures field at `start`, or None when it is malformed."""
     try:
         return _signatures(_Decoder(data, start, FrameError), newer=newer)
     except FrameError:
-        return ()
+        return None
+
+
+def _signatures_malformed(
+    data: bytes, offset: int, frame: WireFrame, newer: bool
+) -> bool:
+    """Whether the signatures field of an ordinary frame is malformed (P6)."""
+    if isinstance(frame.envelope, Frame):
+        return False
+    start = _frame_field_offsets(data, offset)[-2]
+    return _decode_signatures(data, start, newer) is None
 
 
 def _segment_registry(segment: WireSegment, reader_registry: int) -> int:
@@ -323,6 +340,8 @@ class WireRead:
     initial_scan: tuple[_Boundary, ...] = ()
     recovery_prefixes: tuple[RecoveryPrefix, ...] = ()
     end_declared: bool = True
+    # The items the read delimited and counted against `items_per_read`.
+    items: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -981,7 +1000,7 @@ def _read_frame(
     known: int,
 ) -> tuple[WireFrame, FrameLink]:
     starts = _frame_field_offsets(data, offset)
-    fields = _inspect_frame_link(data, offset, starts)
+    fields = _inspect_frame_link(data, offset, starts, known)
     link = without_witness = check_frame_link(fields, predecessor)
     if (
         link.state == "broken"
@@ -996,7 +1015,10 @@ def _read_frame(
             and data.startswith(b"\x8b\x02", following.offset)
         ):
             witness = _inspect_frame_link(
-                data, following.offset, _frame_field_offsets(data, following.offset)
+                data,
+                following.offset,
+                _frame_field_offsets(data, following.offset),
+                known,
             )
             link = check_frame_link(fields, predecessor, witness)
 
@@ -1181,6 +1203,7 @@ def _read_segments(
             item_limit_reached=walk.item_limit_reached,
             initial_scan=walk.held_boundaries(),
             recovery_prefixes=tuple(walk.recovery_prefixes),
+            items=walk._count,
         )
 
     segments: list[WireSegment] = []
@@ -1434,4 +1457,5 @@ def _read_segments(
         undecided_run_from=walk.undecided_run_from,
         recovery_prefixes=tuple(walk.recovery_prefixes),
         end_declared=walk._end_declared,
+        items=walk._count,
     )

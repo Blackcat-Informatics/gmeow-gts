@@ -22,8 +22,12 @@ native cryptography.
 Build the local runtime image:
 
 ```bash
-docker build -t gmeow-gts-smalltalk smalltalk
+eval "$(scripts/zstd-reference.sh | sed 's/^/export /')"
+docker build --build-context "zstdref=${GTS_ZSTD_PREFIX}" -t gmeow-gts-smalltalk smalltalk
 ```
+
+`scripts/zstd-reference.sh` builds libzstd 1.5.7 from its release archive, checked against a pinned
+digest. The image installs that build, the reference encoder of the storage profile.
 
 Run the SUnit conformance and unit tests:
 

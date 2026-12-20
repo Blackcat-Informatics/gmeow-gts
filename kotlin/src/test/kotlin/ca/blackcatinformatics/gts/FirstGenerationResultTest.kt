@@ -11,9 +11,11 @@ import java.nio.ByteBuffer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.Tag
 
 class FirstGenerationResultTest {
     @Test
+    @Tag("heavy")
     fun malformedHeaderAndMetadataKeepTheKotlinSpellingAcrossWideBinaryAndTextFields() {
         val count = 8192
         val block = 1 shl 18
@@ -66,6 +68,7 @@ class FirstGenerationResultTest {
     }
 
     @Test
+    @Tag("heavy")
     fun damagedIdentitiesRetainTheirBytesInLinksLayoutAndTheWholeResult() {
         val unit = ByteArray(1 shl 18) { it.toByte() }
         val repeats = 8192
@@ -130,6 +133,7 @@ class FirstGenerationResultTest {
     }
 
     @Test
+    @Tag("heavy")
     fun unrecognizedFrameAndCodecNamesRetainWideDiagnostics() {
         val unit = ByteArray(1 shl 18) { 'x'.code.toByte() }
         val spelling = decodeText(WireBytes.of(List(8192) { unit }))
@@ -155,6 +159,7 @@ class FirstGenerationResultTest {
     }
 
     @Test
+    @Tag("heavy")
     fun firstGenerationReportKeepsWideTermsReasonsAndSnapshotFieldsAcrossSegments() {
         val unit = ByteArray(1 shl 18) { 'a'.code.toByte() }
         val lexical = WireBytes.of(List(8192) { unit } + listOf("😺".encodeToByteArray()))

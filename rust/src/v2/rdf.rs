@@ -5,33 +5,45 @@
 
 mod nquads;
 mod rebuild;
+mod records;
 mod rows;
 mod terms;
 mod values;
 
-pub(super) use rows::{delta_column, expand_runs, run_values};
-pub(super) use terms::{decode_terms, LiteralShape, TermsFault, WireTerm};
+pub(crate) use rebuild::valid_utf8;
+pub(crate) use records::RecordFindings;
+pub(super) use rows::{delta_column, expand_runs, one_item, run_values};
+pub(super) use terms::{
+    decode_terms, reserved_ids, Gaps, LiteralShape, Located, TermsFault, WireTerm,
+};
+pub(crate) use values::value_kind;
+pub(super) use values::ValueKey;
 
 pub use nquads::NQuadsExportError;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     error::Error,
     fmt,
     sync::Arc,
 };
 
 use super::{
-    attachments::{BLOB, CHUNK, PACK, RECIPE, VALUE},
-    frame::{FrameError, COMMIT, INDEX, PARITY, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
+    attachments::{decode_external, CHUNK, EXTERNAL, PACK, RECIPE},
+    frame::{
+        unknown_ancillary, Frame, FrameError, COMMIT, INDEX, PARITY, STRUCTURAL_INDEX,
+        STRUCTURAL_REGISTRY_VERSION,
+    },
     reader::{
         Dispatch, ItemKind, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
-        ReadStop, WireRead, WireSegment,
+        ReadStop, WireFrame, WireRead, WireSegment,
     },
     sealing::{SealedOutcome, KEYS, SEALED},
-    HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION,
+    sparse::Referent,
+    wire, HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION,
 };
 use crate::model::{Quad, Triple3};
+use ciborium::value::Value;
 
 const RDF_REIFIES: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies";
 
@@ -89,6 +101,32 @@ pub struct RdfProjection {
     fold_counts: FoldCounts,
     value_terms: BTreeSet<usize>,
     bindings: Vec<Binding>,
+    blobs: BTreeMap<BlobName, DeclaredBlob>,
+    records: records::RecordFolds,
+}
+
+/// The name of a blob, the `qualified_name` `[algorithm, digest]` of P4 1.
+pub(crate) type BlobName = (u64, [u8; 32]);
+
+/// An entry of the blob set of a fold (P4 5) as its folded declarations declare it.
+#[derive(Debug)]
+pub(crate) struct DeclaredBlob {
+    /// Some declaration of the name carries or lists its bytes: a `blob` or `recipe` frame or
+    /// member (P4-28). The presence is `external` otherwise.
+    pub(crate) present: bool,
+    /// The smallest length that a declaration of the name states.
+    pub(crate) length: u64,
+    /// The segment ordinal and frame position of each declaration, with the length it states.
+    declarations: Vec<((usize, usize), u64)>,
+    /// The encodings of the distinct media types of the declarations, in ascending byte order.
+    pub(crate) media_types: BTreeSet<Vec<u8>>,
+}
+
+impl DeclaredBlob {
+    /// The segment ordinal and frame position of each declaration of the name.
+    pub(crate) fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.declarations.iter().map(|&(place, _)| place)
+    }
 }
 
 /// A binding of a term to a referent, as a `bindings` frame states it (P3 section 7).
@@ -129,6 +167,70 @@ pub(crate) enum FoldRow {
     EmptyGraph { graph: usize },
 }
 
+/// An RDF line of a fold (P3 1.3) over the term indices of its projection, an annotation without
+/// its multiplicity.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Line {
+    /// A `quad` line.
+    Quad {
+        subject: usize,
+        predicate: usize,
+        object: usize,
+        graph: Option<usize>,
+    },
+    /// A `reifier_binding` line.
+    ReifierBinding {
+        reifier: usize,
+        triple: usize,
+        graph: Option<usize>,
+    },
+    /// An `annotation` line.
+    Annotation {
+        reifier: usize,
+        predicate: usize,
+        object: usize,
+        graph: Option<usize>,
+    },
+    /// An `empty_graph` line.
+    EmptyGraph { graph: usize },
+}
+
+impl Line {
+    /// The name that the graph slot of the line carries, `None` for the default graph.
+    pub(crate) fn graph(self) -> Option<usize> {
+        match self {
+            Self::Quad { graph, .. }
+            | Self::ReifierBinding { graph, .. }
+            | Self::Annotation { graph, .. } => graph,
+            Self::EmptyGraph { graph } => Some(graph),
+        }
+    }
+
+    /// The terms of the slots of the line, the graph slot last.
+    pub(crate) fn slots(self) -> [Option<usize>; 4] {
+        match self {
+            Self::Quad {
+                subject,
+                predicate,
+                object,
+                graph,
+            } => [Some(subject), Some(predicate), Some(object), graph],
+            Self::ReifierBinding {
+                reifier,
+                triple,
+                graph,
+            } => [Some(reifier), Some(triple), None, graph],
+            Self::Annotation {
+                reifier,
+                predicate,
+                object,
+                graph,
+            } => [Some(reifier), Some(predicate), Some(object), graph],
+            Self::EmptyGraph { graph } => [None, None, None, Some(graph)],
+        }
+    }
+}
+
 /// The counts that the size rule of a labelled set charges for the folded frames (P3, the folded
 /// size).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -139,6 +241,11 @@ pub(crate) struct FoldCounts {
     pub(crate) value_terms: u64,
     /// The triple terms whose object is itself a triple term of the same segment.
     pub(crate) nested_objects: u64,
+    /// The folded declarations of a blob: `blob`, `recipe` and `external` frames and each `blob`
+    /// or `recipe` member of a folded pack (P3, the size of the labelled set).
+    pub(crate) blob_declarations: u64,
+    /// The entries of the folded record frames, and the nested candidates of their leaves.
+    pub(crate) record_entries: u64,
 }
 
 impl RdfProjection {
@@ -165,9 +272,190 @@ impl RdfProjection {
         &self.fold_rows
     }
 
+    /// The literal terms of the projection that typed values and value references resolve to.
+    pub(crate) fn value_terms(&self) -> &BTreeSet<usize> {
+        &self.value_terms
+    }
+
     /// The counts of the folded frames that the size rule charges.
     pub(crate) fn fold_counts(&self) -> FoldCounts {
         self.fold_counts
+    }
+
+    /// The blob set of the fold (P4 5), ordered by the bytes of the encoded name.
+    pub(crate) fn blobs(&self) -> &BTreeMap<BlobName, DeclaredBlob> {
+        &self.blobs
+    }
+
+    /// The record line of each binding and of each entry of the suppression record (P3 6.2, 7.1
+    /// and 9.3): its payload and its terms.
+    pub(crate) fn record_lines(&self) -> &[(Vec<u8>, Vec<usize>)] {
+        &self.records.lines
+    }
+
+    /// The findings of this fold about the entries of its record frames (P3-40, P3-41, P3-47 and
+    /// P3-48).
+    pub(crate) fn record_findings(&self) -> &RecordFindings {
+        &self.records.findings
+    }
+
+    /// The `quad` rows of the fold that belong to its visible dataset (P3 9.4): those that no
+    /// `term`, `quad` or `graph` entry of the suppression record hides (P3 9.2), each once, in
+    /// ascending order of their fields.
+    pub(crate) fn visible_quads(&self) -> BTreeSet<(usize, usize, usize, Option<usize>)> {
+        self.visible_lines()
+            .into_iter()
+            .filter_map(|line| match line {
+                Line::Quad {
+                    subject,
+                    predicate,
+                    object,
+                    graph,
+                } => Some((subject, predicate, object, graph)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every RDF line of the fold, hidden or visible (P3 5.1): its `quad`, `reifier_binding` and
+    /// `annotation` lines, without the multiplicity of an annotation, and its `empty_graph` lines.
+    pub(crate) fn lines(&self) -> BTreeSet<Line> {
+        let rows = self.fold_rows.iter().filter_map(|row| match *row {
+            FoldRow::Quad {
+                subject,
+                predicate,
+                object,
+                graph,
+            } => Some(Line::Quad {
+                subject,
+                predicate,
+                object,
+                graph,
+            }),
+            FoldRow::ReifierBinding {
+                reifier,
+                triple,
+                graph,
+            } => Some(Line::ReifierBinding {
+                reifier,
+                triple,
+                graph,
+            }),
+            FoldRow::Annotation {
+                reifier,
+                predicate,
+                object,
+                graph,
+                ..
+            } => Some(Line::Annotation {
+                reifier,
+                predicate,
+                object,
+                graph,
+            }),
+            FoldRow::EmptyGraph { .. } => None,
+        });
+        rows.chain(
+            self.empty_graphs
+                .iter()
+                .map(|&graph| Line::EmptyGraph { graph }),
+        )
+        .collect()
+    }
+
+    /// The RDF lines of the visible dataset (P3 9.4): the lines of the fold that no entry of the
+    /// suppression record hides by the rule of P3 9.2.
+    pub(crate) fn visible_lines(&self) -> BTreeSet<Line> {
+        let hiding = &self.records.hiding;
+        let mut lines = self.lines();
+        lines.retain(|line| {
+            let hidden = match *line {
+                Line::Quad {
+                    subject,
+                    predicate,
+                    object,
+                    graph,
+                } => hiding.quads.contains(&(subject, predicate, object, graph)),
+                Line::ReifierBinding {
+                    reifier,
+                    triple,
+                    graph,
+                } => {
+                    hiding.reifiers.contains(&reifier)
+                        || hiding.reifier_bindings.contains(&(reifier, triple, graph))
+                }
+                Line::Annotation {
+                    reifier,
+                    predicate,
+                    object,
+                    graph,
+                } => {
+                    hiding.reifiers.contains(&reifier)
+                        || hiding
+                            .annotations
+                            .contains(&(reifier, predicate, object, graph))
+                }
+                Line::EmptyGraph { graph } => hiding.terms.contains(&graph),
+            };
+            !hidden
+                && !line
+                    .graph()
+                    .is_some_and(|graph| hiding.graphs.contains(&graph))
+                && !line
+                    .slots()
+                    .into_iter()
+                    .flatten()
+                    .any(|slot| self.occurs(slot, &hiding.terms))
+        });
+        lines
+    }
+
+    /// The bindings of the fold by value whose term is a term of the projection, hidden or visible
+    /// (P3 7.1), each with its referent.
+    pub(in crate::v2) fn bindings(&self) -> &[(usize, Referent)] {
+        &self.records.bindings
+    }
+
+    /// The bindings of the visible dataset whose term is a term of the projection (P3 9.4): each
+    /// binding of the fold by value that no `term` or `binding` entry of the suppression record
+    /// hides (P3 9.2), with its referent.
+    pub(in crate::v2) fn visible_referents(&self) -> Vec<(usize, Referent)> {
+        let hiding = &self.records.hiding;
+        self.records
+            .bindings
+            .iter()
+            .filter(|&&(term, referent)| {
+                !hiding.bindings.contains(&(term, referent)) && !self.occurs(term, &hiding.terms)
+            })
+            .copied()
+            .collect()
+    }
+
+    /// The bindings of the visible dataset whose term is a term of the projection (P3 9.4), as
+    /// its term and the name of its referent when that is a blob.
+    pub(crate) fn visible_bindings(&self) -> Vec<(usize, Option<BlobName>)> {
+        self.visible_referents()
+            .into_iter()
+            .map(|(term, referent)| match referent {
+                Referent::Blob(algorithm, digest) => (term, Some((algorithm, digest))),
+                Referent::Frame(_) | Referent::State(_) => (term, None),
+            })
+            .collect()
+    }
+
+    /// Whether some term of `terms` is the term `slot` or a component of it at any depth (P3 9.2,
+    /// a term OCCURS in a line).
+    fn occurs(&self, slot: usize, terms: &BTreeSet<usize>) -> bool {
+        let mut pending = vec![slot];
+        while let Some(term) = pending.pop() {
+            if terms.contains(&term) {
+                return true;
+            }
+            if let Some(Term::Triple((subject, predicate, object))) = self.terms.get(term) {
+                pending.extend([*subject, *predicate, *object]);
+            }
+        }
+        false
     }
 }
 
@@ -290,6 +578,9 @@ struct Projector {
     projection: RdfProjection,
     interned: HashMap<Term, usize>,
     formed_bytes: u64,
+    /// Whether a term, a row or a frame that the rules of P3 leave out is left out of the fold
+    /// (P3 2.8, 4.2) instead of refusing the projection.
+    lenient: bool,
 }
 
 impl Projector {
@@ -301,10 +592,109 @@ impl Projector {
         })
     }
 
+    /// Take in an attachment frame `observed` of the segment at `segment`, whose type, content and
+    /// payload are those given, and each declaration of a blob that it makes in the blob set.
+    fn read_attachment<'a>(
+        &mut self,
+        rebuild: &mut rebuild::Rebuild<'a>,
+        (algorithm, segment): (u64, usize),
+        observed: &WireFrame<'_>,
+        (kind, content, payload): (u64, &[u8], &'a [u8]),
+    ) -> Result<(), FrameIssue> {
+        let at = (segment, observed.position);
+        if kind == EXTERNAL {
+            return self.read_external(at, content);
+        }
+        // A recipe or a pack whose payload fails its typed checks is malformed (P4-16, P4-21).
+        if let Some(error) = observed
+            .payload
+            .typed_failure
+            .filter(|_| observed.sealed.is_none() && matches!(kind, RECIPE | PACK))
+        {
+            return Err(FrameIssue::Content(error));
+        }
+        for record in rebuild.frame(kind, content, payload)? {
+            self.declare_blob(
+                (algorithm, record.reference.digest),
+                at,
+                (true, record.reference.length),
+                record.media_type.as_deref(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Take in the declaration of a folded `external` frame at `at` (P4-18). A name whose digest
+    /// is not of the length of `blake3_256` names an algorithm that this reader does not hold,
+    /// and its fold is not formed.
+    fn read_external(&mut self, at: (usize, usize), content: &[u8]) -> Result<(), FrameIssue> {
+        let external = decode_external(content)?;
+        let digest = <[u8; 32]>::try_from(external.digest.as_slice())
+            .map_err(|_error| FrameIssue::UnsupportedFrameType(EXTERNAL))?;
+        self.declare_blob(
+            (external.algorithm, digest),
+            at,
+            (false, external.length),
+            external.media_type.as_deref(),
+        );
+        Ok(())
+    }
+
+    /// Add one declaration of the frame at `at` to the blob set (P4-27 to P4-31): the name is
+    /// present when any declaration carries or lists its bytes, takes the smallest stated length
+    /// and every distinct stated media type.
+    fn declare_blob(
+        &mut self,
+        name: BlobName,
+        at: (usize, usize),
+        (present, length): (bool, u64),
+        media_type: Option<&str>,
+    ) {
+        self.projection.fold_counts.blob_declarations += 1;
+        let entry = self
+            .projection
+            .blobs
+            .entry(name)
+            .or_insert_with(|| DeclaredBlob {
+                present,
+                length,
+                media_types: BTreeSet::new(),
+                declarations: Vec::new(),
+            });
+        entry.present |= present;
+        entry.length = entry.length.min(length);
+        entry.declarations.push((at, length));
+        if let Some(media_type) = media_type {
+            entry
+                .media_types
+                .insert(wire::encode(&Value::Text(media_type.to_owned())));
+        }
+    }
+
+    /// Add the counts of the dictionary of a segment, and of the leaves of its records, to the
+    /// counts of the fold.
+    fn end_segment(&mut self, dictionary: &terms::Dictionary) {
+        let counts = &mut self.projection.fold_counts;
+        counts.value_terms += dictionary.value_terms();
+        counts.nested_objects += dictionary.nested_objects();
+        counts.record_entries += self.projection.records.end_segment(dictionary);
+    }
+
     fn finish(mut self) -> RdfProjection {
         for &(_, _, _, graph) in &self.projection.quads {
             if let Some(graph) = graph {
                 self.projection.empty_graphs.remove(&graph);
+            }
+        }
+        self.resolve_records();
+        // One `conflicting_declaration` for each declaration whose length is not the smallest of
+        // its name (P4-30).
+        let conflicts = &mut self.projection.records.findings.conflicts;
+        for blob in self.projection.blobs.values() {
+            for &(at, length) in &blob.declarations {
+                if length != blob.length {
+                    *conflicts.entry(at).or_default() += 1;
+                }
             }
         }
         self.projection
@@ -347,68 +737,260 @@ impl WireRead<'_> {
         if let Some(stop) = self.stop {
             return Err(ProjectionError::Framing(stop));
         }
-        project_segments(self.segments.iter().enumerate(), value_text_bytes)
+        project_segments(
+            self.segments.iter().enumerate(),
+            value_text_bytes,
+            false,
+            self.reader_registry,
+        )
     }
 }
 
 /// Project the given segments, each with its ordinal in the file, into one projection.
 ///
+/// Refuse a segment whose opener is not a readable header of a supported registry with an
+/// identifier, or that holds an item other than a header, a frame, a locator or offsets. A
+/// `lenient` fold supports every registry version from 1.
+fn check_segment_shape(
+    segment: usize,
+    wire: &WireSegment<'_>,
+    lenient: bool,
+) -> Result<u64, ProjectionError> {
+    let (identifier, registry_version, algorithm) = match wire.opener {
+        Opener::Header(Ok(opener)) => (
+            opener.identifier,
+            opener.header.registry_version,
+            opener.header.hash_algorithm,
+        ),
+        Opener::Resync(Ok(opener)) if lenient => (
+            opener.identifier,
+            opener.header.registry_version,
+            opener.header.hash_algorithm,
+        ),
+        _ => return Err(ProjectionError::Opener { segment }),
+    };
+    // The fold reads a segment of a registry version above the reader's and folds what it can
+    // (P7 3.6); the projection of a whole file reads registry versions 1 to 3 only.
+    let newest = if lenient {
+        u64::MAX
+    } else {
+        STRUCTURAL_REGISTRY_VERSION
+    };
+    if identifier.is_none() || !(REGISTRY_VERSION..=newest).contains(&registry_version) {
+        return Err(ProjectionError::Opener { segment });
+    }
+    // A lenient fold reads a segment that a resync item opens, and one whose dictionary an opaque
+    // item that is not a frame or a damaged region puts in doubt; `project_segments` applies the
+    // doubt (P1 2.2, P3 2.8, THE DICTIONARY IN DOUBT).
+    if let Some(item) = wire.items.iter().find(|item| match item.kind {
+        ItemKind::Header | ItemKind::Frame | ItemKind::Locator | ItemKind::Offsets => false,
+        ItemKind::Resync => !lenient,
+        kind if doubts(kind) => !lenient,
+        _ => true,
+    }) {
+        return Err(ProjectionError::Item {
+            segment,
+            offset: item.offset,
+            kind: item.kind,
+        });
+    }
+    Ok(algorithm)
+}
+
+/// An item that puts the dictionary of its segment in doubt: a damaged region, or an item of the
+/// class `opaque` that is not a frame (P1 2.2).
+pub(crate) fn doubts(kind: ItemKind) -> bool {
+    matches!(
+        kind,
+        ItemKind::DamagedRegion | ItemKind::Malformed(_) | ItemKind::Unknown(_)
+    )
+}
+
+/// The issue of a frame whose payload holds an item too deep at the offset `refused`: the grammar
+/// ran over the bytes before that item, and only a failure it decides strictly before the item
+/// stands (P1 6.3a).
+fn too_deep(read: Result<(), FrameIssue>, refused: usize) -> FrameIssue {
+    match read {
+        Err(FrameIssue::Content(error)) if error.offset < refused => FrameIssue::Content(error),
+        _ => FrameIssue::UncheckedPayload(PayloadRefusal::TOO_DEEP),
+    }
+}
+
+/// The position of the last valid commit of a segment, when its commits can be read.
+fn last_valid_commit(wire: &WireSegment<'_>) -> Option<usize> {
+    wire.commits
+        .as_ref()
+        .ok()
+        .and_then(|report| report.last_valid_position)
+}
+
+/// The type, content record and payload that the fold reads for a frame whose payload is `bytes`,
+/// or `None` for a frame that gives the fold nothing. An opened sealed frame is folded as the clear
+/// frame of its inner type (P8 6.7); a sealed frame that is not opened is opaque and the fold goes
+/// on (P8-38). A sealed member index gives the fold nothing (P8 6.7), and an inner frame that a
+/// rule of step 10 leaves unfolded is not folded.
+fn folded_view<'f>(
+    observed: &'f WireFrame<'_>,
+    frame: &'f Frame<'_>,
+    bytes: &'f [u8],
+) -> Option<(u64, &'f [u8], &'f [u8])> {
+    match &observed.sealed {
+        Some(SealedOutcome::Opened(inner)) => match inner.frame_type {
+            Some(kind) if inner.unfolded.is_none() => {
+                Some((kind, inner.content.as_slice(), inner.payload.as_slice()))
+            }
+            _ => None,
+        },
+        _ => Some((frame.frame_type, frame.content, bytes)),
+    }
+}
+
+/// The two rules of P3 2.8 that make the terms defined in a segment unreadable to its later
+/// frames. After an ordinary frame whose link is broken, the terms defined before it are
+/// unreadable to the frames after it, except to a frame below the last valid commit of the
+/// segment (THE DICTIONARY AFTER A BROKEN LINK, P3-117). From the first opaque item that is not a
+/// frame, or damaged region, to the next opener, the dictionary is in doubt: every term defined
+/// before it is unreadable to a frame in doubt, and a `terms` frame in doubt reserves its ids and
+/// defines nothing (THE DICTIONARY IN DOUBT, P3-116). Only a lenient fold applies the doubt.
+struct Hiding {
+    last_valid: Option<usize>,
+    /// The number of terms defined before the last broken frame whose rule is not yet applied.
+    pending: Option<usize>,
+    doubt: Option<usize>,
+    in_doubt: bool,
+}
+
+impl Hiding {
+    fn new(wire: &WireSegment<'_>, lenient: bool) -> Self {
+        Self {
+            last_valid: last_valid_commit(wire),
+            pending: None,
+            doubt: wire
+                .items
+                .iter()
+                .position(|item| doubts(item.kind))
+                .filter(|_| lenient),
+            in_doubt: false,
+        }
+    }
+
+    /// Apply the rules to `dictionary` before the frame at `position` is read.
+    fn before(&mut self, position: usize, dictionary: &mut terms::Dictionary) {
+        if let Some(count) = self
+            .pending
+            .filter(|_| self.last_valid.is_none_or(|commit| position > commit))
+        {
+            dictionary.hide_defined(count);
+            self.pending = None;
+        }
+        if !self.in_doubt && self.doubt.is_some_and(|at| position > at) {
+            dictionary.hide_defined(dictionary.defined());
+            self.in_doubt = true;
+        }
+    }
+
+    /// Start the rule after a broken link at an ordinary frame whose link is broken.
+    fn broken(&mut self, dictionary: &terms::Dictionary) {
+        self.pending = Some(dictionary.defined());
+    }
+
+    /// A frame whose envelope is malformed is opaque and gives the fold nothing (P7 1.3, FOLD);
+    /// when its link is broken it starts the rule after a broken link (P3 2.8). The ids of a
+    /// `terms` frame stay reserved (P3 2.1 and P3-6).
+    fn malformed(&mut self, frame: &WireFrame<'_>, dictionary: &mut terms::Dictionary) {
+        if frame.link.state == LinkState::Broken && !frame.transparent {
+            self.broken(dictionary);
+        }
+        dictionary.reserve_malformed(frame);
+    }
+}
+
+/// The number of frames of `wire` that a lenient fold reads: a frame that gives
+/// `unsupported_critical` stops the fold of its segment, and it and every later frame of the segment
+/// give the fold nothing (P7 1.3, FOLD, rule 1). A strict projection reads every frame.
+fn fold_end(wire: &WireSegment<'_>, lenient: bool) -> usize {
+    wire.frames
+        .iter()
+        .position(|frame| lenient && frame.unknown_type_stops_fold)
+        .unwrap_or(wire.frames.len())
+}
+
 /// The projection of a whole file and the projection of one fold read the frames with this one
 /// function, so that they decode the same bytes the same way (P3 section 10a).
 ///
+/// A projection that is `lenient` is the fold of P3 section 5: a frame of terms or rows that is
+/// malformed is not folded (P3 2.8, item 6), a term that the rules of 2.8 leave unreadable keeps
+/// its id, and a row that 4.2 drops or holds is no line. A frame of a type that the reader's registry
+/// version `reader_registry` does not hold and whose `critical` is false gives the fold nothing
+/// (P2-58). A projection that is not lenient refuses at the first of these.
+///
 /// # Errors
 ///
-/// Returns [`ProjectionError`] when a segment's opener is outside registry versions 1 to 3 or lacks
-/// an identifier, or when a segment's item or frame cannot be projected.
+/// Returns [`ProjectionError`] when a segment's opener lacks an identifier or, for a projection
+/// that is not lenient, is outside registry versions 1 to 3, or when a segment's item or frame
+/// cannot be projected.
 pub(crate) fn project_segments<'w>(
     segments: impl IntoIterator<Item = (usize, &'w WireSegment<'w>)>,
     value_text_bytes: u64,
+    lenient: bool,
+    reader_registry: u64,
 ) -> Result<RdfProjection, ProjectionError> {
-    let mut projector = Projector::default();
+    let mut projector = Projector {
+        lenient,
+        ..Projector::default()
+    };
     let mut rebuild = rebuild::Rebuild::new(value_text_bytes);
     for (segment, wire) in segments {
-        let Opener::Header(Ok(opener)) = wire.opener else {
-            return Err(ProjectionError::Opener { segment });
-        };
-        if opener.identifier.is_none()
-            || !(REGISTRY_VERSION..=STRUCTURAL_REGISTRY_VERSION)
-                .contains(&opener.header.registry_version)
-        {
-            return Err(ProjectionError::Opener { segment });
-        }
-        if let Some(item) = wire.items.iter().find(|item| {
-            !matches!(
-                item.kind,
-                ItemKind::Header | ItemKind::Frame | ItemKind::Locator | ItemKind::Offsets
-            )
-        }) {
-            return Err(ProjectionError::Item {
-                segment,
-                offset: item.offset,
-                kind: item.kind,
-            });
-        }
+        let algorithm = check_segment_shape(segment, wire, lenient)?;
         let mut dictionary = terms::Dictionary::default();
         rebuild.start_segment();
-        for observed in &wire.frames {
+        let mut hiding = Hiding::new(wire, lenient);
+        let stop = fold_end(wire, lenient);
+        for (index, observed) in wire.frames.iter().enumerate() {
+            projector.projection.records.frame(segment, observed);
+            hiding.before(observed.position, &mut dictionary);
             let at = |issue| ProjectionError::Frame {
                 segment,
                 position: observed.position,
                 issue,
             };
-            let frame = observed
-                .envelope
-                .as_ref()
-                .map_err(|error| at(FrameIssue::Envelope(*error)))?;
-            if observed.link.state != LinkState::Linked {
-                return Err(at(FrameIssue::Link(observed.link.state)));
+            let frame = match &observed.envelope {
+                _ if index >= stop => continue,
+                Ok(frame) => frame,
+                Err(_) if lenient => {
+                    hiding.malformed(observed, &mut dictionary);
+                    continue;
+                }
+                Err(error) => return Err(at(FrameIssue::Envelope(*error))),
+            };
+            match observed.link.state {
+                // A broken ordinary frame is not interpreted and gives the fold nothing; the ids of
+                // a `terms` frame stay reserved (P3 2.1 and 2.8). A healed frame folds as linked.
+                LinkState::Broken if lenient && !observed.transparent => {
+                    hiding.broken(&dictionary);
+                    dictionary.reserve_unread(frame.frame_type, frame.content);
+                    continue;
+                }
+                state if lenient || state == LinkState::Linked => {}
+                state => return Err(at(FrameIssue::Link(state))),
             }
-            if observed.payload.stored_matches == Some(false) {
+            // The stored state changes neither the payload state nor the fold state (P1 5.3), so
+            // the fold reads past it; a projection that is not lenient refuses it.
+            if !lenient && observed.payload.stored_matches == Some(false) {
                 return Err(at(FrameIssue::StoredCheck));
+            }
+            if lenient && unknown_ancillary(frame.frame_type, frame.critical, reader_registry) {
+                continue;
             }
             let (bytes, refused_at) = match &observed.payload.state {
                 PayloadState::Verified(bytes) => (bytes.as_ref(), None),
                 PayloadState::Deep { payload, offset } => (&payload[..*offset], Some(*offset)),
+                // A frame whose payload is damaged or not checked is opaque and gives the fold
+                // nothing (P7 1.3, FOLD); the ids of a `terms` frame stay reserved (P3 2.1).
+                PayloadState::Damaged(_) | PayloadState::Unchecked(_) if lenient => {
+                    dictionary.reserve_unread(frame.frame_type, frame.content);
+                    continue;
+                }
                 PayloadState::Damaged(reason) => {
                     return Err(at(FrameIssue::DamagedPayload(*reason)))
                 }
@@ -416,47 +998,49 @@ pub(crate) fn project_segments<'w>(
                     return Err(at(FrameIssue::UncheckedPayload(*reason)))
                 }
             };
-            // An opened sealed frame is folded as the clear frame of its inner type (P8 6.7); a
-            // sealed frame that is not opened is opaque and the fold goes on (P8-38).
-            let (kind, content, payload) = match &observed.sealed {
-                Some(SealedOutcome::Opened(inner)) => match inner.frame_type {
-                    // A sealed member index gives the fold nothing (P8 6.7), and an inner frame
-                    // that a rule of step 10 leaves unfolded is not folded.
-                    Some(kind) if inner.unfolded.is_none() => {
-                        (kind, inner.content.as_slice(), inner.payload.as_slice())
-                    }
-                    _ => continue,
-                },
-                _ => (frame.frame_type, frame.content, bytes),
+            let Some((kind, content, payload)) = folded_view(observed, frame, bytes) else {
+                continue;
             };
             let read = match kind {
+                1 if hiding.in_doubt => {
+                    dictionary.reserve_unread(kind, content);
+                    Ok(())
+                }
                 1 => projector.read_terms(&mut dictionary, segment, content, payload, &mut rebuild),
                 2..=5 => projector
                     .read_rows(&dictionary, kind, content, payload)
                     .map_err(FrameIssue::from),
-                CHUNK | BLOB | RECIPE | VALUE | PACK => rebuild
-                    .frame(kind, content, payload)
+                CHUNK..=PACK => projector.read_attachment(
+                    &mut rebuild,
+                    (algorithm, segment),
+                    observed,
+                    (kind, content, payload),
+                ),
+                6 | 7 if lenient => projector
+                    .read_record_frame(&dictionary, segment, observed, kind, (content, payload))
                     .map_err(FrameIssue::from),
                 6 => projector
                     .read_bindings(&dictionary, payload)
                     .map_err(FrameIssue::from),
-                12 | COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED => Ok(()),
+                COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED => Ok(()),
                 kind => Err(FrameIssue::UnsupportedFrameType(kind)),
             };
             if let Some(refused) = refused_at {
-                // The grammar ran over the bytes before the first too-deep item: only a failure it
-                // decides strictly before that item stands (P1 6.3a).
-                return Err(at(match read {
-                    Err(FrameIssue::Content(error)) if error.offset < refused => {
-                        FrameIssue::Content(error)
-                    }
-                    _ => FrameIssue::UncheckedPayload(PayloadRefusal::TOO_DEEP),
-                }));
+                return Err(at(too_deep(read, refused)));
             }
-            read.map_err(at)?;
+            match read {
+                Err(FrameIssue::Content(_) | FrameIssue::UnsupportedTermKind(_))
+                    if lenient && matches!(kind, 1..=7) =>
+                {
+                    dictionary.reserve_unread(kind, content);
+                }
+                // A unit or a declaration that fails its checks is malformed and opaque, and gives
+                // the fold nothing (P4 3, P7 1.3, FOLD).
+                Err(FrameIssue::Content(_)) if lenient && matches!(kind, CHUNK..=PACK) => {}
+                read => read.map_err(at)?,
+            }
         }
-        projector.projection.fold_counts.value_terms += dictionary.value_terms();
-        projector.projection.fold_counts.nested_objects += dictionary.nested_objects();
+        projector.end_segment(&dictionary);
     }
     Ok(projector.finish())
 }

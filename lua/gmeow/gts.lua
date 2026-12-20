@@ -38,6 +38,20 @@ gts_status gts_build_metadata_json(gts_buffer *out, gts_error **error);
 gts_status gts_capabilities_json(gts_buffer *out, gts_error **error);
 gts_status gts_read_json(const char *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_v2_read_json(const char *data, size_t len, gts_buffer *out, gts_error **error);
+gts_status gts_v2_read_result(
+  const char *data,
+  size_t len,
+  const char *declaration,
+  gts_buffer *out,
+  gts_error **error
+);
+gts_status gts_v2_read_nested_results(
+  const char *data,
+  size_t len,
+  const char *declaration,
+  gts_buffer *out,
+  gts_error **error
+);
 gts_status gts_verify_json(const char *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_to_nquads(const char *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_from_nquads(const char *text, size_t len, gts_buffer *out, gts_error **error);
@@ -217,6 +231,24 @@ function Library:v2_read_json(data)
   assert(type(data) == "string", "data must be a string")
   return self:_call_buffer("gts_v2_read_json", function(out, err)
     return self.C.gts_v2_read_json(data, #data, out, err)
+  end)
+end
+
+function Library:v2_read_result(data, declaration)
+  assert(type(data) == "string", "data must be a string")
+  assert(type(declaration) == "string", "declaration must be a string")
+  assert(not declaration:find("%z", 1, true), "declaration must not contain NUL bytes")
+  return self:_call_buffer("gts_v2_read_result", function(out, err)
+    return self.C.gts_v2_read_result(data, #data, declaration, out, err)
+  end)
+end
+
+function Library:v2_read_nested_results(data, declaration)
+  assert(type(data) == "string", "data must be a string")
+  assert(type(declaration) == "string", "declaration must be a string")
+  assert(not declaration:find("%z", 1, true), "declaration must not contain NUL bytes")
+  return self:_call_buffer("gts_v2_read_nested_results", function(out, err)
+    return self.C.gts_v2_read_nested_results(data, #data, declaration, out, err)
   end)
 end
 

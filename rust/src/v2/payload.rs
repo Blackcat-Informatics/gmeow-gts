@@ -335,6 +335,11 @@ impl PayloadBudget {
         self.refused
     }
 
+    /// The decoded bytes that the total of the read has admitted.
+    pub(super) fn total(&self) -> u64 {
+        self.total
+    }
+
     pub(super) fn charge(&mut self, length: u64) -> Result<(), u64> {
         let next = self.total.checked_add(length);
         if let Some(admitted) =
@@ -489,7 +494,8 @@ pub(super) fn check_inner<'a>(
     check_payload(&fields, false, 0, 0).0
 }
 
-fn zstd_header(size: u64) -> Vec<u8> {
+/// The generated zstd frame header `H(D)` of a decoded length `size` (P1, "The zstd constraint").
+pub(super) fn zstd_header(size: u64) -> Vec<u8> {
     let mut header = vec![0x28, 0xb5, 0x2f, 0xfd];
     let bytes = size.to_le_bytes();
     match size {

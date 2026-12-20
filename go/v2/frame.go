@@ -73,10 +73,20 @@ type Frame struct {
 	signed bool
 	// records are retained until the wire walk settles the frames to verify.
 	records []SignatureRecord
+	// parityFindings are the findings of a parity frame that a forward read judged at its arrival.
+	parityFindings []stepFinding
 	// storedPlain is true when the storage field is well formed and stored_plain.
 	storedPlain bool
 	// Malformed is the first envelope field violation or codec constraint.
 	Malformed Reason
+	// cleanParity is true for a parity frame whose critical, transparent, storage and
+	// signatures fields are as its type states, whatever else of the envelope fails (P5
+	// section 6.6).
+	cleanParity bool
+	// detached is true for an ordinary frame whose predecessor is the anchor of the
+	// parity frame at which reading resumed, when that anchor is not the head before it
+	// (P1 section 3.4, step 4).
+	detached bool
 	// PayloadFailure is the first typed failure of the grammar of a verified
 	// payload that holds CBOR, with its reason and its offset in the decoded
 	// payload (offset 0 for a failure of the content record). It is nil for a
@@ -84,6 +94,10 @@ type Frame struct {
 	// set and no envelope field is malformed, Malformed holds its reason.
 	PayloadFailure        *PayloadFailure
 	contentWithinCapacity bool
+	// contentSize, storedSize and signaturesSize are the lengths of the content
+	// element, the stored payload and the signatures element as the envelope reads
+	// them; the profile checks of PF-dist read them from the envelope of an item.
+	contentSize, storedSize, signaturesSize uint64
 }
 
 // PayloadFailure is a violation of the typed grammar of a decoded payload.
@@ -95,13 +109,12 @@ type PayloadFailure struct {
 
 type frameFields struct {
 	Frame
-	streamingIDs                            []computedID
-	identity                                []byte
-	storage                                 storage
-	payloadDigest                           []byte
-	storedPayload                           []byte
-	encodedPayload                          []byte
-	contentSize, storedSize, signaturesSize uint64
+	streamingIDs   []computedID
+	identity       []byte
+	storage        storage
+	payloadDigest  []byte
+	storedPayload  []byte
+	encodedPayload []byte
 	// signaturesTyped is true when the signatures element is inside the grammar.
 	signaturesTyped bool
 	payloadTyped    bool
@@ -114,7 +127,7 @@ type identityReasons struct {
 
 // readIdentity consumes the six fields in the P1 frame identifier preimage.
 // Later registry and envelope rules do not change whether that preimage exists.
-func (f *frameFields) readIdentity(v *itemValues) identityReasons {
+func (f *frameFields) readIdentity(v *itemValues, reader uint64) identityReasons {
 	start := v.remaining
 	var r identityReasons
 	f.Type, r.kind = uintValue(v.next())
@@ -126,7 +139,9 @@ func (f *frameFields) readIdentity(v *itemValues) identityReasons {
 	f.typeKnown, f.flagsKnown = r.kind == "", r.critical == "" && r.transparent == ""
 	f.Content = v.next()
 	f.contentSize = uint64(len(f.Content))
-	r.content = checkContent(f.Type, f.Content)
+	shape := shapeFor(f.Type, reader)
+	shape.feed(f.Content)
+	r.content = shape.verdict()
 	f.DecodedLength, r.length = uintValue(v.next())
 	f.payloadDigest, r.digest = byteValue(v.next(), 32)
 	if firstReason(r.kind, r.critical, r.transparent, r.content, r.length, r.digest) == "" {
@@ -138,7 +153,7 @@ func (f *frameFields) readIdentity(v *itemValues) identityReasons {
 func decodeFrame(item []byte, segment, reader, signatureLimit uint64) frameFields {
 	var f frameFields
 	v := itemValues{remaining: item[2:]}
-	r := f.readIdentity(&v)
+	r := f.readIdentity(&v, reader)
 	var storageReason, payloadReason Reason
 	f.storage, storageReason = decodeStorage(v.next(), segment > 1, reader >= 3)
 	f.storedPlain = storageReason == "" && f.storage.tag == 1
@@ -180,6 +195,11 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 	}
 	if r.kind == "" && (f.Type == 0 || (!newer && f.Type > parityType)) {
 		r.kind = UnregisteredValue
+		// A type that a later version the reader implements registers is a forbidden
+		// combination in this segment (P1 section 2.7).
+		if since := frameTypeSince(f.Type); f.Type != 0 && since > segment && since <= reader {
+			r.kind = ForbiddenCombination
+		}
 	}
 	if f.Type > 0 && f.Type <= parityType {
 		if r.critical == "" && f.Critical != (f.Type < commitType) {
@@ -189,6 +209,7 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 			r.transparent = ForbiddenCombination
 		}
 	}
+	f.cleanParity = f.Type == parityType && !f.Critical && f.Transparent && f.storedPlain && !hasSignatures
 	f.payloadTyped = firstReason(r.length, r.digest, r.storage, r.payload) == ""
 	if r.storage == "" && ((f.storage.tag == 2 && f.DecodedLength == 0 && r.length == "") ||
 		(f.Type == parityType && f.storage.tag != 1)) {
@@ -370,13 +391,13 @@ func (f *frameFields) checkLink(pred Digest, witness *frameFields) {
 
 // tryHealing tests a complete immediate successor against the pending frame's
 // computed identifier. P1 §5.2 permits a witness with later envelope violations.
-func (f *frameFields) tryHealing(item []byte) {
+func (f *frameFields) tryHealing(item []byte, reader uint64) {
 	if len(item) < 2 || item[0] != 0x8b || item[1] != 2 {
 		return
 	}
 	v := itemValues{remaining: item[2:]}
 	var witness frameFields
-	witness.readIdentity(&v)
+	witness.readIdentity(&v, reader)
 	if witness.identity == nil {
 		return
 	}

@@ -57,6 +57,22 @@ internal static class NativeMethods
         out IntPtr error);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern GtsStatus gts_v2_read_result(
+        byte[] data,
+        UIntPtr length,
+        IntPtr declaration,
+        out GtsBuffer output,
+        out IntPtr error);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern GtsStatus gts_v2_read_nested_results(
+        byte[] data,
+        UIntPtr length,
+        IntPtr declaration,
+        out GtsBuffer output,
+        out IntPtr error);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern GtsStatus gts_verify_json(
         byte[] data,
         UIntPtr length,

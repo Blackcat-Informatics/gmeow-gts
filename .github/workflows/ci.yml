@@ -296,6 +296,26 @@ jobs:
         working-directory: go
         run: go test ./...
 
+      # The reference encoder of P7 section 4.4 is libzstd 1.5.7 on x86-64. Its checks run only
+      # on that platform, where the tagged build links the provisioned library.
+      - name: Cache the reference encoder
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/gts/zstd-1.5.7
+          key: zstd-1.5.7-${{ hashFiles('scripts/zstd-reference.sh', 'ts/reference/zstd_reference.c') }}
+
+      - name: Provision the reference encoder
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: scripts/zstd-reference.sh >> "$GITHUB_ENV"
+
+      - name: Conformance with the reference encoder
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        working-directory: go
+        env:
+          CGO_ENABLED: "1"
+        run: go test -tags zstdref ./...
+
   # TypeScript engine: build + test on every OS; lint once on Linux.
   ts:
     strategy:
@@ -316,6 +336,19 @@ jobs:
       - name: Install dependencies
         working-directory: ts
         run: npm ci
+
+      # The reference encoder of P7 section 4.4 (see the Go job). The variables it exports
+      # reach the test step below.
+      - name: Cache the reference encoder
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/gts/zstd-1.5.7
+          key: zstd-1.5.7-${{ hashFiles('scripts/zstd-reference.sh', 'ts/reference/zstd_reference.c') }}
+
+      - name: Provision the reference encoder
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: scripts/zstd-reference.sh >> "$GITHUB_ENV"
 
       - name: Lint
         if: runner.os == 'Linux'
@@ -390,8 +423,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Cache the reference encoder
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/gts/zstd-1.5.7
+          key: zstd-1.5.7-${{ hashFiles('scripts/zstd-reference.sh', 'ts/reference/zstd_reference.c') }}
+
       - name: Build pinned Pharo runtime
-        run: docker build -t gmeow-gts-smalltalk smalltalk
+        run: |
+          eval "$(scripts/zstd-reference.sh | sed 's/^/export /')"
+          docker build --build-context "zstdref=${GTS_ZSTD_PREFIX}" -t gmeow-gts-smalltalk smalltalk
 
       - name: SUnit conformance and CLI parity tests
         run: |

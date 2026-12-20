@@ -166,6 +166,10 @@ pub struct WireFrame<'a> {
     pub transparent: bool,
     /// The parsed envelope, or the error that stopped parsing it.
     pub envelope: Result<Frame<'a>, FrameError>,
+    /// The bytes of the `content` element of a frame whose envelope is malformed, delimited from its
+    /// raw fields, so that a `terms` frame among them still reserves its ids (P3 2.1 and P3-6).
+    /// `None` when the envelope is well formed, whose `content` holds them.
+    pub malformed_content: Option<&'a [u8]>,
     /// The link of the frame to its predecessor.
     pub link: FrameLink,
     /// The payload check of the frame.
@@ -176,6 +180,9 @@ pub struct WireFrame<'a> {
     pub judgement: Option<Judgement>,
     /// A later frame type with well-typed flags that stops content folding.
     pub unknown_type_stops_fold: bool,
+    /// Whether `critical` and `transparent` of the envelope are both `bool`s, so that the two
+    /// fields decide an unknown type (P1 3.3).
+    pub flags: FlagFields,
     /// Whether the frame is detached (P1 3.4, step 4): it is ordinary and its predecessor is the
     /// `anchor` of the parity frame at which reading resumed, which is not the effective
     /// identifier of the nearest preceding ordinary frame that has one, or `h0` when none has.
@@ -190,6 +197,24 @@ pub struct WireFrame<'a> {
     /// What the opening decided about a `keys` or `sealed` frame (P8 4.3 and 7.2): `None` for any
     /// other frame, for a frame whose link is broken and before the opening has run.
     pub sealed: Option<SealedOutcome>,
+}
+
+/// Whether the `critical` and `transparent` fields of a frame are both `bool`s.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FlagFields {
+    /// Both fields are `bool`s.
+    Typed,
+    /// A field is of another type, so that the flags decide nothing.
+    Untyped,
+}
+
+fn flag_fields(data: &[u8], well_formed: bool, offsets: Option<[usize; 11]>) -> FlagFields {
+    let boolean = |offset: usize| matches!(data[offset], 0xf4 | 0xf5);
+    if well_formed || offsets.is_some_and(|raw| boolean(raw[1]) && boolean(raw[2])) {
+        FlagFields::Typed
+    } else {
+        FlagFields::Untyped
+    }
 }
 
 /// A segment of the input as read from the wire.
@@ -299,6 +324,10 @@ pub struct WireRead<'a> {
     /// [`read_wire_with_work`] and [`read_wire_with_trust`], which run no labelling. Only
     /// [`read_wire_with_inputs`] sets it.
     pub file_fold: Option<FoldOutcome>,
+    /// The findings of the fold of the file about the entries of its record frames, by segment
+    /// ordinal and frame position (P3-47 and P3-48). It is empty when no fold of the file was
+    /// formed.
+    pub(crate) record_findings: crate::v2::rdf::RecordFindings,
     /// The segments of the input, in file order.
     pub segments: Vec<WireSegment<'a>>,
     /// The reason reading stopped before the end of the input, if it did.
@@ -310,6 +339,28 @@ pub struct WireRead<'a> {
     /// The repaired copy (P5 7.1): the input with the bytes of every accepted repair written in
     /// place, in segment order. It is `None` when no span is repaired.
     pub repaired_copy: Option<Vec<u8>>,
+    /// What the read used of the limits of its capacity that the reads of one bundle share
+    /// (PF-bundle section 4, THE SHARED ALLOWANCE).
+    pub usage: ReadUsage,
+}
+
+/// What one read used of the limits of its capacity that the reader enforces as it reads: the
+/// items it delimited, the decoded bytes that its total admitted, the weight of the folds it
+/// labelled and the units it debited from its two credits. A read that ends at a stop has no
+/// usage.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ReadUsage {
+    /// The items delimited, counted against `items_per_read`.
+    pub items: u64,
+    /// The decoded bytes admitted by the total of `decoded_bytes_per_read`.
+    pub decoded_bytes: u64,
+    /// The weight of the labelled lines of the labelled folds, counted against
+    /// `labelled_bytes_per_read`.
+    pub labelled_bytes: u64,
+    /// The units debited from `labelling_units`.
+    pub labelling_units: u64,
+    /// The units debited from the cryptographic credit.
+    pub cryptographic_units: u64,
 }
 
 /// Write the byte patches of every segment into a copy of `data`, in segment order (P5 7.1).
@@ -919,12 +970,12 @@ struct LinkFields<'a> {
 }
 
 impl<'a> LinkFields<'a> {
-    fn inspect(data: &'a [u8], offsets: &[usize; 11]) -> Self {
+    fn inspect(data: &'a [u8], offsets: &[usize; 11], reader: u64) -> Self {
         let mut decoder = Decoder::new(data, offsets[0]);
         Self {
             transparent: data[offsets[2]] == 0xf5,
             identity: decoder
-                .frame_identity(None, false)
+                .frame_identity(None, false, reader >= 2)
                 .ok()
                 .map(|fields| fields.encoded),
             stored: stored_identifier(data, offsets[8]),
@@ -1057,8 +1108,8 @@ fn read_frame<'a>(
     budget: &mut PayloadBudget,
 ) -> Result<(WireFrame<'a>, bool), FramingReason> {
     let (registry, _) = segment.opener.state();
-    let (envelope, malformed_grammar) =
-        read_envelope(data, item.offset, registry, budget.reader_version());
+    let reader = budget.reader_version();
+    let (envelope, malformed_grammar) = read_envelope(data, item.offset, registry, reader);
     let mut offsets = None;
     let (frame_type, fields) = if let Ok((frame, _)) = &envelope {
         (
@@ -1072,7 +1123,7 @@ fn read_frame<'a>(
     } else {
         let offsets = offsets.insert(field_offsets(data, item.offset)?);
         let frame_type = Decoder::new(data, offsets[0]).uint().ok();
-        (frame_type, LinkFields::inspect(data, offsets))
+        (frame_type, LinkFields::inspect(data, offsets, reader))
     };
     let computed = fields.computed(predecessor);
     let state = if computed.is_some() && computed == fields.stored {
@@ -1083,7 +1134,7 @@ fn read_frame<'a>(
         let following = walk.peek().filter(|next| next.is_frame_item(data));
         match following {
             Some(next)
-                if LinkFields::inspect(data, &field_offsets(data, next.offset)?)
+                if LinkFields::inspect(data, &field_offsets(data, next.offset)?, reader)
                     .matches(&identifier) =>
             {
                 LinkState::Healed
@@ -1108,7 +1159,7 @@ fn read_frame<'a>(
             data,
             &offsets,
             registry > REGISTRY_VERSION,
-            reference_storage(registry, budget.reader_version()),
+            reference_storage(registry, reader),
         );
         match input {
             Ok(input) => budget.check(&input, stored_matches, registry),
@@ -1119,7 +1170,8 @@ fn read_frame<'a>(
             },
         }
     };
-    let unknown_type_stops_fold = stops_fold(data, registry, frame_type, &envelope, offsets);
+    let unknown_type_stops_fold =
+        stops_fold(data, registry, reader, frame_type, &envelope, offsets);
     let judgement = judge_parity(
         frame_type,
         segment,
@@ -1128,13 +1180,15 @@ fn read_frame<'a>(
         predecessor,
         &payload.state,
     );
-    let envelope =
-        envelope.and_then(|(frame, length_offset)| check_type_length(frame, length_offset));
+    let content = raw_content(data, &envelope, offsets);
+    let envelope = envelope.and_then(|(frame, offset)| check_type_length(frame, offset));
     Ok((
         WireFrame {
             position: segment.items.len(),
             frame_type,
             transparent: fields.transparent,
+            malformed_content: content.filter(|_| envelope.is_err()),
+            flags: flag_fields(data, envelope.is_ok(), offsets),
             envelope,
             link: FrameLink {
                 state,
@@ -1155,18 +1209,35 @@ fn read_frame<'a>(
     ))
 }
 
+/// The `content` element of a frame: that of its parsed envelope, or the bytes between the raw
+/// field offsets of elements 4 and 5 when the envelope did not parse.
+fn raw_content<'a>(
+    data: &'a [u8],
+    envelope: &Result<(Frame<'a>, usize), FrameError>,
+    offsets: Option<[usize; 11]>,
+) -> Option<&'a [u8]> {
+    match (envelope, offsets) {
+        (Ok((frame, _)), _) => Some(frame.content),
+        (Err(_), Some(offsets)) => data.get(offsets[3]..offsets[4]),
+        (Err(_), None) => None,
+    }
+}
+
 /// Whether a frame of a type that the reader does not know stops the fold: a critical frame of a
-/// registry above the first (P5 6.6). The `keys` and `sealed` frames of registry 2 are known.
+/// registry above the first (P5 6.6). The `keys` and `sealed` frames of registry 2 are known to a
+/// reader of registry 2 or later, and to no other.
 fn stops_fold(
     data: &[u8],
     registry: u64,
+    reader: u64,
     frame_type: Option<u64>,
     envelope: &Result<(Frame<'_>, usize), FrameError>,
     offsets: Option<[usize; 11]>,
 ) -> bool {
     registry > REGISTRY_VERSION
-        && frame_type
-            .is_some_and(|kind| kind > PARITY && !(registry >= 2 && [KEYS, SEALED].contains(&kind)))
+        && frame_type.is_some_and(|kind| {
+            kind > PARITY && !(registry >= 2 && reader >= 2 && [KEYS, SEALED].contains(&kind))
+        })
         && match envelope {
             Ok((frame, _)) => frame.critical,
             Err(_) => offsets
@@ -1690,6 +1761,9 @@ trait Labelling {
         read: &mut WireRead<'_>,
         work: &mut crate::v2::budget::WorkBudget<'_>,
     ) -> Result<(), Self::Failure>;
+
+    /// The weight of the labelled lines of the folds labelled so far, in bytes.
+    fn labelled_bytes(&self) -> u64;
 }
 
 /// No labelling: the wire-level readers leave [`WireSegment::fold`] and [`WireRead::file_fold`]
@@ -1719,6 +1793,10 @@ impl Labelling for Unlabelled {
     ) -> Result<(), WireWorkStop> {
         Ok(())
     }
+
+    fn labelled_bytes(&self) -> u64 {
+        0
+    }
 }
 
 impl Labelling for fold::Folds {
@@ -1743,6 +1821,10 @@ impl Labelling for fold::Folds {
         work: &mut crate::v2::budget::WorkBudget<'_>,
     ) -> Result<(), ReadInputError> {
         Ok(Self::file(self, read, work)?)
+    }
+
+    fn labelled_bytes(&self) -> u64 {
+        Self::labelled_bytes(self)
     }
 }
 
@@ -1773,17 +1855,20 @@ fn read_admitted<'a, L: Labelling>(
     let (mut result, mut budget) =
         read_segments(&mut walk, capacity, &verifier, PayloadBudget::new(capacity))?;
     verifier.boundary()?;
+    let mut labelled_bytes = 0;
     match capacity.access {
         ReadAccess::Whole => {
-            let labelling = L::begin(&result, capacity);
+            read_past(&mut result, data, capacity);
+            let mut labelling = L::begin(&result, capacity);
             whole_phases(
                 &mut result,
                 data,
                 capacity,
                 &mut verifier,
                 &mut budget,
-                labelling,
+                &mut labelling,
             )?;
+            labelled_bytes = labelling.labelled_bytes();
         }
         ReadAccess::Forward => {
             for prefix in walk.prefixes {
@@ -1800,21 +1885,37 @@ fn read_admitted<'a, L: Labelling>(
                     &mut held,
                 )?;
             }
-            forward_past(&mut result, data, capacity);
+            read_past(&mut result, data, capacity);
             forward_phases(&mut result, data, capacity, &mut verifier, &mut budget)?;
         }
     }
     verifier.boundary()?;
     result.repaired_copy = repaired_copy(data, &result.segments);
     verifier.boundary()?;
+    let (_, work) = verifier.sealing_and_work();
+    result.usage = ReadUsage {
+        items: walk.count,
+        decoded_bytes: budget.total(),
+        labelled_bytes,
+        labelling_units: capacity
+            .labelling_units
+            .saturating_sub(work.remaining(crate::v2::budget::Resource::Labelling)),
+        cryptographic_units: cryptographic_units
+            .saturating_sub(work.remaining(crate::v2::budget::Resource::Cryptographic)),
+    };
     Ok(result)
 }
 
-/// Each forward past check hashes a prefix beginning at zero (P7 1.2). The greatest
-/// admitted offset is the total charge, independent of the frame payload charges.
-fn forward_past(read: &mut WireRead<'_>, data: &[u8], capacity: ReadCapacity) {
-    let mut hash = blake3::Hasher::new_derive_key(super::attachments::UNIT_CONTEXT);
-    let mut start = 0;
+/// The past check of each resync item (P7 1.2, `opener.past`): the unit digest of the bytes
+/// `[p - offset, p)` before the item at place `p`. Under the access `forward` an item whose
+/// `offset` differs from `p` is not checked. The bytes hashed are kept in a past count of their
+/// own: an item whose range begins at the byte at which an earlier checked item's range begins
+/// extends that item's hash, and charges only the bytes beyond it. The first item that would
+/// bring the count above `decoded_bytes_per_read`, and every later one, is not checked.
+fn read_past(read: &mut WireRead<'_>, data: &[u8], capacity: ReadCapacity) {
+    let mut running: std::collections::HashMap<usize, (blake3::Hasher, usize)> =
+        std::collections::HashMap::new();
+    let mut counted = 0u64;
     for segment in &mut read.segments {
         let Opener::Resync(Ok(opener)) = segment.opener else {
             continue;
@@ -1823,14 +1924,33 @@ fn forward_past(read: &mut WireRead<'_>, data: &[u8], capacity: ReadCapacity) {
             continue;
         };
         let end = segment.items[0].offset;
-        if opener.identifier.is_some()
-            && opener.claimed_offset == end as u64
-            && opener.claimed_offset <= capacity.decoded_bytes_per_read
-        {
-            hash.update(&data[start..end]);
-            start = end;
-            segment.past_matches = Some(hash.finalize().as_bytes() == expected);
+        let Some(start) = usize::try_from(opener.claimed_offset)
+            .ok()
+            .and_then(|offset| end.checked_sub(offset))
+        else {
+            continue;
+        };
+        if opener.identifier.is_none() || (capacity.access == ReadAccess::Forward && start != 0) {
+            continue;
         }
+        let held = running.get(&start).map_or(start, |&(_, hashed)| hashed);
+        let charge = (end - held) as u64;
+        let Some(total) = counted
+            .checked_add(charge)
+            .filter(|&total| total <= capacity.decoded_bytes_per_read)
+        else {
+            break;
+        };
+        counted = total;
+        let (digest, upto) = running.entry(start).or_insert_with(|| {
+            (
+                blake3::Hasher::new_derive_key(super::attachments::UNIT_CONTEXT),
+                start,
+            )
+        });
+        digest.update(&data[*upto..end]);
+        *upto = end;
+        segment.past_matches = Some(digest.finalize().as_bytes() == expected);
     }
 }
 
@@ -1863,7 +1983,7 @@ fn whole_phases<'a, L: Labelling>(
     capacity: ReadCapacity,
     verifier: &mut WireVerifier<'_, '_>,
     budget: &mut PayloadBudget,
-    mut folds: L,
+    folds: &mut L,
 ) -> Result<(), L::Failure> {
     let mut failed = FailedOpenings::new();
     for ordinal in 0..result.segments.len() {
@@ -1903,7 +2023,7 @@ fn forward_phases<'a>(
     for segment in &mut result.segments {
         verifier.boundary()?;
         let h0 = segment.opener.state().1;
-        let mut open = SegmentOpening::begin(segment);
+        let mut open = SegmentOpening::begin(segment, budget.reader_version());
         // The healed frame whose verification on the computed identifier waits for the next item.
         let mut healing: Option<usize> = None;
         for at in 0..segment.frames.len() {

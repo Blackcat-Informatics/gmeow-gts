@@ -58,6 +58,16 @@ pub fn deterministic(v: &Value) -> Value {
     }
 }
 
+/// `n` as a CBOR unsigned integer value.
+pub(crate) fn uint(n: usize) -> Value {
+    Value::from(wide(n))
+}
+
+/// `n` widened to `u64`, saturating where `usize` is wider.
+pub(crate) fn wide(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
 /// Encode an object as deterministic CBOR (RFC 8949 §4.2).
 #[must_use]
 pub fn canonical(v: &Value) -> Vec<u8> {

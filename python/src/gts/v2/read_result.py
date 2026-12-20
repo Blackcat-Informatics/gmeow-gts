@@ -8,8 +8,12 @@ elements are what the caller of the read declares, held by `ReadDeclaration`.
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from ._bundle_profile import BUNDLE_CHECKS, BUNDLE_PROFILE
+from ._container_profile import CONTAINER_CHECKS, CONTAINER_PROFILE
+from ._dist_profile import DIST_CHECKS, DIST_PROFILE
+from ._evidence_profile import EVIDENCE_CHECKS, EVIDENCE_PROFILE
 from ._files_profile import FILES_CHECKS, FILES_PROFILE
 from ._rollset_profile import ROLLSET_CHECKS, ROLLSET_PROFILE
 from ._stream_profile import STREAM_PROFILE
@@ -22,10 +26,17 @@ from .content import (
     _admit_read,
     _AdmittedRead,
     _fold_content,
+    _last_declaring,
 )
+from .nested import Bundle, Offered, read_tree
 from .read_encoding import encode_file
 from .signatures import HeldKey, SignatureVerifier
-from .typed_file import FileResult, file_result
+from .typed_file import (
+    FileResult,
+    FirstGenerationResult,
+    file_result,
+    first_generation_result,
+)
 
 # The `readers_claim` enumeration of P2.
 SECOND_ONLY = 1
@@ -36,9 +47,13 @@ _REGISTRY_VERSIONS = (1, 2, 3)
 
 # The profiles this engine implements, with the numbers of checks it runs for each.
 _IMPLEMENTED_PROFILES = {
+    BUNDLE_PROFILE: tuple(range(1, BUNDLE_CHECKS + 1)),
+    DIST_PROFILE: tuple(range(1, DIST_CHECKS + 1)),
+    EVIDENCE_PROFILE: tuple(range(1, EVIDENCE_CHECKS + 1)),
     STREAM_PROFILE: (1, 2),
     FILES_PROFILE: tuple(range(1, FILES_CHECKS + 1)),
     ROLLSET_PROFILE: tuple(range(1, ROLLSET_CHECKS + 1)),
+    CONTAINER_PROFILE: tuple(range(1, CONTAINER_CHECKS + 1)),
 }
 
 # `limits` has eight `uint` (P7 1.1): the fields of `capacity` except
@@ -151,7 +166,9 @@ def _admit_declaration(
 
 
 def encode_read_result(
-    declaration: ReadDeclaration, capacity: ContentCapacity, file: FileResult
+    declaration: ReadDeclaration,
+    capacity: ContentCapacity,
+    file: FileResult | FirstGenerationResult,
 ) -> list[object]:
     """Encode a caller-supplied file result, admitting its keys under capacity.
 
@@ -170,7 +187,7 @@ def _encode_admitted_result(
     declaration: ReadDeclaration,
     capacity: ContentCapacity,
     verifier: SignatureVerifier,
-    file: FileResult,
+    file: FileResult | FirstGenerationResult,
 ) -> list[object]:
     """Build the record using the canonical key sets of the read that produced it."""
     return [
@@ -185,6 +202,96 @@ def _encode_admitted_result(
         ],
         encode_file(file),
     ]
+
+
+def _nested_results(declaration: ReadDeclaration, bundle: Bundle) -> list[list[object]]:
+    """Encode each nested read over the finished tree, in the order of PF-bundle-12."""
+    order = sorted(
+        (node.depth, key, node) for key, node in bundle.tree.items() if node.read
+    )
+    records: list[list[object]] = []
+    for depth, key, node in order:
+        read = node.read
+        assert read is not None
+        content = read.content
+        reporting = _last_declaring(content.wire, {}, BUNDLE_PROFILE)
+        if reporting is not None:
+            content = replace(
+                content,
+                findings=content.findings
+                + tuple(bundle.findings(read.terms, reporting)),
+            )
+        file = file_result(content, read.data, read.capacity)
+        result = _encode_admitted_result(
+            declaration, read.capacity, bundle.admitted[key].verifier, file
+        )
+        records.append([list(node.name), depth, result])
+    return records
+
+
+def _read(
+    data: bytes,
+    capacity: ContentCapacity,
+    declaration: ReadDeclaration | None,
+    deliver: bool,
+    *,
+    holds_reference_encoder: bool,
+    budget: WorkBudget | None,
+    sealing_input: SealingInput | None,
+    arrival: ArrivalCollector | None,
+) -> tuple[list[object], list[list[object]]] | BudgetRefusal | Cancelled:
+    if declaration is None:
+        declaration = ReadDeclaration()
+    try:
+        if any(profile == BUNDLE_PROFILE for profile, _ in declaration.profiles):
+            # Each nested read takes the offered key lists again (PF-bundle section 4).
+            declaration = replace(
+                declaration,
+                trusted_keys=tuple(declaration.trusted_keys),
+                held_keys=tuple(declaration.held_keys),
+            )
+        admitted = _admit_declaration(
+            declaration,
+            capacity,
+            holds_reference_encoder=holds_reference_encoder,
+            budget=budget,
+            sealing_input=sealing_input,
+        )
+        read = _fold_content(data, admitted, admitted.wire(data), arrival)
+        bundle = None
+        if admitted.checks_run(BUNDLE_PROFILE):
+            bundle = read_tree(
+                read,
+                admitted,
+                Offered(
+                    tuple(declaration.trusted_keys),
+                    tuple(declaration.held_keys),
+                    sealing_input,
+                ),
+            )
+        if bundle is not None:
+            read = replace(
+                read,
+                findings=read.findings
+                + tuple(bundle.findings(bundle.outer, bundle.reporting)),
+            )
+        file = (
+            first_generation_result(data)
+            if read.wire.opening.decision == "first_generation"
+            else file_result(read, data, capacity)
+        )
+        result = _encode_admitted_result(declaration, capacity, admitted.verifier, file)
+        nested = (
+            []
+            if bundle is None or not deliver
+            else _nested_results(declaration, bundle)
+        )
+        admitted.budget.boundary()
+        return result, nested
+    except BudgetExhausted as exhausted:
+        return exhausted.refusal
+    except ReadCancelled as stop:
+        return Cancelled(stop.nested)
 
 
 def read_result(
@@ -202,34 +309,56 @@ def read_result(
     With ``arrival`` the fold records the arrival items of the read in it (P7 3.8).
 
     Return the `read_stopped` that ends the read, as `read_content` does, when a debit
-    fails or the caller's signal is observed. Raise `UnsupportedReadCapability` for a
-    profile declaration outside PF-stream checks 1 and 2, PF-files checks 1 to 11
+    fails or the caller's signal is observed. A read that declares PF-bundle also
+    reads the nested files of the file, and a stop in one of those reads is the stop
+    of the whole read. Raise `UnsupportedReadCapability` for a profile declaration
+    outside PF-bundle checks 1 to 5, PF-stream checks 1 and 2, PF-files checks 1 to 11
     and PF-rollset checks 1 to 6,
     or for an honoured mark.
     Raise `UnsupportedReadCapability` for the access `sparse` and `ValueError` for a
     first-generation file, as `read_content` and `file_result` do. A `declaration` of
     `None` is the default `ReadDeclaration`.
     """
-    if declaration is None:
-        declaration = ReadDeclaration()
-    try:
-        admitted = _admit_declaration(
-            declaration,
-            capacity,
-            holds_reference_encoder=holds_reference_encoder,
-            budget=budget,
-            sealing_input=sealing_input,
-        )
-        read = _fold_content(data, admitted, admitted.wire(data), arrival)
-        result = _encode_admitted_result(
-            declaration, capacity, admitted.verifier, file_result(read, data, capacity)
-        )
-        admitted.budget.boundary()
-        return result
-    except BudgetExhausted as exhausted:
-        return exhausted.refusal
-    except ReadCancelled:
-        return Cancelled()
+    outcome = _read(
+        data,
+        capacity,
+        declaration,
+        False,
+        holds_reference_encoder=holds_reference_encoder,
+        budget=budget,
+        sealing_input=sealing_input,
+        arrival=arrival,
+    )
+    return outcome if isinstance(outcome, BudgetRefusal | Cancelled) else outcome[0]
+
+
+def read_nested_results(
+    data: bytes,
+    capacity: ContentCapacity,
+    declaration: ReadDeclaration | None = None,
+    *,
+    holds_reference_encoder: bool = False,
+    budget: WorkBudget | None = None,
+    sealing_input: SealingInput | None = None,
+) -> tuple[list[object], list[list[object]]] | BudgetRefusal | Cancelled:
+    """Read `data` as `read_result` does and deliver the list `nested_results`.
+
+    Return the `read_result` and the records `[name, depth, read_result]` of the
+    nested files that the read made, by ascending depth and, within a depth, by
+    ascending `E(name)` (PF-bundle-12). The list is empty when no nested file is
+    read. Raise `ValueError` when a nested file is of the first generation, whose
+    legacy result is not built here.
+    """
+    return _read(
+        data,
+        capacity,
+        declaration,
+        True,
+        holds_reference_encoder=holds_reference_encoder,
+        budget=budget,
+        sealing_input=sealing_input,
+        arrival=None,
+    )
 
 
 __all__ = [
@@ -237,5 +366,6 @@ __all__ = [
     "SECOND_ONLY",
     "ReadDeclaration",
     "encode_read_result",
+    "read_nested_results",
     "read_result",
 ]

@@ -134,6 +134,8 @@ test("an index that is wrong in one claim fails that claim alone", () => {
         assert.ok(check?.outcome.kind === "checked", name);
         const claims = check.outcome.claims;
         for (const key of Object.keys(claims) as (keyof typeof claims)[]) {
+            // The statistics and content digest of a fold are a value, not a boolean claim.
+            if (key === "own") continue;
             assert.equal(claims[key], key !== claim, `${name} ${key}`);
         }
     }

@@ -169,6 +169,9 @@ type payloadBudget struct {
 	capacity  ReadCapacity
 	total     uint64
 	exhausted bool
+	// prepaid is the decoded length of the parity candidate at which reading resumed,
+	// which the scan charged and the payload check of its frame does not charge again.
+	prepaid *uint64
 }
 
 func (b *payloadBudget) admit(f *frameFields) (Reason, uint64) {
@@ -182,8 +185,12 @@ func (b *payloadBudget) admit(f *frameFields) (Reason, uint64) {
 			return DecodedSize, f.DecodedLength
 		}
 	}
-
-	return b.charge(f.DecodedLength)
+	owed := f.DecodedLength
+	if b.prepaid != nil && *b.prepaid == owed {
+		owed = 0
+	}
+	b.prepaid = nil
+	return b.charge(owed)
 }
 
 func (b *payloadBudget) charge(length uint64) (Reason, uint64) {
@@ -223,6 +230,13 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	}
 	decoded := f.storedPayload
 	switch {
+	case f.Type == sealedType && s.Opener.Registry >= 2 && b.capacity.RegistryVersion >= 2:
+		// P8 7.2 step 1: the payload of a sealed frame is the ciphertext, checked
+		// against decoded_length and payload_digest whatever its storage holds;
+		// no step that decodes a payload runs, and P8-19 judges the storage.
+		if uint64(len(decoded)) != f.DecodedLength {
+			return Payload{State: Damaged, Reason: DecodedLength}
+		}
 	case f.storage.reference:
 		target, found := s.referenced(f)
 		if found != nil {

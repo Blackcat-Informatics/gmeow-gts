@@ -5,6 +5,10 @@
 from dataclasses import dataclass
 from typing import Literal
 
+import cbor2
+
+from ..nquads import to_nquads
+from ..reader import read as read_first_generation
 from .content import ContentCapacity, ContentFinding, ContentRead
 from .findings import (
     FindingRecord,
@@ -75,6 +79,37 @@ class FileResult:
     left_out: int
 
 
+@dataclass(frozen=True, slots=True)
+class FirstGenerationResult:
+    """The P7 `file_result` tag `1`: the first-generation result, unchanged (P9-3)."""
+
+    result: bytes
+
+
+def first_generation_result(data: bytes) -> FirstGenerationResult:
+    """Return the result of this package's first-generation reader (S1) over `data`.
+
+    The result is that reader's own form (P9-3, P9-4): the deterministic CBOR array
+    `[nquads, diagnostics]`, where `nquads` is the text of the folded graph in
+    N-Quads and each diagnostic is `[code, detail, frame_index]`, the index being
+    `null` when the diagnostic names no frame. No rule of the second generation
+    applies.
+    """
+    graph = read_first_generation(data)
+    return FirstGenerationResult(
+        cbor2.dumps(
+            [
+                to_nquads(graph),
+                [
+                    [diagnostic.code, diagnostic.detail, diagnostic.frame_index]
+                    for diagnostic in graph.diagnostics
+                ],
+            ],
+            canonical=True,
+        )
+    )
+
+
 _FRAMING_CODES = frozenset(("torn_tail", "undelimitable_input"))
 
 
@@ -114,11 +149,12 @@ def file_result(
 ) -> FileResult:
     """Return the P7 `file_result` of a read of `data` made with `capacity`.
 
-    Raise ValueError for a first-generation file, which keeps its legacy result.
+    Raise ValueError for a first-generation file, whose result is the tag-1 result
+    of `first_generation_result`.
     """
     if read.wire.opening.decision == "first_generation":
         raise ValueError(
-            "a first-generation file keeps its legacy result, which is not built here"
+            "a first-generation file has the result of the first-generation reader"
         )
     if not read.wire.segments:
         if any(finding.segment is not None for finding in read.findings):

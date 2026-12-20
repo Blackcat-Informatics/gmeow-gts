@@ -129,7 +129,7 @@ func (c *frameCapture) feed(piece forwardPiece) {
 	if c.size == 0 {
 		switch part {
 		case contentPart:
-			c.shape = shapeOf(c.fields.Type)
+			c.shape = shapeFor(c.fields.Type, c.reader)
 		case storagePart:
 			c.shape = shapeOf(0)
 		}

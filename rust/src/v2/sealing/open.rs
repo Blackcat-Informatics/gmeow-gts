@@ -14,7 +14,7 @@
 //! [`WireSegment::sealed_findings`]. A feature of a sealed read that the result encoder does not
 //! decide yet is recorded in [`WireSegment::sealing_gap`], so that no result is encoded for it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ciborium::value::Value;
 
@@ -34,6 +34,7 @@ use super::{
     xwing::CIPHERTEXT_LENGTH,
 };
 use crate::v2::{
+    attachments::named_units,
     budget::{primitive_charge, ReadStopped, Stage, WorkBudget},
     frame::{Frame, Storage},
     payload::{PayloadBudget, PayloadState},
@@ -642,7 +643,8 @@ fn clear_content(
 /// 4.3 and 7.2). Each frame's outcome is stored in [`WireFrame::sealed`], and the findings of the
 /// opening, of the packs and of the member indexes in [`WireSegment::sealed_findings`].
 ///
-/// A segment whose opener has no identifier, and a segment of registry version `1`, open no frame.
+/// A segment whose opener has no identifier, a segment of registry version `1` and a reader of
+/// registry version `1` open no frame: to that reader a sealed frame is a frame of an unknown type.
 ///
 /// # Errors
 ///
@@ -651,7 +653,8 @@ pub(in crate::v2) fn open_segment(
     opening: &mut Opening<'_, '_>,
     segment: &mut WireSegment<'_>,
 ) -> Result<(), ReadStopped> {
-    let Some(mut open) = SegmentOpening::begin(segment) else {
+    let reader = opening.payload_budget.reader_version();
+    let Some(mut open) = SegmentOpening::begin(segment, reader) else {
         return Ok(());
     };
     for at in 0..segment.frames.len() {
@@ -670,13 +673,13 @@ pub(in crate::v2) struct SegmentOpening {
 
 impl SegmentOpening {
     /// Begin the opening of `segment`, or `None` when it has no opener identifier or a registry
-    /// below the sealing registry. A segment that a resync recovers opens under its resync opener as
-    /// under a header (P7 3.8).
-    pub(in crate::v2) fn begin(segment: &WireSegment<'_>) -> Option<Self> {
+    /// below the sealing registry, or when the registry `reader` of the read is below it. A segment
+    /// that a resync recovers opens under its resync opener as under a header (P7 3.8).
+    pub(in crate::v2) fn begin(segment: &WireSegment<'_>, reader: u64) -> Option<Self> {
         let (registry, Some(h0)) = segment.opener.state() else {
             return None;
         };
-        if registry < SEALING_REGISTRY {
+        if registry < SEALING_REGISTRY || reader < SEALING_REGISTRY {
             return None;
         }
         Some(Self {
@@ -735,22 +738,25 @@ impl SegmentOpening {
 }
 
 /// Judge the packs and the member indexes of the segment once its sealed frames are opened (P4-24,
-/// P4-41, P8-62, P8-44 and P8-45).
+/// P4-41, P8-62, P8-44 and P8-45). A `chunk` member of a sealed pack is referenced when a clear
+/// frame or a sealed `blob` member of the segment names its digest.
 fn judge_units(state: &mut SegmentState, segment: &mut WireSegment<'_>) {
-    let blobs: HashSet<[u8; 32]> = segment
-        .frames
-        .iter()
-        .filter_map(|frame| match &frame.sealed {
-            Some(SealedOutcome::Opened(InnerFrame {
-                detail: InnerDetail::Pack(pack),
-                unfolded: None,
-                ..
-            })) => Some(pack),
-            _ => None,
-        })
-        .flat_map(|pack| pack.units.iter().filter(|unit| unit.blob))
-        .map(|unit| unit.digest)
-        .collect();
+    let mut referenced = named_units(&segment.frames);
+    referenced.extend(
+        segment
+            .frames
+            .iter()
+            .filter_map(|frame| match &frame.sealed {
+                Some(SealedOutcome::Opened(InnerFrame {
+                    detail: InnerDetail::Pack(pack),
+                    unfolded: None,
+                    ..
+                })) => Some(pack),
+                _ => None,
+            })
+            .flat_map(|pack| pack.units.iter().filter(|unit| unit.blob))
+            .map(|unit| unit.digest),
+    );
     for frame in &segment.frames {
         let Some(SealedOutcome::Opened(InnerFrame {
             detail: InnerDetail::Pack(pack),
@@ -771,7 +777,7 @@ fn judge_units(state: &mut SegmentState, segment: &mut WireSegment<'_>) {
         for _ in pack
             .units
             .iter()
-            .filter(|unit| !unit.blob && !blobs.contains(&unit.digest))
+            .filter(|unit| !unit.blob && !referenced.contains(&unit.digest))
         {
             state
                 .findings

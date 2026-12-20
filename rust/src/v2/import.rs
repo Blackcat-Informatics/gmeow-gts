@@ -22,7 +22,7 @@ use super::{
 use crate::{
     from_nquads::{parse_v2_quads, NQuadsParseError},
     model::{Quad, Term, TermKind},
-    wire,
+    wire::{self, uint},
 };
 
 const TERMS: u64 = 1;
@@ -222,10 +222,6 @@ impl ImportWriter {
         self.formed = formed;
         Ok(())
     }
-}
-
-fn uint(value: usize) -> Value {
-    Value::from(value as u64)
 }
 
 fn kind_code(kind: TermKind) -> u64 {

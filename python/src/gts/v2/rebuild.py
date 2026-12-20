@@ -151,6 +151,11 @@ class RebuildBudget:
         self._total = 0
         self._refusing = False
 
+    @property
+    def charged(self) -> int:
+        """Return the bytes charged so far, without a refused charge."""
+        return self._total
+
     def rebuild(
         self,
         index: UnitIndex,

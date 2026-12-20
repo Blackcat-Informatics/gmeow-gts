@@ -245,6 +245,11 @@ class BlobRead:
         ] = {}
         self._state_unit_end: dict[BlobLocation, int | None] = {}
 
+    @property
+    def rebuilt(self) -> int:
+        """Return the bytes charged to the rebuild budget so far."""
+        return self._budget.charged
+
     def _refused_in_state(
         self, location: BlobLocation, commit: tuple[int, int]
     ) -> bool:

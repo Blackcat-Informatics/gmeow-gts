@@ -30,7 +30,14 @@ use gmeow_gts::rdf_codecs::{
     to_turtle,
 };
 use gmeow_gts::reader::read;
-use gmeow_gts::v2::reader::{read_wire, Opener, ReadStop, WireRead};
+use gmeow_gts::v2::file_result::{
+    encode_read_result_with_nested, Claim, ResultCapacity, ResultError,
+};
+use gmeow_gts::v2::reader::{
+    read_wire, read_wire_with_inputs, Opener, ReadAccess, ReadInputError, ReadStop, WireRead,
+};
+use gmeow_gts::v2::sealing::{RecipientKey, SealingInput, SegmentKey};
+use gmeow_gts::v2::signature::{HeldKey, KeyInputs};
 use gmeow_gts::v2::ReadCapacity;
 use gmeow_gts::verify::{verify_file, VerificationResult};
 use gmeow_gts::wire::hex;
@@ -109,6 +116,15 @@ impl ApiError {
         Self {
             status: STATUS_PARSE,
             code: "parse-error",
+            message: message.into(),
+        }
+    }
+
+    /// An input that the reader does not decide, such as a read that stopped before its end.
+    fn refused(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: STATUS_DIAGNOSTIC,
+            code,
             message: message.into(),
         }
     }
@@ -839,6 +855,335 @@ pub unsafe extern "C" fn gts_v2_read_json(
         require_out(out)?;
         let wire = read_wire(input_slice(data, len)?, ReadCapacity::default());
         write_buffer(out, json_bytes(&v2_read_json(&wire))?)
+    })
+}
+
+#[no_mangle]
+/// Read GTS v2 bytes under a read declaration and return the P7 `read_result` as deterministic CBOR.
+///
+/// `declaration` is a UTF-8 JSON object with the integer fields `readers`, `registry_version`,
+/// `cryptographic_units`, `rebuilt_bytes_per_read` and `formed_bytes_per_read`, the array
+/// `profiles` of `[profile, checks]` pairs, and the object `capacity`. The `capacity` object
+/// holds `access` (`whole` or `forward`) and the integer limits `stored_bytes_per_frame`,
+/// `decoded_bytes_per_frame`, `decoded_bytes_per_read`, `items_per_read`, `labelling_units`,
+/// `labelled_lines` and `labelled_bytes_per_read`. The optional boolean `holds_reference_encoder`
+/// states that the reader holds the reference encoder of the storage level.
+///
+/// The read takes the key inputs of the vector `read` object, all optional and all hex-encoded; an
+/// absent field is no keys. `trusted_keys` is an array of 32-byte key identifiers. `held_keys` is an
+/// array of `[key_id, algorithm, public_key]` triples. `sealing_input` is an object with the arrays
+/// `segment_keys` of `{key_id, segment_key}` and `recipient_keys` of `{suite, recipient_key_id,
+/// seed}`; an empty array stands for an empty `sealing_input`.
+///
+/// # Safety
+///
+/// `data` must point to `len` readable bytes unless `len` is zero. `declaration` must be a
+/// NUL-terminated string. `out` must be writable. `error` may be null or a writable error-handle
+/// slot. Input pointers are read only during the call.
+/// On success `out` owns a buffer that the caller releases with `gts_buffer_free`.
+/// On failure a non-null `error` receives a handle that `gts_error_free` releases.
+pub unsafe extern "C" fn gts_v2_read_result(
+    data: *const u8,
+    len: usize,
+    declaration: *const c_char,
+    out: *mut GtsBuffer,
+    error: *mut *mut GtsError,
+) -> c_int {
+    ffi_entry(error, || {
+        require_out(out)?;
+        let input = input_slice(data, len)?;
+        let declaration = input_cstr(declaration, "declaration")?;
+        write_buffer(out, v2_read_result(input, declaration)?)
+    })
+}
+
+/// The `read_result` and the list `nested_results` of `input` under the declaration `text`, with
+/// the key inputs the declaration states.
+fn v2_read_results(input: &[u8], text: &str) -> Result<(Vec<u8>, Vec<u8>), ApiError> {
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|err| ApiError::invalid_argument(format!("declaration is not JSON: {err}")))?;
+    let declared = ReadDeclaration::parse(&value)?;
+    let keys = KeyInputs {
+        trusted_keys: &declared.trusted_keys,
+        held_keys: &declared.held_keys,
+        sealing: SealingInput {
+            segment_keys: &declared.segment_keys,
+            recipient_keys: &declared.recipient_keys,
+        },
+    };
+    let read = read_wire_with_inputs(
+        input,
+        declared.capacity,
+        &keys,
+        declared.cryptographic_units,
+        None,
+    )
+    .map_err(|err| match err {
+        ReadInputError::Stopped(_) => {
+            ApiError::refused("read-stopped", "the read stopped before its end")
+        }
+        other => ApiError::invalid_argument(other.to_string()),
+    })?;
+    let capacity = ResultCapacity {
+        read: declared.capacity,
+        cryptographic_units: declared.cryptographic_units,
+        rebuilt_bytes_per_read: declared.rebuilt_bytes_per_read,
+        formed_bytes_per_read: declared.formed_bytes_per_read,
+    };
+    encode_read_result_with_nested(&read, &declared.claim, &capacity, &keys).map_err(
+        |err| match err {
+            ResultError::Nested {
+                failure: ReadInputError::Stopped(_),
+                ..
+            } => ApiError::refused("read-stopped", err.to_string()),
+            ResultError::Nested { .. } => ApiError::internal(err.to_string()),
+            _ => ApiError::refused("unsupported-read", err.to_string()),
+        },
+    )
+}
+
+/// Read GTS v2 bytes under a read declaration and return the list `nested_results` that PF-bundle
+/// delivers beside the `read_result`, as deterministic CBOR: an array of `[name, depth,
+/// read_result]` records, empty when no nested file is read.
+///
+/// The declaration, the safety contract and the ownership of `out` are those of
+/// `gts_v2_read_result`.
+///
+/// # Safety
+///
+/// As `gts_v2_read_result`.
+#[no_mangle]
+pub unsafe extern "C" fn gts_v2_read_nested_results(
+    data: *const u8,
+    len: usize,
+    declaration: *const c_char,
+    out: *mut GtsBuffer,
+    error: *mut *mut GtsError,
+) -> c_int {
+    ffi_entry(error, || {
+        require_out(out)?;
+        let input = input_slice(data, len)?;
+        let declaration = input_cstr(declaration, "declaration")?;
+        write_buffer(out, v2_nested_results(input, declaration)?)
+    })
+}
+
+/// The `read_result` of `input` under the declaration `text`.
+fn v2_read_result(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
+    Ok(v2_read_results(input, text)?.0)
+}
+
+/// The list `nested_results` of `input` under the declaration `text`.
+fn v2_nested_results(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
+    Ok(v2_read_results(input, text)?.1)
+}
+
+/// The read declaration of `gts_v2_read_result`: the claim the reader states and the limits of
+/// the read.
+struct ReadDeclaration {
+    claim: Claim,
+    capacity: ReadCapacity,
+    cryptographic_units: u64,
+    rebuilt_bytes_per_read: u64,
+    formed_bytes_per_read: u64,
+    trusted_keys: Vec<[u8; 32]>,
+    held_keys: Vec<HeldKey>,
+    segment_keys: Vec<SegmentKey>,
+    recipient_keys: Vec<RecipientKey>,
+}
+
+impl ReadDeclaration {
+    fn parse(value: &serde_json::Value) -> Result<Self, ApiError> {
+        let profiles = value
+            .get("profiles")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| ApiError::invalid_argument("profiles must be an array"))?
+            .iter()
+            .map(|pair| match pair.as_array().map(Vec::as_slice) {
+                Some([profile, checks]) => {
+                    Ok((json_u64(profile, "profile")?, json_u64(checks, "checks")?))
+                }
+                _ => Err(ApiError::invalid_argument(
+                    "each profile is a [profile, checks] pair",
+                )),
+            })
+            .collect::<Result<Vec<(u64, u64)>, ApiError>>()?;
+        let capacity = value
+            .get("capacity")
+            .ok_or_else(|| ApiError::invalid_argument("capacity is required"))?;
+        let access = match capacity.get("access").and_then(serde_json::Value::as_str) {
+            Some("whole") => ReadAccess::Whole,
+            Some("forward") => ReadAccess::Forward,
+            _ => {
+                return Err(ApiError::invalid_argument(
+                    "capacity.access must be whole or forward",
+                ))
+            }
+        };
+        let registry_version = declared_u64(value, "registry_version")?;
+        let (segment_keys, recipient_keys) = declared_sealing(value.get("sealing_input"))?;
+        Ok(Self {
+            claim: Claim {
+                readers: declared_u64(value, "readers")?,
+                registry_version,
+                profiles,
+                holds_reference_encoder: match value.get("holds_reference_encoder") {
+                    None => false,
+                    Some(held) => held.as_bool().ok_or_else(|| {
+                        ApiError::invalid_argument("holds_reference_encoder must be a boolean")
+                    })?,
+                },
+            },
+            capacity: ReadCapacity {
+                stored_bytes_per_frame: declared_u64(capacity, "stored_bytes_per_frame")?,
+                decoded_bytes_per_frame: declared_u64(capacity, "decoded_bytes_per_frame")?,
+                decoded_bytes_per_read: declared_u64(capacity, "decoded_bytes_per_read")?,
+                items_per_read: declared_u64(capacity, "items_per_read")?,
+                registry_version,
+                access,
+                labelling_units: declared_u64(capacity, "labelling_units")?,
+                labelled_lines: declared_u64(capacity, "labelled_lines")?,
+                labelled_bytes_per_read: declared_u64(capacity, "labelled_bytes_per_read")?,
+            },
+            cryptographic_units: declared_u64(value, "cryptographic_units")?,
+            rebuilt_bytes_per_read: declared_u64(value, "rebuilt_bytes_per_read")?,
+            formed_bytes_per_read: declared_u64(value, "formed_bytes_per_read")?,
+            trusted_keys: declared_list(value, "trusted_keys")?
+                .iter()
+                .map(|key| hex_array(key, "trusted_keys entry"))
+                .collect::<Result<_, _>>()?,
+            held_keys: declared_list(value, "held_keys")?
+                .iter()
+                .map(declared_held_key)
+                .collect::<Result<_, _>>()?,
+            segment_keys,
+            recipient_keys,
+        })
+    }
+}
+
+/// The array field `field` of a declaration object, empty when the field is absent.
+fn declared_list<'v>(
+    object: &'v serde_json::Value,
+    field: &str,
+) -> Result<&'v [serde_json::Value], ApiError> {
+    match object.get(field) {
+        None => Ok(&[]),
+        Some(value) => value
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or_else(|| ApiError::invalid_argument(format!("{field} must be an array"))),
+    }
+}
+
+/// The bytes of a hex string value, named by `what` in the error.
+fn hex_bytes(value: &serde_json::Value, what: &str) -> Result<Vec<u8>, ApiError> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| ApiError::invalid_argument(format!("{what} must be a hex string")))?;
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return Err(ApiError::invalid_argument(format!(
+            "{what} must be an even number of hex digits"
+        )));
+    }
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            std::str::from_utf8(pair)
+                .map_err(|err| err.to_string())
+                .and_then(|digits| u8::from_str_radix(digits, 16).map_err(|err| err.to_string()))
+                .map_err(|err| ApiError::invalid_argument(format!("{what} is not hex: {err}")))
+        })
+        .collect()
+}
+
+/// A 32-byte value given as hex, named by `what` in the error.
+fn hex_array(value: &serde_json::Value, what: &str) -> Result<[u8; 32], ApiError> {
+    hex_bytes(value, what)?
+        .try_into()
+        .map_err(|bytes: Vec<u8>| {
+            ApiError::invalid_argument(format!("{what} must be 32 bytes, not {}", bytes.len()))
+        })
+}
+
+/// One `[key_id, algorithm, public_key]` entry of `held_keys`.
+fn declared_held_key(entry: &serde_json::Value) -> Result<HeldKey, ApiError> {
+    match entry.as_array().map(Vec::as_slice) {
+        Some([key_id, algorithm, public_key]) => Ok(HeldKey {
+            key_id: hex_array(key_id, "held key id")?,
+            algorithm: json_u64(algorithm, "held key algorithm")?,
+            public_key: hex_bytes(public_key, "held public key")?,
+        }),
+        _ => Err(ApiError::invalid_argument(
+            "each held key is a [key_id, algorithm, public_key] triple",
+        )),
+    }
+}
+
+/// The segment keys and recipient keys of a `sealing_input` field. An absent field or an empty
+/// array is an empty input.
+fn declared_sealing(
+    value: Option<&serde_json::Value>,
+) -> Result<(Vec<SegmentKey>, Vec<RecipientKey>), ApiError> {
+    let object = match value {
+        None => return Ok((Vec::new(), Vec::new())),
+        Some(serde_json::Value::Array(empty)) if empty.is_empty() => {
+            return Ok((Vec::new(), Vec::new()))
+        }
+        Some(object @ serde_json::Value::Object(_)) => object,
+        Some(_) => {
+            return Err(ApiError::invalid_argument(
+                "sealing_input must be an object or an empty array",
+            ))
+        }
+    };
+    let segment_keys = declared_list(object, "segment_keys")?
+        .iter()
+        .map(|key| {
+            Ok(SegmentKey {
+                key_id: hex_array(declared_field(key, "key_id")?, "segment key id")?,
+                segment_key: hex_array(declared_field(key, "segment_key")?, "segment key")?,
+            })
+        })
+        .collect::<Result<_, ApiError>>()?;
+    let recipient_keys = declared_list(object, "recipient_keys")?
+        .iter()
+        .map(|key| {
+            Ok(RecipientKey {
+                suite: declared_u64(key, "suite")?,
+                recipient_key_id: hex_array(
+                    declared_field(key, "recipient_key_id")?,
+                    "recipient key id",
+                )?,
+                seed: hex_array(declared_field(key, "seed")?, "recipient seed")?,
+            })
+        })
+        .collect::<Result<_, ApiError>>()?;
+    Ok((segment_keys, recipient_keys))
+}
+
+/// A required field of a declaration object.
+fn declared_field<'v>(
+    object: &'v serde_json::Value,
+    field: &str,
+) -> Result<&'v serde_json::Value, ApiError> {
+    object
+        .get(field)
+        .ok_or_else(|| ApiError::invalid_argument(format!("{field} is required")))
+}
+
+/// A non-negative integer field of a declaration object.
+fn declared_u64(object: &serde_json::Value, field: &str) -> Result<u64, ApiError> {
+    object.get(field).map_or_else(
+        || Err(ApiError::invalid_argument(format!("{field} is required"))),
+        |value| json_u64(value, field),
+    )
+}
+
+/// A non-negative integer value, named by `field` in the error.
+fn json_u64(value: &serde_json::Value, field: &str) -> Result<u64, ApiError> {
+    value.as_u64().ok_or_else(|| {
+        ApiError::invalid_argument(format!("{field} must be a non-negative integer"))
     })
 }
 

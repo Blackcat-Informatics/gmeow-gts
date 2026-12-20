@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2FileResult,
 	#superclass : #Object,
-	#instVars : [ 'report', 'labelling', 'visibility', 'canonicalFeed' ],
+	#instVars : [ 'report', 'labelling', 'visibility', 'canonicalFeed', 'bundleReader' ],
 	#category : #'Gts-Core'
 }
 
@@ -20,6 +20,12 @@ GtsV2FileResult class >> from: aWireFindings labelling: aLabellingSource canonic
 { #category : #initialization }
 GtsV2FileResult >> setCanonicalFeed: aFeed [
 	canonicalFeed := aFeed
+]
+
+{ #category : #initialization }
+GtsV2FileResult >> bundleReader: aContentRead [
+	"The outer read whose nested reads PF-bundle checks 4 and 5 judge, or nil for a nested read, whose result runs no check of PF-bundle (PF-bundle section 4)."
+	bundleReader := aContentRead
 ]
 
 { #category : #initialization }
@@ -41,6 +47,8 @@ GtsV2FileResult >> record [
 		report verifySignaturesOfSegment: ordinal.
 		self segmentAt: ordinal outcome: (outcomes at: ordinal + 1) ].
 	visibility := self visibilityOf: segments.
+	self addUnauthenticatedSuppressFindingTo: segments visibility: visibility.
+	fileOutcome ifNotNil: [ self addWholeFileProfileFindingsTo: segments ].
 	^ { 2. segments. self fileFindingsWith: fileOutcome.
 		fileOutcome ifNil: [ #(1) ] ifNotNil: [ fileOutcome digestOption ].
 		visibility. report fileEnd. report wireLeftOut }
@@ -69,6 +77,7 @@ GtsV2FileResult >> visibilityOf: segments [
 	segments do: [ :segment |
 		| ordinal authenticated |
 		ordinal := segment first.
+		unfolded := unfolded + (report delimitedSuppressAt: ordinal).
 		authenticated := report segmentFact: #authenticatedOffsets at: ordinal.
 		(segment at: 17) do: [ :frame |
 			| type opaque |
@@ -79,6 +88,9 @@ GtsV2FileResult >> visibilityOf: segments [
 					ifTrue: [ unfolded := unfolded + 1 ]
 					ifFalse: [ (authenticated includes: frame second) ifFalse: [ unauthenticated := unauthenticated + 1 ] ] ].
 			(type = 18 and: [ opaque and: [ segment sixth second >= 2 ] ]) ifTrue: [ unopened := unopened + 1 ] ] ].
+	report openedSuppressFrames do: [ :found |
+		((report segmentFact: #authenticatedOffsets at: found first) includes: found second offset)
+			ifFalse: [ unauthenticated := unauthenticated + 1 ] ].
 	unopened := report unopenedSealedCount ifNil: [ unopened ].
 	^ (unfolded = 0 and: [ unopened = 0 ])
 		ifTrue: [ { 1. unauthenticated } ]
@@ -95,7 +107,7 @@ GtsV2FileResult >> labelledOutcomeOf: ordinal [
 
 { #category : #private }
 GtsV2FileResult >> segmentAt: ordinal outcome: labelled [
-	| opener range readable authentication frames findings outcome |
+	| opener range readable authentication frames findings outcome canonical profileFindings |
 	opener := report openerFieldsAt: ordinal.
 	range := report segmentRangeAt: ordinal.
 	readable := opener second size = 2.
@@ -103,11 +115,14 @@ GtsV2FileResult >> segmentAt: ordinal outcome: labelled [
 	report work boundary.
 	outcome := labelled.
 	(outcome notNil and: [ canonicalFeed notNil ]) ifTrue: [ outcome := canonicalFeed decorate: outcome ordinal: ordinal ].
+	canonical := self canonicalAt: ordinal outcome: outcome.
+	profileFindings := self profileFindingsAt: ordinal readable: readable canonical: canonical.
 	frames := readable
-		ifTrue: [ self framesAt: ordinal outcome: outcome ]
+		ifTrue: [ self framesAt: ordinal outcome: outcome profile: profileFindings second ]
 		ifFalse: [ #() ].
 	findings := report segmentFindingsAt: ordinal.
 	outcome ifNotNil: [ findings := report orderedFindings: findings , outcome findings ].
+	profileFindings first isEmpty ifFalse: [ findings := report orderedFindings: findings , profileFindings first ].
 	^ { ordinal. range first. range second. opener first. opener second. opener third. opener fourth. opener fifth.
 		(self integrityAt: ordinal opener: opener frames: frames findings: findings).
 		authentication first.
@@ -115,14 +130,14 @@ GtsV2FileResult >> segmentAt: ordinal outcome: labelled [
 		readable ifTrue: [ report committedFramesAt: ordinal ] ifFalse: [ 0 ].
 		readable ifTrue: [ authentication second ] ifFalse: [ 0 ].
 		readable ifTrue: [ report transparentFramesAt: ordinal ] ifFalse: [ #() ].
-		self canonicalAt: ordinal outcome: outcome.
+		canonical.
 		outcome ifNil: [ #(1) ] ifNotNil: [ outcome digestOption ].
 		frames.
 		findings }
 ]
 
 { #category : #private }
-GtsV2FileResult >> framesAt: ordinal outcome: outcome [
+GtsV2FileResult >> framesAt: ordinal outcome: outcome profile: profileFindings [
 	| closing |
 	closing := self closingIndexOf: ordinal outcome: outcome.
 	^ (report frameWireFieldsAt: ordinal) collect: [ :fields |
@@ -135,6 +150,7 @@ GtsV2FileResult >> framesAt: ordinal outcome: outcome [
 			| added |
 			added := outcome frameFindingsAt: fields first.
 			added isEmpty ifFalse: [ findings := report orderedFindings: findings , added ] ].
+		profileFindings at: fields first ifPresent: [ :added | findings := report orderedFindings: findings , added ].
 		(report sealedFrameAt: ordinal position: fields first)
 			ifNil: [
 				fields , {
@@ -193,11 +209,87 @@ GtsV2FileResult >> sealedFrame: sealed fields: fields signatures: signatures fin
 				ifTrue: [ { 3. payloadState second isInteger ifTrue: [ payloadState second ] ifFalse: [ 2 ] } ]
 				ifFalse: [ payloadState == #damaged ifTrue: [ #(2) ] ifFalse: [ #(1) ] ] ].
 	state := (sealed isFolded or: [ sealed isApplied ]) ifTrue: [ #(1) ] ifFalse: [ { 3. sealed opaqueReason } ].
-	kept := wireFindings select: [ :finding | finding first = 17 ].
+	kept := wireFindings select: [ :finding | finding first = 17 or: [ finding first = 46 ] ].
 	resultFields := fields copy.
 	resultFields at: 6 put: typedPayload.
 	^ resultFields , { signatures. state. sealed rebuilds asArray.
 		(report orderedSealed: kept , sealed typedFindings asArray) }
+]
+
+{ #category : #private }
+GtsV2FileResult >> profileFindingsAt: ordinal readable: readable canonical: canonical [
+	"The profile_violation findings of the checks of the profile that a readable segment declares, as { findings of the segment. findings by frame position } (P7 R21). The checks of one profile are those of PF-dist, PF-evidence and PF-stream."
+	| profile checks run violations segmentFindings framed |
+	segmentFindings := OrderedCollection new.
+	framed := Dictionary new.
+	profile := readable ifTrue: [ report profileOf: ordinal ].
+	profile ifNil: [ ^ { segmentFindings. framed } ].
+	checks := report checksRunOf: profile.
+	"PF-container check 14 judges the header of the segment: a header that claims canonical form (PF-container section 6)."
+	(profile = 6 and: [ checks >= 14 and: [ report segmentFact: #claimsCanonical at: ordinal ] ]) ifTrue: [
+		segmentFindings add: (GtsV2ProfileChecks finding: { 14. nil. nil } profile: 6) ].
+	(GtsV2ProfileChecks judgesWholeFile: profile) ifTrue: [ ^ { segmentFindings. framed } ].
+	run := GtsV2ProfileChecks over: (report profileItemsAt: ordinal).
+	violations := profile caseOf: {
+		[ 1 ] -> [ run distViolationsOf: canonical segments: report segmentCount checks: checks ].
+		[ 2 ] -> [ run
+			evidenceViolationsLineageUnchecked: (ordinal > 0 and: [ (report lineageCheckedAt: ordinal) not ])
+			tail: (report uncommittedTailAt: ordinal)
+			signatures: [ :item | report signaturesAt: item offset ]
+			checks: checks ].
+		[ 3 ] -> [ run streamViolationsChecks: checks ] }.
+	violations do: [ :violation |
+		| finding |
+		finding := GtsV2ProfileChecks finding: violation profile: profile.
+		violation second
+			ifNil: [ segmentFindings add: finding ]
+			ifNotNil: [ :at | (framed at: at ifAbsentPut: [ OrderedCollection new ]) add: finding ] ].
+	^ { segmentFindings. framed }
+]
+
+{ #category : #private }
+GtsV2FileResult >> addUnauthenticatedSuppressFindingTo: segments visibility: visibility [
+	"PF-evidence check 7, over the whole file once: the number of folded suppress frames that are not authenticated, in the last segment whose readable header declares the profile (P7 R21)."
+	| reporting |
+	((report checksRunOf: 2) >= 7 and: [ visibility last > 0 ]) ifFalse: [ ^ self ].
+	reporting := segments reverse detect: [ :segment | (report profileOf: segment first) = 2 ] ifNone: [ ^ self ].
+	reporting at: 18 put: (report orderedFindings: (reporting at: 18) , {
+		GtsV2ProfileChecks finding: { 7. nil. visibility last } profile: 2 }).
+]
+
+{ #category : #private }
+GtsV2FileResult >> addWholeFileProfileFindingsTo: segments [
+	"The checks of PF-bundle, PF-rollset and PF-files judge the fold of the file, so they run once, after the closing phase of every segment, and stand in the findings of the last segment whose readable header declares the profile (P7 R21)."
+	#(7 5 6 4) do: [ :profile |
+		| checks reporting |
+		checks := report checksRunOf: profile.
+		(checks > 0 and: [ profile ~= 4 or: [ bundleReader notNil ] ]) ifTrue: [
+			reporting := segments reverse detect: [ :segment | (report profileOf: segment first) = profile ] ifNone: [ nil ].
+			reporting ifNotNil: [
+				| violations |
+				violations := profile = 4
+					ifTrue: [ ((GtsV2BundleChecks over: labelling foldOfFile reader: bundleReader) violationsChecks: checks)
+						collect: [ :each | { each first. nil. each second } ] ]
+					ifFalse: [
+						profile = 6
+							ifTrue: [ self containerViolationsChecks: checks ]
+							ifFalse: [ GtsV2ProfileChecks wholeFileViolationsOf: profile over: labelling foldOfFile checks: checks ] ].
+				violations isEmpty ifFalse: [
+					reporting at: 18 put: (report orderedFindings: (reporting at: 18) , (violations collect: [ :violation |
+						GtsV2ProfileChecks finding: violation profile: profile ])) ] ] ] ]
+]
+
+{ #category : #private }
+GtsV2FileResult >> containerViolationsChecks: checks [
+	"PF-container checks 1 to 13 and 15 to 17 over the fold of the file and the graph states that its exports name, as { check. nil. count }; check 1 counts the suppress frame items of the segments with a readable header and the inner frames opened from sealed frames."
+	| folded |
+	folded := labelling foldOfFile.
+	^ ((GtsV2ContainerChecks
+		over: (GtsV2ProfileDataset over: folded)
+		folded: folded
+		content: (GtsV2LabellingContent on: report)
+		suppressFrames: report suppressItemCount + report openedSuppressFrames size) violationsChecks: checks)
+		collect: [ :each | { each first. nil. each second } ]
 ]
 
 { #category : #private }

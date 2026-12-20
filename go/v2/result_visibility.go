@@ -31,10 +31,11 @@ func (b *resultBuild) visibility() Visibility {
 			// envelope test as a suppress frame, or as a sealed frame for a reader of
 			// registry version 2, are frames that are not folded (P7 section 3.3).
 			for _, item := range s.Items {
-				if !b.passesEnvelopeTest(item) {
+				kind, ok := b.envelopeType(item)
+				if !ok {
 					continue
 				}
-				switch kind := b.kindOfFrame(item); {
+				switch {
 				case kind == suppressVisibilityType:
 					out.UnfoldedSuppress++
 				case b.registry >= 2 && kind == sealedVisibilityType:
@@ -75,20 +76,23 @@ func (b *resultBuild) visibility() Visibility {
 	return out
 }
 
-// passesEnvelopeTest reports whether an item of a segment whose opener is not readable
-// is a frame whose envelope holds: the segment's items are kept unchecked and carry no
-// frame, so the item is classified and its envelope read again (P1 "The frame
-// envelope").
-func (b *resultBuild) passesEnvelopeTest(item Item) bool {
+// envelopeType returns the frame_type of an item of a segment whose opener is not
+// readable, and whether the item is a frame whose envelope holds with a known type: the
+// segment's items are kept unchecked and carry no frame, so the item is classified and
+// its envelope read again (P1 "The frame envelope").
+func (b *resultBuild) envelopeType(item Item) (uint64, bool) {
 	if item.Kind != UncheckedItem {
-		return false
+		return 0, false
 	}
 	body := b.wire.data[item.Offset:item.End]
 	if classifyItem(body, true).Kind != FrameItem {
-		return false
+		return 0, false
 	}
 	// With no readable opener, apply the permissive envelope test for a
 	// segment newer than the registry 1 framing grammar (P1 §2.7).
 	fields := decodeFrame(body, 2, 1, 0)
-	return envelopeHolds(&fields.Frame)
+	if !envelopeHolds(&fields.Frame) || !fields.typeKnown {
+		return 0, false
+	}
+	return fields.Type, true
 }

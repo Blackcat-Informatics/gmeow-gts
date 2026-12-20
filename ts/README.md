@@ -91,4 +91,13 @@ Use `readAnswer` for sparse graph and unit queries. It returns the answer, the
 ordered ranges read and their total charge. Unsupported typed terms and
 suppression forms raise a `RangeError`. The API does not claim full P7 coverage.
 
+`readWhole` runs the canonical check of P7 section 4.6 on each segment whose header claims the
+canonical form. The storage level needs the reference encoder of P7 section 4.4, libzstd 1.5.7
+at the compression level 12 and the window log 26 on x86-64. The package carries no encoder.
+Build `reference/zstd_reference.c` against libzstd 1.5.7, set `GTS_ZSTD_REFERENCE` to the
+program and pass `holdsReferenceEncoder: true` to hold it. A read without the encoder reports
+the storage level `unchecked` with `encoder_not_held`; a read that claims the encoder without
+the program is refused with a `RangeError`. The canonical construction does not yet form the
+value region of a fold with typed values and raises a `RangeError` for it.
+
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.

@@ -10,9 +10,19 @@
 //! counted as not checked. A conversion that records a result and is stopped by the converter is a
 //! failure.
 
-mod common;
+#[path = "common/capacity.rs"]
+mod capacity;
+#[path = "common/digits.rs"]
+mod digits;
+#[path = "common/hex_text.rs"]
+mod hex_text;
+#[path = "common/vectors.rs"]
+mod vectors;
 
-use common::{bytes, corpus, declared, has_json_extension, hex, vector_path};
+use capacity::{declared, has_json_extension};
+use digits::bytes;
+use hex_text::hex;
+use vectors::{corpus, input_bytes, vector_path};
 
 use std::{collections::BTreeMap, fmt::Write as _, fs};
 
@@ -180,8 +190,7 @@ fn judge(vector: &str, case: &Value, at: usize, recorded: &Value) -> Result<Stri
         bytes(digits)
     } else {
         let file = case["input_file"].as_str().expect("an input file");
-        common::input_bytes(&vector_path(&format!("P9/{file}")))
-            .expect("the input file of the case")
+        input_bytes(&vector_path(&format!("P9/{file}"))).expect("the input file of the case")
     };
     let capacity = device_capacity(vector, at, case_capacity(case));
     let outcome = convert(|| source.clone(), &capacity);

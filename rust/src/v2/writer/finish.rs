@@ -78,49 +78,64 @@ impl SegmentWriter {
     /// when it already holds a parity frame, or when the closing frame cannot
     /// be written.
     pub fn finish_indexed(self) -> Result<Vec<u8>, SegmentFinishError> {
-        let mut output = ClosingItems {
-            bytes: Vec::with_capacity(self.bytes.len()),
-            lengths: Vec::new(),
-        };
-        output.push(&self.bytes[..self.header_len]);
-
-        let mut span_start = 0;
-        let mut offset = self.header_len;
-        let mut index = None;
-        while offset < self.bytes.len() {
-            let frame = decode_written_frame(&self.bytes, offset, self.registry_version)?;
-            if frame.transparent {
-                return Err(SegmentFinishError::ExistingParity { offset });
-            }
-
-            let end = frame.next_offset;
-            index = is_closing_index(Some(frame.frame_type), self.registry_version)
-                .then_some(output.bytes.len());
-            output.push(&self.bytes[offset..end]);
-            while end - span_start >= parity::SPAN_BYTES {
-                let span_end = span_start + parity::SPAN_BYTES;
-                output.push_span(
-                    &self.bytes[span_start..span_end],
-                    span_start,
-                    &self.opener,
-                    frame.identifier,
-                )?;
-                span_start = span_end;
-            }
-            offset = end;
-        }
-
-        let index = index.ok_or(SegmentFinishError::MissingClosingIndex)?;
-        if span_start < offset {
-            output.push_span(
-                &self.bytes[span_start..offset],
-                span_start,
-                &self.opener,
-                &self.head,
-            )?;
-        }
-        Ok(output.with_accelerators(index))
+        close_stored(
+            &self.bytes,
+            self.header_len,
+            self.registry_version,
+            &self.opener,
+            &self.head,
+        )
     }
+}
+
+/// Close the stored items `bytes`, a header of `header_len` bytes followed by whole frames of a
+/// segment of `registry_version` whose last frame is its closing index, as
+/// [`SegmentWriter::finish_indexed`] does. `opener` is the identifier of the header and `head` the
+/// identifier of the last frame. The frames keep the storage they have.
+pub(in crate::v2) fn close_stored(
+    bytes: &[u8],
+    header_len: usize,
+    registry_version: u64,
+    opener: &Digest,
+    head: &Digest,
+) -> Result<Vec<u8>, SegmentFinishError> {
+    let mut output = ClosingItems {
+        bytes: Vec::with_capacity(bytes.len()),
+        lengths: Vec::new(),
+    };
+    output.push(&bytes[..header_len]);
+
+    let mut span_start = 0;
+    let mut offset = header_len;
+    let mut index = None;
+    while offset < bytes.len() {
+        let frame = decode_written_frame(bytes, offset, registry_version)?;
+        if frame.transparent {
+            return Err(SegmentFinishError::ExistingParity { offset });
+        }
+
+        let end = frame.next_offset;
+        index = is_closing_index(Some(frame.frame_type), registry_version)
+            .then_some(output.bytes.len());
+        output.push(&bytes[offset..end]);
+        while end - span_start >= parity::SPAN_BYTES {
+            let span_end = span_start + parity::SPAN_BYTES;
+            output.push_span(
+                &bytes[span_start..span_end],
+                span_start,
+                opener,
+                frame.identifier,
+            )?;
+            span_start = span_end;
+        }
+        offset = end;
+    }
+
+    let index = index.ok_or(SegmentFinishError::MissingClosingIndex)?;
+    if span_start < offset {
+        output.push_span(&bytes[span_start..offset], span_start, opener, head)?;
+    }
+    Ok(output.with_accelerators(index))
 }
 
 struct ClosingItems {

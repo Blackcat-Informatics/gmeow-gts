@@ -132,17 +132,35 @@ func TestForwardCapabilityAndAdmissionBoundaries(t *testing.T) {
 		t.Fatalf("registry 4 admission: %v", err)
 	}
 	capacity.RegistryVersion = 2
-	if _, _, err := NewForwardReader(t.Context(), capacity, ReadInputs{Profiles: []ProfileChecks{{Profile: ProfileStream, Checks: 1}}}); !errors.Is(err, errors.ErrUnsupported) {
+	if _, _, err := NewForwardReader(t.Context(), capacity, ReadInputs{Profiles: []ProfileChecks{{Profile: ProfileStream, Checks: streamChecks + 1}}}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("stream-profile claim beyond its checks admission: %v", err)
+	}
+	if _, _, err := NewForwardReader(t.Context(), capacity, ReadInputs{Profiles: []ProfileChecks{{Profile: ProfileStream, Checks: streamChecks}}}); err != nil {
 		t.Fatalf("stream-profile admission: %v", err)
 	}
 	r, h, err := NewForwardReader(t.Context(), capacity, ReadInputs{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A parity frame is judged at its arrival (P7-59), and the end of the stream gives the
+	// parity findings of the whole read (P7 section 3.7, FIELDS BY ACCESS).
 	data := budgetFile(t, "stream-not-run.bin")
 	n, err := r.Feed(data, h)
-	if !errors.Is(err, errors.ErrUnsupported) || n != 1682 || h.Latest().At != 941 || len(h.Latest().Listing) != 17 {
-		t.Fatalf("parity: consumed %d at %d, arrivals %d, error %v", n, h.Latest().At, len(h.Latest().Listing), err)
+	if err != nil || n != len(data) {
+		t.Fatalf("parity: consumed %d of %d, error %v", n, len(data), err)
+	}
+	point, err := r.Point(true, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := capacity
+	whole.Access = AccessWhole
+	expected, _, err := ReadWhole(t.Context(), data, whole, ReadInputs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := parityFindings(point.Result), parityFindings(expected); !slices.Equal(got, want) || len(want) == 0 {
+		t.Fatalf("parity findings %v, want %v", got, want)
 	}
 	capacity.CryptographicUnits = 6
 	r, h, err = NewForwardReader(t.Context(), capacity, ReadInputs{TrustedKeys: []Digest{{}, {1}}})
@@ -150,4 +168,30 @@ func TestForwardCapabilityAndAdmissionBoundaries(t *testing.T) {
 	if !errors.As(err, &stop) || h != nil || r == nil || r.Spent().Cryptographic != 6 {
 		t.Fatalf("key admission: reader present %v, history present %v, stop %v", r != nil, h != nil, err)
 	}
+}
+
+// parityFindings lists the parity and unprotected-tail findings of every segment and frame
+// that forward access runs.
+func parityFindings(result ReadResult) []string {
+	var out []string
+	for _, s := range result.File.Segments {
+		notes := slices.Clone(s.Findings)
+		for _, f := range s.Frames {
+			notes = append(notes, f.Findings...)
+		}
+		for _, f := range notes {
+			// R9 REPAIR is not run under forward access (P7 section 3.7), so its findings are not compared.
+			if f.Code >= FindingParityDamaged && f.Code <= FindingUnprotectedTail && f.Code != FindingRepaired && f.Code != FindingRepairFailed {
+				out = append(out, fmt.Sprintf("%d/%v/%v/%v/%v", f.Code, f.Reason, deref(f.Position), deref(f.Offset), deref(f.Count)))
+			}
+		}
+	}
+	return out
+}
+
+func deref(v *uint64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
 }

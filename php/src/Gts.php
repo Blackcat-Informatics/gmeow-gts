@@ -48,6 +48,20 @@ gts_status gts_build_metadata_json(gts_buffer *out, gts_error **error);
 gts_status gts_capabilities_json(gts_buffer *out, gts_error **error);
 gts_status gts_read_json(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_v2_read_json(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
+gts_status gts_v2_read_result(
+  const uint8_t *data,
+  size_t len,
+  const char *declaration,
+  gts_buffer *out,
+  gts_error **error
+);
+gts_status gts_v2_read_nested_results(
+  const uint8_t *data,
+  size_t len,
+  const char *declaration,
+  gts_buffer *out,
+  gts_error **error
+);
 gts_status gts_verify_json(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_to_nquads(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_from_nquads(const char *text, size_t len, gts_buffer *out, gts_error **error);
@@ -118,6 +132,52 @@ CDEF;
         return $this->callBuffer(
             'gts_capabilities_json',
             fn (CData $out, CData $error): int => (int) $this->ffi->gts_capabilities_json($out, $error)
+        );
+    }
+
+    /**
+     * Returns the CBOR read result for $data under the JSON $declaration.
+     */
+    public function v2ReadResult(string $data, string $declaration): string
+    {
+        $declarationPtr = $this->nativeString($declaration, 'declaration');
+
+        return $this->withBytes(
+            $data,
+            'uint8_t',
+            fn (CData $dataPtr, int $len): string => $this->callBuffer(
+                'gts_v2_read_result',
+                fn (CData $out, CData $error): int => (int) $this->ffi->gts_v2_read_result(
+                    $dataPtr,
+                    $len,
+                    $declarationPtr,
+                    $out,
+                    $error,
+                ),
+            ),
+        );
+    }
+
+    /**
+     * Returns the CBOR nested results for $data under the JSON $declaration.
+     */
+    public function v2ReadNestedResults(string $data, string $declaration): string
+    {
+        $declarationPtr = $this->nativeString($declaration, 'declaration');
+
+        return $this->withBytes(
+            $data,
+            'uint8_t',
+            fn (CData $dataPtr, int $len): string => $this->callBuffer(
+                'gts_v2_read_nested_results',
+                fn (CData $out, CData $error): int => (int) $this->ffi->gts_v2_read_nested_results(
+                    $dataPtr,
+                    $len,
+                    $declarationPtr,
+                    $out,
+                    $error,
+                ),
+            ),
         );
     }
 

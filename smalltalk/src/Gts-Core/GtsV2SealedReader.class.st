@@ -138,6 +138,17 @@ GtsV2SealedReader >> segments [
 ]
 
 { #category : #accessing }
+GtsV2SealedReader >> openedSuppressFrames [
+	"The folded sealed frames that opened to an inner suppress frame (PF-evidence check 7), each as { ordinal of its segment. sealed frame }, in file order."
+	| found |
+	found := OrderedCollection new.
+	segments doWithIndex: [ :frames :index |
+		(frames select: [ :each | each frameType = 18 and: [ each isFolded and: [ each inner frameType = 7 ] ] ])
+			do: [ :sealed | found add: { index - 1. sealed } ] ].
+	^ found
+]
+
+{ #category : #accessing }
 GtsV2SealedReader >> unopenedSealedCount [
 	^ (segments inject: 0 into: [ :sum :frames |
 		sum + (frames count: [ :each | each frameType = 18 and: [ each isFolded not ] ]) ])
