@@ -81,6 +81,11 @@ export interface IndexWireClaims {
     typeRunsMatch: boolean;
     directoryMatches: boolean | undefined;
     membersMatch: boolean | undefined;
+    /** The statistics and the content digest that an index of a fold claims. */
+    own?: {
+        statistics: Uint8Array;
+        contentDigest: Uint8Array | undefined;
+    };
 }
 
 /** Wire-level index results. Fold-dependent claims require a content reader. */
@@ -267,6 +272,14 @@ export function checkPrefixes(
                                       mustEncode(covered.members()),
                                   )
                                 : undefined,
+                            ...(read.statistics === undefined
+                                ? {}
+                                : {
+                                      own: {
+                                          statistics: read.statistics,
+                                          contentDigest: read.contentDigest,
+                                      },
+                                  }),
                         },
                     };
                 } else if (read.kind === "malformed") {

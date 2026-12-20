@@ -8,8 +8,10 @@
 import { Buffer } from "node:buffer";
 import { encodeCanonical } from "./browser_wire.js";
 import { contextHash } from "./v2_integrity.js";
+import { mustEncode } from "./wire.js";
 import {
     FORMED_CONTENT_TYPES,
+    NESTED_TERM_PAYLOAD,
     foldContent,
     unionFolds,
     type ContentOutcome,
@@ -411,11 +413,8 @@ function checkSegment(
                 (index) => index.position === frame.position,
             );
             if (
-                (check?.outcome.kind !== "checked" &&
-                    check?.outcome.kind !== "malformed_payload") ||
-                (frame.frameType === INDEX &&
-                    check.outcome.kind === "checked" &&
-                    Object.values(check.outcome.claims).includes(false))
+                check?.outcome.kind !== "checked" &&
+                check?.outcome.kind !== "malformed_payload"
             ) {
                 deferred.push(
                     "an unreadable or inconsistent closing index (P5 4.3)",
@@ -434,6 +433,56 @@ function checkSegment(
             );
         }
     }
+}
+
+/**
+ * Compares the statistics and the content digest that an index claims with the own fold of its
+ * segment (P5 4.3). They are compared only when the index is the last ordinary frame and every
+ * ordinary frame before it is folded or not content, and when the fold is labelled and read whole.
+ */
+function ownClaims(
+    segment: WireSegment,
+    position: number,
+    claim: { statistics: Uint8Array; contentDigest: Uint8Array | undefined },
+    opaque: ReadonlyMap<number, OpaqueReason>,
+    label: FoldLabel | undefined,
+    content: ContentOutcome,
+): { statistics: boolean; digest: boolean } | undefined {
+    if (
+        label?.counts === undefined ||
+        label.refusal !== undefined ||
+        content.tag !== "folded"
+    ) {
+        return undefined;
+    }
+    for (const frame of segment.frames) {
+        if (frame.transparent || frame.link.effectiveIdentifier === undefined) {
+            continue;
+        }
+        if (frame.position > position) return undefined;
+        if (frame.position < position && opaque.has(frame.position)) {
+            return undefined;
+        }
+    }
+    const counts = label.counts();
+    const predicates = [...content.fold.predicateRows]
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([id, rows]) => [id, rows]);
+    const expected = mustEncode([
+        counts.lines,
+        counts.records,
+        counts.blankNodes,
+        predicates,
+    ]);
+    const digest = label.digest;
+    return {
+        statistics: Buffer.from(claim.statistics).equals(expected),
+        digest:
+            digest === undefined
+                ? claim.contentDigest === undefined
+                : claim.contentDigest !== undefined &&
+                  Buffer.from(claim.contentDigest).equals(digest),
+    };
 }
 
 /** The segments that hold each frame, by effective identifier (P3 6.3). */
@@ -494,6 +543,39 @@ interface Labelling {
 interface FoldLabel {
     readonly digest: Uint8Array | undefined;
     readonly refusal: LabellingRefusal | undefined;
+    /** The counts of the labelled set that an index states, when the fold is labelled (P5 4.1). */
+    readonly counts: (() => LabelledCounts) | undefined;
+}
+
+/** The lines, the records and the blank nodes of a labelled set (P5 4.1, `statistics`). */
+interface LabelledCounts {
+    readonly lines: bigint;
+    readonly records: bigint;
+    readonly blankNodes: bigint;
+}
+
+/** Counts a labelled set: a nested term is no record and its node no blank node of the fold. */
+function countsOf(
+    source: LabellingInput,
+    lines: readonly LabellingLine[],
+): LabelledCounts {
+    let rdf = 0n;
+    let records = 0n;
+    const nodes = new Set<number>();
+    for (const line of lines) {
+        if (line.kind !== RECORD_LINE) {
+            rdf++;
+        } else if (line.payload === NESTED_TERM_PAYLOAD) {
+            nodes.add(line.terms[0]);
+        } else {
+            records++;
+        }
+    }
+    let blankNodes = 0n;
+    for (const ref of source.blankSources().values()) {
+        if (!nodes.has(ref)) blankNodes++;
+    }
+    return { lines: rdf, records, blankNodes };
 }
 
 /** The content digest of one run of `L1` over the labelled set, debited under `stage` (P7 2.2). */
@@ -535,6 +617,7 @@ function labelFolds(
     }): {
         source: LabellingInput | undefined;
         refusal: LabellingRefusal | undefined;
+        counts?: () => LabelledCounts;
     } => {
         if (fold.skip === true) {
             return { source: undefined, refusal: undefined };
@@ -555,12 +638,12 @@ function labelFolds(
         }
         kept += weight;
         // Record lines are built only for a fold that the weight admits (P3-105).
+        const all = [...lines, ...fold.declarations.map(recordLine)];
+        const source = new LabellingInput(terms, all);
         return {
-            source: new LabellingInput(terms, [
-                ...lines,
-                ...fold.declarations.map(recordLine),
-            ]),
+            source,
             refusal: undefined,
+            counts: () => countsOf(source, all),
         };
     };
     const ownJudged = own.map(judge);
@@ -574,6 +657,7 @@ function labelFolds(
                     ? undefined
                     : labelOne(judged.source, STAGE.ownFoldLabelling, budget),
             refusal: judged.refusal,
+            counts: judged.counts,
         })),
         file: {
             digest:
@@ -581,6 +665,7 @@ function labelFolds(
                     ? undefined
                     : labelOne(fileJudged.source, STAGE.foldLabelling, budget),
             refusal: fileJudged.refusal,
+            counts: fileJudged.counts,
         },
     };
 }
@@ -1271,8 +1356,8 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             );
             if (
                 outcome.kind !== "checked" ||
-                frame?.frameType !== 21n ||
-                isUnknownType(21n, registry)
+                (frame?.frameType !== 21n && frame?.frameType !== INDEX) ||
+                isUnknownType(frame.frameType, registry)
             ) {
                 continue;
             }
@@ -1280,9 +1365,25 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             const reasons: Reason[] = [];
             if (!claims.headMatches) reasons.push("index_head");
             if (!claims.rootMatches) reasons.push("index_root");
-            if (!claims.typeRunsMatch || claims.directoryMatches === false) {
+            const own =
+                claims.own === undefined
+                    ? undefined
+                    : ownClaims(
+                          segment,
+                          check.position,
+                          claims.own,
+                          opaque,
+                          labelling?.own[ordinal],
+                          content,
+                      );
+            if (
+                !claims.typeRunsMatch ||
+                claims.directoryMatches === false ||
+                own?.statistics === false
+            ) {
                 reasons.push("index_directory");
             }
+            if (own?.digest === false) reasons.push("index_digest");
             if (claims.membersMatch === false) reasons.push("index_members");
             for (const reason of reasons) {
                 blobFindings.push({

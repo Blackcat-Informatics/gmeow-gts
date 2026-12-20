@@ -199,6 +199,8 @@ export interface ContentFold {
     readonly dictionary: Dictionary;
     /** The bindings and entries of the folded frames of the segment, in item order. */
     readonly records: readonly RecordFrame[];
+    /** The rows that the fold accepts from `quads` frames, by the term id of their predicate (P5 4.1). */
+    readonly predicateRows: ReadonlyMap<bigint, bigint>;
     /** The findings of the content phase, by the position of the frame that gives them. */
     readonly findings: readonly ContentFinding[];
     /** The frames that the content phase leaves opaque, with the reasons that apply to each (P2-30). */
@@ -956,6 +958,7 @@ class Fold {
     readonly leafIds: bigint[] = [];
     /** The terms frames that hold an unreadable term whose value a refused rebuild would give (P3 7.2). */
     readonly refusedValues = new Set<number>();
+    readonly predicateRows = new Map<bigint, bigint>();
     readonly values = new ValueTerms(
         this.terms,
         this.weights,
@@ -2103,6 +2106,10 @@ function decodeQuads(frame: WireFrame, fold: Fold): void {
             terms,
             graph: graphLabel,
         });
+        fold.predicateRows.set(
+            predicates[index],
+            (fold.predicateRows.get(predicates[index]) ?? 0n) + 1n,
+        );
     }
 }
 
@@ -2349,6 +2356,7 @@ export function foldContent(
             refusedValues: fold.refusedValues,
             dictionary,
             records: fold.recordFrames,
+            predicateRows: fold.predicateRows,
             findings,
             applies,
         },
@@ -2452,6 +2460,7 @@ export function unionFolds(
         refusedValues: new Set(),
         dictionary: new Dictionary(),
         records: [],
+        predicateRows: new Map(),
         findings: [],
         applies: new Map(),
     };
