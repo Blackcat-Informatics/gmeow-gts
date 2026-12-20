@@ -36,6 +36,11 @@ import {
     type ContainerContext,
     type StateFold,
 } from "./v2_profile_container.js";
+import {
+    EVIDENCE_PROFILE,
+    SUPPRESS_CHECK,
+    evidenceViolations,
+} from "./v2_profile_evidence.js";
 import { FILES_PROFILE, filesViolations } from "./v2_profile_files.js";
 import { ROLLSET_PROFILE, rollsetViolations } from "./v2_profile_rollset.js";
 import { forwardFields } from "./v2_stream.js";
@@ -69,6 +74,7 @@ import {
 import { referenceEncoderProgram } from "./v2_reference_encoder.js";
 import {
     readWireStructure,
+    signaturesMalformed,
     verifyWireSignatures,
     type WireRead,
     type WireSegment,
@@ -334,7 +340,9 @@ function headerOf(
         header.profile !== undefined &&
         header.profile !== STREAM_PROFILE &&
         header.profile !== DIST_PROFILE &&
-        (forward || !WHOLE_FILE_PROFILES.has(header.profile)) &&
+        (forward ||
+            (!WHOLE_FILE_PROFILES.has(header.profile) &&
+                header.profile !== EVIDENCE_PROFILE)) &&
         profiles.some(
             (entry) => entry.profile === header.profile && entry.checks > 0n,
         )
@@ -1408,6 +1416,19 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         }
         return classified;
     });
+    // Whether the lineage of a segment is checked (P1, CHECKED LINEAGE).
+    const lineageChecked = (ordinal: number): boolean => {
+        const segment = segments[ordinal];
+        const opener = segment.opener;
+        return (
+            openerOutcome(segment) === "readable" &&
+            ordinal > 0 &&
+            openerOutcome(segments[ordinal - 1]) === "readable" &&
+            opener.kind === "header" &&
+            opener.header.lineage !== undefined &&
+            lineageFindings(segment, segments[ordinal - 1]).length === 0
+        );
+    };
     const named = statePrefixes(
         segments.map((segment, ordinal) => {
             const opener = segment.opener;
@@ -1420,14 +1441,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     opener.kind === "header" &&
                     opener.header.lineage !== undefined,
                 resync: opener.kind === "resync",
-                checked:
-                    outcome &&
-                    ordinal > 0 &&
-                    openerOutcome(segments[ordinal - 1]) === "readable" &&
-                    opener.kind === "header" &&
-                    opener.header.lineage !== undefined &&
-                    lineageFindings(segment, segments[ordinal - 1]).length ===
-                        0,
+                checked: lineageChecked(ordinal),
                 valid: new Set(
                     outcome
                         ? judgedCommits(segment)
@@ -1608,6 +1622,65 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     // R20: the signature verifications in file order, debited under tag 5.
     verifyWireSignatures(wire, data, capacity, registry, schedule.verifier);
 
+    // Check 7 of the evidence profile judges the folded `suppress` frames of the whole file that no
+    // authenticated frame covers, once, in the last segment that declares the profile (PF-evidence 5).
+    const evidenceSuppress: StepFinding[] = [];
+    let evidenceReporting: number | undefined;
+    const evidenceFile = (read.profiles ?? []).find(
+        (entry) => entry.profile === EVIDENCE_PROFILE,
+    );
+    if (
+        !forward &&
+        evidenceFile !== undefined &&
+        evidenceFile.checks >= BigInt(SUPPRESS_CHECK)
+    ) {
+        let unauthenticated = 0n;
+        segments.forEach((segment, ordinal) => {
+            if (
+                headers[ordinal]?.header.profile === EVIDENCE_PROFILE &&
+                readable[ordinal]
+            ) {
+                evidenceReporting = ordinal;
+            }
+            const content = contents[ordinal];
+            if (!readable[ordinal] || content.tag !== "folded") return;
+            const folded = new Set(
+                content.fold.records
+                    .filter((frame) => frame.suppress)
+                    .map((frame) => frame.position),
+            );
+            const covered = authentication(
+                segment,
+                new Set(
+                    judgedCommits(segment)
+                        .checks.filter((check) => check.valid)
+                        .map((check) => check.position),
+                ),
+            ).positions;
+            for (const frame of segment.frames) {
+                if (
+                    frame.frameType === SUPPRESS &&
+                    folded.has(frame.position) &&
+                    !covered.has(frame.position)
+                ) {
+                    unauthenticated++;
+                }
+            }
+        });
+        if (unauthenticated > 0n && evidenceReporting !== undefined) {
+            evidenceSuppress.push(
+                found("profile_violation", {
+                    subject: {
+                        kind: "profile",
+                        code: EVIDENCE_PROFILE,
+                        check: BigInt(SUPPRESS_CHECK),
+                    },
+                    count: unauthenticated,
+                }),
+            );
+        }
+    }
+
     const count = new PastCount(
         capacity.decodedBytesPerRead,
         capacity.access === "forward",
@@ -1730,6 +1803,73 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             }
         }
         const segmentProfile: StepFinding[] = [];
+        const evidenceClaim =
+            header?.header.profile === EVIDENCE_PROFILE && !forward
+                ? (read.profiles ?? []).find(
+                      (entry) => entry.profile === EVIDENCE_PROFILE,
+                  )
+                : undefined;
+        if (
+            evidenceClaim !== undefined &&
+            evidenceClaim.checks > 0n &&
+            commits !== undefined
+        ) {
+            const newer = (header?.header.registryVersion ?? 0n) > registry;
+            for (const violation of evidenceViolations(
+                segment,
+                new Set(
+                    commits.checks
+                        .filter((check) => check.valid)
+                        .map((check) => check.position),
+                ),
+                evidenceClaim.checks,
+                {
+                    lineageUnchecked: ordinal > 0 && !lineageChecked(ordinal),
+                    tail:
+                        commits.uncommittedTail === undefined
+                            ? undefined
+                            : {
+                                  position: commits.uncommittedTail.position,
+                                  count: commits.uncommittedTail.count,
+                              },
+                    malformed: new Set(
+                        segment.frames
+                            .filter(
+                                (frame) =>
+                                    frame.frameType === COMMIT &&
+                                    signaturesMalformed(
+                                        data,
+                                        segment.items[frame.position],
+                                        frame,
+                                        newer,
+                                    ),
+                            )
+                            .map((frame) => frame.position),
+                    ),
+                },
+            )) {
+                const finding = found("profile_violation", {
+                    subject: {
+                        kind: "profile",
+                        code: EVIDENCE_PROFILE,
+                        check: BigInt(violation.check),
+                    },
+                    position:
+                        violation.position === undefined
+                            ? undefined
+                            : BigInt(violation.position),
+                    count: violation.count,
+                });
+                if (violation.position === undefined) {
+                    segmentProfile.push(finding);
+                } else {
+                    blobFindings.push({
+                        position: violation.position,
+                        finding,
+                    });
+                }
+            }
+        }
         for (const check of segment.indexes) {
             const outcome = check.outcome;
             const frame = segment.frames.find(
@@ -1914,6 +2054,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             ...labellingRefusedFindings(labelling?.own[ordinal]?.refusal),
             ...segmentProfile,
             ...(profileFindings.get(ordinal) ?? []),
+            ...(ordinal === evidenceReporting ? evidenceSuppress : []),
         ]);
         return segmentResult({
             data,

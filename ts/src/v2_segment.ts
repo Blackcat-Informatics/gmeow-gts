@@ -616,6 +616,29 @@ function signatureRecords(
     }
 }
 
+/** Whether the `signatures` field of a frame that the envelope does not decode is out of grammar (P6 1). */
+export function signaturesMalformed(
+    data: Uint8Array,
+    item: WireItem,
+    frame: WireFrame,
+    newer: boolean,
+): boolean {
+    if ("frame" in frame.envelope) return false;
+    try {
+        const offsets = fieldOffsets(data.subarray(0, item.end), item.offset);
+        readSignatures(
+            new Decoder(data.subarray(0, item.end), offsets[9]),
+            newer,
+        );
+        return false;
+    } catch (error) {
+        if (error instanceof HeaderError || error instanceof FramingError) {
+            return true;
+        }
+        throw error;
+    }
+}
+
 /**
  * Verifies each signature of each eligible frame against the opener's identifier `h0` (P6
  * section 6.2). A frame is eligible when it is ordinary, has an effective identifier, has a
