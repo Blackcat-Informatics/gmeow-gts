@@ -193,6 +193,8 @@ export interface ContentFold {
     readonly ownHeld: boolean;
     /** The lines of `lines` that are the record lines of bindings and entries, which the fold of the file builds anew (P3 6.3). */
     readonly recordLines: ReadonlySet<LabellingLine>;
+    /** The positions of the `terms` frames with a term that the capacity of the reader left unreadable (P3 7.2). */
+    readonly refusedValues: ReadonlySet<number>;
     /** The dictionary of the segment, in which a pair of another segment finds its node (P3 6.3). */
     readonly dictionary: Dictionary;
     /** The bindings and entries of the folded frames of the segment, in item order. */
@@ -950,6 +952,8 @@ class Fold {
     readonly recordFrames: RecordFrame[] = [];
     readonly recordLines = new Set<LabellingLine>();
     readonly leafIds: bigint[] = [];
+    /** The terms frames that hold an unreadable term whose value a refused rebuild would give (P3 7.2). */
+    readonly refusedValues = new Set<number>();
     readonly values = new ValueTerms(
         this.terms,
         this.weights,
@@ -1381,6 +1385,8 @@ export type ValueLookup = (
     readonly octets: Uint8Array | undefined;
     /** Whether a value of the frame's own segment provides the octets. */
     readonly own: boolean;
+    /** Whether the capacity of the reader refused the rebuild of a candidate. */
+    readonly refused: boolean;
 };
 
 /** What a `terms` frame is judged with: whether it is in doubt, the findings it gives and the values it can read. */
@@ -1391,6 +1397,8 @@ export interface TermsFrame {
     readonly values?: ValueLookup;
     /** The pairs of a digest and a length that no declaration before the frame provides. */
     readonly missing?: Set<string>;
+    /** Set when a term is unreadable while the capacity refused the rebuild of a candidate of its value (P3 7.2). */
+    refusedValue?: boolean;
 }
 
 /**
@@ -1541,6 +1549,7 @@ export function decodeTermsRecord(
                     const reference = referenceOf(index);
                     let definition: Definition | undefined;
                     if (reference.octets === undefined) {
+                        if (reference.refused) terms.refusedValue = true;
                         if (!reference.declared) {
                             terms.missing?.add(
                                 `${reference.digest}/${reference.length}`,
@@ -1634,6 +1643,7 @@ export function decodeTermsRecord(
                     language = languageOf(block.languageIndexes[languageAt++]);
                 }
                 if (reached && reference.octets === undefined) {
+                    if (reference.refused) terms.refusedValue = true;
                     if (!reference.declared) {
                         terms.missing?.add(
                             `${reference.digest}/${reference.length}`,
@@ -2334,6 +2344,7 @@ export function foldContent(
             held: fold.held,
             ownHeld: fold.held || fold.ownHeld,
             recordLines: fold.recordLines,
+            refusedValues: fold.refusedValues,
             dictionary,
             records: fold.recordFrames,
             findings,
@@ -2436,6 +2447,7 @@ export function unionFolds(
         held: folds.some((own) => own.held),
         ownHeld: folds.some((own) => own.held),
         recordLines: new Set(),
+        refusedValues: new Set(),
         dictionary: new Dictionary(),
         records: [],
         findings: [],
@@ -2518,14 +2530,18 @@ function judgeFrames(
             if (decoded !== undefined && "frame" in frame.envelope) {
                 try {
                     const missing = new Set<string>();
+                    const termsFrame: TermsFrame = {
+                        inDoubt,
+                        problems,
+                        values: context.valueAt?.(frame.position),
+                        missing,
+                    };
                     fold.reserveRows(
-                        decodeTerms(frame, dictionary, formed, {
-                            inDoubt,
-                            problems,
-                            values: context.valueAt?.(frame.position),
-                            missing,
-                        }),
+                        decodeTerms(frame, dictionary, formed, termsFrame),
                     );
+                    if (termsFrame.refusedValue) {
+                        fold.refusedValues.add(frame.position);
+                    }
                     for (const pair of missing) {
                         if (context.reported.has(pair)) continue;
                         context.reported.add(pair);

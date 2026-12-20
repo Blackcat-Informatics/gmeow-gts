@@ -25,7 +25,6 @@ import {
     type WireEntry,
 } from "./v2_record_wire.js";
 import type { Reason } from "./v2_read_result.js";
-import { notImplemented } from "./v2_scope.js";
 
 /** What the fold of a file knows of the frames and blobs that a binding or an entry names. */
 export interface FileScope {
@@ -35,6 +34,8 @@ export interface FileScope {
     readonly holders: ReadonlyMap<string, readonly number[]>;
     /** The effective identifiers of the ordinary frames of the file, in hexadecimal (P3 7.1). */
     readonly frames: ReadonlySet<string>;
+    /** Whether a commit with each effective identifier names a state, by identifier in hexadecimal (P3 7.2). */
+    readonly states: ReadonlyMap<string, boolean>;
     /** The names of the blob set, as `algorithm:digest` in hexadecimal (P4 6). */
     readonly blobs: ReadonlySet<string>;
 }
@@ -245,9 +246,9 @@ export class FileRecords {
             if (this.scope.frames.has(digest)) return;
             reason = "frame";
         } else {
-            throw notImplemented(
-                "a state referent of a binding (P3 7.2, the state that a commit names)",
-            );
+            const named = this.scope.states.get(digest);
+            if (named === true) return;
+            reason = named === undefined ? "state" : "state_unavailable";
         }
         missing.add(key);
         found.push({

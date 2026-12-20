@@ -228,6 +228,7 @@ function commitFindings(
             list.push(
                 found("commit_count_mismatch", {
                     position: BigInt(check.position),
+                    count: check.ordinaryPosition,
                 }),
             );
         }

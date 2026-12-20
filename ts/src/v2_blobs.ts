@@ -236,6 +236,7 @@ export class BlobRead {
         declared: boolean;
         octets: Uint8Array | undefined;
         own: boolean;
+        refused: boolean;
     } {
         const before = (this.values.get(`${digest}/${length}`) ?? []).filter(
             (one) =>
@@ -253,6 +254,7 @@ export class BlobRead {
                 (one) =>
                     one.segment === segment && one.outcome.kind === "verified",
             ),
+            refused: before.some((one) => one.outcome.kind === "refused"),
         };
     }
 

@@ -18,6 +18,7 @@ import {
 import { notImplemented, READER_REGISTRY_VERSION } from "./v2_scope.js";
 import { readFirstGeneration } from "./v2_first_generation.js";
 import { FileRecords } from "./v2_record_file.js";
+import { namedStates } from "./v2_state_names.js";
 import { forwardFields } from "./v2_stream.js";
 import { openSealedSegment } from "./v2_sealed_segment.js";
 import { decodePack } from "./v2_rdf_rebuild.js";
@@ -63,7 +64,7 @@ import {
     type BlobEntry,
 } from "./v2_blobs.js";
 import { RdfProjectionError } from "./v2_rdf_cursor.js";
-import { PastCount } from "./v2_result_opener.js";
+import { openerOutcome, PastCount } from "./v2_result_opener.js";
 import { authentication, segmentResult } from "./v2_result_build.js";
 import { endOf, framingFindings, leftOut } from "./v2_result_file.js";
 import type { Header } from "./v2_header.js";
@@ -1041,7 +1042,51 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     );
     // R15 and R18: the labelled set is judged and labelled by the whole read only; the forward read
     // runs neither, so it makes no labelling debit and forms no digest.
+    const opaqueAll = segments.map((segment, ordinal) => {
+        const content = contents[ordinal];
+        const applies =
+            content.tag === "folded" ? content.fold.applies : new Map();
+        return headers[ordinal] === undefined
+            ? new Map<number, OpaqueReason>()
+            : classifyOpaque(segment, applies, new Set(applies.keys()));
+    });
+    const states = namedStates(
+        segments.map((segment, ordinal) => {
+            const opener = segment.opener;
+            const outcome = openerOutcome(segment) === "readable";
+            const content = contents[ordinal];
+            return {
+                segment,
+                readable: outcome,
+                lineage:
+                    opener.kind === "header" &&
+                    opener.header.lineage !== undefined,
+                resync: opener.kind === "resync",
+                checked:
+                    outcome &&
+                    ordinal > 0 &&
+                    openerOutcome(segments[ordinal - 1]) === "readable" &&
+                    opener.kind === "header" &&
+                    opener.header.lineage !== undefined &&
+                    lineageFindings(segment, segments[ordinal - 1]).length ===
+                        0,
+                valid: new Set(
+                    outcome
+                        ? judgedCommits(segment)
+                              .checks.filter((check) => check.valid)
+                              .map((check) => check.position)
+                        : [],
+                ),
+                opaque: opaqueAll[ordinal],
+                refusedValues:
+                    content.tag === "folded"
+                        ? content.fold.refusedValues
+                        : new Set<number>(),
+            };
+        }),
+    );
     const records = new FileRecords({
+        states,
         folds: contents.map((content) =>
             content.tag === "folded" ? content.fold : undefined,
         ),
@@ -1096,12 +1141,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             }
         }
         const content = contents[ordinal];
-        const applies =
-            content.tag === "folded" ? content.fold.applies : new Map();
-        const opaque =
-            header === undefined
-                ? new Map()
-                : classifyOpaque(segment, applies, new Set(applies.keys()));
+        const opaque = opaqueAll[ordinal];
         opaqueSets.push(opaque);
         authenticatedSets.push(
             header === undefined
