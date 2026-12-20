@@ -5,7 +5,7 @@
 //! authentication, the frame results with their link, payload and fold states, and the findings of
 //! the wire checks of each segment, frame and file, each list in the order of section 1.4.
 
-import { LAST_KNOWN_TYPE } from "./v2_scope.js";
+import { unknownType } from "./v2_scope.js";
 import {
     openerOutcome,
     openerResult,
@@ -119,6 +119,7 @@ function foldStateOf(
 function frameWireFindings(
     segment: WireSegment,
     frame: WireFrame,
+    readerRegistry: bigint,
 ): StepFinding[] {
     const item = segment.items[frame.position];
     const out: StepFinding[] = [];
@@ -150,7 +151,7 @@ function frameWireFindings(
         malformed === undefined &&
         "frame" in frame.envelope &&
         frame.frameType !== undefined &&
-        frame.frameType > LAST_KNOWN_TYPE
+        unknownType(frame.frameType, readerRegistry)
     ) {
         // A frame of a type that this reader does not hold (P1 6.7, P2-30).
         const subject = { kind: "frame_type" as const, code: frame.frameType };
@@ -591,7 +592,7 @@ export function segmentResult(input: SegmentInput): SegmentResult {
         for (const frame of segment.frames) {
             const item = segment.items[frame.position];
             const wire = [
-                ...frameWireFindings(segment, frame),
+                ...frameWireFindings(segment, frame, input.readerRegistry),
                 ...(commits.get(frame.position) ?? []),
                 ...(parity.get(frame.position) ?? []),
                 ...(input.placed.get(frame.position) ?? []),

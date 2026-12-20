@@ -30,7 +30,7 @@ import {
     type LabellingTerm,
 } from "./v2_labelling.js";
 import { RdfCursor, RdfProjectionError, requireRdf } from "./v2_rdf_cursor.js";
-import { LAST_KNOWN_TYPE, notImplemented } from "./v2_scope.js";
+import { notImplemented, unknownType } from "./v2_scope.js";
 import { decodedOf } from "./v2_result_opaque.js";
 import type { FindingCode, OpaqueReason, Reason } from "./v2_read_result.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
@@ -237,6 +237,8 @@ export interface ContentContext {
     readonly blobErrors: ReadonlyMap<number, string>;
     /** The values that stand before the frame at a position of this segment (P3 2.6). */
     readonly valueAt?: (position: number) => ValueLookup;
+    /** The registry version of the header of the segment. */
+    readonly registry: bigint;
     /** The pairs of a digest and a length already reported missing, over the segments of the file. */
     readonly reported: Set<string>;
 }
@@ -2494,9 +2496,22 @@ function judgeFrames(
             applies.set(frame.position, new Set(["stopped"]));
             continue;
         }
+        const check = segment.indexes.find(
+            (index) => index.position === frame.position,
+        );
+        if (check?.outcome.kind === "malformed_payload") {
+            // An index whose payload is outside its grammar is opaque as malformed (P5 4.3).
+            findings.push({
+                position: frame.position,
+                code: "malformed_value",
+                reason: check.outcome.error.reason,
+            });
+            applies.set(frame.position, new Set(["malformed"]));
+            continue;
+        }
         if (
             type !== undefined &&
-            type > LAST_KNOWN_TYPE &&
+            unknownType(type, context.registry) &&
             "frame" in frame.envelope
         ) {
             // A frame of a type that this reader does not hold is opaque; a critical one stops the fold.

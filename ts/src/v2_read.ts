@@ -16,7 +16,7 @@ import {
     type FormedLedger,
 } from "./v2_content.js";
 import {
-    LAST_KNOWN_TYPE,
+    unknownType,
     notImplemented,
     READER_REGISTRY_VERSION,
 } from "./v2_scope.js";
@@ -78,6 +78,7 @@ import type {
     FileEnd,
     Finding,
     OpaqueReason,
+    Reason,
     ProfileChecks,
     ReadResult,
     RebuildResult,
@@ -382,23 +383,33 @@ function declarationCount(
 }
 
 /** Whether `type` is one that this reader does not hold. */
-function isUnknownType(type: bigint | undefined): boolean {
-    return type !== undefined && type > LAST_KNOWN_TYPE;
+function isUnknownType(type: bigint | undefined, registry: bigint): boolean {
+    return type !== undefined && unknownType(type, registry);
 }
 
 /** The checks of a segment that this reader defers, and the frames it does not read. */
-function checkSegment(segment: WireSegment, deferred: string[]): void {
+function checkSegment(
+    segment: WireSegment,
+    deferred: string[],
+    registry: bigint,
+): void {
     for (const frame of segment.frames) {
         if (frame.frameType === PARITY) continue;
         // A frame without its content is opaque and declares nothing (P7 1.3).
         if (decodedOf(frame) === undefined) continue;
-        if (frame.frameType === INDEX) {
+        if (
+            frame.frameType === INDEX ||
+            (frame.frameType === 21n && !isUnknownType(21n, registry))
+        ) {
             const check = segment.indexes.find(
                 (index) => index.position === frame.position,
             );
             if (
-                check?.outcome.kind !== "checked" ||
-                Object.values(check.outcome.claims).includes(false)
+                (check?.outcome.kind !== "checked" &&
+                    check?.outcome.kind !== "malformed_payload") ||
+                (frame.frameType === INDEX &&
+                    check.outcome.kind === "checked" &&
+                    Object.values(check.outcome.claims).includes(false))
             ) {
                 deferred.push(
                     "an unreadable or inconsistent closing index (P5 4.3)",
@@ -410,7 +421,7 @@ function checkSegment(segment: WireSegment, deferred: string[]): void {
             frame.frameType !== COMMIT &&
             !isFormedContent(frame.frameType) &&
             !isBlobFrame(frame.frameType) &&
-            !isUnknownType(frame.frameType)
+            !isUnknownType(frame.frameType, registry)
         ) {
             throw notImplemented(
                 `a frame of type ${frame.frameType} (P3 and P4 content, P8 sealed and keys frames)`,
@@ -983,7 +994,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     );
     budget.boundary();
     segments.forEach((segment, ordinal) => {
-        if (readable[ordinal]) checkSegment(segment, deferred);
+        if (readable[ordinal]) checkSegment(segment, deferred, registry);
     });
     // The blob frames of each segment are judged, then folded in file order under one rebuild budget (P4 6.3).
     const blobRead = new BlobRead(
@@ -1047,6 +1058,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 valueAt: (position) => (digest, length) =>
                     blobRead.valueBefore(digest, length, ordinal, position),
                 reported,
+                registry,
             },
         ),
     );
@@ -1213,6 +1225,36 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     }),
                 })),
         ];
+        for (const check of segment.indexes) {
+            const outcome = check.outcome;
+            const frame = segment.frames.find(
+                (one) => one.position === check.position,
+            );
+            if (
+                outcome.kind !== "checked" ||
+                frame?.frameType !== 21n ||
+                isUnknownType(21n, registry)
+            ) {
+                continue;
+            }
+            const claims = outcome.claims;
+            const reasons: Reason[] = [];
+            if (!claims.headMatches) reasons.push("index_head");
+            if (!claims.rootMatches) reasons.push("index_root");
+            if (!claims.typeRunsMatch || claims.directoryMatches === false) {
+                reasons.push("index_directory");
+            }
+            if (claims.membersMatch === false) reasons.push("index_members");
+            for (const reason of reasons) {
+                blobFindings.push({
+                    position: check.position,
+                    finding: found("index_claim_failed", {
+                        reason,
+                        position: BigInt(check.position),
+                    }),
+                });
+            }
+        }
         for (const note of recordFindings) {
             if (note.segment !== ordinal) continue;
             blobFindings.push({
