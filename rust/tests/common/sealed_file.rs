@@ -55,11 +55,6 @@ fn cbor(value: &Value) -> Vec<u8> {
     out
 }
 
-/// The `payload_digest` of a decoded payload (P1 hash context `payload`).
-fn payload_digest(decoded: &[u8]) -> [u8; 32] {
-    blake3::derive_key("gts2 payload", decoded)
-}
-
 /// The identifier of a frame whose fields are `fields` after `predecessor` (P1 hash context
 /// `frame`, as the crate computes it).
 fn frame_identifier(predecessor: &[u8; 32], fields: &[u8]) -> [u8; 32] {
@@ -90,7 +85,8 @@ fn frame(
     let length = cbor(&Value::from(payload.len() as u64));
     encoded.extend_from_slice(&length);
     encoded.extend_from_slice(&[0x58, 0x20]);
-    encoded.extend_from_slice(&payload_digest(payload));
+    // The `payload_digest` of the decoded payload (P1 hash context `payload`).
+    encoded.extend_from_slice(&blake3::derive_key("gts2 payload", payload));
     let identifier = frame_identifier(predecessor, &encoded[2..]);
     encoded.extend_from_slice(&[0x81, 0x01]);
     let mut payload_head = length;
@@ -144,7 +140,7 @@ fn inner_record(record: &Record) -> Vec<u8> {
         Value::from(EXTERNAL),
         content,
         Value::from(0_u64),
-        Value::Bytes(payload_digest(&[]).to_vec()),
+        Value::Bytes(blake3::derive_key("gts2 payload", &[]).to_vec()),
         Value::Array(vec![Value::from(1_u64)]),
         Value::Bytes(Vec::new()),
     ]))
