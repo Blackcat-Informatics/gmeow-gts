@@ -168,6 +168,7 @@ func observe(fields []string) observation {
 		row.Error = kind
 		return row
 	}
+	//nolint:gosec // the work list names the input files the caller asked to read.
 	data, err := os.ReadFile(fields[3])
 	if err != nil {
 		return fail("input", err)
@@ -205,6 +206,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: observereads WORK_TSV OBSERVATIONS_JSONL")
 		os.Exit(2)
 	}
+	//nolint:gosec // CLI explicitly reads the user-supplied work list.
 	text, err := os.ReadFile(os.Args[1])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -228,7 +230,8 @@ func main() {
 		out.Write(encoded)
 		out.WriteByte('\n')
 	}
-	if err := os.WriteFile(os.Args[2], []byte(out.String()), 0o644); err != nil {
+	//nolint:gosec // CLI writes the user-requested output file.
+	if err := os.WriteFile(os.Args[2], []byte(out.String()), 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
