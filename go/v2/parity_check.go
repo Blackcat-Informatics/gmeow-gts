@@ -400,7 +400,7 @@ func (b *resultBuild) judgeParity(index int) *segmentParity {
 				if len(stream.starts) > 0 {
 					last = stream.starts[len(stream.starts)-1]
 				}
-				if !(last < span.end && span.end <= stream.end) || (span.end-span.first < paritySpanOctets && span.end != stream.end) {
+				if last >= span.end || span.end > stream.end || (span.end-span.first < paritySpanOctets && span.end != stream.end) {
 					result.findings = append(result.findings, parityFinding(FindingParityStale, 0, position, nil))
 					continue
 				}

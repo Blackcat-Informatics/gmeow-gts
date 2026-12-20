@@ -201,7 +201,7 @@ func (b *resultBuild) recheckFrame(index int, item []byte, predecessor Digest) (
 	if fields.storage.tag != 1 && (fields.StoredMatches == nil || !*fields.StoredMatches) {
 		return nil, false
 	}
-	if payload.State != Verified && !(fields.storage.tag == 2 && payload.State == Unchecked) {
+	if payload.State != Verified && (fields.storage.tag != 2 || payload.State != Unchecked) {
 		return nil, false
 	}
 	return &fields, true

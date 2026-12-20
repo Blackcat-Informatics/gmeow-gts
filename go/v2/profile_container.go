@@ -880,12 +880,22 @@ func (b *resultBuild) checkContainerProfile(upto uint64) []profileFound {
 			failed = archive.graphOrphan()
 		case 10:
 			failed = archive.blankShared()
-		case 11, 12, 13:
-			failed = current[check-11]
+		case 11:
+			failed = current[0]
+		case 12:
+			failed = current[1]
+		case 13:
+			failed = current[2]
 		case containerCanonicalClaim:
 			continue
+		case 15:
+			failed = late[0]
+		case 16:
+			failed = late[1]
+		case 17:
+			failed = late[2]
 		default:
-			failed = late[check-containerLateChecks]
+			panic("gts: container check outside the counts of its checks")
 		}
 		if failed > 0 {
 			out = append(out, profileFound{reporting, profileViolation(ProfileContainer, check, nil, &failed)})

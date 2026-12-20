@@ -366,7 +366,7 @@ func (p *forwardParity) judgeFrame(frame *Frame, item Item, position int, anchor
 		findings = append(findings, parityFinding(FindingParityDamaged, 0, position, nil))
 	}
 	stream := snapshot.state
-	if !(snapshot.last < span.end && span.end <= stream.end) || (span.end-span.first < paritySpanOctets && span.end != stream.end) {
+	if snapshot.last >= span.end || span.end > stream.end || (span.end-span.first < paritySpanOctets && span.end != stream.end) {
 		return append(findings, parityFinding(FindingParityStale, 0, position, nil))
 	}
 	kept := stream.span(span.first, span.end)
@@ -375,7 +375,7 @@ func (p *forwardParity) judgeFrame(frame *Frame, item Item, position int, anchor
 		return findings
 	}
 	failedStarts, failedEnd := p.failedStarts, p.failedEnd
-	if !(p.firstOrdinary >= 0 && p.firstOrdinary < position && p.ordinaryPasses) {
+	if p.firstOrdinary < 0 || p.firstOrdinary >= position || !p.ordinaryPasses {
 		failedStarts = append([]int{0}, failedStarts...)
 		failedEnd = append([]int{p.headerLength}, failedEnd...)
 	}

@@ -91,8 +91,8 @@ func (b *resultBuild) envelopeType(item Item) (uint64, bool) {
 	// With no readable opener, apply the permissive envelope test for a
 	// segment newer than the registry 1 framing grammar (P1 §2.7).
 	fields := decodeFrame(body, 2, 1, 0)
-	if !envelopeHolds(&fields.Frame) || !fields.Frame.typeKnown {
+	if !envelopeHolds(&fields.Frame) || !fields.typeKnown {
 		return 0, false
 	}
-	return fields.Frame.Type, true
+	return fields.Type, true
 }
