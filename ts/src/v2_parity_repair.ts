@@ -288,6 +288,7 @@ class Judge {
         private readonly data: Uint8Array,
         private readonly segment: WireSegment,
         private readonly openerPasses: boolean,
+        private readonly allowRepair: boolean,
     ) {}
 
     /** Judge one item of the segment in item order. */
@@ -384,8 +385,9 @@ class Judge {
         if (failures.stale) return;
         this.protectedEnd = Math.max(this.protectedEnd, end);
         if (
-            !sameSet(failures.data, failures.unexplained) ||
-            failures.parity.size > 0
+            this.allowRepair &&
+            (!sameSet(failures.data, failures.unexplained) ||
+                failures.parity.size > 0)
         ) {
             const repair = this.repair(span, failures);
             if (repair !== undefined) {
@@ -592,6 +594,7 @@ class Judge {
  * Judge the parity frames of `segment`, check and solve the spans they protect, and return the
  * findings in input order with the patches of the accepted repairs (P5 sections 6.6, 6.7, 7.2).
  * `registry` and `opener` are the registry version and the identifier of the segment's opener.
+ * A forward read judges the spans and repairs none (P7 3.7): `allowRepair` is then false.
  */
 export function verifyParity(
     data: Uint8Array,
@@ -599,6 +602,7 @@ export function verifyParity(
     budget: PayloadBudget,
     registry: bigint,
     opener: Uint8Array,
+    allowRepair: boolean,
 ): Verification {
     const byPosition: (WireFrame | undefined)[] = new Array(
         segment.items.length,
@@ -615,6 +619,7 @@ export function verifyParity(
         firstOrdinary !== undefined &&
             (firstOrdinary.link.state === "linked" ||
                 firstOrdinary.link.state === "healed"),
+        allowRepair,
     );
     segment.items.forEach((item, position) => {
         judge.item(position, item, byPosition[position]);

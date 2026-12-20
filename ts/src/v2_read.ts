@@ -1415,7 +1415,13 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
 
     // The wire phase R1 to R10 of the one segment (no debit).
     budget.boundary();
-    const wire = readWireStructure(data, capacity, registry, schedule.verifier);
+    const wire = readWireStructure(
+        data,
+        capacity,
+        registry,
+        schedule.verifier,
+        !forward,
+    );
     budget.boundary();
     if (wire.segments.length === 0) {
         return noSegmentOutcome(read, registry, schedule, wire, forward);

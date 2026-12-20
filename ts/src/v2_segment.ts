@@ -737,6 +737,7 @@ function finish(
     capacity: ReadCapacity,
     budget: PayloadBudget,
     verifier: WireVerifier,
+    recovery: boolean,
 ): void {
     verifier.boundary();
     const { registryVersion, identifier } = headerOf(segment.opener);
@@ -787,6 +788,7 @@ function finish(
         budget,
         registryVersion,
         identifier,
+        recovery,
     );
     segment.parityFindings = verification.findings;
     segment.parityPatches = verification.patches;
@@ -893,6 +895,7 @@ function recoverLostItem(
     budget: PayloadBudget,
     lost: Boundary,
     data: Uint8Array,
+    recovery: boolean,
 ): Extract<Candidate, { kind: "accepted" }> | { kind: "parity" } | undefined {
     const last = segment.items.at(-1);
     const start =
@@ -901,7 +904,7 @@ function recoverLostItem(
             : last.offset + 1;
     const identifier = identifierOf(segment);
     const parity =
-        lost.failure !== undefined && identifier !== undefined
+        recovery && lost.failure !== undefined && identifier !== undefined
             ? {
                   h0: identifier,
                   registry: headerOf(segment.opener).registryVersion,
@@ -1037,6 +1040,7 @@ export function readWireStructure(
     capacity: ReadCapacity,
     readerVersion: bigint,
     verifier: WireVerifier,
+    recovery = true,
 ): WireRead {
     const result: WireRead = {
         segments: [],
@@ -1231,9 +1235,10 @@ export function readWireStructure(
                 budget,
                 next,
                 data,
+                recovery,
             );
             if (recovered?.kind === "accepted") {
-                finish(segment, data, capacity, budget, verifier);
+                finish(segment, data, capacity, budget, verifier, recovery);
                 result.segments.push(segment);
                 segment = recoveredSegment(recovered.offset, recovered);
                 continue;
@@ -1251,7 +1256,7 @@ export function readWireStructure(
         if (kind.kind === "header" || kind.kind === "resync") {
             if (begun === undefined) throw new Error("an opener is classified");
             segment.endOffset = next.offset;
-            finish(segment, data, capacity, budget, verifier);
+            finish(segment, data, capacity, budget, verifier, recovery);
             result.segments.push(segment);
             segment = emptySegment(begun);
             segment.items.push({
@@ -1297,7 +1302,7 @@ export function readWireStructure(
         walk.limitOffset === undefined
             ? undefined
             : { kind: "item_limit", offset: walk.limitOffset };
-    finish(segment, data, capacity, budget, verifier);
+    finish(segment, data, capacity, budget, verifier, recovery);
     result.segments.push(segment);
     return result;
 }
