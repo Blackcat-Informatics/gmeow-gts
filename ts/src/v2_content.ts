@@ -33,6 +33,20 @@ import {
 import { RdfCursor, RdfProjectionError, requireRdf } from "./v2_rdf_cursor.js";
 import { notImplemented, unknownType } from "./v2_scope.js";
 import { decodedOf } from "./v2_result_opaque.js";
+import {
+    compareSummary,
+    summaryClaims,
+    TermDigests,
+    type CapturedRow,
+    type ClaimVerdict,
+    type IntervalFrame,
+    type TypedKey,
+} from "./v2_summary.js";
+import {
+    compareSource,
+    sourceClaims,
+    type SourceDeclaration,
+} from "./v2_source_index.js";
 import type { FindingCode, OpaqueReason, Reason } from "./v2_read_result.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
 import {
@@ -215,8 +229,17 @@ export interface ContentFold {
     readonly widthRefused: boolean;
     /** The findings of the content phase, by the position of the frame that gives them. */
     readonly findings: readonly ContentFinding[];
+    /** The state of each claim of an index frame after its comparison (P5-23c), in item order. */
+    readonly claims: readonly IndexClaim[];
     /** The frames that the content phase leaves opaque, with the reasons that apply to each (P2-30). */
     readonly applies: ReadonlyMap<number, ReadonlySet<OpaqueReason>>;
+}
+
+/** The state of one claim of the index frame at `position` (P5-23c). */
+export interface IndexClaim {
+    readonly position: number;
+    readonly claim: "summary_range" | "summary_membership" | "source_index";
+    readonly verdict: ClaimVerdict;
 }
 
 /** A binding or an entry of a folded frame, with the status that P3-47 gives it. */
@@ -261,6 +284,8 @@ export interface ContentContext {
         readonly code: FindingCode;
         readonly reason: Reason;
     }[];
+    /** The blob declarations of the segment, by the position of the frame that gives them (P4 5). */
+    readonly declarations: ReadonlyMap<number, readonly SourceDeclaration[]>;
     /** The values that stand before the frame at a position of this segment (P3 2.6). */
     readonly valueAt?: (position: number) => ValueLookup;
     /** The registry version that the reader implements. */
@@ -522,6 +547,20 @@ function literalOfValue(typed: TypedValue): {
     return { lexical, datatype };
 }
 
+/** The kind and the ordered pair of a typed value, as the bounds of a summary compare them (P5 4.5). */
+function typedKey(typed: TypedValue): TypedKey {
+    const value = typed.value;
+    if (typeof value === "boolean") {
+        return { kind: typed.kind, key: [value ? 1n : 0n, 0n] };
+    }
+    if (typeof value === "bigint")
+        return { kind: typed.kind, key: [value, 0n] };
+    if (value instanceof Uint8Array) {
+        return { kind: typed.kind, key: [0n, 0n], octets: value };
+    }
+    return { kind: typed.kind, key: [value[0], value[1]] };
+}
+
 /** The key of a typed value in the order of P3 11.1. */
 function valueKey(typed: TypedValue): OrderKey {
     const value = typed.value;
@@ -750,6 +789,8 @@ export class Dictionary {
     readonly folded: boolean[] = [];
     /** The ids of the readable `literal_value` terms and their `value_kind`, the pairs of VALUES (P3 5.1). */
     readonly values: { readonly id: number; readonly kind: number }[] = [];
+    /** The typed value of each readable inline `literal_value` term, by slot, for the range of a summary (P5-23b). */
+    readonly typedValues = new Map<number, TypedKey>();
     /** The key that the next canonical frame follows: the last key of the frame before it (P3 2.9). */
     previousKey: OrderKey | undefined;
 
@@ -889,6 +930,9 @@ export class Dictionary {
         }
         while (this.values.length > 0 && this.values.at(-1)!.id >= length) {
             this.values.pop();
+        }
+        for (const slot of [...this.typedValues.keys()]) {
+            if (slot >= length) this.typedValues.delete(slot);
         }
     }
 }
@@ -1069,6 +1113,24 @@ class Fold {
             last = key;
         }
         this.lastRow.set(type, last);
+    }
+
+    /** The rows of the row frame in hand, kept for the summaries of the segment (P5-23c). */
+    capture: CapturedRow[] | undefined;
+
+    /** Keeps the top-level terms of a row as they stand when it arrives, before its terms are resolved. */
+    note(ids: readonly bigint[]): void {
+        this.capture?.push({
+            ids,
+            readable: ids.map(
+                (id) =>
+                    id < this.dictionary.reserved &&
+                    this.dictionary.definitions[this.dictionary.slot(id)] !==
+                        undefined &&
+                    !this.inDoubt &&
+                    !this.dictionary.drawnBefore(id, this.cutoff),
+            ),
+        });
     }
 
     /** Whether the rows of the frame in hand are in doubt, and the first id they may name. */
@@ -1825,6 +1887,10 @@ export function decodeTermsRecord(
                         id: dictionary.definitions.length,
                         kind: typed.kind,
                     });
+                    dictionary.typedValues.set(
+                        dictionary.definitions.length,
+                        typedKey(typed),
+                    );
                 }
                 dictionary.push(
                     KIND_VALUE,
@@ -2181,6 +2247,12 @@ function decodeQuads(frame: WireFrame, fold: Fold): void {
     );
     for (let index = 0; index < Number(rowCount); index++) {
         const graph = graphs[index];
+        fold.note([
+            columns.subjects[index],
+            predicates[index],
+            columns.objects[index],
+            ...(graph === null ? [] : [graph]),
+        ]);
         const ids = fold.resolve([
             [columns.subjects[index], [KIND_IRI, KIND_BLANK]],
             [predicates[index], [KIND_IRI]],
@@ -2257,6 +2329,12 @@ function decodeAnnotations(frame: WireFrame, fold: Fold): void {
     );
     for (let index = 0; index < Number(rowCount); index++) {
         const graph = graphs[index];
+        fold.note([
+            columns.reifiers[index],
+            columns.predicates[index],
+            columns.objects[index],
+            ...(graph === null ? [] : [graph]),
+        ]);
         const ids = fold.resolve([
             [columns.reifiers[index], [KIND_IRI, KIND_BLANK]],
             [columns.predicates[index], [KIND_IRI]],
@@ -2306,6 +2384,11 @@ function decodeReifierBindings(frame: WireFrame, fold: Fold): void {
     );
     for (let index = 0; index < Number(rowCount); index++) {
         const graph = graphs[index];
+        fold.note([
+            columns.reifiers[index],
+            columns.triples[index],
+            ...(graph === null ? [] : [graph]),
+        ]);
         const ids = fold.resolve([
             [columns.reifiers[index], [KIND_IRI, KIND_BLANK]],
             [columns.triples[index], [KIND_TRIPLE]],
@@ -2347,6 +2430,7 @@ function decodeEmptyGraphs(frame: WireFrame, fold: Fold): void {
     });
     requireRdf(BigInt(graphs.length) === rowCount, "inconsistent_counts");
     for (const graph of graphs) {
+        fold.note([graph]);
         const ids = fold.resolve([[graph, [KIND_IRI, KIND_BLANK]]]);
         if (ids === undefined) continue;
         const label = fold.term(graph);
@@ -2375,9 +2459,10 @@ export function foldContent(
     const dictionary = new Dictionary();
     const fold = new Fold(dictionary, ordinal, ledger);
     const findings: ContentFinding[] = [];
+    const claims: IndexClaim[] = [];
     const applies = new Map<number, Set<OpaqueReason>>();
     try {
-        judgeFrames(
+        const trail = judgeFrames(
             segment,
             fold,
             dictionary,
@@ -2385,6 +2470,15 @@ export function foldContent(
             context,
             findings,
             applies,
+        );
+        judgeIndexClaims(
+            trail,
+            fold.recordFrames,
+            dictionary,
+            context,
+            applies,
+            findings,
+            claims,
         );
         // The nested candidates of the terms frames count in the size (P3 6.5).
         let candidates = 0n;
@@ -2450,6 +2544,7 @@ export function foldContent(
             predicateRows: fold.predicateRows,
             widthRefused: fold.widthRefused,
             findings,
+            claims,
             applies,
         },
     };
@@ -2553,6 +2648,7 @@ export function unionFolds(
         predicateRows: new Map(),
         widthRefused: widthRefused || folds.some((own) => own.widthRefused),
         findings: [],
+        claims: [],
         applies: new Map(),
     };
 }
@@ -2586,11 +2682,24 @@ function judgeFrames(
     context: ContentContext,
     findings: ContentFinding[],
     applies: Map<number, Set<OpaqueReason>>,
-): void {
+): TrailFrame[] {
     let hiddenBefore = 0n;
     let stopped = false;
+    const trail: TrailFrame[] = [];
+    let ordinary = 0;
     for (const frame of segment.frames) {
         const type = frame.frameType;
+        const entry: TrailFrame = {
+            frame,
+            ordinary: frame.transparent ? undefined : ordinary++,
+            reserved: dictionary.reserved,
+            cutoff:
+                context.forward || frame.position >= context.lastCommit
+                    ? hiddenBefore
+                    : 0n,
+            rows: undefined,
+        };
+        trail.push(entry);
         if (frame.futureGeometry) {
             // A parity frame of a later geometry is a frame of unknown type, opaque (P1 3.1).
             applies.set(
@@ -2745,6 +2854,7 @@ function judgeFrames(
                     fold.reserveRows(
                         decodeTerms(frame, dictionary, formed, termsFrame),
                     );
+                    entry.terms = { start, end: dictionary.definitions.length };
                     if (termsFrame.refusedValue) {
                         fold.refusedValues.add(frame.position);
                     }
@@ -2801,12 +2911,23 @@ function judgeFrames(
                           ? (one: WireFrame, into: Fold) =>
                                 into.recordFrame(one, type === SUPPRESS_FRAME)
                           : decodeEmptyGraphs;
+            if (
+                type !== undefined &&
+                type >= QUADS_FRAME &&
+                type <= EMPTY_GRAPHS_FRAME
+            ) {
+                entry.rows = [];
+                fold.capture = entry.rows;
+            }
             try {
                 decode(frame, fold);
             } catch (error) {
                 if (!(error instanceof RdfProjectionError)) throw error;
+                entry.rows = undefined;
                 malformed(error);
                 fold.lastRow.set(type, undefined);
+            } finally {
+                fold.capture = undefined;
             }
         } else {
             fold.lastRow.set(type, undefined);
@@ -2815,6 +2936,167 @@ function judgeFrames(
             findings.push({ position: frame.position, code });
         }
     }
+    return trail;
+}
+
+/** What the summaries of a segment need of each frame that they may cover (P5-23c). */
+interface TrailFrame {
+    readonly frame: WireFrame;
+    /** The ordinary position of the frame, absent for a transparent frame. */
+    readonly ordinary: number | undefined;
+    /** The first id that no frame before this one reserves. */
+    readonly reserved: bigint;
+    /** The first id that the frame may name (P3 2.8). */
+    readonly cutoff: bigint;
+    /** The rows of a row frame that was decoded, `undefined` otherwise. */
+    rows: CapturedRow[] | undefined;
+    /** The slots of the definitions that a decoded `terms` frame gave. */
+    terms?: { readonly start: number; readonly end: number };
+}
+
+const SUMMARY_FRAME = 22n;
+const SEALED_FRAME = 18n;
+
+const SOURCE_INDEX_FRAME = 26n;
+
+/**
+ * Compares the claims of each admitted summary and source index with the clear occurrences of its
+ * interval and gives `index_claim_failed` for each claim that the occurrences contradict (P5-23c,
+ * P5-23h). A claim whose comparison is not available is unverified and gives no finding.
+ */
+function judgeIndexClaims(
+    trail: readonly TrailFrame[],
+    recordFrames: readonly RecordFrame[],
+    dictionary: Dictionary,
+    context: ContentContext,
+    applies: ReadonlyMap<number, ReadonlySet<OpaqueReason>>,
+    findings: ContentFinding[],
+    claims: IndexClaim[],
+): void {
+    if (
+        !trail.some(
+            (entry) =>
+                entry.frame.frameType === SUMMARY_FRAME ||
+                entry.frame.frameType === SOURCE_INDEX_FRAME,
+        )
+    ) {
+        return;
+    }
+    const records = new Map(recordFrames.map((one) => [one.position, one]));
+    const digests = new TermDigests(dictionary);
+    const byOrdinary: TrailFrame[] = [];
+    let blocked = false;
+    let added = false;
+    for (const entry of trail) {
+        const { frame } = entry;
+        const type = frame.frameType;
+        const reasons = applies.get(frame.position);
+        if (
+            type === undefined ||
+            type === SEALED_FRAME ||
+            frame.futureGeometry ||
+            frame.position >= context.doubtAt ||
+            reasons?.has("unknown_frame_type") ||
+            reasons?.has("unsupported_critical") ||
+            reasons?.has("stopped")
+        ) {
+            blocked = true;
+        }
+        if (entry.ordinary === undefined) continue;
+        byOrdinary.push(entry);
+        const payload = decodedOf(frame);
+        if (
+            (type !== SUMMARY_FRAME && type !== SOURCE_INDEX_FRAME) ||
+            payload === undefined ||
+            !("frame" in frame.envelope) ||
+            frame.link.state === "broken" ||
+            context.admitted.has(frame.position) ||
+            reasons !== undefined
+        ) {
+            continue;
+        }
+        if (type === SOURCE_INDEX_FRAME) {
+            const source = sourceClaims(frame.envelope.frame.content, payload);
+            const verdict = compareSource(
+                source,
+                byOrdinary
+                    .slice(
+                        Number(source.first),
+                        Number(source.first + source.count),
+                    )
+                    .map((one) => ({
+                        type: one.frame.frameType,
+                        position: one.frame.position,
+                        ordinary: one.ordinary as number,
+                        reserved: one.reserved,
+                        rows: one.rows,
+                        terms: one.terms,
+                        record: records.get(one.frame.position),
+                        opaque: applies.has(one.frame.position),
+                    })),
+                blocked,
+                {
+                    dictionary,
+                    digests,
+                    typedValues: dictionary.typedValues,
+                    declarations: context.declarations,
+                },
+            );
+            claims.push({
+                position: frame.position,
+                claim: "source_index",
+                verdict,
+            });
+            if (verdict === "contradicted") {
+                findings.push({
+                    position: frame.position,
+                    code: "index_claim_failed",
+                    reason: "source_index",
+                });
+                added = true;
+            }
+            continue;
+        }
+        const summary = summaryClaims(frame.envelope.frame.content, payload);
+        const covered: IntervalFrame[] = byOrdinary
+            .slice(Number(summary.first), Number(summary.first + summary.count))
+            .filter((one) => {
+                const kind = one.frame.frameType;
+                return kind !== undefined && kind >= 2n && kind <= 5n;
+            })
+            .map((one) => ({
+                type: one.frame.frameType as bigint,
+                rows: one.rows,
+            }));
+        const predicate = summary.range?.predicate;
+        const verdicts = compareSummary(summary, covered, blocked, {
+            dictionary,
+            digests,
+            typedValues: dictionary.typedValues,
+            predicateReadable:
+                predicate !== undefined &&
+                predicate < entry.reserved &&
+                dictionary.definitions[dictionary.slot(predicate)] !==
+                    undefined &&
+                !dictionary.drawnBefore(predicate, entry.cutoff),
+        });
+        for (const [claim, state] of [
+            ["summary_range", verdicts.range],
+            ["summary_membership", verdicts.membership],
+        ] as const) {
+            if (state === undefined) continue;
+            claims.push({ position: frame.position, claim, verdict: state });
+            if (state === "contradicted") {
+                findings.push({
+                    position: frame.position,
+                    code: "index_claim_failed",
+                    reason: claim,
+                });
+                added = true;
+            }
+        }
+    }
+    if (added) findings.sort((left, right) => left.position - right.position);
 }
 
 /** The most ids that one malformed `terms` frame may reserve in the dictionary of this reader. */

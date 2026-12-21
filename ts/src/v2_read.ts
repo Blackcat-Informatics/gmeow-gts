@@ -18,6 +18,7 @@ import {
     type ContentContext,
     type ContentFold,
     type ContentOutcome,
+    type IndexClaim,
     type FormedLedger,
 } from "./v2_content.js";
 import {
@@ -108,9 +109,11 @@ import {
     judgeBlobFrame,
     type BlobContent,
     type BlobSegment,
+    type BlobDeclaration,
     type BlobEntry,
 } from "./v2_blobs.js";
 import { RdfProjectionError } from "./v2_rdf_cursor.js";
+import type { SourceDeclaration } from "./v2_source_index.js";
 import { openerOutcome, PastCount } from "./v2_result_opener.js";
 import { authentication, segmentResult } from "./v2_result_build.js";
 import { endOf, framingFindings, leftOut } from "./v2_result_file.js";
@@ -207,6 +210,9 @@ class NestedStop extends Error {
     }
 }
 
+/** The state of one claim of the index frame at `position` of the segment at `segment` (P5-23c). */
+export type SegmentClaim = IndexClaim & { readonly segment: number };
+
 /** The outcome of a whole read: a result, a stop, or the refusal of the sealing input (P7 3). */
 export type WholeOutcome =
     | {
@@ -214,6 +220,8 @@ export type WholeOutcome =
           result: ReadResult;
           /** The `nested_results` of PF-bundle-12: one for each nested file read, empty when none is. */
           nested?: readonly NestedResult[];
+          /** The state of each claim of an index frame after its comparison, by segment (P5-23c). */
+          claims?: readonly SegmentClaim[];
       }
     | {
           tag: "read_stopped";
@@ -1039,6 +1047,24 @@ function canonicalProfiles(
     );
 }
 
+/** The blob declarations of a segment by the position of the frame that gives them (P5 4.7). */
+function declarationsOf(
+    declarations: readonly BlobDeclaration[],
+): ReadonlyMap<number, readonly SourceDeclaration[]> {
+    const byPosition = new Map<number, SourceDeclaration[]>();
+    for (const one of declarations) {
+        const list = byPosition.get(one.location.position) ?? [];
+        list.push({
+            position: one.location.position,
+            member: one.location.member,
+            algorithm: one.algorithm,
+            digest: one.digest,
+        });
+        byPosition.set(one.location.position, list);
+    }
+    return byPosition;
+}
+
 /** The position of the first item that is opaque or a damaged region (P3 2.8). */
 function firstDoubt(segment: WireSegment): number {
     const at = segment.items.findIndex(
@@ -1498,6 +1524,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         blobErrors: blobFrames[ordinal].errors,
         admitted: admittedOf(segment, headers[ordinal]?.header, registry),
         stringIndexFindings: segment.stringIndexes.findings,
+        declarations: declarationsOf(blobSegments[ordinal].declarations),
         lastCommit: lastValidOf(segment) ?? 0,
         forward,
         valueAt: (position) => (digest, length) =>
@@ -2384,5 +2411,10 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         tag: "read_result",
         result: forward ? forwardFields(result) : result,
         nested: nestedResults,
+        claims: contents.flatMap((content, segment) =>
+            content.tag === "folded"
+                ? content.fold.claims.map((claim) => ({ ...claim, segment }))
+                : [],
+        ),
     };
 }
