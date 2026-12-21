@@ -5,7 +5,7 @@ type: Capability
 id: cap:v2-canonical-compaction
 title: "Canonical compaction of a version 2 file"
 description: "Writes the canonical segment of a whole version 2 read: the value and blob regions, the canonical dictionary, rows, bindings, suppression entries, the index with its content digest, and the stored bytes."
-state: delivered
+state: implementing
 bindings:
   code:
     - gmeow_gts::v2::compaction

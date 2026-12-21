@@ -24,6 +24,7 @@ bindings:
     - gmeow_gts::test_crate::v2_sealed_ab::a_surviving_recipient_wrap_keeps_a_readable_without_its_segment_key
     - gmeow_gts::test_crate::v2_sealed_ab::a_shared_secret_retained_from_b_reopens_a_under_a_original_identifier
     - gmeow_gts::test_crate::v2_sealed_ab::a_retained_key_agent_backup_reopens_a_after_its_withdrawal
+    - gmeow_gts::test_crate::v2_sealed_ab::write_sealed_ab_fixture
     - gmeow_gts::test_crate::v2_sealed_ab::a_segment_key_reproduced_from_a_retained_master_reopens_a
     - gmeow_gts::test_crate::v2_sealed_ab::the_writer_reproduces_the_pinned_bytes_of_file_a
     - gmeow_gts::v2::sealing::crypto::tests::a_flipped_ciphertext_or_another_place_is_refused
@@ -65,21 +66,20 @@ The worked example of the key wrap and of the sealed pack opens under the seed o
 - The padded length of a plaintext follows the Padme rule: lengths of 0 and 1 are kept, and a length that is already a multiple of its quantum is kept.
 <!-- raf:tested-by gmeow_gts::v2::sealing::crypto::tests::padme_reproduces_the_printed_examples -->
 
-## Budgets
-
-The selective-erasure tests in `rust/tests/v2_sealed_ab.rs` read each file with the default `ReadCapacity` at registry version 2, the cryptographic credit unlimited, and no profile. The files are the test-side writer's output under `rust/tests/common/sealed_file.rs`; file A's length and BLAKE3 digest are pinned by `the_writer_reproduces_the_pinned_bytes_of_file_a`. The module documents the metadata that a keyless reader sees.
-
 ## Explanation
 
 The keys of one segment are separate from the keys of every other, and the associated data binds a sealed frame to its place, so that a frame moved to another place or another segment fails to open instead of opening to other content. Committing to the key in the synthetic value keeps one ciphertext from opening under two keys. [P8](../v2/P8.md)
 
 ## Verification
 
+The selective-erasure tests in `rust/tests/v2_sealed_ab.rs` read each file with the default `ReadCapacity` at registry version 2, the cryptographic credit unlimited, and no profile. The files are the test-side writer's output under `rust/tests/common/sealed_file.rs`; file A's length and BLAKE3 digest are pinned by `the_writer_reproduces_the_pinned_bytes_of_file_a`. The module documents the metadata that a keyless reader sees.
+
 The known-answer tests compare each primitive with its published answer. The worked example seals its frames again byte for byte. The unit tests refuse a damaged or displaced ciphertext and check the padding examples. The key-custody tests write two sealed files with a writer of their own, then read them with the key, without it, with a withdrawn key and with a key kept as a surviving recipient wrap, a shared secret or a derivation from a retained master, and pin the bytes of one file.
 
 <!-- raf:generated:verification-matrix -->
 | Item | Kind | Section |
 | --- | --- | --- |
+| `gmeow_gts::test_crate::v2_sealed_ab::a_retained_key_agent_backup_reopens_a_after_its_withdrawal` | test | [Verification](#verification) |
 | `gmeow_gts::test_crate::v2_sealed_ab::a_sealed_file_opens_with_its_own_key_input` | test | [Verification](#verification) |
 | `gmeow_gts::test_crate::v2_sealed_ab::a_sealed_file_without_its_key_is_missing_key` | test | [Verification](#verification) |
 | `gmeow_gts::test_crate::v2_sealed_ab::a_segment_key_reproduced_from_a_retained_master_reopens_a` | test | [Verification](#verification) |
@@ -87,6 +87,7 @@ The known-answer tests compare each primitive with its published answer. The wor
 | `gmeow_gts::test_crate::v2_sealed_ab::a_surviving_recipient_wrap_keeps_a_readable_without_its_segment_key` | test | [Verification](#verification) |
 | `gmeow_gts::test_crate::v2_sealed_ab::a_withdrawn_key_leaves_every_view_of_a_missing_key_and_file_b_open` | test | [Verification](#verification) |
 | `gmeow_gts::test_crate::v2_sealed_ab::the_writer_reproduces_the_pinned_bytes_of_file_a` | test | [Verification](#verification) |
+| `gmeow_gts::test_crate::v2_sealed_ab::write_sealed_ab_fixture` | test | [Verification](#verification) |
 | `gmeow_gts::test_crate::v2_sealing::aes_256_gcm_siv_reproduces_the_rfc_8452_answers` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_sealing::an_entry_unwrapped_under_another_segments_info_fails` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_sealing::hmac_sha_256_reproduces_the_known_answer` | test | [Contract](#contract) |
