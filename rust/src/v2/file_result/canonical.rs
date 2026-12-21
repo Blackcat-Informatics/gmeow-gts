@@ -99,6 +99,8 @@ pub(super) struct Reader {
     pub(super) registry: u64,
     /// The labelling credit of the read.
     pub(super) labelling_units: u64,
+    /// The largest total formed length of the terms of the read.
+    pub(super) formed_bytes_per_read: u64,
     /// Whether the reader holds the reference encoder of P7 4.4.
     pub(super) holds_reference_encoder: bool,
 }
@@ -381,19 +383,27 @@ fn structure(segment: &Segment<'_, '_>) -> Result<Option<Difference>, ResultErro
     if let Some(failed) = first_failure(segment) {
         return Ok(Some(Comparison::new(segment)?.incomplete(failed)));
     }
-    let projection = fold_projection([(segment.ordinal, segment.wire)], segment.reader.registry)
-        .map_err(|_error| {
-            ResultError::Unsupported(
-                "the canonical check of a segment whose own fold is not formed",
-            )
-        })?;
+    let projection = fold_projection(
+        [(segment.ordinal, segment.wire)],
+        segment.reader.registry,
+        segment.reader.formed_bytes_per_read,
+    )
+    .map_err(|_error| {
+        ResultError::Unsupported("the canonical check of a segment whose own fold is not formed")
+    })?;
     let graph = Graph::new(&projection, BlankNames::Stored)?;
     if !graph.values.is_empty() {
         return Err(ResultError::Unsupported(
             "a literal or a typed value stored by reference in the canonical dictionary",
         ));
     }
-    write_regions(&mut writer, &projection, segment.frames, std::iter::empty())?;
+    write_regions(
+        &mut writer,
+        &projection,
+        segment.frames,
+        std::iter::empty(),
+        u64::MAX,
+    )?;
     let unsupported = |_error| ResultError::Unsupported("a canonical segment the writer refuses");
     for (kind, content, payload) in graph.frames()? {
         writer
@@ -512,6 +522,9 @@ impl From<FormError> for ResultError {
             FormError::MissingDependency => {
                 Self::Unsupported("a present blob that no declaration has every unit of")
             }
+            FormError::ExceedsRebuilt => Self::Unsupported(
+                "a present blob whose declarations the total rebuilt length refused",
+            ),
             FormError::Damaged(_reason) => {
                 Self::Unsupported("a present blob whose bytes the segment does not rebuild")
             }

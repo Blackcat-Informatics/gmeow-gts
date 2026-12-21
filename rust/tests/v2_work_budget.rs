@@ -143,6 +143,8 @@ fn capacity(case: &Value, access: ReadAccess) -> ReadCapacity {
         labelling_units: declared(case, "labelling_units"),
         labelled_lines: declared(case, "labelled_lines"),
         labelled_bytes_per_read: declared(case, "labelled_bytes_per_read"),
+        formed_bytes_per_read: declared(case, "formed_bytes_per_read"),
+        rebuilt_bytes_per_read: declared(case, "rebuilt_bytes_per_read"),
     }
 }
 

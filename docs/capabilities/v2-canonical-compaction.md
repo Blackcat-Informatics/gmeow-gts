@@ -5,7 +5,7 @@ type: Capability
 id: cap:v2-canonical-compaction
 title: "Canonical compaction of a version 2 file"
 description: "Writes the canonical segment of a whole version 2 read: the value and blob regions, the canonical dictionary, rows, bindings, suppression entries, the index with its content digest, and the stored bytes."
-state: implementing
+state: delivered
 bindings:
   code:
     - gmeow_gts::v2::compaction
@@ -27,6 +27,8 @@ bindings:
     - gmeow_gts::test_crate::v2_compaction_vectors::blob_without_its_units_stops
     - gmeow_gts::test_crate::v2_compaction_vectors::recipe_with_another_digest_stops_as_damaged
     - gmeow_gts::test_crate::v2_compaction_vectors::entry_with_another_length_stops_as_damaged
+    - gmeow_gts::test_crate::v2_compaction_vectors::terms_frame_over_the_formed_total_stops
+    - gmeow_gts::test_crate::v2_compaction_vectors::declaration_over_the_rebuilt_total_stops
   examples: []
 depends: []
 ---
@@ -57,9 +59,8 @@ The shared writer vectors in `vectors/v2/P4` and `vectors/v2/P7` name the expect
 ## Constraints
 
 - The read must be whole. A forward read is refused.
-- The stops `labelling_refused`, `missing_dependency` (blob chunk), `damaged_frame` (blob length or digest) and `opaque_term` for a held row or record of the fold (P3 "Held") are produced as `Stopped`. `exceeds_capacity` is not yet produced: the fold checks the total formed length against the constant of P3, not against the declared `formed_bytes_per_read`; a fold that meets one returns a `CompactionError` variant instead.
-- Held rows, bindings and entries (`opaque_term`) are not checked by the writer.
-- The total-formed refusal is not implemented.
+- The stops `exceeds_capacity`, `labelling_refused`, `missing_dependency` (blob chunk), `damaged_frame` (blob length or digest) and `opaque_term` for a held row or record of the fold (P3 "Held") are produced as `Stopped`. A terms frame over the declared `formed_bytes_per_read` stops with the reason `total_formed`, judged before a held row. A blob whose only `recipe` declarations the declared `rebuilt_bytes_per_read` refused stops with the reason `total_rebuilt`; a unit or verified recipe that rebuilds the blob writes the file. The read carries both limits as fields of `ReadCapacity`.
+- A fold that meets a condition the writer does not decide returns a `CompactionError` variant instead of a stop.
 
 ## Explanation
 

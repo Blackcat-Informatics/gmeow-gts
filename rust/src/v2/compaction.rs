@@ -84,6 +84,12 @@ impl CompactionResult {
 /// The finding code `missing_dependency` (P2, code 19) and its reason `chunk` (P2, code 24).
 const MISSING_DEPENDENCY: u64 = 19;
 const REASON_CHUNK: u64 = 24;
+/// The finding code `exceeds_capacity` (P2, code 20).
+const EXCEEDS_CAPACITY: u64 = 20;
+/// The reason `total_rebuilt` (P2, code 89).
+const REASON_TOTAL_REBUILT: u64 = 89;
+/// The reason `total_formed` (P2, code 90).
+const REASON_TOTAL_FORMED: u64 = 90;
 /// The finding code `opaque_term` (P2, code 25).
 const OPAQUE_TERM: u64 = 25;
 /// The finding code `damaged_frame` (P2, code 13).
@@ -202,9 +208,27 @@ impl From<FormError> for CompactionError {
             FormError::OutOfRange(_) => Self::OutOfRange,
             FormError::Damaged(reason) => Self::DamagedBlob(reason),
             FormError::MissingDependency => Self::MissingDependency,
+            FormError::ExceedsRebuilt => Self::Unsupported(
+                "a present blob whose declarations the total rebuilt length refused",
+            ),
             FormError::Attachments(error) => Self::Region(error),
         }
     }
+}
+
+/// The outcome of a blob region that the writer cannot write: the stop of P7 4.5 that the error
+/// names, or the error itself when the construction does not decide it.
+fn region_stop(error: FormError) -> Result<CompactionResult, CompactionError> {
+    let (code, reason) = match error {
+        FormError::MissingDependency => (MISSING_DEPENDENCY, REASON_CHUNK),
+        FormError::ExceedsRebuilt => (EXCEEDS_CAPACITY, REASON_TOTAL_REBUILT),
+        FormError::Damaged(reason) => (DAMAGED_FRAME, reason),
+        other => return Err(other.into()),
+    };
+    Ok(CompactionResult::Stopped {
+        code,
+        reason: Some(reason),
+    })
 }
 
 fn count(value: usize) -> Result<u64, CompactionError> {
@@ -248,8 +272,18 @@ pub fn compact(
         .enumerate()
         .filter(|(_, segment)| segment.opener.state().1.is_some())
         .collect();
-    let projection = fold_projection(readable.iter().copied(), read.reader_registry)
-        .map_err(CompactionError::NotFormed)?;
+    let projection = fold_projection(
+        readable.iter().copied(),
+        read.reader_registry,
+        read.formed_bytes_per_read,
+    )
+    .map_err(CompactionError::NotFormed)?;
+    if projection.refused_for_formed_length() {
+        return Ok(CompactionResult::Stopped {
+            code: EXCEEDS_CAPACITY,
+            reason: Some(REASON_TOTAL_FORMED),
+        });
+    }
     if held_entries(&projection) {
         return Ok(CompactionResult::Stopped {
             code: OPAQUE_TERM,
@@ -283,21 +317,10 @@ pub fn compact(
             .iter()
             .flat_map(|(_, segment)| segment.frames.iter()),
         graph.values.values().map(Vec::as_slice),
+        read.rebuilt_bytes_per_read,
     ) {
         Ok(()) => {}
-        Err(FormError::MissingDependency) => {
-            return Ok(CompactionResult::Stopped {
-                code: MISSING_DEPENDENCY,
-                reason: Some(REASON_CHUNK),
-            })
-        }
-        Err(FormError::Damaged(reason)) => {
-            return Ok(CompactionResult::Stopped {
-                code: DAMAGED_FRAME,
-                reason: Some(reason),
-            })
-        }
-        Err(error) => return Err(error.into()),
+        Err(error) => return region_stop(error),
     }
     for (kind, content, payload) in graph.frames()? {
         writer

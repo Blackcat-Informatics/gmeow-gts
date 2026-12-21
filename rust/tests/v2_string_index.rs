@@ -47,6 +47,8 @@ fn capacity(limits: &Value, registry_version: u64) -> ReadCapacity {
         labelling_units: number("labelling_units"),
         labelled_lines: number("labelled_lines"),
         labelled_bytes_per_read: number("labelled_bytes_per_read"),
+        formed_bytes_per_read: number("formed_bytes_per_read"),
+        rebuilt_bytes_per_read: number("rebuilt_bytes_per_read"),
     }
 }
 

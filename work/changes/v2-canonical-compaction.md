@@ -4,7 +4,7 @@
 type: Change
 id: change:v2-canonical-compaction
 title: "Write the canonical compaction of a version 2 file"
-description: "Adds the compaction writer for the writer-side vectors, and keeps the capability implementing until its stop outcomes, held rows, bindings and total-formed refusal are implemented."
+description: "Adds the compaction writer for the writer-side vectors with every stop outcome of P7 4.5, and carries the declared formed and rebuilt limits of the read to the fold and the writer."
 changes: [cap:v2-canonical-compaction]
 affects:
   - cap:v2-canonical-compaction#contract
@@ -14,4 +14,4 @@ items: []
 
 ## Summary
 
-The compaction writer produces the canonical segment for the 21 writer-side cases, and returns the stop `labelling_refused` of P7 section 4.5 as an outcome. The writer does not yet produce the other stops of section 4.5, check held rows, bindings and entries, or refuse a total formed beyond its bound. The capability stays implementing until those are done.
+The compaction writer produces the canonical segment for the writer-side cases and returns every stop of P7 section 4.5 as an outcome: `labelling_refused`, `missing_dependency`, `damaged_frame`, `opaque_term` and `exceeds_capacity` with the reasons `total_formed` and `total_rebuilt`. `ReadCapacity` carries the declared `formed_bytes_per_read` and `rebuilt_bytes_per_read` to the fold and to the blob region, in place of the constant of the format.

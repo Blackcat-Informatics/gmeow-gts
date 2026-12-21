@@ -163,6 +163,12 @@ fn compacted(directory: &str, case: &Value) -> CompactionResult {
         labelled_bytes_per_read: case["capacity"]["labelled_bytes_per_read"]
             .as_u64()
             .unwrap_or_else(|| panic!("the case declares labelled_bytes_per_read")),
+        formed_bytes_per_read: case["capacity"]["formed_bytes_per_read"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the case declares formed_bytes_per_read")),
+        rebuilt_bytes_per_read: case["capacity"]["rebuilt_bytes_per_read"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the case declares rebuilt_bytes_per_read")),
     };
     let whole = read_wire_with_inputs(
         &input,
@@ -316,4 +322,34 @@ fn labelling_refused_by_its_width_stops() {
 #[test]
 fn hidden_content_is_kept() {
     check("P7/canonical__hidden-kept");
+}
+
+/// Compact the single case of `name` and encode its outcome.
+fn encoded_outcome(name: &str) -> Vec<u8> {
+    let (directory, _) = name.split_once('/').expect("a vector name has a directory");
+    let document = corpus(name);
+    let case = &document["cases"][0];
+    assert!(
+        case["output_file"].is_null(),
+        "{name} stops and writes no file"
+    );
+    compacted(directory, case).encode()
+}
+
+#[test]
+fn terms_frame_over_the_formed_total_stops() {
+    // [2, exceeds_capacity (20), present(total_formed (90))]
+    assert_eq!(
+        encoded_outcome("P7/canonical__compaction__formed-refused"),
+        [0x83, 0x02, 0x14, 0x82, 0x02, 0x18, 0x5a],
+    );
+}
+
+#[test]
+fn declaration_over_the_rebuilt_total_stops() {
+    // [2, exceeds_capacity (20), present(total_rebuilt (89))]
+    assert_eq!(
+        encoded_outcome("P7/canonical__compaction__rebuild-refused"),
+        [0x83, 0x02, 0x14, 0x82, 0x02, 0x18, 0x59],
+    );
 }

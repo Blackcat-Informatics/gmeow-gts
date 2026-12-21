@@ -311,6 +311,11 @@ pub struct WireRead<'a> {
     pub input: &'a [u8],
     /// The registry version that the reader declared for the read.
     pub reader_registry: u64,
+    /// The largest total formed length of the terms of the read, in bytes (P3 "Front coding").
+    pub formed_bytes_per_read: u64,
+    /// The largest total length of the declarations of the read that are rebuilt, in bytes (P4
+    /// 6.3).
+    pub rebuilt_bytes_per_read: u64,
     /// The first delimited item's length for generation findings.
     pub first_item_length: usize,
     /// Generation dispatch after checking for a resync opener in the first item.
@@ -2075,6 +2080,8 @@ fn read_segments<'a>(
         input_length: data.len(),
         input: data,
         reader_registry: capacity.registry_version,
+        formed_bytes_per_read: capacity.formed_bytes_per_read,
+        rebuilt_bytes_per_read: capacity.rebuilt_bytes_per_read,
         ..WireRead::default()
     };
     let mut scanner = ResyncScanner::new(data);

@@ -1044,6 +1044,8 @@ impl ReadDeclaration {
                 labelling_units: declared_u64(capacity, "labelling_units")?,
                 labelled_lines: declared_u64(capacity, "labelled_lines")?,
                 labelled_bytes_per_read: declared_u64(capacity, "labelled_bytes_per_read")?,
+                formed_bytes_per_read: declared_u64(value, "formed_bytes_per_read")?,
+                rebuilt_bytes_per_read: declared_u64(value, "rebuilt_bytes_per_read")?,
             },
             cryptographic_units: declared_u64(value, "cryptographic_units")?,
             rebuilt_bytes_per_read: declared_u64(value, "rebuilt_bytes_per_read")?,
