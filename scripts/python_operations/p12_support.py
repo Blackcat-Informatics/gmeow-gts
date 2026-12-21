@@ -14,7 +14,6 @@ from gts.v2.header import Header
 from gts.v2.operations import descriptor
 from gts.v2.rebuild import unit_digest
 from gts.v2.state_image import Pin
-from gts.v2.state_publication import initial_bytes  # noqa: F401
 from gts.v2.state_recovery import admit_layout
 from gts.v2.state_slots import Meter, Protection, Resources
 from gts.v2.terms import IriTerm, encode_terms

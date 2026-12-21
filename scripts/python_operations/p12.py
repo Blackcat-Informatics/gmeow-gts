@@ -20,7 +20,7 @@ import check_v2_conformance as suite
 from gts.v2.executable import inspect_operation
 from gts.v2.rebuild import unit_digest
 from gts.v2.state_image import InvalidState
-from gts.v2.state_publication import Indeterminate, publish, recover
+from gts.v2.state_publication import Indeterminate, initial_bytes, publish, recover
 from python_operations import NotComputed
 from python_operations import p12_support as sup
 
@@ -262,7 +262,7 @@ def publish_fixture(job, doc, corpus, label):
     slots.secrets.token_bytes = lambda _: next(salts)
     try:
         # The initial image consumes the six initial salts before the update takes two more.
-        if sup.initial_bytes(layout, sup.meter()) != bytes(disk.data):
+        if initial_bytes(layout, sup.meter()) != bytes(disk.data):
             raise ValueError("the initial image differs from the fixture")
         status = commit(disk, layout, request)
     finally:
@@ -680,6 +680,8 @@ def state_operations(job, expected, doc, corpus):
         try:
             commit(disk, layout, request)
         except Indeterminate:
+            # The injected fault is meant to interrupt the commit. Recovery below reads the
+            # state the interrupted write left behind, which is what this case observes.
             pass
         state = recover(disk, layout, sup.meter())
         return {

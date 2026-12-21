@@ -80,9 +80,9 @@ def shard_cases():
 
 @cache
 def publication_cases():
-    import gen_snapshot_publication as generator
+    from gen_snapshot_publication import vectors
 
-    return generator.vectors()[1]
+    return vectors()[1]
 
 
 def selected(job, fields):

@@ -18,7 +18,7 @@ import cbor2
 import check_v2_conformance as suite
 from python_operations import NotComputed
 
-from gts.v2._certification_wire import ArchiveHead, evidence, parse_statement
+from gts.v2._certification_wire import evidence, parse_statement
 from gts.v2.certification import (
     Authority,
     CertificationLimits,

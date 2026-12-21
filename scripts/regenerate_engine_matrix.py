@@ -37,7 +37,6 @@ import sys
 import time
 from pathlib import Path
 
-import check_v2_conformance as suite
 import report_v2_matrix as matrix
 from count_ts_reads import first_generation, provision, provision_inputs, run
 
