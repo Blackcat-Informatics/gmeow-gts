@@ -69,8 +69,6 @@ const PRESENT: i128 = 1;
 /// The `hash_algorithm` `blake3_256` (P2).
 const BLAKE3_256: i128 = 1;
 
-const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-
 const LANG_STRING: &str = "langString";
 const DIR_LANG_STRING: &str = "dirLangString";
 
@@ -160,6 +158,8 @@ pub(crate) fn lines(
     for facts in segments {
         segment_statements(&mut builder, dataset, facts)?;
     }
+    let values = builder.value_records();
+    builder.lines.extend(values);
     Ok((builder.pool, builder.lines))
 }
 
@@ -301,16 +301,7 @@ fn external_statements(builder: &mut Builder, blob: &ExternalBlob) -> Result<(),
     builder.type_statement(node, "ExternalBlob");
     match &blob.digest {
         Digest::Bytes(bytes) => {
-            let hex: String = bytes
-                .iter()
-                .flat_map(|byte| {
-                    [
-                        char::from(HEX_DIGITS[usize::from(byte >> 4)]),
-                        char::from(HEX_DIGITS[usize::from(byte & 0x0F)]),
-                    ]
-                })
-                .collect();
-            let digest = builder.typed_literal(&hex, "hexBinary");
+            let digest = builder.octets(bytes);
             builder.vocab_statement(node, "digest", digest);
         }
         Digest::Text(text) => {

@@ -8,9 +8,13 @@
 //! nodes of `V` are named in the scope `-1` of the conversion vocabulary (5.3), each by a counter,
 //! so no two of them is one node and no source node is one of them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{legacy::Value, rdf::RDF, ConvertError};
+use super::{
+    legacy::{encode_value, FloatForm, Value},
+    rdf::RDF,
+    ConvertError,
+};
 use crate::v2::labelling::{Line, TermId, TermPool as LabelPool};
 
 /// The namespace of the conversion vocabulary (P9 4).
@@ -19,6 +23,13 @@ const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 
 /// The uppercase hexadecimal digits of a byte string (P9 4.1).
 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+
+/// The `record_kind` of a pair of VALUES (P3 6.2).
+const VALUE_RECORD: i128 = 4;
+/// The `value_kind` of `bool`, `int` and `octets` (P2).
+const KIND_BOOL: i128 = 1;
+const KIND_INT: i128 = 3;
+const KIND_OCTETS: i128 = 5;
 
 /// The scope of the conversion vocabulary (5.3): the segment that a blank node of it names.
 const CONVERSION_SCOPE: i64 = -1;
@@ -34,6 +45,8 @@ pub(crate) struct Builder {
     /// The graph `D` in which the vocabulary statements are stated (P9-16).
     graph: TermId,
     iris: BTreeMap<String, TermId>,
+    /// The pairs of VALUES (P9 5.11): the `value_kind` and the literal that a typed field states.
+    pairs: BTreeSet<(i128, TermId)>,
 }
 
 impl Builder {
@@ -48,7 +61,50 @@ impl Builder {
             dataset,
             graph,
             iris: BTreeMap::new(),
+            pairs: BTreeSet::new(),
         }
+    }
+
+    /// The `value` record of each pair of VALUES (P3 6.2 item 4): the payload `[4, [kind, [1]]]`
+    /// and the literal as the one term of the list.
+    pub(crate) fn value_records(&self) -> Vec<Line> {
+        self.pairs
+            .iter()
+            .map(|&(kind, literal)| Line::Record {
+                payload: encode_value(
+                    &Value::Array(vec![
+                        Value::Int(VALUE_RECORD),
+                        Value::Array(vec![Value::Int(kind), Value::Array(vec![Value::Int(1)])]),
+                    ]),
+                    FloatForm::Key,
+                ),
+                terms: vec![literal],
+            })
+            .collect()
+    }
+
+    /// The literal of a byte string, `xsd:hexBinary` of its uppercase digits, with its pair of
+    /// VALUES of kind `octets`.
+    pub(crate) fn octets(&mut self, bytes: &[u8]) -> TermId {
+        let hex: String = bytes
+            .iter()
+            .flat_map(|byte| {
+                [
+                    char::from(HEX_DIGITS[usize::from(byte >> 4)]),
+                    char::from(HEX_DIGITS[usize::from(byte & 0x0F)]),
+                ]
+            })
+            .collect();
+        let literal = self.typed_literal(&hex, "hexBinary");
+        self.pairs.insert((KIND_OCTETS, literal));
+        literal
+    }
+
+    /// The literal of a signed integer, `xsd:integer`, with its pair of VALUES of kind `int`.
+    fn signed(&mut self, number: i128) -> TermId {
+        let literal = self.typed_literal(&number.to_string(), "integer");
+        self.pairs.insert((KIND_INT, literal));
+        literal
     }
 
     /// The node `D` of the file.
@@ -124,7 +180,7 @@ impl Builder {
 
     /// The literal of a `gtsc` integer of the value `number`, typed `xsd:integer`.
     pub(crate) fn integer(&mut self, number: u64) -> TermId {
-        self.typed_literal(&number.to_string(), "integer")
+        self.signed(i128::from(number))
     }
 
     /// `V(value)` of P9 4.1: the term of the value, with the statements that define it.
@@ -136,22 +192,13 @@ impl Builder {
     pub(crate) fn value(&mut self, value: &Value) -> Result<TermId, ConvertError> {
         Ok(match value {
             Value::Text(text) => self.typed_literal(text, "string"),
-            Value::Int(number) => self.typed_literal(&number.to_string(), "integer"),
+            Value::Int(number) => self.signed(*number),
             Value::Bool(flag) => {
-                self.typed_literal(if *flag { "true" } else { "false" }, "boolean")
+                let literal = self.typed_literal(if *flag { "true" } else { "false" }, "boolean");
+                self.pairs.insert((KIND_BOOL, literal));
+                literal
             }
-            Value::Bytes(bytes) => {
-                let hex: String = bytes
-                    .iter()
-                    .flat_map(|byte| {
-                        [
-                            char::from(HEX_DIGITS[usize::from(byte >> 4)]),
-                            char::from(HEX_DIGITS[usize::from(byte & 0x0F)]),
-                        ]
-                    })
-                    .collect();
-                self.typed_literal(&hex, "hexBinary")
-            }
+            Value::Bytes(bytes) => self.octets(bytes),
             Value::Float(bits) => {
                 let text = format!("{bits:016X}");
                 let datatype = format!("{GTSC}Float64");
