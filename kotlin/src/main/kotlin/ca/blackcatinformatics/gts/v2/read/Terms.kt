@@ -357,7 +357,7 @@ private class Block(
     }
 }
 
-private fun readValue(decoder: Decoder, registryVersion: ULong): TypedValue {
+internal fun readValue(decoder: Decoder, registryVersion: ULong): TypedValue {
     val offset = decoder.offset
     val size = decoder.array()
     if (size == 0uL) throw ContentError(WireReason.WRONG_LENGTH, offset)

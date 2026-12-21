@@ -23,6 +23,22 @@ internal const val STRING_INDEX_FRAME = 25uL
 /** The `snapshot` frame of registry version 3 (P2 9b, P10 4.1). */
 internal const val SNAPSHOT_FRAME = 19uL
 
+/** The `certification` frame of registry version 3 (P2 9b, P11 1.1). */
+internal const val CERTIFICATION_FRAME = 20uL
+
+/** The `summary` frame of registry version 3 (P2 9b, P5 4.5). */
+internal const val SUMMARY_FRAME = 22uL
+
+/** The transparent `state_page` frame of registry version 3 (P2 9b, P12 3). */
+internal const val STATE_PAGE_FRAME = 23uL
+
+/** The `executable` frame of registry version 3 (P2 9b, P12 5). */
+internal const val EXECUTABLE_FRAME = 24uL
+
+/** Whether a frame type must carry plain storage (P1 3.2: `certification`, `state_page`, `executable`, `string_index`). */
+private fun plainStorageOnly(type: ULong, known: ULong): Boolean =
+    known >= type && (type == CERTIFICATION_FRAME || type == STATE_PAGE_FRAME || type == EXECUTABLE_FRAME || type == STRING_INDEX_FRAME)
+
 /** The last assigned frame type that an index or sparse frame head can name at registry version 3 (P2 9b). */
 private const val LAST_INDEXED_FRAME_TYPE = 26uL
 
@@ -40,16 +56,6 @@ internal fun lastIndexedFrameType(version: ULong): ULong = if (version >= 3uL) L
 
 /** Whether a frame type may refer to an earlier payload of its segment (P1-40a). */
 internal fun referenceEligible(frameType: ULong): Boolean = frameType in 1uL..11uL || frameType == PACK_TYPE
-
-/**
- * Refuses a registry version 3 frame type this reader does not judge: `certification` (20), `summary` (22),
- * `state_page` (23) and `executable` (24). `snapshot` (19) and `structural_index` (21) are judged.
- */
-internal fun requireSupportedFrame(type: ULong?, registry: ULong) {
-    if (registry >= 3uL && type != null && type in 19uL..24uL && type != STRUCTURAL_INDEX && type != SNAPSHOT_FRAME) {
-        throw UnsupportedOperationException("Registry version 3 frame type $type is not implemented")
-    }
-}
 
 private const val CHUNK = 8uL
 private const val PACK_TYPE = 13uL
@@ -180,6 +186,29 @@ private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
         decoder.uint()
         return
     }
+    if (frameType in SUMMARY_FRAME..EXECUTABLE_FRAME && known >= frameType) {
+        when (frameType) {
+            SUMMARY_FRAME -> {
+                decoder.record(2)
+                repeat(2) { decoder.uint() }
+            }
+            STATE_PAGE_FRAME -> {
+                decoder.record(6)
+                decoder.uint()
+                decoder.bytes(DIGEST_SIZE)
+                decoder.record(2)
+                decoder.record(2)
+                decoder.uint()
+                decoder.bytes(DIGEST_SIZE)
+                repeat(4) { decoder.uint() }
+            }
+            else -> {
+                decoder.record(1)
+                decoder.uint()
+            }
+        }
+        return
+    }
     if (frameType < 1uL || frameType > known || frameType > STRUCTURAL_INDEX) {
         decoder.closedItem()
         return
@@ -305,14 +334,12 @@ data class FrameIdentity(
 fun decodeIdentity(decoder: Decoder, newer: Boolean?, known: ULong = READER_LAST_FRAME_TYPE, declared: ULong = LAST_FRAME_TYPE): FrameIdentity {
     val frameType = if (newer == null) decoder.uint() else registryCode(decoder, declared, newer, known)
     val checkFlags = newer != null && frameType <= minOf(declared, known)
-    if (checkFlags && known >= STRUCTURAL_INDEX) requireSupportedFrame(frameType, 3uL)
-
     var offset = decoder.offset
     val critical = decoder.boolean()
     if (checkFlags && critical != (frameType < COMMIT || frameType == SEALED_FRAME)) throw FrameError(WireReason.FORBIDDEN_COMBINATION, offset)
     offset = decoder.offset
     val transparent = decoder.boolean()
-    if (checkFlags && transparent != (frameType == PARITY)) throw FrameError(WireReason.FORBIDDEN_COMBINATION, offset)
+    if (checkFlags && transparent != (frameType == PARITY || (frameType == STATE_PAGE_FRAME && known >= frameType))) throw FrameError(WireReason.FORBIDDEN_COMBINATION, offset)
 
     offset = decoder.offset
     checkContent(decoder, frameType, known)
@@ -328,7 +355,6 @@ fun decodeIdentity(decoder: Decoder, newer: Boolean?, known: ULong = READER_LAST
  * Decodes one BLAKE3 frame envelope for a reader of `registryVersion`. Field errors identify where
  * envelope parsing failed. The file reader owns recovery, payload decoding and capacity, signature
  * verification, and the interpretation of content after the link check. Versions 1 through 3 are accepted.
- * A version 3 frame of type `certification`, `summary`, `state_page` or `executable` throws [UnsupportedOperationException].
  */
 fun decodeFrame(data: ByteArray, offset: Int = 0, registryVersion: ULong = 1uL): Frame =
     decodeFrame(WireBytes.of(data), offset.toLong(), registryVersion)
@@ -357,7 +383,7 @@ fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong 
     if (storage != null &&
         (
             identity.frameType == PARITY ||
-                (identity.frameType == STRING_INDEX_FRAME && known >= STRING_INDEX_FRAME) ||
+                plainStorageOnly(identity.frameType, known) ||
                 (storage is CompressedStorage && identity.decodedLength == 0uL)
             )
     ) {
@@ -369,7 +395,9 @@ fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong 
     val identifier = decoder.bytes(DIGEST_SIZE)
     mark = decoder.offset
     val signatures = decodeSignatures(decoder, newer)
-    if (identity.frameType == PARITY && signatures.isNotEmpty()) throw FrameError(WireReason.FORBIDDEN_COMBINATION, mark)
+    if ((identity.frameType == PARITY || (identity.frameType == CERTIFICATION_FRAME && known >= CERTIFICATION_FRAME) ||
+            (identity.frameType == STATE_PAGE_FRAME && known >= STATE_PAGE_FRAME)) && signatures.isNotEmpty()
+    ) throw FrameError(WireReason.FORBIDDEN_COMBINATION, mark)
     if (((identity.frameType == COMMIT || identity.frameType == EXTERNAL) && identity.decodedLength != 0uL) ||
         (identity.frameType == CHUNK && identity.decodedLength == 0uL)
     ) {
