@@ -433,9 +433,6 @@ function readableSegments(data: Uint8Array, wire: WireRead): WireSegment[] {
             `a read that stops at ${wire.stop.kind} (P7 3.1, P1 "Reading the items of a file")`,
         );
     }
-    if (wire.segments.length === 0) {
-        throw notImplemented("a file with no segment (P7 R1)");
-    }
     void data;
     return wire.segments;
 }
