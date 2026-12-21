@@ -587,8 +587,7 @@ fn check_vectors(names: &[String], known: Known<'_>) {
 
 /// The cases of each check that the check does not compare, by `<vector>#<label>`, grouped by the
 /// wording of the outcome (see [`Known::outcomes`]). Each wording names a case that records no
-/// result, or a feature that the encoder does not hold: the canonical `bindings` frames of a
-/// suppression entry or an unresolved binding term (P3 11.3, P7 4.3).
+/// result.
 const SEALED_OUTCOMES: &[(&str, &[&str])] =
     &[("the case records no result", &["P8/p8-input-precedence#"])];
 
@@ -597,16 +596,7 @@ const P7_SEALED_OUTCOMES: &[(&str, &[&str])] = &[(
     &["P7/idx-sealed#", "P7/idx-sealed#version-1-reader"],
 )];
 
-const P9_READ_OUTCOMES: &[(&str, &[&str])] = &[(
-    "the read result of a suppression entry or an unresolved binding term in the canonical \
-         check is not decided yet",
-    &[
-        "P9/convert__storage-two-converters#encoder.holder",
-        "P9/convert__storage-two-converters#encoder.no-holder",
-        "P9/convert__storage-two-converters#no-encoder.holder",
-        "P9/convert__storage-two-converters#no-encoder.no-holder",
-    ],
-)];
+const P9_READ_OUTCOMES: &[(&str, &[&str])] = &[];
 
 /// INVARIANT: each key-input debit (tag 9) and each signature verification (tag 5) is taken from the
 /// cryptographic credit before its operation, so a read stops at the first debit the credit cannot

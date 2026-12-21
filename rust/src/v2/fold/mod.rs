@@ -153,7 +153,13 @@ impl Folds {
         }
         let outcome = match self.unformed {
             Some(stop) => FoldOutcome::NotFormed(ProjectionError::Framing(stop)),
-            None => label_own(read, ordinal, &mut self.budget, work)?,
+            None => label_own(
+                read,
+                ordinal,
+                &mut self.budget,
+                work,
+                LabellingStage::OwnFold,
+            )?,
         };
         read.segments[ordinal].fold = Some(outcome);
         Ok(())
@@ -186,12 +192,37 @@ impl Folds {
     }
 }
 
-/// The own fold of the segment at `ordinal`, labelled at stage `3` (P7 R15).
+/// The own fold of the segment at `ordinal` of a whole read, labelled once more at `stage` and
+/// debited from `work`, with no limit of size or weight: the `L1` run of the canonical check of a
+/// segment that the read has already folded, for a caller that keeps the labelling credit of its
+/// own procedure (P9 section 6 step 4).
+///
+/// # Errors
+///
+/// Returns [`FoldFailure::Stopped`] at the first debit that `work` cannot cover, and
+/// [`FoldFailure::Invariant`] when the labelling reaches a state that its algorithm rules out.
+pub(crate) fn relabel_own(
+    read: &WireRead<'_>,
+    ordinal: usize,
+    work: &mut WorkBudget<'_>,
+    stage: LabellingStage,
+) -> Result<FoldOutcome, FoldFailure> {
+    label_own(
+        read,
+        ordinal,
+        &mut FoldBudget::new(u64::MAX, u64::MAX),
+        work,
+        stage,
+    )
+}
+
+/// The own fold of the segment at `ordinal`, labelled at `stage`: stage `3` in a read (P7 R15).
 fn label_own(
     read: &WireRead<'_>,
     ordinal: usize,
     budget: &mut FoldBudget,
     work: &mut WorkBudget<'_>,
+    stage: LabellingStage,
 ) -> Result<FoldOutcome, FoldFailure> {
     let segment = [(ordinal, &read.segments[ordinal])];
     let projection =
@@ -199,7 +230,7 @@ fn label_own(
             Ok(projection) => projection,
             Err(error) => return Ok(FoldOutcome::NotFormed(error)),
         };
-    budget.label(&projection, work, LabellingStage::OwnFold)
+    budget.label(&projection, work, stage)
 }
 
 /// The labelled set of the file, the folds of every readable segment together, labelled at stage

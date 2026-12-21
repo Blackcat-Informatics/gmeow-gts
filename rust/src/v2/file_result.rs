@@ -1431,7 +1431,7 @@ fn canonical_unchecked(
 
 /// Whether the payload of `frame` is `unchecked` for capacity: the reasons `stored_size`,
 /// `decoded_size` and `total_decoded` (P7 4.6, CAPACITY).
-fn unchecked_for_capacity(frame: &WireFrame<'_>) -> bool {
+pub(crate) fn unchecked_for_capacity(frame: &WireFrame<'_>) -> bool {
     matches!(
         frame.payload.state,
         PayloadState::Unchecked(

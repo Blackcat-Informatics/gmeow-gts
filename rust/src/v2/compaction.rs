@@ -8,12 +8,12 @@
 //! hidden content, writes the content of every inner frame that the read opened in clear frames,
 //! and writes an empty `signatures` list on the commit.
 
-use std::{collections::BTreeSet, error::Error, fmt};
+use std::{error::Error, fmt};
 
 use ciborium::value::Value;
 
 use super::{
-    canonical_form::{write_regions, BlankNames, FormError, Graph, ROWS_PER_FRAME},
+    canonical_form::{record_entries, record_frames, write_regions, BlankNames, FormError, Graph},
     decode_header,
     fold::{fold_projection, FoldOutcome, FoldRefusal},
     frame::{decode_written_frame, FrameError},
@@ -41,12 +41,6 @@ const REGISTRY_VERSION: u64 = 3;
 /// The frame types `bindings` and `suppress` (P1).
 const BINDINGS: u64 = 6;
 const SUPPRESS: u64 = 7;
-
-/// The encoded entries of one kind of record frame, in ascending byte order without repeats.
-type Entries = BTreeSet<Vec<u8>>;
-
-/// The `content` and payload of a frame.
-type FrameBytes = (Vec<u8>, Vec<u8>);
 
 /// The outcome of compaction of a fold (P7 4.5): the canonical file, or a stop that writes none.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -350,169 +344,6 @@ pub fn compact(
         })
         .map_err(CompactionError::Index)?;
     store(&writer).map(CompactionResult::Written)
-}
-
-/// The encoded entries of the `bindings` frames and of the `suppress` frames, each in ascending
-/// byte order without repeats (P3 11.3 and 11.4).
-fn record_entries(
-    projection: &RdfProjection,
-    graph: &Graph<'_>,
-) -> Result<(Entries, Entries), CompactionError> {
-    let malformed = CompactionError::Unsupported("a record line of an unknown shape");
-    let mut bindings = BTreeSet::new();
-    let mut suppression = BTreeSet::new();
-    for (payload, terms) in projection.record_lines() {
-        let record: Value = ciborium::de::from_reader(payload.as_slice())
-            .map_err(|_error| CompactionError::Unsupported("a record line that does not decode"))?;
-        let Value::Array(fields) = record else {
-            return Err(malformed);
-        };
-        let [Value::Integer(kind), Value::Array(body)] = fields.as_slice() else {
-            return Err(malformed);
-        };
-        let mut ids = Leaves {
-            graph,
-            terms: terms.iter(),
-        };
-        match u64::try_from(*kind) {
-            Ok(1) => {
-                bindings.insert(wire::encode(&binding_entry(body, &mut ids)?));
-            }
-            Ok(2) => {
-                suppression.insert(wire::encode(&suppression_entry(body, &mut ids)?));
-            }
-            _ => return Err(malformed),
-        }
-    }
-    Ok((bindings, suppression))
-}
-
-/// The term ids of a record, taken in the walk order of its payload (P3 6.2).
-struct Leaves<'g, 'p, 't> {
-    graph: &'g Graph<'p>,
-    terms: std::slice::Iter<'t, usize>,
-}
-
-impl Leaves<'_, '_, '_> {
-    /// The wire leaf (P3 6.3) of a slot of the payload: `[1]` takes the next term of the record and
-    /// writes its canonical id, `[2, frame, label]` keeps its pair, and `[3, ...]` writes each
-    /// component as a leaf.
-    fn leaf(&mut self, slot: &Value) -> Result<Value, CompactionError> {
-        let shape = CompactionError::Unsupported("a record slot of an unknown shape");
-        let Value::Array(parts) = slot else {
-            return Err(shape);
-        };
-        match parts.as_slice() {
-            [Value::Integer(tag)] if u64::try_from(*tag) == Ok(1) => {
-                let term = self.terms.next().ok_or(CompactionError::Unsupported(
-                    "a record with fewer terms than slots",
-                ))?;
-                let id = self
-                    .graph
-                    .ids
-                    .get(term)
-                    .ok_or(CompactionError::Unsupported(
-                        "a record term without a canonical id",
-                    ))?;
-                Ok(Value::Array(vec![Value::from(1), Value::from(*id)]))
-            }
-            [Value::Integer(tag), frame, label] if u64::try_from(*tag) == Ok(2) => {
-                Ok(Value::Array(vec![
-                    Value::from(2),
-                    Value::Array(vec![frame.clone(), label.clone()]),
-                ]))
-            }
-            [Value::Integer(tag), subject, predicate, object] if u64::try_from(*tag) == Ok(3) => {
-                let components = vec![
-                    self.leaf(subject)?,
-                    self.leaf(predicate)?,
-                    self.leaf(object)?,
-                ];
-                Ok(Value::Array(vec![Value::from(3), Value::Array(components)]))
-            }
-            _ => Err(shape),
-        }
-    }
-
-    /// The wire form of an `option` slot: `[1]` for an absent one and `[2, leaf]` for a present
-    /// one.
-    fn option(&mut self, slot: &Value) -> Result<Value, CompactionError> {
-        match slot {
-            Value::Array(parts) => match parts.as_slice() {
-                [Value::Integer(tag)] if u64::try_from(*tag) == Ok(1) => Ok(slot.clone()),
-                [Value::Integer(tag), inner] if u64::try_from(*tag) == Ok(2) => {
-                    Ok(Value::Array(vec![Value::from(2), self.leaf(inner)?]))
-                }
-                _ => Err(CompactionError::Unsupported(
-                    "an optional record slot of an unknown shape",
-                )),
-            },
-            _ => Err(CompactionError::Unsupported(
-                "an optional record slot of an unknown shape",
-            )),
-        }
-    }
-}
-
-/// The entry `[leaf, referent]` of a binding record `[slot, referent]` (P3 7.1).
-fn binding_entry(
-    body: &[Value],
-    leaves: &mut Leaves<'_, '_, '_>,
-) -> Result<Value, CompactionError> {
-    let [slot, referent] = body else {
-        return Err(CompactionError::Unsupported(
-            "a binding record of an unknown shape",
-        ));
-    };
-    Ok(Value::Array(vec![leaves.leaf(slot)?, referent.clone()]))
-}
-
-/// The wire entry of a suppression record `[kind, fields...]` (P3 9.1).
-fn suppression_entry(
-    body: &[Value],
-    leaves: &mut Leaves<'_, '_, '_>,
-) -> Result<Value, CompactionError> {
-    let shape = || CompactionError::Unsupported("a suppression record of an unknown shape");
-    let Some((Value::Integer(kind), fields)) = body.split_first() else {
-        return Err(shape());
-    };
-    let kind = u64::try_from(*kind).map_err(|_error| shape())?;
-    let entry = match (kind, fields) {
-        (1 | 3 | 4, [slot]) => leaves.leaf(slot)?,
-        (5, [name]) => name.clone(),
-        (2 | 7, [subject, predicate, object, graph]) => Value::Array(vec![
-            leaves.leaf(subject)?,
-            leaves.leaf(predicate)?,
-            leaves.leaf(object)?,
-            leaves.option(graph)?,
-        ]),
-        (6, [reifier, triple, graph]) => Value::Array(vec![
-            leaves.leaf(reifier)?,
-            leaves.leaf(triple)?,
-            leaves.option(graph)?,
-        ]),
-        (8, [slot, referent]) => Value::Array(vec![leaves.leaf(slot)?, referent.clone()]),
-        _ => return Err(shape()),
-    };
-    Ok(Value::Array(vec![Value::from(kind), entry]))
-}
-
-/// The `content` and payload of each `bindings` or `suppress` frame over `entries`, cut into
-/// frames of the row frame size (P7 4.2).
-fn record_frames(entries: &Entries) -> Result<Vec<FrameBytes>, CompactionError> {
-    let ordered: Vec<&Vec<u8>> = entries.iter().collect();
-    ordered
-        .chunks(ROWS_PER_FRAME)
-        .map(|chunk| {
-            let content = wire::encode(&Value::Array(vec![uint(chunk.len())]));
-            let mut payload = Vec::new();
-            crate::v2::read_result::head(4, count(chunk.len())?, &mut payload);
-            for entry in chunk {
-                payload.extend_from_slice(entry);
-            }
-            Ok((content, payload))
-        })
-        .collect()
 }
 
 /// Store the written frames by the storage choice of P7 4.2 with the reference encoder, then place

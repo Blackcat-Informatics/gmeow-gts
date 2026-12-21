@@ -4,13 +4,13 @@
 type: Capability
 id: cap:v2-conversion
 title: "Conversion of a first-generation file"
-description: "Reads a first-generation source and stops at the first item that its conversion refuses, with the stop that the conversion contract records."
+description: "Converts a first-generation source to the canonical file of its image with a conversion proof, or stops with the reason and offset that the conversion contract records."
 state: delivered
 bindings:
   code:
     - gmeow_gts::v2::convert
   tests:
-    - gmeow_gts::test_crate::v2_convert::recorded_stops_are_reproduced_or_are_named_gaps
+    - gmeow_gts::test_crate::v2_convert::recorded_conversions_are_reproduced_or_are_named_gaps
     - gmeow_gts::v2::convert::legacy::tests::floats_widen_by_bits_and_keep_the_payload_of_a_nan
     - gmeow_gts::v2::convert::legacy::tests::the_shortest_form_narrows_a_float_that_a_narrower_width_holds
     - gmeow_gts::v2::convert::legacy::tests::a_torn_item_is_distinguished_from_bytes_that_cannot_be_delimited
@@ -23,16 +23,16 @@ depends: []
 
 ## Purpose
 
-A first-generation file is read by the converter, which judges its items in source order and reports the first item that cannot be converted, by the reason that the conversion contract names.
+A first-generation file is converted to the canonical version 2 file of its image, with a proof that binds the source to the content of the result. A source that cannot be converted stops at the first item or step that refuses it, by the reason that the conversion contract names.
 
 ## Contract
 
-**Recorded stops.** A conversion that the shared vectors record as a stop gives that stop, with its reason and offset, under the capacity of the case. A conversion that records a result is not decided: the converter ends in `ConvertError::NotPorted`, and the check names each such conversion and each conversion whose stop is decided after the first step.
-<!-- raf:tested-by gmeow_gts::test_crate::v2_convert::recorded_stops_are_reproduced_or_are_named_gaps -->
+**Recorded conversions.** Under the capacity of the case, a conversion that the shared vectors record as a stop gives that stop, with its reason and offset; one that records a `read_stopped` ends in that `read_stopped`; and one that records a result gives the recorded bytes of the canonical file and the recorded encoding of its proof. The check names each conversion that it does not reproduce.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_convert::recorded_conversions_are_reproduced_or_are_named_gaps -->
 
 ## Usage
 
-Pass a function that returns the bytes of the source and a `ConvertCapacity` to `gmeow_gts::v2::convert::convert`, which the first example of the rustdoc runs. The result is a `Conversion` that stopped, or an error.
+Pass a function that returns the bytes of the source and a `ConvertCapacity` to `gmeow_gts::v2::convert::convert`, which the first example of the rustdoc runs. The result is a `Conversion`: the canonical file and its `ConversionProof`, or a stop. A failed debit of the labelling credit ends in `ConvertError::Stopped` with its `read_stopped`.
 
 ## Examples
 
@@ -40,8 +40,9 @@ A stop names the reason, in the vectors by its label, one of `source_damaged`, `
 
 ## Constraints
 
-- The mapping of the source to a version 2 fold, the digest of that fold, the canonical compaction and the read of the result are not ported: a source that no item stops ends in `ConvertError::NotPorted`, never in a result or a proof.
-<!-- raf:tested-by gmeow_gts::test_crate::v2_convert::recorded_stops_are_reproduced_or_are_named_gaps -->
+- The converter performs the five steps of the conversion procedure in order and stops at the first stop: the two reads of the source, the image of the source and its content digest, the canonical compaction, the read of the result with the converter's capacity, and the comparison of the two content digests. It returns no result and no proof when it stops.
+- A frame under `zstd` with an in-band dictionary is not decoded: the converter ends in `ConvertError::UnsupportedZstdDictionary`.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_convert::recorded_conversions_are_reproduced_or_are_named_gaps -->
 - A half float widens by its bits: a NaN keeps its sign and payload, and negative zero keeps its sign.
 <!-- raf:tested-by gmeow_gts::v2::convert::legacy::tests::floats_widen_by_bits_and_keep_the_payload_of_a_nan -->
 
@@ -57,12 +58,12 @@ Reading the source twice and judging each item in order gives a stop that depend
 
 ## Verification
 
-One test converts every shared case and compares each recorded stop. The unit tests check the float forms and the framing of a torn source item.
+One test converts every shared case and compares each recorded stop, `read_stopped`, result and proof. The unit tests check the float forms and the framing of a torn source item.
 
 <!-- raf:generated:verification-matrix -->
 | Item | Kind | Section |
 | --- | --- | --- |
-| `gmeow_gts::test_crate::v2_convert::recorded_stops_are_reproduced_or_are_named_gaps` | test | [Contract](#contract), [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_convert::recorded_conversions_are_reproduced_or_are_named_gaps` | test | [Contract](#contract), [Constraints](#constraints) |
 | `gmeow_gts::v2::convert::convert` | doctest | [Usage](#usage) |
 | `gmeow_gts::v2::convert::legacy::tests::a_torn_item_is_distinguished_from_bytes_that_cannot_be_delimited` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::convert::legacy::tests::floats_widen_by_bits_and_keep_the_payload_of_a_nan` | test | [Constraints](#constraints) |

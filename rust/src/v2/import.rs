@@ -27,7 +27,13 @@ use crate::{
 
 const TERMS: u64 = 1;
 const QUADS: u64 = 2;
+const REIFIER_BINDINGS: u64 = 3;
+const ANNOTATIONS: u64 = 4;
+const BINDINGS: u64 = 6;
+const SUPPRESS: u64 = 7;
+const BLOB: u64 = 9;
 const LITERAL_REF: u64 = 5;
+const LITERAL_VALUE: u64 = 6;
 const TERM_ORDER_ARRIVAL: u64 = 2;
 const ROW_ORDER_UNORDERED: u64 = 2;
 const RESTART_GROUP: usize = 64;
@@ -130,12 +136,33 @@ impl From<SegmentWriteError> for ImportError {
 /// frame cannot be written, or when a value exceeds the default capacities.
 pub fn from_nquads(text: &str) -> Result<Vec<u8>, ImportError> {
     let (terms, quads) = parse_v2_quads(text).map_err(ImportError::Syntax)?;
-    write_dataset(&terms, quads, ReadCapacity::default())
+    write_dataset(&terms, quads, OtherRows::default(), ReadCapacity::default())
 }
 
-fn write_dataset(
+/// The reifier-binding and annotation rows of a segment that [`write_dataset`] writes: each
+/// reifier row is `(reifier, triple, graph)` and each annotation row is `(count, reifier,
+/// predicate, object, graph)`, with the ids of the terms that [`write_dataset`] is given.
+#[derive(Default)]
+pub(crate) struct OtherRows {
+    pub(crate) reifiers: Vec<(usize, usize, Option<usize>)>,
+    pub(crate) annotations: Vec<(u64, usize, usize, usize, Option<usize>)>,
+    /// The held blobs, each with its name `H_ctx(unit, bytes)`, its media type and its bytes: one
+    /// `blob` frame for each (P4).
+    pub(crate) blobs: Vec<([u8; 32], Option<String>, Vec<u8>)>,
+    /// The binding entries of the `bindings` frames, each `[leaf, referent]` (P3 7.1).
+    pub(crate) bindings: Vec<Value>,
+    /// The entries of the `suppress` frames, each `[kind, body]` (P3 9.1).
+    pub(crate) suppress: Vec<Value>,
+    /// The typed value of each literal term stored as a `literal_value` term, keyed by its id
+    /// (P3 2.2): such a term is written as its `typed_value`, and its text and datatype are not
+    /// written.
+    pub(crate) values: HashMap<usize, Value>,
+}
+
+pub(crate) fn write_dataset(
     terms: &[Term],
     mut quads: Vec<Quad>,
+    mut other: OtherRows,
     capacity: ReadCapacity,
 ) -> Result<Vec<u8>, ImportError> {
     let mut writer = ImportWriter {
@@ -145,7 +172,7 @@ fn write_dataset(
         decoded: 0,
         formed: 0,
     };
-    let TermPlan { terms, values } = TermPlan::new(terms, writer.payload_limit())?;
+    let TermPlan { terms, values } = TermPlan::new(terms, &other.values, writer.payload_limit())?;
     write_values(values, |content, payload| {
         writer.append(PACK, content, payload, 0)
     })?;
@@ -160,8 +187,60 @@ fn write_dataset(
     for rows in quads.chunks(ROWS_PER_FRAME) {
         append_quads(&mut writer, rows)?;
     }
+    other
+        .reifiers
+        .sort_unstable_by_key(|&(reifier, triple, graph)| (graph, reifier, triple));
+    other.reifiers.dedup();
+    for rows in other.reifiers.chunks(ROWS_PER_FRAME) {
+        append_reifiers(&mut writer, rows)?;
+    }
+    other
+        .annotations
+        .sort_unstable_by_key(|&(_, reifier, predicate, object, graph)| {
+            (graph, reifier, predicate, object)
+        });
+    for rows in other.annotations.chunks(ROWS_PER_FRAME) {
+        append_annotations(&mut writer, rows)?;
+    }
+    for (name, media, bytes) in &other.blobs {
+        append_blob(&mut writer, name, media.as_deref(), bytes)?;
+    }
+    for entries in other.bindings.chunks(ROWS_PER_FRAME) {
+        append_entries(&mut writer, BINDINGS, entries)?;
+    }
+    for entries in other.suppress.chunks(ROWS_PER_FRAME) {
+        append_entries(&mut writer, SUPPRESS, entries)?;
+    }
     writer.segment.commit()?;
     Ok(writer.segment.into_bytes())
+}
+
+/// One `blob` frame: the content `[name, media_type]` and the payload, the bytes (P4 2 and 3). The
+/// media type is the option `[1]` when absent and `[2, text]` when present.
+fn append_blob(
+    writer: &mut ImportWriter,
+    name: &[u8; 32],
+    media: Option<&str>,
+    bytes: &[u8],
+) -> Result<(), ImportError> {
+    let media = match media {
+        None => Value::Array(vec![Value::from(1)]),
+        Some(text) => Value::Array(vec![Value::from(2), Value::from(text)]),
+    };
+    let content = Value::Array(vec![Value::Bytes(name.to_vec()), media]);
+    writer.append(BLOB, &wire::encode(&content), bytes, 0)
+}
+
+/// One `bindings` or `suppress` frame over `entries`: the content `[count]` and the payload, the
+/// list of the entries (P3 7.1 and 9.1).
+fn append_entries(
+    writer: &mut ImportWriter,
+    kind: u64,
+    entries: &[Value],
+) -> Result<(), ImportError> {
+    let content = Value::Array(vec![uint(entries.len())]);
+    let payload = Value::Array(entries.to_vec());
+    writer.append(kind, &wire::encode(&content), &wire::encode(&payload), 0)
 }
 
 struct ImportWriter {
@@ -236,11 +315,14 @@ fn kind_code(kind: TermKind) -> u64 {
 struct StoredTerm<'a> {
     term: &'a Term,
     value: Option<[u8; 32]>,
+    typed: Option<&'a Value>,
 }
 
 impl StoredTerm<'_> {
     fn code(&self) -> u64 {
-        if self.value.is_some() {
+        if self.typed.is_some() {
+            LITERAL_VALUE
+        } else if self.value.is_some() {
             LITERAL_REF
         } else {
             kind_code(self.term.kind)
@@ -254,14 +336,18 @@ struct TermPlan<'a> {
 }
 
 impl<'a> TermPlan<'a> {
-    fn new(input: &'a [Term], frame_limit: u64) -> Result<Self, ImportError> {
+    fn new(
+        input: &'a [Term],
+        typed: &'a HashMap<usize, Value>,
+        frame_limit: u64,
+    ) -> Result<Self, ImportError> {
         let mut values = BTreeMap::new();
         let mut names = HashMap::new();
         let mut referenced_bytes = 0_u64;
         for (index, term) in input
             .iter()
             .enumerate()
-            .filter(|(_, term)| term.kind == TermKind::Literal)
+            .filter(|(index, term)| term.kind == TermKind::Literal && !typed.contains_key(index))
         {
             let text = term_text(term, index)?;
             if text.is_empty()
@@ -284,8 +370,10 @@ impl<'a> TermPlan<'a> {
         }
         let terms = input
             .iter()
-            .map(|term| StoredTerm {
-                value: if term.kind == TermKind::Literal {
+            .enumerate()
+            .map(|(index, term)| StoredTerm {
+                typed: typed.get(&index),
+                value: if term.kind == TermKind::Literal && !typed.contains_key(&index) {
                     term.value
                         .as_deref()
                         .and_then(|text| names.get(text).copied())
@@ -342,6 +430,18 @@ impl<'a> TermBlocks<'a> {
     }
 
     fn block(&mut self, run: &[StoredTerm<'a>], first: usize) -> Result<Value, ImportError> {
+        if run[0].typed.is_some() {
+            let values = run
+                .iter()
+                .enumerate()
+                .map(|(index, stored)| {
+                    stored.typed.cloned().ok_or(ImportError::IncompleteTerm {
+                        index: first + index,
+                    })
+                })
+                .collect::<Result<_, _>>()?;
+            return Ok(record([Value::from(LITERAL_VALUE), Value::Array(values)]));
+        }
         let kind = run[0].term.kind;
         match kind {
             TermKind::Iri | TermKind::Literal => self.text_block(run, first),
@@ -471,7 +571,9 @@ fn term_body_size(base: usize, terms: &[StoredTerm<'_>], limit: u64) -> Result<u
     for run in terms.chunk_by(|a, b| a.code() == b.code()) {
         let mut previous = &[][..];
         for (index, stored) in run.iter().enumerate() {
-            if stored.term.kind != TermKind::Triple && stored.value.is_none() {
+            if let Some(typed) = stored.typed {
+                size = size.saturating_add(wire::encode(typed).len() as u64);
+            } else if stored.term.kind != TermKind::Triple && stored.value.is_none() {
                 let text = term_text(stored.term, first + index)?.as_bytes();
                 let prefix = if stored.term.kind == TermKind::Bnode {
                     0
@@ -590,6 +692,76 @@ fn append_quads(writer: &mut ImportWriter, rows: &[Quad]) -> Result<(), ImportEr
     writer.append(QUADS, &wire::encode(&content), &wire::encode(&payload), 0)
 }
 
+/// The graph runs of rows sorted by graph: one `[graph_name, rows]` for each run of one graph.
+fn graph_runs<'a>(graphs: impl Iterator<Item = &'a Option<usize>>) -> Vec<Value> {
+    let mut runs: Vec<(Option<usize>, usize)> = Vec::new();
+    for &graph in graphs {
+        match runs.last_mut() {
+            Some((last, count)) if *last == graph => *count += 1,
+            _ => runs.push((graph, 1)),
+        }
+    }
+    runs.into_iter()
+        .map(|(graph, count)| {
+            let name = graph.map_or_else(
+                || record([Value::from(1)]),
+                |id| record([Value::from(2), uint(id)]),
+            );
+            record([name, uint(count)])
+        })
+        .collect()
+}
+
+/// A delta column over counts that the reader holds as integers (P3 3.1).
+fn delta_counts(values: impl Iterator<Item = u64>) -> Value {
+    let mut deltas = Vec::new();
+    let mut prior = 0_i128;
+    for count in values {
+        let current = i128::from(count);
+        deltas.push(Value::from(current - prior));
+        prior = current;
+    }
+    Value::Array(deltas)
+}
+
+fn append_reifiers(
+    writer: &mut ImportWriter,
+    rows: &[(usize, usize, Option<usize>)],
+) -> Result<(), ImportError> {
+    let content = record([Value::from(ROW_ORDER_UNORDERED), uint(rows.len())]);
+    let payload = record([
+        Value::Array(graph_runs(rows.iter().map(|row| &row.2))),
+        delta_column(rows.iter().map(|row| row.0))?,
+        delta_column(rows.iter().map(|row| row.1))?,
+    ]);
+    writer.append(
+        REIFIER_BINDINGS,
+        &wire::encode(&content),
+        &wire::encode(&payload),
+        0,
+    )
+}
+
+fn append_annotations(
+    writer: &mut ImportWriter,
+    rows: &[(u64, usize, usize, usize, Option<usize>)],
+) -> Result<(), ImportError> {
+    let content = record([Value::from(ROW_ORDER_UNORDERED), uint(rows.len())]);
+    let payload = record([
+        Value::Array(graph_runs(rows.iter().map(|row| &row.4))),
+        delta_column(rows.iter().map(|row| row.1))?,
+        delta_column(rows.iter().map(|row| row.2))?,
+        delta_column(rows.iter().map(|row| row.3))?,
+        delta_counts(rows.iter().map(|row| row.0)),
+    ]);
+    writer.append(
+        ANNOTATIONS,
+        &wire::encode(&content),
+        &wire::encode(&payload),
+        0,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,11 +780,25 @@ mod tests {
                     .iter()
                     .find(|term| term.kind == TermKind::Literal)
                     .unwrap();
-                let inline = StoredTerm { term, value: None };
+                let inline = StoredTerm {
+                    term,
+                    value: None,
+                    typed: None,
+                };
                 let (_, payload, _) = encode_terms(1000, &[inline]).unwrap();
                 let limit = payload.len() as u64;
-                assert!(TermPlan::new(&terms, limit).unwrap().values.is_empty());
-                assert_eq!(TermPlan::new(&terms, limit - 1).unwrap().values.len(), 1);
+                let typed = HashMap::new();
+                assert!(TermPlan::new(&terms, &typed, limit)
+                    .unwrap()
+                    .values
+                    .is_empty());
+                assert_eq!(
+                    TermPlan::new(&terms, &typed, limit - 1)
+                        .unwrap()
+                        .values
+                        .len(),
+                    1
+                );
             }
         }
     }
@@ -628,7 +814,7 @@ mod tests {
             stored_bytes_per_frame: length as u64,
             ..ReadCapacity::default()
         };
-        let data = write_dataset(&terms, quads.clone(), capacity).unwrap();
+        let data = write_dataset(&terms, quads.clone(), OtherRows::default(), capacity).unwrap();
         let wire = read_wire(&data, capacity);
         let frames = &wire.segments[0].frames;
         assert_eq!(frames[0].frame_type, Some(PACK));
@@ -650,7 +836,7 @@ mod tests {
             ..capacity
         };
         assert!(matches!(
-            write_dataset(&terms, quads.clone(), items),
+            write_dataset(&terms, quads.clone(), OtherRows::default(), items),
             Err(ImportError::Capacity {
                 resource: "items",
                 ..
@@ -661,7 +847,7 @@ mod tests {
             ..capacity
         };
         assert!(matches!(
-            write_dataset(&terms, quads, decoded),
+            write_dataset(&terms, quads, OtherRows::default(), decoded),
             Err(ImportError::Capacity {
                 resource: "decoded bytes",
                 ..

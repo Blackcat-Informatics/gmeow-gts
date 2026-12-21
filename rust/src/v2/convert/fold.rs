@@ -15,6 +15,7 @@ use super::mapped::{FrameFacts, SegmentFacts, Source};
 
 use super::{
     blobs::ConversionBlobs,
+    canonical::Mapped,
     legacy::Value,
     mapped,
     rdf::{extensions, frame_values, RdfFrame, RdfSegment, Row, Term, TermPool},
@@ -27,6 +28,12 @@ const SOURCE_CONTEXT: &str = "gts2 source bytes";
 const STREAM_DIGEST: &str = "https://w3id.org/gts/stream#digest";
 const HEADER_FIELDS: [&str; 8] = ["gts", "v", "cat", "dct", "id", "prof", "layout", "meta"];
 const CODEC_FIELDS: [&str; 4] = ["name", "cls", "dct", "p"];
+
+/// Whether the map of a source frame holds the key `"sig"` (P9-31), whatever its value.
+fn holds_signature(envelope: &Value) -> bool {
+    matches!(envelope, Value::Map(entries)
+        if entries.iter().any(|(key, _)| matches!(key, Value::Text(text) if text == "sig")))
+}
 
 fn stop_reason(rule: u8) -> Reason {
     match rule {
@@ -484,8 +491,8 @@ impl SourceFold {
 pub(crate) fn judge(
     read: &mut dyn FnMut() -> Vec<u8>,
     capacity: SourceCapacity,
-    labelling_units: u64,
-) -> Result<Result<[u8; 32], Stop>, ConvertError> {
+    budget: &mut WorkBudget<'_>,
+) -> Result<Result<Mapped, Stop>, ConvertError> {
     let first = read();
     let second = read();
     let digest = source_digest(&first);
@@ -520,9 +527,11 @@ pub(crate) fn judge(
         blob_offsets: HashMap::new(),
     };
     let mut complete = true;
+    let mut signatures = 0_u64;
     for item in ItemReader::new(&second, capacity) {
         let item = item?;
         let offset = item.boundary.offset;
+        signatures += u64::from(!item.header && holds_signature(&item.envelope));
         if item.exceeds_capacity {
             fold.note(offset, 0);
             complete = false;
@@ -563,12 +572,19 @@ pub(crate) fn judge(
         frames: &fold.frames,
         records: &fold.records,
     })?;
+    let wire = super::emit::segment(&labels, &lines, &fold.blobs.held_blobs())?;
     let input = Input::new(labels, &lines).map_err(|_refusal| {
         ConvertError::Invariant("the mapped graph lines of the fold are not well formed")
     })?;
-    let mut budget = WorkBudget::new(labelling_units, 0, None);
-    match label_metered(&input, &mut budget, LabellingStage::Converter, u64::MAX) {
-        Ok(labelling) => Ok(Ok(labelling.digest)),
+    match label_metered(&input, budget, LabellingStage::Converter, u64::MAX) {
+        Ok(labelling) => Ok(Ok(Mapped {
+            source_bytes: digest,
+            content: labelling.digest,
+            segments: fold.segments,
+            signatures,
+            input,
+            wire,
+        })),
         Err(LabellingError::Refused(_refusal)) => Ok(Err(Stop {
             reason: Reason::SourceExceedsCapacity,
             offset: 0,
