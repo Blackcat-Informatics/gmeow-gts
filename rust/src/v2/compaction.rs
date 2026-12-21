@@ -90,13 +90,14 @@ const OPAQUE_TERM: u64 = 25;
 const DAMAGED_FRAME: u64 = 13;
 
 /// Whether the fold holds a row, binding or entry that it cannot read (P3 "Held", P7 4.5 case 2):
-/// the finding `opaque_term` of a record frame.
+/// a row that names an unreadable term, or a record entry with the finding `opaque_term`.
 fn held_entries(projection: &RdfProjection) -> bool {
-    projection
-        .record_findings()
-        .frames
-        .values()
-        .any(|findings| findings.iter().any(|(code, _)| *code == OPAQUE_TERM))
+    projection.holds_rows()
+        || projection
+            .record_findings()
+            .frames
+            .values()
+            .any(|findings| findings.iter().any(|(code, _)| *code == OPAQUE_TERM))
 }
 
 /// The reason code of a labelling refusal (P2 table of reasons).

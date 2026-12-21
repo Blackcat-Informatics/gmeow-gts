@@ -103,6 +103,9 @@ pub struct RdfProjection {
     bindings: Vec<Binding>,
     blobs: BTreeMap<BlobName, DeclaredBlob>,
     records: records::RecordFolds,
+    /// Whether a row of the fold names a term that is not readable, so that the row is held (P3
+    /// "Held").
+    held_rows: bool,
 }
 
 /// The name of a blob, the `qualified_name` `[algorithm, digest]` of P4 1.
@@ -291,6 +294,11 @@ impl RdfProjection {
     /// and 9.3): its payload and its terms.
     pub(crate) fn record_lines(&self) -> &[(Vec<u8>, Vec<usize>)] {
         &self.records.lines
+    }
+
+    /// Whether a row of this fold names a term that is not readable, so the row is held (P3 "Held").
+    pub(crate) fn holds_rows(&self) -> bool {
+        self.held_rows
     }
 
     /// The findings of this fold about the entries of its record frames (P3-40, P3-41, P3-47 and

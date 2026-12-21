@@ -307,7 +307,7 @@ impl Projector {
     /// that names an unreadable term is held, and a row that breaks a position rule is dropped. A
     /// projection that is not lenient refuses the frame instead.
     fn place(
-        &self,
+        &mut self,
         dictionary: &Dictionary,
         slots: &[(u64, Position)],
         cursor: &Decoder<'_>,
@@ -317,7 +317,12 @@ impl Projector {
         for &(id, _) in slots {
             match dictionary.named(id) {
                 Named::Term(index) => indexes.push(index),
-                Named::Undefined | Named::Unreadable => {
+                Named::Unreadable => {
+                    self.projection.held_rows = true;
+                    refusal = Some(MalformedReason::OutOfRange);
+                    break;
+                }
+                Named::Undefined => {
                     refusal = Some(MalformedReason::OutOfRange);
                     break;
                 }

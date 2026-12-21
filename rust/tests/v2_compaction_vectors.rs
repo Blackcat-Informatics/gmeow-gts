@@ -299,6 +299,11 @@ fn entry_with_another_length_stops_as_damaged() {
 }
 
 #[test]
+fn held_row_stops_as_opaque_term() {
+    check_stop("P7/canonical__compaction__held-and-refused", "held");
+}
+
+#[test]
 fn blob_without_its_units_stops() {
     check_stop("P4/canon-claim-refused", "");
 }
