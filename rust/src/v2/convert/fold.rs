@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::v2::labelling::Input;
 
-use super::mapped::SegmentFacts;
+use super::mapped::{FrameFacts, SegmentFacts};
 
 use super::{
     blobs::ConversionBlobs,
@@ -212,6 +212,8 @@ struct SourceFold {
     facts: Vec<SegmentFacts>,
     /// The entries that the term, quad and reifier targets of the judged directives name (P9 5.8).
     suppressions: Vec<Entry>,
+    /// The content of each frame outside its image, by frame, in file order (P9 5.6a).
+    frames: Vec<FrameFacts>,
     /// The invariant that a judged directive breaks when its entries are resolved, if one is.
     invariant: Option<&'static str>,
     blobs: ConversionBlobs,
@@ -376,7 +378,16 @@ impl SourceFold {
             if let Err(rule) = outcome {
                 self.note(offset, rule);
             }
-            if frame_values(kind, &item.envelope, &item.payload)
+            let values = frame_values(kind, &item.envelope, &item.payload);
+            if !values.is_empty() {
+                self.frames.push(FrameFacts {
+                    segment: segment.ordinal,
+                    ordinal,
+                    frame_type: kind.to_owned(),
+                    values: values.clone(),
+                });
+            }
+            if values
                 .iter()
                 .any(|(_, value)| value.contains_invalid_text())
             {
@@ -466,6 +477,7 @@ pub(crate) fn judge(
         rows: Vec::new(),
         facts: Vec::new(),
         suppressions: Vec::new(),
+        frames: Vec::new(),
         invariant: None,
         blobs: ConversionBlobs::default(),
         segment: None,
@@ -517,6 +529,7 @@ pub(crate) fn judge(
         &blobs,
         &fold.suppressions,
         &externals,
+        &fold.frames,
     )?;
     Input::new(labels, &lines).map_err(|_refusal| {
         ConvertError::Invariant("the mapped graph lines of the fold are not well formed")

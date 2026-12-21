@@ -22,6 +22,19 @@ use super::{
 };
 use crate::v2::labelling::{Line, TermId, TermPool as LabelPool};
 
+/// The content of one source frame outside its image (P9 5.6a): the values of its `pub`, `to`,
+/// extension and payload extension keys, under the vocabulary local names.
+pub(crate) struct FrameFacts {
+    /// The ordinal of the segment that holds the frame.
+    pub(crate) segment: usize,
+    /// The zero-based position of the frame among the frames of its segment.
+    pub(crate) ordinal: usize,
+    /// The text of the frame's `"t"`.
+    pub(crate) frame_type: String,
+    /// The vocabulary local name and the value of each part that the frame holds.
+    pub(crate) values: Vec<(&'static str, Value)>,
+}
+
 /// The header facts of one segment of the source, which the vocabulary states (P9 5.1 and 5.6).
 pub(crate) struct SegmentFacts {
     /// The ordinal of the segment (P3 3.1).
@@ -73,6 +86,7 @@ pub(crate) fn lines(
     blobs: &[HeldBlob],
     suppressions: &[Entry],
     external_blobs: &[ExternalBlob],
+    frames: &[FrameFacts],
 ) -> Result<(LabelPool, Vec<Line>), ConvertError> {
     let mut builder = Builder::new();
     let mut memo = vec![None; source.len()];
@@ -135,6 +149,9 @@ pub(crate) fn lines(
     }
     for blob in external_blobs {
         external_statements(&mut builder, blob)?;
+    }
+    for frame in frames {
+        frame_statements(&mut builder, frame)?;
     }
     let dataset = builder.dataset();
     builder.type_statement(dataset, "Dataset");
@@ -221,6 +238,35 @@ fn blob_declaration_payload(blob: &HeldBlob) -> Result<Vec<u8>, ConvertError> {
         &Value::Array(vec![Value::Int(BLOB_DECLARATION), body]),
         FloatForm::Key,
     ))
+}
+
+/// The content of a source frame outside its image: a node `F` of type `gtsc:Frame` in the segment,
+/// with its ordinal, its type text and the values of its `pub`, `to`, extension and payload
+/// extension keys (P9 5.6a). The node names no frame of the result.
+///
+/// # Errors
+///
+/// Returns [`ConvertError::Invariant`] when the frame ordinal does not fit in 64 bits.
+fn frame_statements(builder: &mut Builder, frame: &FrameFacts) -> Result<(), ConvertError> {
+    let ordinal = u64::try_from(frame.ordinal)
+        .map_err(|_cause| ConvertError::Invariant("a frame ordinal exceeds 64 bits"))?;
+    let segment = u64::try_from(frame.segment)
+        .map_err(|_cause| ConvertError::Invariant("a segment ordinal exceeds 64 bits"))?;
+    let mut label = b"S".to_vec();
+    label.extend_from_slice(&segment.to_be_bytes());
+    let segment = builder.named(&label);
+    let node = builder.fresh_blank();
+    builder.type_statement(node, "Frame");
+    builder.vocab_statement(node, "inSegment", segment);
+    let number = builder.integer(ordinal);
+    builder.vocab_statement(node, "frameOrdinal", number);
+    let frame_type = builder.text_literal(&frame.frame_type);
+    builder.vocab_statement(node, "frameType", frame_type);
+    for (local, value) in &frame.values {
+        let term = builder.value(value)?;
+        builder.vocab_statement(node, local, term);
+    }
+    Ok(())
 }
 
 /// The statements of an external blob: a node `X` of type `gtsc:ExternalBlob` with its digest, its
