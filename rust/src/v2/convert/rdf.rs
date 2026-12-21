@@ -226,6 +226,16 @@ pub(crate) fn frame_values(
 pub(crate) struct RdfSegment {
     ordinal: usize,
     refs: Vec<usize>,
+    notes: Vec<TermNote>,
+}
+
+/// One term map that holds keys the fold ignores (P9 5.6a): its zero-based index in the frame's
+/// term list, the term it was converted to, and the map of the ignored keys.
+#[derive(Clone, Debug)]
+pub(crate) struct TermNote {
+    pub(crate) index: usize,
+    pub(crate) term: usize,
+    pub(crate) keys: Value,
 }
 
 type Groups<'v> = Vec<(RowKind, &'v Value)>;
@@ -235,7 +245,13 @@ impl RdfSegment {
         Self {
             ordinal,
             refs: Vec::new(),
+            notes: Vec::new(),
         }
+    }
+
+    /// The term notes of the frame that `add_frame` accepted last, which the next call replaces.
+    pub(crate) fn take_notes(&mut self) -> Vec<TermNote> {
+        std::mem::take(&mut self.notes)
     }
 
     /// The term of a source id defined by an accepted frame (rule 5 otherwise).
@@ -529,7 +545,8 @@ impl RdfSegment {
         }
         let mut pending: Vec<usize> = Vec::new();
         let mut invalid_triple = false;
-        for raw in terms {
+        self.notes.clear();
+        for (index, raw) in terms.iter().enumerate() {
             let fields = raw.fields();
             let kind = match (raw, fields.get("k")) {
                 (Value::Map(_), Some(Value::Int(kind))) if (0..=3).contains(kind) => *kind,
@@ -554,6 +571,13 @@ impl RdfSegment {
             );
             if ignored.contains_invalid_text() {
                 return Err(9);
+            }
+            if !ignored.entries().unwrap_or_default().is_empty() {
+                self.notes.push(TermNote {
+                    index,
+                    term: id,
+                    keys: ignored,
+                });
             }
         }
         if invalid_triple {

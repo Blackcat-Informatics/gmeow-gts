@@ -379,12 +379,14 @@ impl SourceFold {
                 self.note(offset, rule);
             }
             let values = frame_values(kind, &item.envelope, &item.payload);
-            if !values.is_empty() {
+            let notes = segment.rdf.take_notes();
+            if !values.is_empty() || !notes.is_empty() {
                 self.frames.push(FrameFacts {
                     segment: segment.ordinal,
                     ordinal,
                     frame_type: kind.to_owned(),
                     values: values.clone(),
+                    notes,
                 });
             }
             if values

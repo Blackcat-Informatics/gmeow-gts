@@ -15,7 +15,7 @@ use crate::v2::attachments::unit_digest;
 use super::{
     blobs::{Digest, ExternalBlob, HeldBlob},
     legacy::{encode_value, FloatForm, Value},
-    rdf::{Row, Term, TermPool, RDF},
+    rdf::{Row, Term, TermNote, TermPool, RDF},
     suppress::Entry,
     values::Builder,
     ConvertError,
@@ -33,6 +33,8 @@ pub(crate) struct FrameFacts {
     pub(crate) frame_type: String,
     /// The vocabulary local name and the value of each part that the frame holds.
     pub(crate) values: Vec<(&'static str, Value)>,
+    /// The term maps of the frame that hold keys the fold ignores.
+    pub(crate) notes: Vec<TermNote>,
 }
 
 /// The header facts of one segment of the source, which the vocabulary states (P9 5.1 and 5.6).
@@ -151,7 +153,7 @@ pub(crate) fn lines(
         external_statements(&mut builder, blob)?;
     }
     for frame in frames {
-        frame_statements(&mut builder, frame)?;
+        frame_statements(source, &mut builder, &mut memo, frame)?;
     }
     let dataset = builder.dataset();
     builder.type_statement(dataset, "Dataset");
@@ -247,14 +249,19 @@ fn blob_declaration_payload(blob: &HeldBlob) -> Result<Vec<u8>, ConvertError> {
 /// # Errors
 ///
 /// Returns [`ConvertError::Invariant`] when the frame ordinal does not fit in 64 bits.
-fn frame_statements(builder: &mut Builder, frame: &FrameFacts) -> Result<(), ConvertError> {
+fn frame_statements(
+    source: &TermPool,
+    builder: &mut Builder,
+    memo: &mut [Option<TermId>],
+    frame: &FrameFacts,
+) -> Result<(), ConvertError> {
     let ordinal = u64::try_from(frame.ordinal)
         .map_err(|_cause| ConvertError::Invariant("a frame ordinal exceeds 64 bits"))?;
     let segment = u64::try_from(frame.segment)
         .map_err(|_cause| ConvertError::Invariant("a segment ordinal exceeds 64 bits"))?;
-    let mut label = b"S".to_vec();
-    label.extend_from_slice(&segment.to_be_bytes());
-    let segment = builder.named(&label);
+    let mut name = b"S".to_vec();
+    name.extend_from_slice(&segment.to_be_bytes());
+    let segment = builder.named(&name);
     let node = builder.fresh_blank();
     builder.type_statement(node, "Frame");
     builder.vocab_statement(node, "inSegment", segment);
@@ -265,6 +272,19 @@ fn frame_statements(builder: &mut Builder, frame: &FrameFacts) -> Result<(), Con
     for (local, value) in &frame.values {
         let term = builder.value(value)?;
         builder.vocab_statement(node, local, term);
+    }
+    for note in &frame.notes {
+        let index = u64::try_from(note.index)
+            .map_err(|_cause| ConvertError::Invariant("a term index exceeds 64 bits"))?;
+        let entry = builder.fresh_blank();
+        builder.vocab_statement(node, "termNote", entry);
+        builder.type_statement(entry, "TermNote");
+        let number = builder.integer(index);
+        builder.vocab_statement(entry, "termIndex", number);
+        let term = label(source, &mut builder.pool, memo, note.term)?;
+        builder.vocab_statement(entry, "termValue", term);
+        let keys = builder.value(&note.keys)?;
+        builder.vocab_statement(entry, "termKeys", keys);
     }
     Ok(())
 }
