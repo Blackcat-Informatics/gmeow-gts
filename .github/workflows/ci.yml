@@ -190,6 +190,14 @@ jobs:
         if: runner.os == 'Linux'
         run: bash ruby/scripts/smoke.sh
 
+      - name: Free runner disk before the R image build
+        if: runner.os == 'Linux'
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet
+          sudo docker image prune -af
+          df -h /
+
       - name: R C ABI wrapper smoke test
         if: runner.os == 'Linux'
         run: bash r/scripts/smoke.sh
