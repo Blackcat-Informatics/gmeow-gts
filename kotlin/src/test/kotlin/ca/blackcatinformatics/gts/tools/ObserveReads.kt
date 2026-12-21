@@ -213,15 +213,19 @@ private fun observation(fields: List<String>): JsonObject {
             row["error"] = JsonPrimitive("io: ${failure.message}")
             return JsonObject(row)
         }
-    val outcome =
+    // The profile report is computed inside the try: a failure in it is this row's error, and the run continues.
+    val (outcome, profile) =
         try {
             val parsed = Json.parseToJsonElement(fields[4]).jsonObject
-            readResult(
-                data,
-                capacityOf(parsed),
-                declarationOf(parsed),
-                ReadRun(holdsReferenceEncoder = parsed.getValue("holds_reference_encoder").jsonPrimitive.boolean),
-            )
+            val read =
+                readResult(
+                    data,
+                    capacityOf(parsed),
+                    declarationOf(parsed),
+                    ReadRun(holdsReferenceEncoder = parsed.getValue("holds_reference_encoder").jsonPrimitive.boolean),
+                )
+            val report = if (flag == "profile" && read is ResultOutcome.Record) profileReport(read.encoding) else null
+            read to report
         } catch (failure: RuntimeException) {
             System.err.println("$id: ${failure.javaClass.simpleName}: ${failure.message}")
             row["error"] = JsonPrimitive(failure.javaClass.simpleName)
@@ -230,7 +234,7 @@ private fun observation(fields: List<String>): JsonObject {
     when (outcome) {
         is ResultOutcome.Stopped -> row["error"] = JsonPrimitive("read-stopped")
         is ResultOutcome.Record -> {
-            if (flag == "profile") row["result"] = profileReport(outcome.encoding)
+            if (profile != null) row["result"] = profile
             row["read_result"] = JsonPrimitive(hex(outcome.encoding))
         }
     }
