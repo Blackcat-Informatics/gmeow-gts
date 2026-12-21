@@ -11,10 +11,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
+    legacy::Value,
     rdf::{Row, Term, TermPool, RDF},
+    values::Builder,
     ConvertError,
 };
 use crate::v2::labelling::{Line, TermId, TermPool as LabelPool};
+
+/// The header facts of one segment of the source, which the vocabulary states (P9 5.1 and 5.6).
+pub(crate) struct SegmentFacts {
+    /// The ordinal of the segment (P3 3.1).
+    pub(crate) ordinal: usize,
+    /// The text of `"prof"`, `"generic"` when the key is absent.
+    pub(crate) profile: String,
+    /// The text of `"layout"`, when the key is present.
+    pub(crate) layout: Option<String>,
+    /// The value of `"meta"`, when the key is present.
+    pub(crate) meta: Option<Value>,
+    /// The header keys that the first generation does not define, when there are some.
+    pub(crate) header_extension: Option<Value>,
+    /// The extension keys of the codec entries of the catalogue, when there are some.
+    pub(crate) catalog_extension: Option<Value>,
+}
 
 const LANG_STRING: &str = "langString";
 const DIR_LANG_STRING: &str = "dirLangString";
@@ -29,8 +47,9 @@ const DIR_LANG_STRING: &str = "dirLangString";
 pub(crate) fn lines(
     source: &TermPool,
     rows: &[Row],
+    segments: &[SegmentFacts],
 ) -> Result<(LabelPool, Vec<Line>), ConvertError> {
-    let mut pool = LabelPool::new();
+    let mut builder = Builder::new();
     let mut memo = vec![None; source.len()];
     let mut quads = BTreeSet::new();
     let mut reifiers = BTreeSet::new();
@@ -50,32 +69,78 @@ pub(crate) fn lines(
             }
         }
     }
-    let mut lines = Vec::with_capacity(quads.len() + reifiers.len() + annotations.len());
     for (subject, predicate, object, graph) in quads {
-        lines.push(Line::Quad {
-            subject: label(source, &mut pool, &mut memo, subject)?,
-            predicate: label(source, &mut pool, &mut memo, predicate)?,
-            object: label(source, &mut pool, &mut memo, object)?,
-            graph: graph_term(source, &mut pool, &mut memo, graph)?,
+        builder.lines.push(Line::Quad {
+            subject: label(source, &mut builder.pool, &mut memo, subject)?,
+            predicate: label(source, &mut builder.pool, &mut memo, predicate)?,
+            object: label(source, &mut builder.pool, &mut memo, object)?,
+            graph: graph_term(source, &mut builder.pool, &mut memo, graph)?,
         });
     }
     for (reifier, triple, graph) in reifiers {
-        lines.push(Line::ReifierBinding {
-            reifier: label(source, &mut pool, &mut memo, reifier)?,
-            triple: label(source, &mut pool, &mut memo, triple)?,
-            graph: graph_term(source, &mut pool, &mut memo, graph)?,
+        builder.lines.push(Line::ReifierBinding {
+            reifier: label(source, &mut builder.pool, &mut memo, reifier)?,
+            triple: label(source, &mut builder.pool, &mut memo, triple)?,
+            graph: graph_term(source, &mut builder.pool, &mut memo, graph)?,
         });
     }
     for ((reifier, predicate, object, graph), count) in annotations {
-        lines.push(Line::Annotation {
+        builder.lines.push(Line::Annotation {
             count,
-            reifier: label(source, &mut pool, &mut memo, reifier)?,
-            predicate: label(source, &mut pool, &mut memo, predicate)?,
-            object: label(source, &mut pool, &mut memo, object)?,
-            graph: graph_term(source, &mut pool, &mut memo, graph)?,
+            reifier: label(source, &mut builder.pool, &mut memo, reifier)?,
+            predicate: label(source, &mut builder.pool, &mut memo, predicate)?,
+            object: label(source, &mut builder.pool, &mut memo, object)?,
+            graph: graph_term(source, &mut builder.pool, &mut memo, graph)?,
         });
     }
-    Ok((pool, lines))
+    let dataset = builder.dataset();
+    builder.type_statement(dataset, "Dataset");
+    for facts in segments {
+        segment_statements(&mut builder, dataset, facts)?;
+    }
+    Ok((builder.pool, builder.lines))
+}
+
+/// The statements of one segment: its node `S`, its ordinal, profile, layout and header values
+/// (P9 5.1 and 5.6).
+///
+/// # Errors
+///
+/// Returns [`ConvertError::Invariant`] when the ordinal does not fit in 64 bits, which the file's
+/// segment count rules out.
+fn segment_statements(
+    builder: &mut Builder,
+    dataset: TermId,
+    facts: &SegmentFacts,
+) -> Result<(), ConvertError> {
+    let ordinal = u64::try_from(facts.ordinal)
+        .map_err(|_cause| ConvertError::Invariant("a segment ordinal exceeds 64 bits"))?;
+    let mut label = b"S".to_vec();
+    label.extend_from_slice(&ordinal.to_be_bytes());
+    let node = builder.named(&label);
+    builder.vocab_statement(dataset, "segment", node);
+    builder.type_statement(node, "Segment");
+    let number = builder.integer(ordinal);
+    builder.vocab_statement(node, "ordinal", number);
+    let profile = builder.typed_literal(&facts.profile, "string");
+    builder.vocab_statement(node, "profile", profile);
+    if let Some(layout) = &facts.layout {
+        let layout = builder.typed_literal(layout, "string");
+        builder.vocab_statement(node, "layout", layout);
+    }
+    if let Some(meta) = &facts.meta {
+        let meta = builder.value(meta)?;
+        builder.vocab_statement(node, "headerMeta", meta);
+    }
+    if let Some(extension) = &facts.header_extension {
+        let extension = builder.value(extension)?;
+        builder.vocab_statement(node, "headerExtension", extension);
+    }
+    if let Some(extension) = &facts.catalog_extension {
+        let extension = builder.value(extension)?;
+        builder.vocab_statement(node, "catalogExtension", extension);
+    }
+    Ok(())
 }
 
 fn graph_term(

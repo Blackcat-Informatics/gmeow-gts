@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::v2::labelling::Input;
 
+use super::mapped::SegmentFacts;
+
 use super::{
     blobs::ConversionBlobs,
     legacy::Value,
@@ -132,10 +134,46 @@ struct Segment {
     frame_count: usize,
 }
 
-fn header_rule(header: &Value) -> Option<u8> {
+/// The codec entries of the catalogue `cat` of `header` that carry extension keys (P9 5.1).
+fn catalog_extensions(header: &Value) -> Vec<(Value, Value)> {
     let fields = header.fields();
     let no_catalog = Value::Null;
     let catalog = fields.get("cat").copied().unwrap_or(&no_catalog);
+    catalog
+        .entries()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|(key, codec)| {
+            let extras = extensions(codec, &CODEC_FIELDS);
+            (!extras.entries().unwrap_or_default().is_empty()).then(|| (key.clone(), extras))
+        })
+        .collect()
+}
+
+/// The header facts of the segment at `ordinal` that the vocabulary states (P9 5.1 and 5.6).
+fn segment_facts(ordinal: usize, header: &Value) -> SegmentFacts {
+    let fields = header.fields();
+    let text = |key: &str| {
+        fields.get(key).copied().and_then(|value| match value {
+            Value::Text(text) => Some(text.clone()),
+            _ => None,
+        })
+    };
+    let header_extension = extensions(header, &HEADER_FIELDS);
+    let catalog = Value::Map(catalog_extensions(header));
+    SegmentFacts {
+        ordinal,
+        profile: text("prof").unwrap_or_else(|| "generic".to_owned()),
+        layout: text("layout"),
+        meta: fields.get("meta").copied().cloned(),
+        header_extension: (!header_extension.entries().unwrap_or_default().is_empty())
+            .then_some(header_extension),
+        catalog_extension: (!catalog.entries().unwrap_or_default().is_empty()).then_some(catalog),
+    }
+}
+
+fn header_rule(header: &Value) -> Option<u8> {
+    let fields = header.fields();
     let text = [
         fields
             .get("prof")
@@ -152,16 +190,7 @@ fn header_rule(header: &Value) -> Option<u8> {
         fields.get("meta").copied().cloned().unwrap_or(Value::Null),
         extensions(header, &HEADER_FIELDS),
     ];
-    let codec_extensions: Vec<(Value, Value)> = catalog
-        .entries()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|(key, codec)| {
-            let extras = extensions(codec, &CODEC_FIELDS);
-            (!extras.entries().unwrap_or_default().is_empty()).then(|| (key.clone(), extras))
-        })
-        .collect();
-    carried.push(Value::Map(codec_extensions));
+    carried.push(Value::Map(catalog_extensions(header)));
     if text
         .iter()
         .any(|value| matches!(value, Value::InvalidText(_)))
@@ -178,6 +207,8 @@ struct SourceFold {
     pool: TermPool,
     /// Every row of every folded frame, in source order (P9 5.4).
     rows: Vec<Row>,
+    /// The header facts of every segment, in file order (P9 5.6).
+    facts: Vec<SegmentFacts>,
     blobs: ConversionBlobs,
     segment: Option<Segment>,
     segments: u64,
@@ -237,6 +268,7 @@ impl SourceFold {
             covered_unannounced: None,
         });
         let ordinal = usize::try_from(self.segments).unwrap_or(usize::MAX);
+        self.facts.push(segment_facts(ordinal, &item.envelope));
         self.segment = Some(Segment {
             ordinal,
             rdf: RdfSegment::new(ordinal),
@@ -404,6 +436,7 @@ pub(crate) fn judge(
     let mut fold = SourceFold {
         pool: TermPool::default(),
         rows: Vec::new(),
+        facts: Vec::new(),
         blobs: ConversionBlobs::default(),
         segment: None,
         segments: 0,
@@ -442,7 +475,7 @@ pub(crate) fn judge(
     if fold.stop.is_some() {
         return Ok(Err(fold.stopped()));
     }
-    let (labels, lines) = mapped::lines(&fold.pool, &fold.rows)?;
+    let (labels, lines) = mapped::lines(&fold.pool, &fold.rows, &fold.facts)?;
     Input::new(labels, &lines).map_err(|_refusal| {
         ConvertError::Invariant("the mapped graph lines of the fold are not well formed")
     })?;

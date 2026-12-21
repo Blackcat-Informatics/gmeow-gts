@@ -16,6 +16,7 @@ mod mapped;
 mod rdf;
 mod source;
 mod suppress;
+mod values;
 
 use std::{error::Error, fmt};
 
