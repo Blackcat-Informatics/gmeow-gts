@@ -51,6 +51,17 @@ export function framingFindings(
     const stop = wire.stop;
     if (stop?.kind === "framing") add(stop.reason, stop.offset, length);
     const found_ = [...spans.values()];
+    if (stop?.kind === "nesting_depth") {
+        // The one terminal finding of a depth refusal in the wire framing (P1 6.3a, form 1).
+        found_.push(
+            found("exceeds_capacity", {
+                reason: "nesting_depth",
+                offset: BigInt(stop.offset),
+                length: 1n,
+                count: 1025n,
+            }),
+        );
+    }
     if (stop?.kind === "item_limit") {
         found_.push(
             found("exceeds_capacity", {
@@ -106,7 +117,12 @@ export function endOf(
     lastValid: number | undefined,
     authenticatesCommit: boolean,
 ): FileEnd {
-    if (wire.stop?.kind === "item_limit") return "not_read";
+    if (
+        wire.stop?.kind === "item_limit" ||
+        wire.stop?.kind === "nesting_depth"
+    ) {
+        return "not_read";
+    }
     if (wire.stop?.kind === "framing") {
         return wire.stop.reason === "torn_tail" ? "torn" : "undelimitable";
     }

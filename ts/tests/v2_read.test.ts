@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { UINT_MAX, WorkBudget } from "../src/v2_budget.js";
 import {
@@ -203,6 +203,41 @@ for (const file of [
                 hex(c.read_result as string),
             );
         });
+    }
+}
+
+// A depth refusal of the wire framing ends the read with `end` `not_read`, no fold, absent content
+// digests and the one terminal finding (P1 6.3a, P7 3.1 THE FATE OF A DEPTH REFUSAL, P7-93).
+for (const file of [
+    "nesting-wire.json",
+    "delimited-deep.json",
+    "ser-deep-list.json",
+    "torn-deep.json",
+    "undelimitable-deep.json",
+]) {
+    const entry = JSON.parse(
+        readFileSync(new URL(`../P1/${file}`, P7), "utf8"),
+    );
+    for (const c of entry.cases as Case[]) {
+        if (c.read_result === undefined) continue;
+        // An input of the external corpus is absent from a plain checkout.
+        const absent = !existsSync(new URL(`../P1/${c.input_file}`, P7));
+        test(
+            `${entry.name} ${c.label} forms the recorded read_result at the nesting bound (P1 6.3a)`,
+            {
+                skip: absent ? "input held by the external corpus" : false,
+            },
+            () => {
+                const recorded = hex(c.read_result as string);
+                const outcome = readWhole({
+                    ...readOf({ ...c, input_file: `../P1/${c.input_file}` }),
+                    registryVersion: decodeReadResult(recorded).registryVersion,
+                });
+                assert.equal(outcome.tag, "read_result");
+                if (outcome.tag !== "read_result") return;
+                assert.deepEqual(encodeReadResult(outcome.result), recorded);
+            },
+        );
     }
 }
 

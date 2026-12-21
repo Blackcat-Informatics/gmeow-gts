@@ -5,6 +5,7 @@
 //! admits the raw key lists, opening, the two whole-read folds and signature
 //! verification in that order. A typed stop replaces every partial outcome.
 
+import { V2InvariantError } from "./v2_invariant.js";
 import { Buffer } from "node:buffer";
 import { encodeCanonical } from "./browser_wire.js";
 import { contextHash } from "./v2_integrity.js";
@@ -422,19 +423,14 @@ function readNestedFile(
     };
 }
 
-/** The segments of a file in scope, in file order; any other shape is refused with its feature. */
-function readableSegments(data: Uint8Array, wire: WireRead): WireSegment[] {
-    if (
-        wire.stop !== undefined &&
-        wire.stop.kind !== "framing" &&
-        wire.stop.kind !== "item_limit"
-    ) {
-        throw notImplemented(
-            `a read that stops at ${wire.stop.kind} (P7 3.1, P1 "Reading the items of a file")`,
-        );
-    }
-    void data;
-    return wire.segments;
+/**
+ * Whether the read stopped before the fold of the file could be formed: at the item limit or at a
+ * depth refusal of the wire framing (P7 3.1). Such a read forms no fold and no content digest.
+ */
+function stoppedUnfolded(wire: WireRead): boolean {
+    return (
+        wire.stop?.kind === "item_limit" || wire.stop?.kind === "nesting_depth"
+    );
 }
 
 /** The profiles whose checks run over the fold of the whole file, with the function that runs them. */
@@ -1310,15 +1306,6 @@ function noSegmentOutcome(
     const { data, budget } = read;
     const stop = wire.stop;
     const opening = wire.opening;
-    if (
-        stop !== undefined &&
-        stop.kind !== "framing" &&
-        stop.kind !== "lost_item"
-    ) {
-        throw notImplemented(
-            `an input that no segment opens (${stop?.kind ?? opening?.decision ?? "the item limit"}, P7 3.1)`,
-        );
-    }
     if (opening?.decision === "first_generation") {
         if (read.readers === "first_and_second") {
             if (forward) {
@@ -1381,7 +1368,9 @@ function noSegmentOutcome(
             }),
         );
     }
-    findings.push(...framingFindings(wire, data.length));
+    findings.push(
+        ...framingFindings(wire, data.length, read.capacity.itemsPerRead),
+    );
     const torn = stop?.kind === "framing" ? stop.reason : undefined;
     const result = resultOf(
         read,
@@ -1390,11 +1379,13 @@ function noSegmentOutcome(
         schedule.heldKeys.map((held) => held.key),
         [],
         sortFindings(findings),
-        torn === "torn_tail"
-            ? "torn"
-            : torn === undefined
-              ? "no_commit"
-              : "undelimitable",
+        stoppedUnfolded(wire)
+            ? "not_read"
+            : torn === "torn_tail"
+              ? "torn"
+              : torn === undefined
+                ? "no_commit"
+                : "undelimitable",
         torn === "torn_tail" ? 1n : 0n,
         undefined,
     );
@@ -1436,7 +1427,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     if (wire.segments.length === 0) {
         return noSegmentOutcome(read, registry, schedule, wire, forward);
     }
-    const segments = readableSegments(data, wire);
+    const segments = wire.segments;
     const deferred: string[] = [];
     const headers = segments.map((segment) =>
         headerOf(segment, deferred, registry, read.profiles ?? [], forward),
@@ -1544,7 +1535,9 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             contextOf(segments[ordinal], ordinal, new Set()),
         );
         if (outcome.tag !== "folded") {
-            throw notImplemented("the own fold of a segment refused by size");
+            throw new V2InvariantError(
+                "a fold formed under no size limit is refused by size",
+            );
         }
         return outcome.fold;
     };
@@ -1680,8 +1673,8 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     },
                 );
                 if (outcome.tag !== "folded") {
-                    throw notImplemented(
-                        "the own fold of a graph state refused by size",
+                    throw new V2InvariantError(
+                        "a fold formed under no size limit is refused by size",
                     );
                 }
                 own[ordinal] = outcome.fold;
@@ -1765,11 +1758,11 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         unrefused,
         () => records.hidden,
         { suppressFrames, blobEntries: fileDeclarations, state: stateOf },
-        forward || wire.stop?.kind === "item_limit",
+        forward || stoppedUnfolded(wire),
     );
     // A read that stops at the item limit forms no fold: the content digests are absent (P7 3.1).
     const labelling =
-        forward || wire.stop?.kind === "item_limit"
+        forward || stoppedUnfolded(wire)
             ? undefined
             : labelFolds(
                   contents.map((content, ordinal) => ({
@@ -2112,7 +2105,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                       ordinal,
                       header: header.header,
                       forward,
-                      stopped: wire.stop?.kind === "item_limit",
+                      stopped: stoppedUnfolded(wire),
                       content,
                       refold: () => refolded(ordinal),
                       declarations: declared[ordinal],
