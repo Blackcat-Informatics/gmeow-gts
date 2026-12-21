@@ -558,8 +558,7 @@ function integrityOf(
                 finding.code === "exceeds_capacity" &&
                 (finding.reason === "total_rebuilt" ||
                     finding.reason === "total_formed" ||
-                    finding.reason === "decoded_size" ||
-                    finding.reason === "total_decoded")
+                    finding.reason === "decoded_size")
             ) {
                 unchecked = true;
             }
