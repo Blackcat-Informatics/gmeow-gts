@@ -15,6 +15,7 @@ use crate::v2::{
     rdf::Direction,
     reader::ReadCapacity,
 };
+use crate::wire::hex;
 use ciborium::Value;
 
 /// The segment bytes of the labelled set `lines` over `pool`, with the held blobs `held`: its quad,
@@ -407,17 +408,6 @@ fn plain(kind: TermKind, value: String) -> Term {
 fn text(bytes: &[u8]) -> Result<String, ConvertError> {
     String::from_utf8(bytes.to_vec())
         .map_err(|_error| ConvertError::Invariant("a labelled text is not UTF-8"))
-}
-
-/// The lower-case hexadecimal text of a blank node's source identifier, which is binary.
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(DIGITS[usize::from(byte & 0x0F)]));
-    }
-    out
 }
 
 fn direction_text(direction: Direction) -> String {

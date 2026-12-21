@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::parity::head_size;
 use super::{summary::ClaimVerdict, Decoder, HeaderError, MalformedReason};
 
 /// The last `source_index_family`, `source_index_revision` and `summary_law` codes (P2 9b).
@@ -71,22 +72,11 @@ pub(super) fn check_content(content: &[u8], ordinary: u64) -> Result<Content, He
     })
 }
 
-/// The length of the deterministic encoding of the unsigned integer `value`.
-const fn uint_length(value: u64) -> u64 {
-    match value {
-        0..=23 => 1,
-        24..=255 => 2,
-        256..=65_535 => 3,
-        65_536..=4_294_967_295 => 5,
-        _ => 9,
-    }
-}
-
 /// The ordinals of one group from the differences that follow `base` (P5-23g, "sparse"): each
 /// difference is positive, and a list is written only when it is not longer than the bitmap.
 fn sparse(cursor: &mut Decoder<'_>, base: u64) -> Result<Vec<u64>, HeaderError> {
     let count = cursor.list_len()?;
-    let mut size = uint_length(count as u64);
+    let mut size = head_size(count as u64);
     let mut ordinals = vec![base];
     let mut last = base;
     for _ in 0..count {
@@ -97,11 +87,11 @@ fn sparse(cursor: &mut Decoder<'_>, base: u64) -> Result<Vec<u64>, HeaderError> 
             return Err(unordered);
         }
         last = last.checked_add(difference).ok_or(refused)?;
-        size += uint_length(difference);
+        size += head_size(difference);
         ordinals.push(last);
     }
     let bytes = (last - base) / 8 + 1;
-    if uint_length(bytes) + bytes < size {
+    if head_size(bytes) + bytes < size {
         return Err(cursor.error(MalformedReason::NotDeterministic));
     }
     Ok(ordinals)
@@ -127,14 +117,14 @@ fn dense(cursor: &mut Decoder<'_>, base: u64) -> Result<Vec<u64>, HeaderError> {
             }
             let ordinal = base.checked_add(at as u64 * 8 + bit).ok_or(refused)?;
             if !ordinals.is_empty() {
-                size += uint_length(ordinal - last);
+                size += head_size(ordinal - last);
             }
             last = ordinal;
             ordinals.push(ordinal);
         }
     }
-    size += uint_length(ordinals.len() as u64 - 1);
-    if uint_length(bitmap.len() as u64) + bitmap.len() as u64 >= size {
+    size += head_size(ordinals.len() as u64 - 1);
+    if head_size(bitmap.len() as u64) + bitmap.len() as u64 >= size {
         return Err(undetermined);
     }
     Ok(ordinals)

@@ -20,6 +20,7 @@ use super::{
 };
 use crate::v2::{
     attachments::{decode_attachment, decode_external, decode_pack, BLOB, EXTERNAL, PACK, RECIPE},
+    index_claims::digest as digest_value,
     rdf::{ValueKey, WireTerm},
     reader::PayloadState,
     source_index::{check_content, check_payload, Postings, SourceIndexClaim, TYPED_VALUE},
@@ -70,10 +71,6 @@ enum Terms {
 enum Derived {
     Keys(Keys),
     Unknown,
-}
-
-fn digest_value(digest: [u8; 32]) -> Value {
-    Value::Bytes(digest.to_vec())
 }
 
 fn name_value(algorithm: u64, digest: &[u8]) -> Value {
