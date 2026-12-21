@@ -24,6 +24,18 @@ pub(super) const STRUCTURAL_INDEX: u64 = 21;
 /// The registry version 3 frame type that holds the unit substring filter of one blob, chunk or
 /// pack member (P5 4.6).
 pub(super) const STRING_INDEX: u64 = 25;
+/// The registry version 3 frame type of a P10 snapshot record.
+pub(super) const SNAPSHOT: u64 = 19;
+/// The registry version 3 frame type of a P11 exact-byte certification.
+const CERTIFICATION: u64 = 20;
+/// The registry version 3 frame type of a P5 segment summary.
+const SUMMARY: u64 = 22;
+/// The registry version 3 frame type of a P12 state slot, the one transparent type of version 3.
+const STATE_PAGE: u64 = 23;
+/// The registry version 3 frame type of a P12 operation descriptor.
+const EXECUTABLE: u64 = 24;
+/// The registry version 3 frame type of a P5 source index.
+const SOURCE_INDEX: u64 = 26;
 /// The registry version that adds the `structural_index` frame type (P2 section 9b).
 pub(super) const STRUCTURAL_REGISTRY_VERSION: u64 = 3;
 /// The `storage` tag of `stored_reference` (P1 3.1a).
@@ -382,6 +394,44 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
+    /// The content record of a frame type of registry version 3 (P1 3.2): the empty record of a
+    /// `snapshot` and a `certification`, `[first_frame, frame_count]` of a `summary`, the slot
+    /// fields of a `state_page`, `[revision]` of an `executable`, and the records of the three
+    /// index types.
+    fn version_three_content(&mut self, frame_type: u64) -> Result<(), HeaderError> {
+        match frame_type {
+            STRUCTURAL_INDEX => self.structural_index_content(),
+            STRING_INDEX => self.string_index_content(),
+            SUMMARY => self.uints(2),
+            EXECUTABLE => self.uints(1),
+            SOURCE_INDEX => self.uints(5),
+            STATE_PAGE => {
+                self.record(6)?;
+                self.uint()?;
+                self.fixed::<32>()?;
+                self.record(2)?;
+                self.record(2)?;
+                let algorithm = self.uint()?;
+                self.byte_string((algorithm == 1).then_some(32))?;
+                self.uint()?;
+                for _ in 0..3 {
+                    self.uint()?;
+                }
+                Ok(())
+            }
+            _ => self.record(0),
+        }
+    }
+
+    /// A record of `arity` unsigned integers.
+    fn uints(&mut self, arity: u64) -> Result<(), HeaderError> {
+        self.record(arity)?;
+        for _ in 0..arity {
+            self.uint()?;
+        }
+        Ok(())
+    }
+
     /// The content record of a `structural_index`: that of an `index` (P5 4.1a).
     pub(super) fn structural_index_content(&mut self) -> Result<(), HeaderError> {
         self.frame_content(INDEX, false)
@@ -533,8 +583,8 @@ impl<'a> Decoder<'a> {
     }
 
     /// Read the identity fields of a frame. `held` states that the reader holds the registry
-    /// version 3 frame types `structural_index` and `string_index` for the segment, so that each has
-    /// its own flags and content record; otherwise the type is unknown and its content stays opaque.
+    /// version 3 frame types (19 to 26) for the segment, so that each has its own flags and content
+    /// record (P1 3.2, P2 9b); otherwise the type is unknown and its content stays opaque.
     /// `sealing` states that the reader implements registry version 2 ([`Self::frame_content`]).
     pub(super) fn frame_identity(
         &mut self,
@@ -547,9 +597,8 @@ impl<'a> Decoder<'a> {
             Some(newer) => self.registry_code(PARITY, newer)?,
             None => self.uint()?,
         };
-        let structural = held && frame_type == STRUCTURAL_INDEX;
-        let string_index = held && frame_type == STRING_INDEX;
-        let check_flags = newer.is_some() && (frame_type <= PARITY || structural || string_index);
+        let version_three = held && (SNAPSHOT..=SOURCE_INDEX).contains(&frame_type);
+        let check_flags = newer.is_some() && (frame_type <= PARITY || version_three);
         let error = self.error(MalformedReason::ForbiddenCombination);
         let critical = self.boolean()?;
         if check_flags && critical != (frame_type < COMMIT) {
@@ -557,14 +606,12 @@ impl<'a> Decoder<'a> {
         }
         let error = self.error(MalformedReason::ForbiddenCombination);
         let transparent = self.boolean()?;
-        if check_flags && transparent != (frame_type == PARITY) {
+        if check_flags && transparent != (frame_type == PARITY || frame_type == STATE_PAGE) {
             return Err(error);
         }
         let content_start = self.offset;
-        if structural {
-            self.structural_index_content()?;
-        } else if string_index {
-            self.string_index_content()?;
+        if version_three {
+            self.version_three_content(frame_type)?;
         } else {
             self.frame_content(frame_type, sealing)?;
         }
@@ -707,7 +754,15 @@ fn decode_envelope(
         decoded_length,
         reference_storage(registry_version, reader_version),
     )?;
-    if (frame_type == PARITY || (held && frame_type == STRING_INDEX)) && storage != Storage::Plain {
+    // A parity frame, and from registry version 3 a certification, a state slot, an operation
+    // descriptor and both unit and source indexes, are stored plain (P1 3.2; P11 1.1).
+    let plain_only = frame_type == PARITY
+        || (held
+            && matches!(
+                frame_type,
+                CERTIFICATION | STATE_PAGE | EXECUTABLE | STRING_INDEX | SOURCE_INDEX
+            ));
+    if plain_only && storage != Storage::Plain {
         return Err(error.into());
     }
     if matches!(storage, Storage::Reference { .. })
@@ -726,7 +781,10 @@ fn decode_envelope(
         return Err(error.into());
     }
     let signatures = decoder.signatures(registry_version > reader_version)?;
-    if frame_type == PARITY && !signatures.is_empty() {
+    // A parity frame, a certification and a state slot carry no signature (P1 3.2; P11 1.1).
+    if (frame_type == PARITY || (held && matches!(frame_type, CERTIFICATION | STATE_PAGE)))
+        && !signatures.is_empty()
+    {
         return Err(error.into());
     }
     Ok((

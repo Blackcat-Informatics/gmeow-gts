@@ -24,7 +24,7 @@ use super::{
     attachments::{BLOB, CHUNK, EXTERNAL, PACK, RECIPE, VALUE},
     fold::{FoldOutcome, FoldRefusal},
     frame::{
-        is_closing_index, last_frame_type, Frame, FrameError, Storage, INDEX, PARITY,
+        is_closing_index, last_frame_type, Frame, FrameError, Storage, INDEX, PARITY, SNAPSHOT,
         STRUCTURAL_INDEX,
     },
     index::IndexOutcome,
@@ -561,7 +561,8 @@ fn opened_fold(inner: &InnerFrame) -> Result<FoldState, ResultError> {
 /// The fold state of a frame (P7 1.3), or the error of a frame that the encoder does not judge.
 fn fold_state(frame: &WireFrame<'_>) -> Result<FoldState, ResultError> {
     match (frame.frame_type, &frame.sealed) {
-        (Some(COMMIT | PARITY), None) => Ok(FoldState::NotContent),
+        // A snapshot adds nothing to the fold (P10 4.1); its payload is judged by its caller.
+        (Some(COMMIT | PARITY | SNAPSHOT), None) => Ok(FoldState::NotContent),
         (Some(code), None) if CONTENT_TYPES.contains(&code) => Ok(FoldState::Folded),
         (Some(KEYS), Some(SealedOutcome::KeysApplied { .. })) => Ok(FoldState::Folded),
         (Some(KEYS), Some(SealedOutcome::KeysRefused)) => Ok(FoldState::Opaque(OPAQUE_MALFORMED)),
@@ -1143,6 +1144,9 @@ fn whole_content(
     let view = inner.as_ref().unwrap_or(frame);
     if let (Some(kind @ 1..=5), FoldState::Folded) = (view.frame_type, &fold) {
         fold = context.content(kind, view, item, records)?;
+    }
+    if let (Some(SNAPSHOT), FoldState::NotContent) = (frame.frame_type, &fold) {
+        fold = context.snapshot(frame, item, records)?;
     }
     if let (Some(SEALED), Some(PACK), FoldState::Folded) =
         (frame.frame_type, view.frame_type, &fold)

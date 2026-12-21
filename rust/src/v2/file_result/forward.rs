@@ -9,7 +9,7 @@ use super::{
     count, fold_state, framing, index, positioned_finding,
     units::{self, Rebuilt, Units, Values, UNITS_STEP},
     FoldState, Place, ReadAccess, ResultError, SealedFinding, WireFrame, WireItem, WireSegment,
-    Writer, COMMIT, INDEX, KEYS, MALFORMED_VALUE, PARITY, SEALED, STRUCTURAL_INDEX,
+    Writer, COMMIT, INDEX, KEYS, MALFORMED_VALUE, PARITY, SEALED, SNAPSHOT, STRUCTURAL_INDEX,
 };
 use crate::v2::{
     attachments::{
@@ -463,7 +463,7 @@ impl Context {
             Some(INDEX | STRUCTURAL_INDEX) => {
                 index::judge(segment, frame, item, place, &mut records.findings, self)
             }
-            Some(COMMIT | KEYS | SEALED) => fold_state(frame),
+            Some(COMMIT | KEYS | SEALED | SNAPSHOT) => fold_state(frame),
             Some(kind @ (CHUNK..=VALUE | PACK)) => self.attachment(kind, frame, item, records),
             Some(kind @ 1..=5) => self.graph(kind, frame, item, records),
             Some(6 | 7 | 12) => Ok(FoldState::Folded),
@@ -561,6 +561,26 @@ impl Context {
         if let (Some(1), Some(content)) = (frame.frame_type, frame.malformed_content) {
             self.reserve(content);
         }
+    }
+
+    /// The judgement of a `snapshot` of a whole read (P10 4.1; P7 `R11`): a payload outside
+    /// `E([role, body])` is `malformed_value` with the reason of its first failure and the frame is
+    /// `opaque` with `malformed`; any other snapshot keeps the fold state `not_content`.
+    pub(super) fn snapshot(
+        &mut self,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
+        let Some(error) = frame.payload.typed_failure else {
+            return Ok(FoldState::NotContent);
+        };
+        if let Some(fold) = self.unregistered(error, frame, records)? {
+            return Ok(fold);
+        }
+        records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
+        self.integrity = 3;
+        Ok(FoldState::Opaque(2))
     }
 
     /// The judgement of a `terms` or row frame of a whole read (P3 1.4): a frame whose payload

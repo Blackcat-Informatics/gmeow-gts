@@ -1075,3 +1075,64 @@ fn a_healed_frame_is_verified_after_the_opening_of_the_frame_that_heals_it() {
     assert_eq!(stopped(total - 69), [0x83, 1, 1, 2]);
     assert_eq!(total, 840);
 }
+
+/// INVARIANT: a whole read judges every frame of the P10 publication fixtures, whose segments hold
+/// `snapshot` frames: each is `not_content`, or `opaque` with the finding of its payload, and adds
+/// nothing to the fold (P10 4.1; P7 1.3 and `R11`). No fixture is refused by the encoder.
+#[test]
+fn every_snapshot_publication_fixture_reads_whole() {
+    let empty = serde_json::json!({});
+    let (trusted, held) = key_inputs(&empty);
+    let (segment_keys, recipient_keys) = sealing_inputs(&empty);
+    let inputs = KeyInputs {
+        trusted_keys: &trusted,
+        held_keys: &held,
+        sealing: SealingInput {
+            segment_keys: &segment_keys,
+            recipient_keys: &recipient_keys,
+        },
+    };
+    let capacity = ReadCapacity {
+        access: ReadAccess::Whole,
+        stored_bytes_per_frame: 1 << 26,
+        decoded_bytes_per_frame: 1 << 26,
+        decoded_bytes_per_read: 1 << 40,
+        items_per_read: 1 << 30,
+        registry_version: 3,
+        labelling_units: u64::MAX,
+        labelled_lines: 1 << 30,
+        labelled_bytes_per_read: 1 << 40,
+        formed_bytes_per_read: 1 << 40,
+        rebuilt_bytes_per_read: 1 << 40,
+    };
+    let directory = vector_path("P10/snapshot-publication");
+    let mut files: Vec<_> = fs::read_dir(&directory)
+        .expect("the publication fixtures")
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "bin"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "the publication fixtures exist");
+    for path in files {
+        let raw = fs::read(&path).expect("a fixture");
+        let read = read_wire_with_inputs(&raw, capacity, &inputs, u64::MAX, None)
+            .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
+        let result = encode_read_result(
+            &read,
+            &Claim {
+                readers: 1,
+                registry_version: 3,
+                profiles: Vec::new(),
+                holds_reference_encoder: false,
+            },
+            &ResultCapacity {
+                read: capacity,
+                cryptographic_units: u64::MAX,
+                rebuilt_bytes_per_read: 1 << 40,
+                formed_bytes_per_read: 1 << 40,
+            },
+            &inputs,
+        );
+        assert!(result.is_ok(), "{}: {result:?}", path.display());
+    }
+}
