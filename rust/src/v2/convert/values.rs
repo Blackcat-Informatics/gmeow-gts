@@ -62,7 +62,7 @@ impl Builder {
     }
 
     /// A fresh blank node of the conversion vocabulary.
-    fn fresh_blank(&mut self) -> TermId {
+    pub(crate) fn fresh_blank(&mut self) -> TermId {
         let mut label = b"v".to_vec();
         label.extend_from_slice(&self.fresh.to_be_bytes());
         self.fresh += 1;
@@ -108,6 +108,11 @@ impl Builder {
         let predicate = self.rdf("type");
         let class = self.vocabulary(local);
         self.statement(subject, predicate, class);
+    }
+
+    /// The literal of `text` as a plain string.
+    pub(crate) fn text_literal(&mut self, text: &str) -> TermId {
+        self.typed_literal(text, "string")
     }
 
     /// The literal of `text` with the datatype `xsd:<local>`.

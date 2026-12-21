@@ -27,6 +27,16 @@ pub(crate) struct BlobError {
     pub(crate) rule: u8,
 }
 
+/// An external blob of the fold: a digest of which no frame holds bytes, with its merged `"mt"`,
+/// `"rep"` and the other keys of its `"pub"` (P9 5.7 item 4).
+pub(crate) struct ExternalBlob {
+    pub(crate) digest: Digest,
+    pub(crate) media_type: Option<String>,
+    pub(crate) representation: Option<String>,
+    /// The other keys of the merged `"pub"`, by their deterministic key encoding.
+    pub(crate) pub_rest: BTreeMap<Vec<u8>, (Value, Value)>,
+}
+
 /// A held blob of the fold: its bytes and its merged media type.
 pub(crate) struct HeldBlob {
     pub(crate) bytes: Vec<u8>,
@@ -119,6 +129,50 @@ impl ConversionBlobs {
             .collect();
         blobs.sort_by(|left, right| left.bytes.cmp(&right.bytes));
         blobs
+    }
+
+    /// Whether the digest of `digest` is held: its bytes are in the source (5.7).
+    fn is_held(&self, digest: &Digest) -> bool {
+        match digest {
+            Digest::Text(text) => self.held.contains_key(text),
+            Digest::Bytes(bytes) => self.held.contains_key(&digest_text(bytes)),
+        }
+    }
+
+    /// The external blobs of the file, one for each digest that no frame holds bytes of, in
+    /// declaration order of their first declaration (P9 5.7 item 4). The media type and the
+    /// representation are the last `"mt"` and `"rep"` of the declarations in file order, and the
+    /// rest is the last value of every other key.
+    pub(crate) fn external_blobs(&self) -> Vec<ExternalBlob> {
+        let mut groups: BTreeMap<Digest, ExternalBlob> = BTreeMap::new();
+        for declaration in &self.declarations {
+            let digest = self.resolve(&declaration.digest);
+            if self.is_held(&digest) {
+                continue;
+            }
+            let blob = groups
+                .entry(digest.clone())
+                .or_insert_with(|| ExternalBlob {
+                    digest,
+                    media_type: None,
+                    representation: None,
+                    pub_rest: BTreeMap::new(),
+                });
+            for (key, value) in &declaration.pub_entries {
+                match (key.is_text_key("mt"), key.is_text_key("rep"), value) {
+                    (true, _, Value::Text(text)) => blob.media_type = Some(text.clone()),
+                    (_, true, Value::Text(text)) => blob.representation = Some(text.clone()),
+                    (false, false, _) => {
+                        blob.pub_rest.insert(
+                            encode_value(key, FloatForm::Key),
+                            (key.clone(), value.clone()),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        groups.into_values().collect()
     }
 
     /// Resolve a digest position against all digests held by the source.

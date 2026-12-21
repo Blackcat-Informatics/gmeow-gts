@@ -509,12 +509,14 @@ pub(crate) fn judge(
         return Err(ConvertError::Invariant(reason));
     }
     let blobs = fold.blobs.held_blobs();
+    let externals = fold.blobs.external_blobs();
     let (labels, lines) = mapped::lines(
         &fold.pool,
         &fold.rows,
         &fold.facts,
         &blobs,
         &fold.suppressions,
+        &externals,
     )?;
     Input::new(labels, &lines).map_err(|_refusal| {
         ConvertError::Invariant("the mapped graph lines of the fold are not well formed")

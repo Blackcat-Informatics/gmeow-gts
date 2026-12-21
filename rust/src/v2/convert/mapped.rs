@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::v2::attachments::unit_digest;
 
 use super::{
-    blobs::HeldBlob,
+    blobs::{Digest, ExternalBlob, HeldBlob},
     legacy::{encode_value, FloatForm, Value},
     rdf::{Row, Term, TermPool, RDF},
     suppress::Entry,
@@ -54,6 +54,8 @@ const PRESENT: i128 = 1;
 /// The `hash_algorithm` `blake3_256` (P2).
 const BLAKE3_256: i128 = 1;
 
+const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+
 const LANG_STRING: &str = "langString";
 const DIR_LANG_STRING: &str = "dirLangString";
 
@@ -70,6 +72,7 @@ pub(crate) fn lines(
     segments: &[SegmentFacts],
     blobs: &[HeldBlob],
     suppressions: &[Entry],
+    external_blobs: &[ExternalBlob],
 ) -> Result<(LabelPool, Vec<Line>), ConvertError> {
     let mut builder = Builder::new();
     let mut memo = vec![None; source.len()];
@@ -129,6 +132,9 @@ pub(crate) fn lines(
     for entry in entries {
         let (payload, terms) = suppression_record(source, &mut builder, &mut memo, entry)?;
         builder.lines.push(Line::Record { payload, terms });
+    }
+    for blob in external_blobs {
+        external_statements(&mut builder, blob)?;
     }
     let dataset = builder.dataset();
     builder.type_statement(dataset, "Dataset");
@@ -215,6 +221,51 @@ fn blob_declaration_payload(blob: &HeldBlob) -> Result<Vec<u8>, ConvertError> {
         &Value::Array(vec![Value::Int(BLOB_DECLARATION), body]),
         FloatForm::Key,
     ))
+}
+
+/// The statements of an external blob: a node `X` of type `gtsc:ExternalBlob` with its digest, its
+/// media type, its representation and the other keys of its `"pub"` (P9 5.7 item 4). It has no
+/// blob-set record and no binding.
+///
+/// # Errors
+///
+/// Returns [`ConvertError::Invariant`] when the value of the `"pub"` keys is not encodable.
+fn external_statements(builder: &mut Builder, blob: &ExternalBlob) -> Result<(), ConvertError> {
+    let node = builder.fresh_blank();
+    builder.type_statement(node, "ExternalBlob");
+    match &blob.digest {
+        Digest::Bytes(bytes) => {
+            let hex: String = bytes
+                .iter()
+                .flat_map(|byte| {
+                    [
+                        char::from(HEX_DIGITS[usize::from(byte >> 4)]),
+                        char::from(HEX_DIGITS[usize::from(byte & 0x0F)]),
+                    ]
+                })
+                .collect();
+            let digest = builder.typed_literal(&hex, "hexBinary");
+            builder.vocab_statement(node, "digest", digest);
+        }
+        Digest::Text(text) => {
+            let text = builder.text_literal(text);
+            builder.vocab_statement(node, "digestText", text);
+        }
+    }
+    if let Some(media_type) = &blob.media_type {
+        let media_type = builder.text_literal(media_type);
+        builder.vocab_statement(node, "mediaType", media_type);
+    }
+    if let Some(representation) = &blob.representation {
+        let representation = builder.text_literal(representation);
+        builder.vocab_statement(node, "representation", representation);
+    }
+    if !blob.pub_rest.is_empty() {
+        let entries: Vec<(Value, Value)> = blob.pub_rest.values().cloned().collect();
+        let pub_map = builder.value(&Value::Map(entries))?;
+        builder.vocab_statement(node, "pub", pub_map);
+    }
+    Ok(())
 }
 
 /// The statements of one segment: its node `S`, its ordinal, profile, layout and header values
