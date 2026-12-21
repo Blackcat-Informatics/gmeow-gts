@@ -65,6 +65,10 @@ The worked example of the key wrap and of the sealed pack opens under the seed o
 - The padded length of a plaintext follows the Padme rule: lengths of 0 and 1 are kept, and a length that is already a multiple of its quantum is kept.
 <!-- raf:tested-by gmeow_gts::v2::sealing::crypto::tests::padme_reproduces_the_printed_examples -->
 
+## Budgets
+
+The selective-erasure tests in `rust/tests/v2_sealed_ab.rs` read each file with the default `ReadCapacity` at registry version 2, the cryptographic credit unlimited, and no profile. The files are the test-side writer's output under `rust/tests/common/sealed_file.rs`; file A's length and BLAKE3 digest are pinned by `the_writer_reproduces_the_pinned_bytes_of_file_a`. The module documents the metadata that a keyless reader sees.
+
 ## Explanation
 
 The keys of one segment are separate from the keys of every other, and the associated data binds a sealed frame to its place, so that a frame moved to another place or another segment fails to open instead of opening to other content. Committing to the key in the synthetic value keeps one ciphertext from opening under two keys. [P8](../v2/P8.md)
