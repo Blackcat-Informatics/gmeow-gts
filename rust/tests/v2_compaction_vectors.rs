@@ -289,6 +289,11 @@ fn storage_form_follows_values() {
 }
 
 #[test]
+fn blob_without_its_units_stops() {
+    check_stop("P4/canon-claim-refused", "");
+}
+
+#[test]
 fn labelling_refused_by_its_width_stops() {
     check_stop("P7/canonical__compaction__held-and-refused", "refused");
 }

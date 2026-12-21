@@ -512,6 +512,9 @@ impl From<FormError> for ResultError {
             FormError::UnrebuiltBlob => {
                 Self::Unsupported("a present blob whose bytes the segment does not rebuild")
             }
+            FormError::MissingDependency => {
+                Self::Unsupported("a present blob that no declaration has every unit of")
+            }
             FormError::Attachments(_error) => Self::Unsupported("a blob region the writer refuses"),
         }
     }

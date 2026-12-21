@@ -81,6 +81,10 @@ impl CompactionResult {
     }
 }
 
+/// The finding code `missing_dependency` (P2, code 19) and its reason `chunk` (P2, code 24).
+const MISSING_DEPENDENCY: u64 = 19;
+const REASON_CHUNK: u64 = 24;
+
 /// The reason code of a labelling refusal (P2 table of reasons).
 fn refusal_reason(refusal: FoldRefusal) -> u64 {
     match refusal {
@@ -99,6 +103,9 @@ pub enum CompactionError {
     NoFold,
     /// The fold of the file could not be formed.
     NotFormed(ProjectionError),
+    /// A present blob that no declaration has every unit of. [`compact`] reports it as the stop
+    /// `missing_dependency`; this variant carries the same condition for a caller of the conversion.
+    MissingDependency,
     /// A present blob of the fold has no declaration that rebuilds its name and length.
     UnrebuiltBlob,
     /// The fold holds a term, a record or a hash algorithm that the construction does not write.
@@ -130,6 +137,9 @@ impl fmt::Display for CompactionError {
             Self::NotFormed(error) => write!(formatter, "the fold was not formed: {error}"),
             Self::UnrebuiltBlob => formatter
                 .write_str("a present blob of the fold has no declaration that rebuilds it"),
+            Self::MissingDependency => {
+                formatter.write_str("a present blob of the fold has no declaration with every unit")
+            }
             Self::Unsupported(message) | Self::Encoder(message) => formatter.write_str(message),
             Self::OutOfRange => formatter.write_str("a count does not fit in 64 bits"),
             Self::Write(error) => error.fmt(formatter),
@@ -156,6 +166,7 @@ impl Error for CompactionError {
             Self::NotFormed(error) => Some(error),
             Self::NoFold
             | Self::UnrebuiltBlob
+            | Self::MissingDependency
             | Self::Unsupported(_)
             | Self::Encoder(_)
             | Self::OutOfRange => None,
@@ -169,6 +180,7 @@ impl From<FormError> for CompactionError {
             FormError::Unsupported(message) => Self::Unsupported(message),
             FormError::OutOfRange(_) => Self::OutOfRange,
             FormError::UnrebuiltBlob => Self::UnrebuiltBlob,
+            FormError::MissingDependency => Self::MissingDependency,
             FormError::Attachments(error) => Self::Region(error),
         }
     }
@@ -237,14 +249,23 @@ pub fn compact(
         lineage: None,
     };
     let mut writer = SegmentWriter::new(header).map_err(CompactionError::Header)?;
-    write_regions(
+    match write_regions(
         &mut writer,
         &projection,
         readable
             .iter()
             .flat_map(|(_, segment)| segment.frames.iter()),
         graph.values.values().map(Vec::as_slice),
-    )?;
+    ) {
+        Ok(()) => {}
+        Err(FormError::MissingDependency) => {
+            return Ok(CompactionResult::Stopped {
+                code: MISSING_DEPENDENCY,
+                reason: Some(REASON_CHUNK),
+            })
+        }
+        Err(error) => return Err(error.into()),
+    }
     for (kind, content, payload) in graph.frames()? {
         writer
             .append(kind, &content, &payload)

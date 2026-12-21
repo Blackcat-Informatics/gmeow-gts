@@ -59,6 +59,8 @@ pub(in crate::v2) enum FormError {
     OutOfRange(TryFromIntError),
     /// A present blob that no declaration of the fold rebuilds from its units.
     UnrebuiltBlob,
+    /// A present blob that no declaration of the fold has every unit of (P7 4.5, `missing_dependency`).
+    MissingDependency,
     /// The writer refused a value or blob region.
     Attachments(AttachmentWriteError),
 }
@@ -70,6 +72,9 @@ impl fmt::Display for FormError {
             Self::OutOfRange(error) => error.fmt(formatter),
             Self::UnrebuiltBlob => {
                 formatter.write_str("a present blob whose bytes the fold does not rebuild")
+            }
+            Self::MissingDependency => {
+                formatter.write_str("a present blob that no declaration has every unit of")
             }
             Self::Attachments(error) => error.fmt(formatter),
         }
@@ -137,7 +142,7 @@ pub(in crate::v2) fn write_regions<'f, 'w: 'f, 'v>(
             Some(
                 blobs
                     .bytes(digest, blob.length)
-                    .ok_or(FormError::UnrebuiltBlob)?,
+                    .ok_or_else(|| blobs.unrebuilt(digest))?,
             )
         } else {
             None
@@ -204,6 +209,24 @@ impl<'a> OwnBlobs<'a> {
             }
         }
         Ok(own)
+    }
+
+    /// The error of the blob `digest` that no declaration rebuilds: a missing dependency when no
+    /// declaration has every unit of it, and an unrebuilt blob otherwise.
+    fn unrebuilt(&self, digest: &[u8; 32]) -> FormError {
+        let has_every_unit = self.units.contains_key(digest)
+            || self.recipes.get(digest).is_some_and(|declared| {
+                declared.iter().any(|entries| {
+                    entries
+                        .iter()
+                        .all(|entry| self.units.contains_key(&entry.digest))
+                })
+            });
+        if has_every_unit {
+            FormError::UnrebuiltBlob
+        } else {
+            FormError::MissingDependency
+        }
     }
 
     /// The bytes of the blob `digest` of `length` bytes: its one unit, or the units of the first
