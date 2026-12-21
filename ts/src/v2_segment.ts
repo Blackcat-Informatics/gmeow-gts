@@ -774,6 +774,17 @@ function finish(
     if (checked.ok) {
         segment.commits = checked.report;
         segment.indexes = checked.indexes;
+        // A malformed commit is reported as its own finding, in item order (P5 2.2, P1 6.3a).
+        segment.closing = [
+            ...segment.closing,
+            ...checked.report.malformed.map(
+                ({ position, error }): ClosingFinding => ({
+                    kind: "malformed",
+                    position,
+                    error,
+                }),
+            ),
+        ].sort((left, right) => left.position - right.position);
     } else {
         segment.commits = checked.error;
     }

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { V2SegmentWriter } from "../src/v2_writer.js";
-import type { CommitReport } from "../src/v2_prefix.js";
+import { checkPrefixes, type CommitReport } from "../src/v2_prefix.js";
 import { readWire } from "../src/v2_segment.js";
 
 const P5 = new URL("../../../vectors/v2/P5/", import.meta.url);
@@ -139,4 +139,27 @@ test("an index that is wrong in one claim fails that claim alone", () => {
             assert.equal(claims[key], key !== claim, `${name} ${key}`);
         }
     }
+});
+
+test("a commit whose content is outside its grammar is opaque and not a commit, and the segment's other commits are still checked", () => {
+    // A commit whose content is the empty array, not `[count: uint, root: digest]` (P5 2.2).
+    const malformed = {
+        position: 1,
+        frameType: 14n,
+        envelope: {
+            frame: { frameType: 14n, content: Uint8Array.of(0x80) },
+        },
+        link: { state: "linked" as const, effectiveIdentifier: new Uint8Array(32) },
+        payload: {
+            state: { kind: "verified" as const, decoded: new Uint8Array() },
+        },
+        unknownTypeStopsFold: false,
+    };
+    const checked = checkPrefixes(new Uint8Array(32), [malformed], 67108864n, 3n);
+    assert.equal(checked.ok, true);
+    if (!checked.ok) return;
+    assert.deepEqual(checked.report.checks, []);
+    assert.equal(checked.report.lastValidPosition, undefined);
+    assert.equal(checked.report.malformed.length, 1);
+    assert.equal(checked.report.malformed[0].position, 1);
 });
