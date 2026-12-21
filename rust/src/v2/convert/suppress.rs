@@ -123,6 +123,70 @@ pub(crate) fn hold_digests(blobs: &mut ConversionBlobs, payload: &Value) {
     }
 }
 
+/// An entry of the suppression record that a term, quad or reifier target names (P9 5.8), by the
+/// ids of the source pool. Equal entries are one entry (P3 9.3).
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Entry {
+    /// A `term` entry on the term.
+    Term(usize),
+    /// A `quad` entry on the subject, predicate, object and graph, the graph absent for three ids.
+    Quad(usize, usize, usize, Option<usize>),
+    /// A `reifier` entry on the reifier.
+    Reifier(usize),
+}
+
+/// Resolve the entries of the term, quad and reifier targets of a judged directive into `entries`.
+/// A `frame` or `blob` target has no entry here: its entries need the digest and frame rules of
+/// P9 5.7 and 5.8, which the mapping does not yet hold.
+///
+/// # Errors
+///
+/// Returns the name of the invariant that a judged id breaks, which the judgement rules out.
+pub(crate) fn entries(
+    rdf: &RdfSegment,
+    payload: &Value,
+    entries: &mut Vec<Entry>,
+) -> Result<(), &'static str> {
+    let Some(Value::Array(targets)) = payload.fields().get("targets").copied() else {
+        return Ok(());
+    };
+    for raw in targets {
+        let fields = raw.fields();
+        match fields.get("kind").and_then(|kind| kind.text()) {
+            Some("term") => {
+                entries.push(Entry::Term(id_of(rdf, fields.get("id").copied())?));
+            }
+            Some("reifier") => {
+                entries.push(Entry::Reifier(id_of(rdf, fields.get("id").copied())?));
+            }
+            Some("quad") => {
+                let Some(Value::Array(items)) = fields.get("q").copied() else {
+                    return Err("a judged quad target holds no array of ids");
+                };
+                let subject = id_of(rdf, items.first())?;
+                let predicate = id_of(rdf, items.get(1))?;
+                let object = id_of(rdf, items.get(2))?;
+                let graph = items
+                    .get(3)
+                    .map(|item| id_of(rdf, Some(item)))
+                    .transpose()?;
+                entries.push(Entry::Quad(subject, predicate, object, graph));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The source term that the judged id `value` names in `rdf`.
+fn id_of(rdf: &RdfSegment, value: Option<&Value>) -> Result<usize, &'static str> {
+    let Some(Value::Int(number)) = value else {
+        return Err("a judged suppression target holds a term id that is not an integer");
+    };
+    rdf.term(*number)
+        .map_err(|_cause| "a judged suppression target names a term outside the segment")
+}
+
 /// Judge every member of a directive and resolve its local term ids.
 ///
 /// # Errors

@@ -16,6 +16,7 @@ use super::{
     blobs::HeldBlob,
     legacy::{encode_value, FloatForm, Value},
     rdf::{Row, Term, TermPool, RDF},
+    suppress::Entry,
     values::Builder,
     ConvertError,
 };
@@ -40,6 +41,12 @@ pub(crate) struct SegmentFacts {
     pub(crate) segment_meta: Option<Value>,
 }
 
+/// The `record_kind` of a suppression entry (P3 6.2).
+const SUPPRESSION: i128 = 2;
+/// The `suppression_kind` of a `term` entry, a `quad` entry and a `reifier` entry (P3 6.2).
+const SUPPRESS_TERM: i128 = 1;
+const SUPPRESS_QUAD: i128 = 2;
+const SUPPRESS_REIFIER: i128 = 3;
 /// The `record_kind` of a blob declaration (P3 6.2).
 const BLOB_DECLARATION: i128 = 3;
 /// The `blob_presence` `present` (P2).
@@ -62,6 +69,7 @@ pub(crate) fn lines(
     rows: &[Row],
     segments: &[SegmentFacts],
     blobs: &[HeldBlob],
+    suppressions: &[Entry],
 ) -> Result<(LabelPool, Vec<Line>), ConvertError> {
     let mut builder = Builder::new();
     let mut memo = vec![None; source.len()];
@@ -117,12 +125,65 @@ pub(crate) fn lines(
             terms: Vec::new(),
         });
     }
+    let entries: BTreeSet<Entry> = suppressions.iter().copied().collect();
+    for entry in entries {
+        let (payload, terms) = suppression_record(source, &mut builder, &mut memo, entry)?;
+        builder.lines.push(Line::Record { payload, terms });
+    }
     let dataset = builder.dataset();
     builder.type_statement(dataset, "Dataset");
     for facts in segments {
         segment_statements(&mut builder, dataset, facts)?;
     }
     Ok((builder.pool, builder.lines))
+}
+
+/// The payload and the term list of the `suppression` record of an entry (P3 6.2 item 2, P9 5.8):
+/// the payload is the deterministic encoding of `[2, body]`, and the term list holds the labelled
+/// terms of the term slots in the depth-first order of the body.
+///
+/// # Errors
+///
+/// Returns [`ConvertError::Invariant`] when a term of the entry is outside the source pool.
+fn suppression_record(
+    source: &TermPool,
+    builder: &mut Builder,
+    memo: &mut [Option<TermId>],
+    entry: Entry,
+) -> Result<(Vec<u8>, Vec<TermId>), ConvertError> {
+    let slot = || Value::Array(vec![Value::Int(1)]);
+    let (body, terms) = match entry {
+        Entry::Term(term) => (
+            vec![Value::Int(SUPPRESS_TERM), slot()],
+            vec![label(source, &mut builder.pool, memo, term)?],
+        ),
+        Entry::Reifier(term) => (
+            vec![Value::Int(SUPPRESS_REIFIER), slot()],
+            vec![label(source, &mut builder.pool, memo, term)?],
+        ),
+        Entry::Quad(subject, predicate, object, graph) => {
+            let mut terms = Vec::with_capacity(4);
+            for term in [subject, predicate, object] {
+                terms.push(label(source, &mut builder.pool, memo, term)?);
+            }
+            let option = match graph {
+                None => Value::Array(vec![Value::Int(1)]),
+                Some(graph) => {
+                    terms.push(label(source, &mut builder.pool, memo, graph)?);
+                    Value::Array(vec![Value::Int(2), slot()])
+                }
+            };
+            (
+                vec![Value::Int(SUPPRESS_QUAD), slot(), slot(), slot(), option],
+                terms,
+            )
+        }
+    };
+    let payload = encode_value(
+        &Value::Array(vec![Value::Int(SUPPRESSION), Value::Array(body)]),
+        FloatForm::Key,
+    );
+    Ok((payload, terms))
 }
 
 /// The payload of the `blob_declaration` record of a held blob (P3 6.2, P4 5): the deterministic

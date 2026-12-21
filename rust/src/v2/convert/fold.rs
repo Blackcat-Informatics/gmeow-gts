@@ -16,7 +16,7 @@ use super::{
     mapped,
     rdf::{extensions, frame_values, RdfFrame, RdfSegment, Row, Term, TermPool},
     source::{boundaries, digest_text, ItemReader, SourceCapacity, SourceItem},
-    suppress::{hold_digests, judge_directive},
+    suppress::{entries as suppression_entries, hold_digests, judge_directive, Entry},
     ConvertError, Reason, Stop,
 };
 
@@ -210,6 +210,10 @@ struct SourceFold {
     rows: Vec<Row>,
     /// The header facts of every segment, in file order (P9 5.6).
     facts: Vec<SegmentFacts>,
+    /// The entries that the term, quad and reifier targets of the judged directives name (P9 5.8).
+    suppressions: Vec<Entry>,
+    /// The invariant that a judged directive breaks when its entries are resolved, if one is.
+    invariant: Option<&'static str>,
     blobs: ConversionBlobs,
     segment: Option<Segment>,
     segments: u64,
@@ -356,7 +360,16 @@ impl SourceFold {
                     .map(|found| rows = found)
             } else if kind == "suppress" {
                 hold_digests(&mut self.blobs, &item.payload);
-                judge_directive(&self.pool, &segment.rdf, &item.payload, &item.envelope)
+                let judged =
+                    judge_directive(&self.pool, &segment.rdf, &item.payload, &item.envelope);
+                if judged.is_ok() {
+                    if let Err(reason) =
+                        suppression_entries(&segment.rdf, &item.payload, &mut self.suppressions)
+                    {
+                        self.invariant = self.invariant.or(Some(reason));
+                    }
+                }
+                judged
             } else {
                 Ok(())
             };
@@ -452,6 +465,8 @@ pub(crate) fn judge(
         pool: TermPool::default(),
         rows: Vec::new(),
         facts: Vec::new(),
+        suppressions: Vec::new(),
+        invariant: None,
         blobs: ConversionBlobs::default(),
         segment: None,
         segments: 0,
@@ -490,8 +505,17 @@ pub(crate) fn judge(
     if fold.stop.is_some() {
         return Ok(Err(fold.stopped()));
     }
+    if let Some(reason) = fold.invariant {
+        return Err(ConvertError::Invariant(reason));
+    }
     let blobs = fold.blobs.held_blobs();
-    let (labels, lines) = mapped::lines(&fold.pool, &fold.rows, &fold.facts, &blobs)?;
+    let (labels, lines) = mapped::lines(
+        &fold.pool,
+        &fold.rows,
+        &fold.facts,
+        &blobs,
+        &fold.suppressions,
+    )?;
     Input::new(labels, &lines).map_err(|_refusal| {
         ConvertError::Invariant("the mapped graph lines of the fold are not well formed")
     })?;
