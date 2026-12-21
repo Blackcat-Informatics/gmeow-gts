@@ -586,27 +586,16 @@ fn check_vectors(names: &[String], known: Known<'_>) {
 }
 
 /// The cases of each check that the check does not compare, by `<vector>#<label>`, grouped by the
-/// wording of the outcome (see [`Known::outcomes`]). Each wording names a feature that the encoder
-/// does not hold: a sealed pack with a `recipe` or `value` member (P8-63) and the canonical
-/// `bindings` frames of a suppression entry or an unresolved binding term (P3 11.3, P7 4.3).
-const SEALED_OUTCOMES: &[(&str, &[&str])] = &[
-    ("the case records no result", &["P8/p8-input-precedence#"]),
-    (
-        "the read result of a sealed pack with a recipe or a value member is not decided yet",
-        &["P8/p8-sealed-pack#", "P8/p8-sealed-pack-charge#"],
-    ),
-];
+/// wording of the outcome (see [`Known::outcomes`]). Each wording names a case that records no
+/// result, or a feature that the encoder does not hold: the canonical `bindings` frames of a
+/// suppression entry or an unresolved binding term (P3 11.3, P7 4.3).
+const SEALED_OUTCOMES: &[(&str, &[&str])] =
+    &[("the case records no result", &["P8/p8-input-precedence#"])];
 
-const P7_SEALED_OUTCOMES: &[(&str, &[&str])] = &[
-    (
-        "the case records no result",
-        &["P7/idx-sealed#", "P7/idx-sealed#version-1-reader"],
-    ),
-    (
-        "the read result of a sealed pack with a recipe or a value member is not decided yet",
-        &["P7/read__capacity__rebuilt-sealed#"],
-    ),
-];
+const P7_SEALED_OUTCOMES: &[(&str, &[&str])] = &[(
+    "the case records no result",
+    &["P7/idx-sealed#", "P7/idx-sealed#version-1-reader"],
+)];
 
 const P9_READ_OUTCOMES: &[(&str, &[&str])] = &[(
     "the read result of a suppression entry or an unresolved binding term in the canonical \

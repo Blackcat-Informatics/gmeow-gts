@@ -1147,7 +1147,7 @@ fn whole_content(
     if let (Some(SEALED), Some(PACK), FoldState::Folded) =
         (frame.frame_type, view.frame_type, &fold)
     {
-        context.sealed_pack(frame)?;
+        context.sealed_pack(segment, frame, item, records)?;
     }
     if let (Some(BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
         fold = context.declaration(BLOB, frame, item, records)?;

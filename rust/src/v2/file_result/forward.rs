@@ -861,8 +861,16 @@ impl Context {
 
     /// Take the `chunk` and `blob` members of the opened sealed pack `frame` into the unit index of
     /// the segment at the position of the sealed frame, exactly as the members of a clear pack
-    /// (P8-40). Their `damaged_frame` and `unreferenced_unit` findings are the opening's.
-    pub(super) fn sealed_pack(&mut self, frame: &WireFrame<'_>) -> Result<(), ResultError> {
+    /// (P8-40), then charge and rebuild its `recipe` and `value` members in directory order at the
+    /// position of the sealed frame (P8-63). Their `damaged_frame` and `unreferenced_unit` findings
+    /// are the opening's.
+    pub(super) fn sealed_pack(
+        &mut self,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<(), ResultError> {
         let Some(SealedOutcome::Opened(inner)) = &frame.sealed else {
             return Err(ResultError::Unsupported("a sealed pack that is not opened"));
         };
@@ -877,7 +885,7 @@ impl Context {
                 unit_digest(unit.bytes) != unit.reference.digest,
             );
         }
-        Ok(())
+        self.charge_members(true, segment, frame, item, &members, records)
     }
 
     /// The judgement of a `recipe`, `value` or `pack` frame of a whole read: a frame that fails
@@ -922,6 +930,23 @@ impl Context {
                 .findings
                 .push((UNITS_STEP, positioned_finding(&finding, item)?));
         }
+        self.charge_members(kind == PACK, segment, frame, item, &members, records)?;
+        Ok(FoldState::Folded)
+    }
+
+    /// Charge each `recipe` and `value` declaration of `members`, the members of `frame` in
+    /// directory order, to the total rebuilt length of the read and, when it is admitted, rebuild
+    /// it; record its rebuild state, with its member index when `pack`, and its one finding at the
+    /// frame (P4 6.2 and 6.3, P4-24, P4-25 and P8-63).
+    fn charge_members(
+        &mut self,
+        pack: bool,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        members: &[Attachment<'_>],
+        records: &mut Records,
+    ) -> Result<(), ResultError> {
         for (at, declaration) in members.iter().enumerate() {
             if declaration.kind <= BLOB {
                 continue;
@@ -967,11 +992,11 @@ impl Context {
                     }
                 }
             }
-            let member = if kind == PACK { Some(count(at)?) } else { None };
+            let member = if pack { Some(count(at)?) } else { None };
             records.value_refused |= declaration.kind == VALUE && state == units::Rebuilt::Refused;
             records.rebuilds.push((member, state));
         }
-        Ok(FoldState::Folded)
+        Ok(())
     }
 
     /// The `conflicting_declaration` findings of the file's fold at a folded frame that declares
