@@ -304,3 +304,59 @@ fn the_writer_reproduces_the_pinned_bytes_of_file_a() {
     assert_eq!(raw.len(), PINNED_LENGTH);
     assert_eq!(blake3::hash(&raw).to_hex().as_str(), PINNED_DIGEST);
 }
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn outcome_name(outcome: &SealedOutcome) -> String {
+    match outcome {
+        SealedOutcome::Opened(_) => "opened".to_owned(),
+        SealedOutcome::NotOpened(NotOpened::MissingKey) => "missing_key".to_owned(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Write the fixture that the second reader checks (`python/scripts/check_sealed_ab.py`): files A
+/// and B, the key of each, and the outcome that this reader gives each sealed frame of each case.
+/// Run it with `just sealed-ab-second-reader`; it writes under `.stage/sealed-ab/` and nowhere in
+/// the corpus.
+#[test]
+#[ignore = "writes the second-reader fixture; run through `just sealed-ab-second-reader`"]
+fn write_sealed_ab_fixture() {
+    let records = [Record { name: [1; 32] }, Record { name: [2; 32] }];
+    let file_a = sealed_segment(&key_a(), &records);
+    let file_b = sealed_segment(&key_b(), &[Record { name: [9; 32] }]);
+    let cases = [
+        ("a_with_own_key", "a", &file_a, read_key(&key_a())),
+        ("a_after_withdrawal", "a", &file_a, read_key(&key_b())),
+        ("b_with_own_key", "b", &file_b, read_key(&key_b())),
+        ("b_with_a_key", "b", &file_b, read_key(&key_a())),
+    ];
+    let expected: Vec<serde_json::Value> = cases
+        .iter()
+        .map(|(label, file, raw, key)| {
+            let outcomes = sealed_outcomes(raw, std::slice::from_ref(key));
+            serde_json::json!({
+                "label": label,
+                "file": file,
+                "key": hex(&key.key_id),
+                "outcomes": outcomes.iter().map(outcome_name).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.stage/sealed-ab");
+    std::fs::create_dir_all(&directory).expect("the fixture directory");
+    std::fs::write(directory.join("a.gts"), &file_a).expect("file A");
+    std::fs::write(directory.join("b.gts"), &file_b).expect("file B");
+    let keys = serde_json::json!({
+        "a": {"key_id": hex(&key_a().key_id), "segment_key": hex(&key_a().secret)},
+        "b": {"key_id": hex(&key_b().key_id), "segment_key": hex(&key_b().secret)},
+        "cases": expected,
+    });
+    std::fs::write(
+        directory.join("fixture.json"),
+        serde_json::to_vec_pretty(&keys).expect("the fixture as JSON"),
+    )
+    .expect("the fixture manifest");
+}
