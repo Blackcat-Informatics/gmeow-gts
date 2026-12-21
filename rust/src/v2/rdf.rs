@@ -31,8 +31,8 @@ use std::{
 use super::{
     attachments::{decode_external, CHUNK, EXTERNAL, PACK, RECIPE},
     frame::{
-        unknown_ancillary, Frame, FrameError, COMMIT, INDEX, PARITY, SNAPSHOT, STRUCTURAL_INDEX,
-        STRUCTURAL_REGISTRY_VERSION,
+        unknown_ancillary, Frame, FrameError, CERTIFICATION, COMMIT, INDEX, PARITY, SNAPSHOT,
+        STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION,
     },
     reader::{
         Dispatch, ItemKind, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
@@ -1048,8 +1048,9 @@ pub(crate) fn project_segments<'w>(
                 6 => projector
                     .read_bindings(&dictionary, payload)
                     .map_err(FrameIssue::from),
-                // A snapshot adds nothing to the fold (P10 4.1).
-                COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED | SNAPSHOT => Ok(()),
+                // A snapshot and a certification add nothing to the fold (P10 4.1; P11 1).
+                COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED | SNAPSHOT
+                | CERTIFICATION => Ok(()),
                 kind => Err(FrameIssue::UnsupportedFrameType(kind)),
             };
             if let Some(refused) = refused_at {

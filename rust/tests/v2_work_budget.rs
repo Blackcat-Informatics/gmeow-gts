@@ -1076,11 +1076,9 @@ fn a_healed_frame_is_verified_after_the_opening_of_the_frame_that_heals_it() {
     assert_eq!(total, 840);
 }
 
-/// INVARIANT: a whole read judges every frame of the P10 publication fixtures, whose segments hold
-/// `snapshot` frames: each is `not_content`, or `opaque` with the finding of its payload, and adds
-/// nothing to the fold (P10 4.1; P7 1.3 and `R11`). No fixture is refused by the encoder.
-#[test]
-fn every_snapshot_publication_fixture_reads_whole() {
+/// The encoded `read_result` of a whole read of the fixture at `path` by a reader of registry
+/// version 3 with capacities that no fixture reaches.
+fn read_fixture_whole(path: &std::path::Path) -> Vec<u8> {
     let empty = serde_json::json!({});
     let (trusted, held) = key_inputs(&empty);
     let (segment_keys, recipient_keys) = sealing_inputs(&empty);
@@ -1105,34 +1103,82 @@ fn every_snapshot_publication_fixture_reads_whole() {
         formed_bytes_per_read: 1 << 40,
         rebuilt_bytes_per_read: 1 << 40,
     };
-    let directory = vector_path("P10/snapshot-publication");
-    let mut files: Vec<_> = fs::read_dir(&directory)
-        .expect("the publication fixtures")
+    let raw = fs::read(path).expect("a fixture");
+    let read = read_wire_with_inputs(&raw, capacity, &inputs, u64::MAX, None)
+        .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
+    encode_read_result(
+        &read,
+        &Claim {
+            readers: 1,
+            registry_version: 3,
+            profiles: Vec::new(),
+            holds_reference_encoder: false,
+        },
+        &ResultCapacity {
+            read: capacity,
+            cryptographic_units: u64::MAX,
+            rebuilt_bytes_per_read: 1 << 40,
+            formed_bytes_per_read: 1 << 40,
+        },
+        &inputs,
+    )
+    .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The fixtures of `directory` with the extension `extension`, in name order.
+fn fixtures(directory: &str, extension: &str) -> Vec<std::path::PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(vector_path(directory))
+        .expect("the fixture directory")
         .map(|entry| entry.expect("a directory entry").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "bin"))
+        .filter(|path| path.extension().is_some_and(|found| found == extension))
         .collect();
     files.sort();
-    assert!(!files.is_empty(), "the publication fixtures exist");
-    for path in files {
-        let raw = fs::read(&path).expect("a fixture");
-        let read = read_wire_with_inputs(&raw, capacity, &inputs, u64::MAX, None)
-            .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
-        let result = encode_read_result(
-            &read,
-            &Claim {
-                readers: 1,
-                registry_version: 3,
-                profiles: Vec::new(),
-                holds_reference_encoder: false,
-            },
-            &ResultCapacity {
-                read: capacity,
-                cryptographic_units: u64::MAX,
-                rebuilt_bytes_per_read: 1 << 40,
-                formed_bytes_per_read: 1 << 40,
-            },
-            &inputs,
+    assert!(!files.is_empty(), "{directory} holds .{extension} fixtures");
+    files
+}
+
+/// Whether an encoded `read_result` holds a `malformed_value` finding with the reason
+/// `forbidden_combination` anywhere in its lists.
+fn holds_forbidden_combination(result: &[u8]) -> bool {
+    use ciborium::value::Value as Cbor;
+    fn walk(value: &Cbor) -> bool {
+        let Cbor::Array(items) = value else {
+            return false;
+        };
+        let forbidden = Cbor::Array(vec![Cbor::Integer(2.into()), Cbor::Integer(10.into())]);
+        (items.len() == 7 && items[0] == Cbor::Integer(7.into()) && items[1] == forbidden)
+            || items.iter().any(walk)
+    }
+    walk(&ciborium::from_reader(result).expect("a read result is CBOR"))
+}
+
+/// INVARIANT: a whole read judges every frame of the P10 publication fixtures, whose segments hold
+/// `snapshot` frames: each is `not_content`, or `opaque` with the finding of its payload, and adds
+/// nothing to the fold (P10 4.1; P7 1.3 and `R11`). No fixture is refused by the encoder.
+#[test]
+fn every_snapshot_publication_fixture_reads_whole() {
+    for path in fixtures("P10/snapshot-publication", "bin") {
+        read_fixture_whole(&path);
+    }
+}
+
+/// INVARIANT: a certification carrier after an earlier segment passes the generic reader checks,
+/// and a carrier read alone, whose minimal header stands at offset 0, fails step 1 with
+/// `forbidden_combination` (P11 1.1).
+#[test]
+fn a_certification_carrier_passes_the_generic_checks_only_after_a_segment() {
+    for path in fixtures("P11", "gts") {
+        assert!(
+            !holds_forbidden_combination(&read_fixture_whole(&path)),
+            "{}",
+            path.display()
         );
-        assert!(result.is_ok(), "{}: {result:?}", path.display());
+    }
+    for path in fixtures("P11", "bin") {
+        assert!(
+            holds_forbidden_combination(&read_fixture_whole(&path)),
+            "{}",
+            path.display()
+        );
     }
 }

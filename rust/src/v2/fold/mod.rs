@@ -19,7 +19,7 @@ mod terms;
 
 use crate::v2::{
     budget::{LabellingStage, ReadStopped, WorkBudget},
-    frame::{unknown_ancillary, SNAPSHOT, STRUCTURAL_INDEX},
+    frame::{unknown_ancillary, CERTIFICATION, SNAPSHOT, STRUCTURAL_INDEX},
     labelling::{label_metered, Input, Labelling, LabellingError, LabellingRefusal, WidthQuantity},
     rdf::{project_segments, FrameIssue, ProjectionError, RdfProjection, RecordFindings},
     reader::{Dispatch, ReadCapacity, ReadStop, WireRead, WireSegment},
@@ -46,8 +46,8 @@ impl From<ReadStopped> for FoldFailure {
 }
 
 /// Terms, rows, bindings, suppression, chunks, blobs, recipes, values, externals, packs, commits,
-/// either index, parity, keys, sealed and snapshot frames.
-const FOLDED_FRAME_TYPES: [u64; 20] = [
+/// either index, parity, keys, sealed, snapshot and certification frames.
+const FOLDED_FRAME_TYPES: [u64; 21] = [
     1,
     2,
     3,
@@ -67,6 +67,7 @@ const FOLDED_FRAME_TYPES: [u64; 20] = [
     17,
     18,
     SNAPSHOT,
+    CERTIFICATION,
     STRUCTURAL_INDEX,
 ];
 

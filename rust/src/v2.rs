@@ -14,6 +14,7 @@ use self::frame::STRUCTURAL_REGISTRY_VERSION;
 mod attachments;
 pub mod budget;
 mod canonical_form;
+mod certification;
 pub mod compaction;
 pub mod convert;
 mod durability;

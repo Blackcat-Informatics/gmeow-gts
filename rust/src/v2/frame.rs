@@ -27,7 +27,7 @@ pub(super) const STRING_INDEX: u64 = 25;
 /// The registry version 3 frame type of a P10 snapshot record.
 pub(super) const SNAPSHOT: u64 = 19;
 /// The registry version 3 frame type of a P11 exact-byte certification.
-const CERTIFICATION: u64 = 20;
+pub(super) const CERTIFICATION: u64 = 20;
 /// The registry version 3 frame type of a P5 segment summary.
 const SUMMARY: u64 = 22;
 /// The registry version 3 frame type of a P12 state slot, the one transparent type of version 3.

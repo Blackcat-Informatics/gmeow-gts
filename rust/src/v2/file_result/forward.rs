@@ -9,13 +9,15 @@ use super::{
     count, fold_state, framing, index, positioned_finding,
     units::{self, Rebuilt, Units, Values, UNITS_STEP},
     FoldState, Place, ReadAccess, ResultError, SealedFinding, WireFrame, WireItem, WireSegment,
-    Writer, COMMIT, INDEX, KEYS, MALFORMED_VALUE, PARITY, SEALED, SNAPSHOT, STRUCTURAL_INDEX,
+    Writer, CERTIFICATION, COMMIT, INDEX, KEYS, MALFORMED_VALUE, PARITY, SEALED, SNAPSHOT,
+    STRUCTURAL_INDEX,
 };
 use crate::v2::{
     attachments::{
         decode_attachment, decode_pack, unit_digest, Attachment, Reference, BLOB, CHUNK, PACK,
         RECIPE, VALUE,
     },
+    certification,
     frame::{last_frame_type, Storage},
     rdf::{decode_terms, reserved_ids, LiteralShape, TermsFault, WireTerm},
     read_result,
@@ -463,7 +465,8 @@ impl Context {
             Some(INDEX | STRUCTURAL_INDEX) => {
                 index::judge(segment, frame, item, place, &mut records.findings, self)
             }
-            Some(COMMIT | KEYS | SEALED | SNAPSHOT) => fold_state(frame),
+            Some(COMMIT | KEYS | SEALED) => fold_state(frame),
+            Some(SNAPSHOT | CERTIFICATION) => self.carrier(segment, frame, item, records),
             Some(kind @ (CHUNK..=VALUE | PACK)) => self.attachment(kind, frame, item, records),
             Some(kind @ 1..=5) => self.graph(kind, frame, item, records),
             Some(6 | 7 | 12) => Ok(FoldState::Folded),
@@ -563,22 +566,36 @@ impl Context {
         }
     }
 
-    /// The judgement of a `snapshot` of a whole read (P10 4.1; P7 `R11`): a payload outside
-    /// `E([role, body])` is `malformed_value` with the reason of its first failure and the frame is
-    /// `opaque` with `malformed`; any other snapshot keeps the fold state `not_content`.
-    pub(super) fn snapshot(
+    /// The judgement at `R11` of a `snapshot` (P10 4.1) or a `certification` (P11 1.1) whose payload
+    /// has verified: a payload outside `E([role, body])`, or a certification that fails a generic
+    /// carrier check, is `malformed_value` with the reason of its first failure and the frame is
+    /// `opaque` with `malformed`; any other keeps the fold state `not_content`.
+    pub(super) fn carrier(
         &mut self,
+        segment: &WireSegment<'_>,
         frame: &WireFrame<'_>,
         item: &WireItem,
         records: &mut Records,
     ) -> Result<FoldState, ResultError> {
-        let Some(error) = frame.payload.typed_failure else {
+        let reason = if frame.frame_type == Some(CERTIFICATION) {
+            let PayloadState::Verified(payload) = &frame.payload.state else {
+                return Err(ResultError::Unsupported(
+                    "a certification whose payload has not verified",
+                ));
+            };
+            certification::carrier_failure(segment, frame, payload)
+        } else if let Some(error) = frame.payload.typed_failure {
+            if let Some(fold) = self.unregistered(error, frame, records)? {
+                return Ok(fold);
+            }
+            Some(error.reason)
+        } else {
+            None
+        };
+        let Some(reason) = reason else {
             return Ok(FoldState::NotContent);
         };
-        if let Some(fold) = self.unregistered(error, frame, records)? {
-            return Ok(fold);
-        }
-        records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
+        records.item(frame, item, 11, 7, Some(malformed_code(reason)), None)?;
         self.integrity = 3;
         Ok(FoldState::Opaque(2))
     }
