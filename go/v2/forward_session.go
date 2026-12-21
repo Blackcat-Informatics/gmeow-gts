@@ -14,6 +14,13 @@ import (
 	"github.com/zeebo/blake3"
 )
 
+// summaryFrameType and sourceIndexFrameType are the registry-3 frame types whose forward
+// arrival is the frame alone (P2 section 9b, P7 3.7).
+const (
+	summaryFrameType     = 22
+	sourceIndexFrameType = 26
+)
+
 // ForwardReader accepts successive chunks of one input. Calls on one reader
 // run serially. The caller may reuse a chunk after Feed or FeedTo returns.
 // The reader implements forward access for registry 1 through 3 declarations.
@@ -416,7 +423,9 @@ func (r *ForwardReader) judgeClosing(item *Item, o *wireObservation) {
 func (r *ForwardReader) release(item Item, atLimit bool, batch *forwardBatch) error {
 	pos := r.segment.decisions.position
 	if f := item.Frame; f != nil {
-		if frameTypeSince(f.Type) == 3 && !f.structural && !f.stringIndex && f.Type != statePageType && f.Type != executableType && min(r.segmentRegistry(), r.segment.decisions.content.crypto.payloads.capacity.RegistryVersion) >= 3 {
+		// A summary and a source index deliver their frame arrival alone (P7 3.7); the other
+		// registry-3 types that the forward reader does not judge are still refused.
+		if frameTypeSince(f.Type) == 3 && !f.structural && !f.stringIndex && f.Type != statePageType && f.Type != executableType && f.Type != summaryFrameType && f.Type != sourceIndexFrameType && min(r.segmentRegistry(), r.segment.decisions.content.crypto.payloads.capacity.RegistryVersion) >= 3 {
 			return fmt.Errorf("%w: forward frame type %d at byte %d", errors.ErrUnsupported, f.Type, item.Offset)
 		}
 	}
