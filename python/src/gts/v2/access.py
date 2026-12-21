@@ -25,7 +25,10 @@ class UnsupportedReadCapability(NotImplementedError):
     def __init__(self, capability: Literal["sparse", "profiles"]) -> None:
         self.capability = capability
         messages = {
-            "sparse": "access sparse (P7 3.9) is not implemented: stage S3",
+            "sparse": (
+                "access sparse returns an answer, not a read_result (P7 3.9, P7-1): "
+                "use read_by_range"
+            ),
             "profiles": "the requested profile checks are not implemented (P2 9a)",
         }
         super().__init__(messages[capability])

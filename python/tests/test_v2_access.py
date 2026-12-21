@@ -44,9 +44,12 @@ def test_an_unknown_access_is_refused(value: object) -> None:
 
 
 @pytest.mark.parametrize("access", [Access.SPARSE, 3])
-def test_a_sparse_read_is_refused_naming_its_stage(access: int) -> None:
+def test_a_sparse_read_is_refused_pointing_to_the_answer_procedure(
+    access: int,
+) -> None:
+    # P7 3.9 and P7-1: a sparse read returns an answer from read_by_range.
     _, raw = _case()
-    with pytest.raises(UnsupportedReadCapability, match="S3"):
+    with pytest.raises(UnsupportedReadCapability, match="read_by_range"):
         read_content(raw, ContentCapacity(access=access))  # type: ignore[arg-type]
 
 
