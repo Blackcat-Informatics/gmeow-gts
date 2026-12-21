@@ -61,7 +61,7 @@ class SegmentWriterTest {
         val index = checkNotNull(recognizeLocator(WireBytes.of(data), 3uL)).toInt()
         assertEquals(21uL, decodeFrame(data, index, 3uL).frameType)
         assertFailsWith<IllegalArgumentException> { decodeFrame(data, index, 4uL) }
-        for (kind in listOf(19, 20, 22, 23, 24)) {
+        for (kind in listOf(20, 22, 23, 24)) {
             val input = data.copyOf(index + 2) + encode(uint(kind)) + data.copyOfRange(index + 3, data.size)
             assertFailsWith<UnsupportedOperationException> { decodeFrame(input, index, 3uL) }
         }

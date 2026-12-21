@@ -20,6 +20,9 @@ internal const val READER_LAST_FRAME_TYPE = 18uL
 /** The `string_index` frame of registry version 3 (P2 9b, P5 4.6). */
 internal const val STRING_INDEX_FRAME = 25uL
 
+/** The `snapshot` frame of registry version 3 (P2 9b, P10 4.1). */
+internal const val SNAPSHOT_FRAME = 19uL
+
 /** The last assigned frame type that an index or sparse frame head can name at registry version 3 (P2 9b). */
 private const val LAST_INDEXED_FRAME_TYPE = 26uL
 
@@ -38,8 +41,12 @@ internal fun lastIndexedFrameType(version: ULong): ULong = if (version >= 3uL) L
 /** Whether a frame type may refer to an earlier payload of its segment (P1-40a). */
 internal fun referenceEligible(frameType: ULong): Boolean = frameType in 1uL..11uL || frameType == PACK_TYPE
 
+/**
+ * Refuses a registry version 3 frame type this reader does not judge: `certification` (20), `summary` (22),
+ * `state_page` (23) and `executable` (24). `snapshot` (19) and `structural_index` (21) are judged.
+ */
 internal fun requireSupportedFrame(type: ULong?, registry: ULong) {
-    if (registry >= 3uL && type != null && type in 19uL..24uL && type != STRUCTURAL_INDEX) {
+    if (registry >= 3uL && type != null && type in 19uL..24uL && type != STRUCTURAL_INDEX && type != SNAPSHOT_FRAME) {
         throw UnsupportedOperationException("Registry version 3 frame type $type is not implemented")
     }
 }
@@ -321,7 +328,7 @@ fun decodeIdentity(decoder: Decoder, newer: Boolean?, known: ULong = READER_LAST
  * Decodes one BLAKE3 frame envelope for a reader of `registryVersion`. Field errors identify where
  * envelope parsing failed. The file reader owns recovery, payload decoding and capacity, signature
  * verification, and the interpretation of content after the link check. Versions 1 through 3 are accepted.
- * A version 3 frame outside the structural index extension throws [UnsupportedOperationException].
+ * A version 3 frame of type `certification`, `summary`, `state_page` or `executable` throws [UnsupportedOperationException].
  */
 fun decodeFrame(data: ByteArray, offset: Int = 0, registryVersion: ULong = 1uL): Frame =
     decodeFrame(WireBytes.of(data), offset.toLong(), registryVersion)

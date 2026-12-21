@@ -137,6 +137,19 @@ fun errorReason(error: RuntimeException): OpaqueReason =
         else -> OpaqueReason.MALFORMED
     }
 
+/**
+ * Checks the decoded payload of a `snapshot` frame at the frame boundary: exactly one two-element record `[role, body]`
+ * with a registered role from 1 through 3, a closed P1 body and no trailing bytes (P10 4.1). A role outside 1 through 3
+ * throws a [WireError] with `unregistered_value`.
+ */
+internal fun checkSnapshotPayload(decoded: WireBytes) {
+    val decoder = Decoder(decoded, 0L)
+    decoder.record(2)
+    decoder.uint(minimum = 1uL, maximum = 3uL, reason = WireReason.UNREGISTERED_VALUE)
+    decoder.closedItem()
+    if (decoder.offset != decoded.size) decoder.fail(WireReason.WRONG_LENGTH, decoder.offset)
+}
+
 /** Whether the capacity refused the payload of a frame. */
 fun payloadRefused(frame: WireFrame): Boolean =
     frame.payload.state == PayloadState.UNCHECKED &&
@@ -320,6 +333,10 @@ private class SegmentReader(
             stringIndexFrame(frame, decoded)
             return
         }
+        if (kind == SNAPSHOT_FRAME && scan.readerRegistry >= 3uL) {
+            snapshotFrame(frame, decoded?.view)
+            return
+        }
         if (kind > LAST_FRAME) {
             unknownType(frame)
             return
@@ -412,6 +429,23 @@ private class SegmentReader(
         if (!stopped) {
             content.opaquePositions.remove(position)
             if (index.contentDigest != null) content.indexDigests[position] = index.contentDigest
+        }
+    }
+
+    /**
+     * Judges the boundary of a `snapshot` frame (P7 R11, P10 4.1). The frame adds no fold content; its body is
+     * interpreted only by a snapshot operation, so a valid frame is not opaque. A frame that `stopped` is not judged.
+     */
+    private fun snapshotFrame(frame: WireFrame, decoded: WireBytes?) {
+        val position = frame.position
+        if (decoded == null || stopped) return
+        try {
+            checkSnapshotPayload(decoded)
+            // A valid snapshot is `not_content` (P7 1, rule 2): it is not opaque, as a valid commit is not.
+            content.opaquePositions.remove(position)
+        } catch (error: WireError) {
+            recordContentError(error, ordinal, position, findings)
+            mark(position, errorReason(error))
         }
     }
 
