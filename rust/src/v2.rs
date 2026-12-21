@@ -26,6 +26,7 @@ mod import;
 mod index;
 mod index_claims;
 pub mod labelling;
+mod operations;
 mod parity;
 mod parity_repair;
 mod parity_runs;
@@ -44,6 +45,7 @@ mod signature_work;
 pub mod sparse;
 pub mod state;
 pub mod string_index;
+pub mod summary;
 mod typed_judge;
 pub mod writer;
 

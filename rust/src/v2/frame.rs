@@ -29,13 +29,13 @@ pub(super) const SNAPSHOT: u64 = 19;
 /// The registry version 3 frame type of a P11 exact-byte certification.
 pub(super) const CERTIFICATION: u64 = 20;
 /// The registry version 3 frame type of a P5 segment summary.
-const SUMMARY: u64 = 22;
+pub(super) const SUMMARY: u64 = 22;
 /// The registry version 3 frame type of a P12 state slot, the one transparent type of version 3.
-const STATE_PAGE: u64 = 23;
+pub(super) const STATE_PAGE: u64 = 23;
 /// The registry version 3 frame type of a P12 operation descriptor.
-const EXECUTABLE: u64 = 24;
+pub(super) const EXECUTABLE: u64 = 24;
 /// The registry version 3 frame type of a P5 source index.
-const SOURCE_INDEX: u64 = 26;
+pub(super) const SOURCE_INDEX: u64 = 26;
 /// The registry version that adds the `structural_index` frame type (P2 section 9b).
 pub(super) const STRUCTURAL_REGISTRY_VERSION: u64 = 3;
 /// The `storage` tag of `stored_reference` (P1 3.1a).

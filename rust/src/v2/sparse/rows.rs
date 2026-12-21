@@ -40,6 +40,11 @@ impl SourceRow {
         (self.kind == RowKind::Quad).then_some(self.b)
     }
 
+    /// The id of the object of a quad, whose value the `value_range` of a summary reads.
+    pub(in crate::v2) fn object(&self) -> Option<u64> {
+        (self.kind == RowKind::Quad).then_some(self.c)
+    }
+
     fn new(kind: RowKind, graph: Option<u64>) -> Self {
         Self {
             kind,

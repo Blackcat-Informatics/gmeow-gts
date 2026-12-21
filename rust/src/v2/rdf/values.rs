@@ -99,6 +99,21 @@ impl ValueKey {
     }
 }
 
+/// One typed value as a `literal_value` term holds it (P3 1.5): its generated lexical form, its
+/// datatype and its key.
+///
+/// # Errors
+///
+/// Returns the first malformed field: `unregistered_value` for a kind outside the registry,
+/// `wrong_length` for a record of another length and `out_of_range` for a time outside the bounds
+/// of P3.
+pub(in crate::v2) fn read_value(
+    cursor: &mut Decoder<'_>,
+) -> Result<(Arc<str>, &'static str, ValueKey), HeaderError> {
+    let error = cursor.error(OutOfRange);
+    InlineValue::read(cursor)?.literal(error)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct InlineValues<'a> {
     bytes: &'a [u8],

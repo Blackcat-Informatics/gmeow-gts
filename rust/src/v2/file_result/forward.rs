@@ -3,6 +3,8 @@
 
 //! Decisions made on an ordinary frame as its link becomes final (P7 3.7).
 
+mod summary;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{
@@ -18,13 +20,14 @@ use crate::v2::{
         RECIPE, VALUE,
     },
     certification,
-    frame::{last_frame_type, Storage},
+    frame::{last_frame_type, Storage, EXECUTABLE, STATE_PAGE, SUMMARY},
     rdf::{decode_terms, reserved_ids, LiteralShape, TermsFault, WireTerm},
     read_result,
     reader::{LinkState, PayloadDamage, PayloadRefusal, PayloadState},
     sealing::{malformed_code, SealedOutcome},
     signature::SignatureReason,
     sparse::{decode_bindings, decode_rows, decode_suppression, Dictionary},
+    summary::SummaryClaims,
     HeaderError, MalformedReason,
 };
 
@@ -75,6 +78,9 @@ pub(super) struct Context {
     /// The pairs of the current `terms` frame of a whole read that no declaration provides, each
     /// one `missing_dependency` with `value` (P3-92).
     missing_pairs: usize,
+    /// The summaries of the segment: the ordinary position, the row frames that they cover and
+    /// the digests of the terms that their claims test (P5 4.5).
+    summaries: summary::Summaries,
 }
 
 #[derive(Default)]
@@ -102,6 +108,8 @@ pub(super) struct Totals {
     pub(super) kept: BTreeMap<[u8; 32], Vec<(usize, units::Location)>>,
     /// The ordinal of the segment being read.
     ordinal: usize,
+    /// The claims of the summaries of the read, in file order, with their verdicts (P5-23c).
+    pub(super) claims: Vec<SummaryClaims>,
 }
 
 /// Where a commit that names a state stands: its segment, its position there, and the first
@@ -358,11 +366,14 @@ impl Context {
     /// of `frame` (P3 2.8): every such id does for a frame in doubt, an id that a `terms` frame
     /// before a broken frame reserves does after it, and so does an id whose term is unreadable.
     fn unreadable(&self, id: u64, frame: &WireFrame<'_>) -> bool {
-        self.in_doubt(frame)
-            || (id < self.hidden_before
-                && self
-                    .exempt_below
-                    .is_none_or(|commit| frame.position > commit))
+        self.unreadable_at(id, frame.position, self.hidden_before)
+    }
+
+    /// Whether the id `id` is unreadable for a frame at `position` when the ids below
+    /// `hidden_before` are hidden by an earlier broken link.
+    fn unreadable_at(&self, id: u64, position: usize, hidden_before: u64) -> bool {
+        self.doubt.is_some_and(|at| position > at)
+            || (id < hidden_before && self.exempt_below.is_none_or(|commit| position > commit))
             || self.opaque.contains(&id)
             || self.dictionary.resolved_id(id).is_none()
     }
@@ -466,7 +477,9 @@ impl Context {
                 index::judge(segment, frame, item, place, &mut records.findings, self)
             }
             Some(COMMIT | KEYS | SEALED) => fold_state(frame),
-            Some(SNAPSHOT | CERTIFICATION) => self.carrier(segment, frame, item, records),
+            Some(SNAPSHOT | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE) => {
+                self.carrier(segment, frame, item, records)
+            }
             Some(kind @ (CHUNK..=VALUE | PACK)) => self.attachment(kind, frame, item, records),
             Some(kind @ 1..=5) => self.graph(kind, frame, item, records),
             Some(6 | 7 | 12) => Ok(FoldState::Folded),
@@ -566,8 +579,9 @@ impl Context {
         }
     }
 
-    /// The judgement at `R11` of a `snapshot` (P10 4.1) or a `certification` (P11 1.1) whose payload
-    /// has verified: a payload outside `E([role, body])`, or a certification that fails a generic
+    /// The judgement at `R11` of a `summary` (P5 4.5), a `state_page` or an `executable` (P12-4),
+    /// by the checks of its own part, and of a `snapshot` (P10 4.1) or a `certification`
+    /// (P11 1.1) whose payload has verified: a payload outside `E([role, body])`, or a certification that fails a generic
     /// carrier check, is `malformed_value` with the reason of its first failure and the frame is
     /// `opaque` with `malformed`; any other keeps the fold state `not_content`.
     pub(super) fn carrier(
@@ -577,6 +591,13 @@ impl Context {
         item: &WireItem,
         records: &mut Records,
     ) -> Result<FoldState, ResultError> {
+        match frame.frame_type {
+            Some(SUMMARY) => return self.summary(segment, frame, item, records),
+            Some(kind @ (STATE_PAGE | EXECUTABLE)) => {
+                return self.operation(kind, frame, item, records)
+            }
+            _ => {}
+        }
         let reason = if frame.frame_type == Some(CERTIFICATION) {
             let PayloadState::Verified(payload) = &frame.payload.state else {
                 return Err(ResultError::Unsupported(
