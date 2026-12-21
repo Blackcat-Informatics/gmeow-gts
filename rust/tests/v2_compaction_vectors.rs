@@ -19,7 +19,7 @@ use vectors::{corpus, input_bytes, vector_path};
 use std::fs;
 
 use gmeow_gts::v2::{
-    compaction::compact,
+    compaction::{compact, CompactionResult},
     file_result::ReadAccess,
     reader::{read_wire_with_inputs, ReadCapacity},
     sealing::{RecipientKey, SealingInput, SegmentKey},
@@ -87,8 +87,8 @@ fn held_keys(read: &Value) -> Vec<HeldKey> {
         .collect()
 }
 
-/// Compact the input of `case` and return the path of its output and the digest of the result.
-fn compacted(directory: &str, case: &Value) -> (String, String) {
+/// Compact the input of `case` and return the outcome of compaction (P7 4.5).
+fn compacted(directory: &str, case: &Value) -> CompactionResult {
     let input = input_bytes(&vector_path(&format!(
         "{directory}/{}",
         case["input_file"].as_str().expect("an input file")
@@ -175,12 +175,7 @@ fn compacted(directory: &str, case: &Value) -> (String, String) {
     )
     .expect("the case reads");
     let profile = case["compaction"]["profile"].as_u64();
-    let file = compact(&whole, profile).expect("the fold compacts");
-    let output = format!(
-        "{directory}/{}",
-        case["output_file"].as_str().expect("an output file")
-    );
-    (output, hex(&Sha256::digest(&file)))
+    compact(&whole, profile).expect("the fold compacts")
 }
 
 /// Compact every case of the vector `name` that records an output, and compare its digest.
@@ -192,9 +187,15 @@ fn check(name: &str) {
         if case["output_file"].is_null() {
             continue;
         }
-        let (output, digest) = compacted(directory, case);
+        let CompactionResult::Written(file) = compacted(directory, case) else {
+            panic!("{name} {}: the case writes a file", case["label"]);
+        };
+        let output = format!(
+            "{directory}/{}",
+            case["output_file"].as_str().expect("an output file")
+        );
         assert_eq!(
-            digest,
+            hex(&Sha256::digest(&file)),
             digest_of_listed(&output),
             "{name} {}: the canonical file differs from {output}",
             case["label"]
@@ -202,6 +203,33 @@ fn check(name: &str) {
         compared += 1;
     }
     assert!(compared > 0, "{name} records a compaction output");
+}
+
+/// Compact the case of `name` labelled `label`, which stops, and compare the encoded outcome with
+/// the `compaction_result` that the vector records.
+fn check_stop(name: &str, label: &str) {
+    let (directory, _) = name.split_once('/').expect("a vector name has a directory");
+    let document = corpus(name);
+    let case = document["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .find(|case| case["label"] == label)
+        .unwrap_or_else(|| panic!("{name} has the case {label}"));
+    assert!(
+        case["output_file"].is_null(),
+        "{name} {label} stops and writes no file"
+    );
+    let expected = bytes(
+        case["compaction_result"]
+            .as_str()
+            .expect("a recorded compaction result"),
+    );
+    assert_eq!(
+        compacted(directory, case).encode(),
+        expected,
+        "{name} {label}: the compaction outcome"
+    );
 }
 
 #[test]
@@ -258,6 +286,11 @@ fn literal_and_value_thresholds() {
 #[test]
 fn storage_form_follows_values() {
     check("P7/canonical__constants__value-form");
+}
+
+#[test]
+fn labelling_refused_by_its_width_stops() {
+    check_stop("P7/canonical__compaction__held-and-refused", "refused");
 }
 
 #[test]

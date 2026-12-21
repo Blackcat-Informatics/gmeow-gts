@@ -28,6 +28,14 @@ use super::{
 };
 use crate::wire::{self, uint};
 
+/// The finding code of a labelling refused by its width (P2, `refusal_width`).
+const REFUSAL_WIDTH: u64 = 32;
+/// The finding code `labelling_refused` (P2, code 26) and its reasons (P2 table of reasons).
+const LABELLING_REFUSED: u64 = 26;
+const REFUSAL_SIZE: u64 = 85;
+const REFUSAL_WEIGHT: u64 = 91;
+const REFUSAL_TERM_NODE: u64 = 92;
+
 /// The registry version of the header that a canonical file declares (P7 4.2).
 const REGISTRY_VERSION: u64 = 3;
 /// The frame types `bindings` and `suppress` (P1).
@@ -40,14 +48,55 @@ type Entries = BTreeSet<Vec<u8>>;
 /// The `content` and payload of a frame.
 type FrameBytes = (Vec<u8>, Vec<u8>);
 
+/// The outcome of compaction of a fold (P7 4.5): the canonical file, or a stop that writes none.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CompactionResult {
+    /// The canonical file of the fold (outcome `written`, code 1).
+    Written(Vec<u8>),
+    /// A stop that writes no file (outcome `stopped`, code 2): the finding code, and the reason when
+    /// the stop has one.
+    Stopped {
+        /// The finding code of the stop (P2 `finding_code`).
+        code: u64,
+        /// The reason of the stop (P2 `reason`), absent when the stop has none.
+        reason: Option<u64>,
+    },
+}
+
+impl CompactionResult {
+    /// The encoding of the result (P7 4.5): `[1, file]` or `[2, code, option(reason)]`.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let value = match self {
+            Self::Written(file) => Value::Array(vec![uint(1), Value::Bytes(file.clone())]),
+            Self::Stopped { code, reason } => {
+                let reason = match reason {
+                    Some(reason) => Value::Array(vec![uint(2), Value::Integer((*reason).into())]),
+                    None => Value::Array(vec![uint(1)]),
+                };
+                Value::Array(vec![uint(2), Value::Integer((*code).into()), reason])
+            }
+        };
+        wire::encode(&value)
+    }
+}
+
+/// The reason code of a labelling refusal (P2 table of reasons).
+fn refusal_reason(refusal: FoldRefusal) -> u64 {
+    match refusal {
+        FoldRefusal::Width => REFUSAL_WIDTH,
+        FoldRefusal::Size => REFUSAL_SIZE,
+        FoldRefusal::Weight => REFUSAL_WEIGHT,
+        FoldRefusal::TermNode => REFUSAL_TERM_NODE,
+    }
+}
+
 /// A fold that compaction does not write as a canonical file.
 #[derive(Debug)]
 pub enum CompactionError {
     /// The read formed no labelled fold of the file: it was not a whole read with the labelling
     /// phase of [`read_wire_with_inputs`](super::reader::read_wire_with_inputs).
     NoFold,
-    /// The labelled set of the fold was refused, so the fold has no content digest.
-    LabellingRefused(FoldRefusal),
     /// The fold of the file could not be formed.
     NotFormed(ProjectionError),
     /// A present blob of the fold has no declaration that rebuilds its name and length.
@@ -78,12 +127,6 @@ impl fmt::Display for CompactionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoFold => formatter.write_str("the read formed no labelled fold of the file"),
-            Self::LabellingRefused(refusal) => {
-                write!(
-                    formatter,
-                    "the labelled set of the fold was refused: {refusal:?}"
-                )
-            }
             Self::NotFormed(error) => write!(formatter, "the fold was not formed: {error}"),
             Self::UnrebuiltBlob => formatter
                 .write_str("a present blob of the fold has no declaration that rebuilds it"),
@@ -112,7 +155,6 @@ impl Error for CompactionError {
             Self::Finish(error) => Some(error),
             Self::NotFormed(error) => Some(error),
             Self::NoFold
-            | Self::LabellingRefused(_)
             | Self::UnrebuiltBlob
             | Self::Unsupported(_)
             | Self::Encoder(_)
@@ -152,20 +194,28 @@ fn count(value: usize) -> Result<u64, CompactionError> {
 /// # Errors
 ///
 /// [`CompactionError::NoFold`] when `read` formed no labelled fold of the file,
-/// [`CompactionError::LabellingRefused`] and [`CompactionError::NotFormed`] when the fold has no
-/// labelling or was not formed, [`CompactionError::UnrebuiltBlob`] when a present blob does not
-/// rebuild from the units of any of its declarations, [`CompactionError::Encoder`] when this build
-/// does not hold the reference encoder, and the other variants when a frame of the construction
-/// cannot be written.
+/// [`CompactionError::NotFormed`] when the fold was not formed, [`CompactionError::UnrebuiltBlob`]
+/// when a present blob does not rebuild from the units of any of its declarations,
+/// [`CompactionError::Encoder`] when this build does not hold the reference encoder, and the other
+/// variants when a frame of the construction cannot be written.
+///
+/// A labelling refused by the reader's limits is not an error: it is the stop `labelling_refused`
+/// of P7 4.5, returned as [`CompactionResult::Stopped`].
 ///
 /// # Panics
 ///
 /// Does not panic.
-pub fn compact(read: &WireRead<'_>, profile: Option<u64>) -> Result<Vec<u8>, CompactionError> {
+pub fn compact(
+    read: &WireRead<'_>,
+    profile: Option<u64>,
+) -> Result<CompactionResult, CompactionError> {
     let labelling = match read.file_fold.as_ref() {
         Some(FoldOutcome::Labelled(labelling)) => labelling,
         Some(FoldOutcome::Refused(refusal)) => {
-            return Err(CompactionError::LabellingRefused(*refusal))
+            return Ok(CompactionResult::Stopped {
+                code: LABELLING_REFUSED,
+                reason: Some(refusal_reason(*refusal)),
+            })
         }
         Some(FoldOutcome::NotFormed(error)) => return Err(CompactionError::NotFormed(*error)),
         None => return Err(CompactionError::NoFold),
@@ -222,7 +272,7 @@ pub fn compact(read: &WireRead<'_>, profile: Option<u64>) -> Result<Vec<u8>, Com
             content_digest: Some(labelling.digest),
         })
         .map_err(CompactionError::Index)?;
-    store(&writer)
+    store(&writer).map(CompactionResult::Written)
 }
 
 /// The encoded entries of the `bindings` frames and of the `suppress` frames, each in ascending

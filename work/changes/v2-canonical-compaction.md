@@ -14,4 +14,4 @@ items: []
 
 ## Summary
 
-The compaction writer produces the canonical segment for the 21 writer-side cases. The writer does not yet produce the stop outcomes of P7 section 4.5, check held rows, bindings and entries, or refuse a total formed beyond its bound. The capability stays implementing until those are done.
+The compaction writer produces the canonical segment for the 21 writer-side cases, and returns the stop `labelling_refused` of P7 section 4.5 as an outcome. The writer does not yet produce the other stops of section 4.5, check held rows, bindings and entries, or refuse a total formed beyond its bound. The capability stays implementing until those are done.
