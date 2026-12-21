@@ -22,7 +22,7 @@ test-rust: census-receipt
     cd rust && cargo test --workspace --all-features --locked
 
 # Run the checks and behavioral tests for a merge, in order.
-merge-check: check contracts test test-wrappers test-wrappers-v2 sealed-ab-second-reader interop
+merge-check: check contracts test test-wrappers check-engine-matrix sealed-ab-second-reader interop
 
 # Exercise every C ABI wrapper with the same smoke cases as the Linux job.
 test-wrappers:
@@ -42,6 +42,16 @@ test-wrappers-v2:
 sealed-ab-second-reader:
     cd rust && cargo test --locked --test v2_sealed_ab -- --ignored write_sealed_ab_fixture
     cd python && uv run python scripts/check_sealed_ab.py "{{justfile_directory()}}/.stage/sealed-ab"
+
+# Regenerate docs/GTS-ENGINE-MATRIX.md from every observer the gate can run, and fail when it
+# differs from the committed table. It runs the wrapper comparison of test-wrappers-v2 over the
+# same jobs, so this recipe replaces test-wrappers-v2 in the merge gate.
+check-engine-matrix:
+    cd python && uv run python ../scripts/regenerate_engine_matrix.py --check "{{justfile_directory()}}/.stage/engine-matrix"
+
+# Write the regenerated table over the committed one.
+engine-matrix:
+    cd python && uv run python ../scripts/regenerate_engine_matrix.py "{{justfile_directory()}}/.stage/engine-matrix"
 
 # The same comparison over every job, the costly ones included; run by hand.
 test-wrappers-v2-all:

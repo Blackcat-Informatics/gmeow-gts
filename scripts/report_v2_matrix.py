@@ -182,8 +182,6 @@ def read_results(directory, languages, jobs, universe, fixtures, pin):
         if not observed:
             raise ValueError(f"{sub}: no observations")
         results[sub.name] = observed
-    if not results:
-        raise ValueError(f"{directory}: no language reports")
     return results, causes
 
 
@@ -191,8 +189,8 @@ def read_results(directory, languages, jobs, universe, fixtures, pin):
 ROW_LABELS = {"rust": "rust (core through the C ABI)"}
 
 
-def write_markdown(stream, languages, jobs, results, causes, revision, pin, selection):
-    """Write one row per engine and suite part. Measured state only; no acceptance claim."""
+def write_markdown(stream, languages, jobs, results, causes, revision, pin):
+    """Write one row per engine and suite part over every planned job. Measured state only."""
     parts = sorted({key.split("/")[0] for key in jobs})
     print(
         "<!-- SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. "
@@ -207,36 +205,33 @@ def write_markdown(stream, languages, jobs, results, causes, revision, pin, sele
     print("# GTS v2 engine matrix", file=stream)
     print(file=stream)
     print(
-        f"Measured state of each engine against the v2 suite parts, restricted to "
-        f"the {len(jobs)} records of a selection whose sorted job IDs have SHA-256 digest `{selection}`. "
-        "Unmatched records are the mismatched records plus the records with no "
-        "observation (not run). A cell reads `not measured` when no observations "
-        "were supplied for that engine. This table records measured state and does "
-        "not state that the suite is accepted. Worked fixtures appear only in the "
-        "CSV report. The `rust` row measures the core through the C ABI, not the Rust "
-        "crate's own public API, which has no whole-corpus run.",
+        f"Measured state of each engine against all {len(jobs)} jobs of the v2 suite plan, "
+        "one row per engine and suite part. The generator writes every row from the "
+        "observations of the engines; no row is written by hand. A job is matched when the "
+        "engine's observation equals the vector's expectation in every compared field. "
+        "Unmatched jobs are the mismatched jobs plus the jobs with no observation. A job "
+        "with no observation counts as unmatched with the cause `not run`: the engine has no "
+        "observer for it, or the observer cannot compute its fields. An engine with no "
+        "observations at all has every job `not run`. This table records measured state and "
+        "does not state that the suite is accepted. Worked fixtures appear only in the CSV "
+        "report. The `rust` row measures the core through the C ABI, not the Rust crate's own "
+        "public API, which has no whole-corpus run.",
         file=stream,
     )
     print(file=stream)
     print(f"Suite revision `{revision}`. Fixture pin `{pin}`.", file=stream)
     print(file=stream)
     print(
-        "| Engine | Suite | Selected | Matched | Unmatched | Unmatched by cause |",
+        "| Engine | Suite | Jobs | Matched | Unmatched | Unmatched by cause |",
         file=stream,
     )
     print("| --- | --- | ---: | ---: | ---: | --- |", file=stream)
     for name in languages:
         label = ROW_LABELS.get(name, name)
+        verdict = results.get(name, {})
         for part in parts:
             keys = [key for key in jobs if key.split("/")[0] == part]
             total = len(keys)
-            if name not in results:
-                print(
-                    f"| {label} | {part} | {total} | not measured | not measured | not measured |",
-                    file=stream,
-                )
-                continue
-            verdict = results[name]
             matched = sum(1 for key in keys if verdict.get(key) == "matched")
             mismatched = sum(1 for key in keys if verdict.get(key) == "mismatch")
             not_run = total - matched - mismatched
@@ -267,15 +262,12 @@ def report(directory, stream, selection=None, markdown=False):
     fixtures = fixture_cases()
     pin = fixture_pin()
     results, causes = read_results(directory, languages, jobs, universe, fixtures, pin)
-    selection_digest = hashlib.sha256(
-        "".join(f"{ident}\n" for ident in sorted(ids)).encode()
-    ).hexdigest()
     counts = Counter(key.split("/")[0] for key in jobs)
 
     if markdown:
-        write_markdown(
-            stream, languages, jobs, results, causes, revision, pin, selection_digest
-        )
+        if selection:
+            raise ValueError("the Markdown table covers the whole plan; drop --selection")
+        write_markdown(stream, languages, jobs, results, causes, revision, pin)
         return not any(
             value == "mismatch"
             for language in results.values()
@@ -329,7 +321,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--markdown",
         action="store_true",
-        help="write the per-engine, per-suite table in Markdown instead of CSV",
+        help="write the per-engine, per-suite table over every planned job in Markdown "
+        "instead of CSV",
     )
     args = parser.parse_args()
     try:
