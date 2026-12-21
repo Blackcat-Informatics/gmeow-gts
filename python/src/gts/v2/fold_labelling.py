@@ -20,6 +20,7 @@ from .dictionary import TermPool
 from .graph import GraphFrame
 from .labelling import LabellingInput, LabellingRefused, Line, RecordLine, _slots
 from .lines import LineResult
+from .marks import MarkLimits
 from .record_fold import RecordFold, RecordFrame, _leaves
 from .records import TripleLeaf
 from .rows import DecodedRows, remap_row
@@ -30,6 +31,7 @@ type RefusalReason = Literal[
     "refusal_weight",
     "refusal_term_node",
     "refusal_width",
+    "refusal_limit",
 ]
 
 
@@ -113,10 +115,15 @@ class FoldLabellingBudget:
         )
         self.used_weight = 0
         self._weight_refused = False
+        # The limits of the honoured `hostile` marks that judge the fold being labelled
+        # (P7 2.1), or `None`. They apply after the capacity.
+        self.judge: MarkLimits | None = None
 
     def check_size(self, folded_size: int) -> None:
         """Use the folded-frame counts before forming the union of resolved lines."""
-        if folded_size > self.labelled_lines:
+        if folded_size > self.labelled_lines or (
+            self.judge is not None and folded_size > self.judge.labelled_lines
+        ):
             raise FoldLabellingRefused("refusal_size")
 
     def label_fold(
@@ -151,6 +158,10 @@ class FoldLabellingBudget:
         if self.used_weight + weight > self.labelled_bytes_per_read:
             self._weight_refused = True
             raise FoldLabellingRefused("refusal_weight")
+        # A fold that the limits of a mark refuse is not admitted: its weight stays out
+        # of the total (P7 2.1).
+        if self.judge is not None and weight > self.judge.labelled_bytes_per_read:
+            raise FoldLabellingRefused("refusal_weight")
         self.used_weight += weight
 
         try:
@@ -168,8 +179,14 @@ class FoldLabellingBudget:
         meter = self.budget.labelling(stage)
         try:
             source = LabellingInput(lowered, _fold_lines(lines, record_lines(), terms))
-            result = label_budgeted(source, meter)
+            result = label_budgeted(
+                source,
+                meter,
+                UINT_MAX if self.judge is None else self.judge.labelling_units,
+            )
         except LabellingRefused as exc:
+            if exc.kind == "limit":
+                raise FoldLabellingRefused("refusal_limit") from exc
             if exc.kind == "width":
                 raise FoldLabellingRefused("refusal_width") from exc
             raise

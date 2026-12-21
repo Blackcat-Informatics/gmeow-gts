@@ -150,6 +150,17 @@ class RebuildBudget:
         self._enabled = enabled
         self._total = 0
         self._refusing = False
+        # The total of the limit of an honoured `hostile` mark over the declarations
+        # of the scope being read (P7 2.1), or `None`.
+        self.scope: RebuildBudget | None = None
+
+    def _charge_total(self, length: int) -> RefusedRebuild | None:
+        charge = self._total + length
+        if self._refusing or charge > self._limit:
+            self._refusing = True
+            return RefusedRebuild(min(charge, _MAX_UINT))
+        self._total = charge
+        return None
 
     @property
     def charged(self) -> int:
@@ -171,11 +182,12 @@ class RebuildBudget:
             raise ValueError("rebuild charge is outside uint64")
         if not self._enabled:
             return UncheckedRebuild()
-        charge = self._total + total_length
-        if self._refusing or charge > self._limit:
-            self._refusing = True
-            return RefusedRebuild(min(charge, _MAX_UINT))
-        self._total = charge
+        if (refused := self._charge_total(total_length)) is not None:
+            return refused
+        if self.scope is not None and (
+            refused := self.scope._charge_total(total_length)
+        ):
+            return refused
 
         hasher = blake3(derive_key_context=_UNIT_CONTEXT)
         parts = []

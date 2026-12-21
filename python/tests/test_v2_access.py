@@ -135,18 +135,16 @@ def test_profiles_must_ascend_without_repeat() -> None:
         ReadDeclaration(profiles=((8, 1),)),
         ReadDeclaration(profiles=((3, 0),)),
         ReadDeclaration(profiles=((3, 3),)),
-        ReadDeclaration(marks=(0,) * 8),
     ],
 )
 def test_a_declaration_the_engine_does_not_run_is_refused(
     declaration: ReadDeclaration,
 ) -> None:
-    # A record that claimed a profile check or an honoured mark would state work the
-    # read did not do.
+    # A record that claimed a profile check would state work the read did not do.
     _, raw = _case()
     with pytest.raises(UnsupportedReadCapability) as refused:
         read_result(raw, ContentCapacity(), declaration)
-    assert refused.value.capability == ("profiles" if declaration.profiles else "marks")
+    assert refused.value.capability == "profiles"
 
 
 # Each requirement of P7 2 with its minimum value, its field, and the accesses it binds.
