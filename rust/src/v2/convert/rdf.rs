@@ -141,19 +141,17 @@ fn blank_label(
         Some(other) => text(Some(other))?.as_bytes().to_vec(),
     };
     let int = |number: usize| Value::Int(i128::try_from(number).unwrap_or(i128::MAX));
-    let scope = match snapshot {
-        None => Value::Array(vec![Value::Int(1)]),
-        Some(ordinal) => Value::Array(vec![Value::Int(2), int(ordinal)]),
+    // The label of the node within its segment (P3 6.1 `E([ordinal, label])`): the bare text of a
+    // named blank node of the segment, `[ordinal, text]` in a snapshot, `[index]` for an anonymous
+    // blank node of the segment and `[ordinal, index]` in a snapshot. The four shapes differ, so no
+    // two nodes of one segment share a label.
+    let inner = match (snapshot, label.is_empty()) {
+        (None, false) => Value::Bytes(label),
+        (None, true) => Value::Array(vec![int(anonymous)]),
+        (Some(ordinal), false) => Value::Array(vec![int(ordinal), Value::Bytes(label)]),
+        (Some(ordinal), true) => Value::Array(vec![int(ordinal), int(anonymous)]),
     };
-    let name = if label.is_empty() {
-        Value::Array(vec![Value::Int(1), int(anonymous)])
-    } else {
-        Value::Array(vec![Value::Int(2), Value::Bytes(label)])
-    };
-    Ok(encode_value(
-        &Value::Array(vec![scope, name]),
-        FloatForm::Key,
-    ))
+    Ok(encode_value(&inner, FloatForm::Key))
 }
 
 fn integer_id(value: &Value) -> Result<i128, u8> {

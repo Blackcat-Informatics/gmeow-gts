@@ -275,7 +275,13 @@ impl Builder {
 
 /// A blank node of the conversion vocabulary: the scope `-1`, then the label (5.3).
 fn conversion_blank(pool: &mut LabelPool, label: &[u8]) -> TermId {
-    let mut source = CONVERSION_SCOPE.to_be_bytes().to_vec();
-    source.extend_from_slice(label);
+    // The vocabulary is no segment of the source, so its ordinal is the largest one: no segment
+    // ordinal reaches it, and `E([ordinal, label])` (P3 6.1) cannot equal a source identifier.
+    let mut source = vec![0x82];
+    source.extend(encode_value(
+        &Value::Int(i128::from(CONVERSION_SCOPE)),
+        FloatForm::Key,
+    ));
+    source.extend(encode_value(&Value::Bytes(label.to_vec()), FloatForm::Key));
     pool.blank(&source)
 }

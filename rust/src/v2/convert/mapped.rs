@@ -875,10 +875,7 @@ fn component_source(source: &TermPool, memo: &Memo, id: usize) -> Result<Vec<u8>
             .map(|(_, identifier)| identifier.clone())
             .ok_or(ConvertError::Invariant("a nested component has no node"))?,
         Term::Blank { segment, label } => {
-            let identifier = encode(Value::Array(vec![
-                int(i128::from(*segment)),
-                Value::Bytes(label.clone()),
-            ]));
+            let identifier = blank_source(*segment, label);
             let mut hasher = blake3::Hasher::new_derive_key(NESTED_CONTEXT);
             hasher.update(&identifier);
             encode(Value::Array(vec![
@@ -921,6 +918,17 @@ fn component_source(source: &TermPool, memo: &Memo, id: usize) -> Result<Vec<u8>
 /// # Errors
 ///
 /// Returns [`ConvertError::Invariant`] for a triple term, which is labelled from its components.
+/// The source identifier of a blank node of a segment, `E([segment, label])` (P3 6.1), where
+/// `label` is the encoded label of the node within the segment (`rdf.rs`, `blank_label`). The
+/// encoding of the pair is an array of two items, its head and the minimal encoding of the
+/// segment followed by the label item, which is the deterministic encoding of the pair.
+pub(crate) fn blank_source(segment: i64, label: &[u8]) -> Vec<u8> {
+    let mut out = encode_value(&Value::Int(i128::from(segment)), FloatForm::Key);
+    out.splice(0..0, [0x82]);
+    out.extend_from_slice(label);
+    out
+}
+
 fn leaf_term(pool: &mut LabelPool, term: &Term) -> Result<TermId, ConvertError> {
     Ok(match term {
         Term::Iri(value) => pool.iri(value.as_bytes()),
@@ -945,11 +953,7 @@ fn leaf_term(pool: &mut LabelPool, term: &Term) -> Result<TermId, ConvertError> 
                 *direction,
             )
         }
-        Term::Blank { segment, label } => {
-            let mut source = segment.to_be_bytes().to_vec();
-            source.extend_from_slice(label);
-            pool.blank(&source)
-        }
+        Term::Blank { segment, label } => pool.blank(&blank_source(*segment, label)),
         Term::Triple(..) => {
             return Err(ConvertError::Invariant(
                 "a triple term is labelled from its components, not as a leaf",

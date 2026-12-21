@@ -70,19 +70,6 @@ struct Tally {
     undecided: Vec<String>,
 }
 
-/// The conversions whose recording this engine does not reproduce. The check names the conversion
-/// only: a listed conversion must still fail, but the check does not compare how it fails, so that a
-/// repaired gap is removed from the list.
-const KNOWN_FAILING: &[&str] = &[
-    // The labelling credit that the reference gives to step 2 alone, which records the stop at the
-    // stage tag 8: the debit of this engine's run over the typed lines of `M(SF)` is 84079 units
-    // against a credit of 84015, and 16886 against 16874, so it stops at the stage tag 7. The debit
-    // depends on the length of the source identifier of each blank node (L1 8.6, the source-id
-    // rank), which P9 does not fix.
-    "convert__capacity:credit-step-2-total#0",
-    "convert__compaction-stop-labelling:credit-step-2-total#0",
-];
-
 /// The conversions that the converter does not decide, by `<vector>:<label>#<index>`, grouped by the
 /// wording of its not-decided outcome. The check fails on a conversion that is not listed, on a
 /// listed one whose wording differs and on a listed one that the converter now decides.
@@ -218,11 +205,12 @@ fn tally_group(prefix: &str) -> BTreeMap<String, Tally> {
     tallies
 }
 
-/// INVARIANT: every conversion that a vector records gets its recording, or is a listed gap: a stop
-/// with the reason and the offset that P9 sections 2.1 and 8 name (P9-34, P9-35, P9-36), a
-/// `read_stopped` with its stage tag (P9-61), or the canonical file and the proof (P9-10, P9-30).
+/// INVARIANT: every conversion that a vector records, other than one the converter does not decide,
+/// gets its recording: a stop with the reason and the offset that P9 sections 2.1 and 8 name (P9-34,
+/// P9-35, P9-36), a `read_stopped` with its stage tag (P9-61), or the canonical file and the proof
+/// (P9-10, P9-30).
 #[test]
-fn recorded_conversions_are_reproduced_or_are_named_gaps() {
+fn recorded_conversions_are_reproduced() {
     let mut report = String::new();
     let mut failing: Vec<String> = Vec::new();
     let mut undecided: Vec<String> = Vec::new();
@@ -248,15 +236,6 @@ fn recorded_conversions_are_reproduced_or_are_named_gaps() {
         )
         .expect("a String accepts text");
     }
-    let listed: Vec<&str> = KNOWN_FAILING.to_vec();
-    let unexpected: Vec<&String> = failing
-        .iter()
-        .filter(|failure| !listed.iter().any(|known| failure.starts_with(known)))
-        .collect();
-    let closed: Vec<&&str> = listed
-        .iter()
-        .filter(|known| !failing.iter().any(|failure| failure.starts_with(**known)))
-        .collect();
     let mut asserted: Vec<String> = NOT_DECIDED
         .iter()
         .flat_map(|(wording, keys)| keys.iter().map(move |key| format!("{key} => {wording}")))
@@ -272,10 +251,9 @@ fn recorded_conversions_are_reproduced_or_are_named_gaps() {
         .filter(|line| !undecided.contains(line))
         .collect();
     assert!(
-        unexpected.is_empty()
-            && closed.is_empty()
+        failing.is_empty()
             && unlisted.is_empty()
             && decided.is_empty(),
-        "{report}\nclosed gaps: {closed:?}\nnot decided and not asserted: {unlisted:?}\nasserted but decided or different: {decided:?}"
+        "{report}\nnot decided and not asserted: {unlisted:?}\nasserted but decided or different: {decided:?}"
     );
 }
