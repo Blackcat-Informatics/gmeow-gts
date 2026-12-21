@@ -194,10 +194,11 @@ fn label_own(
     work: &mut WorkBudget<'_>,
 ) -> Result<FoldOutcome, FoldFailure> {
     let segment = [(ordinal, &read.segments[ordinal])];
-    let projection = match fold_projection(segment, read.reader_registry) {
-        Ok(projection) => projection,
-        Err(error) => return Ok(FoldOutcome::NotFormed(error)),
-    };
+    let projection =
+        match fold_projection(segment, read.reader_registry, read.formed_bytes_per_read) {
+            Ok(projection) => projection,
+            Err(error) => return Ok(FoldOutcome::NotFormed(error)),
+        };
     budget.label(&projection, work, LabellingStage::OwnFold)
 }
 
@@ -213,10 +214,11 @@ fn label_file(
         .iter()
         .enumerate()
         .filter(|(_, segment)| segment.opener.state().1.is_some());
-    let projection = match fold_projection(readable, read.reader_registry) {
-        Ok(projection) => projection,
-        Err(error) => return Ok((FoldOutcome::NotFormed(error), RecordFindings::default())),
-    };
+    let projection =
+        match fold_projection(readable, read.reader_registry, read.formed_bytes_per_read) {
+            Ok(projection) => projection,
+            Err(error) => return Ok((FoldOutcome::NotFormed(error), RecordFindings::default())),
+        };
     let outcome = budget.label(&projection, work, LabellingStage::FileFold)?;
     Ok((outcome, projection.record_findings().clone()))
 }
@@ -229,6 +231,7 @@ fn label_file(
 pub(crate) fn fold_projection<'w>(
     segments: impl IntoIterator<Item = (usize, &'w WireSegment<'w>)>,
     reader_registry: u64,
+    formed_limit: u64,
 ) -> Result<RdfProjection, ProjectionError> {
     let segments: Vec<(usize, &'w WireSegment<'w>)> = segments.into_iter().collect();
     for &(segment, wire) in &segments {
@@ -253,7 +256,13 @@ pub(crate) fn fold_projection<'w>(
             }
         }
     }
-    project_segments(segments, DEFAULT_VALUE_TEXT_LIMIT, true, reader_registry)
+    project_segments(
+        segments,
+        DEFAULT_VALUE_TEXT_LIMIT,
+        true,
+        reader_registry,
+        formed_limit,
+    )
 }
 
 /// Label the input of one fold under `stage`. A width refusal of the input is the fold's refusal

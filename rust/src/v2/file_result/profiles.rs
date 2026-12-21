@@ -330,7 +330,7 @@ fn file_fold(read: &WireRead<'_>) -> Result<RdfProjection, ResultError> {
         .iter()
         .enumerate()
         .filter(|(_, segment)| segment.opener.state().1.is_some());
-    fold_projection(readable, read.reader_registry).map_err(|_error| {
+    fold_projection(readable, read.reader_registry, read.formed_bytes_per_read).map_err(|_error| {
         ResultError::Unsupported("a profile check over a fold that is not formed")
     })
 }

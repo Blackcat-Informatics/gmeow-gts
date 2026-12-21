@@ -2042,6 +2042,7 @@ fn encode(
             access,
             registry: read.reader_registry,
             labelling_units: capacity_record.read.labelling_units,
+            formed_bytes_per_read: capacity_record.formed_bytes_per_read,
             holds_reference_encoder: claim.holds_reference_encoder,
         },
         input: read.input,

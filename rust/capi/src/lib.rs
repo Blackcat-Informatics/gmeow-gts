@@ -30,7 +30,7 @@ use gmeow_gts::rdf_codecs::{
     to_turtle,
 };
 use gmeow_gts::reader::read;
-use gmeow_gts::v2::compaction::compact;
+use gmeow_gts::v2::compaction::{compact, CompactionResult};
 use gmeow_gts::v2::file_result::{
     encode_read_result_with_nested, Claim, ResultCapacity, ResultError,
 };
@@ -981,7 +981,8 @@ fn v2_nested_results(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
 
 /// Compacts the v2 file `data` to its canonical form (P7, "Compaction") under the declaration
 /// `declaration`, which is the declaration of `gts_v2_read_result` with an optional `profile`
-/// (a uint, or `null` for none). The read must be whole: a `forward` declaration is refused.
+/// (a uint, or `null` for none). The read must be whole: a `forward` declaration is refused. A
+/// fold for which P7 4.5 gives a stop writes no file and is an error that names the finding code.
 ///
 /// # Safety
 /// `data` must point to `len` readable bytes unless `len` is zero. `declaration` must be a
@@ -1039,7 +1040,12 @@ fn v2_compact(input: &[u8], text: &str) -> Result<Vec<u8>, ApiError> {
         }
         other => ApiError::invalid_argument(other.to_string()),
     })?;
-    compact(&read, profile).map_err(|err| ApiError::invalid_argument(err.to_string()))
+    match compact(&read, profile).map_err(|err| ApiError::invalid_argument(err.to_string()))? {
+        CompactionResult::Written(file) => Ok(file),
+        CompactionResult::Stopped { code, reason } => Err(ApiError::invalid_argument(format!(
+            "compaction stopped with finding {code} and reason {reason:?}"
+        ))),
+    }
 }
 
 /// The read declaration of `gts_v2_read_result`: the claim the reader states and the limits of
@@ -1108,6 +1114,8 @@ impl ReadDeclaration {
                 labelling_units: declared_u64(capacity, "labelling_units")?,
                 labelled_lines: declared_u64(capacity, "labelled_lines")?,
                 labelled_bytes_per_read: declared_u64(capacity, "labelled_bytes_per_read")?,
+                formed_bytes_per_read: declared_u64(value, "formed_bytes_per_read")?,
+                rebuilt_bytes_per_read: declared_u64(value, "rebuilt_bytes_per_read")?,
             },
             cryptographic_units: declared_u64(value, "cryptographic_units")?,
             rebuilt_bytes_per_read: declared_u64(value, "rebuilt_bytes_per_read")?,

@@ -103,6 +103,12 @@ pub struct RdfProjection {
     bindings: Vec<Binding>,
     blobs: BTreeMap<BlobName, DeclaredBlob>,
     records: records::RecordFolds,
+    /// Whether a row of the fold names a term that is not readable, so that the row is held (P3
+    /// "Held").
+    held_rows: bool,
+    /// Whether a terms frame was left unfolded because its formed length passed the total of the
+    /// read (P2 `total_formed`).
+    formed_refused: bool,
 }
 
 /// The name of a blob, the `qualified_name` `[algorithm, digest]` of P4 1.
@@ -291,6 +297,17 @@ impl RdfProjection {
     /// and 9.3): its payload and its terms.
     pub(crate) fn record_lines(&self) -> &[(Vec<u8>, Vec<usize>)] {
         &self.records.lines
+    }
+
+    /// Whether a row of this fold names a term that is not readable, so the row is held (P3 "Held").
+    pub(crate) fn holds_rows(&self) -> bool {
+        self.held_rows
+    }
+
+    /// Whether a terms frame of this fold passed the total formed length of the read, so that its
+    /// terms are unreadable.
+    pub(crate) fn refused_for_formed_length(&self) -> bool {
+        self.formed_refused
     }
 
     /// The findings of this fold about the entries of its record frames (P3-40, P3-41, P3-47 and
@@ -578,12 +595,22 @@ struct Projector {
     projection: RdfProjection,
     interned: HashMap<Term, usize>,
     formed_bytes: u64,
+    /// The largest total formed length of the terms of the read (P2 `total_formed`).
+    formed_limit: u64,
     /// Whether a term, a row or a frame that the rules of P3 leave out is left out of the fold
     /// (P3 2.8, 4.2) instead of refusing the projection.
     lenient: bool,
 }
 
 impl Projector {
+    fn new(lenient: bool, formed_limit: u64) -> Self {
+        Self {
+            formed_limit,
+            lenient,
+            ..Self::default()
+        }
+    }
+
     fn intern(&mut self, term: Term) -> usize {
         *self.interned.entry(term.clone()).or_insert_with(|| {
             let id = self.projection.terms.len();
@@ -742,6 +769,7 @@ impl WireRead<'_> {
             value_text_bytes,
             false,
             self.reader_registry,
+            self.formed_bytes_per_read,
         )
     }
 }
@@ -934,11 +962,9 @@ pub(crate) fn project_segments<'w>(
     value_text_bytes: u64,
     lenient: bool,
     reader_registry: u64,
+    formed_limit: u64,
 ) -> Result<RdfProjection, ProjectionError> {
-    let mut projector = Projector {
-        lenient,
-        ..Projector::default()
-    };
+    let mut projector = Projector::new(lenient, formed_limit);
     let mut rebuild = rebuild::Rebuild::new(value_text_bytes);
     for (segment, wire) in segments {
         let algorithm = check_segment_shape(segment, wire, lenient)?;

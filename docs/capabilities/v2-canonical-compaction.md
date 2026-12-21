@@ -24,6 +24,13 @@ bindings:
     - gmeow_gts::test_crate::v2_compaction_vectors::literal_and_value_thresholds
     - gmeow_gts::test_crate::v2_compaction_vectors::storage_form_follows_values
     - gmeow_gts::test_crate::v2_compaction_vectors::hidden_content_is_kept
+    - gmeow_gts::test_crate::v2_compaction_vectors::labelling_refused_by_its_width_stops
+    - gmeow_gts::test_crate::v2_compaction_vectors::held_row_stops_as_opaque_term
+    - gmeow_gts::test_crate::v2_compaction_vectors::blob_without_its_units_stops
+    - gmeow_gts::test_crate::v2_compaction_vectors::recipe_with_another_digest_stops_as_damaged
+    - gmeow_gts::test_crate::v2_compaction_vectors::entry_with_another_length_stops_as_damaged
+    - gmeow_gts::test_crate::v2_compaction_vectors::terms_frame_over_the_formed_total_stops
+    - gmeow_gts::test_crate::v2_compaction_vectors::declaration_over_the_rebuilt_total_stops
   examples: []
 depends: []
 ---
@@ -36,7 +43,7 @@ A canonical file has one fixed layout for a given fold, so two writers that comp
 
 ## Contract
 
-`gmeow_gts::v2::compaction::compact` takes a whole read produced by `read_wire_with_inputs` and an optional profile, and returns the canonical segment bytes. It returns a typed `CompactionError` when the read cannot be compacted. The function reads no file and writes none.
+`gmeow_gts::v2::compaction::compact` takes a whole read produced by `read_wire_with_inputs` and an optional profile. It returns a `CompactionResult`: `Written` with the canonical segment bytes, or `Stopped` with the finding code and reason of a stop that writes no file (P7 4.5). It returns a typed `CompactionError` only when the construction cannot be completed. `CompactionResult::encode` gives the `compaction_result` of P7 4.5. The function reads no file and writes none.
 
 `gts_v2_compact` exposes the writer through the C ABI. Its declaration is the read declaration of `gts_v2_read_result`, with its key inputs, and an optional `profile` (a uint, or `null` for none). It reads the input with that declaration and returns the canonical file in a buffer. A read that stops before its end is refused with the code `read-stopped`; a declaration or read that cannot be compacted is refused with `invalid-argument`.
 
@@ -46,7 +53,7 @@ Read the input with whole access, then compact the read:
 
 ```rust
 let read = read_wire_with_inputs(input, capacity, &keys, cryptographic_units, None)?;
-let canonical = compact(&read, None)?;
+let outcome = compact(&read, None)?;
 ```
 
 ## Examples
@@ -56,9 +63,8 @@ The shared writer vectors in `vectors/v2/P4` and `vectors/v2/P7` name the expect
 ## Constraints
 
 - The read must be whole. A forward read is refused.
-- The stop outcomes of P7 section 4.5 are not produced as `[2, code, reason]` outcomes. A failed compaction returns a `CompactionError` variant instead.
-- Held rows, bindings and entries (`opaque_term`) are not checked by the writer.
-- The total-formed refusal is not implemented.
+- The stops `exceeds_capacity`, `labelling_refused`, `missing_dependency` (blob chunk), `damaged_frame` (blob length or digest) and `opaque_term` for a held row or record of the fold (P3 "Held") are produced as `Stopped`. A terms frame over the declared `formed_bytes_per_read` stops with the reason `total_formed`, judged before a held row. A blob whose only `recipe` declarations the declared `rebuilt_bytes_per_read` refused stops with the reason `total_rebuilt`; a unit or verified recipe that rebuilds the blob writes the file. The read carries both limits as fields of `ReadCapacity`.
+- A fold that meets a condition the writer does not decide returns a `CompactionError` variant instead of a stop.
 
 ## Explanation
 

@@ -41,6 +41,13 @@ pub struct ReadCapacity {
     pub decoded_bytes_per_frame: u64,
     /// The largest total decoded payload accepted for one read, in bytes.
     pub decoded_bytes_per_read: u64,
+    /// The largest total formed length of the terms of one read, in bytes (P3 "Front coding"). A
+    /// `terms` frame that takes the total above it is refused (P2 `total_formed`).
+    pub formed_bytes_per_read: u64,
+    /// The largest total length of the `recipe` and `value` declarations that one read rebuilds,
+    /// in bytes (P4 6.3). A declaration that takes the total above it is refused (P2
+    /// `total_rebuilt`).
+    pub rebuilt_bytes_per_read: u64,
     /// The largest number of items accepted for one read.
     pub items_per_read: u64,
     /// The registry version that the reader declares. From version 3 the reader bounds nesting
@@ -63,6 +70,8 @@ pub struct ReadCapacity {
 impl Default for ReadCapacity {
     fn default() -> Self {
         Self {
+            formed_bytes_per_read: super::FORMED_BYTES_PER_READ,
+            rebuilt_bytes_per_read: 1 << 37,
             stored_bytes_per_frame: 1 << 26,
             decoded_bytes_per_frame: 1 << 26,
             decoded_bytes_per_read: 1 << 36,

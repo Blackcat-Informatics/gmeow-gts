@@ -181,6 +181,8 @@ impl Allowance {
                 decoded_bytes_per_read: self.decoded_bytes,
                 labelled_bytes_per_read: self.labelled_bytes,
                 labelling_units: self.labelling_units,
+                formed_bytes_per_read: self.formed_bytes,
+                rebuilt_bytes_per_read: self.rebuilt_bytes,
                 ..outer.read
             },
             cryptographic_units: self.cryptographic_units,

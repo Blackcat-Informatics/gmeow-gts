@@ -10,7 +10,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     error::Error,
     fmt,
     num::TryFromIntError,
@@ -20,7 +20,7 @@ use ciborium::value::{Integer, Value};
 
 use crate::v2::{
     attachments::{
-        decode_attachment, decode_pack, unit_digest, Reference, BLOB, CHUNK, PACK, RECIPE,
+        decode_attachment, decode_pack, unit_digest, Reference, BLOB, CHUNK, PACK, RECIPE, VALUE,
     },
     fold::blank_source,
     labelling::CanonicalNode,
@@ -50,6 +50,11 @@ const LITERAL_REF_BYTES: usize = 1 << 20;
 /// is a `literal_value_ref` term.
 const VALUE_REF_BYTES: usize = 1 << 19;
 
+/// The reason `blob_length` of `damaged_frame` (P2, code 14).
+const BLOB_LENGTH: u64 = 14;
+/// The reason `blob_digest` of `damaged_frame` (P2, code 15).
+const BLOB_DIGEST: u64 = 15;
+
 /// A failure of the canonical construction.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::v2) enum FormError {
@@ -57,8 +62,14 @@ pub(in crate::v2) enum FormError {
     Unsupported(&'static str),
     /// A count does not fit in 64 bits.
     OutOfRange(TryFromIntError),
-    /// A present blob that no declaration of the fold rebuilds from its units.
-    UnrebuiltBlob,
+    /// A present blob that no declaration of the fold has every unit of (P7 4.5, `missing_dependency`).
+    MissingDependency,
+    /// A present blob that every declaration of the fold with all its units fails to rebuild, for the
+    /// reason given (P7 4.5, `damaged_frame`: `blob_length` or `blob_digest`).
+    Damaged(u64),
+    /// The only declarations of a present blob that carry its units were refused by the total
+    /// rebuilt length of the read (P4 6.3, P2 `exceeds_capacity` with `total_rebuilt`).
+    ExceedsRebuilt,
     /// The writer refused a value or blob region.
     Attachments(AttachmentWriteError),
 }
@@ -68,8 +79,16 @@ impl fmt::Display for FormError {
         match self {
             Self::Unsupported(message) => formatter.write_str(message),
             Self::OutOfRange(error) => error.fmt(formatter),
-            Self::UnrebuiltBlob => {
-                formatter.write_str("a present blob whose bytes the fold does not rebuild")
+            Self::MissingDependency => {
+                formatter.write_str("a present blob that no declaration has every unit of")
+            }
+            Self::ExceedsRebuilt => formatter
+                .write_str("a present blob whose declarations the total rebuilt length refused"),
+            Self::Damaged(reason) => {
+                write!(
+                    formatter,
+                    "a present blob that no declaration rebuilds (reason {reason})"
+                )
             }
             Self::Attachments(error) => error.fmt(formatter),
         }
@@ -98,15 +117,18 @@ pub(in crate::v2) enum BlankNames<'n> {
 ///
 /// # Errors
 ///
-/// [`FormError::UnrebuiltBlob`] when a present blob has no declaration in `frames` that rebuilds
-/// its name and length, and [`FormError::Attachments`] when the writer refuses a region.
+/// [`FormError::ExceedsRebuilt`] when a present blob has a declaration that the total rebuilt
+/// length `rebuilt_limit` refused and none that rebuilds it, [`FormError::MissingDependency`] or
+/// [`FormError::Damaged`] when a present blob has no declaration in `frames` that rebuilds its
+/// name and length, and [`FormError::Attachments`] when the writer refuses a region.
 pub(in crate::v2) fn write_regions<'f, 'w: 'f, 'v>(
     writer: &mut SegmentWriter,
     projection: &RdfProjection,
     frames: impl IntoIterator<Item = &'f WireFrame<'w>>,
     values: impl IntoIterator<Item = &'v [u8]>,
+    rebuilt_limit: u64,
 ) -> Result<(), FormError> {
-    let blobs = OwnBlobs::read(frames)?;
+    let blobs = OwnBlobs::read(frames, rebuilt_limit)?;
     let media: Vec<Vec<String>> = projection
         .blobs()
         .values()
@@ -137,7 +159,7 @@ pub(in crate::v2) fn write_regions<'f, 'w: 'f, 'v>(
             Some(
                 blobs
                     .bytes(digest, blob.length)
-                    .ok_or(FormError::UnrebuiltBlob)?,
+                    .ok_or_else(|| blobs.unrebuilt(digest, blob.length))?,
             )
         } else {
             None
@@ -161,16 +183,24 @@ pub(in crate::v2) fn write_regions<'f, 'w: 'f, 'v>(
 struct OwnBlobs<'a> {
     units: HashMap<[u8; 32], &'a [u8]>,
     recipes: HashMap<[u8; 32], Vec<Vec<Reference>>>,
+    /// The digests that a `recipe` declaration names and the total rebuilt length refused.
+    refused: HashSet<[u8; 32]>,
 }
 
 impl<'a> OwnBlobs<'a> {
     fn read<'w: 'a>(
         frames: impl IntoIterator<Item = &'a WireFrame<'w>>,
+        rebuilt_limit: u64,
     ) -> Result<Self, FormError> {
         let mut own = Self {
             units: HashMap::new(),
             recipes: HashMap::new(),
+            refused: HashSet::new(),
         };
+        // Each `recipe` and `value` declaration is charged, in the order of the file, to the total
+        // rebuilt length of the read; once one is refused every later one is (P4 6.3).
+        let mut charged = 0_u64;
+        let mut over = false;
         let refused = |_error| FormError::Unsupported("a declaration that does not decode");
         for frame in frames {
             let (Ok(envelope), PayloadState::Verified(bytes)) =
@@ -179,7 +209,7 @@ impl<'a> OwnBlobs<'a> {
                 continue;
             };
             let members = match envelope.frame_type {
-                CHUNK | BLOB | RECIPE => {
+                CHUNK | BLOB | RECIPE | VALUE => {
                     vec![
                         decode_attachment(envelope.frame_type, envelope.content, bytes)
                             .map_err(refused)?,
@@ -193,7 +223,19 @@ impl<'a> OwnBlobs<'a> {
                     CHUNK | BLOB if unit_digest(member.bytes) == member.reference.digest => {
                         own.units.insert(member.reference.digest, member.bytes);
                     }
-                    RECIPE => {
+                    RECIPE | VALUE => {
+                        let total = charged.checked_add(member.reference.length);
+                        if over || total.is_none_or(|total| total > rebuilt_limit) {
+                            over = true;
+                            if member.kind == RECIPE {
+                                own.refused.insert(member.reference.digest);
+                            }
+                            continue;
+                        }
+                        charged = total.unwrap_or(u64::MAX);
+                        if member.kind == VALUE {
+                            continue;
+                        }
                         own.recipes
                             .entry(member.reference.digest)
                             .or_default()
@@ -204,6 +246,45 @@ impl<'a> OwnBlobs<'a> {
             }
         }
         Ok(own)
+    }
+
+    /// The error of the blob `digest` of `length` bytes that no declaration rebuilds (P7 4.5, case
+    /// 4). It is a missing dependency when no declaration has every unit of it. Otherwise it is
+    /// `blob_length` when a declaration with all its units rebuilds to another length (an entry
+    /// whose length differs from its unit, or units that join to another length), and `blob_digest`
+    /// when every such declaration has the right length and the wrong digest.
+    fn unrebuilt(&self, digest: &[u8; 32], length: u64) -> FormError {
+        let mut complete = false;
+        let mut another_length = false;
+        if let Some(unit) = self.units.get(digest) {
+            complete = true;
+            another_length |= unit.len() as u64 != length;
+        }
+        for entries in self.recipes.get(digest).into_iter().flatten() {
+            let Some(units) = entries
+                .iter()
+                .map(|entry| self.units.get(&entry.digest).copied())
+                .collect::<Option<Vec<&[u8]>>>()
+            else {
+                continue;
+            };
+            complete = true;
+            let joined: u64 = units.iter().map(|unit| unit.len() as u64).sum();
+            another_length |= joined != length
+                || entries
+                    .iter()
+                    .zip(&units)
+                    .any(|(entry, unit)| entry.length != unit.len() as u64);
+        }
+        if self.refused.contains(digest) {
+            FormError::ExceedsRebuilt
+        } else if !complete {
+            FormError::MissingDependency
+        } else if another_length {
+            FormError::Damaged(BLOB_LENGTH)
+        } else {
+            FormError::Damaged(BLOB_DIGEST)
+        }
     }
 
     /// The bytes of the blob `digest` of `length` bytes: its one unit, or the units of the first

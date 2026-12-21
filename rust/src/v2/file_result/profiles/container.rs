@@ -903,6 +903,7 @@ impl State {
         let projection = fold_projection(
             run.iter().map(|(ordinal, segment)| (*ordinal, segment)),
             read.reader_registry,
+            read.formed_bytes_per_read,
         )
         .map_err(|_error| {
             ResultError::Unsupported("a profile check over a graph state whose fold is not formed")

@@ -21,7 +21,6 @@ use crate::v2::{
         ForbiddenCombination, InconsistentCounts, NotDeterministic, OutOfRange, UnregisteredValue,
         WrongLength, WrongType,
     },
-    FORMED_BYTES_PER_READ,
 };
 
 fn read_list<'a, T>(
@@ -666,13 +665,14 @@ impl Projector {
             .try_fold(self.formed_bytes, |total, &prefix| {
                 total
                     .checked_add(prefix)
-                    .filter(|&next| next <= FORMED_BYTES_PER_READ)
+                    .filter(|&next| next <= self.formed_limit)
             });
         let Some(formed) = formed else {
             if !self.lenient {
                 return Err(FrameIssue::FormedCapacity);
             }
             // A frame above the total is not folded, and its ids are unreadable terms (P3 2.3).
+            self.projection.formed_refused = true;
             for (kind, count) in runs {
                 for _ in 0..count {
                     dictionary.push_unreadable(kind);

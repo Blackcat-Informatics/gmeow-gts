@@ -22,7 +22,7 @@ test-rust: census-receipt
     cd rust && cargo test --workspace --all-features --locked
 
 # Run the checks and behavioral tests for a merge, in order.
-merge-check: check contracts test test-wrappers test-wrappers-v2 interop
+merge-check: check contracts test test-wrappers test-wrappers-v2 sealed-ab-second-reader interop
 
 # Exercise every C ABI wrapper with the same smoke cases as the Linux job.
 test-wrappers:
@@ -36,6 +36,12 @@ test-wrappers:
 # Run the shared v2 vectors through every C ABI wrapper and compare each job with the Rust C ABI.
 test-wrappers-v2:
     cd python && uv run python ../scripts/check_wrapper_v2.py "{{justfile_directory()}}/.stage/wrappers-v2"
+
+# Write the sealed A/B fixture with the Rust reader, then read it with the Python engine and
+# compare each sealed frame's outcome with the Rust reader's.
+sealed-ab-second-reader:
+    cd rust && cargo test --locked --test v2_sealed_ab -- --ignored write_sealed_ab_fixture
+    cd python && uv run python scripts/check_sealed_ab.py "{{justfile_directory()}}/.stage/sealed-ab"
 
 # The same comparison over every job, the costly ones included; run by hand.
 test-wrappers-v2-all:
