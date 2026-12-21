@@ -253,6 +253,14 @@ export interface ContentContext {
     readonly forward: boolean;
     /** The reason that the content of each frame of the blob part is malformed, by position (P4 3). */
     readonly blobErrors: ReadonlyMap<number, string>;
+    /** The first violation of the admitted frames of registry version 3 that fold no content, by position (P7 R11). */
+    readonly admitted: ReadonlyMap<number, Reason>;
+    /** The findings of the admission and comparison of the string indexes, by position (P5 4.6). */
+    readonly stringIndexFindings: readonly {
+        readonly position: number;
+        readonly code: FindingCode;
+        readonly reason: Reason;
+    }[];
     /** The values that stand before the frame at a position of this segment (P3 2.6). */
     readonly valueAt?: (position: number) => ValueLookup;
     /** The registry version that the reader implements. */
@@ -602,7 +610,9 @@ function readBlock(cursor: RdfCursor): Block {
             return { kind, values: cursor.list(() => readTypedValue(cursor)) };
         }
         default:
-            throw new V2InvariantError(`a block tag ${kind} is not a term kind`);
+            throw new V2InvariantError(
+                `a block tag ${kind} is not a term kind`,
+            );
     }
 }
 
@@ -2644,6 +2654,32 @@ function judgeFrames(
                 reason: blobError as Reason,
             });
             applies.set(frame.position, new Set(["malformed"]));
+            continue;
+        }
+        const admitted = context.admitted.get(frame.position);
+        if (admitted !== undefined) {
+            findings.push({
+                position: frame.position,
+                code: "malformed_value",
+                reason: admitted,
+            });
+            applies.set(frame.position, new Set(["malformed"]));
+            continue;
+        }
+        const indexFindings = context.stringIndexFindings.filter(
+            (finding) => finding.position === frame.position,
+        );
+        if (indexFindings.length > 0) {
+            for (const finding of indexFindings) {
+                findings.push({ ...finding, position: frame.position });
+            }
+            if (
+                indexFindings.some(
+                    (finding) => finding.code === "malformed_value",
+                )
+            ) {
+                applies.set(frame.position, new Set(["malformed"]));
+            }
             continue;
         }
         if (

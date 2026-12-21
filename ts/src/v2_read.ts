@@ -5,13 +5,13 @@
 //! admits the raw key lists, opening, the two whole-read folds and signature
 //! verification in that order. A typed stop replaces every partial outcome.
 
+import { admissionFailures } from "./v2_admission.js";
 import { V2InvariantError } from "./v2_invariant.js";
 import { Buffer } from "node:buffer";
 import { encodeCanonical } from "./browser_wire.js";
 import { contextHash } from "./v2_integrity.js";
 import { mustEncode } from "./wire.js";
 import {
-    FORMED_CONTENT_TYPES,
     NESTED_TERM_PAYLOAD,
     foldContent,
     unionFolds,
@@ -230,11 +230,6 @@ export type WholeOutcome =
           reason: SealingRefusalReason;
           index: number;
       };
-
-/** Whether a frame type is one whose content this producer forms (P7 3.3, `v2_content.ts`). */
-function isFormedContent(frameType: bigint | undefined): boolean {
-    return frameType !== undefined && FORMED_CONTENT_TYPES.includes(frameType);
-}
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
     return (
@@ -588,6 +583,17 @@ function rebuildsOf(
     return out;
 }
 
+/** The first violation of the admitted frames of a segment whose header is readable (P7 R11). */
+function admittedOf(
+    segment: WireSegment,
+    header: Header | undefined,
+    registry: bigint,
+): ReadonlyMap<number, Reason> {
+    return header === undefined
+        ? new Map()
+        : admissionFailures(segment, header.registryVersion, registry);
+}
+
 /** The number of declarations of a blob that the frames reserve in the labelled set (P3 6.5). */
 function declarationCount(
     contents: readonly (readonly [number, BlobContent])[],
@@ -635,17 +641,6 @@ function checkSegment(
                     "an unreadable or inconsistent closing index (P5 4.3)",
                 );
             }
-        } else if (
-            frame.frameType !== KEYS &&
-            frame.frameType !== SEALED &&
-            frame.frameType !== COMMIT &&
-            !isFormedContent(frame.frameType) &&
-            !isBlobFrame(frame.frameType) &&
-            !isUnknownType(frame.frameType, registry)
-        ) {
-            throw notImplemented(
-                `a frame of type ${frame.frameType} (P3 and P4 content, P8 sealed and keys frames)`,
-            );
         }
     }
 }
@@ -1501,6 +1496,8 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     ): ContentContext => ({
         doubtAt: firstDoubt(segment),
         blobErrors: blobFrames[ordinal].errors,
+        admitted: admittedOf(segment, headers[ordinal]?.header, registry),
+        stringIndexFindings: segment.stringIndexes.findings,
         lastCommit: lastValidOf(segment) ?? 0,
         forward,
         valueAt: (position) => (digest, length) =>

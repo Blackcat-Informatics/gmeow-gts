@@ -19,12 +19,15 @@ export const COMMIT = 14n;
 export const INDEX = 15n;
 export const STRUCTURAL_INDEX = 21n;
 /** The registry version 3 frame types that follow the structural index (P2 section 3). */
+export const SNAPSHOT = 19n;
+export const CERTIFICATION = 20n;
+export const SUMMARY = 22n;
 export const STATE_PAGE = 23n;
+export const EXECUTABLE = 24n;
 export const STRING_INDEX = 25n;
-const SUMMARY = 22n;
-const EXECUTABLE = 24n;
+export const SOURCE_INDEX = 26n;
 export function lastFrameType(version: bigint): bigint {
-    return version >= 3n ? 25n : version === 2n ? 18n : 16n;
+    return version >= 3n ? 26n : version === 2n ? 18n : 16n;
 }
 
 /** Whether a frame type may refer to an earlier payload of its segment (P1 section 3.1a). */
@@ -36,11 +39,14 @@ export function referenceEligible(frameType: bigint): boolean {
 function versionThree(frameType: bigint, version: bigint): boolean {
     return (
         version >= 3n &&
-        (frameType === STRUCTURAL_INDEX ||
+        (frameType === SNAPSHOT ||
+            frameType === CERTIFICATION ||
+            frameType === STRUCTURAL_INDEX ||
             frameType === SUMMARY ||
             frameType === STATE_PAGE ||
             frameType === EXECUTABLE ||
-            frameType === STRING_INDEX)
+            frameType === STRING_INDEX ||
+            frameType === SOURCE_INDEX)
     );
 }
 
@@ -163,6 +169,42 @@ export function frameContent(
         decoder.uint();
         return;
     }
+    if (version >= 3n) {
+        if (frameType === SNAPSHOT || frameType === CERTIFICATION) {
+            decoder.record(0);
+            return;
+        }
+        if (frameType === SUMMARY) {
+            decoder.record(2);
+            decoder.uint();
+            decoder.uint();
+            return;
+        }
+        if (frameType === STATE_PAGE) {
+            decoder.record(6);
+            decoder.uint();
+            decoder.byteString(32);
+            decoder.record(2);
+            decoder.record(2);
+            decoder.uint();
+            decoder.byteString(32);
+            decoder.uint();
+            decoder.uint();
+            decoder.uint();
+            decoder.uint();
+            return;
+        }
+        if (frameType === EXECUTABLE) {
+            decoder.record(1);
+            decoder.uint();
+            return;
+        }
+        if (frameType === SOURCE_INDEX) {
+            decoder.record(5);
+            for (let field = 0; field < 5; field++) decoder.uint();
+            return;
+        }
+    }
     let shape: string;
     if ((frameType >= 2n && frameType <= 4n) || frameType === 13n) shape = "uu";
     else if (frameType >= 5n && frameType <= 7n) shape = "u";
@@ -265,7 +307,7 @@ export interface Identity {
 /** The registry version that first registers a frame type above the parity frame (P2 section 3). */
 function typeSince(frameType: bigint): bigint {
     if (frameType === 17n || frameType === 18n) return 2n;
-    return frameType >= 19n && frameType <= 25n ? 3n : 0n;
+    return frameType >= 19n && frameType <= 26n ? 3n : 0n;
 }
 
 /**
@@ -313,10 +355,13 @@ export function frameIdentity(
         newer !== undefined &&
         registryVersion === 2n &&
         readerVersion >= 3n &&
-        (frameType === SUMMARY ||
+        (frameType === SNAPSHOT ||
+            frameType === CERTIFICATION ||
+            frameType === SUMMARY ||
             frameType === STATE_PAGE ||
             frameType === EXECUTABLE ||
-            frameType === STRING_INDEX)
+            frameType === STRING_INDEX ||
+            frameType === SOURCE_INDEX)
     ) {
         throw new HeaderError("forbidden_combination", start);
     }
@@ -411,9 +456,11 @@ export function decodeEnvelope(
         storage.kind !== "plain" &&
         (identity.frameType === PARITY ||
             (readerVersion >= 3n &&
-                (identity.frameType === STATE_PAGE ||
+                (identity.frameType === CERTIFICATION ||
+                    identity.frameType === STATE_PAGE ||
                     identity.frameType === EXECUTABLE ||
-                    identity.frameType === STRING_INDEX)))
+                    identity.frameType === STRING_INDEX ||
+                    identity.frameType === SOURCE_INDEX)))
     ) {
         throw error;
     }
@@ -428,7 +475,15 @@ export function decodeEnvelope(
         throw error;
     }
     const signatures = readSignatures(decoder, registryVersion > readerVersion);
-    if (identity.frameType === PARITY && signatures.length !== 0) throw error;
+    if (
+        (identity.frameType === PARITY ||
+            (readerVersion >= 3n &&
+                (identity.frameType === CERTIFICATION ||
+                    identity.frameType === STATE_PAGE))) &&
+        signatures.length !== 0
+    ) {
+        throw error;
+    }
     return {
         frame: {
             frameType: identity.frameType,

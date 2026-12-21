@@ -34,7 +34,19 @@ const INDEX = 15n;
 const PARITY = 16n;
 
 /** The frame types that carry no content (P7 section 1.3, FOLD): commit, indexes, parity, summaries and states. */
-const NOT_CONTENT = new Set([14n, 15n, 16n, 21n, 22n, 23n, 24n, 25n]);
+const NOT_CONTENT = new Set([
+    14n,
+    15n,
+    16n,
+    19n,
+    20n,
+    21n,
+    22n,
+    23n,
+    24n,
+    25n,
+    26n,
+]);
 
 /** The damage reasons of a payload that a `damaged_frame` finding states (P1 section 5). */
 const PAYLOAD_DAMAGE = new Set([
@@ -227,7 +239,9 @@ function frameWireFindings(
                 ? frame.envelope.frame.storage
                 : undefined;
         if (storage?.kind !== "compressed" && storage?.kind !== "unknown") {
-            throw new V2InvariantError("an unknown codec is named by the storage");
+            throw new V2InvariantError(
+                "an unknown codec is named by the storage",
+            );
         }
         out.push(
             found("unknown_enumeration_value", {
