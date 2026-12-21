@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::v2::labelling::Input;
 
-use super::mapped::{FrameFacts, SegmentFacts};
+use super::mapped::{FrameFacts, SegmentFacts, Source};
 
 use super::{
     blobs::ConversionBlobs,
@@ -16,7 +16,7 @@ use super::{
     mapped,
     rdf::{extensions, frame_values, RdfFrame, RdfSegment, Row, Term, TermPool},
     source::{boundaries, digest_text, ItemReader, SourceCapacity, SourceItem},
-    suppress::{entries as suppression_entries, hold_digests, judge_directive, Entry},
+    suppress::{directive, hold_digests, judge_directive, Directive, FrameRecord},
     ConvertError, Reason, Stop,
 };
 
@@ -210,8 +210,10 @@ struct SourceFold {
     rows: Vec<Row>,
     /// The header facts of every segment, in file order (P9 5.6).
     facts: Vec<SegmentFacts>,
-    /// The entries that the term, quad and reifier targets of the judged directives name (P9 5.8).
-    suppressions: Vec<Entry>,
+    /// The judged `suppress` frames in file order (P9 5.8).
+    directives: Vec<Directive>,
+    /// The frames that a `frame` target can name, with their rows and blobs (P9 5.8).
+    records: Vec<FrameRecord>,
     /// The content of each frame outside its image, by frame, in file order (P9 5.6a).
     frames: Vec<FrameFacts>,
     /// The invariant that a judged directive breaks when its entries are resolved, if one is.
@@ -365,10 +367,9 @@ impl SourceFold {
                 let judged =
                     judge_directive(&self.pool, &segment.rdf, &item.payload, &item.envelope);
                 if judged.is_ok() {
-                    if let Err(reason) =
-                        suppression_entries(&segment.rdf, &item.payload, &mut self.suppressions)
-                    {
-                        self.invariant = self.invariant.or(Some(reason));
+                    match directive(&segment.rdf, &item.payload, segment.ordinal, ordinal) {
+                        Ok(found) => self.directives.push(found),
+                        Err(reason) => self.invariant = self.invariant.or(Some(reason)),
                     }
                 }
                 judged
@@ -400,11 +401,36 @@ impl SourceFold {
             self.blobs
                 .hold_digest(Some(&Value::Bytes(identifier.clone())));
         }
+        self.record_frame(item, kind, &identifier, &rows);
         self.rows.extend_from_slice(&rows);
         if let Some(layout) = segment.layout.as_mut() {
             layout.observe(item, ordinal, identifier, &rows, &self.pool);
         }
         self.segment = Some(segment);
+    }
+
+    /// Keep what a `frame` target needs of a frame that has a stored identifier (P9 5.8).
+    fn record_frame(&mut self, item: &SourceItem, kind: &str, identifier: &Value, rows: &[Row]) {
+        let Value::Bytes(stored) = identifier else {
+            return;
+        };
+        let digests = match kind {
+            "blob" => ConversionBlobs::frame_digest(&item.envelope, &item.payload)
+                .into_iter()
+                .collect(),
+            "snapshot" => ConversionBlobs::snapshot_digests(&item.payload)
+                .into_iter()
+                .map(|digest| (digest, true))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if !rows.is_empty() || !digests.is_empty() {
+            self.records.push(FrameRecord {
+                stored: stored.clone(),
+                rows: rows.to_vec(),
+                digests,
+            });
+        }
     }
 
     fn metadata_into(&mut self, segment: &mut Segment, value: &Value, offset: usize) {
@@ -478,7 +504,8 @@ pub(crate) fn judge(
         pool: TermPool::default(),
         rows: Vec::new(),
         facts: Vec::new(),
-        suppressions: Vec::new(),
+        directives: Vec::new(),
+        records: Vec::new(),
         frames: Vec::new(),
         invariant: None,
         blobs: ConversionBlobs::default(),
@@ -522,17 +549,15 @@ pub(crate) fn judge(
     if let Some(reason) = fold.invariant {
         return Err(ConvertError::Invariant(reason));
     }
-    let blobs = fold.blobs.held_blobs();
-    let externals = fold.blobs.external_blobs();
-    let (labels, lines) = mapped::lines(
-        &fold.pool,
-        &fold.rows,
-        &fold.facts,
-        &blobs,
-        &fold.suppressions,
-        &externals,
-        &fold.frames,
-    )?;
+    let (labels, lines) = mapped::lines(&Source {
+        terms: &fold.pool,
+        rows: &fold.rows,
+        segments: &fold.facts,
+        blobs: &fold.blobs,
+        directives: &fold.directives,
+        frames: &fold.frames,
+        records: &fold.records,
+    })?;
     Input::new(labels, &lines).map_err(|_refusal| {
         ConvertError::Invariant("the mapped graph lines of the fold are not well formed")
     })?;

@@ -27,20 +27,28 @@ pub(crate) struct BlobError {
     pub(crate) rule: u8,
 }
 
-/// An external blob of the fold: a digest of which no frame holds bytes, with its merged `"mt"`,
-/// `"rep"` and the other keys of its `"pub"` (P9 5.7 item 4).
-pub(crate) struct ExternalBlob {
-    pub(crate) digest: Digest,
+/// The merged `"pub"` of one digest (P9 5.7): the last `"mt"` and `"rep"` that its declarations
+/// give in file order, and the last value of every key other than `"mt"`, `"rep"` and `"digest"`.
+#[derive(Default)]
+pub(crate) struct Merged {
     pub(crate) media_type: Option<String>,
     pub(crate) representation: Option<String>,
-    /// The other keys of the merged `"pub"`, by their deterministic key encoding.
-    pub(crate) pub_rest: BTreeMap<Vec<u8>, (Value, Value)>,
+    /// The other keys, by their deterministic key encoding.
+    pub(crate) rest: BTreeMap<Vec<u8>, (Value, Value)>,
 }
 
-/// A held blob of the fold: its bytes and its merged media type.
+/// An external blob of the fold: a digest of which no frame holds bytes, with its merged `"pub"`
+/// (P9 5.7 item 4).
+pub(crate) struct ExternalBlob {
+    pub(crate) digest: Digest,
+    pub(crate) merged: Merged,
+}
+
+/// A held blob of the fold: its plain digest, its bytes and its merged `"pub"` (P9 5.7 item 1).
 pub(crate) struct HeldBlob {
+    pub(crate) digest: Vec<u8>,
     pub(crate) bytes: Vec<u8>,
-    pub(crate) media_type: Option<String>,
+    pub(crate) merged: Merged,
 }
 
 struct Declaration {
@@ -55,6 +63,8 @@ struct Declaration {
 pub(crate) struct ConversionBlobs {
     declarations: Vec<Declaration>,
     held: HashMap<String, Vec<u8>>,
+    /// The bytes of each blob that some frame holds, by plain digest.
+    bodies: BTreeMap<Vec<u8>, Vec<u8>>,
     stop: Option<BlobError>,
 }
 
@@ -102,68 +112,18 @@ impl ConversionBlobs {
         }
     }
 
-    /// The held blobs of the file, one for each held digest, in byte order. Each carries the last
-    /// `"mt"` that its declarations give in file order (P4 5, P9 5.7 item 1).
-    pub(crate) fn held_blobs(&self) -> Vec<HeldBlob> {
-        let mut blobs: Vec<HeldBlob> = self
-            .held
-            .values()
-            .map(|bytes| {
-                let plain = Digest::Bytes(blake3::hash(bytes).as_bytes().to_vec());
-                let mut media_type = None;
-                for declaration in &self.declarations {
-                    if self.resolve(&declaration.digest) != plain {
-                        continue;
-                    }
-                    for (key, value) in &declaration.pub_entries {
-                        if let (true, Value::Text(text)) = (key.is_text_key("mt"), value) {
-                            media_type = Some(text.clone());
-                        }
-                    }
-                }
-                HeldBlob {
-                    bytes: bytes.clone(),
-                    media_type,
-                }
-            })
-            .collect();
-        blobs.sort_by(|left, right| left.bytes.cmp(&right.bytes));
-        blobs
-    }
-
-    /// Whether the digest of `digest` is held: its bytes are in the source (5.7).
-    fn is_held(&self, digest: &Digest) -> bool {
-        match digest {
-            Digest::Text(text) => self.held.contains_key(text),
-            Digest::Bytes(bytes) => self.held.contains_key(&digest_text(bytes)),
-        }
-    }
-
-    /// The external blobs of the file, one for each digest that no frame holds bytes of, in
-    /// declaration order of their first declaration (P9 5.7 item 4). The media type and the
-    /// representation are the last `"mt"` and `"rep"` of the declarations in file order, and the
-    /// rest is the last value of every other key.
-    pub(crate) fn external_blobs(&self) -> Vec<ExternalBlob> {
-        let mut groups: BTreeMap<Digest, ExternalBlob> = BTreeMap::new();
+    /// The merged `"pub"` of every digest that a declaration names, in one pass over the
+    /// declarations in file order (P9 5.7).
+    fn merged(&self) -> BTreeMap<Digest, Merged> {
+        let mut groups: BTreeMap<Digest, Merged> = BTreeMap::new();
         for declaration in &self.declarations {
-            let digest = self.resolve(&declaration.digest);
-            if self.is_held(&digest) {
-                continue;
-            }
-            let blob = groups
-                .entry(digest.clone())
-                .or_insert_with(|| ExternalBlob {
-                    digest,
-                    media_type: None,
-                    representation: None,
-                    pub_rest: BTreeMap::new(),
-                });
+            let merged = groups.entry(self.resolve(&declaration.digest)).or_default();
             for (key, value) in &declaration.pub_entries {
                 match (key.is_text_key("mt"), key.is_text_key("rep"), value) {
-                    (true, _, Value::Text(text)) => blob.media_type = Some(text.clone()),
-                    (_, true, Value::Text(text)) => blob.representation = Some(text.clone()),
-                    (false, false, _) => {
-                        blob.pub_rest.insert(
+                    (true, _, Value::Text(text)) => merged.media_type = Some(text.clone()),
+                    (_, true, Value::Text(text)) => merged.representation = Some(text.clone()),
+                    (false, false, _) if !key.is_text_key("digest") => {
+                        merged.rest.insert(
                             encode_value(key, FloatForm::Key),
                             (key.clone(), value.clone()),
                         );
@@ -172,7 +132,69 @@ impl ConversionBlobs {
                 }
             }
         }
-        groups.into_values().collect()
+        groups
+    }
+
+    /// The held blobs of the file, one for each plain digest of which some frame holds the bytes,
+    /// in digest order (P9 5.7 item 1).
+    pub(crate) fn held_blobs(&self) -> Vec<HeldBlob> {
+        let mut merged = self.merged();
+        self.bodies
+            .iter()
+            .map(|(digest, bytes)| HeldBlob {
+                digest: digest.clone(),
+                bytes: bytes.clone(),
+                merged: merged
+                    .remove(&Digest::Bytes(digest.clone()))
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// Whether some frame holds the bytes of `digest` (5.7).
+    fn is_held(&self, digest: &Digest) -> bool {
+        matches!(self.resolve(digest), Digest::Bytes(bytes) if self.bodies.contains_key(&bytes))
+    }
+
+    /// The external blobs of the file, one for each digest that no frame holds bytes of, in digest
+    /// order (P9 5.7 item 4).
+    pub(crate) fn external_blobs(&self) -> Vec<ExternalBlob> {
+        self.merged()
+            .into_iter()
+            .filter(|(digest, _)| !self.is_held(digest))
+            .map(|(digest, merged)| ExternalBlob { digest, merged })
+            .collect()
+    }
+
+    /// The digest that a `blob` frame declares and whether the frame holds its bytes: the plain
+    /// digest of its bytes, or the digest it writes (P9 5.7).
+    pub(crate) fn frame_digest(frame: &Value, payload: &Value) -> Option<(Digest, bool)> {
+        if let Value::Bytes(body) = payload {
+            return Some((Digest::Bytes(blake3::hash(body).as_bytes().to_vec()), true));
+        }
+        let fields = frame.fields();
+        let pub_fields = fields.get("pub").map_or_default(|value| value.fields());
+        match pub_fields.get("digest").copied() {
+            Some(Value::Text(text)) => Some((Digest::Text(text.clone()), false)),
+            Some(Value::Bytes(bytes)) if bytes.len() == 32 => {
+                Some((Digest::Bytes(bytes.clone()), false))
+            }
+            _ => None,
+        }
+    }
+
+    /// The plain digests of the inline blobs of a `snapshot` payload (P9 5.8, frame targets).
+    pub(crate) fn snapshot_digests(payload: &Value) -> Vec<Digest> {
+        let Some(Value::Map(entries)) = payload.fields().get("blobs").copied() else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .filter_map(|(_, body)| match body {
+                Value::Bytes(body) => Some(Digest::Bytes(blake3::hash(body).as_bytes().to_vec())),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Resolve a digest position against all digests held by the source.
@@ -226,6 +248,7 @@ impl ConversionBlobs {
             if metadata.contains_key("digest") && !matches_digest(stored, &plain) {
                 self.note(6, segment, position);
             }
+            self.bodies.insert(plain.clone(), body.to_vec());
             digest = Some(Digest::Bytes(plain));
         } else {
             match stored {
@@ -287,6 +310,7 @@ impl ConversionBlobs {
                 if !matches_digest(Some(key), &plain) {
                     self.note(6, segment, position);
                 }
+                self.bodies.insert(plain.clone(), body.clone());
                 self.add(Digest::Bytes(plain), Vec::new(), segment, position);
             } else {
                 self.note(14, segment, position);
