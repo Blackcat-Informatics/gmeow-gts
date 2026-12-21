@@ -6,12 +6,17 @@
 # Runs the shared v2 read vectors of a work list through the Ruby C ABI wrapper.
 #
 # usage: GTS_LIBGTS=path/to/libgts.so ruby -I ruby/lib ruby/scripts/observe_reads.rb WORK_TSV OBSERVATIONS_JSONL
+#        [COMPACT_TSV COMPACTIONS_JSONL]
 #
 # The work list is the one scripts/v2_read_work.py writes. Each line is read by gts_v2_read_result
 # under its declaration. A row whose sixth field is "profile" also carries "result": each failed
 # profile check of the read, with the sum of the counts of its profile_violation findings, in
 # ascending check order. The observations are JSON lines in the format scripts/count_ts_reads.py
-# compares. Run from the repository root.
+# compares.
+#
+# The optional compaction list is the compact.tsv of the same script. Each line is compacted by
+# gts_v2_compact under its declaration, and the observation carries the canonical file as "output"
+# (hex), or the C ABI error code as "error". Run from the repository root.
 
 require "gmeow/gts"
 require "json"
@@ -158,22 +163,37 @@ module ObserveReads
     row
   end
 
-  def main(arguments)
-    unless arguments.length == 2
-      warn "usage: observe_reads.rb WORK_TSV OBSERVATIONS_JSONL"
-      exit 2
-    end
-    work_path, out_path = arguments
-    gts = Gmeow::Gts.load
+  # Compacts one compaction-list row and returns its observation.
+  def compaction(gts, fields)
+    id, _revision, _digest, path, declaration = fields
+    { "id" => id, "output" => gts.v2_compact(File.binread(path), declaration).unpack1("H*") }
+  rescue Gmeow::Gts::Error => e
+    { "id" => id, "error" => e.code }
+  end
+
+  # Applies +observe+ to each row of the tab-separated list +work_path+, whose rows have +width+
+  # fields, and writes the observations to +out_path+ as JSON lines in list order.
+  def observe_list(work_path, out_path, width, &observe)
     rows = File.read(work_path, encoding: "UTF-8").each_line(chomp: true).with_index(1).filter_map do |line, number|
       next if line.empty?
 
       fields = line.split("\t", -1)
-      raise "work line #{number}: bad field count" unless fields.length == 6
+      raise "#{work_path} line #{number}: bad field count" unless fields.length == width
 
-      JSON.generate(observation(gts, fields))
+      JSON.generate(observe.call(fields))
     end
     File.binwrite(out_path, "#{rows.join("\n")}\n")
+  end
+
+  def main(arguments)
+    unless [2, 4].include?(arguments.length)
+      warn "usage: observe_reads.rb WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]"
+      exit 2
+    end
+    work_path, out_path, compact_path, compacted_path = arguments
+    gts = Gmeow::Gts.load
+    observe_list(compact_path, compacted_path, 5) { |fields| compaction(gts, fields) } if compact_path
+    observe_list(work_path, out_path, 6) { |fields| observation(gts, fields) }
   end
 end
 

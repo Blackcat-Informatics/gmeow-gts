@@ -48,6 +48,14 @@ v2_read_result <- function(data, declaration) {
   ))
 }
 
+v2_compact <- function(data, declaration) {
+  call_result(.Call(
+    c_gmeowgts_v2_compact,
+    checked_raw(data, "data"),
+    checked_string(declaration, "declaration")
+  ))
+}
+
 v2_read_nested_results <- function(data, declaration) {
   call_result(.Call(
     c_gmeowgts_v2_read_nested_results,

@@ -128,6 +128,22 @@ public enum GTS {
         }
     }
 
+    /// Returns the bytes of the canonical compaction of `data` under the JSON `declaration`.
+    ///
+    /// Throws `GtsError` when the declaration contains a NUL byte or the C ABI reports a failure.
+    public static func v2Compact(_ data: Data, declaration: String) throws -> Data {
+        guard !declaration.utf8.contains(0) else {
+            throw invalidArgument("gts_v2_compact", "declaration must not contain NUL bytes")
+        }
+        return try withUnsafeBytes(data) { pointer in
+            try declaration.withCString { declarationPointer in
+                try callData("gts_v2_compact") { out, error in
+                    gts_v2_compact(pointer, data.count, declarationPointer, out, error)
+                }
+            }
+        }
+    }
+
     /// Returns the CBOR nested results for `data` under the JSON `declaration`.
     ///
     /// Throws `GtsError` when the declaration contains a NUL byte or the C ABI reports a failure.

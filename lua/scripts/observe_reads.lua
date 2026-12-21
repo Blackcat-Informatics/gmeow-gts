@@ -3,13 +3,15 @@
 
 -- Runs the shared v2 read vectors of a work list through the Lua C ABI wrapper.
 --
--- usage: LUA_PATH="lua/?.lua;lua/?/init.lua;;" luajit lua/scripts/observe_reads.lua WORK_TSV OBSERVATIONS_JSONL
+-- usage: LUA_PATH="lua/?.lua;lua/?/init.lua;;" luajit lua/scripts/observe_reads.lua WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]
 --
 -- The work list is the one scripts/v2_read_work.py writes. Each line is read by gts_v2_read_result
 -- under its declaration. A row whose sixth field is "profile" also carries "result": each failed
 -- profile check of the read, with the sum of the counts of its profile_violation findings, in
 -- ascending check order. The observations are JSON lines in the format
--- scripts/count_ts_reads.py compares. Run from the repository root with GTS_LIBGTS set.
+-- scripts/count_ts_reads.py compares. With the two compaction arguments, each row of the compaction
+-- list (id, suite, output digest, input path, declaration) is compacted by gts_v2_compact and written
+-- as {"id", "output"} (hex) or {"id", "error"}. Run from the repository root with GTS_LIBGTS set.
 
 local gts_module = require("gmeow.gts")
 
@@ -269,29 +271,63 @@ local function observation(gts, fields)
   return "{" .. table.concat(parts, ",") .. "}"
 end
 
-local function main(arguments)
-  if #arguments ~= 2 then
-    io.stderr:write("usage: observe_reads.lua WORK_TSV OBSERVATIONS_JSONL\n")
-    os.exit(2)
+-- Compacts one compaction-list row and returns its observation as a JSON object.
+local function compaction(gts, fields)
+  local id, path, declaration = fields[1], fields[4], fields[5]
+  local data = read_file(path)
+  local ok, output = pcall(function()
+    return gts:v2_compact(data, declaration)
+  end)
+  if not ok then
+    if type(output) ~= "table" then
+      error(output, 0)
+    end
+    return '{"id":' .. json_string(id) .. ',"error":' .. json_string(output.code) .. "}"
   end
-  local work_path, out_path = arguments[1], arguments[2]
-  local text = read_file(work_path)
-  local gts = gts_module.load()
-  local lines = {}
+  return '{"id":' .. json_string(id) .. ',"output":' .. json_string(hex(output)) .. "}"
+end
+
+local function write_lines(path, lines)
+  local handle = assert(io.open(path, "wb"))
+  assert(handle:write(table.concat(lines, "\n") .. "\n"))
+  assert(handle:close())
+end
+
+-- The non-empty lines of the tab-separated list at `path`, split into `width` fields.
+local function list_rows(path, width)
+  local rows = {}
   local number = 0
-  for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+  for line in (read_file(path) .. "\n"):gmatch("([^\n]*)\n") do
     number = number + 1
     if line ~= "" then
       local fields = split_tabs(line)
-      if #fields ~= 6 then
-        error(string.format("work line %d: bad field count", number), 0)
+      if #fields ~= width then
+        error(string.format("%s line %d: bad field count", path, number), 0)
       end
-      lines[#lines + 1] = observation(gts, fields)
+      rows[#rows + 1] = fields
     end
   end
-  local handle = assert(io.open(out_path, "wb"))
-  assert(handle:write(table.concat(lines, "\n") .. "\n"))
-  assert(handle:close())
+  return rows
+end
+
+local function main(arguments)
+  if #arguments ~= 2 and #arguments ~= 4 then
+    io.stderr:write("usage: observe_reads.lua WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]\n")
+    os.exit(2)
+  end
+  local gts = gts_module.load()
+  local lines = {}
+  for _, fields in ipairs(list_rows(arguments[1], 6)) do
+    lines[#lines + 1] = observation(gts, fields)
+  end
+  write_lines(arguments[2], lines)
+  if #arguments == 4 then
+    local jobs = {}
+    for _, fields in ipairs(list_rows(arguments[3], 5)) do
+      jobs[#jobs + 1] = compaction(gts, fields)
+    end
+    write_lines(arguments[4], jobs)
+  end
 end
 
 main({ ... })

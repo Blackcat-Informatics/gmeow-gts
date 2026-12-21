@@ -147,34 +147,37 @@ python scripts/report_v2_matrix.py --markdown --selection SELECTION DIRECTORY > 
 The command exits 1 when an observation mismatches and still writes the table. An
 engine with no observation directory appears as `not measured`, not as a count.
 
-`just merge-check` runs each independent engine's own test suite except Smalltalk's,
-which is run by hand, and each wrapper's smoke test. It runs no observer, and a smoke
-pass establishes only the operations and inputs it exercises. The matrix selection is
-the read work list from `scripts/v2_read_work.py`: 2396 whole and forward reads whose
-only expected field is `read_result`, plus the profile-only reads that carry `result`.
-The suites outside it (P10, P11 and P12) are named in the matrix.
+`just merge-check` runs each independent engine's own test suite except Smalltalk's, and each
+wrapper's smoke test. It also runs `just test-wrappers-v2`, which runs the v2 read jobs that take
+10 ms or less and every compaction job through each of the eight C ABI wrappers. Each wrapper's
+observations must equal the Rust C ABI's observations for the same jobs, byte for byte, and each
+compaction must match its digest in `vectors/v2/SHA256SUMS`. `scripts/check_wrapper_v2.py` runs
+the comparison over the work list that `scripts/v2_read_work.py` writes. The number of read jobs
+that match the vectors' expectations is reported, not asserted, while the disagreements recorded
+on the conformance issue remain open. The jobs that take over 10 ms, and the one-million-row
+compaction, run by hand with `just test-wrappers-v2-all`.
 
-No observer runs in the gate. Twelve observers are left out because one run over the work list
-exceeds the ten-second limit on a gate step. The Go observer's run fits that limit and is not run by
-the gate, which has no observer step. The C++ observer was not timed and is not run by the gate.
-Measured wall time on the development host:
+The Smalltalk suite runs in the hosted CI job. Its canonical corpus alone takes minutes, so a
+change that touches `smalltalk/` or the vectors also runs it locally with the command above,
+before its merge.
 
-| Engine | Seconds | Also needs |
+Wrapper run times on the development host, against the gate's budget of 10 s per wrapper. The
+Rust reference takes 4 to 6 s on the same jobs. Each wrapper adds its own runtime and, where no
+toolchain is installed on the host, its container start.
+
+| Wrapper | Seconds | Notes |
 | --- | --- | --- |
-| Go | 8 | The Go toolchain. Its run fits the limit; the gate has no observer step. |
-| Lua | 32 | The built C ABI library. |
-| Julia | 35 | The built C ABI library and its container image. |
-| Python | 36 | The cache of v2 inputs. |
-| Rust | 43 | A cargo build of the C ABI crate example. |
-| PHP | 43 | The built C ABI library and its container image. |
-| .NET | 45 | The built C ABI library and its container image. |
-| R | 49 | The built C ABI library, its container image and an installed package. |
-| TypeScript | 59 | The zstd reference environment from `scripts/zstd-reference.sh`. |
-| Kotlin | 63 | Its container image. |
-| Swift | 66 | The built C ABI library and its container image. |
-| Ruby | 68 | The built C ABI library and its container image. |
-| Smalltalk | 100 | Its container image. |
-| C++ | not timed | A C++ build against the built C ABI library. |
+| C++ | 4.3 | Native observer built with `-O2`. |
+| Swift | 5.4 | Statically linked observer, no container. |
+| Julia | 5.9 | Threaded observer, run in its container. |
+| .NET | 5.9 | Run in its container. |
+| Ruby | 6.8 | Run in its container. |
+| PHP | 7.1 | Measured alone; 12.6 s in the combined run under host load. |
+| Lua | 5.2 | Local `luajit` when present. |
+| R | 9.4 | Run in its container. Closest to the budget. |
+
+These times were measured while the host was under load, and re-measurement on an idle host is
+required before a change to a wrapper's runtime is accepted.
 
 ## Before you open a pull request
 

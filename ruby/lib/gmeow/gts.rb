@@ -103,6 +103,9 @@ module Gmeow
           attach_function :gts_v2_read_nested_results,
                           [:pointer, :size_t, :pointer, :pointer, :pointer],
                           :int
+          attach_function :gts_v2_compact,
+                          [:pointer, :size_t, :pointer, :pointer, :pointer],
+                          :int
           attach_function :gts_verify_json, [:pointer, :size_t, :pointer, :pointer], :int
           attach_function :gts_to_nquads, [:pointer, :size_t, :pointer, :pointer], :int
           attach_function :gts_from_nquads, [:pointer, :size_t, :pointer, :pointer], :int
@@ -170,6 +173,18 @@ module Gmeow
         with_bytes(data, "data") do |pointer, length|
           call_buffer("gts_v2_read_nested_results") do |out, error|
             @native.gts_v2_read_nested_results(pointer, length, declaration_pointer, out, error)
+          end
+        end
+      end
+
+      # Returns the canonical file (P7, "Compaction") of the whole v2 file +data+ under the JSON
+      # read +declaration+.
+      def v2_compact(data, declaration)
+        declaration_pointer = native_string(declaration, "declaration")
+
+        with_bytes(data, "data") do |pointer, length|
+          call_buffer("gts_v2_compact") do |out, error|
+            @native.gts_v2_compact(pointer, length, declaration_pointer, out, error)
           end
         end
       end

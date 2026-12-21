@@ -52,6 +52,13 @@ gts_status gts_v2_read_nested_results(
   gts_buffer *out,
   gts_error **error
 );
+gts_status gts_v2_compact(
+  const char *data,
+  size_t len,
+  const char *declaration,
+  gts_buffer *out,
+  gts_error **error
+);
 gts_status gts_verify_json(const char *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_to_nquads(const char *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_from_nquads(const char *text, size_t len, gts_buffer *out, gts_error **error);
@@ -249,6 +256,15 @@ function Library:v2_read_nested_results(data, declaration)
   assert(not declaration:find("%z", 1, true), "declaration must not contain NUL bytes")
   return self:_call_buffer("gts_v2_read_nested_results", function(out, err)
     return self.C.gts_v2_read_nested_results(data, #data, declaration, out, err)
+  end)
+end
+
+function Library:v2_compact(data, declaration)
+  assert(type(data) == "string", "data must be a string")
+  assert(type(declaration) == "string", "declaration must be a string")
+  assert(not declaration:find("%z", 1, true), "declaration must not contain NUL bytes")
+  return self:_call_buffer("gts_v2_compact", function(out, err)
+    return self.C.gts_v2_compact(data, #data, declaration, out, err)
   end)
 end
 

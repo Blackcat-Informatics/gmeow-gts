@@ -5,12 +5,17 @@
 // Runs the shared v2 read vectors of a work list through the C ABI reader.
 //
 // usage: php -d ffi.enable=1 php/tools/observe_reads.php WORK_TSV OBSERVATIONS_JSONL
+//            [COMPACT_TSV COMPACTIONS_JSONL]
 //
 // The work list is the one scripts/v2_read_work.py writes. Each line is read by
 // gts_v2_read_result under its declaration. A row whose sixth field is `profile` also carries
 // `result`: each failed profile check of the read, with the sum of the counts of its
 // `profile_violation` findings, in ascending check order. The observations are written as JSON
 // lines in the format scripts/count_ts_reads.py compares.
+//
+// The optional compaction list is the compact.tsv of the same script. Each line is compacted by
+// gts_v2_compact under its declaration, and the observation carries the canonical file as
+// `output` (hex), or the error code as `error`.
 
 declare(strict_types=1);
 
@@ -306,18 +311,57 @@ function observation(
     return $row;
 }
 
+/** Reads a file whole, or fails naming it. */
+function readWhole(string $path, string $what): string
+{
+    $data = @file_get_contents($path);
+    if ($data === false) {
+        $reason = error_get_last()['message'] ?? 'unreadable';
+        throw new RuntimeException(sprintf('unable to read %s %s: %s', $what, $path, $reason));
+    }
+    return $data;
+}
+
+/** Compacts each line of the compaction list $work and writes one observation per line to $out. */
+function compactions(Gts $gts, string $work, string $out): void
+{
+    $lines = [];
+    foreach (explode("\n", readWhole($work, 'compaction list')) as $number => $line) {
+        if ($line === '') {
+            continue;
+        }
+        $fields = explode("\t", $line);
+        if (count($fields) !== 5) {
+            throw new RuntimeException(sprintf('compaction line %d: bad field count', $number + 1));
+        }
+        [$id, , , $path, $declaration] = $fields;
+        $row = ['id' => $id];
+        try {
+            $row['output'] = bin2hex($gts->v2Compact(readWhole($path, 'input'), $declaration));
+        } catch (GtsException $error) {
+            $row['error'] = $error->errorCode;
+        }
+        $lines[] = json_encode($row, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+    }
+    file_put_contents($out, implode("\n", $lines) . "\n");
+}
+
 function main(array $argv): int
 {
-    if (count($argv) !== 3) {
-        fwrite(STDERR, "usage: php -d ffi.enable=1 php/tools/observe_reads.php WORK_TSV OBSERVATIONS_JSONL\n");
+    if (count($argv) !== 3 && count($argv) !== 5) {
+        fwrite(
+            STDERR,
+            "usage: php -d ffi.enable=1 php/tools/observe_reads.php WORK_TSV OBSERVATIONS_JSONL"
+            . " [COMPACT_TSV COMPACTIONS_JSONL]\n",
+        );
         return 2;
     }
     [, $work, $out] = $argv;
-    $text = file_get_contents($work);
-    if ($text === false) {
-        throw new RuntimeException(sprintf('unable to read work list: %s', $work));
-    }
+    $text = readWhole($work, 'work list');
     $gts = Gts::load();
+    if (count($argv) === 5) {
+        compactions($gts, $argv[3], $argv[4]);
+    }
     $lines = [];
     foreach (explode("\n", $text) as $number => $line) {
         if ($line === '') {
