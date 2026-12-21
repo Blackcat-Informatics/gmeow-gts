@@ -289,6 +289,16 @@ fn storage_form_follows_values() {
 }
 
 #[test]
+fn recipe_with_another_digest_stops_as_damaged() {
+    check_stop("P7/canonical__compaction__damaged", "blob-digest");
+}
+
+#[test]
+fn entry_with_another_length_stops_as_damaged() {
+    check_stop("P7/canonical__compaction__damaged", "blob-length");
+}
+
+#[test]
 fn blob_without_its_units_stops() {
     check_stop("P4/canon-claim-refused", "");
 }

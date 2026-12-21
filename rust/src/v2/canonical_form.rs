@@ -50,6 +50,11 @@ const LITERAL_REF_BYTES: usize = 1 << 20;
 /// is a `literal_value_ref` term.
 const VALUE_REF_BYTES: usize = 1 << 19;
 
+/// The reason `blob_length` of `damaged_frame` (P2, code 14).
+const BLOB_LENGTH: u64 = 14;
+/// The reason `blob_digest` of `damaged_frame` (P2, code 15).
+const BLOB_DIGEST: u64 = 15;
+
 /// A failure of the canonical construction.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::v2) enum FormError {
@@ -57,10 +62,11 @@ pub(in crate::v2) enum FormError {
     Unsupported(&'static str),
     /// A count does not fit in 64 bits.
     OutOfRange(TryFromIntError),
-    /// A present blob that no declaration of the fold rebuilds from its units.
-    UnrebuiltBlob,
     /// A present blob that no declaration of the fold has every unit of (P7 4.5, `missing_dependency`).
     MissingDependency,
+    /// A present blob that every declaration of the fold with all its units fails to rebuild, for the
+    /// reason given (P7 4.5, `damaged_frame`: `blob_length` or `blob_digest`).
+    Damaged(u64),
     /// The writer refused a value or blob region.
     Attachments(AttachmentWriteError),
 }
@@ -70,11 +76,14 @@ impl fmt::Display for FormError {
         match self {
             Self::Unsupported(message) => formatter.write_str(message),
             Self::OutOfRange(error) => error.fmt(formatter),
-            Self::UnrebuiltBlob => {
-                formatter.write_str("a present blob whose bytes the fold does not rebuild")
-            }
             Self::MissingDependency => {
                 formatter.write_str("a present blob that no declaration has every unit of")
+            }
+            Self::Damaged(reason) => {
+                write!(
+                    formatter,
+                    "a present blob that no declaration rebuilds (reason {reason})"
+                )
             }
             Self::Attachments(error) => error.fmt(formatter),
         }
@@ -103,7 +112,7 @@ pub(in crate::v2) enum BlankNames<'n> {
 ///
 /// # Errors
 ///
-/// [`FormError::UnrebuiltBlob`] when a present blob has no declaration in `frames` that rebuilds
+/// [`FormError::MissingDependency`] or [`FormError::Damaged`] when a present blob has no declaration in `frames` that rebuilds
 /// its name and length, and [`FormError::Attachments`] when the writer refuses a region.
 pub(in crate::v2) fn write_regions<'f, 'w: 'f, 'v>(
     writer: &mut SegmentWriter,
@@ -142,7 +151,7 @@ pub(in crate::v2) fn write_regions<'f, 'w: 'f, 'v>(
             Some(
                 blobs
                     .bytes(digest, blob.length)
-                    .ok_or_else(|| blobs.unrebuilt(digest))?,
+                    .ok_or_else(|| blobs.unrebuilt(digest, blob.length))?,
             )
         } else {
             None
@@ -211,21 +220,40 @@ impl<'a> OwnBlobs<'a> {
         Ok(own)
     }
 
-    /// The error of the blob `digest` that no declaration rebuilds: a missing dependency when no
-    /// declaration has every unit of it, and an unrebuilt blob otherwise.
-    fn unrebuilt(&self, digest: &[u8; 32]) -> FormError {
-        let has_every_unit = self.units.contains_key(digest)
-            || self.recipes.get(digest).is_some_and(|declared| {
-                declared.iter().any(|entries| {
-                    entries
-                        .iter()
-                        .all(|entry| self.units.contains_key(&entry.digest))
-                })
-            });
-        if has_every_unit {
-            FormError::UnrebuiltBlob
-        } else {
+    /// The error of the blob `digest` of `length` bytes that no declaration rebuilds (P7 4.5, case
+    /// 4). It is a missing dependency when no declaration has every unit of it. Otherwise it is
+    /// `blob_length` when a declaration with all its units rebuilds to another length (an entry
+    /// whose length differs from its unit, or units that join to another length), and `blob_digest`
+    /// when every such declaration has the right length and the wrong digest.
+    fn unrebuilt(&self, digest: &[u8; 32], length: u64) -> FormError {
+        let mut complete = false;
+        let mut another_length = false;
+        if let Some(unit) = self.units.get(digest) {
+            complete = true;
+            another_length |= unit.len() as u64 != length;
+        }
+        for entries in self.recipes.get(digest).into_iter().flatten() {
+            let Some(units) = entries
+                .iter()
+                .map(|entry| self.units.get(&entry.digest).copied())
+                .collect::<Option<Vec<&[u8]>>>()
+            else {
+                continue;
+            };
+            complete = true;
+            let joined: u64 = units.iter().map(|unit| unit.len() as u64).sum();
+            another_length |= joined != length
+                || entries
+                    .iter()
+                    .zip(&units)
+                    .any(|(entry, unit)| entry.length != unit.len() as u64);
+        }
+        if !complete {
             FormError::MissingDependency
+        } else if another_length {
+            FormError::Damaged(BLOB_LENGTH)
+        } else {
+            FormError::Damaged(BLOB_DIGEST)
         }
     }
 

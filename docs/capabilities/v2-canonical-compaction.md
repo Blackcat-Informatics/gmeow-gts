@@ -24,6 +24,8 @@ bindings:
     - gmeow_gts::test_crate::v2_compaction_vectors::hidden_content_is_kept
     - gmeow_gts::test_crate::v2_compaction_vectors::labelling_refused_by_its_width_stops
     - gmeow_gts::test_crate::v2_compaction_vectors::blob_without_its_units_stops
+    - gmeow_gts::test_crate::v2_compaction_vectors::recipe_with_another_digest_stops_as_damaged
+    - gmeow_gts::test_crate::v2_compaction_vectors::entry_with_another_length_stops_as_damaged
   examples: []
 depends: []
 ---
@@ -54,7 +56,7 @@ The shared writer vectors in `vectors/v2/P4` and `vectors/v2/P7` name the expect
 ## Constraints
 
 - The read must be whole. A forward read is refused.
-- The stops `labelling_refused` and `missing_dependency` (blob chunk) of P7 section 4.5 are produced as `Stopped`. The other stops of section 4.5 (`damaged_frame`, `opaque_term` and `exceeds_capacity`) are not yet produced; a fold that meets one returns a `CompactionError` variant instead.
+- The stops `labelling_refused`, `missing_dependency` (blob chunk), `damaged_frame` (blob length or digest) and `opaque_term` for a held record of the fold (P3 "Held") are produced as `Stopped`. A held row (a row naming a term that is not readable) is not yet detected, and `exceeds_capacity` is not yet produced; a fold that meets one returns a `CompactionError` variant instead.
 - Held rows, bindings and entries (`opaque_term`) are not checked by the writer.
 - The total-formed refusal is not implemented.
 

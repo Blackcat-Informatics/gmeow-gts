@@ -84,6 +84,20 @@ impl CompactionResult {
 /// The finding code `missing_dependency` (P2, code 19) and its reason `chunk` (P2, code 24).
 const MISSING_DEPENDENCY: u64 = 19;
 const REASON_CHUNK: u64 = 24;
+/// The finding code `opaque_term` (P2, code 25).
+const OPAQUE_TERM: u64 = 25;
+/// The finding code `damaged_frame` (P2, code 13).
+const DAMAGED_FRAME: u64 = 13;
+
+/// Whether the fold holds a row, binding or entry that it cannot read (P3 "Held", P7 4.5 case 2):
+/// the finding `opaque_term` of a record frame.
+fn held_entries(projection: &RdfProjection) -> bool {
+    projection
+        .record_findings()
+        .frames
+        .values()
+        .any(|findings| findings.iter().any(|(code, _)| *code == OPAQUE_TERM))
+}
 
 /// The reason code of a labelling refusal (P2 table of reasons).
 fn refusal_reason(refusal: FoldRefusal) -> u64 {
@@ -106,8 +120,10 @@ pub enum CompactionError {
     /// A present blob that no declaration has every unit of. [`compact`] reports it as the stop
     /// `missing_dependency`; this variant carries the same condition for a caller of the conversion.
     MissingDependency,
-    /// A present blob of the fold has no declaration that rebuilds its name and length.
-    UnrebuiltBlob,
+    /// A present blob that every declaration with all its units fails to rebuild, for the reason
+    /// given. [`compact`] reports it as the stop `damaged_frame`; this variant carries the same
+    /// condition for a caller of the conversion.
+    DamagedBlob(u64),
     /// The fold holds a term, a record or a hash algorithm that the construction does not write.
     Unsupported(&'static str),
     /// A count does not fit in 64 bits.
@@ -135,8 +151,12 @@ impl fmt::Display for CompactionError {
         match self {
             Self::NoFold => formatter.write_str("the read formed no labelled fold of the file"),
             Self::NotFormed(error) => write!(formatter, "the fold was not formed: {error}"),
-            Self::UnrebuiltBlob => formatter
-                .write_str("a present blob of the fold has no declaration that rebuilds it"),
+            Self::DamagedBlob(reason) => {
+                write!(
+                    formatter,
+                    "a present blob of the fold does not rebuild (reason {reason})"
+                )
+            }
             Self::MissingDependency => {
                 formatter.write_str("a present blob of the fold has no declaration with every unit")
             }
@@ -165,7 +185,7 @@ impl Error for CompactionError {
             Self::Finish(error) => Some(error),
             Self::NotFormed(error) => Some(error),
             Self::NoFold
-            | Self::UnrebuiltBlob
+            | Self::DamagedBlob(_)
             | Self::MissingDependency
             | Self::Unsupported(_)
             | Self::Encoder(_)
@@ -179,7 +199,7 @@ impl From<FormError> for CompactionError {
         match error {
             FormError::Unsupported(message) => Self::Unsupported(message),
             FormError::OutOfRange(_) => Self::OutOfRange,
-            FormError::UnrebuiltBlob => Self::UnrebuiltBlob,
+            FormError::Damaged(reason) => Self::DamagedBlob(reason),
             FormError::MissingDependency => Self::MissingDependency,
             FormError::Attachments(error) => Self::Region(error),
         }
@@ -206,7 +226,7 @@ fn count(value: usize) -> Result<u64, CompactionError> {
 /// # Errors
 ///
 /// [`CompactionError::NoFold`] when `read` formed no labelled fold of the file,
-/// [`CompactionError::NotFormed`] when the fold was not formed, [`CompactionError::UnrebuiltBlob`]
+/// [`CompactionError::NotFormed`] when the fold was not formed, [`CompactionError::DamagedBlob`]
 /// when a present blob does not rebuild from the units of any of its declarations,
 /// [`CompactionError::Encoder`] when this build does not hold the reference encoder, and the other
 /// variants when a frame of the construction cannot be written.
@@ -221,6 +241,20 @@ pub fn compact(
     read: &WireRead<'_>,
     profile: Option<u64>,
 ) -> Result<CompactionResult, CompactionError> {
+    let readable: Vec<_> = read
+        .segments
+        .iter()
+        .enumerate()
+        .filter(|(_, segment)| segment.opener.state().1.is_some())
+        .collect();
+    let projection = fold_projection(readable.iter().copied(), read.reader_registry)
+        .map_err(CompactionError::NotFormed)?;
+    if held_entries(&projection) {
+        return Ok(CompactionResult::Stopped {
+            code: OPAQUE_TERM,
+            reason: None,
+        });
+    }
     let labelling = match read.file_fold.as_ref() {
         Some(FoldOutcome::Labelled(labelling)) => labelling,
         Some(FoldOutcome::Refused(refusal)) => {
@@ -232,14 +266,6 @@ pub fn compact(
         Some(FoldOutcome::NotFormed(error)) => return Err(CompactionError::NotFormed(*error)),
         None => return Err(CompactionError::NoFold),
     };
-    let readable: Vec<_> = read
-        .segments
-        .iter()
-        .enumerate()
-        .filter(|(_, segment)| segment.opener.state().1.is_some())
-        .collect();
-    let projection = fold_projection(readable.iter().copied(), read.reader_registry)
-        .map_err(CompactionError::NotFormed)?;
     let graph = Graph::new(&projection, BlankNames::Positions(&labelling.nodes))?;
     let header = Header {
         registry_version: REGISTRY_VERSION,
@@ -262,6 +288,12 @@ pub fn compact(
             return Ok(CompactionResult::Stopped {
                 code: MISSING_DEPENDENCY,
                 reason: Some(REASON_CHUNK),
+            })
+        }
+        Err(FormError::Damaged(reason)) => {
+            return Ok(CompactionResult::Stopped {
+                code: DAMAGED_FRAME,
+                reason: Some(reason),
             })
         }
         Err(error) => return Err(error.into()),
