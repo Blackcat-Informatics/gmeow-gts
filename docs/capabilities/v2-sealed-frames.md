@@ -23,6 +23,7 @@ bindings:
     - gmeow_gts::test_crate::v2_sealed_ab::a_withdrawn_key_leaves_every_view_of_a_missing_key_and_file_b_open
     - gmeow_gts::test_crate::v2_sealed_ab::a_surviving_recipient_wrap_keeps_a_readable_without_its_segment_key
     - gmeow_gts::test_crate::v2_sealed_ab::a_shared_secret_retained_from_b_reopens_a_under_a_original_identifier
+    - gmeow_gts::test_crate::v2_sealed_ab::a_retained_key_agent_backup_reopens_a_after_its_withdrawal
     - gmeow_gts::test_crate::v2_sealed_ab::a_segment_key_reproduced_from_a_retained_master_reopens_a
     - gmeow_gts::test_crate::v2_sealed_ab::the_writer_reproduces_the_pinned_bytes_of_file_a
     - gmeow_gts::v2::sealing::crypto::tests::a_flipped_ciphertext_or_another_place_is_refused

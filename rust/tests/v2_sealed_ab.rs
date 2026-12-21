@@ -254,6 +254,37 @@ fn a_segment_key_reproduced_from_a_retained_master_reopens_a() {
     assert_eq!(outcomes.len(), records.len());
 }
 
+/// INVARIANT: a key-agent backup taken before the withdrawal of A still reopens A, so A is never
+/// reported erased while the backup survives. The withdrawn agent reads A as `missing_key`, and the
+/// retained entry of A opens every record of A (the retained-backup path of GUIDE 5.13; item 3 of
+/// issue 1045). File B opens with its own key in both states.
+#[test]
+fn a_retained_key_agent_backup_reopens_a_after_its_withdrawal() {
+    let records = [Record { name: [1; 32] }, Record { name: [2; 32] }];
+    let file_a = sealed_segment(&key_a(), &records);
+    let file_b = sealed_segment(&key_b(), &[Record { name: [9; 32] }]);
+    let backup = read_key(&key_a());
+
+    let withdrawn = sealed_outcomes(&file_a, &[read_key(&key_b())]);
+    assert_eq!(
+        withdrawn,
+        vec![SealedOutcome::NotOpened(NotOpened::MissingKey); records.len()]
+    );
+    let restored = sealed_outcomes(&file_a, &[backup]);
+    assert_eq!(restored.len(), records.len());
+    assert!(
+        restored
+            .iter()
+            .all(|outcome| matches!(outcome, SealedOutcome::Opened(_))),
+        "{restored:?}"
+    );
+    let b_outcomes = sealed_outcomes(&file_b, &[read_key(&key_b())]);
+    assert!(
+        matches!(b_outcomes.as_slice(), [SealedOutcome::Opened(_)]),
+        "{b_outcomes:?}"
+    );
+}
+
 /// The length and the BLAKE3 digest of file A of the three records of
 /// `the_writer_reproduces_the_pinned_bytes_of_file_a`.
 const PINNED_LENGTH: usize = 779;
