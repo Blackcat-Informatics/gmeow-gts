@@ -6,9 +6,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::v2::labelling::Input;
+
 use super::{
     blobs::ConversionBlobs,
     legacy::Value,
+    mapped,
     rdf::{extensions, frame_values, RdfFrame, RdfSegment, Row, Term, TermPool},
     source::{boundaries, digest_text, ItemReader, SourceCapacity, SourceItem},
     suppress::{hold_digests, judge_directive},
@@ -173,6 +176,8 @@ fn header_rule(header: &Value) -> Option<u8> {
 
 struct SourceFold {
     pool: TermPool,
+    /// Every row of every folded frame, in source order (P9 5.4).
+    rows: Vec<Row>,
     blobs: ConversionBlobs,
     segment: Option<Segment>,
     segments: u64,
@@ -322,6 +327,7 @@ impl SourceFold {
             self.blobs
                 .hold_digest(Some(&Value::Bytes(identifier.clone())));
         }
+        self.rows.extend_from_slice(&rows);
         if let Some(layout) = segment.layout.as_mut() {
             layout.observe(item, ordinal, identifier, &rows, &self.pool);
         }
@@ -397,6 +403,7 @@ pub(crate) fn judge(
     drop(first);
     let mut fold = SourceFold {
         pool: TermPool::default(),
+        rows: Vec::new(),
         blobs: ConversionBlobs::default(),
         segment: None,
         segments: 0,
@@ -435,5 +442,9 @@ pub(crate) fn judge(
     if fold.stop.is_some() {
         return Ok(Err(fold.stopped()));
     }
+    let (labels, lines) = mapped::lines(&fold.pool, &fold.rows)?;
+    Input::new(labels, &lines).map_err(|_refusal| {
+        ConvertError::Invariant("the mapped graph lines of the fold are not well formed")
+    })?;
     Ok(Ok(()))
 }

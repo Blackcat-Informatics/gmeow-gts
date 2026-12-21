@@ -12,6 +12,7 @@
 mod blobs;
 mod fold;
 mod legacy;
+mod mapped;
 mod rdf;
 mod source;
 mod suppress;

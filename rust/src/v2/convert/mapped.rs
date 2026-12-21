@@ -1,0 +1,172 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The graph lines of `M(SF)` (P9 5.4 and 5.5) as the typed lines of the labelling (L1 3.2).
+//!
+//! The terms of the source map by 5.2, and each row maps by 5.4. The lines of the fold are united
+//! as sets, except that equal `annotation` lines add their counts (P3 5, item 1), so this module
+//! keeps one annotation line for each distinct (reifier, predicate, object, graph) and sums its
+//! count. The other constructs of 5.1 are not mapped here.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{
+    rdf::{Row, Term, TermPool, RDF},
+    ConvertError,
+};
+use crate::v2::labelling::{Line, TermId, TermPool as LabelPool};
+
+const LANG_STRING: &str = "langString";
+const DIR_LANG_STRING: &str = "dirLangString";
+
+/// The labelling terms and lines of the graph rows of the source fold.
+///
+/// # Errors
+///
+/// Returns [`ConvertError::Invariant`] when a row names a term that its source pool does not hold
+/// or a triple term whose components the labelling pool refuses. Both are states that the earlier
+/// judgement of the rows rules out.
+pub(crate) fn lines(
+    source: &TermPool,
+    rows: &[Row],
+) -> Result<(LabelPool, Vec<Line>), ConvertError> {
+    let mut pool = LabelPool::new();
+    let mut memo = vec![None; source.len()];
+    let mut quads = BTreeSet::new();
+    let mut reifiers = BTreeSet::new();
+    let mut annotations: BTreeMap<(usize, usize, usize, Option<usize>), u64> = BTreeMap::new();
+    for row in rows {
+        match *row {
+            Row::Quad(subject, predicate, object, graph) => {
+                quads.insert((subject, predicate, object, graph));
+            }
+            Row::Reifier(reifier, triple, graph) => {
+                reifiers.insert((reifier, triple, graph));
+            }
+            Row::Annotation(count, reifier, predicate, object, graph) => {
+                *annotations
+                    .entry((reifier, predicate, object, graph))
+                    .or_insert(0) += count;
+            }
+        }
+    }
+    let mut lines = Vec::with_capacity(quads.len() + reifiers.len() + annotations.len());
+    for (subject, predicate, object, graph) in quads {
+        lines.push(Line::Quad {
+            subject: label(source, &mut pool, &mut memo, subject)?,
+            predicate: label(source, &mut pool, &mut memo, predicate)?,
+            object: label(source, &mut pool, &mut memo, object)?,
+            graph: graph_term(source, &mut pool, &mut memo, graph)?,
+        });
+    }
+    for (reifier, triple, graph) in reifiers {
+        lines.push(Line::ReifierBinding {
+            reifier: label(source, &mut pool, &mut memo, reifier)?,
+            triple: label(source, &mut pool, &mut memo, triple)?,
+            graph: graph_term(source, &mut pool, &mut memo, graph)?,
+        });
+    }
+    for ((reifier, predicate, object, graph), count) in annotations {
+        lines.push(Line::Annotation {
+            count,
+            reifier: label(source, &mut pool, &mut memo, reifier)?,
+            predicate: label(source, &mut pool, &mut memo, predicate)?,
+            object: label(source, &mut pool, &mut memo, object)?,
+            graph: graph_term(source, &mut pool, &mut memo, graph)?,
+        });
+    }
+    Ok((pool, lines))
+}
+
+fn graph_term(
+    source: &TermPool,
+    pool: &mut LabelPool,
+    memo: &mut [Option<TermId>],
+    graph: Option<usize>,
+) -> Result<Option<TermId>, ConvertError> {
+    graph.map(|id| label(source, pool, memo, id)).transpose()
+}
+
+/// The labelling term of the source term `root`, with the terms it names, each made once.
+///
+/// The components of a triple term have smaller ids (5.2 item 3), so the walk is finite. It is
+/// iterative, so a deep chain of triple terms cannot exhaust the stack.
+fn label(
+    source: &TermPool,
+    pool: &mut LabelPool,
+    memo: &mut [Option<TermId>],
+    root: usize,
+) -> Result<TermId, ConvertError> {
+    let mut stack = vec![(root, false)];
+    while let Some((id, ready)) = stack.pop() {
+        if memo[id].is_some() {
+            continue;
+        }
+        match source.term(id) {
+            Term::Triple(subject, predicate, object) => {
+                if ready {
+                    let parts = [*subject, *predicate, *object].map(|part| memo[part]);
+                    let [Some(subject), Some(predicate), Some(object)] = parts else {
+                        return Err(ConvertError::Invariant(
+                            "a triple term was labelled before its components",
+                        ));
+                    };
+                    memo[id] = Some(pool.triple(subject, predicate, object).ok_or(
+                        ConvertError::Invariant("a triple term names a term outside the pool"),
+                    )?);
+                } else {
+                    stack.push((id, true));
+                    for part in [*subject, *predicate, *object] {
+                        if memo[part].is_none() {
+                            stack.push((part, false));
+                        }
+                    }
+                }
+            }
+            leaf => memo[id] = Some(leaf_term(pool, leaf)?),
+        }
+    }
+    memo[root].ok_or(ConvertError::Invariant("a source term was not labelled"))
+}
+
+/// The labelling term of a term that has no components (5.2 items 1, 2 and 4).
+///
+/// # Errors
+///
+/// Returns [`ConvertError::Invariant`] for a triple term, which is labelled from its components.
+fn leaf_term(pool: &mut LabelPool, term: &Term) -> Result<TermId, ConvertError> {
+    Ok(match term {
+        Term::Iri(value) => pool.iri(value.as_bytes()),
+        Term::Typed { lexical, datatype } => {
+            pool.literal(lexical.as_bytes(), datatype.as_bytes(), None, None)
+        }
+        Term::Lang {
+            lexical,
+            language,
+            direction,
+        } => {
+            let local = if direction.is_some() {
+                DIR_LANG_STRING
+            } else {
+                LANG_STRING
+            };
+            let datatype = format!("{RDF}{local}");
+            pool.literal(
+                lexical.as_bytes(),
+                datatype.as_bytes(),
+                Some(language.as_bytes()),
+                *direction,
+            )
+        }
+        Term::Blank { segment, label } => {
+            let mut source = segment.to_be_bytes().to_vec();
+            source.extend_from_slice(label);
+            pool.blank(&source)
+        }
+        Term::Triple(..) => {
+            return Err(ConvertError::Invariant(
+                "a triple term is labelled from its components, not as a leaf",
+            ))
+        }
+    })
+}

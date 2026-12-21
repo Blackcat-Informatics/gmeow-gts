@@ -56,6 +56,11 @@ impl TermPool {
         &self.terms[id]
     }
 
+    /// The number of terms of the pool.
+    pub(crate) fn len(&self) -> usize {
+        self.terms.len()
+    }
+
     pub(crate) fn is_node(&self, id: usize) -> bool {
         matches!(self.term(id), Term::Iri(_) | Term::Blank { .. })
     }
