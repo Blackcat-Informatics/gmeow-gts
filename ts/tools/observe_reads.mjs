@@ -60,7 +60,7 @@ function plan(text) {
     // Not expressible in the engine's read input: profiles, holds_reference_encoder, registry_version.
     return {
         registryVersion: BigInt(d.registry_version ?? 3),
-        holdsReferenceEncoder: d.holds_reference_encoder === true && process.env.GTS_ZSTD_REFERENCE !== undefined,
+        holdsReferenceEncoder: d.holds_reference_encoder === true,
         profiles: (d.profiles ?? []).map(([profile, checks]) => ({ profile: BigInt(profile), checks: BigInt(checks) })),
         readers: d.readers === 2n || d.readers === 2 ? "first_and_second" : "second_only",
         capacity,
@@ -114,6 +114,19 @@ if (process.argv.length !== 4) {
     process.exit(2);
 }
 const lines = readFileSync(process.argv[2], "utf8").split("\n");
+// A row that declares the P7 4.4 reference encoder needs GTS_ZSTD_REFERENCE. Without it the engine
+// cannot hold the encoder, so the run stops here rather than observe a read other than the declared one.
+if (process.env.GTS_ZSTD_REFERENCE === undefined) {
+    for (const line of lines) {
+        if (line === "") continue;
+        const f = line.split("\t");
+        // A line with the wrong field count is reported by the loop below.
+        if (f.length === 6 && parse(f[4]).holds_reference_encoder === true) {
+            process.stderr.write("GTS_ZSTD_REFERENCE is unset, and the work list declares the reference encoder\n");
+            process.exit(2);
+        }
+    }
+}
 const out = [];
 for (let n = 0; n < lines.length; n++) {
     if (lines[n] === "") continue;

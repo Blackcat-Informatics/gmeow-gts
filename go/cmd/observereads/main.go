@@ -212,6 +212,21 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	// A row that declares the P7 4.4 reference encoder needs a build that holds it. Without one the
+	// reader would observe a different read from the declared one, so the run stops before reading.
+	if !v2.ReferenceEncoderHeld() {
+		for n, line := range strings.Split(string(text), "\n") {
+			fields := strings.Split(line, "\t")
+			if len(fields) != 6 {
+				continue
+			}
+			var decl declaration
+			if json.Unmarshal([]byte(fields[4]), &decl) == nil && decl.HoldsEncoder {
+				fmt.Fprintf(os.Stderr, "work line %d declares the reference encoder, which this build does not hold: build with -tags zstdref and PKG_CONFIG_PATH from scripts/zstd-reference.sh\n", n+1)
+				os.Exit(2)
+			}
+		}
+	}
 	var out strings.Builder
 	for n, line := range strings.Split(string(text), "\n") {
 		if line == "" {
