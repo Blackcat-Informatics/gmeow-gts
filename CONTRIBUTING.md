@@ -82,10 +82,27 @@ It covers the work list of `scripts/v2_read_work.py`: whole and forward reads wh
 expected field is `read_result`. It does not cover jobs that need other read inputs or compare
 other fields.
 
-`just merge-check` does not run the Smalltalk suite, because its canonical corpus alone takes
-minutes, beyond what the merge gate runs. The hosted CI job `smalltalk` runs the suite on every
-merge. A change that touches `smalltalk/` or the vectors also runs it by hand, with the command
+`just merge-check` runs thirteen of the fourteen languages: Rust, Go, TypeScript, Python and Kotlin
+through their own suites, and the eight C ABI wrappers through their smoke tests. It does not run
+Smalltalk. The gate allows no test over ten seconds, and the Smalltalk canonical corpus alone takes
+minutes inside a Pharo container. The hosted CI job `smalltalk` runs the suite on every merge. A
+change that touches `smalltalk/` or the vectors also runs it by hand, with the Smalltalk command
 above, before its merge, and the pull request states the pass count.
+
+The observers write the observations that the comparison below reads. Each runs one engine over the
+work list of `scripts/v2_read_work.py` and emits `first_generation_result` for a first-generation
+read. Each stops before a read it cannot make as declared: the Go observer built without
+`-tags zstdref` and the TypeScript observer without `GTS_ZSTD_REFERENCE` exit 2 and write no output.
+
+```bash
+cd go && CGO_ENABLED=1 go run -tags zstdref ./cmd/observereads WORK_TSV OBSERVATIONS_JSONL
+node ts/tools/observe_reads.mjs WORK_TSV OBSERVATIONS_JSONL
+python scripts/observe_python_reads.py --work WORK_TSV > OBSERVATIONS_JSONL
+```
+
+The Kotlin observer is `kotlin/src/test/kotlin/ca/blackcatinformatics/gts/tools/ObserveReads.kt`,
+run through Gradle. The Smalltalk observer is `smalltalk/scripts/observe_reads.st`, run in the
+Smalltalk container as its header describes. The gate does not run any observer.
 
 The Kotlin default `gradle test` leaves out the cases tagged `heavy`. Their inputs
 exceed one JVM array (2 GiB) and each takes tens of seconds. Run them by hand with
@@ -93,6 +110,11 @@ exceed one JVM array (2 GiB) and each takes tens of seconds. Run them by hand wi
 path: rebuilt values, labelling weight, wide frame fields or the first-generation
 report. A heavy case keeps its expected values unchanged, because shrinking its
 input would stop it crossing the array bound it exists to prove.
+
+The other checks the gate does not run are the wrapper v2 jobs held out of it
+(`just test-wrappers-v2-all`), the Kotlin `heavyTest` cases above and the one-million-row
+compaction, which runs by hand with `cargo test --test v2_compaction_vectors -- --ignored` in `rust`. A change that touches what
+one of them proves states that it ran.
 
 The eight C ABI wrappers are C++ (`cpp`), .NET (`dotnet`), Julia (`julia`), Lua
 (`lua`), PHP (`php`), R (`r`), Ruby (`ruby`) and Swift (`swift`). Run
@@ -167,10 +189,6 @@ the comparison over the work list that `scripts/v2_read_work.py` writes. The num
 that match the vectors' expectations is reported, not asserted, while the disagreements recorded
 on the conformance issue remain open. The jobs held out of the gate (reads over 5 ms, compactions
 over 50 ms, and the one-million-row compaction) run by hand with `just test-wrappers-v2-all`.
-
-The Smalltalk suite runs in the hosted CI job. Its canonical corpus alone takes minutes, so a
-change that touches `smalltalk/` or the vectors also runs it locally with the command above,
-before its merge.
 
 Wrapper run times on the development host, measured alone, against the gate's budget of 10 s per
 wrapper. The Rust reference takes 2.5 to 3 s on the gate's jobs. Each wrapper adds its own runtime and, where no

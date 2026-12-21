@@ -45,12 +45,15 @@ type declaration struct {
 }
 
 type observation struct {
-	ID          string         `json:"id"`
-	SuiteSHA256 string         `json:"suite_sha256"`
-	InputSHA256 string         `json:"input_sha256"`
-	ReadResult  string         `json:"read_result,omitempty"`
-	Result      *profileResult `json:"result,omitempty"`
-	Error       string         `json:"error,omitempty"`
+	ID          string `json:"id"`
+	SuiteSHA256 string `json:"suite_sha256"`
+	InputSHA256 string `json:"input_sha256"`
+	ReadResult  string `json:"read_result,omitempty"`
+	// FirstGeneration is the first-generation reader's own result, which the checker
+	// substitutes into the expected envelope of a first_and_second read.
+	FirstGeneration string         `json:"first_generation_result,omitempty"`
+	Result          *profileResult `json:"result,omitempty"`
+	Error           string         `json:"error,omitempty"`
 }
 
 type profileResult struct {
@@ -195,6 +198,9 @@ func observe(fields []string) observation {
 		return fail("error", err)
 	}
 	row.ReadResult = hex.EncodeToString(result.Encode())
+	if result.File.Tag == v2.FileTagFirstGeneration {
+		row.FirstGeneration = hex.EncodeToString(result.File.FirstGeneration)
+	}
 	if fields[5] == "profile" {
 		row.Result = profileReport(result)
 	}
