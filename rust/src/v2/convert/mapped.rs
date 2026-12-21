@@ -10,6 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::v2::rdf::Direction;
+
 use crate::v2::attachments::unit_digest;
 
 use super::{
@@ -62,6 +64,10 @@ const SUPPRESSION: i128 = 2;
 const SUPPRESS_TERM: i128 = 1;
 const SUPPRESS_QUAD: i128 = 2;
 const SUPPRESS_REIFIER: i128 = 3;
+/// The `record_kind` of a nested term (P3 6.2).
+const NESTED_TERM: i128 = 5;
+/// The derivation context of the digest of a nested term (P3 6.2a).
+const NESTED_CONTEXT: &str = "gts2 nested term";
 /// The `record_kind` of a blob declaration (P3 6.2).
 const BLOB_DECLARATION: i128 = 3;
 /// The `blob_presence` `present` (P2).
@@ -89,7 +95,7 @@ pub(crate) fn lines(
     frames: &[FrameFacts],
 ) -> Result<(LabelPool, Vec<Line>), ConvertError> {
     let mut builder = Builder::new();
-    let mut memo = vec![None; source.len()];
+    let mut memo = Memo::new(source.len());
     let mut quads = BTreeSet::new();
     let mut reifiers = BTreeSet::new();
     let mut annotations: BTreeMap<(usize, usize, usize, Option<usize>), u64> = BTreeMap::new();
@@ -158,6 +164,19 @@ pub(crate) fn lines(
     for facts in segments {
         segment_statements(&mut builder, dataset, facts)?;
     }
+    let nested = encode_value(
+        &Value::Array(vec![
+            Value::Int(NESTED_TERM),
+            Value::Array(vec![Value::Array(vec![Value::Int(1)]); 4]),
+        ]),
+        FloatForm::Key,
+    );
+    for terms in memo.records {
+        builder.lines.push(Line::Record {
+            payload: nested.clone(),
+            terms,
+        });
+    }
     let values = builder.value_records();
     builder.lines.extend(values);
     Ok((builder.pool, builder.lines))
@@ -173,7 +192,7 @@ pub(crate) fn lines(
 fn suppression_record(
     source: &TermPool,
     builder: &mut Builder,
-    memo: &mut [Option<TermId>],
+    memo: &mut Memo,
     entry: Entry,
 ) -> Result<(Vec<u8>, Vec<TermId>), ConvertError> {
     let slot = || Value::Array(vec![Value::Int(1)]);
@@ -252,7 +271,7 @@ fn blob_declaration_payload(blob: &HeldBlob) -> Result<Vec<u8>, ConvertError> {
 fn frame_statements(
     source: &TermPool,
     builder: &mut Builder,
-    memo: &mut [Option<TermId>],
+    memo: &mut Memo,
     frame: &FrameFacts,
 ) -> Result<(), ConvertError> {
     let ordinal = u64::try_from(frame.ordinal)
@@ -374,7 +393,7 @@ fn segment_statements(
 fn graph_term(
     source: &TermPool,
     pool: &mut LabelPool,
-    memo: &mut [Option<TermId>],
+    memo: &mut Memo,
     graph: Option<usize>,
 ) -> Result<Option<TermId>, ConvertError> {
     graph.map(|id| label(source, pool, memo, id)).transpose()
@@ -387,39 +406,171 @@ fn graph_term(
 fn label(
     source: &TermPool,
     pool: &mut LabelPool,
-    memo: &mut [Option<TermId>],
+    memo: &mut Memo,
     root: usize,
 ) -> Result<TermId, ConvertError> {
     let mut stack = vec![(root, false)];
     while let Some((id, ready)) = stack.pop() {
-        if memo[id].is_some() {
+        if memo.ids[id].is_some() {
             continue;
         }
         match source.term(id) {
             Term::Triple(subject, predicate, object) => {
                 if ready {
-                    let parts = [*subject, *predicate, *object].map(|part| memo[part]);
-                    let [Some(subject), Some(predicate), Some(object)] = parts else {
+                    let mut lowered = [None; 3];
+                    for (slot, part) in [*subject, *predicate, *object].into_iter().enumerate() {
+                        lowered[slot] = if matches!(source.term(part), Term::Triple(..)) {
+                            Some(nest(source, pool, memo, part)?)
+                        } else {
+                            memo.ids[part]
+                        };
+                    }
+                    let [Some(subject), Some(predicate), Some(object)] = lowered else {
                         return Err(ConvertError::Invariant(
                             "a triple term was labelled before its components",
                         ));
                     };
-                    memo[id] = Some(pool.triple(subject, predicate, object).ok_or(
+                    memo.parts[id] = Some([subject, predicate, object]);
+                    memo.ids[id] = Some(pool.triple(subject, predicate, object).ok_or(
                         ConvertError::Invariant("a triple term names a term outside the pool"),
                     )?);
                 } else {
                     stack.push((id, true));
                     for part in [*subject, *predicate, *object] {
-                        if memo[part].is_none() {
+                        if memo.ids[part].is_none() {
                             stack.push((part, false));
                         }
                     }
                 }
             }
-            leaf => memo[id] = Some(leaf_term(pool, leaf)?),
+            leaf => memo.ids[id] = Some(leaf_term(pool, leaf)?),
         }
     }
-    memo[root].ok_or(ConvertError::Invariant("a source term was not labelled"))
+    memo.ids[root].ok_or(ConvertError::Invariant("a source term was not labelled"))
+}
+
+/// The labelling of the source terms made so far, with the nested terms they hold (P3 6.2a).
+pub(crate) struct Memo {
+    /// The labelling term of each source term, in the form that stands in a slot.
+    ids: Vec<Option<TermId>>,
+    /// The lowered components of each labelled triple term.
+    parts: Vec<Option<[TermId; 3]>>,
+    /// The term node of each nested term with its source identifier.
+    nodes: Vec<Option<(TermId, Vec<u8>)>>,
+    /// The digests of the nested terms made, which no two distinct nested terms share.
+    digests: BTreeSet<[u8; 32]>,
+    /// The term lists of the nested-term records: the node, then the lowered components.
+    records: BTreeSet<Vec<TermId>>,
+}
+
+impl Memo {
+    fn new(length: usize) -> Self {
+        Self {
+            ids: vec![None; length],
+            parts: vec![None; length],
+            nodes: vec![None; length],
+            digests: BTreeSet::new(),
+            records: BTreeSet::new(),
+        }
+    }
+}
+
+/// The term node of the nested term `id`, made once, with its record (P3 6.2a). Its components
+/// were labelled, and its triple components made nested terms, when it was labelled.
+///
+/// # Errors
+///
+/// Returns [`ConvertError::Invariant`] when the term is not a labelled triple term, or when two
+/// distinct nested terms have one digest.
+fn nest(
+    source: &TermPool,
+    pool: &mut LabelPool,
+    memo: &mut Memo,
+    id: usize,
+) -> Result<TermId, ConvertError> {
+    if let Some((node, _)) = &memo.nodes[id] {
+        return Ok(*node);
+    }
+    let (Term::Triple(subject, predicate, object), Some(parts)) = (source.term(id), memo.parts[id])
+    else {
+        return Err(ConvertError::Invariant(
+            "a nested term was not labelled before its holder",
+        ));
+    };
+    let mut sources = Vec::with_capacity(3);
+    for part in [*subject, *predicate, *object] {
+        sources.push(Value::Bytes(component_source(source, memo, part)?));
+    }
+    let mut hasher = blake3::Hasher::new_derive_key(NESTED_CONTEXT);
+    hasher.update(&encode_value(&Value::Array(sources), FloatForm::Key));
+    let digest = *hasher.finalize().as_bytes();
+    if !memo.digests.insert(digest) {
+        return Err(ConvertError::Invariant(
+            "two nested terms have one source identifier",
+        ));
+    }
+    let identifier = encode_value(
+        &Value::Array(vec![Value::Bytes(digest.to_vec())]),
+        FloatForm::Key,
+    );
+    let node = pool.blank(&identifier);
+    memo.nodes[id] = Some((node, identifier));
+    let mut terms = vec![node];
+    terms.extend(parts);
+    memo.records.insert(terms);
+    Ok(node)
+}
+
+/// The source `K(c)` of a component of a nested term (P3 6.2a).
+fn component_source(source: &TermPool, memo: &Memo, id: usize) -> Result<Vec<u8>, ConvertError> {
+    let encode = |value: Value| encode_value(&value, FloatForm::Key);
+    let int = Value::Int;
+    let text = |value: &str| Value::Text(value.to_owned());
+    Ok(match source.term(id) {
+        Term::Triple(..) => memo.nodes[id]
+            .as_ref()
+            .map(|(_, identifier)| identifier.clone())
+            .ok_or(ConvertError::Invariant("a nested component has no node"))?,
+        Term::Blank { segment, label } => {
+            let identifier = encode(Value::Array(vec![
+                int(i128::from(*segment)),
+                Value::Bytes(label.clone()),
+            ]));
+            let mut hasher = blake3::Hasher::new_derive_key(NESTED_CONTEXT);
+            hasher.update(&identifier);
+            encode(Value::Array(vec![
+                int(0),
+                Value::Bytes(hasher.finalize().as_bytes().to_vec()),
+            ]))
+        }
+        Term::Iri(value) => encode(Value::Bytes(encode(Value::Array(vec![
+            int(1),
+            text(value),
+        ])))),
+        Term::Typed { lexical, datatype } => encode(Value::Bytes(encode(Value::Array(vec![
+            int(2),
+            text(lexical),
+            int(1),
+            text(datatype),
+        ])))),
+        Term::Lang {
+            lexical,
+            language,
+            direction,
+        } => {
+            let form = match direction {
+                None => 2,
+                Some(Direction::Ltr) => 3,
+                Some(Direction::Rtl) => 4,
+            };
+            encode(Value::Bytes(encode(Value::Array(vec![
+                int(2),
+                text(lexical),
+                int(form),
+                text(language),
+            ]))))
+        }
+    })
 }
 
 /// The labelling term of a term that has no components (5.2 items 1, 2 and 4).
