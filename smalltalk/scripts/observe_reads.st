@@ -15,7 +15,7 @@ GTS_WORK_TSV and GTS_OBSERVATIONS_JSONL in the environment:
 
 The --quit option is required: without it the image stays running after the script finishes."
 
-| tab present violation collect profileReport read splitTabs observe workPath outPath lines observations |
+| tab present violation collect profileReport firstGeneration read splitTabs observe workPath outPath lines observations |
 
 tab := Character tab.
 
@@ -58,6 +58,14 @@ collect := [ :node :failed |
 			collect value: key value: failed.
 			collect value: item value: failed ] ].
 	(node isKindOf: GtsCborTag) ifTrue: [ collect value: node value value: failed ] ].
+
+"The first-generation result of a read whose file_result is the first-generation variant (item 6 is [1, bstr]), as a JSON member; empty otherwise."
+firstGeneration := [ :readResult |
+	| file |
+	file := (GtsCborReader itemsFrom: readResult) first at: 7.
+	file first = 1
+		ifTrue: [ ',"first_generation_result":', (STONJSON toString: (GtsHex encode: file second)) ]
+		ifFalse: [ '' ] ].
 
 "The profile report of a read result, encoded as a JSON object."
 profileReport := [ :readResult |
@@ -115,7 +123,8 @@ observe := [ :fields |
 						(((fields at: 6) = 'profile')
 							ifTrue: [ ',"result":', (profileReport value: encoded) ]
 							ifFalse: [ '' ]),
-						',"read_result":', (STONJSON toString: (GtsHex encode: encoded)), '}' ]
+						',"read_result":', (STONJSON toString: (GtsHex encode: encoded)),
+						(firstGeneration value: encoded), '}' ]
 				ifFalse: [
 					Stdio stderr
 						nextPutAll: (fields at: 1); nextPutAll: ': ';

@@ -121,6 +121,9 @@ def observe_job(ident, job, expected, cases, corpus, revision, profile, holds):
     }
     if profile:
         row["result"] = profile_report(result)
+    # The first-generation reader's own result, which the checker substitutes into a first_and_second envelope.
+    if result[6][0] == 1:
+        row["first_generation_result"] = result[6][1].hex()
     return row
 
 

@@ -8,6 +8,7 @@ import ca.blackcatinformatics.gts.v2.read.ContentCapacity
 import ca.blackcatinformatics.gts.v2.read.ReadDeclaration
 import ca.blackcatinformatics.gts.v2.read.ReadRun
 import ca.blackcatinformatics.gts.v2.read.ResultOutcome
+import ca.blackcatinformatics.gts.v2.read.firstGenerationResult
 import ca.blackcatinformatics.gts.v2.read.readResult
 import java.io.File
 import java.io.IOException
@@ -213,8 +214,9 @@ private fun observation(fields: List<String>): JsonObject {
             row["error"] = JsonPrimitive("io: ${failure.message}")
             return JsonObject(row)
         }
-    // The profile report is computed inside the try: a failure in it is this row's error, and the run continues.
-    val (outcome, profile) =
+    // The profile report and the first-generation result are computed inside the try: a failure in either is this
+    // row's error, and the run continues.
+    val (outcome, profile, firstGeneration) =
         try {
             val parsed = Json.parseToJsonElement(fields[4]).jsonObject
             val read =
@@ -225,7 +227,13 @@ private fun observation(fields: List<String>): JsonObject {
                     ReadRun(holdsReferenceEncoder = parsed.getValue("holds_reference_encoder").jsonPrimitive.boolean),
                 )
             val report = if (flag == "profile" && read is ResultOutcome.Record) profileReport(read.encoding) else null
-            read to report
+            val first =
+                if (read is ResultOutcome.Record && isFirstGeneration(read.encoding)) {
+                    hex(firstGenerationResult(data))
+                } else {
+                    null
+                }
+            Triple(read, report, first)
         } catch (failure: RuntimeException) {
             System.err.println("$id: ${failure.javaClass.simpleName}: ${failure.message}")
             row["error"] = JsonPrimitive(failure.javaClass.simpleName)
@@ -236,6 +244,7 @@ private fun observation(fields: List<String>): JsonObject {
         is ResultOutcome.Record -> {
             if (profile != null) row["result"] = profile
             row["read_result"] = JsonPrimitive(hex(outcome.encoding))
+            if (firstGeneration != null) row["first_generation_result"] = JsonPrimitive(firstGeneration)
         }
     }
     return JsonObject(row)
@@ -252,4 +261,10 @@ fun main(arguments: Array<String>) {
         lines.append(observation(fields).toString()).append('\n')
     }
     File(outPath).writeText(lines.toString())
+}
+
+/** Whether an encoded read result is the first-generation variant: item 6, the file_result, is `[1, bstr]` (P7 1.1). */
+private fun isFirstGeneration(encoding: ByteArray): Boolean {
+    val file = (Decoder(encoding).decodeAll() as? List<*>)?.getOrNull(6) as? List<*> ?: return false
+    return file.firstOrNull() == 1uL
 }
