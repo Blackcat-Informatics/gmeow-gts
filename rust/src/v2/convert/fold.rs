@@ -169,6 +169,7 @@ fn segment_facts(ordinal: usize, header: &Value) -> SegmentFacts {
         header_extension: (!header_extension.entries().unwrap_or_default().is_empty())
             .then_some(header_extension),
         catalog_extension: (!catalog.entries().unwrap_or_default().is_empty()).then_some(catalog),
+        segment_meta: None,
     }
 }
 
@@ -228,6 +229,20 @@ impl SourceFold {
         let Some(segment) = self.segment.take() else {
             return;
         };
+        if !segment.metadata.is_empty() {
+            let entries = segment
+                .metadata
+                .iter()
+                .map(|(key, (value, _))| (Value::Text(key.clone()), value.clone()))
+                .collect();
+            if let Some(facts) = self
+                .facts
+                .iter_mut()
+                .find(|facts| facts.ordinal == segment.ordinal)
+            {
+                facts.segment_meta = Some(Value::Map(entries));
+            }
+        }
         if let Some(layout) = &segment.layout {
             if let Some(failed) = layout.failure(complete) {
                 self.note(failed, 3);

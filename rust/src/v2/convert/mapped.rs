@@ -32,6 +32,9 @@ pub(crate) struct SegmentFacts {
     pub(crate) header_extension: Option<Value>,
     /// The extension keys of the codec entries of the catalogue, when there are some.
     pub(crate) catalog_extension: Option<Value>,
+    /// The shallow union of the maps of the segment's `meta` frames and `snapshot` frames, when it
+    /// is not empty (P9 5.6 and 5.1, `meta` frame).
+    pub(crate) segment_meta: Option<Value>,
 }
 
 const LANG_STRING: &str = "langString";
@@ -135,6 +138,10 @@ fn segment_statements(
     if let Some(extension) = &facts.header_extension {
         let extension = builder.value(extension)?;
         builder.vocab_statement(node, "headerExtension", extension);
+    }
+    if let Some(meta) = &facts.segment_meta {
+        let meta = builder.value(meta)?;
+        builder.vocab_statement(node, "segmentMeta", meta);
     }
     if let Some(extension) = &facts.catalog_extension {
         let extension = builder.value(extension)?;
