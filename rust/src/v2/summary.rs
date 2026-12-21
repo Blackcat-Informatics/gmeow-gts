@@ -26,7 +26,7 @@ const LAST_RANGE_KIND: u8 = 4;
 
 /// The verdict of one claim of a summary after the comparison of `R19` (P5-23c).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SummaryVerdict {
+pub enum ClaimVerdict {
     /// The comparison held. The claim speaks for the covered frames of its summary.
     Verified,
     /// The comparison was unavailable. The claim answers nothing and gives no finding.
@@ -43,9 +43,9 @@ pub struct SummaryClaims {
     /// The position of the summary frame in its segment.
     pub position: usize,
     /// The verdict of the `value_range` claim, or `None` when the summary states none.
-    pub range: Option<SummaryVerdict>,
+    pub range: Option<ClaimVerdict>,
     /// The verdict of the `membership` claim, or `None` when the summary states none.
-    pub membership: Option<SummaryVerdict>,
+    pub membership: Option<ClaimVerdict>,
 }
 
 /// The `value_range` entry of a summary: the predicate term id, the common `value_kind` of the

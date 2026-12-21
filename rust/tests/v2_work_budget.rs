@@ -28,12 +28,14 @@ use std::{cell::Cell, fmt::Write as _, fs};
 use gmeow_gts::v2::{
     budget::ReadStopped,
     file_result::{
-        encode_read_result, summary_claims, Claim, ReadAccess, ResultCapacity, ResultError,
+        encode_read_result, source_index_claims, summary_claims, Claim, ReadAccess, ResultCapacity,
+        ResultError,
     },
     reader::{read_wire_with_inputs, Opener, ReadCapacity, ReadInputError},
     sealing::{RecipientKey, SealingInput, SegmentKey},
     signature::{HeldKey, KeyInputs},
-    summary::SummaryVerdict,
+    source_index::SourceIndexClaim,
+    summary::{ClaimVerdict, SummaryClaims},
 };
 use serde_json::Value;
 
@@ -1258,13 +1260,16 @@ fn fold_codes(fold: &Value) -> Vec<u64> {
 /// The finding of a vector's `result` as its code and the code of its reason.
 fn finding_codes(finding: &Value) -> (u64, Option<u64>) {
     let code = |name: &str| match name {
-        "malformed_value" => 7,
+        "malformed_value" | "unregistered_value" => 7,
         "unknown_enumeration_value" => 5,
         "index_claim_failed" => 18,
         "out_of_range" => 6,
         "unknown_frame_type" => 2,
         "summary_range" => 101,
         "summary_membership" => 102,
+        "source_index" => 105,
+        "unordered_or_repeated" => 8,
+        "not_deterministic" => 3,
         other => panic!("a finding name that the vector does not use: {other}"),
     };
     let name = |index: usize| code(finding[index].as_str().expect("a finding name"));
@@ -1272,18 +1277,31 @@ fn finding_codes(finding: &Value) -> (u64, Option<u64>) {
 }
 
 /// The verdict that a vector's `result` states for a claim.
-fn stated_verdict(text: &str) -> SummaryVerdict {
+fn stated_verdict(text: &str) -> ClaimVerdict {
     match text {
-        "verified" => SummaryVerdict::Verified,
-        "unverified" => SummaryVerdict::Unverified,
+        "verified" => ClaimVerdict::Verified,
+        "unverified" => ClaimVerdict::Unverified,
         other => panic!("a verdict that the vector does not use: {other}"),
     }
 }
 
-/// Read one case of `segment-summary` with the access `access` and the capacity that it declares,
-/// and check the summary at item 3 against the `result` of the case.
-fn judge_summary(case: &Value, raw: &[u8], access: ReadAccess, declared_capacity: &Value) {
-    let result = &case["result"];
+/// The encoded `read_result` of one read of a case, with the claims of its summaries and source
+/// indexes.
+struct JudgedCase {
+    label: String,
+    encoded: Vec<u8>,
+    summaries: Vec<SummaryClaims>,
+    sources: Vec<SourceIndexClaim>,
+}
+
+/// Read one case of a vector with the access `access` and the capacity that it declares, at the
+/// registry version of its `read`.
+fn judge_case(
+    case: &Value,
+    raw: &[u8],
+    access: ReadAccess,
+    declared_capacity: &Value,
+) -> JudgedCase {
     let registry = case["read"]["registry_version"]
         .as_u64()
         .expect("the version");
@@ -1329,6 +1347,28 @@ fn judge_summary(case: &Value, raw: &[u8], access: ReadAccess, declared_capacity
     };
     let encoded = encode_read_result(&read, &claim, &record, &inputs)
         .unwrap_or_else(|error| panic!("{label}: {error}"));
+    let summaries = summary_claims(&read, &claim, &record, &inputs)
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+    let sources = source_index_claims(&read, &claim, &record, &inputs)
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+    JudgedCase {
+        label,
+        encoded,
+        summaries,
+        sources,
+    }
+}
+
+/// Read one case of `segment-summary` with the access `access` and the capacity that it declares,
+/// and check the summary at item 3 against the `result` of the case.
+fn judge_summary(case: &Value, raw: &[u8], access: ReadAccess, declared_capacity: &Value) {
+    let result = &case["result"];
+    let JudgedCase {
+        label,
+        encoded,
+        summaries: claims,
+        ..
+    } = judge_case(case, raw, access, declared_capacity);
     let (fold, findings) = frame_outcome(&encoded, 3, 22)
         .unwrap_or_else(|| panic!("{label}: the summary stands at item 3"));
     let expected_fold = if result["fold"].is_null() {
@@ -1351,8 +1391,6 @@ fn judge_summary(case: &Value, raw: &[u8], access: ReadAccess, declared_capacity
         .into_iter()
         .collect();
     assert_eq!(findings, expected_findings, "{label}: findings");
-    let claims = summary_claims(&read, &claim, &record, &inputs)
-        .unwrap_or_else(|error| panic!("{label}: {error}"));
     if let Some(range) = result["range"].as_str() {
         assert_eq!(claims.len(), 1, "{label}: one summary is admitted");
         assert_eq!(
@@ -1375,7 +1413,7 @@ fn judge_summary(case: &Value, raw: &[u8], access: ReadAccess, declared_capacity
         ),
     ] {
         if result["finding"][1] == name {
-            assert_eq!(claim, Some(SummaryVerdict::Contradicted), "{label}: {name}");
+            assert_eq!(claim, Some(ClaimVerdict::Contradicted), "{label}: {name}");
         }
     }
 }
@@ -1412,4 +1450,84 @@ fn a_summary_reads_as_the_segment_summary_vector_states() {
         judged, 16,
         "ten cases, and each listed forward capacity of three of them"
     );
+}
+
+/// INVARIANT: every case of `source-index` that states the findings, the verified claims or the
+/// frame types of its indexes reads, under whole access and under forward access, as its `result`
+/// states: each of the six indexes of a family carries the findings of its admission and of its
+/// comparison with the covered records, a claim that equals them is verified, and a claim over a
+/// sealed prefix or a registry that does not hold the type is not (P5-23g and P5-23h; P7 `R11`
+/// and `R19`).
+#[test]
+fn a_source_index_reads_as_the_source_index_vector_states() {
+    let vector: Value = serde_json::from_str(
+        &fs::read_to_string(vector_path("P5/source-index.json")).expect("the vector"),
+    )
+    .expect("the vector is JSON");
+    let mut judged = 0;
+    for case in vector["cases"].as_array().expect("the cases") {
+        let result = &case["result"];
+        let by_item = result["findings_by_item"].as_array();
+        let verified = result["verified_items"].as_array();
+        let unknown = result["unknown_frame_type_items"].as_array();
+        let sealed = result["claim"].as_str();
+        if by_item.is_none() && verified.is_none() && unknown.is_none() && sealed.is_none() {
+            continue;
+        }
+        let raw = read_bytes("P5", case).expect("the input of the case");
+        let accesses = std::iter::once((ReadAccess::Whole, &case["capacity"])).chain(
+            case["capacities_read"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|forward| (ReadAccess::Forward, forward)),
+        );
+        for (access, declared_capacity) in accesses {
+            let judge = judge_case(case, &raw, access, declared_capacity);
+            let label = &judge.label;
+            let position = |item: &Value| item.as_u64().expect("an item");
+            for item in by_item.into_iter().flatten() {
+                let found = frame_outcome(&judge.encoded, position(&item[0]), 26)
+                    .unwrap_or_else(|| panic!("{label}: a source index stands at item {item}"));
+                let expected = finding_codes(&Value::Array(
+                    item.as_array().expect("an item")[1..].to_vec(),
+                ));
+                assert_eq!(found.1, [expected], "{label}: findings at item {item}");
+            }
+            for item in verified.into_iter().flatten() {
+                let at = usize::try_from(position(item)).expect("an item");
+                let claim = judge.sources.iter().find(|claim| claim.position == at);
+                assert_eq!(
+                    claim.map(|claim| claim.verdict),
+                    Some(ClaimVerdict::Verified),
+                    "{label}: item {item} is verified"
+                );
+                let found = frame_outcome(&judge.encoded, position(item), 26);
+                assert_eq!(
+                    found.map(|found| found.1),
+                    Some(Vec::new()),
+                    "{label}: item {item}"
+                );
+            }
+            if let Some(items) = unknown {
+                for item in items {
+                    let found = frame_outcome(&judge.encoded, position(item), 26)
+                        .unwrap_or_else(|| panic!("{label}: item {item}"));
+                    let opaque = ciborium::value::Value::Array(vec![3.into(), 3.into()]);
+                    assert_eq!(found.0, opaque, "{label}: item {item} is an unknown type");
+                }
+            }
+            if sealed.is_some() {
+                let at = usize::try_from(position(&result["item"])).expect("an item");
+                let claim = judge.sources.iter().find(|claim| claim.position == at);
+                assert_eq!(
+                    claim.map(|claim| claim.verdict),
+                    Some(ClaimVerdict::Unverified),
+                    "{label}: the claim is unverified"
+                );
+            }
+            judged += 1;
+        }
+    }
+    assert!(judged >= 8, "the cases of the vector are judged");
 }

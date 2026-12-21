@@ -61,6 +61,13 @@ pub(in crate::v2) struct Dictionary {
     referenced: HashSet<usize>,
 }
 
+/// The digest `D` of the IRI `iri` (P5-23b): the SHA-256 digest of the deterministic encoding of
+/// `[1, iri]`.
+pub(in crate::v2) fn iri_digest(iri: &str) -> [u8; 32] {
+    let record = Value::Array(vec![Value::from(1), Value::Text(iri.to_owned())]);
+    Sha256::digest(crate::wire::encode(&record)).into()
+}
+
 /// The kind code of a wire term (P3, "The term model").
 fn kind_code(wire: &WireTerm) -> u64 {
     match wire {
@@ -147,6 +154,15 @@ impl Dictionary {
     /// Whether the term of the pool with index `index` is an IRI.
     pub(in crate::v2) fn is_iri(&self, index: usize) -> bool {
         matches!(self.terms[index], Term::Iri(_))
+    }
+
+    /// The pool indexes of the three components of the triple term of the pool with index `index`,
+    /// or `None` for any other term.
+    pub(in crate::v2) fn triple_parts(&self, index: usize) -> Option<[usize; 3]> {
+        match self.terms[index] {
+            Term::Triple(parts) => Some(parts),
+            _ => None,
+        }
     }
 
     /// The digest `D` of the term of the pool with index `index` (P5-23b): the SHA-256 digest of

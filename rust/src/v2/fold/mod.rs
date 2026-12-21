@@ -20,8 +20,8 @@ mod terms;
 use crate::v2::{
     budget::{LabellingStage, ReadStopped, WorkBudget},
     frame::{
-        unknown_ancillary, CERTIFICATION, EXECUTABLE, SNAPSHOT, STATE_PAGE, STRUCTURAL_INDEX,
-        SUMMARY,
+        unknown_ancillary, CERTIFICATION, EXECUTABLE, SNAPSHOT, SOURCE_INDEX, STATE_PAGE,
+        STRING_INDEX, STRUCTURAL_INDEX, SUMMARY,
     },
     labelling::{label_metered, Input, Labelling, LabellingError, LabellingRefusal, WidthQuantity},
     rdf::{project_segments, FrameIssue, ProjectionError, RdfProjection, RecordFindings},
@@ -50,8 +50,8 @@ impl From<ReadStopped> for FoldFailure {
 
 /// Terms, rows, bindings, suppression, chunks, blobs, recipes, values, externals, packs, commits,
 /// either index, parity, keys, sealed, snapshot, certification, summary, state page, executable
-/// frames.
-const FOLDED_FRAME_TYPES: [u64; 24] = [
+/// source index and string index frames.
+const FOLDED_FRAME_TYPES: [u64; 26] = [
     1,
     2,
     3,
@@ -76,6 +76,8 @@ const FOLDED_FRAME_TYPES: [u64; 24] = [
     SUMMARY,
     STATE_PAGE,
     EXECUTABLE,
+    SOURCE_INDEX,
+    STRING_INDEX,
 ];
 
 /// The reason a fold's labelled set is refused (P3, the refusals of the labelled set). A refused

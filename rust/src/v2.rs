@@ -42,6 +42,7 @@ pub mod sealing;
 pub mod signature;
 mod signature_coverage;
 mod signature_work;
+pub mod source_index;
 pub mod sparse;
 pub mod state;
 pub mod string_index;

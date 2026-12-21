@@ -24,7 +24,7 @@ mod index;
 mod records;
 mod rows;
 
-pub(super) use dictionary::Dictionary;
+pub(super) use dictionary::{iri_digest, Dictionary};
 pub(super) use records::{decode_bindings, decode_suppression, Entry, Kind, Node, Referent};
 pub(super) use rows::{decode_rows, SourceRow};
 mod units;

@@ -5,7 +5,7 @@
 //! parts: the admission of a `summary` at `R11` and the comparison of its claims at `R19` (P5 4.5,
 //! P5-23a to P5-23c), and the inert `state_page` and `executable` of P12-4 and P12-9.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use super::{
     positioned_finding, Context, FoldState, Records, ResultError, SealedFinding, WireFrame,
@@ -18,7 +18,8 @@ use crate::v2::{
     reader::{PayloadCheck, PayloadState},
     sealing::malformed_code,
     sparse::{decode_rows, SourceRow},
-    summary::{check_content, check_payload, Payload, SummaryClaims, SummaryVerdict},
+    string_index::Verdict,
+    summary::{check_content, check_payload, ClaimVerdict, Payload, SummaryClaims},
     HeaderError, MalformedReason,
 };
 
@@ -27,6 +28,8 @@ use crate::v2::{
 const CLAIM_FAILED: u64 = 18;
 const SUMMARY_RANGE: u64 = 101;
 const SUMMARY_MEMBERSHIP: u64 = 102;
+/// The reason `string_index` of `index_claim_failed` (P2 9b).
+const STRING_INDEX: u64 = 104;
 /// The step `R19` of the reader procedure (P7 1.4).
 const CLAIM_STEP: u8 = 19;
 /// The frame types of the row frames that a summary covers: `quads` through `empty_graphs`.
@@ -35,37 +38,47 @@ const LAST_ROWS: u64 = 5;
 
 /// A row frame of the segment kept until the summary that covers it is judged: where it stands,
 /// whether the fold read its rows, and the definitions in force when it arrived (P5-23c).
-struct Arrival {
-    ordinary: u64,
-    position: usize,
-    kind: u64,
-    folded: bool,
-    next: u64,
-    hidden_before: u64,
+#[derive(Clone, Copy)]
+pub(super) struct Arrival {
+    pub(super) position: usize,
+    /// The frame type, `None` for a frame of no readable type.
+    pub(super) kind: Option<u64>,
+    pub(super) folded: bool,
+    /// The first id of the dictionary that the frame does not define, and the first that it does.
+    pub(super) next: u64,
+    pub(super) before: u64,
+    pub(super) hidden_before: u64,
 }
 
 /// What the comparison of the summaries of one segment keeps between frames.
 #[derive(Default)]
 pub(super) struct Summaries {
     /// The ordinary position of the next ordinary frame.
-    ordinary: u64,
+    pub(super) ordinary: u64,
     /// The exclusive end of the last admitted interval (P5-23a).
     end: u64,
     /// An ordinary frame that may contribute terms or rows without being read stands before the
     /// next summary, so no claim can be compared (P5-23c).
-    blocked: bool,
-    arrivals: VecDeque<Arrival>,
+    pub(super) blocked: bool,
+    /// Every ordinary frame of the segment, indexed by its ordinary position.
+    pub(super) arrivals: Vec<Arrival>,
+    /// The first id that the dictionary had not defined before the last frame arrived.
+    seen: u64,
+    /// The exclusive end of the last admitted interval of each `source_index` family (P5-23g).
+    pub(super) source_ends: [u64; 7],
+    /// The outcome of each `string_index` frame of the segment by position, once judged.
+    strings: Option<Vec<(usize, Result<Verdict, HeaderError>)>>,
     /// The digest `D` of each term of the dictionary that a comparison has hashed (P5-23b).
-    digests: HashMap<usize, [u8; 32]>,
+    pub(super) digests: HashMap<usize, [u8; 32]>,
 }
 
-fn verdict(unknown: bool, contradicted: bool) -> SummaryVerdict {
+fn verdict(unknown: bool, contradicted: bool) -> ClaimVerdict {
     if unknown {
-        SummaryVerdict::Unverified
+        ClaimVerdict::Unverified
     } else if contradicted {
-        SummaryVerdict::Contradicted
+        ClaimVerdict::Contradicted
     } else {
-        SummaryVerdict::Verified
+        ClaimVerdict::Verified
     }
 }
 
@@ -84,6 +97,7 @@ impl Context {
         fold: &FoldState,
         registry: u64,
     ) {
+        let before = std::mem::replace(&mut self.summaries.seen, self.dictionary.next());
         if frame.transparent || frame.link.effective_identifier.is_none() {
             return;
         }
@@ -94,25 +108,21 @@ impl Context {
         {
             self.summaries.blocked = true;
         }
-        if let (Some(kind @ FIRST_ROWS..=LAST_ROWS), false) =
-            (frame.frame_type, self.summaries.blocked)
-        {
-            self.summaries.arrivals.push_back(Arrival {
-                ordinary: self.summaries.ordinary,
-                position: frame.position,
-                kind,
-                folded: *fold == FoldState::Folded,
-                next: self.dictionary.next(),
-                hidden_before: self.hidden_before,
-            });
-        }
+        self.summaries.arrivals.push(Arrival {
+            position: frame.position,
+            kind: frame.frame_type,
+            folded: *fold == FoldState::Folded,
+            next: self.dictionary.next(),
+            before,
+            hidden_before: self.hidden_before,
+        });
         self.summaries.ordinary += 1;
     }
 
     /// The malformed value of a frame of registry version 3: the outcome of a value of a newer
     /// registry version, or `malformed_value` with the reason of the failure, and the frame is
     /// `opaque` with `malformed`.
-    fn refuse(
+    pub(super) fn refuse(
         &mut self,
         error: HeaderError,
         frame: &WireFrame<'_>,
@@ -125,6 +135,54 @@ impl Context {
         records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
         self.integrity = 3;
         Ok(FoldState::Opaque(2))
+    }
+
+    /// The judgement of a `string_index` whose payload has verified (P5-23d and P5-23f): the pass of
+    /// the segment decides its admission and compares its filter with the unit that it names. An
+    /// index that fails a check gives `malformed_value` and is `opaque` with `malformed`; any
+    /// other keeps `not_content`, and a contradicted binding gives `index_claim_failed` once.
+    pub(super) fn string_index(
+        &mut self,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
+        let reader = self.reader_registry;
+        let outcomes = self.summaries.strings.get_or_insert_with(|| {
+            let read = segment.string_indexes(reader);
+            let mut found: Vec<_> = read
+                .indexes
+                .iter()
+                .map(|index| (index.position, Ok(index.status)))
+                .chain(
+                    read.faults
+                        .iter()
+                        .map(|fault| (fault.position, Err(fault.error))),
+                )
+                .collect();
+            found.sort_by_key(|&(position, _)| position);
+            found
+        });
+        let outcome = outcomes
+            .binary_search_by_key(&frame.position, |&(position, _)| position)
+            .ok()
+            .map(|at| outcomes[at].1);
+        match outcome {
+            Some(Ok(Verdict::Contradicted)) => {
+                let finding =
+                    SealedFinding::with_reason(frame.position, CLAIM_FAILED, STRING_INDEX);
+                records
+                    .findings
+                    .push((CLAIM_STEP, positioned_finding(&finding, item)?));
+                Ok(FoldState::NotContent)
+            }
+            Some(Ok(_)) => Ok(FoldState::NotContent),
+            Some(Err(error)) => self.refuse(error, frame, item, records),
+            None => Err(ResultError::Unsupported(
+                "a string index that the pass of its segment does not judge",
+            )),
+        }
     }
 
     /// The judgement at `R11` of a `state_page` or an `executable` whose payload has verified: the
@@ -189,7 +247,7 @@ impl Context {
         self.summaries.end = end;
         let (range, membership) = self.compare(segment, frame, first..end, &entries)?;
         for (verdict, reason) in [(range, SUMMARY_RANGE), (membership, SUMMARY_MEMBERSHIP)] {
-            if verdict == Some(SummaryVerdict::Contradicted) {
+            if verdict == Some(ClaimVerdict::Contradicted) {
                 let finding = SealedFinding::with_reason(frame.position, CLAIM_FAILED, reason);
                 records
                     .findings
@@ -207,7 +265,11 @@ impl Context {
 
     /// Whether the id `id` names a term that was readable for a row frame at `position` when it
     /// arrived, with the `next` ids and the cutoff `hidden_before` then in force.
-    fn readable_at(&self, id: u64, (position, next, hidden_before): (usize, u64, u64)) -> bool {
+    pub(super) fn readable_at(
+        &self,
+        id: u64,
+        (position, next, hidden_before): (usize, u64, u64),
+    ) -> bool {
         id < next && !self.unreadable_at(id, position, hidden_before)
     }
 
@@ -221,7 +283,7 @@ impl Context {
         summary: &WireFrame<'_>,
         covered: std::ops::Range<u64>,
         entries: &Payload<'_>,
-    ) -> Result<(Option<SummaryVerdict>, Option<SummaryVerdict>), ResultError> {
+    ) -> Result<(Option<ClaimVerdict>, Option<ClaimVerdict>), ResultError> {
         let blocked = self.summaries.blocked;
         let (mut unknown_range, mut unknown_membership) = (blocked, blocked);
         let (mut bad_range, mut bad_membership) = (false, false);
@@ -242,22 +304,28 @@ impl Context {
             }
         }
         let (mut low, mut high) = (None, None);
-        while let Some(arrival) = self
-            .summaries
-            .arrivals
-            .pop_front_if(|arrival| arrival.ordinary < covered.end)
-        {
-            if arrival.ordinary < covered.start || blocked {
+        let span = usize::try_from(covered.start)
+            .ok()
+            .zip(usize::try_from(covered.end).ok())
+            .and_then(|(start, end)| self.summaries.arrivals.get(start..end))
+            .ok_or(ResultError::Unsupported(
+                "a summary whose interval holds no ordinary frame",
+            ))?;
+        for arrival in span {
+            let Some(kind @ FIRST_ROWS..=LAST_ROWS) = arrival.kind else {
+                continue;
+            };
+            if blocked {
                 continue;
             }
             let place = (arrival.position, arrival.next, arrival.hidden_before);
             let Some(read) = arrival
                 .folded
-                .then(|| rows_of(segment, &arrival))
+                .then(|| rows_of(segment, kind, arrival))
                 .transpose()?
             else {
                 unknown_membership = true;
-                unknown_range |= arrival.kind == FIRST_ROWS;
+                unknown_range |= kind == FIRST_ROWS;
                 continue;
             };
             for row in &read {
@@ -319,12 +387,15 @@ impl Context {
     }
 }
 
-/// The rows of the folded row frame of `arrival`, decoded again from its verified payload: the
-/// frame decoded when it was folded, so no check can fail here.
-fn rows_of(segment: &WireSegment<'_>, arrival: &Arrival) -> Result<Vec<SourceRow>, ResultError> {
+/// The content record and the decoded payload of the frame at `position`, which verified when it
+/// was folded.
+pub(super) fn verified_bytes<'s>(
+    segment: &'s WireSegment<'_>,
+    position: usize,
+) -> Result<(&'s [u8], &'s [u8]), ResultError> {
     let frame = segment
         .frames
-        .binary_search_by_key(&arrival.position, |frame| frame.position)
+        .binary_search_by_key(&position, |frame| frame.position)
         .ok()
         .and_then(|at| segment.frames.get(at));
     let Some(WireFrame {
@@ -338,11 +409,22 @@ fn rows_of(segment: &WireSegment<'_>, arrival: &Arrival) -> Result<Vec<SourceRow
     }) = frame
     else {
         return Err(ResultError::Unsupported(
-            "a folded row frame without verified bytes",
+            "a folded frame without verified bytes",
         ));
     };
+    Ok((envelope.content, bytes))
+}
+
+/// The rows of the folded row frame of `arrival`, decoded again from its verified payload: the
+/// frame decoded when it was folded, so no check can fail here.
+pub(super) fn rows_of(
+    segment: &WireSegment<'_>,
+    kind: u64,
+    arrival: &Arrival,
+) -> Result<Vec<SourceRow>, ResultError> {
+    let (content, bytes) = verified_bytes(segment, arrival.position)?;
     // The identity of a term for terms written alike only rejects repeated annotation rows, which
     // the fold already judged.
-    decode_rows(arrival.kind, envelope.content, bytes, &|id| (true, id))
+    decode_rows(kind, content, bytes, &|id| (true, id))
         .map_err(|_error| ResultError::Unsupported("a folded row frame whose rows do not decode"))
 }

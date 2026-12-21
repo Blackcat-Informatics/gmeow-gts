@@ -25,7 +25,7 @@ use super::{
     fold::{FoldOutcome, FoldRefusal},
     frame::{
         is_closing_index, last_frame_type, Frame, FrameError, Storage, CERTIFICATION, EXECUTABLE,
-        INDEX, PARITY, SNAPSHOT, STATE_PAGE, STRUCTURAL_INDEX, SUMMARY,
+        INDEX, PARITY, SNAPSHOT, SOURCE_INDEX, STATE_PAGE, STRING_INDEX, STRUCTURAL_INDEX, SUMMARY,
     },
     index::IndexOutcome,
     payload::PayloadCheck,
@@ -38,6 +38,7 @@ use super::{
     },
     sealing::{malformed_code, InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
+    source_index::SourceIndexClaim,
     summary::SummaryClaims,
     Decoder, Header, MalformedReason, SEALED_REGISTRY,
 };
@@ -562,10 +563,13 @@ fn opened_fold(inner: &InnerFrame) -> Result<FoldState, ResultError> {
 /// The fold state of a frame (P7 1.3), or the error of a frame that the encoder does not judge.
 fn fold_state(frame: &WireFrame<'_>) -> Result<FoldState, ResultError> {
     match (frame.frame_type, &frame.sealed) {
-        // A snapshot, a certification, a summary, a state page and an executable add nothing to the
-        // fold (P10 4.1; P11 1; P5 4.5; P12-4); their payloads are judged by the caller.
+        // A snapshot, a certification, a summary, a state page, an executable and a source index add nothing to the
+        // fold (P10 4.1; P11 1; P5 4.5 and 4.7; P12-4); their payloads are judged by the caller.
         (
-            Some(COMMIT | PARITY | SNAPSHOT | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE),
+            Some(
+                COMMIT | PARITY | SNAPSHOT | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE
+                | SOURCE_INDEX | STRING_INDEX,
+            ),
             None,
         ) => Ok(FoldState::NotContent),
         (Some(code), None) if CONTENT_TYPES.contains(&code) => Ok(FoldState::Folded),
@@ -1151,7 +1155,10 @@ fn whole_content(
         fold = context.content(kind, view, item, records)?;
     }
     if let (
-        Some(SNAPSHOT | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE),
+        Some(
+            SNAPSHOT | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE | SOURCE_INDEX
+            | STRING_INDEX,
+        ),
         FoldState::NotContent,
     ) = (frame.frame_type, &fold)
     {
@@ -1782,6 +1789,7 @@ fn segment(
         profile: &profile.frames,
     };
     context.newer = header.registry_version > place.registry;
+    context.reader_registry = place.registry;
     context.set_access(access, commits.last_valid_position);
     context.set_doubt(
         segment
@@ -1963,7 +1971,7 @@ pub fn encode_read_result_with_nested(
 
 /// The claims of the summaries that `read` holds and the verdict of each after the comparison of
 /// `R19` (P5-23c), in file order. A claim that a reader of the file answers a question from is used
-/// only when its verdict is [`SummaryVerdict::Verified`](super::summary::SummaryVerdict::Verified). The nested reads of PF-bundle are not
+/// only when its verdict is [`ClaimVerdict::Verified`](super::summary::ClaimVerdict::Verified). The nested reads of PF-bundle are not
 /// made.
 ///
 /// # Errors
@@ -1976,6 +1984,25 @@ pub fn summary_claims(
     keys: &KeyInputs<'_>,
 ) -> Result<Vec<SummaryClaims>, ResultError> {
     Ok(encode(read, claim, capacity_record, keys, None)?.1.claims)
+}
+
+/// The claims of the source indexes that `read` holds and the verdict of each after the comparison
+/// of `R19` (P5-23h), in file order. A reader that narrows a scan with an index uses it only when
+/// its verdict is [`ClaimVerdict::Verified`](super::summary::ClaimVerdict::Verified). The nested
+/// reads of PF-bundle are not made.
+///
+/// # Errors
+///
+/// The errors of [`encode_read_result`].
+pub fn source_index_claims(
+    read: &WireRead<'_>,
+    claim: &Claim,
+    capacity_record: &ResultCapacity,
+    keys: &KeyInputs<'_>,
+) -> Result<Vec<SourceIndexClaim>, ResultError> {
+    Ok(encode(read, claim, capacity_record, keys, None)?
+        .1
+        .source_claims)
 }
 
 /// The `readers_claim` code of a reader of both generations (P9).

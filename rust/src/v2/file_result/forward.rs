@@ -3,6 +3,7 @@
 
 //! Decisions made on an ordinary frame as its link becomes final (P7 3.7).
 
+mod postings;
 mod summary;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -20,12 +21,15 @@ use crate::v2::{
         RECIPE, VALUE,
     },
     certification,
-    frame::{last_frame_type, Storage, EXECUTABLE, STATE_PAGE, SUMMARY},
+    frame::{
+        last_frame_type, Storage, EXECUTABLE, SOURCE_INDEX, STATE_PAGE, STRING_INDEX, SUMMARY,
+    },
     rdf::{decode_terms, reserved_ids, LiteralShape, TermsFault, WireTerm},
     read_result,
     reader::{LinkState, PayloadDamage, PayloadRefusal, PayloadState},
     sealing::{malformed_code, SealedOutcome},
     signature::SignatureReason,
+    source_index::SourceIndexClaim,
     sparse::{decode_bindings, decode_rows, decode_suppression, Dictionary},
     summary::SummaryClaims,
     HeaderError, MalformedReason,
@@ -81,6 +85,8 @@ pub(super) struct Context {
     /// The summaries of the segment: the ordinary position, the row frames that they cover and
     /// the digests of the terms that their claims test (P5 4.5).
     summaries: summary::Summaries,
+    /// The registry version of the reader.
+    pub(super) reader_registry: u64,
 }
 
 #[derive(Default)]
@@ -110,6 +116,8 @@ pub(super) struct Totals {
     ordinal: usize,
     /// The claims of the summaries of the read, in file order, with their verdicts (P5-23c).
     pub(super) claims: Vec<SummaryClaims>,
+    /// The claims of the source indexes of the read, in file order, with their verdicts (P5-23h).
+    pub(super) source_claims: Vec<SourceIndexClaim>,
 }
 
 /// Where a commit that names a state stands: its segment, its position there, and the first
@@ -477,9 +485,10 @@ impl Context {
                 index::judge(segment, frame, item, place, &mut records.findings, self)
             }
             Some(COMMIT | KEYS | SEALED) => fold_state(frame),
-            Some(SNAPSHOT | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE) => {
-                self.carrier(segment, frame, item, records)
-            }
+            Some(
+                SNAPSHOT | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE | SOURCE_INDEX
+                | STRING_INDEX,
+            ) => self.carrier(segment, frame, item, records),
             Some(kind @ (CHUNK..=VALUE | PACK)) => self.attachment(kind, frame, item, records),
             Some(kind @ 1..=5) => self.graph(kind, frame, item, records),
             Some(6 | 7 | 12) => Ok(FoldState::Folded),
@@ -593,6 +602,8 @@ impl Context {
     ) -> Result<FoldState, ResultError> {
         match frame.frame_type {
             Some(SUMMARY) => return self.summary(segment, frame, item, records),
+            Some(SOURCE_INDEX) => return self.source_index(segment, frame, item, records),
+            Some(STRING_INDEX) => return self.string_index(segment, frame, item, records),
             Some(kind @ (STATE_PAGE | EXECUTABLE)) => {
                 return self.operation(kind, frame, item, records)
             }
