@@ -81,8 +81,6 @@ const CASES: readonly [
 
 for (const access of ["whole", "forward"] as const) {
     for (const [file, failed, states] of CASES) {
-        // The forward read of sealed frames is outside the scope of the reader (the pack opening).
-        if (access === "forward" && file.includes("sealed")) continue;
         test(`a source index is compared with its records: ${file} under ${access}`, () => {
             const found = read(file, access);
             assert.deepEqual(

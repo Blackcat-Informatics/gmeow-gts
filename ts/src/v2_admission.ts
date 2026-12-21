@@ -57,7 +57,7 @@ const SUMMARY_DATATYPES = new Map<number, string>([
 // ---- P10 4.1: snapshot ----
 
 /** The payload `E([role, body])` of a `snapshot`: a role from 1 to 3 and one closed item. */
-function snapshotPayload(payload: Uint8Array): void {
+export function snapshotPayload(payload: Uint8Array): void {
     const decoder = new Decoder(payload, 0);
     decoder.record(2);
     const at = decoder.offset;

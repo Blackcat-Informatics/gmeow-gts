@@ -9,7 +9,6 @@ import { admissionFailures } from "./v2_admission.js";
 import { V2InvariantError } from "./v2_invariant.js";
 import { Buffer } from "node:buffer";
 import { encodeCanonical } from "./browser_wire.js";
-import { contextHash } from "./v2_integrity.js";
 import { mustEncode } from "./wire.js";
 import {
     NESTED_TERM_PAYLOAD,
@@ -57,9 +56,8 @@ import {
     type Usage,
 } from "./v2_nested.js";
 import { forwardFields } from "./v2_stream.js";
-import { openSealedSegment } from "./v2_sealed_segment.js";
+import { openSealedSegment, type InnerFrame } from "./v2_sealed_segment.js";
 import type { SealFinding } from "./v2_keys.js";
-import { decodePack } from "./v2_rdf_rebuild.js";
 import {
     BudgetExhausted,
     ReadCancelled,
@@ -125,6 +123,7 @@ import type {
     Finding,
     FindingCode,
     OpaqueReason,
+    PayloadState,
     Reason,
     ProfileChecks,
     ReadResult,
@@ -243,12 +242,6 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
     return (
         left.length === right.length &&
         left.every((byte, index) => byte === right[index])
-    );
-}
-
-function hexOf(bytes: Uint8Array): string {
-    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
-        "",
     );
 }
 
@@ -1047,6 +1040,44 @@ function canonicalProfiles(
     );
 }
 
+/**
+ * The segment as its fold sees it: each sealed frame that opened stands as the inner frame, a frame
+ * of the type that the inner type names, at the same position (P8 6.7).
+ */
+function foldingView(
+    segment: WireSegment,
+    inner: ReadonlyMap<number, InnerFrame>,
+): WireSegment {
+    if (inner.size === 0) return segment;
+    return {
+        ...segment,
+        frames: segment.frames.map((frame) => {
+            const opened = inner.get(frame.position);
+            if (opened === undefined || !("frame" in frame.envelope)) {
+                return frame;
+            }
+            return {
+                ...frame,
+                frameType: opened.frameType,
+                content: opened.content,
+                envelope: {
+                    frame: {
+                        ...frame.envelope.frame,
+                        frameType: opened.frameType,
+                        content: opened.content,
+                        decodedLength: opened.decodedLength,
+                        payloadDigest: opened.payloadDigest,
+                    },
+                },
+                payload: {
+                    storedMatches: undefined,
+                    state: { kind: "verified", decoded: opened.decoded },
+                },
+            };
+        }),
+    };
+}
+
 /** The blob declarations of a segment by the position of the frame that gives them (P5 4.7). */
 function declarationsOf(
     declarations: readonly BlobDeclaration[],
@@ -1173,6 +1204,10 @@ interface Openings {
     readonly opaque: Map<number, OpaqueReason>;
     /** The number of sealed frames not folded (P7 1.4, VISIBILITY). */
     readonly unopened: bigint;
+    /** The payload state that the opening leaves a sealed frame with, by position (P8 7.2). */
+    readonly payloads: Map<number, PayloadState>;
+    /** The inner frame of each sealed frame that opened and folds as a frame of its type (P8 6.7). */
+    readonly inner: Map<number, InnerFrame>;
 }
 
 /** The codes of an opening that carry the offset and the length of their item (P2 5.2, P8 3.4). */
@@ -1211,76 +1246,75 @@ function openPacks(
     sealing: Extract<ReturnType<typeof scheduleKeyInput>, { tag: "validated" }>,
     budget: WorkBudget,
     capacity: Capacity,
-    forward: boolean,
+    registry: bigint,
+    innerDecoded: { total: bigint },
 ): Openings {
     const findings = new Map<number, Finding[]>();
     const opaque = new Map<number, OpaqueReason>();
+    const inner = new Map<number, InnerFrame>();
+    const payloads = new Map<number, PayloadState>();
     if (
         !segment.frames.some(
             (frame) => frame.frameType === KEYS || frame.frameType === SEALED,
         )
     )
-        return { findings, opaque, unopened: 0n };
-    if (forward)
-        throw notImplemented(
-            "forward sealing and pending verification (P7 3.7)",
-        );
+        return {
+            findings,
+            opaque,
+            unopened: 0n,
+            inner: new Map(),
+            payloads: new Map(),
+        };
     const opened = openSealedSegment({
         segment,
         sealing,
         budget,
         read: { failedOpenings: new Map() },
         decodedLimit: capacity.decodedBytesPerFrame,
+        readerRegistry: registry,
+        decodedTotalLimit: capacity.decodedBytesPerRead,
+        innerDecoded,
     });
     // A `keys` frame that the table does not apply is opaque and malformed (P8 4.3).
     for (const key of opened.keys) {
         if (!key.applied) opaque.set(key.position, "malformed");
     }
     for (const frame of opened.frames) {
+        if (frame.payload !== undefined) {
+            payloads.set(
+                frame.position,
+                frame.payload === "unchecked"
+                    ? {
+                          state: "unchecked",
+                          reason:
+                              frame.fold.state === "opaque" &&
+                              frame.fold.reason === "unknown_codec"
+                                  ? "unknown_codec"
+                                  : "exceeds_capacity",
+                      }
+                    : { state: frame.payload },
+            );
+        }
         if (frame.fold.state === "opaque") {
             opaque.set(frame.position, frame.fold.reason);
             continue;
         }
-        const inner = frame.inner;
-        if (
-            !inner ||
-            !frame.packMembers?.every((member) => member.kind === 1n)
-        ) {
-            throw notImplemented(
-                "a sealed frame outside the supported chunk packs (P8 6.7)",
-            );
+        if (frame.inner !== undefined && frame.inner.members === undefined) {
+            inner.set(frame.position, frame.inner);
         }
-        const { members, bodies } = decodePack(inner.content, inner.decoded);
-        if (
-            members.some(
-                ({ record }, index) =>
-                    record.kind !== 8 ||
-                    record.digest !==
-                        hexOf(contextHash("gts2 unit", bodies[index])),
-            )
-        ) {
-            throw notImplemented("a sealed pack with a damaged chunk");
-        }
-        const position = BigInt(frame.position);
-        findings.set(
-            frame.position,
-            frame.packMembers.map(() => ({
-                code: "unreferenced_unit",
-                position,
-                reason: undefined,
-                subject: undefined,
-                offset: undefined,
-                length: undefined,
-                count: undefined,
-            })),
-        );
     }
     for (const finding of opened.findings) {
         const list = findings.get(finding.position) ?? [];
         list.push(openingFinding(finding));
         findings.set(finding.position, list);
     }
-    return { findings, opaque, unopened: BigInt(opened.unopened) };
+    return {
+        findings,
+        opaque,
+        unopened: BigInt(opened.unopened),
+        inner,
+        payloads,
+    };
 }
 
 /**
@@ -1459,11 +1493,25 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             header !== undefined &&
             openerOutcome(segments[ordinal]) === "readable",
     );
+    const innerDecoded = { total: 0n };
     // The blob declarations are refused here when they cannot be formed, before the first labelling debit.
     const openings = segments.map((segment, ordinal): Openings =>
         readable[ordinal] && registry >= FIRST_SEALED_REGISTRY
-            ? openPacks(segment, schedule, budget, capacity, forward)
-            : { findings: new Map(), opaque: new Map(), unopened: 0n },
+            ? openPacks(
+                  segment,
+                  schedule,
+                  budget,
+                  capacity,
+                  registry,
+                  innerDecoded,
+              )
+            : {
+                  findings: new Map(),
+                  opaque: new Map(),
+                  unopened: 0n,
+                  inner: new Map(),
+                  payloads: new Map(),
+              },
     );
     budget.boundary();
     segments.forEach((segment, ordinal) => {
@@ -1474,7 +1522,10 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         capacity.rebuiltBytesPerRead,
         capacity.access === "whole",
     );
-    const blobFrames = segments.map((segment, ordinal) =>
+    const folding = segments.map((segment, ordinal) =>
+        foldingView(segment, openings[ordinal].inner),
+    );
+    const blobFrames = folding.map((segment, ordinal) =>
         readable[ordinal]
             ? blobFramesOf(segment, registry)
             : { contents: [], errors: new Map<number, string>() },
@@ -1524,6 +1575,11 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         blobErrors: blobFrames[ordinal].errors,
         admitted: admittedOf(segment, headers[ordinal]?.header, registry),
         stringIndexFindings: segment.stringIndexes.findings,
+        stops: new Set(
+            [...openings[ordinal].opaque]
+                .filter(([, reason]) => reason === "unsupported_critical")
+                .map(([position]) => position),
+        ),
         declarations: declarationsOf(blobSegments[ordinal].declarations),
         lastCommit: lastValidOf(segment) ?? 0,
         forward,
@@ -1533,7 +1589,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         registry,
         segmentRegistry: headers[ordinal]?.header.registryVersion,
     });
-    const contents = segments.map((segment, ordinal) =>
+    const contents = folding.map((segment, ordinal) =>
         foldContent(
             readable[ordinal] ? segment : { ...segment, frames: [] },
             ordinal,
@@ -1542,14 +1598,14 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 reserved: declarationCount(blobFrames[ordinal].contents),
                 limit: capacity.labelledLines,
             },
-            contextOf(segment, ordinal, reported),
+            contextOf(segments[ordinal], ordinal, reported),
         ),
     );
     // The canonical check forms the own fold of a segment that the size refuses (P7 4.6).
     const unlimited = 1n << 128n;
     const refolded = (ordinal: number): ContentFold => {
         const outcome = foldContent(
-            segments[ordinal],
+            folding[ordinal],
             ordinal,
             { kept: 0n, limit: unlimited },
             {
@@ -1667,8 +1723,8 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             );
             for (const ordinal of prefix.run) {
                 const segment = {
-                    ...segments[ordinal],
-                    frames: segments[ordinal].frames.filter((frame) =>
+                    ...folding[ordinal],
+                    frames: folding[ordinal].frames.filter((frame) =>
                         within(ordinal, frame.position),
                     ),
                 };
@@ -2225,13 +2281,13 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             placed.set(position, [...(placed.get(position) ?? []), finding]);
         }
         for (const [position, list] of openings[ordinal].findings) {
-            placed.set(
-                position,
-                list.map((finding) => ({
+            placed.set(position, [
+                ...(placed.get(position) ?? []),
+                ...list.map((finding) => ({
                     ...finding,
                     step: stepOf(finding.code, finding.reason),
                 })),
-            );
+            ]);
         }
         placed.set(-1, [
             ...labellingRefusedFindings(labelling?.own[ordinal]?.refusal),
@@ -2243,6 +2299,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             segmentResult({
                 data,
                 segment,
+                payloads: openings[ordinal].payloads,
                 ordinal,
                 readerRegistry: registry,
                 count,

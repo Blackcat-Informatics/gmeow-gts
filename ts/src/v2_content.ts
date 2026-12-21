@@ -284,6 +284,8 @@ export interface ContentContext {
         readonly code: FindingCode;
         readonly reason: Reason;
     }[];
+    /** The positions of the sealed frames whose critical inner type stops the fold (P8-33). */
+    readonly stops: ReadonlySet<number>;
     /** The blob declarations of the segment, by the position of the frame that gives them (P4 5). */
     readonly declarations: ReadonlyMap<number, readonly SourceDeclaration[]>;
     /** The values that stand before the frame at a position of this segment (P3 2.6). */
@@ -2723,6 +2725,10 @@ function judgeFrames(
         if (stopped && !frame.transparent) {
             // A frame after a stop is opaque and folds nothing (P3 7.2).
             applies.set(frame.position, new Set(["stopped"]));
+            continue;
+        }
+        if (context.stops.has(frame.position)) {
+            stopped = true;
             continue;
         }
         const check = segment.indexes.find(
