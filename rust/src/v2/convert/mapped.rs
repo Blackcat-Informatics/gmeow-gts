@@ -10,8 +10,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::v2::attachments::unit_digest;
+
 use super::{
-    legacy::Value,
+    blobs::HeldBlob,
+    legacy::{encode_value, FloatForm, Value},
     rdf::{Row, Term, TermPool, RDF},
     values::Builder,
     ConvertError,
@@ -37,6 +40,13 @@ pub(crate) struct SegmentFacts {
     pub(crate) segment_meta: Option<Value>,
 }
 
+/// The `record_kind` of a blob declaration (P3 6.2).
+const BLOB_DECLARATION: i128 = 3;
+/// The `blob_presence` `present` (P2).
+const PRESENT: i128 = 1;
+/// The `hash_algorithm` `blake3_256` (P2).
+const BLAKE3_256: i128 = 1;
+
 const LANG_STRING: &str = "langString";
 const DIR_LANG_STRING: &str = "dirLangString";
 
@@ -51,6 +61,7 @@ pub(crate) fn lines(
     source: &TermPool,
     rows: &[Row],
     segments: &[SegmentFacts],
+    blobs: &[HeldBlob],
 ) -> Result<(LabelPool, Vec<Line>), ConvertError> {
     let mut builder = Builder::new();
     let mut memo = vec![None; source.len()];
@@ -96,12 +107,53 @@ pub(crate) fn lines(
             graph: graph_term(source, &mut builder.pool, &mut memo, graph)?,
         });
     }
+    let mut declarations = BTreeSet::new();
+    for blob in blobs {
+        declarations.insert(blob_declaration_payload(blob)?);
+    }
+    for payload in declarations {
+        builder.lines.push(Line::Record {
+            payload,
+            terms: Vec::new(),
+        });
+    }
     let dataset = builder.dataset();
     builder.type_statement(dataset, "Dataset");
     for facts in segments {
         segment_statements(&mut builder, dataset, facts)?;
     }
     Ok((builder.pool, builder.lines))
+}
+
+/// The payload of the `blob_declaration` record of a held blob (P3 6.2, P4 5): the deterministic
+/// encoding of `[3, [1, [1, H_ctx(unit, bytes)], length, media_types]]`, with `present` as the
+/// presence, `blake3_256` as the algorithm, and no term.
+///
+/// # Errors
+///
+/// Returns [`ConvertError::Invariant`] when the length does not fit in 64 bits.
+fn blob_declaration_payload(blob: &HeldBlob) -> Result<Vec<u8>, ConvertError> {
+    let length = u64::try_from(blob.bytes.len())
+        .map_err(|_cause| ConvertError::Invariant("a blob length exceeds 64 bits"))?;
+    let name = Value::Array(vec![
+        Value::Int(BLAKE3_256),
+        Value::Bytes(unit_digest(&blob.bytes).to_vec()),
+    ]);
+    let media_types = blob
+        .media_type
+        .iter()
+        .map(|text| Value::Text(text.clone()))
+        .collect();
+    let body = Value::Array(vec![
+        Value::Int(PRESENT),
+        name,
+        Value::Int(i128::from(length)),
+        Value::Array(media_types),
+    ]);
+    Ok(encode_value(
+        &Value::Array(vec![Value::Int(BLOB_DECLARATION), body]),
+        FloatForm::Key,
+    ))
 }
 
 /// The statements of one segment: its node `S`, its ordinal, profile, layout and header values

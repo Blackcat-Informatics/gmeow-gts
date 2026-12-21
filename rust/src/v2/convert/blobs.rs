@@ -27,6 +27,12 @@ pub(crate) struct BlobError {
     pub(crate) rule: u8,
 }
 
+/// A held blob of the fold: its bytes and its merged media type.
+pub(crate) struct HeldBlob {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) media_type: Option<String>,
+}
+
 struct Declaration {
     digest: Digest,
     pub_entries: Vec<(Value, Value)>,
@@ -84,6 +90,35 @@ impl ConversionBlobs {
                 self.held.insert(digest_text(bytes), bytes.clone());
             }
         }
+    }
+
+    /// The held blobs of the file, one for each held digest, in byte order. Each carries the last
+    /// `"mt"` that its declarations give in file order (P4 5, P9 5.7 item 1).
+    pub(crate) fn held_blobs(&self) -> Vec<HeldBlob> {
+        let mut blobs: Vec<HeldBlob> = self
+            .held
+            .values()
+            .map(|bytes| {
+                let plain = Digest::Bytes(blake3::hash(bytes).as_bytes().to_vec());
+                let mut media_type = None;
+                for declaration in &self.declarations {
+                    if self.resolve(&declaration.digest) != plain {
+                        continue;
+                    }
+                    for (key, value) in &declaration.pub_entries {
+                        if let (true, Value::Text(text)) = (key.is_text_key("mt"), value) {
+                            media_type = Some(text.clone());
+                        }
+                    }
+                }
+                HeldBlob {
+                    bytes: bytes.clone(),
+                    media_type,
+                }
+            })
+            .collect();
+        blobs.sort_by(|left, right| left.bytes.cmp(&right.bytes));
+        blobs
     }
 
     /// Resolve a digest position against all digests held by the source.

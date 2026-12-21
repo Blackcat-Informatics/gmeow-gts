@@ -490,7 +490,8 @@ pub(crate) fn judge(
     if fold.stop.is_some() {
         return Ok(Err(fold.stopped()));
     }
-    let (labels, lines) = mapped::lines(&fold.pool, &fold.rows, &fold.facts)?;
+    let blobs = fold.blobs.held_blobs();
+    let (labels, lines) = mapped::lines(&fold.pool, &fold.rows, &fold.facts, &blobs)?;
     Input::new(labels, &lines).map_err(|_refusal| {
         ConvertError::Invariant("the mapped graph lines of the fold are not well formed")
     })?;
