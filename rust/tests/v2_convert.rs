@@ -80,6 +80,12 @@ const KNOWN_FAILING: &[&str] = &[
     "convert__capacity-rebuilt:#0",
     // The size of the fold of M(SF) above `labelled_lines` (P9 8.3 item 2(b), step 2).
     "convert__capacity-size:#0",
+    // The labelling credit that the reference gives to step 2 alone: the debit of the run over the
+    // typed lines of `M(SF)` is 84079 units against a credit of 84015, and 16886 against 16874.
+    // The debit depends on the length of the source identifier of each blank node (L1 8.6, the
+    // source-id rank), which P9 does not fix, and step 3 does not exist yet to reach stage 8.
+    "convert__capacity:credit-step-2-total#0",
+    "convert__compaction-stop-labelling:credit-step-2-total#0",
     // A canonical frame above the converter's capacity (P9 2.1 fifth case, step 3).
     "convert__result-frame-above-capacity:#1",
 ];
@@ -103,11 +109,7 @@ const NOT_DECIDED: &[(&str, &[&str])] = &[
             "convert__blob-merged-pub:#0",
             "convert__capacity-rebuilt:#1",
             "convert__capacity-size:#1",
-            "convert__capacity:credit-0#0",
-            "convert__capacity:credit-step-2-total#0",
             "convert__compaction-equal:#0",
-            "convert__compaction-stop-labelling:credit-0#0",
-            "convert__compaction-stop-labelling:credit-step-2-total#0",
             "convert__datatype-default:#0",
             "convert__deep-value:#0",
             "convert__digest-literal:#0",
@@ -194,6 +196,14 @@ fn judge(vector: &str, case: &Value, at: usize, recorded: &Value) -> Result<Stri
     };
     let capacity = device_capacity(vector, at, case_capacity(case));
     let outcome = convert(|| source.clone(), &capacity);
+    if let Some(want) = recorded.get("read_stopped").and_then(Value::as_str) {
+        return match outcome {
+            Err(ConvertError::Stopped(stopped)) if hex(&stopped.encode()) == want => {
+                Ok("matched".to_owned())
+            }
+            other => Err(format!("ended {other:?}, want the read_stopped {want}")),
+        };
+    }
     if let Some(stopped) = recorded.get("stopped") {
         let want = (
             stopped["reason"].as_str().expect("a reason"),

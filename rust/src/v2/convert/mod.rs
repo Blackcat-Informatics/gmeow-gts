@@ -22,6 +22,8 @@ use std::{error::Error, fmt};
 
 use source::SourceCapacity;
 
+use super::budget::ReadStopped;
+
 /// The converter's capacity (P7, "Capacity").
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConvertCapacity {
@@ -100,6 +102,8 @@ pub enum ConvertError {
     NotPorted(&'static str),
     /// A state that the reading rules out.
     Invariant(&'static str),
+    /// The labelling credit or the caller's signal ended a labelling run (P9-61).
+    Stopped(ReadStopped),
 }
 
 impl fmt::Display for ConvertError {
@@ -109,6 +113,9 @@ impl fmt::Display for ConvertError {
                 .write_str("a frame is under zstd with an in-band dictionary, which is not ported"),
             Self::NotPorted(step) => write!(out, "the conversion step is not ported: {step}"),
             Self::Invariant(message) => write!(out, "conversion invariant broken: {message}"),
+            Self::Stopped(stopped) => {
+                write!(out, "the conversion ended before its result: {stopped:?}")
+            }
         }
     }
 }
@@ -161,9 +168,9 @@ pub fn convert(
         decoded_bytes_per_read: capacity.decoded_bytes_per_read,
         items_per_read: capacity.items_per_read,
     };
-    match fold::judge(&mut read, source)? {
+    match fold::judge(&mut read, source, capacity.labelling_units)? {
         Err(stop) => Ok(Conversion::Stopped(stop)),
-        Ok(()) => Err(ConvertError::NotPorted(
+        Ok(_content_digest) => Err(ConvertError::NotPorted(
             "the mapping M, its content digest, the canonical compaction and the read of the result",
         )),
     }

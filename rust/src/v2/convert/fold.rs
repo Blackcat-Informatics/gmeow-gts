@@ -6,7 +6,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::v2::labelling::Input;
+use crate::v2::{
+    budget::{LabellingStage, WorkBudget},
+    labelling::{label_metered, Input, LabellingError},
+};
 
 use super::mapped::{FrameFacts, SegmentFacts, Source};
 
@@ -475,12 +478,14 @@ impl SourceFold {
 /// # Errors
 ///
 /// Returns the stop of the first item that a rule of 8.2 or the capacity of 8.3 item 2(a)
-/// stops, or `source_not_deterministic` when the two reads differ; or the [`ConvertError`] of a
-/// codec that this converter does not implement yet.
+/// stops, or `source_not_deterministic` when the two reads differ, or `source_exceeds_capacity`
+/// when the labelling of the mapped fold is refused; or the [`ConvertError`] of a codec that this
+/// converter does not implement yet or of a labelling that the read's credit or signal ends.
 pub(crate) fn judge(
     read: &mut dyn FnMut() -> Vec<u8>,
     capacity: SourceCapacity,
-) -> Result<Result<(), Stop>, ConvertError> {
+    labelling_units: u64,
+) -> Result<Result<[u8; 32], Stop>, ConvertError> {
     let first = read();
     let second = read();
     let digest = source_digest(&first);
@@ -558,8 +563,17 @@ pub(crate) fn judge(
         frames: &fold.frames,
         records: &fold.records,
     })?;
-    Input::new(labels, &lines).map_err(|_refusal| {
+    let input = Input::new(labels, &lines).map_err(|_refusal| {
         ConvertError::Invariant("the mapped graph lines of the fold are not well formed")
     })?;
-    Ok(Ok(()))
+    let mut budget = WorkBudget::new(labelling_units, 0, None);
+    match label_metered(&input, &mut budget, LabellingStage::Converter, u64::MAX) {
+        Ok(labelling) => Ok(Ok(labelling.digest)),
+        Err(LabellingError::Refused(_refusal)) => Ok(Err(Stop {
+            reason: Reason::SourceExceedsCapacity,
+            offset: 0,
+        })),
+        Err(LabellingError::Stopped(stopped)) => Err(ConvertError::Stopped(stopped)),
+        Err(LabellingError::Invariant(message)) => Err(ConvertError::Invariant(message)),
+    }
 }
