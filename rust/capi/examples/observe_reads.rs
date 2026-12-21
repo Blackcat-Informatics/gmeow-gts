@@ -3,13 +3,18 @@
 
 //! Runs the shared v2 read vectors of a work list through the C ABI reader.
 //!
-//! usage: `cargo run --locked --example observe_reads -- WORK_TSV OBSERVATIONS_JSONL`
+//! usage: `cargo run --locked --example observe_reads -- WORK_TSV OBSERVATIONS_JSONL
+//! [COMPACT_TSV COMPACTIONS_JSONL]`
 //!
 //! The work list is the one `scripts/v2_read_work.py` writes. Each line is read by
 //! `gts_v2_read_result` under its declaration. A row whose sixth field is `profile` also carries
 //! `result`: each failed profile check of the read, with the sum of the counts of its
 //! `profile_violation` findings, in ascending check order. The observations are written as JSON
 //! lines in the format `scripts/count_ts_reads.py` compares.
+//!
+//! The optional compaction list is the `compact.tsv` of the same script. Each line is compacted by
+//! `gts_v2_compact` under its declaration, and the observation carries the canonical file as
+//! `output` (hex), or the error code as `error`.
 
 #![expect(
     unsafe_code,
@@ -18,12 +23,13 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::ffi::{CStr, CString};
+use std::ffi::{c_char, c_int, CStr, CString};
 use std::ptr;
 
 use ciborium::Value;
 use gts::{
-    gts_buffer_free, gts_error_code, gts_error_free, gts_v2_read_result, GtsBuffer, GtsError,
+    gts_buffer_free, gts_error_code, gts_error_free, gts_v2_compact, gts_v2_read_result, GtsBuffer,
+    GtsError,
 };
 use serde_json::{json, Value as Json};
 
@@ -65,8 +71,22 @@ fn observation(
     Ok(row)
 }
 
+/// The signature of the C ABI entries that map an input and a declaration to a buffer.
+type Entry = unsafe extern "C" fn(
+    *const u8,
+    usize,
+    *const c_char,
+    *mut GtsBuffer,
+    *mut *mut GtsError,
+) -> c_int;
+
 /// The `read_result` of `data` under `declaration`, or the error code the C ABI reports.
 fn read(data: &[u8], declaration: &CString) -> Result<Vec<u8>, String> {
+    call(gts_v2_read_result, data, declaration)
+}
+
+/// The buffer `entry` returns for `data` under `declaration`, or the error code it reports.
+fn call(entry: Entry, data: &[u8], declaration: &CString) -> Result<Vec<u8>, String> {
     let mut buffer = GtsBuffer {
         data: ptr::null_mut(),
         len: 0,
@@ -76,7 +96,7 @@ fn read(data: &[u8], declaration: &CString) -> Result<Vec<u8>, String> {
     // SAFETY: `data` and `declaration` are live for the whole call, and `buffer` and `error` are
     // live, writable locals that the export fills.
     let status = unsafe {
-        gts_v2_read_result(
+        entry(
             data.as_ptr(),
             data.len(),
             declaration.as_ptr(),
@@ -197,11 +217,49 @@ fn hex(bytes: &[u8]) -> String {
     digits.concat()
 }
 
+/// Compacts each line of the compaction list `work` and writes the observations to `out`.
+fn compactions(work: &str, out: &str) -> Result<(), Box<dyn Error>> {
+    let text = std::fs::read_to_string(work)?;
+    let mut lines = Vec::new();
+    for (number, line) in text.split('\n').enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [id, _, _, path, declaration] = fields.as_slice() else {
+            return Err(format!("compaction line {}: bad field count", number + 1).into());
+        };
+        let mut row = json!({ "id": id });
+        match call(
+            gts_v2_compact,
+            &std::fs::read(path)?,
+            &CString::new(*declaration)?,
+        ) {
+            Ok(file) => row["output"] = json!(hex(&file)),
+            Err(code) => row["error"] = json!(code),
+        }
+        lines.push(serde_json::to_string(&row)?);
+    }
+    let mut body = lines.join("\n");
+    body.push('\n');
+    std::fs::write(out, body)?;
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [work, out] = args.as_slice() else {
-        return Err("usage: observe_reads WORK_TSV OBSERVATIONS_JSONL".into());
-    };
+    let (work, out) =
+        match args.as_slice() {
+            [work, out] => (work, out),
+            [work, out, compact, compacted] => {
+                compactions(compact, compacted)?;
+                (work, out)
+            }
+            _ => return Err(
+                "usage: observe_reads WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]"
+                    .into(),
+            ),
+        };
     let text = std::fs::read_to_string(work)?;
     let mut lines = Vec::new();
     for (number, line) in text.split('\n').enumerate() {

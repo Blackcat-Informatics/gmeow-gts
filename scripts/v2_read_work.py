@@ -10,6 +10,15 @@ no additional read inputs. The work list is tab-separated, one job per line:
 The input path names a copy of the authenticated input bytes, stored by digest under the work
 directory. The declaration is the input to `gts_v2_read_result`. Jobs outside this selection are
 counted on standard error and are not written.
+
+A second list, `compact.tsv`, holds every case that records a compaction `output_file` (P4 7 and
+P7 4.5), one job per line:
+
+    id, suite_sha256, output_sha256, input path, compaction declaration (compact JSON)
+
+The compaction declaration is the input to `gts_v2_compact`: the read declaration of the case,
+with its key inputs, and the compaction `profile` (a uint, or null). The output digest is the one
+`vectors/v2/SHA256SUMS` lists for the case's output file.
 """
 
 import argparse
@@ -92,6 +101,72 @@ def holds_reference_encoder(note):
     return platform.machine().lower() in ("x86_64", "amd64")
 
 
+def compaction_declaration(case, note):
+    """The declaration of `gts_v2_compact` for one case that records a compaction output."""
+    claimed = cbor2.loads(bytes.fromhex(case["read_result"]))
+    read = case.get("read") or {}
+    limits = dict(case["capacity"])
+    access = limits.pop("access")
+    top = {
+        name: limits.pop(name)
+        for name in ("cryptographic_units", "rebuilt_bytes_per_read", "formed_bytes_per_read")
+    }
+    held = read.get("holds_reference_encoder")
+    keys = read.get("sealing_input") or {}
+    return {
+        "readers": claimed[0],
+        "registry_version": read.get("registry_version", claimed[1]),
+        "profiles": [list(pair) for pair in read.get("profiles", claimed[2])],
+        "holds_reference_encoder": holds_reference_encoder(note) if held is None else held,
+        **top,
+        "capacity": {"access": access, **limits},
+        "trusted_keys": read.get("trusted_keys") or [],
+        "held_keys": [
+            [key["key_id"], key["algorithm"], key["public_key"]]
+            for key in read.get("held_keys") or []
+        ],
+        "sealing_input": {
+            "segment_keys": keys.get("segment_keys") or [],
+            "recipient_keys": keys.get("recipient_keys") or [],
+        },
+        "profile": (case.get("compaction") or {}).get("profile"),
+    }
+
+
+def compaction_work(corpus, revision, files, store):
+    """The lines of `compact.tsv`, in vector order."""
+    lines = []
+    for entry in sorted(files):
+        directory, _, name = entry.partition("/")
+        if not (
+            (directory == "P4" and name.startswith("canon-"))
+            or (directory == "P7" and name.startswith("canonical__"))
+        ) or not name.endswith(".json"):
+            continue
+        described = suite.description(suite.ROOT / entry, files[entry])
+        for index, case in enumerate(described["cases"]):
+            if not case.get("output_file"):
+                continue
+            decl = compaction_declaration(case, described.get("note", ""))
+            data = corpus.read(f"{directory}/{case['input_file']}")
+            digest = hashlib.sha256(data).hexdigest()
+            path = store / digest
+            if not path.exists():
+                path.write_bytes(data)
+            lines.append(
+                "\t".join(
+                    [
+                        f"{entry}#{index}",
+                        revision,
+                        files[f"{directory}/{case['output_file']}"],
+                        str(path.resolve()),
+                        json.dumps(decl, sort_keys=True, separators=(",", ":")),
+                    ]
+                )
+            )
+    return lines
+
+
 def work(inputs, out):
     revision, files = suite.manifest(suite.ROOT)
     corpus = Corpus(suite.ROOT, files, inputs)
@@ -137,6 +212,9 @@ def work(inputs, out):
     for reason, count in sorted(tally.items()):
         print(f"{count} {reason}", file=sys.stderr)
     print(f"{len(lines)} jobs written to {out / 'work.tsv'}", file=sys.stderr)
+    compactions = compaction_work(corpus, revision, files, store)
+    (out / "compact.tsv").write_text("\n".join(compactions) + "\n", encoding="utf-8")
+    print(f"{len(compactions)} jobs written to {out / 'compact.tsv'}", file=sys.stderr)
 
 
 if __name__ == "__main__":

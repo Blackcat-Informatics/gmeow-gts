@@ -108,6 +108,23 @@ public static class Gts
         }
     }
 
+    public static byte[] V2Compact(byte[] data, string declaration)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(declaration);
+        CheckNoNul(declaration, nameof(declaration));
+        IntPtr nativeDeclaration = Marshal.StringToCoTaskMemUTF8(declaration);
+        try
+        {
+            return CallBytes("gts_v2_compact", (out NativeMethods.GtsBuffer buffer, out IntPtr error) =>
+                NativeMethods.gts_v2_compact(data, ToUIntPtr(data.Length), nativeDeclaration, out buffer, out error));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(nativeDeclaration);
+        }
+    }
+
     public static byte[] V2ReadNestedResults(byte[] data, string declaration)
     {
         ArgumentNullException.ThrowIfNull(data);

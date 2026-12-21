@@ -235,6 +235,33 @@ function v2_read_nested_results(data, declaration::AbstractString; library::Abst
     end
 end
 
+"""
+Compact a whole v2 GTS file byte vector under a JSON read declaration and return the bytes of its
+canonical file. Raises `GtsError` carrying the C ABI error code when the C ABI refuses.
+"""
+function v2_compact(data, declaration::AbstractString; library::AbstractString = default_library())
+    declaration_string = checked_string(declaration, "declaration")
+    ensure_no_nul(declaration_string, "declaration")
+
+    GC.@preserve declaration_string begin
+        declaration_pointer = checked_cstring(declaration_string, "declaration")
+        with_bytes(data, "data") do data_pointer, len
+            raw_call("gts_v2_compact", library) do out, error
+                ccall(
+                    native_symbol(library, :gts_v2_compact),
+                    Cint,
+                    (Ptr{UInt8}, Csize_t, Cstring, Ref{GtsBuffer}, Ref{Ptr{Cvoid}}),
+                    data_pointer,
+                    len,
+                    declaration_pointer,
+                    out,
+                    error,
+                )
+            end
+        end
+    end
+end
+
 function read_json(data; library::AbstractString = default_library())
     with_bytes(data, "data") do data_pointer, len
         text_call("gts_read_json", library) do out, error

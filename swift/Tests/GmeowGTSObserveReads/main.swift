@@ -3,12 +3,16 @@
 
 // Runs the shared v2 read vectors of a work list through the Swift C ABI wrapper.
 //
-// usage: GmeowGTSObserveReads WORK_TSV OBSERVATIONS_JSONL
+// usage: GmeowGTSObserveReads WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]
 //
 // The work list is the one scripts/v2_read_work.py writes. Each line is read by v2ReadResult under
 // its declaration. A row whose sixth field is "profile" also carries "result": each failed profile
 // check of the read, with the sum of the counts of its profile_violation findings, in ascending
 // check order. The observations are JSON lines in the format scripts/count_ts_reads.py compares.
+//
+// With the two further arguments, each line of the compaction list (id, suite digest, output digest,
+// input path, declaration) is compacted by v2Compact and written as {"id", "output"} (lowercase hex)
+// or {"id", "error"} (the C ABI error code), in list order.
 
 import Foundation
 import GmeowGTS
@@ -219,8 +223,16 @@ func jsonString(_ text: String) -> String {
     return out + "\""
 }
 
+let hexDigits = Array("0123456789abcdef".utf8)
+
 func hex(_ data: Data) -> String {
-    data.map { String(format: "%02x", $0) }.joined()
+    var out: [UInt8] = []
+    out.reserveCapacity(data.count * 2)
+    for byte in data {
+        out.append(hexDigits[Int(byte >> 4)])
+        out.append(hexDigits[Int(byte & 15)])
+    }
+    return String(decoding: out, as: UTF8.self)
 }
 
 /// Reads one work-list row and returns its observation as a JSON object.
@@ -249,30 +261,60 @@ func observation(_ fields: [String]) throws -> String {
     return "{" + parts.joined(separator: ",") + "}"
 }
 
-func run() throws {
-    let arguments = CommandLine.arguments
-    guard arguments.count == 3 else {
-        FileHandle.standardError.write(Data("usage: GmeowGTSObserveReads WORK_TSV OBSERVATIONS_JSONL\n".utf8))
-        exit(2)
-    }
-    guard let work = FileManager.default.contents(atPath: arguments[1]),
+/// The non-empty tab-separated rows of a list file, each with `count` fields.
+func rows(_ path: String, count: Int) throws -> [[String]] {
+    guard let work = FileManager.default.contents(atPath: path),
         let text = String(data: work, encoding: .utf8)
     else {
-        throw ObserveError(description: "cannot read the work list \(arguments[1])")
+        throw ObserveError(description: "cannot read the list \(path)")
     }
-    var lines: [String] = []
+    var result: [[String]] = []
     for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
         if line.isEmpty {
             continue
         }
         let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-        guard fields.count == 6 else {
-            throw ObserveError(description: "work line \(index + 1): bad field count")
+        guard fields.count == count else {
+            throw ObserveError(description: "\(path) line \(index + 1): bad field count")
         }
+        result.append(fields)
+    }
+    return result
+}
+
+/// Compacts one compaction-list row and returns its result as a JSON object.
+func compaction(_ fields: [String]) throws -> String {
+    let id = "\"id\":" + jsonString(fields[0])
+    guard let data = FileManager.default.contents(atPath: fields[3]) else {
+        return "{" + id + ",\"error\":" + jsonString("io: cannot read \(fields[3])") + "}"
+    }
+    do {
+        let output = try GTS.v2Compact(data, declaration: fields[4])
+        return "{" + id + ",\"output\":" + jsonString(hex(output)) + "}"
+    } catch let error as GtsError {
+        return "{" + id + ",\"error\":" + jsonString(error.code) + "}"
+    }
+}
+
+func run() throws {
+    let arguments = CommandLine.arguments
+    guard arguments.count == 3 || arguments.count == 5 else {
+        FileHandle.standardError.write(
+            Data("usage: GmeowGTSObserveReads WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]\n".utf8))
+        exit(2)
+    }
+    var lines: [String] = []
+    for fields in try rows(arguments[1], count: 6) {
         lines.append(try observation(fields))
     }
-    let output = lines.joined(separator: "\n") + "\n"
-    try output.write(toFile: arguments[2], atomically: true, encoding: .utf8)
+    try (lines.joined(separator: "\n") + "\n").write(toFile: arguments[2], atomically: true, encoding: .utf8)
+    if arguments.count == 5 {
+        var jobs: [String] = []
+        for fields in try rows(arguments[3], count: 5) {
+            jobs.append(try compaction(fields))
+        }
+        try (jobs.joined(separator: "\n") + "\n").write(toFile: arguments[4], atomically: true, encoding: .utf8)
+    }
 }
 
 do {

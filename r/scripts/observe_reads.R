@@ -4,7 +4,11 @@
 
 # Runs the shared v2 read vectors of a work list through the R C ABI wrapper.
 #
-# usage: Rscript r/scripts/observe_reads.R WORK_TSV OBSERVATIONS_JSONL
+# usage: Rscript r/scripts/observe_reads.R WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]
+#
+# With the compaction list of scripts/v2_read_work.py (id, suite digest, output digest, input path,
+# declaration), each line is also compacted by v2_compact and written as a JSON line with
+# "output" (lowercase hex) or "error" (the C ABI error code).
 #
 # The work list is the one scripts/v2_read_work.py writes. Each line is read by v2_read_result
 # under its declaration. A row whose sixth field is "profile" also carries "result": each failed
@@ -194,6 +198,9 @@ profile_report <- function(read_result) {
 }
 
 json_string <- function(text) {
+  if (!grepl("[\\\\\"\n\r\t]", text)) {
+    return(paste0('"', text, '"'))
+  }
   text <- gsub("\\", "\\\\", text, fixed = TRUE)
   text <- gsub('"', '\\"', text, fixed = TRUE)
   text <- gsub("\n", "\\n", text, fixed = TRUE)
@@ -202,8 +209,9 @@ json_string <- function(text) {
   paste0('"', text, '"')
 }
 
+# The lowercase hexadecimal text of a raw vector; as.character of a raw is its two-digit hex.
 hex <- function(bytes) {
-  paste(sprintf("%02x", as.integer(bytes)), collapse = "")
+  paste(as.character(bytes), collapse = "")
 }
 
 # Splits a line on tabs, keeping empty fields.
@@ -257,9 +265,23 @@ observation <- function(fields) {
   paste0("{", paste(parts, collapse = ","), "}")
 }
 
+# Compacts one compaction-list row and returns its observation as a JSON object.
+compaction <- function(fields) {
+  id <- paste0('"id":', json_string(fields[1]))
+  data <- read_bytes(fields[4])
+  result <- tryCatch(
+    v2_compact(data, fields[5]),
+    gmeowgts_error = function(e) e
+  )
+  if (inherits(result, "gmeowgts_error")) {
+    return(paste0("{", id, ',"error":', json_string(result$code), "}"))
+  }
+  paste0("{", id, ',"output":', json_string(hex(result)), "}")
+}
+
 main <- function(arguments) {
-  if (length(arguments) != 2) {
-    message("usage: observe_reads.R WORK_TSV OBSERVATIONS_JSONL")
+  if (length(arguments) != 2 && length(arguments) != 4) {
+    message("usage: observe_reads.R WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]")
     quit(status = 2)
   }
   lines <- readLines(arguments[1], warn = FALSE, encoding = "UTF-8")
@@ -276,6 +298,22 @@ main <- function(arguments) {
     observations <- c(observations, observation(fields))
   }
   writeLines(observations, arguments[2], useBytes = TRUE)
+  if (length(arguments) == 4) {
+    lines <- readLines(arguments[3], warn = FALSE, encoding = "UTF-8")
+    results <- character(0)
+    for (number in seq_along(lines)) {
+      line <- lines[number]
+      if (!nzchar(line)) {
+        next
+      }
+      fields <- split_tabs(line)
+      if (length(fields) != 5) {
+        stop(sprintf("compaction line %d: bad field count", number), call. = FALSE)
+      }
+      results <- c(results, compaction(fields))
+    }
+    writeLines(results, arguments[4], useBytes = TRUE)
+  }
 }
 
 main(commandArgs(trailingOnly = TRUE))

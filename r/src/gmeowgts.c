@@ -191,6 +191,17 @@ static SEXP c_gmeowgts_v2_read_result(SEXP data, SEXP declaration) {
   return finish_raw_call("gts_v2_read_result", status, &out, gts_err);
 }
 
+static SEXP c_gmeowgts_v2_compact(SEXP data, SEXP declaration) {
+  size_t len = 0;
+  const uint8_t *bytes = raw_input(data, &len);
+  size_t declaration_len = 0;
+  const char *declaration_text = string_input(declaration, "declaration", &declaration_len);
+  gts_buffer out = {0};
+  gts_error *gts_err = NULL;
+  gts_status status = gts_v2_compact(bytes, len, declaration_text, &out, &gts_err);
+  return finish_raw_call("gts_v2_compact", status, &out, gts_err);
+}
+
 static SEXP c_gmeowgts_v2_read_nested_results(SEXP data, SEXP declaration) {
   size_t len = 0;
   const uint8_t *bytes = raw_input(data, &len);
@@ -295,6 +306,7 @@ static const R_CallMethodDef call_methods[] = {
     {"c_gmeowgts_read_json", (DL_FUNC)&c_gmeowgts_read_json, 1},
     {"c_gmeowgts_v2_read_json", (DL_FUNC)&c_gmeowgts_v2_read_json, 1},
     {"c_gmeowgts_v2_read_result", (DL_FUNC)&c_gmeowgts_v2_read_result, 2},
+    {"c_gmeowgts_v2_compact", (DL_FUNC)&c_gmeowgts_v2_compact, 2},
     {"c_gmeowgts_v2_read_nested_results", (DL_FUNC)&c_gmeowgts_v2_read_nested_results, 2},
     {"c_gmeowgts_verify_json", (DL_FUNC)&c_gmeowgts_verify_json, 1},
     {"c_gmeowgts_to_nquads", (DL_FUNC)&c_gmeowgts_to_nquads, 1},
