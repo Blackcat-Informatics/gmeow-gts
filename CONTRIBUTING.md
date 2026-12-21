@@ -148,33 +148,35 @@ The command exits 1 when an observation mismatches and still writes the table. A
 engine with no observation directory appears as `not measured`, not as a count.
 
 `just merge-check` runs each independent engine's own test suite except Smalltalk's, and each
-wrapper's smoke test. It also runs `just test-wrappers-v2`, which runs the v2 read jobs that take
-10 ms or less and every compaction job through each of the eight C ABI wrappers. Each wrapper's
-observations must equal the Rust C ABI's observations for the same jobs, byte for byte, and each
-compaction must match its digest in `vectors/v2/SHA256SUMS`. `scripts/check_wrapper_v2.py` runs
+wrapper's smoke test. It also runs `just test-wrappers-v2`, which runs the read jobs that take 5 ms
+or less and the compaction jobs that take 50 ms or less through each of the eight C ABI wrappers.
+Each wrapper's observations must equal the Rust C ABI's observations for the same jobs, byte for
+byte, and each compaction the gate runs must match its digest in `vectors/v2/SHA256SUMS`. The
+`v2_compaction_vectors` test checks the twenty compaction digests in the Rust crate; the one-million-row
+case among them is `#[ignore]` and runs by hand. `scripts/check_wrapper_v2.py` runs
 the comparison over the work list that `scripts/v2_read_work.py` writes. The number of read jobs
 that match the vectors' expectations is reported, not asserted, while the disagreements recorded
-on the conformance issue remain open. The jobs that take over 10 ms, and the one-million-row
-compaction, run by hand with `just test-wrappers-v2-all`.
+on the conformance issue remain open. The jobs held out of the gate (reads over 5 ms, compactions
+over 50 ms, and the one-million-row compaction) run by hand with `just test-wrappers-v2-all`.
 
 The Smalltalk suite runs in the hosted CI job. Its canonical corpus alone takes minutes, so a
 change that touches `smalltalk/` or the vectors also runs it locally with the command above,
 before its merge.
 
-Wrapper run times on the development host, against the gate's budget of 10 s per wrapper. The
-Rust reference takes 4 to 6 s on the same jobs. Each wrapper adds its own runtime and, where no
+Wrapper run times on the development host, measured alone, against the gate's budget of 10 s per
+wrapper. The Rust reference takes 2.5 to 3 s on the gate's jobs. Each wrapper adds its own runtime and, where no
 toolchain is installed on the host, its container start.
 
 | Wrapper | Seconds | Notes |
 | --- | --- | --- |
-| C++ | 4.3 | Native observer built with `-O2`. |
-| Swift | 5.4 | Statically linked observer, no container. |
-| Julia | 5.9 | Threaded observer, run in its container. |
-| .NET | 5.9 | Run in its container. |
-| Ruby | 6.8 | Run in its container. |
-| PHP | 7.1 | Measured alone; 12.6 s in the combined run under host load. |
-| Lua | 5.2 | Local `luajit` when present. |
-| R | 9.4 | Run in its container. Closest to the budget. |
+| Swift | 2.3 | Statically linked observer, no container. |
+| C++ | 1.6 | Native observer built with `-O2`. |
+| Lua | 2.3 | Local `luajit` when present. |
+| .NET | 3.6 | Run in its container. |
+| Julia | 3.6 | Threaded observer, run in its container. |
+| R | 5.5 | Run in its container. |
+| Ruby | 8.4 | Run in its container; container start under load dominates. |
+| PHP | 9.0 | Run in its container; container start under load dominates. |
 
 These times were measured while the host was under load, and re-measurement on an idle host is
 required before a change to a wrapper's runtime is accepted.

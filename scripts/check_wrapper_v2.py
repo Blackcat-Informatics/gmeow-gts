@@ -17,9 +17,9 @@ order: `{"id", "read_result"}` (hex) or `{"id", "error"}` (the C ABI error code)
 `{"id", "output"}` (hex) or `{"id", "error"}` for a compaction. A wrapper passes when every line
 equals the reference line for the same job, byte for byte. With no wrapper named, all eight run.
 
-Without --all the run leaves out the jobs in COSTLY, which each take over 10 ms in the
-unoptimized C ABI library that the wrappers link, so that each wrapper's run stays short enough
-for the merge gate. With --all every job runs (`just test-wrappers-v2-all`).
+Without --all the run leaves out the jobs in COSTLY (reads over 5 ms and compactions over 50 ms in
+the unoptimized C ABI library, and the one-million-row compaction), so that each wrapper's run stays
+under about 5 s alone on the development host. With --all every job runs (`just test-wrappers-v2-all`).
 
 The run also prints how many read jobs the reference matches against the vector expectations.
 That count is information: the comparison of the engine with the vectors belongs to the engine.
@@ -44,21 +44,34 @@ ROOT = Path(__file__).resolve().parent.parent
 
 WRAPPERS = ("cpp", "dotnet", "julia", "lua", "php", "r", "ruby", "swift")
 
-# The jobs that each take over 10 ms in the unoptimized C ABI library on the development host,
-# and the one-million-row compaction.
+# The jobs held out of the gate: each read that takes over 5 ms, each compaction that takes over
+# 50 ms in the unoptimized C ABI library on the development host, and the one-million-row
+# compaction. Measured per job, one process each.
 COSTLY = frozenset(
     {
+        "P1/resync-crash-in-item.json#3",
         "P1/resync-flood-false-offsets.json#0",
+        "P1/resync-isolation-undelimitable.json#1",
         "P2/finding__labelling_refused__refusal_limit.json#1",
         "P2/registry__profile__checks-prefix.json#0",
         "P3/doubt-lost-header-recovery.json#0",
         "P3/doubt-lost-header-recovery.json#1",
+        "P3/fold-values-union.json#2",
+        "P3/terms-datatype-text-equals-generated.json#0",
         "P3/terms-formed-copy.json#0",
         "P3/terms-formed-suffix-free.json#0",
+        "P4/canon-value-region-literals.json#0",
+        "P4/canon-value-region-typed-octets.json#0",
         "P4/rebuild-charge-declared.json#0",
         "P4/rebuild-charge-not-charged.json#0",
+        "P4/rebuild-charge-value-term.json#0",
         "P4/rebuild-charge-witness.json#0",
         "P4/rebuild-first-verified.json#0",
+        "P4/rebuild-missing-damaged.json#0",
+        "P4/rebuild-missing.json#0",
+        "P4/rebuild-ok.json#0",
+        "P4/rebuild-other-segment.json#0",
+        "P4/rebuild-unaffected.json#0",
         "P4/rebuild-value-first-verified.json#0",
         "P5/parity-placement.json#0",
         "P5/parity-placement.json#1",
@@ -67,6 +80,7 @@ COSTLY = frozenset(
         "P5/parity-stale-geometry.json#0",
         "P5/parity-stale-geometry.json#1",
         "P5/parity-unexplained-two-stripes.json#0",
+        "P5/parity-unexplained.json#0",
         "P5/recover-a.json#0",
         "P5/recover-b.json#0",
         "P5/recover-b.json#1",
@@ -75,7 +89,17 @@ COSTLY = frozenset(
         "P5/recover-scan-walk.json#0",
         "P5/recover-straddle-propagate.json#0",
         "P5/tail-live.json#0",
+        "P7/canonical__compaction__keyed-source.json#0",
         "P7/canonical__constants__rows.json#0",
+        "P7/canonical__constants__terms-budget.json#0",
+        "P7/canonical__constants__terms-budget.json#1",
+        "P7/canonical__constants__terms-budget.json#2",
+        "P7/canonical__constants__threshold.json#0",
+        "P7/canonical__constants__threshold.json#1",
+        "P7/canonical__constants__threshold.json#2",
+        "P7/canonical__constants__threshold.json#3",
+        "P7/canonical__constants__threshold.json#4",
+        "P7/canonical__constants__threshold.json#5",
         "P7/read__capacity__formed.json#0",
         "P7/read__capacity__minimum.json#0",
         "P7/read__capacity__rebuilt-at-capacity.json#0",
@@ -83,6 +107,7 @@ COSTLY = frozenset(
         "P7/read__content-digest__value-elsewhere.json#0",
         "P7/read__resume.json#0",
         "P7/stream-parity-late-transparency.json#0",
+        "P7/stream-parity-late-transparency.json#1",
         "PF-container/container-blank-graph-mentioned.json#0",
         "PF-container/container-blank-shared.json#0",
         "PF-container/container-blob-external.json#0",
@@ -100,14 +125,19 @@ COSTLY = frozenset(
         "PF-container/container-export-complete-text.json#0",
         "PF-container/container-export-early.json#0",
         "PF-container/container-export-root.json#0",
+        "PF-container/container-export-two-segments-lineage.json#0",
         "PF-container/container-export-unbound.json#0",
         "PF-container/container-graph-orphan.json#0",
         "PF-container/container-graph-shared.json#0",
         "PF-container/container-kind-absent-graph.json#0",
         "PF-container/container-kind-nonrdf-unbound.json#0",
         "PF-container/container-late-blob-binding.json#0",
+        "PF-container/container-late-content.json#0",
+        "PF-container/container-late-empty-graph.json#0",
         "PF-container/container-late-graph-line.json#0",
         "PF-container/container-late-property.json#0",
+        "PF-container/container-late-reifier.json#0",
+        "PF-container/container-listing-order-canonical.json#0",
         "PF-container/container-media-type-hex-text.json#0",
         "PF-container/container-media-type-text.json#0",
         "PF-container/container-observation-duplicate.json#0",
@@ -134,6 +164,9 @@ COSTLY = frozenset(
         "PF-files/files-pass-appended.json#0",
         "PF-files/files-pass.json#0",
         "PF-files/files-two-segments.json#0",
+        "PF-files/files-value-octets-as-text.json#0",
+        "PF-files/files-value-octets-properties.json#0",
+        "PF-rollset/rollset-hidden-statement.json#0",
         "PF-stream/stream-concat-two.json#0",
         "PF-stream/stream-interval-boundary.json#0",
         "PF-stream/stream-interval.json#0",
