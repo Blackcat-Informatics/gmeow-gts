@@ -247,6 +247,18 @@ inline Bytes v2_read_result(const Bytes &data, const std::string &declaration) {
   return v2_read_result(detail::nullable_data(data), data.size(), declaration);
 }
 
+inline Bytes v2_compact(const std::uint8_t *data, std::size_t len, const std::string &declaration) {
+  return detail::call_buffer("gts_v2_compact",
+                             [data, len, &declaration](gts_buffer *out, gts_error **error) {
+                               return gts_v2_compact(data, len, declaration.c_str(), out, error);
+                             })
+      .bytes();
+}
+
+inline Bytes v2_compact(const Bytes &data, const std::string &declaration) {
+  return v2_compact(detail::nullable_data(data), data.size(), declaration);
+}
+
 inline Bytes v2_read_nested_results(const std::uint8_t *data, std::size_t len, const std::string &declaration) {
   return detail::call_buffer("gts_v2_read_nested_results",
                              [data, len, &declaration](gts_buffer *out, gts_error **error) {

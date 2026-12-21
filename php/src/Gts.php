@@ -62,6 +62,13 @@ gts_status gts_v2_read_nested_results(
   gts_buffer *out,
   gts_error **error
 );
+gts_status gts_v2_compact(
+  const uint8_t *data,
+  size_t len,
+  const char *declaration,
+  gts_buffer *out,
+  gts_error **error
+);
 gts_status gts_verify_json(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_to_nquads(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_from_nquads(const char *text, size_t len, gts_buffer *out, gts_error **error);
@@ -148,6 +155,32 @@ CDEF;
             fn (CData $dataPtr, int $len): string => $this->callBuffer(
                 'gts_v2_read_result',
                 fn (CData $out, CData $error): int => (int) $this->ffi->gts_v2_read_result(
+                    $dataPtr,
+                    $len,
+                    $declarationPtr,
+                    $out,
+                    $error,
+                ),
+            ),
+        );
+    }
+
+    /**
+     * Returns the canonical compacted file (P7, "Compaction") of the v2 file $data under the
+     * JSON read $declaration.
+     *
+     * @throws GtsException carrying the C ABI error code when the file cannot be compacted.
+     */
+    public function v2Compact(string $data, string $declaration): string
+    {
+        $declarationPtr = $this->nativeString($declaration, 'declaration');
+
+        return $this->withBytes(
+            $data,
+            'uint8_t',
+            fn (CData $dataPtr, int $len): string => $this->callBuffer(
+                'gts_v2_compact',
+                fn (CData $out, CData $error): int => (int) $this->ffi->gts_v2_compact(
                     $dataPtr,
                     $len,
                     $declarationPtr,

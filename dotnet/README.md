@@ -13,9 +13,10 @@ independent GTS engine and does not add a CLI parity column.
 
 - `Gmeow.Gts/`: NuGet-ready `net8.0` library.
 - `Gmeow.Gts.Smoke/`: smoke executable for local and CI validation.
-- `Gmeow.Gts.Observer/`: runs a shared v2 read work list (`scripts/v2_read_work.py`) through
-  the wrapper and writes the observations that `scripts/count_ts_reads.py` compares.
+- `Gmeow.Gts.Observer/`: runs the shared v2 read and compaction work lists
+  (`scripts/v2_read_work.py`) through the wrapper and writes one observation per job.
 - `scripts/smoke.sh`: builds `libgts`, then runs the smoke executable.
+- `scripts/observe_v2.sh`: builds and runs the observer for `scripts/check_wrapper_v2.py`.
 
 ## Build And Load
 

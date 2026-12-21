@@ -63,6 +63,12 @@ gts_status gts_v2_read_nested_results(const uint8_t *data,
                                       const char *declaration,
                                       gts_buffer *out,
                                       gts_error **error);
+/* The canonical form (P7, "Compaction") of a whole v2 file under the read declaration, with an optional "profile" uint or null. */
+gts_status gts_v2_compact(const uint8_t *data,
+                          size_t len,
+                          const char *declaration,
+                          gts_buffer *out,
+                          gts_error **error);
 gts_status gts_verify_json(const uint8_t *data, size_t len, gts_buffer *out, gts_error **error);
 gts_status gts_to_format(const uint8_t *data,
                          size_t len,

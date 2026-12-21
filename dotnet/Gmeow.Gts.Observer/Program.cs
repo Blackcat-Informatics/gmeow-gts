@@ -10,7 +10,7 @@ using Gmeow.Gts;
 
 // Runs the shared v2 read vectors of a work list through the C ABI reader.
 //
-// usage: Gmeow.Gts.Observer WORK_TSV OBSERVATIONS_JSONL
+// usage: Gmeow.Gts.Observer WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]
 //
 // The work list is the one scripts/v2_read_work.py writes: six tab-separated fields per job, the
 // job identifier, the suite digest, the input digest, the input path, the read declaration and the
@@ -29,9 +29,10 @@ internal static class Program
 
     private static int Main(string[] args)
     {
-        if (args.Length != 2)
+        if (args.Length != 2 && args.Length != 4)
         {
-            Console.Error.WriteLine("usage: Gmeow.Gts.Observer WORK_TSV OBSERVATIONS_JSONL");
+            Console.Error.WriteLine(
+                "usage: Gmeow.Gts.Observer WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]");
             return 2;
         }
 
@@ -54,6 +55,26 @@ internal static class Program
                 body.Append(Observe(fields).ToJsonString()).Append('\n');
             }
             File.WriteAllText(args[1], body.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            if (args.Length == 4)
+            {
+                var compacted = new StringBuilder();
+                string[] jobs = File.ReadAllLines(args[2], Encoding.UTF8);
+                for (int number = 1; number <= jobs.Length; number++)
+                {
+                    string line = jobs[number - 1];
+                    if (line.Length == 0)
+                    {
+                        continue;
+                    }
+                    string[] fields = line.Split('\t');
+                    if (fields.Length != 5)
+                    {
+                        throw new InvalidDataException($"compaction line {number}: bad field count");
+                    }
+                    compacted.Append(Compact(fields).ToJsonString()).Append('\n');
+                }
+                File.WriteAllText(args[3], compacted.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            }
         }
         catch (IOException error)
         {
@@ -116,6 +137,22 @@ internal static class Program
                 row["result"] = ProfileReport(readResult);
             }
             row["read_result"] = Convert.ToHexString(readResult).ToLowerInvariant();
+        }
+        catch (GtsException error)
+        {
+            row["error"] = error.Code;
+        }
+        return row;
+    }
+
+    // Compacts one compaction-list line (id, suite digest, output digest, input path, declaration)
+    // and returns its observation: the canonical file in lowercase hex, or the C ABI error code.
+    private static JsonObject Compact(string[] fields)
+    {
+        var row = new JsonObject { ["id"] = fields[0] };
+        try
+        {
+            row["output"] = Convert.ToHexString(Gts.V2Compact(File.ReadAllBytes(fields[3]), fields[4])).ToLowerInvariant();
         }
         catch (GtsException error)
         {

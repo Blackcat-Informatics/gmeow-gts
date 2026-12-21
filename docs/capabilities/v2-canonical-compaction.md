@@ -9,6 +9,8 @@ state: implementing
 bindings:
   code:
     - gmeow_gts::v2::compaction
+    - gts::gts_v2_compact
+    - gts::v2_compact
   tests:
     - gmeow_gts::test_crate::v2_compaction_vectors::blob_set_is_preserved
     - gmeow_gts::test_crate::v2_compaction_vectors::hidden_blob_is_written_once
@@ -35,6 +37,8 @@ A canonical file has one fixed layout for a given fold, so two writers that comp
 ## Contract
 
 `gmeow_gts::v2::compaction::compact` takes a whole read produced by `read_wire_with_inputs` and an optional profile, and returns the canonical segment bytes. It returns a typed `CompactionError` when the read cannot be compacted. The function reads no file and writes none.
+
+`gts_v2_compact` exposes the writer through the C ABI. Its declaration is the read declaration of `gts_v2_read_result`, with its key inputs, and an optional `profile` (a uint, or `null` for none). It reads the input with that declaration and returns the canonical file in a buffer. A read that stops before its end is refused with the code `read-stopped`; a declaration or read that cannot be compacted is refused with `invalid-argument`.
 
 ## Usage
 
@@ -63,3 +67,5 @@ The writer shares the canonical dictionary construction and the reference encode
 ## Verification
 
 The test target `v2_compaction_vectors` checks the output of each writer-side case against its digest in `vectors/v2/SHA256SUMS`. The gate runs every case except `P7/canonical__constants__rows`, which has one million rows. That case is marked `#[ignore]` and runs by hand with `cargo test --locked --manifest-path rust/Cargo.toml --test v2_compaction_vectors -- --ignored row_frames_hold_one_row_frame_size`.
+
+`scripts/check_wrapper_v2.py` compacts the same cases through `gts_v2_compact`, checks each output against its listed digest, and checks that each C ABI wrapper returns the same bytes.

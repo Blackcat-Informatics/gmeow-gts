@@ -5,7 +5,7 @@
 // observation per job. A job that the ABI refuses writes an error observation, which the table
 // reports as a mismatch rather than as not run.
 //
-// Usage: conformance WORK_TSV OBSERVATIONS_JSONL
+// Usage: conformance WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]
 //
 // Each work line holds five tab-separated fields: the job identifier, the suite digest, the input
 // digest, the path of the input bytes and the compact JSON read declaration. A sixth field,
@@ -15,13 +15,18 @@
 // `count` to its check; checks are summed and listed in ascending order). The declaration is
 // passed to the ABI unchanged: a job whose case reads under keys carries the `trusted_keys`,
 // `held_keys` and `sealing_input` fields of the vector `read` object in it.
+//
+// The optional compaction list holds five tab-separated fields per line: the job identifier, the
+// suite digest, the output digest, the path of the input bytes and the compact JSON declaration.
+// Each line is compacted through `gts::v2_compact`, and one line per job is written in list order:
+// `{"id", "output"}` with the canonical file in hexadecimal, or `{"id", "error"}` with the C ABI
+// error code.
 
 #include "gts/gts.hpp"
 
 #include <cstdint>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <map>
 #include <sstream>
 #include <stdexcept>
@@ -64,11 +69,20 @@ std::vector<std::string> split_tabs(const std::string &line) {
 }
 
 gts::Bytes read_file(const std::string &path) {
-  std::ifstream file(path, std::ios::binary);
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
   if (!file) {
     throw std::runtime_error("cannot open input " + path);
   }
-  return gts::Bytes(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+  const std::streamoff size = file.tellg();
+  if (size < 0) {
+    throw std::runtime_error("cannot size input " + path);
+  }
+  gts::Bytes bytes(static_cast<std::size_t>(size));
+  file.seekg(0);
+  if (!file.read(reinterpret_cast<char *>(bytes.data()), size)) {
+    throw std::runtime_error("cannot read input " + path);
+  }
+  return bytes;
 }
 
 // A decoded CBOR value, reduced to what the projection reads: unsigned integers and arrays. Every
@@ -219,12 +233,61 @@ std::string observation(const std::vector<std::string> &fields) {
   }
 }
 
+std::string compaction(const std::vector<std::string> &fields) {
+  const std::string prefix = "{\"id\":" + json_string(fields[0]);
+  try {
+    return prefix + ",\"output\":" + json_string(hex(gts::v2_compact(read_file(fields[3]), fields[4]))) + "}";
+  } catch (const gts::Error &error) {
+    std::cerr << fields[0] << ": " << error.code() << ": " << error.message() << '\n';
+    return prefix + ",\"error\":" + json_string(error.code()) + "}";
+  }
+}
+
+// Compacts each line of the compaction list `work_path` and writes the observations to `out_path`.
+int compactions(const char *work_path, const char *out_path) {
+  std::ifstream work(work_path);
+  if (!work) {
+    std::cerr << "cannot open compaction list " << work_path << '\n';
+    return 2;
+  }
+  std::ofstream out(out_path);
+  if (!out) {
+    std::cerr << "cannot write compactions " << out_path << '\n';
+    return 2;
+  }
+  std::string line;
+  std::size_t line_number = 0;
+  try {
+    while (std::getline(work, line)) {
+      ++line_number;
+      if (line.empty()) {
+        continue;
+      }
+      const std::vector<std::string> fields = split_tabs(line);
+      if (fields.size() != 5) {
+        std::cerr << "compaction line " << line_number << " does not hold five fields\n";
+        return 2;
+      }
+      out << compaction(fields) << '\n';
+    }
+  } catch (const std::exception &error) {
+    std::cerr << "compaction line " << line_number << ": " << error.what() << '\n';
+    return 1;
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 3) {
-    std::cerr << "usage: conformance WORK_TSV OBSERVATIONS_JSONL\n";
+  if (argc != 3 && argc != 5) {
+    std::cerr << "usage: conformance WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]\n";
     return 2;
+  }
+  if (argc == 5) {
+    if (const int status = compactions(argv[3], argv[4]); status != 0) {
+      return status;
+    }
   }
   std::ifstream work(argv[1]);
   if (!work) {

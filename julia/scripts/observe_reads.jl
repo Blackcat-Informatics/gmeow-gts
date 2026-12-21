@@ -4,12 +4,18 @@
 # Runs the shared v2 read vectors of a work list through the C ABI reader.
 #
 # usage: julia --project=julia julia/scripts/observe_reads.jl WORK_TSV OBSERVATIONS_JSONL
+#            [COMPACT_TSV COMPACTIONS_JSONL]
 #
 # The work list is the one `scripts/v2_read_work.py` writes. Each line is read by
 # `gts_v2_read_result` under its declaration. A row whose sixth field is `profile` also carries
 # `result`: each failed profile check of the read, with the sum of the counts of its
 # `profile_violation` findings, in ascending check order. The observations are written as JSON
 # lines in the format `scripts/count_ts_reads.py` compares.
+#
+# The optional compaction list is the `compact.tsv` of the same script. Each line is compacted by
+# `gts_v2_compact` under its declaration, and the observation carries the canonical file as
+# `output` (hex), or the error code as `error`. The jobs run on every Julia thread
+# (`JULIA_NUM_THREADS`); the observations keep work-list order.
 
 using GmeowGTS
 
@@ -145,7 +151,7 @@ function json_string(text::AbstractString)
     String(take!(out))
 end
 
-hex(bytes::Vector{UInt8}) = join(lpad(string(byte, base = 16), 2, '0') for byte in bytes)
+hex(bytes::Vector{UInt8}) = bytes2hex(bytes)
 
 function observation(id, revision, digest, path, declaration, profile::Bool)
     row = "{\"id\":$(json_string(id)),\"suite_sha256\":$(json_string(revision)),\"input_sha256\":$(json_string(digest))"
@@ -164,17 +170,47 @@ function observation(id, revision, digest, path, declaration, profile::Bool)
     end
 end
 
-function main(args)
-    length(args) == 2 || error("usage: observe_reads.jl WORK_TSV OBSERVATIONS_JSONL")
-    lines = String[]
-    for (number, line) in enumerate(split(read(args[1], String), '\n'))
+# The compaction observation of one compaction-list line.
+function compaction(id, path, declaration)
+    row = "{\"id\":" * json_string(id)
+    try
+        row * ",\"output\":\"" * hex(Vector{UInt8}(GmeowGTS.v2_compact(read(path), declaration))) * "\"}"
+    catch error
+        error isa GmeowGTS.GtsError || rethrow()
+        row * ",\"error\":" * json_string(error.code) * "}"
+    end
+end
+
+# The jobs of a work list with `width` tab-separated fields, as closures that return a row.
+function jobs(path, width, label, make)
+    out = Function[]
+    for (number, line) in enumerate(split(read(path, String), '\n'))
         isempty(line) && continue
         fields = split(line, '\t')
-        length(fields) == 6 || error("work line $number: bad field count")
-        id, revision, digest, path, declaration, flag = fields
-        push!(lines, observation(id, revision, digest, path, declaration, flag == "profile"))
+        length(fields) == width || error("$label line $number: bad field count")
+        push!(out, () -> make(fields))
     end
-    write(args[2], join(lines, "\n") * "\n")
+    out
+end
+
+write_rows(path, rows) = write(path, join(rows, "\n") * "\n")
+
+# The jobs are independent and the C ABI is reentrant, so they run on every Julia thread; each row
+# keeps its work-list position.
+function main(args)
+    length(args) in (2, 4) ||
+        error("usage: observe_reads.jl WORK_TSV OBSERVATIONS_JSONL [COMPACT_TSV COMPACTIONS_JSONL]")
+    reads = jobs(args[1], 6, "work", fields -> observation(fields[1:5]..., fields[6] == "profile"))
+    compactions = length(args) == 4 ?
+        jobs(args[3], 5, "compaction", fields -> compaction(fields[1], fields[4], fields[5])) :
+        Function[]
+    every = [compactions; reads]
+    rows = Vector{String}(undef, length(every))
+    Threads.@threads :dynamic for index in eachindex(every)
+        rows[index] = every[index]()
+    end
+    length(args) == 4 && write_rows(args[4], rows[1:length(compactions)])
+    write_rows(args[2], rows[(length(compactions) + 1):end])
 end
 
 main(ARGS)

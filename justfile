@@ -22,7 +22,7 @@ test-rust: census-receipt
     cd rust && cargo test --workspace --all-features --locked
 
 # Run the checks and behavioral tests for a merge, in order.
-merge-check: check contracts test test-wrappers interop
+merge-check: check contracts test test-wrappers test-wrappers-v2 interop
 
 # Exercise every C ABI wrapper with the same smoke cases as the Linux job.
 test-wrappers:
@@ -31,6 +31,15 @@ test-wrappers:
     for wrapper in cpp dotnet julia lua php r ruby swift; do
         bash "$wrapper/scripts/smoke.sh"
     done
+
+# Leaves out the jobs that are costly unoptimized; the compactions must match their listed digests.
+# Run the shared v2 vectors through every C ABI wrapper and compare each job with the Rust C ABI.
+test-wrappers-v2:
+    cd python && uv run python ../scripts/check_wrapper_v2.py "{{justfile_directory()}}/.stage/wrappers-v2"
+
+# The same comparison over every job, the costly ones included; run by hand.
+test-wrappers-v2-all:
+    cd python && uv run python ../scripts/check_wrapper_v2.py --all "{{justfile_directory()}}/.stage/wrappers-v2-all"
 
 # Run all repository hygiene and Rust static checks.
 check: check-files clippy-all bench-build census workplan audit-rust
@@ -130,7 +139,8 @@ absent-inputs:
 test-smalltalk:
     #!/usr/bin/env bash
     set -eu
-    image="$(docker build --quiet smalltalk)"
+    eval "$(scripts/zstd-reference.sh | sed 's/^/export /')"
+    image="$(docker build --quiet --build-context "zstdref=${GTS_ZSTD_PREFIX}" smalltalk)"
     docker run --rm -v "{{justfile_directory()}}:/workspace" --entrypoint /bin/sh "$image" /workspace/smalltalk/scripts/run-tests.sh
 
 # --- lint / format --------------------------------------------------------- #
