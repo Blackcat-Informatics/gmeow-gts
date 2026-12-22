@@ -364,6 +364,10 @@ type SegmentResult struct {
 	ContentDigest       *Digest
 	Frames              []FrameResult
 	Findings            []Finding
+	// Publication is the commit identifier of the segment's verified publication
+	// close (P1 section 2.6a, P10 section 5), or nil. It is not a field of the
+	// record and Encode does not write it.
+	Publication *Digest
 }
 
 // PayloadRecord is a payload_state: Tag is PayloadTagVerified, PayloadTagDamaged or

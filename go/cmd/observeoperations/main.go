@@ -103,6 +103,7 @@ type observer func(ctx context.Context, c *corpus, j job, fragment string) (map[
 // observers maps each description path the Go engine handles to its observer.
 var observers = map[string]observer{
 	"P12/working-state-handoff/pair.json": observeHandoff,
+	v2.SnapshotLocatorDescription:         observeSnapshotLocator,
 	v2.StatePublicationDescription:        observeStatePublication,
 	v2.StateOperationsDescription:         observeStateOperation,
 }

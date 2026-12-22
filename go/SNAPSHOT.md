@@ -69,8 +69,7 @@ decoded length exceeds `DecodedBytesPerFrame`, keeps its own
 payload does not run and supplies no evidence. The remaining checks still
 run, so a wrong distance or a wrong commit is still reported at the
 locator. With no contradiction and one prevented check, the reader reports
-neither a claim failure nor a publication. A close item that a forward
-reader could not keep whole is treated the same way.
+neither a claim failure nor a publication.
 
 ## The publication
 
@@ -110,6 +109,10 @@ what it has walked.
 `vectors/v2/P10/snapshot-publication/locator.json`, whole and forward, and
 compares the publication, the capacity findings of the closing root, the
 findings of the closing items and the file framing findings with the
-corpus, and the earlier verified extents where the case lists them.
+corpus, and the earlier verified extents where the case lists them. It also
+judges inputs that the corpus does not hold, whole and forward: a malformed
+locator that a later item displaces, a false commit after a root that capacity
+withholds, a malformed distance longer than the kept prefix, and item kind 6
+under each registry version that changes its class.
 `cmd/observeoperations` reports the same observations to the conformance
 checker.
