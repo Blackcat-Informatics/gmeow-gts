@@ -120,8 +120,7 @@ census: census-receipt
     git diff --exit-code -- rust/census-debt.ttl
 
 # Workplan gate: capability documents and changes in progress against the sources, and
-# the debt record of their orphan lines. The commit hook runs the same script when a
-# Rust source, a capability document or a workplan record changes.
+# the debt record of their orphan lines. The commit hook runs the same script.
 workplan:
     scripts/rust-workplan.sh
 

@@ -40,7 +40,7 @@ repos:
         entry: scripts/rust-workplan.sh
         language: system
         pass_filenames: false
-        files: '^(rust/.*(\.rs|Cargo\.toml)|docs/capabilities/.*|work/.*|scripts/rust-workplan\.sh)$'
+        always_run: true
       - id: doc-links
         name: Relative links in tracked Markdown resolve
         entry: python3 scripts/check_doc_links.py

@@ -374,7 +374,9 @@ impl Layout {
     /// Returns [`StateError::Continuation`] when the definition does not continue the
     /// predecessor, [`StateError::Migration`] when its migration record does not bind the
     /// predecessor, [`StateError::Opaque`] when the definition is private and `key` does not
-    /// name its key, and [`StateError::Invalid`] for any other contradiction.
+    /// name its key, [`StateError::Overflow`] when layout arithmetic leaves the unsigned 64-bit
+    /// range, [`StateError::Capacity`] when a count exceeds a ceiling, the error of `debit`, and
+    /// [`StateError::Invalid`] for any other contradiction.
     pub fn from_release(
         read: &ReleaseRead,
         input: &LayoutInput<'_>,
