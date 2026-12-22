@@ -50,7 +50,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | go | P1 | 1902 | 1457 | 445 | not run 441; read_result 4 |
 | go | P10 | 336 | 0 | 336 | not run 336 |
 | go | P11 | 61 | 0 | 61 | not run 61 |
-| go | P12 | 194 | 0 | 194 | not run 194 |
+| go | P12 | 194 | 38 | 156 | not run 156 |
 | go | P2 | 233 | 28 | 205 | not run 205 |
 | go | P3 | 577 | 461 | 116 | not run 116 |
 | go | P4 | 130 | 84 | 46 | not run 46 |
