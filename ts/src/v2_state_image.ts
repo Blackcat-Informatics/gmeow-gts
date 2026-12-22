@@ -32,6 +32,14 @@ export class InvalidMigration extends InvalidState {
     }
 }
 
+/** Layout arithmetic that leaves the unsigned 64-bit range (P12 section 1). */
+export class StateOverflow extends InvalidState {
+    constructor(message = "state layout arithmetic") {
+        super(message);
+        this.name = "StateOverflow";
+    }
+}
+
 /** An operation outside the supported view. */
 export class UnsupportedState extends Error {
     constructor(message: string) {
@@ -419,9 +427,9 @@ function parseField(
             lowValue === null && highValue === null && dictionaryValue === null,
         );
         require(
-            startBits % 8 === 0 &&
-                widthBits % 8 === 0 &&
-                (elements === 1 || strideBits % 8 === 0),
+            number(start) % 8n === 0n &&
+                number(width) % 8n === 0n &&
+                (number(count) === 1n || number(stride) % 8n === 0n),
         );
         require(kind === "object" ? widthBits === 256 : widthBits <= 65536 * 8);
         return [
@@ -477,6 +485,27 @@ function parseField(
     ];
 }
 
+/** Refuse a count above a ceiling of P12 section 1 as a capacity. */
+function within(resource: string, count: number, ceiling: number): void {
+    if (count > ceiling) throw new StateCapacity(resource, count);
+}
+
+/**
+ * The last value bit of a field whose records `parseField` admitted, in exact arithmetic.
+ *
+ * @throws StateOverflow when a value or presence position exceeds 64 unsigned bits.
+ */
+function lastBit(schema: unknown, layout: unknown): bigint {
+    const steps = number(fields(schema, 8)[4]) - 1n;
+    const [, start, width, stride, presence] = fields(layout, 5);
+    const last = number(start) + steps * number(stride) + number(width) - 1n;
+    const base = optional(presence);
+    if (last > MAX || (base !== null && number(base) + steps > MAX)) {
+        throw new StateOverflow();
+    }
+    return last;
+}
+
 function bounded(raw: Uint8Array, signed: boolean): bigint {
     const value = leToBigInt(raw);
     return signed ? BigInt.asIntN(64, value) : value;
@@ -506,7 +535,8 @@ export type Debit = (resource: string, count: number) => void;
  * schema and layout records.
  *
  * @throws InvalidState when any check fails.
- * @throws StateCapacity when the number of elements exceeds `maxElements`.
+ * @throws StateOverflow when layout arithmetic leaves the unsigned 64-bit range.
+ * @throws StateCapacity when a count exceeds its ceiling or the elements exceed `maxElements`.
  */
 export function validateImage(
     image: Uint8Array,
@@ -518,9 +548,11 @@ export function validateImage(
     maxElements: number,
     debit: Debit,
 ): Map<number, Field> {
-    require(Array.isArray(pages) && pages.length > 0 && pages.length <= 4096);
+    require(Array.isArray(pages) && pages.length > 0);
+    within("pages", pages.length, 4096);
     const sizes = pages.map((n) => {
-        require(number(n, 65536n) > 0n);
+        require(number(n) > 0n);
+        within("page_bytes", Number(n), 65536);
         return Number(n);
     });
     require(image.length === sizes.reduce((sum, n) => sum + n, 0));
@@ -532,11 +564,8 @@ export function validateImage(
     }
     const definitions = decodeRecord(schema);
     const locations = decodeRecord(layout);
-    require(
-        definitions.length > 0 &&
-            definitions.length === locations.length &&
-            definitions.length <= 4096,
-    );
+    within("fields", Math.max(definitions.length, locations.length), 4096);
+    require(definitions.length > 0 && definitions.length === locations.length);
     debit("fields", definitions.length);
     const used = new Uint8Array(image.length);
     const result = new Map<number, Field>();
@@ -548,8 +577,7 @@ export function validateImage(
         last = key;
         result.set(key, field);
         require(
-            field.address(field.count - 1) + field.width <=
-                limits[limits.length - 1],
+            lastBit(spec, locations[index]) < BigInt(limits[limits.length - 1]),
         );
         debit("field_elements", field.count);
         remaining -= field.count;
