@@ -10,16 +10,20 @@ Class {
 GtsV2StateImage class >> validate: image pages: pages schema: schema layout: layout asset: asset objects: objects maxElements: maxElements debit: debit [
 	"Validate page boundaries, field values, presence and every unused bit of image, a ByteArray. pages is the array of page sizes in bytes, schema and layout are encoded P1 records, asset is a block from a GtsV2StatePin to a body, objects is the set of object names that exist, and debit is a block of a resource name and a count that is evaluated for each charge. Answers a Dictionary from field key to GtsV2StateField. Signals GtsV2StateInvalid for any contradiction of the image, the schema or the placement and GtsV2StateCapacity when more than maxElements field elements are declared."
 	| limits total definitions locations used result last remaining end entry key field requested |
-	GtsV2StateRecord require: (pages isArray and: [ pages size between: 1 and: 4096 ]).
+	GtsV2StateRecord require: (pages isArray and: [ pages notEmpty ]).
+	self ceiling: 4096 of: 'pages' admits: pages size.
 	total := 0.
 	limits := pages collect: [ :pageSize |
-		GtsV2StateRecord require: (GtsV2StateRecord number: pageSize max: 65536) > 0.
+		GtsV2StateRecord require: (GtsV2StateRecord number: pageSize) > 0.
+		self ceiling: 65536 of: 'page_bytes' admits: pageSize.
 		total := total + pageSize.
 		8 * total ].
+	self ceiling: 268435456 of: 'image_bytes' admits: total.
 	GtsV2StateRecord require: image size = total.
 	definitions := GtsV2StateRecord decode: schema.
 	locations := GtsV2StateRecord decode: layout.
-	GtsV2StateRecord require: (definitions notEmpty and: [ definitions size = locations size and: [ definitions size <= 4096 ] ]).
+	self ceiling: 4096 of: 'fields' admits: (definitions size max: locations size).
+	GtsV2StateRecord require: (definitions notEmpty and: [ definitions size = locations size ]).
 	debit value: 'fields' value: definitions size.
 	used := ByteArray new: image size.
 	result := Dictionary new.
@@ -32,7 +36,7 @@ GtsV2StateImage class >> validate: image pages: pages schema: schema layout: lay
 		field := entry value.
 		GtsV2StateRecord require: key > last.
 		last := key.
-		GtsV2StateRecord require: (field address: field count - 1) + field width <= end.
+		GtsV2StateRecord require: field lastBit < end.
 		debit value: 'field_elements' value: field count.
 		remaining < field count ifTrue: [
 			requested := maxElements - remaining + field count.
@@ -51,6 +55,12 @@ GtsV2StateImage class >> validate: image pages: pages schema: schema layout: lay
 	1 to: image size do: [ :index |
 		GtsV2StateRecord require: ((image at: index) bitAnd: ((used at: index) bitXor: 255)) = 0 ].
 	^ result
+]
+
+{ #category : #private }
+GtsV2StateImage class >> ceiling: maximum of: resource admits: count [
+	"Signals GtsV2StateCapacity when count exceeds a ceiling of P12 section 1."
+	count > maximum ifTrue: [ ^ (GtsV2StateCapacity resource: resource requested: count) signal ]
 ]
 
 { #category : #private }

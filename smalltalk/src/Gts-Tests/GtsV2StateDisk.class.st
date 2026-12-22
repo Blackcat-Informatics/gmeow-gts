@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2StateDisk,
 	#superclass : #GtsV2StateStorage,
-	#instVars : [ 'data', 'failAt', 'flushes', 'exclusive', 'written', 'fence' ],
+	#instVars : [ 'data', 'failAt', 'flushes', 'exclusive', 'written', 'fence', 'writes', 'failWriteAt', 'unreadable' ],
 	#category : #'Gts-Tests'
 }
 
@@ -18,7 +18,9 @@ GtsV2StateDisk >> setData: bytes [
 	data := bytes.
 	flushes := 0.
 	exclusive := false.
-	written := 0
+	written := 0.
+	writes := 0.
+	unreadable := false
 ]
 
 { #category : #accessing }
@@ -39,6 +41,18 @@ GtsV2StateDisk >> failBarrier: count [
 ]
 
 { #category : #accessing }
+GtsV2StateDisk >> failWrite: count [
+	"Lose the write that is the count-th since now, and report it as failed."
+	failWriteAt := writes + count
+]
+
+{ #category : #accessing }
+GtsV2StateDisk >> beUnreadable [
+	"Fail every read from now on."
+	unreadable := true
+]
+
+{ #category : #accessing }
 GtsV2StateDisk >> denyBelow: offset [
 	"Fence every write that starts below the offset."
 	fence := offset
@@ -52,6 +66,7 @@ GtsV2StateDisk >> locked: isExclusive do: aBlock [
 
 { #category : #reading }
 GtsV2StateDisk >> snapshot: expectedSize [
+	unreadable ifTrue: [ ^ GtsV2StateIo reason: 'read' ].
 	data size < expectedSize ifTrue: [ ^ GtsV2StateIncomplete reason: 'missing working file extent' ].
 	data size = expectedSize ifFalse: [ ^ GtsV2StateOpaque reason: 'working extent changed or certified' ].
 	^ data copy
@@ -65,6 +80,8 @@ GtsV2StateDisk >> permittedAt: offset size: size [
 { #category : #writing }
 GtsV2StateDisk >> write: bytes at: offset [
 	(self permittedAt: offset size: bytes size) ifFalse: [ ^ GtsV2StateOpaque reason: 'unauthorized working extent' ].
+	writes := writes + 1.
+	writes = failWriteAt ifTrue: [ ^ GtsV2StateIo reason: 'write' ].
 	data replaceFrom: offset + 1 to: offset + bytes size with: bytes startingAt: 1.
 	written := written + bytes size
 ]

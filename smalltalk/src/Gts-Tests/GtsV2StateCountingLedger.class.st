@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2StateCountingLedger,
 	#superclass : #GtsV2StateKeyLedger,
-	#instVars : [ 'encryptions', 'failedOpens', 'released', 'exhausted' ],
+	#instVars : [ 'encryptions', 'failedOpens', 'released', 'exhausted', 'encryptionLimit' ],
 	#category : #'Gts-Tests'
 }
 
@@ -28,6 +28,12 @@ GtsV2StateCountingLedger >> exhaust [
 ]
 
 { #category : #accessing }
+GtsV2StateCountingLedger >> allowEncryptions: count [
+	"Refuse the reservation that would take more than count encryptions from now on."
+	encryptionLimit := encryptions + count
+]
+
+{ #category : #accessing }
 GtsV2StateCountingLedger >> failedOpens [
 	"The failed-open reservations taken so far, whether or not they were released."
 	^ failedOpens
@@ -40,7 +46,8 @@ GtsV2StateCountingLedger >> released [
 
 { #category : #accounting }
 GtsV2StateCountingLedger >> reserveEncryptions: count [
-	exhausted ifTrue: [ ^ (GtsV2StateCapacity resource: 'encryptions' requested: count) signal ].
+	(exhausted or: [ encryptionLimit notNil and: [ encryptions + count > encryptionLimit ] ])
+		ifTrue: [ ^ (GtsV2StateCapacity resource: 'encryptions' requested: count) signal ].
 	encryptions := encryptions + count
 ]
 
