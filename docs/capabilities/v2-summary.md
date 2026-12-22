@@ -13,7 +13,8 @@ bindings:
     - gmeow_gts::v2::summary::SummaryClaims
   tests:
     - gmeow_gts::test_crate::v2_work_budget::a_summary_reads_as_the_segment_summary_vector_states
-  examples: []
+  examples:
+    - gmeow_gts::v2::summary::SummaryClaims
 depends:
   - cap:v2-wire-reader
 ---
@@ -37,7 +38,7 @@ A segment summary lets a reader decide, for a segment, whether a value or a term
 
 ## Usage
 
-A reader reaches a summary as a frame of the segment. The read reports the verdict of each claim beside the fold state of the segment. A verified claim speaks for the covered frames of its summary; an unverified claim answers nothing; a contradicted claim is used for nothing.
+A reader reaches a summary as a frame of the segment. The read reports the claims of each summary as a `gmeow_gts::v2::summary::SummaryClaims`, with its segment, its position and the verdict of its `range` and `membership` claims, beside the fold state of the segment. A verified claim speaks for the covered frames of its summary; an unverified claim answers nothing; a contradicted claim is used for nothing.
 
 ## Examples
 
@@ -62,4 +63,5 @@ One test reads each case of the shared segment-summary vector and compares the f
 | Item | Kind | Section |
 | --- | --- | --- |
 | `gmeow_gts::test_crate::v2_work_budget::a_summary_reads_as_the_segment_summary_vector_states` | test | [Contract](#contract), [Constraints](#constraints) |
+| `gmeow_gts::v2::summary::SummaryClaims` | doctest | [Usage](#usage) |
 <!-- raf:generated:end -->

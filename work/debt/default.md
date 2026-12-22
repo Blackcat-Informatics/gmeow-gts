@@ -1895,8 +1895,6 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::yamlld::yaml_ld_roundtrips_the_graph_vector_corpus
   - kind: coverage-test-unbound
-    subject: gmeow_gts::v2::import::tests::singleton_storage_choice_matches_encoded_payload_at_the_limit
-  - kind: coverage-test-unbound
     subject: gmeow_gts::xsd::tests::detects_invalid_recognized_xsd_lexicals_without_rejecting_terms
   - kind: coverage-test-unbound
     subject: gmeow_gts::xsd::tests::leaves_unrecognized_datatypes_unsupported
@@ -3437,8 +3435,6 @@ lines:
     orphans: 14
   - item: gmeow_gts::ulid::DeterministicUlidGenerator::with_counter
     orphans: 13
-  - item: gmeow_gts::v2::import::tests::singleton_storage_choice_matches_encoded_payload_at_the_limit
-    orphans: 21
   - item: gmeow_gts::writer::<impl Default for SnapshotOptions>
     orphans: 2
   - item: gmeow_gts::writer::BlobRow

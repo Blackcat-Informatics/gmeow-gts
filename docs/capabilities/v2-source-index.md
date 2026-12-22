@@ -12,7 +12,8 @@ bindings:
     - gmeow_gts::v2::source_index::SourceIndexClaim
   tests:
     - gmeow_gts::test_crate::v2_work_budget::a_source_index_reads_as_the_source_index_vector_states
-  examples: []
+  examples:
+    - gmeow_gts::v2::source_index::SourceIndexClaim
 depends:
   - cap:v2-wire-reader
 ---
@@ -36,7 +37,7 @@ A source index lets a reader find the content that a segment holds for a source 
 
 ## Usage
 
-A reader reaches a source index as a frame of the segment, after the frames before it. The read reports the verdict of each claim beside the fold state of the segment; the reader does not change the content that the index covers.
+A reader reaches a source index as a frame of the segment, after the frames before it. The read reports each claim as a `gmeow_gts::v2::source_index::SourceIndexClaim`, with its segment, its position, its family and its verdict, beside the fold state of the segment. The reader does not change the content that the index covers.
 
 ## Examples
 
@@ -61,4 +62,5 @@ One test reads each case of the shared source-index vector and compares the fold
 | Item | Kind | Section |
 | --- | --- | --- |
 | `gmeow_gts::test_crate::v2_work_budget::a_source_index_reads_as_the_source_index_vector_states` | test | [Contract](#contract), [Constraints](#constraints) |
+| `gmeow_gts::v2::source_index::SourceIndexClaim` | doctest | [Usage](#usage) |
 <!-- raf:generated:end -->
