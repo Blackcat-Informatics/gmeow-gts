@@ -129,6 +129,9 @@ type forwardResults struct {
 	result        ReadResult
 	listing       []ArrivalItem
 	tailPosition  int
+	// ordered is true while the findings of the current segment are in the order
+	// of their steps.
+	ordered bool
 	// pendingProfile holds profile findings whose frame a pending decision still holds back.
 	pendingProfile []profileNote
 }
@@ -145,7 +148,7 @@ func (r *forwardResults) placeProfile(note profileNote) {
 	f := note.finding
 	s := &r.result.File.Segments[len(r.result.File.Segments)-1]
 	if !note.onFrame {
-		s.Findings = addSegmentFinding(s.Findings, stepFinding{f, findingStep(f.Code, 0)})
+		r.noteSegment(s, stepFinding{f, findingStep(f.Code, 0)})
 		return
 	}
 	at, found := slices.BinarySearchFunc(s.Frames, *f.Position, func(frame FrameResult, p uint64) int {
@@ -186,7 +189,7 @@ func newForwardResults(capacity ReadCapacity, inputs ReadInputs) forwardResults 
 func (r *forwardResults) begin(s SegmentResult) {
 	r.result.File.Segments = append(r.result.File.Segments, s)
 	r.result.File.End = EndNoCommit
-	r.tailPosition = -1
+	r.tailPosition, r.ordered = -1, false
 	r.priorSuppress = r.result.File.Visible.UnauthenticatedSuppress
 }
 
@@ -220,7 +223,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 	}
 	if delta.firstSealing {
 		if s.Canonical.Claimed {
-			s.Findings = addSegmentFinding(s.Findings, stepFinding{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(0)}, 11})
+			r.noteSegment(s, stepFinding{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(0)}, 11})
 			s.Integrity = IntegrityDamaged
 		}
 		for i := range s.Frames {

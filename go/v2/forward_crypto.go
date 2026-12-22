@@ -16,12 +16,15 @@ type forwardCrypto struct {
 	receiptFloor    int
 	sealingReceipts *forwardSealingReceipts
 	projection      *forwardJournal
-	work            *wireSignatureBudget
-	keys            admittedInputs
-	payloads        payloadBudget
-	failed          map[[32]byte]int
-	opener          Opener
-	table           *segmentKeyTable
+	// retained is true for a view that outlives a boundary. It resolves keys in
+	// its own entries: the live table still has to see them unresolved.
+	retained bool
+	work     *wireSignatureBudget
+	keys     admittedInputs
+	payloads payloadBudget
+	failed   map[[32]byte]int
+	opener   Opener
+	table    *segmentKeyTable
 }
 
 func newForwardCrypto(ctx context.Context, capacity ReadCapacity, inputs ReadInputs) (*forwardCrypto, error) {
@@ -82,8 +85,11 @@ func (r *forwardCrypto) open(item Item, declaration *keyDeclaration, position, n
 		}
 		index, ok := sealedKeyIndex(item)
 		if r.projection != nil && ok && index < uint64(len(r.table.entries)) {
+			if r.retained && !r.table.private && !r.table.entries[index].resolved {
+				r.table.entries, r.table.private = slices.Clone(r.table.entries), true
+			}
 			entry := &r.table.entries[index]
-			if !entry.resolved {
+			if !entry.resolved && !r.table.private {
 				prior := *entry
 				r.projection.save(func() { *entry = prior })
 			}
