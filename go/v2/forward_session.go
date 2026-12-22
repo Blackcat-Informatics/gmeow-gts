@@ -295,12 +295,17 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 
 	}
 	o.headBefore = r.segment.links.head
-	item := classifyItem(o.prefix, r.ordinal < 0 || r.segment.decisions.content.fold.segment.Opener.Registry > 1)
+	snapshot := snapshotUnregistered
+	if r.ordinal >= 0 {
+		snapshot = snapshotKindIn(r.segmentRegistry(), r.wire.reader)
+	}
+	item := classifyItem(o.prefix, r.ordinal < 0 || r.segment.decisions.content.fold.segment.Opener.Registry > 1, snapshot)
 	item.Offset, item.End = int(o.start), int(o.end)
 	if r.ordinal >= 0 && item.Kind != HeaderItem && item.Kind != ResyncItem {
 		frame := item.Kind == FrameItem && o.fields != nil
 		transparent := frame && o.fields.Transparent
-		r.parity.commit(o, !transparent && item.Kind != OffsetsItem && item.Kind != LocatorItem, frame && o.fields.Type == parityType)
+		r.parity.commit(o, !transparent && !item.Kind.closing(), frame && o.fields.Type == parityType)
+		r.closing.keep(o)
 	}
 	var witnessed *pendingLink
 	if p := r.segment.links.pending; p != nil {
@@ -376,7 +381,7 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 			r.remember(o)
 			return nil
 		}
-	case item.Kind == OffsetsItem || item.Kind == LocatorItem:
+	case item.Kind.closing():
 		r.judgeClosing(&item, o)
 		if item.Reason != "" {
 			r.startRecovery(r.previous, o, item, nil, witnessed)
@@ -393,6 +398,9 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 func (r *ForwardReader) judgeClosing(item *Item, o *wireObservation) {
 	if m := o.meta; m != nil && m.kind == item.Kind {
 		item.Reason = m.reason
+		if item.Kind == SnapshotLocatorItem {
+			r.closing.distance = m.distance
+		}
 		if item.Reason == "" && item.Kind == OffsetsItem && !m.match {
 			item.ClosingClaimFailure = IndexOffsets
 		}
@@ -435,7 +443,7 @@ func describeWireItem(item Item, pos int, progress *forwardProgress, batch *forw
 		note := Finding{Code: FindingIndexClaimFailed, Reason: reasonCode(why), Position: uintPointer(uint64(pos))}
 		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, findingStep(note.Code, note.Reason)}})
 	}
-	if item.Kind == OpaqueItem && item.Reason != "" && item.Reason != UnknownItemKind || (item.Kind == OffsetsItem || item.Kind == LocatorItem) && item.Reason != "" {
+	if item.Kind == OpaqueItem && item.Reason != "" && item.Reason != UnknownItemKind || item.Kind.closing() && item.Reason != "" {
 		note := at(FindingMalformedValue, reasonCode(item.Reason), pos, item.Offset, item.End, 4)
 		batch.events = append(batch.events, forwardEvent{note: &note})
 	}
@@ -461,7 +469,7 @@ func (r *ForwardReader) open(o *wireObservation, item Item, op Opener, scanned b
 	result := r.openerReport(o, item, op, scanned)
 	r.ordinal++
 	r.lastIndex = -1
-	r.closing = forwardClosing{}
+	r.closing = forwardClosing{evidence: publicationClose{start: int(o.start), opener: op, header: item.Kind == HeaderItem && item.Reason == ""}}
 	r.lengths = []uint64{o.end - o.start}
 	r.segment.start(r.ordinal, item, op, result, batch)
 	r.parity.open(o, item, op)

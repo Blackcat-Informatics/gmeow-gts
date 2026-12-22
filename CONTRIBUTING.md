@@ -178,7 +178,10 @@ The regeneration runs these observers:
   through the public functions of the `gts` package, with the logic of the Python tests. A job
   whose fields the package cannot compute writes no observation, and the table reads `not run`
   for it; the observer lists each such job and its reason on standard error.
-- Go: `go run ./cmd/observereads`.
+- Go: `go run ./cmd/observereads` for the reads and `go run ./cmd/observeoperations` for the P10
+  and P12 operation jobs it supports: the snapshot locator, the working-state handoff pair, and
+  part of the state publications and operations. It writes no observation for any other operation
+  job, lists each with its reason on standard error, and the table reads `not run` for it.
 - TypeScript: `ts/tools/observe_reads.mjs`, as `scripts/count_ts_reads.py` runs it.
 
 Kotlin and Smalltalk write no observations in the gate. Kotlin has no whole-corpus observer, and
