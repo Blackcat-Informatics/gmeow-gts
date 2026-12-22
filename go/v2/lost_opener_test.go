@@ -135,3 +135,55 @@ func TestLostOpenerAndRefusedCandidate(t *testing.T) {
 		}
 	}
 }
+
+// TestCandidatesOnBothSidesOfATornItem reads an item that ends with a resync item in
+// its place, and after it a torn item that holds another. The scan of the torn item
+// covers the item before it, and each accepted resync item begins a segment (P1
+// section 6.7). When the total admits one candidate only, the second is refused in
+// the segment that the first began.
+func TestCandidatesOnBothSidesOfATornItem(t *testing.T) {
+	w, err := newSegmentWriter(SegmentOptions{}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A malformed snapshot locator does not lose framing.
+	first := resyncItemAt(t, len(w.data)+4)
+	data := slices.Concat(w.data, []byte{0x82, 6, 0x58, byte(len(first))}, first)
+	data = append(data, 0x82, 5, 0x59, 0xff, 0xff)
+	data = append(data, resyncItemAt(t, len(data))...)
+	for _, c := range []struct {
+		name               string
+		candidates         uint64
+		segments, refusals int
+	}{
+		{"both admitted", 2, 3, 0},
+		{"one admitted", 1, 2, 1},
+	} {
+		capacity := DefaultReadCapacity()
+		capacity.RegistryVersion = 3
+		capacity.DecodedBytesPerRead = (c.candidates+1)*resyncMax - 1
+		for access, observe := range map[string]func(context.Context, []byte, ReadCapacity, int) (snapshotObservation, error){
+			"whole": observeSnapshotWhole, "forward": observeSnapshotForward,
+		} {
+			t.Run(c.name+"/"+access, func(t *testing.T) {
+				observed, err := observe(t.Context(), data, capacity, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				segments := observed.result.File.Segments
+				if len(segments) != c.segments {
+					t.Fatalf("%d segments, want %d", len(segments), c.segments)
+				}
+				refusals := 0
+				for _, f := range segments[len(segments)-1].Findings {
+					if f.Code == FindingExceedsCapacity && f.Reason == ReasonTotalDecoded {
+						refusals++
+					}
+				}
+				if refusals != c.refusals {
+					t.Errorf("%d refusals in the last segment, want %d", refusals, c.refusals)
+				}
+			})
+		}
+	}
+}

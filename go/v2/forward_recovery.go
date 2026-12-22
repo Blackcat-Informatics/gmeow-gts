@@ -463,10 +463,13 @@ func (r *ForwardReader) projectRun(eof, failed bool) (forwardWireProjection, for
 		// A proper prefix enters a scan only for this declared end. A
 		// successful opener can leave a different trailing item in flight.
 		view.run = view.tornRun()
+		accepted := view.accepted
 		if err := view.finishRecovery(batch); err != nil {
 			return p, forwardEndpoint{}, err
 		}
-		if view.wire.input.start == in.start {
+		// A candidate can end where the torn item starts, so the place of the walk
+		// does not tell whether the scan accepted one.
+		if view.accepted == accepted {
 			break
 		}
 		if err := view.settle(batch); err != nil {
