@@ -111,7 +111,7 @@ authorization and deduplication.
 
 The `straight-line-1` feature set accepts one integer Wasm function with
 bounded memory or one Lua function with local bindings, binary transfers
-and integer expressions. Use `wasmtime-51.0.0` or `lupa-2.8` and meter
+and integer expressions. Use `wasmtime-51.0.0` or `lupa-2.9` and meter
 `python-1`. The program ceiling is 65,536 bytes. Reserve four work units
 per program byte plus one and 128 compilation bytes per program byte plus
 65,536 before runtime setup. Charge input, observations, the image copy,

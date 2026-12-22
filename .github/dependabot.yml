@@ -24,6 +24,13 @@ updates:
       - "dependencies"
       - "rust"
     open-pull-requests-limit: 5
+    # P7 section 4.4 fixes the reference encoder as libzstd 1.5.7. rust/Cargo.toml pins the
+    # zstd-safe whose zstd-sys bundles it, so a later release of either changes the encoder.
+    # Moving the reference encoder is a format change made through the proposal process,
+    # together with this rule.
+    ignore:
+      - dependency-name: "zstd-safe"
+      - dependency-name: "zstd-sys"
     groups:
       rust:
         patterns:
