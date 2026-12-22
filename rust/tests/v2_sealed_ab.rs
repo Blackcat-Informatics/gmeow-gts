@@ -18,15 +18,20 @@
 #[path = "common/sealed_file.rs"]
 mod sealed_file;
 
+#[path = "common/vectors.rs"]
+mod vectors;
+
 use gmeow_gts::v2::{
-    reader::{read_wire_with_inputs, ReadCapacity},
+    reader::{read_wire_with_inputs, ReadCapacity, WireRead, WireSegment},
     sealing::{
-        hpke, xwing, NotOpened, RecipientKey, SealedOutcome, SealingInput, SegmentKey as ReadKey,
-        SEALED,
+        hpke, xwing, InnerDetail, NotOpened, RecipientKey, SealedOutcome, SealingInput,
+        SegmentKey as ReadKey, SEALED,
     },
-    signature::KeyInputs,
+    signature::{HeldKey, KeyInputs, SignatureStatus},
 };
 use sealed_file::{sealed_segment, sealed_segment_with_recipients, Record, SegmentKey};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 /// The key of file A: a distinct identifier, a distinct segment key and a distinct context.
 fn key_a() -> SegmentKey {
@@ -116,9 +121,10 @@ fn a_sealed_file_without_its_key_is_missing_key() {
 
 /// INVARIANT: once the key of file A is withdrawn, every view of A that the writer builds has each
 /// sealed frame opaque with `missing_key`, while file B still opens with its own key and gives its
-/// record unchanged (P8 7.2 step 2, the withdrawal of item 2 of issue 1045). The views are the full
-/// file, an earlier prefix of it and a byte-identical restored copy. Checkpoint and predecessor
-/// lineage files are not written by this writer and are not covered here.
+/// record unchanged (P8 7.2 step 2). The views are the full
+/// file, an earlier prefix of it and a byte-identical restored copy. The signed and committed views
+/// are those of the corpus, which
+/// `each_view_of_the_custody_file_keeps_b_and_its_outer_checks_without_the_key_of_a` reads.
 #[test]
 fn a_withdrawn_key_leaves_every_view_of_a_missing_key_and_file_b_open() {
     let records = [
@@ -151,9 +157,193 @@ fn a_withdrawn_key_leaves_every_view_of_a_missing_key_and_file_b_open() {
     );
 }
 
+fn unhex<const N: usize>(value: &Value) -> [u8; N] {
+    let digits: Vec<u8> = value
+        .as_str()
+        .expect("a hex string")
+        .chars()
+        .map(|digit| u8::try_from(digit.to_digit(16).expect("a hex digit")).expect("below 16"))
+        .collect();
+    let bytes: Vec<u8> = digits
+        .chunks(2)
+        .map(|pair| pair[0] << 4 | pair[1])
+        .collect();
+    bytes.try_into().expect("a value of its fixed length")
+}
+
+/// The custody file of the corpus, the segment keys of its scopes A and B, the digests of the
+/// members of B and the key of the signer of its commits.
+struct Custody {
+    case: Value,
+    file: Vec<u8>,
+    keys: [ReadKey; 2],
+    members_of_b: [[u8; 32]; 2],
+    signer: HeldKey,
+}
+
+fn custody() -> Custody {
+    const MLDSA65_ED25519: u64 = 2;
+    let input = |path| {
+        vectors::input_bytes(&vectors::vector_path(path)).expect("the corpus holds the file")
+    };
+    let case = vectors::corpus("examples/custody");
+    let public_key = input("P12/validator.bin");
+    Custody {
+        keys: [0, 1].map(|scope| {
+            let pair = &case["scopes"][scope]["external_segment_key"];
+            ReadKey {
+                key_id: unhex(&pair[0]),
+                segment_key: unhex(&pair[1]),
+            }
+        }),
+        members_of_b: ["record", "manifest"].map(|member| unhex(&case["scopes"][1][member][0][1])),
+        signer: HeldKey {
+            key_id: HeldKey::identifier(MLDSA65_ED25519, &public_key),
+            algorithm: MLDSA65_ED25519,
+            public_key,
+        },
+        file: input("examples/custody.gts"),
+        case,
+    }
+}
+
+fn read_custody<'a>(raw: &'a [u8], signer: &HeldKey, keys: &[ReadKey]) -> WireRead<'a> {
+    let inputs = KeyInputs {
+        trusted_keys: &[signer.key_id],
+        held_keys: std::slice::from_ref(signer),
+        sealing: SealingInput {
+            segment_keys: keys,
+            recipient_keys: &[],
+        },
+    };
+    let capacity = ReadCapacity {
+        registry_version: 2,
+        ..ReadCapacity::default()
+    };
+    read_wire_with_inputs(raw, capacity, &inputs, u64::MAX, None)
+        .expect("the credits are not exhausted")
+}
+
+/// Require that `after` has the link, the signature results and the commits of `before`, and that
+/// its `commits` commits and their signatures are valid.
+fn assert_outer_checks_kept(
+    before: &WireSegment<'_>,
+    after: &WireSegment<'_>,
+    commits: usize,
+    view: &str,
+) {
+    assert_eq!(before.frames.len(), after.frames.len(), "{view}");
+    for (with, without) in before.frames.iter().zip(&after.frames) {
+        assert_eq!(with.link, without.link, "{view}");
+        assert_eq!(with.signatures, without.signatures, "{view}");
+    }
+    assert_eq!(before.commits, after.commits, "{view}");
+    let report = after.commits.as_ref().expect("the commits are read");
+    assert_eq!(report.checks.len(), commits, "{view}");
+    assert!(report.checks.iter().all(|check| check.valid), "{view}");
+    let signatures: Vec<_> = after
+        .frames
+        .iter()
+        .flat_map(|frame| &frame.signatures)
+        .map(|result| (result.status, result.authenticated))
+        .collect();
+    assert_eq!(
+        signatures,
+        vec![(SignatureStatus::Valid, true); commits],
+        "{view}"
+    );
+}
+
+/// INVARIANT: with the key of A withdrawn, the original, the checkpoint, the predecessor and the
+/// restored file of the corpus each leave the two sealed frames of A opaque with `missing_key` and
+/// one `segment_key_not_held` at the first of them, while B opens to the same members and each
+/// outer link, signature result and commit is unchanged (P8 7.2, GUIDE 5.13).
+#[test]
+fn each_view_of_the_custody_file_keeps_b_and_its_outer_checks_without_the_key_of_a() {
+    const SEGMENT_KEY_NOT_HELD: u64 = 49;
+    let Custody {
+        case,
+        file,
+        keys: [key_a, key_b],
+        members_of_b,
+        signer,
+    } = custody();
+    for (view, commits) in [
+        ("original", 2),
+        ("checkpoint", 2),
+        ("predecessor", 1),
+        ("restored", 1),
+    ] {
+        let named = &case["views"][view];
+        // A copy names the view that it is a copy of.
+        let stated = named.as_str().map_or(named, |of| &case["views"][of]);
+        let length = usize::try_from(stated["length"].as_u64().expect("a length")).expect("small");
+        let raw = &file[..length];
+        assert_eq!(
+            <[u8; 32]>::from(Sha256::digest(raw)),
+            unhex(&stated["sha256"]),
+            "{view}"
+        );
+
+        let both = read_custody(raw, &signer, &[key_a, key_b]);
+        let alone = read_custody(raw, &signer, &[key_b]);
+        let (before, after) = (&both.segments[0], &alone.segments[0]);
+
+        let sealed = |read: &WireRead<'_>| -> Vec<(usize, SealedOutcome)> {
+            read.segments[0]
+                .frames
+                .iter()
+                .filter(|frame| frame.frame_type == Some(SEALED))
+                .map(|frame| (frame.position, frame.sealed.clone().expect("an outcome")))
+                .collect()
+        };
+        let (opened, left) = (sealed(&both), sealed(&alone));
+        assert!(
+            opened
+                .iter()
+                .all(|(_, outcome)| matches!(outcome, SealedOutcome::Opened(_))),
+            "{view}: {opened:?}"
+        );
+        let missing = SealedOutcome::NotOpened(NotOpened::MissingKey);
+        assert_eq!(left[..2], [(2, missing.clone()), (3, missing)], "{view}");
+        assert_eq!(left[2..], opened[2..], "{view}");
+        assert_eq!(left.len(), 4, "{view}");
+        let SealedOutcome::Opened(pack) = &left[2].1 else {
+            panic!("{view}: the pack of B is not opened");
+        };
+        let InnerDetail::Pack(pack) = &pack.detail else {
+            panic!("{view}: the first sealed frame of B is no pack");
+        };
+        let members: Vec<_> = pack.units.iter().map(|unit| unit.digest).collect();
+        assert_eq!(members, members_of_b, "{view}");
+
+        let findings: Vec<_> = after
+            .sealed_findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.position,
+                    finding.code,
+                    finding.reason,
+                    finding.count,
+                )
+            })
+            .collect();
+        assert_eq!(
+            findings,
+            [(2, SEGMENT_KEY_NOT_HELD, None, Some(2))],
+            "{view}"
+        );
+        assert!(before.sealed_findings.is_empty(), "{view}");
+
+        assert_eq!(after.head, Some(unhex(&stated["commit"])), "{view}");
+        assert_outer_checks_kept(before, after, commits, view);
+    }
+}
+
 /// INVARIANT: a surviving recipient wrap of the segment key of A keeps A readable with no segment
-/// key for A (P8 9.1 and 9.4), so A is never reported erased while such a wrap exists (item 3 of
-/// issue 1045). Without the recipient's seed the same bytes are missing their key.
+/// key for A (P8 9.1 and 9.4), so A is never reported erased while such a wrap exists.
+/// Without the recipient's seed the same bytes are missing their key.
 #[test]
 fn a_surviving_recipient_wrap_keeps_a_readable_without_its_segment_key() {
     let records = [Record { name: [1; 32] }, Record { name: [2; 32] }];
@@ -185,7 +375,7 @@ fn a_surviving_recipient_wrap_keeps_a_readable_without_its_segment_key() {
 
 /// INVARIANT: a segment secret that scope B holds also opens file A under A's original identifier
 /// and context, so withdrawing A's identifier does not erase A while that secret survives (the
-/// shared-secret path of GUIDE 5.13; item 3 of issue 1045).
+/// shared-secret path of GUIDE 5.13).
 #[test]
 fn a_shared_secret_retained_from_b_reopens_a_under_a_original_identifier() {
     let records = [Record { name: [1; 32] }, Record { name: [2; 32] }];
@@ -216,7 +406,7 @@ fn a_shared_secret_retained_from_b_reopens_a_under_a_original_identifier() {
 
 /// INVARIANT: a segment key that a retained master secret reproduces opens file A, so A is never
 /// reported erased while the master and A's identifier survive (the derivation-root path of GUIDE
-/// 5.13; item 3 of issue 1045). The derivation is the test's own: HMAC-free BLAKE3 keyed derivation
+/// 5.13). The derivation is the test's own: HMAC-free BLAKE3 keyed derivation
 /// over the master and the key identifier.
 #[test]
 fn a_segment_key_reproduced_from_a_retained_master_reopens_a() {
@@ -256,8 +446,8 @@ fn a_segment_key_reproduced_from_a_retained_master_reopens_a() {
 
 /// INVARIANT: a key-agent backup taken before the withdrawal of A still reopens A, so A is never
 /// reported erased while the backup survives. The withdrawn agent reads A as `missing_key`, and the
-/// retained entry of A opens every record of A (the retained-backup path of GUIDE 5.13; item 3 of
-/// issue 1045). File B opens with its own key in both states.
+/// retained entry of A opens every record of A (the retained-backup path of GUIDE 5.13).
+/// File B opens with its own key in both states.
 #[test]
 fn a_retained_key_agent_backup_reopens_a_after_its_withdrawal() {
     let records = [Record { name: [1; 32] }, Record { name: [2; 32] }];
@@ -291,7 +481,7 @@ const PINNED_LENGTH: usize = 779;
 const PINNED_DIGEST: &str = "33218ecfcd20d9b3d44bdcff85ef669fecbfdddcf8afc56272d6a4a39a3430c4";
 
 /// INVARIANT: the writer reproduces the pinned bytes of file A, so the same inputs give the same
-/// length and digest (issue 1045 item 5: the exact bytes are published by this pin). A change to the
+/// length and digest (this pin publishes the exact bytes). A change to the
 /// framing or the sealing changes the pin and must be made deliberately.
 #[test]
 fn the_writer_reproduces_the_pinned_bytes_of_file_a() {
