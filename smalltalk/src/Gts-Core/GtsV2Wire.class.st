@@ -306,7 +306,7 @@ GtsV2Wire >> eventsDo: aBlock decodedWhen: predicate unprotectedTailsDo: report 
 	| pending pendingOffsets predecessor closing parity deliver flush refusalAfter pendingRefusal heldForParity emit finishSegment releaseHeld detached lastOrdinary |
 	format = #v2 ifFalse: [ ^ self ].
 	closing := GtsV2ClosingChecks on: walker.
-	parity := GtsV2ParityChecks on: bytes repairing: plan.
+	parity := GtsV2ParityChecks on: bytes repairing: plan reader: initialBudget registryVersion.
 	detached := false.
 	releaseHeld := [ heldForParity ifNotNil: [ heldForParity do: aBlock. heldForParity := nil ] ].
 	finishSegment := [
@@ -582,7 +582,8 @@ GtsV2Wire >> check: event witness: peek predecessor: predecessor [
 
 { #category : #classifying }
 GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
-	| array code kind problem field opener frame framingFailure unreadableOpenerOffset suppressItem framedSuppress |
+	| array code kind problem field opener frame framingFailure unreadableOpenerOffset suppressItem framedSuppress reader |
+	reader := initialBudget registryVersion.
 	array := walker headAt: offset limit: limit.
 	code := self recordKind: array limit: limit.
 	kind := #opaque.
@@ -593,16 +594,19 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
 	(kind = #header or: [ kind = #resync ])
 		ifTrue: [
 			opener := GtsV2Opener new.
-			[ opener read: field resync: kind = #resync ]
+			[ opener read: field resync: kind = #resync reader: reader ]
 				on: GtsV2EnvelopeError
 				do: [ :error |
 					problem := error messageText.
 					unreadableOpenerOffset := opener statedOffset.
 					opener := nil ].
-			framingFailure := opener isNil ]
+			framingFailure := opener isNil and: [ self losesFraming: field resync: kind = #resync ] ]
 		ifFalse: [
-			problem := self itemProblemFor: array code: code kind: kind registry: (registry ifNil: [ 2 ]).
+			"Framing is judged as a reader of registry version 1 judges it (P1-100)."
+			problem := self itemProblemFor: array code: code kind: kind registry: (registry ifNil: [ 2 ]) reader: 1.
 			framingFailure := problem notNil and: [ problem ~= 'unknown_item_kind' ].
+			registry ifNotNil: [
+				problem := self itemProblemFor: array code: code kind: kind registry: registry reader: reader ].
 			registry
 				ifNil: [
 					suppressItem := kind = #frame and: [ problem isNil and: [ self isSuppress: field ] ].
@@ -613,11 +617,11 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
 					(#(offsets locator) includes: kind) ifTrue: [
 						framingFailure := GtsV2ClosingChecks framingFailsFor: kind item: field ].
 					kind = #frame ifTrue: [
-						frame := GtsV2FrameEnvelope read: field registry: registry reader: initialBudget registryVersion.
+						frame := GtsV2FrameEnvelope read: field registry: registry reader: reader.
 						problem := frame problem.
 						framingFailure := problem notNil.
 						(problem notNil and: [ frame usesRegistry3Rules or: [
-							problem = 'unregistered_value' and: [ registry > 1 and: [ registry <= initialBudget registryVersion ] ] ] ])
+							problem = 'unregistered_value' and: [ registry > 1 and: [ registry <= reader ] ] ] ])
 							ifTrue: [ framingFailure := (GtsV2FrameEnvelope read: field registry: registry) problem notNil ] ] ] ].
 	^ (GtsV2WireEvent kind: kind from: offset - 1 to: limit - 1 problem: problem)
 		opener: opener frame: frame;
@@ -638,13 +642,25 @@ GtsV2Wire >> isSuppress: item [
 ]
 
 { #category : #classifying }
-GtsV2Wire >> itemProblemFor: array code: code kind: kind registry: registry [
+GtsV2Wire >> losesFraming: field resync: isResync [
+	"Whether a reader of registry version 1 cannot read the opener either (P1-100)."
+	[ GtsV2Opener new read: field resync: isResync reader: 1 ]
+		on: GtsV2EnvelopeError do: [ :error | ^ true ].
+	^ false
+]
+
+{ #category : #parsing }
+GtsV2Wire >> itemProblemFor: array code: code kind: kind registry: registry reader: reader [
+	"The problem of an item in a segment of registry version registry. A kind that the reader does not hold is unknown only in a segment above its version. This engine does not read kind 6, the snapshot_locator of registry version 3."
+	| locator |
 	code ifNil: [ ^ 'wrong_type' ].
 	(array isShortest and: [ code isShortest ]) ifFalse: [ ^ 'not_deterministic' ].
 	(kind = #frame and: [ array argument ~= 11 ]) ifTrue: [ ^ 'wrong_length' ].
 	code argument = 0 ifTrue: [ ^ 'unregistered_value' ].
 	kind = #opaque ifTrue: [
-		^ registry = 1 ifTrue: [ 'unregistered_value' ] ifFalse: [ 'unknown_item_kind' ] ].
+		locator := code argument = 6 and: [ reader >= 3 ].
+		(registry > reader or: [ locator and: [ registry >= 3 ] ]) ifTrue: [ ^ 'unknown_item_kind' ].
+		^ locator ifTrue: [ 'forbidden_combination' ] ifFalse: [ 'unregistered_value' ] ].
 	^ nil
 ]
 

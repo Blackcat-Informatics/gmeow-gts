@@ -249,7 +249,7 @@ class CloneCandidate(
  * the first refused charge. Returns the verdict and whether the clone continues the source.
  */
 fun checkClone(clone: CloneCandidate, work: Work): Pair<String, Boolean> {
-    val d = fields(record(clone.definition), DEFINITION_FIELDS)
+    val d = fields(record(clone.definition, LimitedList.PAGES), DEFINITION_FIELDS)
     val get = { pin: Pin -> clone.assets[pin] ?: throw InvalidState("unbound state asset") }
     try {
         admit(d[0] == "gts2 state" && number(d[1]) == 1uL)
@@ -427,7 +427,7 @@ private class HandoffRun(
         // The lineage check decides the continuation before anything else of the successor is judged.
         val predecessor = assetOf(old, "definition") to freeze.frozen
         try {
-            checkLineage(fields(record(bound(assetOf(new, "definition"))), DEFINITION_FIELDS), predecessor, bound)
+            checkLineage(fields(record(bound(assetOf(new, "definition")), LimitedList.PAGES), DEFINITION_FIELDS), predecessor, bound)
         } catch (_: InvalidContinuation) {
             result.continuation = "invalid"
             return null

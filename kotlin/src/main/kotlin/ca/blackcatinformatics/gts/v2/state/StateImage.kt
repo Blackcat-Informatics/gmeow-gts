@@ -8,8 +8,6 @@ import java.math.BigInteger
 
 /* P12 fixed-width state images: the field table, its values and every unused bit. */
 
-private const val MAX_PAGES = 4096
-private const val MAX_FIELDS = 4096
 private const val MAX_PAGE_BYTES = 65536
 private const val MAX_BYTES_WIDTH = 65536L * 8
 private const val OBJECT_WIDTH = 256L
@@ -83,11 +81,6 @@ private fun lastBit(schema: Any, location: Any): BigInteger {
     val presence = optional(placement[4])?.let { exact(it) + steps } ?: BigInteger.ZERO
     if (maxOf(last, presence).bitLength() > 64) throw StateOverflow("state layout arithmetic")
     return last
-}
-
-/** Refuses a count above a ceiling of P12 section 1 as a capacity. */
-private fun within(resource: String, count: Long, ceiling: Int) {
-    if (count > ceiling) throw CapacityExceeded(resource, count)
 }
 
 private fun fieldOf(schema: Any, location: Any, asset: (Pin) -> ByteArray): Pair<ULong, Field> {
@@ -172,12 +165,12 @@ internal fun validateImage(
     debit: (String, Long) -> Unit,
 ): Map<ULong, Field> {
     admit(pages.isNotEmpty())
-    within("pages", pages.size.toLong(), MAX_PAGES)
+    within("pages", pages.size.toULong(), MAX_ENTRIES)
     val sizes =
         pages.map {
             val size = number(it)
             admit(size > 0uL)
-            within("page_bytes", minOf(size, Long.MAX_VALUE.toULong()).toLong(), MAX_PAGE_BYTES)
+            within("page_bytes", size, MAX_PAGE_BYTES)
             size.toLong()
         }
     admit(image.size.toLong() == sizes.sum())
@@ -187,9 +180,8 @@ internal fun validateImage(
         total += size
         limits.add(8 * total)
     }
-    val definitions = record(schema)
-    val locations = record(layout)
-    within("fields", maxOf(definitions.size, locations.size).toLong(), MAX_FIELDS)
+    val definitions = record(schema, LimitedList.FIELDS)
+    val locations = record(layout, LimitedList.FIELDS)
     admit(definitions.isNotEmpty() && definitions.size == locations.size)
     debit("fields", definitions.size.toLong())
     val used = ByteArray(image.size)

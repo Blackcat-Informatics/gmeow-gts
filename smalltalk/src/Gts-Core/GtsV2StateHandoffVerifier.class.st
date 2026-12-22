@@ -26,7 +26,7 @@ GtsV2StateHandoffVerifier class >> source: source candidate: candidate terms: te
 GtsV2StateHandoffVerifier class >> checkClone: clone work: work [
 	"Judge a writable clone, a GtsV2StateCloneCandidate, of a frozen image. A clone is valid when it starts a new instance at epoch zero without a migration, takes the admitted frozen image as its initial data and holds fresh key material. The lineage check of P12-3 against the source's admitted definition and frozen manifest decides whether it continues the source; a clone at epoch zero never does. The image validation charges work, a GtsV2StateWork, as the main path does and signals GtsV2StateCapacity at the first refused charge. Answers { verdict. continues } with the verdict #valid or #invalid."
 	| d get |
-	d := GtsV2StateRecord fields: (GtsV2StateRecord decode: clone definition) size: 10.
+	d := GtsV2StateRecord fields: (GtsV2StateRecord decodeDefinition: clone definition) size: 10.
 	get := [ :pin | clone assets at: pin ifAbsent: [ GtsV2StateInvalid reason: 'unbound state asset' ] ].
 	[ | keyId objects pages |
 		GtsV2StateRecord require: ((d at: 1) = 'gts2 state' and: [ (GtsV2StateRecord number: (d at: 2)) = 1 ]).
@@ -219,7 +219,7 @@ GtsV2StateHandoffVerifier >> admitSuccessor: newRaw release: arrived oldLayout: 
 	predecessor := { old asset: 'definition'. freeze last }.
 	"The lineage check decides the continuation before anything else of the successor is judged."
 	[ GtsV2StateLayout
-		checkLineage: (GtsV2StateRecord fields: (GtsV2StateRecord decode: (bound value: (new asset: 'definition'))) size: 10)
+		checkLineage: (GtsV2StateRecord fields: (GtsV2StateRecord decodeDefinition: (bound value: (new asset: 'definition'))) size: 10)
 		predecessor: predecessor get: bound ]
 		on: GtsV2StateInvalid
 		do: [ :refusal |

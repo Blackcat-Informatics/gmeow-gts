@@ -20,9 +20,8 @@ GtsV2StateImage class >> validate: image pages: pages schema: schema layout: lay
 		8 * total ].
 	self ceiling: 268435456 of: 'image_bytes' admits: total.
 	GtsV2StateRecord require: image size = total.
-	definitions := GtsV2StateRecord decode: schema.
-	locations := GtsV2StateRecord decode: layout.
-	self ceiling: 4096 of: 'fields' admits: (definitions size max: locations size).
+	definitions := GtsV2StateRecord decodeFields: schema.
+	locations := GtsV2StateRecord decodeFields: layout.
 	GtsV2StateRecord require: (definitions notEmpty and: [ definitions size = locations size ]).
 	debit value: 'fields' value: definitions size.
 	used := ByteArray new: image size.

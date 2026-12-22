@@ -64,4 +64,28 @@ class StateImageTest {
             )
         assertEquals(listOf("pages" to 4097L, "page_bytes" to 65537L, "fields" to 4097L), refusals.map { it.resource to it.requested })
     }
+
+    /** A record whose limited list has [count] entries, the first of them invalid. */
+    private fun listed(count: Int, list: LimitedList): ByteArray {
+        val before = if (list == LimitedList.FIELDS) ByteArray(0) else byteArrayOf(0x8a.toByte()) + ByteArray(7)
+        return before + byteArrayOf(0x99.toByte(), (count shr 8).toByte(), count.toByte()) + ByteArray(count) { -1 }
+    }
+
+    @Test
+    fun aListAboveItsCeilingIsRefusedBeforeItsEntries() {
+        for (list in LimitedList.entries) {
+            val refusal = assertFailsWith<CapacityExceeded> { record(listed(4097, list), list) }
+            assertEquals(list.resource to 4097L, refusal.resource to refusal.requested)
+            assertFailsWith<InvalidState> { record(listed(4096, list), list) }
+        }
+    }
+
+    @Test
+    fun aRecordAboveOneMebibyteIsACapacity() {
+        val size = 1 shl 20
+        val raw = ByteBuffer.allocate(size).put(0x81.toByte()).put(0x5a).putInt(size - 6).array()
+        assertEquals(1, record(raw).size)
+        val refusal = assertFailsWith<CapacityExceeded> { record(raw + 0) }
+        assertEquals("record_bytes" to size + 1L, refusal.resource to refusal.requested)
+    }
 }

@@ -52,6 +52,7 @@ class CapacityExceeded(val resource: String?, val requested: Long, cause: Throwa
     RuntimeException("capacity ${resource ?: "unnamed"} $requested", cause)
 
 internal const val MAX_RECORD = 1 shl 20
+internal const val MAX_ENTRIES = 4096
 private const val MAX_DEPTH = 32
 
 internal fun admit(condition: Boolean) {
@@ -82,12 +83,43 @@ internal fun fields(value: Any?, size: Int): List<Any> {
     return value as List<Any>
 }
 
-/** Admits a complete P1 record without accepting CBOR tags or trailing data. */
+/** Refuses a count above a ceiling of P12 section 1 as a capacity. */
+internal fun within(resource: String, count: ULong, ceiling: Int) {
+    if (count > ceiling.toULong()) throw CapacityExceeded(resource, minOf(count, Long.MAX_VALUE.toULong()).toLong())
+}
+
+/**
+ * The list of a record that P12 section 1 limits to 4096 entries. `member` is the place of the list in the record,
+ * or null when the record itself is the list.
+ */
+internal enum class LimitedList(val resource: String, val member: Int?) {
+    FIELDS("fields", null),
+    PAGES("pages", 7),
+}
+
+/** Judges the count of a limited list from its head, before any of its entries. */
+private fun checkCount(raw: ByteArray, list: LimitedList) {
+    val decoder = Decoder(raw, 0)
+    var count = decoder.array()
+    if (list.member != null) {
+        admit(count > list.member.toULong())
+        repeat(list.member) { decoder.closedItem() }
+        count = decoder.array()
+    }
+    within(list.resource, count, MAX_ENTRIES)
+}
+
+/**
+ * Admits a complete P1 record without accepting CBOR tags or trailing data. `limited` is the list of the record that
+ * has a ceiling. It throws [CapacityExceeded] when the record or that list exceeds its ceiling of P12 section 1.
+ */
 @Suppress("UNCHECKED_CAST")
-internal fun record(raw: ByteArray): List<Any> {
-    admit(raw.isNotEmpty() && raw.size <= MAX_RECORD)
+internal fun record(raw: ByteArray, limited: LimitedList? = null): List<Any> {
+    admit(raw.isNotEmpty())
+    within("record_bytes", raw.size.toULong(), MAX_RECORD)
     val value =
         try {
+            limited?.let { checkCount(raw, it) }
             val checker = Decoder(raw, 0)
             checker.closedItem()
             admit(checker.offset == raw.size.toLong())

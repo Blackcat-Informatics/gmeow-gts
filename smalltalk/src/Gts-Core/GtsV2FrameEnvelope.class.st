@@ -82,8 +82,7 @@ GtsV2FrameEnvelope >> read: item registry: registry reader: reader [
 
 { #category : #validation }
 GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
-	| newer futureSignatures known parity contentWellTyped length digest storage stored bodyStart identifier signatures |
-	newer := registry > 1.
+	| futureSignatures known parity contentWellTyped length digest storage stored bodyStart identifier signatures |
 	futureSignatures := registry > reader.
 	fields next uint.
 	identityStart := fields offset.
@@ -122,7 +121,7 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 	(frameType isNotNil and: [ critical isNotNil and: [ transparent isNotNil and: [
 		contentWellTyped = true and: [ length isNotNil and: [ digest isNotNil ] ] ] ] ])
 		ifTrue: [ identityEnd := fields offset ].
-	storage := [ GtsV2Storage read: fields next newer: newer reference: reader >= 3 ]
+	storage := [ GtsV2Storage read: fields next registry: registry reader: reader ]
 		on: GtsV2EnvelopeError
 		do: [ :error |
 			self recordProblem: error messageText.

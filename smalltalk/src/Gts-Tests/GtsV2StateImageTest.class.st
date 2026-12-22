@@ -133,3 +133,33 @@ GtsV2StateImageTest >> testImageDistinguishesACeilingFromAnInvalidPageLength [
 			schema: (GtsCborWriter encode: (Array new: 4097 withAll: entry)) layout: (self layoutKey: 1 start: 0) ]
 		raise: GtsV2StateCapacity
 ]
+
+{ #category : #private }
+GtsV2StateImageTest >> assert: aBlock refuses: resource requested: requested [
+	[ aBlock value. self assert: false description: 'expected a refused charge' ]
+		on: GtsV2StateCapacity
+		do: [ :refusal |
+			self assert: refusal resource equals: resource.
+			self assert: refusal requested equals: requested ]
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testListAboveItsCeilingIsRefusedBeforeItsEntries [
+	"The entries are invalid, so an engine that reads one first answers invalid."
+	| above exact pages |
+	above := #[153 16 1] , (ByteArray new: 4097 withAll: 255).
+	exact := #[153 16 0] , (ByteArray new: 4096 withAll: 255).
+	pages := #[138 0 0 0 0 0 0 0].
+	self assert: [ GtsV2StateRecord decodeFields: above ] refuses: 'fields' requested: 4097.
+	self assert: [ GtsV2StateRecord decodeDefinition: pages , above ] refuses: 'pages' requested: 4097.
+	self should: [ GtsV2StateRecord decodeFields: exact ] raise: GtsV2StateInvalid.
+	self should: [ GtsV2StateRecord decodeDefinition: pages , exact ] raise: GtsV2StateInvalid
+]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testRecordAboveOneMebibyteIsACapacity [
+	| raw |
+	raw := #[129 90 0 15 255 250] , (ByteArray new: 1048570).
+	self assert: (GtsV2StateRecord decode: raw) size equals: 1.
+	self assert: [ GtsV2StateRecord decode: raw , #[0] ] refuses: 'record_bytes' requested: 1048577
+]

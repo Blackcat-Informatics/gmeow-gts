@@ -23,6 +23,7 @@ import {
     occupy,
     octets,
     OpaqueState,
+    PAGES,
     Pin,
     require,
     UnsupportedState,
@@ -301,7 +302,7 @@ export function layoutFromRelease(
     require(revision === 1 || revision === 2);
     require(read.tailIndexesOnly);
     const get = (pin: Pin): Uint8Array => assets.need(pin);
-    const d = fields(decodeRecord(get(definition)), 10);
+    const d = fields(decodeRecord(get(definition), PAGES), 10);
     require(d[0] === "gts2 state" && number(d[1]) === 1n);
     const epoch = number(d[3]);
     if (epoch === 0n && predecessor === null) {
@@ -436,7 +437,7 @@ export function checkLineage(
     let same: boolean;
     let before: bigint;
     try {
-        const previous = fields(decodeRecord(get(predecessor[0])), 10);
+        const previous = fields(decodeRecord(get(predecessor[0]), PAGES), 10);
         require(previous[0] === "gts2 state" && number(previous[1]) === 1n);
         same = equalBytes(octets(previous[2]), octets(d[2]));
         before = number(previous[3]);

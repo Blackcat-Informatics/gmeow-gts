@@ -25,7 +25,7 @@ GtsV2StateLayout class >> admitPrefix: prefix release: release definition: defin
 	| get d epoch initialPin initial objects schemaPin placementPin table pages decisionSize end banks range terminal slot |
 	GtsV2StateRecord require: (revision = 1 or: [ revision = 2 ]).
 	get := [ :pin | assets at: pin ifAbsent: [ GtsV2StateInvalid reason: 'unbound state asset' ] ].
-	d := GtsV2StateRecord fields: (GtsV2StateRecord decode: (get value: definition)) size: 10.
+	d := GtsV2StateRecord fields: (GtsV2StateRecord decodeDefinition: (get value: definition)) size: 10.
 	GtsV2StateRecord require: ((d at: 1) = 'gts2 state' and: [ (GtsV2StateRecord number: (d at: 2)) = 1 ]).
 	epoch := GtsV2StateRecord number: (d at: 4).
 	(epoch = 0 and: [ predecessor isNil ])
@@ -89,7 +89,7 @@ GtsV2StateLayout class >> checkLineage: d predecessor: predecessor get: get [
 	epoch := GtsV2StateRecord number: (d at: 4).
 	epoch = 0 ifTrue: [ ^ GtsV2StateContinuation reason: 'epoch zero has no predecessor' ].
 	related := [ | previous |
-		previous := GtsV2StateRecord fields: (GtsV2StateRecord decode: (get value: predecessor first)) size: 10.
+		previous := GtsV2StateRecord fields: (GtsV2StateRecord decodeDefinition: (get value: predecessor first)) size: 10.
 		GtsV2StateRecord require: ((previous at: 1) = 'gts2 state' and: [ (GtsV2StateRecord number: (previous at: 2)) = 1 ]).
 		{ (GtsV2StateRecord octets: (previous at: 3)) = (GtsV2StateRecord octets: (d at: 3)).
 			GtsV2StateRecord number: (previous at: 4) } ]

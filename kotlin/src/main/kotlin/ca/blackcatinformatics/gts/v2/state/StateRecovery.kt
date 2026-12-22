@@ -213,7 +213,7 @@ internal fun layoutFromRead(read: ContentRead, prefix: ByteArray, release: ByteS
     admit(segment.frames.filter { it.position > commit.position }.all { it.frameType in RELEASE_TAIL_TYPES })
     val bound = request.assets
     val get = { pin: Pin -> bound[pin] ?: throw InvalidState("unbound state asset") }
-    val d = fields(record(get(definition)), 10)
+    val d = fields(record(get(definition), LimitedList.PAGES), 10)
     admit(d[0] == "gts2 state" && number(d[1]) == 1uL)
     val epoch = number(d[3])
     if (epoch == 0uL && request.predecessor == null) {
@@ -284,7 +284,7 @@ internal fun checkLineage(d: List<Any>, predecessor: Pair<Pin, Pin>?, get: (Pin)
     if (epoch == 0uL) throw InvalidContinuation("epoch zero has no predecessor")
     val (same, before) =
         try {
-            val previous = fields(record(get(predecessor.first)), 10)
+            val previous = fields(record(get(predecessor.first), LimitedList.PAGES), 10)
             admit(previous[0] == "gts2 state" && number(previous[1]) == 1uL)
             (octets(previous[2]) == octets(d[2])) to number(previous[3])
         } catch (failure: InvalidState) {
