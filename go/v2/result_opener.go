@@ -80,7 +80,7 @@ func (b *resultBuild) opener(index int) OpenerResult {
 	if s.headerOutcome() == openerUnreadable || s.Opener.Resync == nil {
 		// No past and no mark of an item that breaks its grammar is judged; the item
 		// is displaced unless its `offset` field was read and equals its place.
-		stated, read := b.statedResyncOffset(item)
+		stated, read := statedResyncOffset(b.wire.data[item.Offset:item.End])
 		opener.Displaced = !read || stated != uint64(item.Offset)
 		return opener
 	}
@@ -93,8 +93,7 @@ func (b *resultBuild) opener(index int) OpenerResult {
 // statedResyncOffset reads the `offset` field of a resync item that breaks its grammar,
 // when the grammar before that field held and the field is a uint in its one form
 // (P7 section 1.2, `opener`).
-func (b *resultBuild) statedResyncOffset(item Item) (uint64, bool) {
-	body := b.wire.data[item.Offset:item.End]
+func statedResyncOffset(body []byte) (uint64, bool) {
 	values, reason := array(body, 11)
 	if reason != "" {
 		return 0, false

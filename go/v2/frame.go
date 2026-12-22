@@ -75,6 +75,9 @@ type Frame struct {
 	records []SignatureRecord
 	// parityFindings are the findings of a parity frame that a forward read judged at its arrival.
 	parityFindings []stepFinding
+	// unlisted is true for a frame that a depth refusal left without a witness. It enters
+	// the result and not the arrival listing.
+	unlisted bool
 	// storedPlain is true when the storage field is well formed and stored_plain.
 	storedPlain bool
 	// Malformed is the first envelope field violation or codec constraint.
@@ -230,7 +233,7 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 		f.signaturesTyped = false
 		f.records = nil
 	}
-	if f.Type == executableType && min(segment, reader) >= 3 {
+	if (f.Type == 19 || f.Type == 20 || f.Type == executableType) && min(segment, reader) >= 3 {
 		if r.critical == "" && f.Critical {
 			r.critical = ForbiddenCombination
 		}

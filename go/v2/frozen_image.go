@@ -6,6 +6,7 @@ package v2
 import (
 	"encoding/binary"
 	"math"
+	"math/bits"
 	"slices"
 )
 
@@ -87,6 +88,9 @@ func (v *frozenView) image(manifest frozenAsset) string {
 		return "unsupported"
 	}
 	fields, status := v.decodeFields(schema.data, layout.data)
+	if status == "overflow" {
+		return "invalid"
+	}
 	if status != "verified" {
 		return status
 	}
@@ -103,6 +107,19 @@ type frozenColumn struct {
 	codes                                               map[uint64]bool
 }
 
+// overflows reports whether the last value bit or the last presence bit leaves
+// the unsigned 64-bit range (P12 section 1).
+func (f *frozenColumn) overflows() bool {
+	high, span := bits.Mul64(f.count-1, f.stride)
+	base, carry := bits.Add64(f.first, span, 0)
+	_, last := bits.Add64(base, f.width-1, 0)
+	var presence uint64
+	if f.optional {
+		_, presence = bits.Add64(f.presence, f.count-1, 0)
+	}
+	return high|carry|last|presence != 0
+}
+
 func (c *frozenCursor) bound() (uint64, bool) {
 	var n uint64
 	ok := c.option(func() {
@@ -113,6 +130,9 @@ func (c *frozenCursor) bound() (uint64, bool) {
 	return n, ok
 }
 
+// decodeFields reads the columns of a schema and its layout. The status is
+// "verified", "overflow" for layout arithmetic outside 64 unsigned bits, the
+// status of a dictionary that is not available, or "invalid".
 func (v *frozenView) decodeFields(schema, layout []byte) ([]frozenColumn, string) {
 	sc, lc := v.cursor(schema), v.cursor(layout)
 	n := sc.bounded(4096)
@@ -184,6 +204,9 @@ func (v *frozenView) decodeFields(schema, layout []byte) ([]frozenColumn, string
 			}
 		default:
 			return nil, "invalid"
+		}
+		if f.overflows() {
+			return nil, "overflow"
 		}
 		prior = id
 		v.fields[id] = f.count

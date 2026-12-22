@@ -20,6 +20,7 @@ from .state_image import (
     Field,
     InvalidState,
     Pin,
+    StateOverflow,
     UnsupportedState,
     fields,
     number,
@@ -344,6 +345,8 @@ def invoke(
         return Result(error.status)
     except (UnsupportedState, ImportError):
         return Result("unsupported")
+    except StateOverflow:
+        return Result("overflow")
     except InvalidState:
         return Result("mismatch")
     except OverflowError:

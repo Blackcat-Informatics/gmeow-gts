@@ -12,6 +12,9 @@ bindings:
   tests:
     - gmeow_gts::test_crate::v2_state_handoff::the_pair_charges_match_the_stated_subcounts
     - gmeow_gts::test_crate::v2_state_handoff::the_pair_and_its_twenty_controls_match_the_vector
+    - gmeow_gts::v2::state::image::tests::a_count_above_a_ceiling_is_a_capacity
+    - gmeow_gts::v2::state::image::tests::a_last_bit_at_the_top_of_the_range_is_outside_the_extent
+    - gmeow_gts::v2::state::image::tests::layout_arithmetic_beyond_64_bits_is_an_overflow
   examples:
     - gmeow_gts::v2::state::verify_handoff
 depends:
@@ -37,6 +40,9 @@ A working file holds the state of an application in two banks of fixed-address p
 
 **Capacity.** Every pass runs under the `HandoffLimits` ceilings. A refused charge ends the pass and reports the resource and the total that was requested. The totals of a pass are reported as `Charges`, and the pair of the vector reports the same selection opens, candidate opens, field count and zero working bytes as the reference.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_state_handoff::the_pair_charges_match_the_stated_subcounts -->
+
+**Layout limits.** The last value bit and the last presence bit of each field are computed as mathematical integers. A position outside the unsigned 64-bit range is `StateError::Overflow`, and a position inside that range but outside the image extent is `StateError::Invalid`. A page count, page length or field count above its ceiling in P12 section 1 is `StateError::Capacity`.
+<!-- raf:tested-by gmeow_gts::v2::state::image::tests::a_count_above_a_ceiling_is_a_capacity,gmeow_gts::v2::state::image::tests::a_last_bit_at_the_top_of_the_range_is_outside_the_extent,gmeow_gts::v2::state::image::tests::layout_arithmetic_beyond_64_bits_is_an_overflow -->
 
 **Opacity and support.** An unavailable page key reports `source` or `key_rotation` as `Opaque`. A mapping that needs a repeated field or a presence bit reports `mapping` as `Unsupported`.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_state_handoff::the_pair_and_its_twenty_controls_match_the_vector -->
@@ -68,12 +74,15 @@ The verifier is a pure judge: authority comes from the caller, so a file cannot 
 
 ## Verification
 
-One test compares the work totals of the pair with the subcounts that the reference states. One test compares the result rows of the pair and of its twenty controls with the vector and reports every row that differs.
+Three unit tests judge layout arithmetic at the edge of the 64-bit range and a count above each ceiling. One test compares the work totals of the pair with the subcounts that the reference states. One test compares the result rows of the pair and of its twenty controls with the vector and reports every row that differs.
 
 <!-- raf:generated:verification-matrix -->
 | Item | Kind | Section |
 | --- | --- | --- |
 | `gmeow_gts::test_crate::v2_state_handoff::the_pair_and_its_twenty_controls_match_the_vector` | test | [Contract](#contract), [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_state_handoff::the_pair_charges_match_the_stated_subcounts` | test | [Contract](#contract) |
+| `gmeow_gts::v2::state::image::tests::a_count_above_a_ceiling_is_a_capacity` | test | [Contract](#contract) |
+| `gmeow_gts::v2::state::image::tests::a_last_bit_at_the_top_of_the_range_is_outside_the_extent` | test | [Contract](#contract) |
+| `gmeow_gts::v2::state::image::tests::layout_arithmetic_beyond_64_bits_is_an_overflow` | test | [Contract](#contract) |
 | `gmeow_gts::v2::state::verify_handoff` | doctest | [Usage](#usage) |
 <!-- raf:generated:end -->
