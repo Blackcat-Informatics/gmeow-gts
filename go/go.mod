@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/fxamacker/cbor/v2 v2.10.0
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/zeebo/blake3 v0.3.0
 )
 
