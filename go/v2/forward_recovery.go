@@ -432,6 +432,7 @@ func (r *ForwardReader) projectRun(eof, failed bool) (*forwardBatch, forwardEndp
 	}
 	view.parity.tailEvent(&batch)
 	batch.at = view.wire.input.start
+	batch.stores = view.segment.decisions.content.stores
 	return &batch, view.endpoint(), nil
 }
 

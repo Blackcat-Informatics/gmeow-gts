@@ -556,7 +556,11 @@ func (r *ForwardReader) Point(end bool, h *ForwardHistory) (StreamPoint, error) 
 	if r.past != nil {
 		var digest Digest
 		r.past.Clone().Sum(digest[:0])
-		p.Result.strings = collectStringEvidence(r.segment.decisions.content.stores, p.Result.Capacity, nil, &digest)
+		stores := r.segment.decisions.content.stores
+		if projection.run != nil {
+			stores = projection.run.stores
+		}
+		p.Result.strings = collectStringEvidence(stores, p.Result.Capacity, nil, &digest)
 	}
 	if end && r.dispatch == FirstGeneration && r.legacy != nil {
 		legacy, err := r.legacy(r.ctx, r.at, nil)
