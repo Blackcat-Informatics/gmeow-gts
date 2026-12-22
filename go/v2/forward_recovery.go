@@ -206,7 +206,11 @@ func (r *ForwardReader) finishRecovery(batch *forwardBatch) error {
 	r.run = nil
 	payloads := &r.segment.decisions.content.crypto.payloads
 	found, refusal := run.scan(&r.scanner, payloads)
-	r.reportRunRefusal(run, refusal, batch)
+	// A first item that is an opener begins the segment that holds the refusal.
+	opensFirst := r.ordinal < 0 && run.opener != nil
+	if !opensFirst {
+		r.reportRunRefusal(run, refusal, batch)
+	}
 	if run.torn && found == nil {
 		return nil
 	}
@@ -227,6 +231,9 @@ func (r *ForwardReader) finishRecovery(batch *forwardBatch) error {
 		case run.opener != nil:
 			if err := r.open(o, run.item, *run.opener, false, batch); err != nil {
 				return err
+			}
+			if opensFirst && refusal != nil {
+				batch.events = append(batch.events, forwardEvent{note: refusedCandidate(refusal, 0)})
 			}
 		case r.ordinal >= 0:
 			if f := run.item.Frame; f != nil && f.EffectiveID != nil {
@@ -293,17 +300,28 @@ func (r *ForwardReader) finishRecovery(batch *forwardBatch) error {
 	return r.replay(run.after[afterStart:], batch)
 }
 
+// reportRunRefusal names the item in which the refused candidate begins: the failed
+// item or the one before it. A healed frame that the failed item witnessed is not
+// released yet. A file without a segment has position zero.
 func (r *ForwardReader) reportRunRefusal(run *forwardRecovery, refusal *ResyncRefusal, batch *forwardBatch) {
-	if refusal != nil {
-		position := r.segment.decisions.position
-		if refusal.Offset < int(run.failed.start) {
-			position--
-		} else {
-			position += itemsBefore(run.after, int(run.failed.end), refusal.Offset) + 1
-		}
-		note := Finding{Code: FindingExceedsCapacity, Reason: ReasonTotalDecoded, Position: uintPointer(uint64(max(0, position))), Offset: uintPointer(uint64(refusal.Offset)), Length: uintPointer(resyncMax), Count: uintPointer(refusal.Count)}
-		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 7}, fileNote: r.ordinal < 0})
+	if refusal == nil {
+		return
 	}
+	position := r.segment.decisions.position
+	if run.witnessed != nil {
+		position++
+	}
+	if uint64(refusal.Offset) < run.failed.start {
+		position--
+	}
+	batch.events = append(batch.events, forwardEvent{note: refusedCandidate(refusal, max(0, position)), fileNote: r.ordinal < 0})
+}
+
+func refusedCandidate(refusal *ResyncRefusal, position int) *stepFinding {
+	return &stepFinding{Finding{
+		Code: FindingExceedsCapacity, Reason: ReasonTotalDecoded, Position: uintPointer(uint64(position)),
+		Offset: uintPointer(uint64(refusal.Offset)), Length: uintPointer(resyncMax), Count: uintPointer(refusal.Count),
+	}, 7}
 }
 
 func (r *ForwardReader) beforeScanned(run *forwardRecovery, pos uint64, batch *forwardBatch) {
@@ -461,20 +479,4 @@ func (r *ForwardReader) replay(data []byte, batch *forwardBatch) error {
 		data = data[n:]
 	}
 	return nil
-}
-
-// itemsBefore counts the complete items that start at or after base and end at or before
-// offset, walking the bytes after the failed item.
-func itemsBefore(after []byte, base, offset int) int {
-	count := 0
-	at := 0
-	for base+at < offset && at < len(after) {
-		size, reason := itemEnd(after[at:], 0)
-		if reason != "" || base+at+size > offset {
-			break
-		}
-		at += size
-		count++
-	}
-	return count
 }

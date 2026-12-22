@@ -295,11 +295,12 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 
 	}
 	o.headBefore = r.segment.links.head
-	snapshot := snapshotUnregistered
+	newer, snapshot := true, snapshotUnregistered
 	if r.ordinal >= 0 {
+		newer = newerSegment(r.segmentRegistry(), r.wire.reader)
 		snapshot = snapshotKindIn(r.segmentRegistry(), r.wire.reader)
 	}
-	item := classifyItem(o.prefix, r.ordinal < 0 || r.segment.decisions.content.fold.segment.Opener.Registry > 1, snapshot)
+	item := classifyItem(o.prefix, newer, snapshot)
 	item.Offset, item.End = int(o.start), int(o.end)
 	if r.ordinal >= 0 && item.Kind != HeaderItem && item.Kind != ResyncItem {
 		frame := item.Kind == FrameItem && o.fields != nil
@@ -321,7 +322,9 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 		witnessed = p
 		o.headBefore = r.segment.links.head
 	}
-	if item.Kind == HeaderItem || item.Kind == ResyncItem {
+	// A first item whose generation is not readable opens nothing (P1 section 2.3, steps 6 and 7).
+	opens := r.ordinal >= 0 || r.dispatch != NotThisFormat
+	if opens && (item.Kind == HeaderItem || item.Kind == ResyncItem) {
 		var op Opener
 		var reason Reason
 		switch {
@@ -383,11 +386,11 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 		}
 	case item.Kind.closing():
 		r.judgeClosing(&item, o)
-		if item.Reason != "" {
+		if item.Reason != "" && item.Kind != SnapshotLocatorItem {
 			r.startRecovery(r.previous, o, item, nil, witnessed)
 			return r.finishIfReady(batch)
 		}
-	case item.Kind == OpaqueItem && item.Reason != UnknownItemKind:
+	case item.failsFraming(cur):
 		r.startRecovery(r.previous, o, item, nil, witnessed)
 		return r.finishIfReady(batch)
 	}
@@ -443,7 +446,11 @@ func describeWireItem(item Item, pos int, progress *forwardProgress, batch *forw
 		note := Finding{Code: FindingIndexClaimFailed, Reason: reasonCode(why), Position: uintPointer(uint64(pos))}
 		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, findingStep(note.Code, note.Reason)}})
 	}
-	if item.Kind == OpaqueItem && item.Reason != "" && item.Reason != UnknownItemKind || item.Kind.closing() && item.Reason != "" {
+	switch {
+	case item.Kind == OpaqueItem && item.Reason == UnknownItemKind:
+		note := unknownItemKind(item, pos)
+		batch.events = append(batch.events, forwardEvent{note: &note})
+	case item.Reason != "" && (item.Kind == OpaqueItem || item.Kind.closing()):
 		note := at(FindingMalformedValue, reasonCode(item.Reason), pos, item.Offset, item.End, 4)
 		batch.events = append(batch.events, forwardEvent{note: &note})
 	}
@@ -494,12 +501,12 @@ func (r *ForwardReader) openerReport(o *wireObservation, item Item, op Opener, s
 	}
 	report := OpenerResult{Tag: OpenerTagHeader}
 	if item.Kind == ResyncItem {
-		report = OpenerResult{Tag: OpenerTagResync, Reached: ReachWalked, Displaced: true, Past: PastAbsent}
+		stated, read := statedResyncOffset(o.prefix)
+		report = OpenerResult{Tag: OpenerTagResync, Reached: ReachWalked, Displaced: !read || stated != o.start, Past: PastAbsent}
 		if scanned {
 			report.Reached = ReachScanned
 		}
 		if resync := op.Resync; resync != nil {
-			report.Displaced = resync.Displaced
 			if item.Reason == "" {
 				report.MarksIgnored = marksIgnored(resync, b.registry)
 			}
