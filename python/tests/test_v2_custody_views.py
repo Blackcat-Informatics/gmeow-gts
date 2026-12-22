@@ -14,7 +14,9 @@ import hashlib
 import json
 from pathlib import Path
 
+import cbor2
 import pytest
+from blake3 import blake3
 
 from gts.v2.access import Access
 from gts.v2.content import ContentCapacity, ContentRead, read_content
@@ -26,13 +28,26 @@ _CASE = json.loads((_VECTORS / "examples" / "custody.json").read_text(encoding="
 _MLDSA65_ED25519 = 2
 
 
-def _pins(*scopes: int) -> set[bytes]:
-    """Return the digests of the two members of each scope."""
-    return {
-        bytes.fromhex(_CASE["scopes"][scope][member][0][1])
-        for scope in scopes
-        for member in ("record", "manifest")
-    }
+def _members(*scopes: int) -> dict[bytes, tuple[str, bytes | None]]:
+    """Return the state and bytes of the two members of each scope, by their digest.
+
+    `examples/INDEX.md` defines the members: a record of the scope, then an inventory
+    that names the record twice.
+    """
+
+    def digest(unit: bytes) -> bytes:
+        return blake3(unit, derive_key_context="gts2 unit").digest()
+
+    members: dict[bytes, tuple[str, bytes | None]] = {}
+    for scope in (_CASE["scopes"][index] for index in scopes):
+        record = cbor2.dumps(["sample", scope["scope"], b"green"], canonical=True)
+        pin = [[1, digest(record)], len(record)]
+        manifest = cbor2.dumps(["inventory", 1, [pin, pin]], canonical=True)
+        for stated, raw in ((scope["record"], record), (scope["manifest"], manifest)):
+            name = digest(raw)
+            assert stated == [[1, name.hex()], len(raw)]
+            members[name] = ("complete", raw)
+    return members
 
 
 @pytest.mark.parametrize("access", [Access.WHOLE, Access.FORWARD])
@@ -83,12 +98,15 @@ def test_a_view_without_the_key_of_a_keeps_b_and_its_outer_checks(
     assert unheld(both) == []
     assert unheld(alone) == [(2, 2)]
 
-    def names(result: ContentRead) -> set[bytes]:
+    def members(result: ContentRead) -> dict[bytes, tuple[str, bytes | None]]:
         assert result.fold is not None
-        return {item.name[1] for item in result.fold.blob_declarations}
+        return {
+            item.name[1]: (item.state, item.bytes())
+            for item in result.fold.blob_declarations
+        }
 
-    assert names(both) == _pins(0, 1)
-    assert names(alone) == _pins(1)
+    assert members(both) == _members(0, 1)
+    assert members(alone) == _members(1)
 
     before, after = both.wire.segments[0], alone.wire.segments[0]
     assert [frame.link for frame in after.frames] == [f.link for f in before.frames]

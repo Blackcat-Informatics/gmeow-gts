@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! Selective erasure across two sealed files (P8 4.4, 6 and 7.2), read with and without each
-//! file's own key input. The files come from the test-side writer in `common/sealed_file.rs`.
+//! file's own key input. The files come from the test-side writer in `common/sealed_file.rs`, except
+//! that the custody-view test reads `vectors/v2/examples/custody.gts`. The two notes below describe
+//! the files of the writer.
 //!
 //! Metadata exposure of the files, which a keyless reader sees: the header and the `keys` frame
 //! are clear, so the key identifiers, the key contexts, the number of recipient entries and the
@@ -315,6 +317,7 @@ fn each_view_of_the_custody_file_keeps_b_and_its_outer_checks_without_the_key_of
             panic!("{view}: the first sealed frame of B is no pack");
         };
         let members: Vec<_> = pack.units.iter().map(|unit| unit.digest).collect();
+        assert!(pack.units.iter().all(|unit| !unit.damaged), "{view}");
         assert_eq!(members, members_of_b, "{view}");
 
         let findings: Vec<_> = after
