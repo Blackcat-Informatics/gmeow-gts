@@ -26,6 +26,9 @@ type ForwardReader struct {
 	lastIndex      int
 	closing        forwardClosing
 	run            *forwardRecovery
+	view           *forwardView
+	decisionLog    *forwardDecisionLog
+	accepted       uint64 // candidates that a scan of this reader accepted
 	scanner        resyncScanner
 	beforePrevious *wireObservation
 	pastAtStart    *blake3.Hasher
@@ -170,7 +173,7 @@ func (r *ForwardReader) FeedTo(chunk []byte, h *ForwardHistory, visit func(*Forw
 			break
 		}
 		if err = batch.finish(); err == nil {
-			err = projected.run.finish()
+			err = projected.finish()
 		}
 		if err != nil {
 			r.stop = err
@@ -420,6 +423,11 @@ func (r *ForwardReader) judgeClosing(item *Item, o *wireObservation) {
 }
 
 func (r *ForwardReader) release(item Item, atLimit bool, batch *forwardBatch) error {
+	// A frame reads and writes the content of its segment. An item that is not
+	// a frame does neither unless it decides a keys frame.
+	if v := r.view; v != nil && (item.Frame != nil || r.segment.decisions.keys != nil) && (v.wrote() || uint64(item.End) > v.released()) {
+		r.dropView()
+	}
 	pos := r.segment.decisions.position
 	notes, entry := r.parity.release(item, pos)
 	if notes != nil {
@@ -459,6 +467,7 @@ func describeWireItem(item Item, pos int, progress *forwardProgress, batch *forw
 }
 
 func (r *ForwardReader) open(o *wireObservation, item Item, op Opener, scanned bool, batch *forwardBatch) error {
+	r.dropView()
 	if err := r.segment.endKeys(batch); err != nil {
 		return err
 	}
@@ -544,7 +553,7 @@ func (r *ForwardReader) Point(end bool, h *ForwardHistory) (StreamPoint, error) 
 	p := h.state.point(r.at, end)
 	projection, err := r.wireProjection(end, nil)
 	if err == nil {
-		err = projection.run.finish()
+		err = projection.finish()
 	}
 	if err != nil {
 		if !end {
@@ -573,16 +582,28 @@ func (r *ForwardReader) Point(end bool, h *ForwardHistory) (StreamPoint, error) 
 }
 
 type forwardWireProjection struct {
-	run             *forwardBatch
+	// run holds the events of the settled items and tail those of the items
+	// that a following item can still change.
+	run, tail       *forwardBatch
 	extra           []stepFinding
 	end             FileEnd
 	leftOut         uint64
 	clearVisibility bool
 }
 
+func (w forwardWireProjection) finish() error {
+	if err := w.run.finish(); err != nil {
+		return err
+	}
+	return w.tail.finish()
+}
+
 func (w forwardWireProjection) apply(p *StreamPoint, h *ForwardHistory) {
 	if w.run != nil {
 		batch := *w.run
+		if w.tail != nil {
+			batch.events = slices.Concat(batch.events, w.tail.events)
+		}
 		batch.events = slices.Clone(batch.events)
 		for i := range batch.events {
 			e := &batch.events[i]
@@ -628,7 +649,7 @@ func (r *ForwardReader) wireProjection(end bool, failure *ReadFailure) (forwardW
 	}
 	var endpoint forwardEndpoint
 	var err error
-	p.run, endpoint, err = r.projectRun(end, failure != nil)
+	p, endpoint, err = r.projectRun(end, failure != nil)
 	if err != nil {
 		return p, err
 	}
@@ -691,7 +712,7 @@ func (r *ForwardReader) Fail(requested uint64, h *ForwardHistory) error {
 		r.stop = err
 		return err
 	}
-	if err = projection.run.finish(); err != nil {
+	if err = projection.finish(); err != nil {
 		r.stop = err
 		return err
 	}

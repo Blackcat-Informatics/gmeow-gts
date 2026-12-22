@@ -130,23 +130,23 @@ func at(code FindingCode, reason FindingReason, position, offset, end int, step 
 	}, step}
 }
 
-// sortStepped orders findings by step, then position (absent first), then encoding.
-func sortStepped(findings []stepFinding) {
-	slices.SortStableFunc(findings, func(a, b stepFinding) int {
-		if c := cmp.Compare(a.step, b.step); c != 0 {
-			return c
-		}
-		switch {
-		case a.Position == nil && b.Position != nil:
-			return -1
-		case a.Position != nil && b.Position == nil:
-			return 1
-		case a.Position != nil && *a.Position != *b.Position:
-			return cmp.Compare(*a.Position, *b.Position)
-		}
-		return bytes.Compare(a.Encode(), b.Encode())
-	})
+// compareStepped orders findings by step, then position (absent first), then encoding.
+func compareStepped(a, b stepFinding) int {
+	if c := cmp.Compare(a.step, b.step); c != 0 {
+		return c
+	}
+	switch {
+	case a.Position == nil && b.Position != nil:
+		return -1
+	case a.Position != nil && b.Position == nil:
+		return 1
+	case a.Position != nil && *a.Position != *b.Position:
+		return cmp.Compare(*a.Position, *b.Position)
+	}
+	return bytes.Compare(a.Encode(), b.Encode())
 }
+
+func sortStepped(findings []stepFinding) { slices.SortStableFunc(findings, compareStepped) }
 
 // mergeFindings is the list of findings that stands in a record: the findings of the
 // wire domains with the findings of the content fold, in the order of P7 section 1.4.

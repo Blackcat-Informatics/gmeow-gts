@@ -4,6 +4,7 @@
 package v2
 
 import (
+	"cmp"
 	"context"
 	"slices"
 )
@@ -137,11 +138,7 @@ func (r *forwardResults) receive(batch forwardBatch) {
 			}
 		case event.tail:
 			if len(r.result.File.Segments) > 0 {
-				s := &r.result.File.Segments[len(r.result.File.Segments)-1]
-				s.Findings = slices.DeleteFunc(slices.Clone(s.Findings), func(f Finding) bool { return f.Code == FindingUnprotectedTail })
-				if event.note != nil {
-					s.Findings = addSegmentFinding(s.Findings, *event.note)
-				}
+				r.replaceTail(&r.result.File.Segments[len(r.result.File.Segments)-1], event.note)
 			}
 		case event.closeAt != nil && len(r.result.File.Segments) > 0:
 			s := &r.result.File.Segments[len(r.result.File.Segments)-1]
@@ -165,7 +162,7 @@ func (r *forwardResults) receive(batch forwardBatch) {
 						return f.Position != nil && *f.Position == position && (f.Code == FindingMalformedValue || f.Code == FindingIndexClaimFailed)
 					})
 				}
-				s.Findings = addSegmentFinding(s.Findings, *event.note)
+				r.noteSegment(s, *event.note)
 				s.Integrity = integrityAfter(s.Integrity, event.note.Finding)
 			}
 		case event.opened != nil:
@@ -182,17 +179,60 @@ func (r *forwardResults) receive(batch forwardBatch) {
 
 // Malformed physical items belong to the opener or item step. Content-level
 // findings at segment scope, including forbidden canonical sealing, use R11.
-func addSegmentFinding(existing []Finding, next stepFinding) []Finding {
-	all := make([]stepFinding, 0, len(existing)+1)
-	for _, f := range existing {
-		note := stepped(f)
-		if f.Code == FindingMalformedValue && f.Position != nil && f.Offset != nil {
-			note.step = 4
-			if *f.Position == 0 {
-				note.step = 3
-			}
+func segmentStepped(f Finding) stepFinding {
+	note := stepped(f)
+	if f.Code == FindingMalformedValue && f.Position != nil && f.Offset != nil {
+		note.step = 4
+		if *f.Position == 0 {
+			note.step = 3
 		}
-		all = append(all, note)
 	}
-	return mergeFindings(append(all, next), nil)
+	return note
+}
+
+// replaceTail puts note in the place of the unprotected_tail finding of the
+// current segment, or removes that finding. A segment has at most one, and no
+// other finding stands at its step. The tail grows with each item, so a list in
+// order keeps every other finding where it is.
+func (r *forwardResults) replaceTail(s *SegmentResult, note *stepFinding) {
+	step, at := wireStep[FindingUnprotectedTail], 0
+	if r.ordered {
+		at, _ = slices.BinarySearchFunc(s.Findings, step, func(f Finding, step int) int {
+			return cmp.Compare(segmentStepped(f).step, step)
+		})
+	} else {
+		at = slices.IndexFunc(s.Findings, func(f Finding) bool { return f.Code == FindingUnprotectedTail })
+	}
+	if at >= 0 && at < len(s.Findings) && s.Findings[at].Code == FindingUnprotectedTail {
+		if note != nil && r.ordered {
+			s.Findings[at] = note.Finding
+			return
+		}
+		s.Findings = slices.Delete(s.Findings, at, at+1)
+	}
+	if note != nil {
+		r.noteSegment(s, *note)
+	}
+}
+
+// noteSegment adds a finding to the current segment. The opener supplies its
+// findings in its own order, so the first addition sorts the list, and so does
+// one that follows a finding placed at another step than it is listed under.
+func (r *forwardResults) noteSegment(s *SegmentResult, next stepFinding) {
+	if r.ordered {
+		at, _ := slices.BinarySearchFunc(s.Findings, next, func(f Finding, next stepFinding) int {
+			if compareStepped(segmentStepped(f), next) > 0 {
+				return 1
+			}
+			return -1
+		})
+		s.Findings = slices.Insert(s.Findings, at, next.Finding)
+	} else {
+		all := make([]stepFinding, 0, len(s.Findings)+1)
+		for _, f := range s.Findings {
+			all = append(all, segmentStepped(f))
+		}
+		s.Findings = mergeFindings(append(all, next), nil)
+	}
+	r.ordered = segmentStepped(next.Finding).step == next.step
 }

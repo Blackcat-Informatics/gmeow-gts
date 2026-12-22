@@ -42,8 +42,17 @@ func clonePending(p *pendingLink) *pendingLink {
 	return &n
 }
 
-func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, func()) {
+// undo restores the shared content in the reverse order of the writes.
+func (j *forwardJournal) undo() {
+	for i := len(*j) - 1; i >= 0; i-- {
+		(*j)[i]()
+	}
+	*j = nil
+}
+
+func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, *forwardJournal) {
 	view := *r
+	view.view, view.decisionLog, view.accepted = nil, nil, 0
 	var journal forwardJournal
 	view.segment = cloneOption(r.segment)
 	seg := view.segment
@@ -82,10 +91,11 @@ func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, func()) {
 	}
 	content.crypto = cloneOption(actual)
 	crypto := content.crypto
-	crypto.projection = &journal
+	crypto.projection, crypto.retained = &journal, false
 	if crypto.table != nil {
 		table := *crypto.table
-		table.projection = &journal
+		table.projection, table.private = &journal, false
+		table.uses = &keyUseTable{below: table.uses}
 		crypto.table = &table
 	}
 
@@ -132,9 +142,5 @@ func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, func()) {
 			content.stores[len(content.stores)-1] = fold.strings
 		}
 	}
-	return &view, func() {
-		for i := len(journal) - 1; i >= 0; i-- {
-			journal[i]()
-		}
-	}
+	return &view, &journal
 }

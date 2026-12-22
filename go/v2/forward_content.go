@@ -79,10 +79,10 @@ func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position
 	out.sealed = sealed
 	if index, ok := sealedKeyIndex(item); ok && r.crypto.table != nil {
 		if out.resolution != nil && out.resolution.Status == KeyNotHeld {
-			use := r.crypto.table.uses[index]
+			use, _ := r.crypto.table.uses.get(index)
 			use.missing = true
-			r.crypto.table.setUse(index, use)
-		} else if use := r.crypto.table.uses[index]; use.missing {
+			r.crypto.table.uses.set(index, use)
+		} else if use, _ := r.crypto.table.uses.get(index); use.missing {
 			out.resolutionAt = use.first
 			out.resolution = &KeyResolution{Status: KeyNotHeld, SealedFrames: use.count}
 		}
