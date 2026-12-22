@@ -31,6 +31,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	v2 "go.blackcatinformatics.ca/gts/v2"
 )
 
 // job is one line of the conformance plan.
@@ -101,6 +103,8 @@ type observer func(ctx context.Context, c *corpus, j job, fragment string) (map[
 // observers maps each description path the Go engine handles to its observer.
 var observers = map[string]observer{
 	"P12/working-state-handoff/pair.json": observeHandoff,
+	v2.StatePublicationDescription:        observeStatePublication,
+	v2.StateOperationsDescription:         observeStateOperation,
 }
 
 func run(ctx context.Context, plan io.Reader, c *corpus, out io.Writer) error {
@@ -124,8 +128,8 @@ func run(ctx context.Context, plan io.Reader, c *corpus, out io.Writer) error {
 		}
 		fields, err := observe(ctx, c, j, fragment)
 		var skipped notComputed
-		if errors.As(err, &skipped) {
-			fmt.Fprintf(os.Stderr, "not run: %s: %s\n", j.ID, skipped)
+		if errors.As(err, &skipped) || errors.Is(err, v2.ErrNotObserved) {
+			fmt.Fprintf(os.Stderr, "not run: %s: %v\n", j.ID, err)
 			continue
 		}
 		if err != nil {

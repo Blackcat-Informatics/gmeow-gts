@@ -42,3 +42,39 @@ func observeHandoff(ctx context.Context, c *corpus, _ job, fragment string) (map
 	}
 	return map[string]any{"result": result}, nil
 }
+
+// caseLabel returns the label of the case a job fragment names by index.
+func caseLabel(c *corpus, description, fragment string) (string, error) {
+	n, err := strconv.Atoi(fragment)
+	if err != nil {
+		return "", fmt.Errorf("unknown job %q", fragment)
+	}
+	raw, err := c.read(description)
+	if err != nil {
+		return "", err
+	}
+	var doc struct{ Cases []struct{ Label string } }
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return "", err
+	}
+	if n < 0 || n >= len(doc.Cases) {
+		return "", fmt.Errorf("job %q names no case", fragment)
+	}
+	return doc.Cases[n].Label, nil
+}
+
+func observeStatePublication(ctx context.Context, c *corpus, _ job, fragment string) (map[string]any, error) {
+	label, err := caseLabel(c, v2.StatePublicationDescription, fragment)
+	if err != nil {
+		return nil, err
+	}
+	return v2.ObserveStatePublication(ctx, c.read, c.digests, label)
+}
+
+func observeStateOperation(ctx context.Context, c *corpus, _ job, fragment string) (map[string]any, error) {
+	label, err := caseLabel(c, v2.StateOperationsDescription, fragment)
+	if err != nil {
+		return nil, err
+	}
+	return v2.ObserveStateOperation(ctx, c.read, label)
+}
