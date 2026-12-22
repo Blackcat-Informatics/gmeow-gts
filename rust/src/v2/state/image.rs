@@ -558,7 +558,8 @@ mod tests {
     }
 
     fn validate_with(pages: &[u64], schema: Vec<Value>, layout: Vec<Value>) -> Result<usize> {
-        let size = usize::try_from(pages.iter().sum::<u64>()).expect("a small image");
+        let size = usize::try_from(pages.iter().sum::<u64>())
+            .map_err(|_cause| StateError::Invalid("image size"))?;
         validate_image(
             &vec![0; size],
             &Value::Array(uints(pages)),
@@ -606,7 +607,7 @@ mod tests {
             let layout = vec![location(1, 0, 32, None)];
             validate_with(pages, vec![definition(1); count], layout)
         };
-        assert_eq!(one(&[1; 4097], 1), refusal("pages", 4097));
+        assert_eq!(one(&vec![1; 4097], 1), refusal("pages", 4097));
         assert_eq!(one(&[65537], 1), refusal("page_bytes", 65537));
         assert_eq!(one(&[132], 4097), refusal("fields", 4097));
     }
