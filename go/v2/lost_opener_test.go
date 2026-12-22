@@ -208,3 +208,164 @@ func TestCandidatesOnBothSidesOfATornItem(t *testing.T) {
 		}
 	}
 }
+
+// TestDepthRefusalIsReportedWhereItIsMet feeds an item nested too deeply after items
+// whose loss is not decided yet. The refusal stands at the octet that meets it (P7
+// section 3.8), so from that octet on the current point agrees with a whole read of the
+// same bytes, and each point handed over agrees with a whole read up to its position.
+// After a first item of no format nothing is read, and nothing is refused (P1 section 2.3).
+func TestDepthRefusalIsReportedWhereItIsMet(t *testing.T) {
+	header := []byte{0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1}
+	unread := slices.Clone(header)
+	unread[10] = 0
+	_, waiting := plainFrame(hash("gts2 header", header), snapshotType, []byte{0x80}, nil)
+	waiting = append(waiting, 0x80)
+	sound := slices.Clone(waiting)
+	waiting[len(waiting)-3] ^= 1
+	// long is refused after more bytes than the reader keeps of one item.
+	long := slices.Concat([]byte{0x82, 0x59, 0x13, 0x88}, make([]byte, 5000))
+	for _, c := range []struct {
+		name          string
+		before, start []byte
+		depth         int
+	}{
+		{"header", header, nil, 1025},
+		{"one lost item", slices.Concat(header, []byte{0x80}), nil, 1025},
+		{"three lost items", slices.Concat(header, []byte{0x80, 0x80, 0x80}), nil, 1025},
+		{"unreadable header and a lost item", slices.Concat(unread, []byte{0x80}), nil, 1025},
+		{"waiting frame", slices.Concat(header, waiting), nil, 1025},
+		{"waiting frame and a lost item", slices.Concat(header, waiting, []byte{0x80}), nil, 1025},
+		{"lost items before a long item", slices.Concat(header, []byte{0x80, 0x80}), long, 1024},
+		{"lost item and a frame before a long item", slices.Concat(header, []byte{0x80}, sound), long, 1024},
+		{"first item of no format", []byte{0x80}, nil, 1025},
+		{"first item of no format before a long item", []byte{0x80}, long, 1024},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			capacity := DefaultReadCapacity()
+			capacity.RegistryVersion, capacity.StoredBytesPerFrame = 3, 0
+			nested := bytes.Repeat([]byte{0x81}, c.depth+4)
+			data := slices.Concat(c.before, c.start, nested)
+			agree := func(what string, p StreamPoint, at int) {
+				t.Helper()
+				whole, _, err := ReadWhole(t.Context(), data[:at], capacity, ReadInputs{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, want := p.Result.File, whole.File
+				// A point inside an item declares no end, so it reports no torn tail.
+				if want.End != EndTorn && (got.End != want.End || !reflect.DeepEqual(got.Findings, want.Findings)) {
+					t.Errorf("%s at %d: end %v, findings %+v; want %v, %+v", what, at, got.End, got.Findings, want.End, want.Findings)
+				}
+				lengths := func(f FileResult) (list []uint64) {
+					for _, s := range f.Segments {
+						list = append(list, s.Length)
+					}
+					return list
+				}
+				if a, b := lengths(got), lengths(want); !slices.Equal(a, b) {
+					t.Errorf("%s at %d: segment lengths %v, want %v", what, at, a, b)
+				}
+			}
+			forward := capacity
+			forward.Access = AccessForward
+			r, history, err := NewForwardReader(t.Context(), forward, ReadInputs{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := len(data) - 4 // the count of octets up to the refused one
+			if _, err := r.Feed(data[:refused], history); err != nil {
+				t.Fatal(err)
+			}
+			for at := refused; ; at++ {
+				p, err := r.Point(false, history)
+				if err != nil {
+					t.Fatal(err)
+				}
+				agree("current point", p, at)
+				latest := history.Latest()
+				agree("latest point", latest, int(latest.At))
+				if at == len(data) {
+					break
+				}
+				if _, err := r.Feed(data[at:at+1], history); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// TestFrameThatOnlyADepthRefusalFollows reads a frame whose damaged identifier waits for
+// the item after it. When that item is refused for its depth, the frame is broken in the
+// result and does not enter the arrival listing (P7 section 3.1).
+func TestFrameThatOnlyADepthRefusalFollows(t *testing.T) {
+	data := []byte{0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1}
+	first, frame := plainFrame(hash("gts2 header", data), snapshotType, []byte{0x80}, nil)
+	data = slices.Concat(data, frame, []byte{0x80})
+	_, frame = plainFrame(first, snapshotType, []byte{0x80}, []byte("b"))
+	data = slices.Concat(data, frame, []byte{0x80})
+	data[len(data)-3] ^= 1
+	data = append(data, bytes.Repeat([]byte{0x81}, 1026)...)
+	capacity := DefaultReadCapacity()
+	capacity.RegistryVersion, capacity.Access = 3, AccessForward
+	r, history, err := NewForwardReader(t.Context(), capacity, ReadInputs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Feed(data, history); err != nil {
+		t.Fatal(err)
+	}
+	p, err := r.Point(false, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frames := p.Result.File.Segments[0].Frames; len(frames) != 2 || frames[1].Link != LinkStateBroken {
+		t.Errorf("frames %+v, want the second one broken", frames)
+	}
+	if len(p.Listing) != 1 || p.Listing[0].Position != 1 {
+		t.Errorf("listing %+v, want the first frame only", p.Listing)
+	}
+}
+
+// TestClosedSegmentKeepsItsUnprotectedTail puts a second segment after one that ends with
+// an unprotected tail. The finding of the closed segment stays, also when one step decides
+// a lost item at its end and the next opener.
+func TestClosedSegmentKeepsItsUnprotectedTail(t *testing.T) {
+	parity := budgetFile(t, "../P1/parity-critical-newer.bin")
+	header := []byte{0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1}
+	nested := bytes.Repeat([]byte{0x81}, 1026)
+	candidate := resyncItemAt(t, len(parity)+2)
+	capacity := DefaultReadCapacity()
+	capacity.RegistryVersion = 3
+	tails := func(s SegmentResult) (list []Finding) {
+		for _, f := range s.Findings {
+			if f.Code == FindingUnprotectedTail {
+				list = append(list, f)
+			}
+		}
+		return list
+	}
+	for name, after := range map[string][]byte{
+		"header":                               header,
+		"lost item, header and depth refusal":  slices.Concat([]byte{0x80}, header, nested),
+		"two lost items, header and a refusal": slices.Concat([]byte{0x80, 0x80}, header, nested),
+		// The accepted candidate begins inside the last item, which is then none.
+		"candidate in a lost item": slices.Concat([]byte{0x58, byte(len(candidate))}, candidate),
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := slices.Concat(parity, after)
+			whole, err := observeSnapshotWhole(t.Context(), data, capacity, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forward, err := observeSnapshotForward(t.Context(), data, capacity, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, want := tails(forward.result.File.Segments[0]), tails(whole.result.File.Segments[0])
+			if len(want) != 1 || !reflect.DeepEqual(got, want) {
+				t.Errorf("tail findings %+v, want one: %+v", got, want)
+			}
+		})
+	}
+}

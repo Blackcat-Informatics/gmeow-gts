@@ -404,6 +404,15 @@ func (p *forwardParity) tail() *Finding {
 	}
 }
 
+// close hands over the last tail of the current segment. An item that was not released
+// is no item of the segment: an accepted resync candidate begins inside it.
+func (p *forwardParity) close(batch *forwardBatch) {
+	if len(p.committed) > 0 {
+		p.state.end = p.committed[0].start
+	}
+	p.tailEvent(batch)
+}
+
 // tailEvent appends to batch the replacement of the unprotected_tail finding of the
 // current segment when it changed since the last boundary.
 func (p *forwardParity) tailEvent(batch *forwardBatch) {

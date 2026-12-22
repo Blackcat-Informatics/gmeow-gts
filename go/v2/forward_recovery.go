@@ -20,6 +20,7 @@ type forwardRun struct {
 	lastBoundary   uint64
 	prefixLimit    uint64
 	witnessDone    bool
+	refused        bool // a depth refusal ended the walk
 	region         bool
 	remaining      uint64
 	next           itemFramer
@@ -32,7 +33,7 @@ func newForwardRun(before, failed *wireObservation, remaining uint64, depth int,
 }
 
 func (r *forwardRun) decided(end bool) bool {
-	return end || r.remaining == 0 || r.witnessDone && r.at >= r.horizon
+	return end || r.refused || r.remaining == 0 || r.witnessDone && r.at >= r.horizon
 }
 
 // advance returns the input used by the run, leaving bytes after the decision
@@ -53,6 +54,7 @@ func (r *forwardRun) advance(data []byte) (int, Reason) {
 		data = data[n:]
 		switch reason {
 		case NestingDepth:
+			r.refused = true
 			return int(r.at - start), reason
 		case UndelimitableInput:
 			r.region = true
@@ -169,11 +171,11 @@ func (r *ForwardReader) advanceRecovery(data []byte, batch *forwardBatch) (int, 
 		// The refusal ends the walk, so it also decides the run. The held bytes
 		// meet the refusal again when they are read after the scan, unless the
 		// refused item is longer than the kept prefix.
-		refusedAt, beyond := run.at-1, run.witnessCapture != nil
+		beyond := run.witnessCapture != nil
 		run.witnessCapture = nil
 		err := r.finishRecovery(batch)
-		if beyond {
-			r.terminal, r.terminalAt = reason, refusedAt
+		if beyond && !r.dispatched {
+			r.terminal, r.terminalAt = reason, run.at-1
 		}
 		batch.at = r.wire.input.start
 		return n, true, err
@@ -186,8 +188,17 @@ func (r *ForwardReader) advanceRecovery(data []byte, batch *forwardBatch) (int, 
 		return n, run.at == run.lastBoundary, nil
 	}
 	fail := r.finishRecovery(batch)
-	batch.at = run.at
+	// The horizon can end the walk inside an item, which is no part of a segment yet.
+	batch.at = r.boundaryReached()
 	return n, true, fail
+}
+
+// boundaryReached is the end of the last complete item that the walk has passed.
+func (r *ForwardReader) boundaryReached() uint64 {
+	if r.run != nil {
+		return r.run.lastBoundary
+	}
+	return r.wire.input.start
 }
 
 func (r *ForwardReader) captureWitness(run *forwardRecovery, part []byte) {
@@ -352,7 +363,7 @@ func (r *forwardRun) inherit(earlier *forwardRun) {
 	r.witnessDone = r.witnessDone || earlier.region || earlier.lastBoundary > r.at
 	r.after = earlier.after[r.failed.end-earlier.failed.end:]
 	r.at, r.lastBoundary, r.remaining = earlier.at, earlier.lastBoundary, earlier.remaining
-	r.next, r.region = earlier.next, earlier.region
+	r.next, r.region, r.refused = earlier.next, earlier.region, earlier.refused
 }
 
 // reportRunRefusal names the item in which the refused candidate begins: the failed

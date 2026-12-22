@@ -181,7 +181,7 @@ func (r *ForwardReader) FeedTo(chunk []byte, h *ForwardHistory, visit func(*Forw
 		}
 		h.state.receive(batch)
 		h.wire = projected
-		h.at = batch.at
+		h.at = r.at
 		r.forgetReceipts()
 		if visit != nil {
 			visit(h)
@@ -217,12 +217,12 @@ func (r *ForwardReader) ingest(data []byte, batch *forwardBatch) (int, bool, err
 	}
 	if reason != "" {
 		if reason == UndelimitableInput {
-			end := in.at
 			err := r.beginRegion(batch)
-			batch.at = end
+			batch.at = r.boundaryReached()
 			return n, r.region == nil || len(batch.events) != 0, err
 		}
 		if reason == NestingDepth && r.failPending(r.wire.prefix) {
+			r.run.item.Frame.unlisted = true
 			err := r.finishRecovery(batch)
 			batch.at = r.wire.input.start
 			return n, true, err
@@ -485,6 +485,7 @@ func describeWireItem(item Item, pos int, progress *forwardProgress, batch *forw
 
 func (r *ForwardReader) open(o *wireObservation, item Item, op Opener, scanned bool, batch *forwardBatch) error {
 	r.dropView()
+	r.parity.close(batch)
 	if err := r.segment.endKeys(batch); err != nil {
 		return err
 	}

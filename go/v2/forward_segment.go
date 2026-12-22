@@ -112,7 +112,7 @@ func (r *forwardSegmentReader) describe(handovers []frameHandover, batch *forwar
 				return err
 			}
 			delta := progress.describe(h, ordinal, crypto.keys.trusted)
-			if crypto.projection != nil {
+			if crypto.projection != nil || h.frame.item.Frame.unlisted {
 				delta.arrivals = nil
 			}
 			batch.events[i].frame = &delta
