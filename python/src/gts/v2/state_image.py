@@ -26,6 +26,10 @@ class InvalidMigration(InvalidState):
     """A migration record that does not bind the admitted predecessor pins."""
 
 
+class StateOverflow(InvalidState):
+    """Layout arithmetic that leaves the unsigned 64-bit range (P12 section 1)."""
+
+
 class UnsupportedState(ValueError):
     """An operation outside the supported view."""
 
@@ -33,6 +37,12 @@ class UnsupportedState(ValueError):
 def require(condition: object) -> None:
     if not condition:
         raise InvalidState("invalid state record")
+
+
+def _within(resource: str, count: int, ceiling: int) -> None:
+    """Refuse a count above a ceiling of P12 section 1 as a capacity."""
+    if count > ceiling:
+        raise OverflowError(resource, count)
 
 
 def number(value: Any, maximum: int = MAX) -> int:
@@ -113,6 +123,14 @@ class Field:
 
     def address(self, index: int) -> int:
         return self.start + number(index, self.count - 1) * self.stride
+
+    def last_bit(self) -> int:
+        """Return the last value bit. Raise StateOverflow beyond 64 unsigned bits."""
+        last = self.address(self.count - 1) + self.width - 1
+        presence = 0 if self.presence is None else self.presence + self.count - 1
+        if max(last, presence) > MAX:
+            raise StateOverflow("state layout arithmetic")
+        return last
 
     def decode(self, image: bytes, index: int) -> int | bytes | None:
         start = self.address(index)
@@ -202,16 +220,24 @@ def validate_image(
     max_elements: int,
     debit: Callable[[str, int], None],
 ) -> dict[int, Field]:
-    """Validate page boundaries, field values, presence and all unused bits."""
+    """Validate page boundaries, field values, presence and all unused bits.
+
+    Raise StateOverflow when layout arithmetic leaves the unsigned 64-bit range and
+    OverflowError when a count exceeds a ceiling or the element capacity.
+    """
     from bisect import bisect_right
     from itertools import accumulate
 
-    require(type(pages) is list and 0 < len(pages) <= 4096)
-    require(all(number(n, 65536) > 0 for n in pages))
+    require(type(pages) is list and pages)
+    _within("pages", len(pages), 4096)
+    for size in pages:
+        require(number(size) > 0)
+        _within("page_bytes", size, 65536)
     require(len(image) == sum(pages))
     limits = [8 * n for n in accumulate(pages)]
     definitions, locations = record(schema), record(layout)
-    require(0 < len(definitions) == len(locations) <= 4096)
+    _within("fields", max(len(definitions), len(locations)), 4096)
+    require(0 < len(definitions) == len(locations))
     debit("fields", len(definitions))
     used = bytearray(len(image))
     result: dict[int, Field] = {}
@@ -221,7 +247,7 @@ def validate_image(
         require(key > last)
         last = key
         result[key] = field
-        require(field.address(field.count - 1) + field.width <= limits[-1])
+        require(field.last_bit() < limits[-1])
         debit("field_elements", field.count)
         max_elements -= field.count
         if max_elements < 0:

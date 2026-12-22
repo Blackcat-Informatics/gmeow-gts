@@ -71,6 +71,7 @@ def release(
     params=PARAM,
     packed=False,
     effects=(),
+    stride=32,
 ):
     schema = cbor2.dumps(
         [
@@ -78,7 +79,7 @@ def release(
             [2, "exposure", "minutes", "uint", 32, bound(0), bound(65535), [1]],
         ]
     )
-    layout = cbor2.dumps([[1, 0, 16, 32, [2, 1024]], [2, 16, 16, 32, [1]]])
+    layout = cbor2.dumps([[1, 0, 16, 32, [2, 1024]], [2, 16, 16, stride, [1]]])
     image = CRATE
     pages = [64, 68]
     slots = [[2, 7, 1]]
@@ -303,6 +304,7 @@ START = bytes(wasmtime.wat2wasm("(module (func unreachable) (start 0))"))
             "invalid_result",
         ),
         (dict(code=LUA.replace(b"return 0", b"return 1")), "invalid_result"),
+        (dict(stride=(1 << 64) - 1), "overflow"),
     ],
 )
 def test_refuse_without_publication(options, status):
