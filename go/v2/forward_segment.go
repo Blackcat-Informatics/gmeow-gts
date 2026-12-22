@@ -46,6 +46,10 @@ type forwardEvent struct {
 	note           *stepFinding
 	fileNote       bool
 	replaceClosing bool
+	// publish sets the publication of the current segment to publication, which is
+	// nil when a later item withdraws it.
+	publish     bool
+	publication *Digest
 	// tail replaces the unprotected_tail finding of the current segment by note, or removes it.
 	tail bool
 	// profile is a profile finding at its position; restate replaces an earlier finding
@@ -125,6 +129,10 @@ func (r *forwardResults) receive(batch forwardBatch) {
 			}
 		case event.profile != nil:
 			r.placeProfile(profileNote{*event.profile, event.restate, event.onFrame})
+		case event.publish:
+			if len(r.result.File.Segments) > 0 {
+				r.result.File.Segments[len(r.result.File.Segments)-1].Publication = event.publication
+			}
 		case event.tail:
 			if len(r.result.File.Segments) > 0 {
 				s := &r.result.File.Segments[len(r.result.File.Segments)-1]

@@ -112,6 +112,12 @@ Use `v2.RecoverState` and `v2.PublishState` on an existing working file.
 Read the [storage, authority and recovery requirements](STATE.md) before
 supplying a storage adapter or a private key.
 
+## Published snapshots
+
+The whole and forward readers judge the dedicated close of a P10
+publication and report its pin. The [publication reading
+design](SNAPSHOT.md) states the checks and where each outcome is reported.
+
 ## Frozen observations
 
 Use `v2.VerifyFrozen` for direct P4 observations, optionally in one P8 sealed pack.

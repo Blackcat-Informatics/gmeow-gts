@@ -140,7 +140,7 @@ func (b *resultBuild) wireSegmentFindings(index int) []stepFinding {
 			} else if item.Reason != "" {
 				out = append(out, at(FindingMalformedValue, reasonCode(item.Reason), position, item.Offset, item.End, 4))
 			}
-		case OffsetsItem, LocatorItem:
+		case OffsetsItem, LocatorItem, SnapshotLocatorItem:
 			switch {
 			case item.Reason != "":
 				out = append(out, at(FindingMalformedValue, reasonCode(item.Reason), position, item.Offset, item.End, 4))

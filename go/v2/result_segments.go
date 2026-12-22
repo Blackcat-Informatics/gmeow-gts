@@ -21,6 +21,7 @@ func (b *resultBuild) segment(index int) SegmentResult {
 		Profile:          profile,
 		Canonical:        b.canonical(index),
 		ContentDigest:    b.segmentContentDigest(index),
+		Publication:      s.publication,
 	}
 	result.Canonical.Claimed = canonicalClaimed(s)
 	auth := b.authenticate(index)
