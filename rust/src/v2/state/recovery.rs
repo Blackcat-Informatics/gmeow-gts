@@ -375,7 +375,8 @@ impl Layout {
     /// predecessor, [`StateError::Migration`] when its migration record does not bind the
     /// predecessor, [`StateError::Opaque`] when the definition is private and `key` does not
     /// name its key, [`StateError::Overflow`] when layout arithmetic leaves the unsigned 64-bit
-    /// range, [`StateError::Capacity`] when a count exceeds a ceiling, the error of `debit`, and
+    /// range, [`StateError::Capacity`] when a count exceeds a ceiling, the error of `debit`,
+    /// [`StateError::Unsupported`] when a later epoch has no admitted predecessor, and
     /// [`StateError::Invalid`] for any other contradiction.
     pub fn from_release(
         read: &ReleaseRead,
