@@ -117,6 +117,8 @@ func (m *metadataCapture) take(h head) Reason {
 			m.kind, m.phase = OffsetsItem, metaOffsets
 		case m.kind == OpaqueItem && h.value == 3:
 			m.kind, m.phase = LocatorItem, metaDistance
+		case m.kind == OpaqueItem && h.value == 6:
+			m.kind, m.phase = SnapshotLocatorItem, metaDistance
 		default:
 			m.kind, m.phase = OpaqueItem, metaDone
 		}
@@ -271,15 +273,34 @@ func (m *metadataCapture) header() (Opener, Reason) {
 }
 
 // Only the final offsets item and the locator immediately following it can
-// still change placement. A later item replaces their earlier claim or grammar
-// finding with the P1-17 finding at the original position.
+// still change placement, and a snapshot locator at position 3 until another
+// item follows it. A later item replaces their earlier claim or grammar finding
+// with the P1-17 finding at the original position and withdraws a publication.
 type forwardClosing struct {
-	offsets, locator       *closingPosition
-	sawOffsets, sawLocator bool
+	offsets, locator, snapshot          *closingPosition
+	sawOffsets, sawLocator, sawSnapshot bool
+	// evidence holds the opener and the items at positions 1 and 2 for the close
+	// check of P1 section 2.6a; kept holds the complete bytes of the items received
+	// for it, by offset, because an item can be observed after the one that follows it.
+	evidence publicationClose
+	kept     map[int][]byte
+	// distance is the distance of the last snapshot locator whose grammar held.
+	distance uint64
 }
 
 type closingPosition struct {
 	position, start, end int
+}
+
+// keep retains the complete bytes of an item while the segment can still be a
+// publication close, which occupies at most closeLimit bytes before its locator.
+func (c *forwardClosing) keep(o *wireObservation) {
+	if len(c.evidence.items) < 2 && o.keptWhole() && o.end-uint64(c.evidence.start) <= closeLimit {
+		if c.kept == nil {
+			c.kept = map[int][]byte{}
+		}
+		c.kept[int(o.start)] = append([]byte(nil), o.prefix...)
+	}
 }
 
 func (c *forwardClosing) observe(item Item, position int, batch *forwardBatch) Item {
@@ -295,21 +316,43 @@ func (c *forwardClosing) observe(item Item, position int, batch *forwardBatch) I
 		displace(c.locator)
 		c.locator = nil
 	}
+	if c.snapshot != nil {
+		displace(c.snapshot)
+		batch.events = append(batch.events, forwardEvent{publish: true})
+		c.snapshot = nil
+	}
+	if position == 1 || position == 2 {
+		c.evidence.add(item, c.kept[item.Offset])
+	}
 	switch item.Kind {
 	case OffsetsItem:
-		if c.sawOffsets || c.sawLocator {
+		if c.sawOffsets || c.sawLocator || c.sawSnapshot {
 			item.Reason, item.ClosingClaimFailure = UnorderedOrRepeated, ""
 		} else {
 			c.offsets = &closingPosition{position, item.Offset, item.End}
 		}
 		c.sawOffsets = true
 	case LocatorItem:
-		if c.sawLocator {
+		if c.sawLocator || c.sawSnapshot {
 			item.Reason, item.ClosingClaimFailure = UnorderedOrRepeated, ""
 		} else {
 			c.locator = &closingPosition{position, item.Offset, item.End}
 		}
 		c.sawLocator = true
+	case SnapshotLocatorItem:
+		if position != 3 || c.sawOffsets || c.sawLocator || c.sawSnapshot {
+			item.Reason, item.ClosingClaimFailure = UnorderedOrRepeated, ""
+		} else {
+			if item.Reason == "" {
+				var pin *Digest
+				item.ClosingClaimFailure, pin = c.evidence.claim(item.Offset, c.distance)
+				if pin != nil {
+					batch.events = append(batch.events, forwardEvent{publish: true, publication: pin})
+				}
+			}
+			c.snapshot = &closingPosition{position, item.Offset, item.End}
+		}
+		c.sawSnapshot = true
 	}
 	return item
 }

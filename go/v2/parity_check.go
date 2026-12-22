@@ -418,7 +418,7 @@ func (b *resultBuild) judgeParity(index int) *segmentParity {
 				}
 			}
 		}
-		if frame != nil && frame.Transparent || item.Kind == OffsetsItem || item.Kind == LocatorItem {
+		if frame != nil && frame.Transparent || item.Kind.closing() {
 			continue
 		}
 		stream.starts = append(stream.starts, stream.end)

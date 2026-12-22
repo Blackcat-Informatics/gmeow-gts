@@ -188,10 +188,7 @@ func (w *SegmentWriter) Commit() (Digest, error) {
 	if w.rangePrefix.count == 0 {
 		return Digest{}, fmt.Errorf("initialize the segment writer with NewSegmentWriter")
 	}
-	root := w.rangePrefix.root()
-	content := appendHead(appendHead(nil, 4, 2), 0, w.rangePrefix.count-1)
-	content = appendByteString(content, root[:])
-	return w.append(commitType, content, nil, nil)
+	return w.append(commitType, w.rangePrefix.commitContent(), nil, nil)
 }
 
 // AppendStructuralIndex writes the four P5 claims over the ordinary frames
@@ -331,14 +328,7 @@ func (w *SegmentWriter) append(frameType uint64, content, payload []byte, sign f
 		return Digest{}, fmt.Errorf("segment prefix exceeds the maximum leaf count")
 	}
 
-	identity := appendHead(nil, 0, frameType)
-	identity = append(identity, boolByte(frameType < commitType), boolByte(transparent))
-	identity = append(identity, content...)
-	identity = appendHead(identity, 0, uint64(len(payload)))
-	payloadID := hash("gts2 payload", payload)
-	identity = appendByteString(identity, payloadID[:])
-	id := frameID(w.head, identity)
-
+	id, frame := plainFrame(w.head, frameType, content, payload)
 	signatures := []byte{0x80}
 	if sign != nil {
 		var err error
@@ -346,10 +336,6 @@ func (w *SegmentWriter) append(frameType uint64, content, payload []byte, sign f
 			return Digest{}, err
 		}
 	}
-	frame := append([]byte{0x8b, 2}, identity...)
-	frame = append(frame, 0x81, 1)
-	frame = appendByteString(frame, payload)
-	frame = appendByteString(frame, id[:])
 	frame = append(frame, signatures...)
 	if w.structural != nil && !transparent {
 		if err := w.structural.observeWritten(frameType, content, payload); err != nil {
@@ -369,6 +355,23 @@ func (w *SegmentWriter) append(frameType uint64, content, payload []byte, sign f
 		w.head = id
 	}
 	return id, nil
+}
+
+// plainFrame returns the identifier and the elements before the signatures of a
+// stored_plain frame with the predecessor, frame type, encoded content record and
+// decoded payload. A frame type below commit is critical; parity is transparent.
+func plainFrame(predecessor Digest, frameType uint64, content, payload []byte) (Digest, []byte) {
+	identity := appendHead(nil, 0, frameType)
+	identity = append(identity, boolByte(frameType < commitType), boolByte(frameType == parityType))
+	identity = append(identity, content...)
+	identity = appendHead(identity, 0, uint64(len(payload)))
+	payloadID := hash("gts2 payload", payload)
+	identity = appendByteString(identity, payloadID[:])
+	id := frameID(predecessor, identity)
+	frame := append([]byte{0x8b, 2}, identity...)
+	frame = append(frame, 0x81, 1)
+	frame = appendByteString(frame, payload)
+	return id, appendByteString(frame, id[:])
 }
 
 func appendEnumOption(data []byte, code uint64) []byte {
@@ -429,6 +432,14 @@ func (r *prefixRange) push(identifier Digest) {
 	}
 	r.peaks = append(r.peaks, peak)
 	r.count++
+}
+
+// commitContent is the content record [count, root] of a P5 commit over the range:
+// the count of ordinary frames, excluding the opener, and the range root.
+func (r *prefixRange) commitContent() []byte {
+	root := r.root()
+	content := appendHead(appendHead(nil, 4, 2), 0, r.count-1)
+	return appendByteString(content, root[:])
 }
 
 func (r *prefixRange) root() Digest {
