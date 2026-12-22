@@ -5,6 +5,7 @@ package v2
 
 import (
 	"maps"
+	"slices"
 )
 
 // The prefix read can observe the current segment's dictionary. Keep its
@@ -41,8 +42,17 @@ func clonePending(p *pendingLink) *pendingLink {
 	return &n
 }
 
-func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, func()) {
+// undo restores the shared content in the reverse order of the writes.
+func (j *forwardJournal) undo() {
+	for i := len(*j) - 1; i >= 0; i-- {
+		(*j)[i]()
+	}
+	*j = nil
+}
+
+func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, *forwardJournal) {
 	view := *r
+	view.view, view.decisionLog, view.accepted = nil, nil, 0
 	var journal forwardJournal
 	view.segment = cloneOption(r.segment)
 	seg := view.segment
@@ -81,10 +91,11 @@ func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, func()) {
 	}
 	content.crypto = cloneOption(actual)
 	crypto := content.crypto
-	crypto.projection = &journal
+	crypto.projection, crypto.retained = &journal, false
 	if crypto.table != nil {
 		table := *crypto.table
-		table.projection = &journal
+		table.projection, table.private = &journal, false
+		table.uses = &keyUseTable{below: table.uses}
 		crypto.table = &table
 	}
 
@@ -122,10 +133,14 @@ func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, func()) {
 		graph.previous = maps.Clone(graph.previous)
 		graph.budget = content.formed
 		fold.graph = &graph
-	}
-	return &view, func() {
-		for i := len(journal) - 1; i >= 0; i-- {
-			journal[i]()
+		// The store is an append cursor over the ordinary frames and their
+		// indexes. The live reader and each later projection admit a held
+		// index again, so this one advances its own cursor.
+		if fold.strings != nil {
+			fold.strings = cloneOption(fold.strings)
+			content.stores = slices.Clone(content.stores)
+			content.stores[len(content.stores)-1] = fold.strings
 		}
 	}
+	return &view, &journal
 }

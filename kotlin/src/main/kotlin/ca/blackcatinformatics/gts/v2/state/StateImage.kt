@@ -9,6 +9,7 @@ import java.math.BigInteger
 /* P12 fixed-width state images: the field table, its values and every unused bit. */
 
 private const val MAX_PAGES = 4096
+private const val MAX_FIELDS = 4096
 private const val MAX_PAGE_BYTES = 65536
 private const val MAX_BYTES_WIDTH = 65536L * 8
 private const val OBJECT_WIDTH = 256L
@@ -66,9 +67,27 @@ private fun littleEndian(value: ByteString, signed: Boolean): BigInteger {
     return if (signed && big.testBit(63)) big - BigInteger.ONE.shiftLeft(64) else big
 }
 
-private fun bounded(value: ULong): Long {
-    admit(value <= GEOMETRY_BOUND.toULong())
-    return value.toLong()
+/** A position or count as a Long. A value above the bound is held at it, and lies outside every extent. */
+private fun bounded(value: ULong): Long = minOf(value, GEOMETRY_BOUND.toULong()).toLong()
+
+private fun exact(value: Any): BigInteger = BigInteger(number(value).toString())
+
+/**
+ * The last value bit of a field whose records [fieldOf] admitted, in exact arithmetic. It throws [StateOverflow] when a
+ * value or presence position leaves the unsigned 64-bit range.
+ */
+private fun lastBit(schema: Any, location: Any): BigInteger {
+    val placement = fields(location, 5)
+    val steps = exact(fields(schema, 8)[4]) - BigInteger.ONE
+    val last = exact(placement[1]) + steps * exact(placement[3]) + exact(placement[2]) - BigInteger.ONE
+    val presence = optional(placement[4])?.let { exact(it) + steps } ?: BigInteger.ZERO
+    if (maxOf(last, presence).bitLength() > 64) throw StateOverflow("state layout arithmetic")
+    return last
+}
+
+/** Refuses a count above a ceiling of P12 section 1 as a capacity. */
+private fun within(resource: String, count: Long, ceiling: Int) {
+    if (count > ceiling) throw CapacityExceeded(resource, count)
 }
 
 private fun fieldOf(schema: Any, location: Any, asset: (Pin) -> ByteArray): Pair<ULong, Field> {
@@ -95,7 +114,7 @@ private fun fieldOf(schema: Any, location: Any, asset: (Pin) -> ByteArray): Pair
     val presenceAt = presence?.let { bounded(it) }
     if (kind == "object" || kind == "bytes") {
         admit(lowBytes == null && highBytes == null && dictionaryPin == null)
-        admit(first % 8 == 0L && bits % 8 == 0L && (elements == 1L || step % 8 == 0L))
+        admit(start % 8uL == 0uL && width % 8uL == 0uL && (count == 1uL || stride % 8uL == 0uL))
         admit(if (kind == "object") bits == OBJECT_WIDTH else bits <= MAX_BYTES_WIDTH)
         return key to Field(kind as String, elements, first, bits, step, presenceAt)
     }
@@ -136,7 +155,11 @@ internal fun occupy(used: ByteArray, first: Long, end: Long) {
     }
 }
 
-/** Counts of the schema that a pass charges. `debit` receives the resource name and the amount. */
+/**
+ * Validates page boundaries, field values, presence and all unused bits. `debit` receives the resource name and the
+ * amount of each count that a pass charges. It throws [StateOverflow] when layout arithmetic leaves the unsigned
+ * 64-bit range and [CapacityExceeded] when a count exceeds a ceiling or the element capacity.
+ */
 @Suppress("LongParameterList")
 internal fun validateImage(
     image: ByteArray,
@@ -148,9 +171,15 @@ internal fun validateImage(
     maxElements: Long,
     debit: (String, Long) -> Unit,
 ): Map<ULong, Field> {
-    admit(pages.size in 1..MAX_PAGES)
-    val sizes = pages.map { number(it, MAX_PAGE_BYTES.toULong()).toLong() }
-    admit(sizes.all { it > 0 })
+    admit(pages.isNotEmpty())
+    within("pages", pages.size.toLong(), MAX_PAGES)
+    val sizes =
+        pages.map {
+            val size = number(it)
+            admit(size > 0uL)
+            within("page_bytes", minOf(size, Long.MAX_VALUE.toULong()).toLong(), MAX_PAGE_BYTES)
+            size.toLong()
+        }
     admit(image.size.toLong() == sizes.sum())
     val limits = ArrayList<Long>()
     var total = 0L
@@ -160,7 +189,8 @@ internal fun validateImage(
     }
     val definitions = record(schema)
     val locations = record(layout)
-    admit(definitions.isNotEmpty() && definitions.size == locations.size && definitions.size <= MAX_PAGES)
+    within("fields", maxOf(definitions.size, locations.size).toLong(), MAX_FIELDS)
+    admit(definitions.isNotEmpty() && definitions.size == locations.size)
     debit("fields", definitions.size.toLong())
     val used = ByteArray(image.size)
     val result = LinkedHashMap<ULong, Field>()
@@ -171,7 +201,7 @@ internal fun validateImage(
         admit(key > last)
         last = key
         result[key] = field
-        admit(field.address(field.count - 1) + field.width <= limits.last())
+        admit(lastBit(definitions[index], locations[index]) < BigInteger.valueOf(limits.last()))
         debit("field_elements", field.count)
         remaining -= field.count
         if (remaining < 0) throw CapacityExceeded(null, 0)

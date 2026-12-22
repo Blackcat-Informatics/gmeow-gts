@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -342,6 +343,79 @@ func (c stringIndexCase) check(t *testing.T, data []byte, result, evidence ReadR
 		if got := scanOffsets(joined, literal); !slices.Equal(got, want.StreamMatch) {
 			t.Errorf("stream matches %v, want %v", got, want.StreamMatch)
 		}
+	}
+}
+
+// TestStringIndexAfterMalformedItem holds each index behind the undecided loss of a
+// malformed item. Every prefix result admits the index again until the item is decided,
+// so each must leave the store of the segment as it was (P5 section 4.6), and the result at
+// the end must carry the evidence for the probes of P7 section 3.9b.
+func TestStringIndexAfterMalformedItem(t *testing.T) {
+	compared := 0
+	for _, c := range stringIndexCases(t) {
+		if c.Input.Bytes != "" || c.Read.Registry != 3 {
+			continue
+		}
+		t.Run(c.Label, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("..", "..", "vectors", "v2", "P5", c.InputFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			limits := c.Capacity
+			if len(c.Capacities) != 0 {
+				limits = c.Capacities[0]
+			}
+			read := func(data []byte, access string) (ReadResult, []FrameResult) {
+				limits.Access = access
+				result := readAt(t, data, limits, 3, c.inputs(t))
+				var frames []FrameResult
+				for _, f := range result.File.Segments[0].Frames {
+					if f.FrameType != nil && *f.FrameType == stringIndexType {
+						frames = append(frames, f)
+					}
+				}
+				return result, frames
+			}
+			_, found := read(data, "whole")
+			if len(found) == 0 {
+				t.Skip("no string index frame")
+			}
+			at := int(found[0].Offset)
+			data = slices.Concat(data[:at], []byte{0}, data[at:])
+			wholeResult, whole := read(data, "whole")
+			forwardResult, forward := read(data, "forward")
+			if len(whole) != len(found) || len(forward) != len(found) {
+				t.Fatalf("%d whole and %d forward index frames, want %d", len(whole), len(forward), len(found))
+			}
+			for i := range whole {
+				if !reflect.DeepEqual(whole[i].Fold, forward[i].Fold) || !reflect.DeepEqual(whole[i].Findings, forward[i].Findings) {
+					t.Errorf("position %d: forward %+v %+v, whole %+v %+v", whole[i].Position,
+						forward[i].Fold, forward[i].Findings, whole[i].Fold, whole[i].Findings)
+				}
+				compared++
+			}
+			evidence := func(result ReadResult) (out [][3]any) {
+				for _, index := range result.strings.indexes {
+					out = append(out, [3]any{index.position, index.ordinary, index.status})
+				}
+				return out
+			}
+			if w, f := evidence(wholeResult), evidence(forwardResult); !reflect.DeepEqual(w, f) {
+				t.Errorf("forward evidence %v, whole %v", f, w)
+			}
+			for number, row := range c.Result.Plans {
+				literal, _ := hex.DecodeString(row.Literal)
+				target := planTarget(t, row.Plan)
+				w := SelectStringIndex(data, wholeResult, 0, target, literal, row.Limit)
+				f := SelectStringIndex(data, forwardResult, 0, target, literal, row.Limit)
+				if !reflect.DeepEqual(w, f) {
+					t.Errorf("plan %d: forward %+v, whole %+v", number, f, w)
+				}
+			}
+		})
+	}
+	if compared == 0 {
+		t.Fatal("no string index frame was compared")
 	}
 }
 

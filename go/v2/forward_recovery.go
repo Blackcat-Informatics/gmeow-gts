@@ -20,6 +20,7 @@ type forwardRun struct {
 	lastBoundary   uint64
 	prefixLimit    uint64
 	witnessDone    bool
+	refused        bool // a depth refusal ended the walk
 	region         bool
 	remaining      uint64
 	next           itemFramer
@@ -32,7 +33,7 @@ func newForwardRun(before, failed *wireObservation, remaining uint64, depth int,
 }
 
 func (r *forwardRun) decided(end bool) bool {
-	return end || r.remaining == 0 || r.witnessDone && r.at >= r.horizon
+	return end || r.refused || r.remaining == 0 || r.witnessDone && r.at >= r.horizon
 }
 
 // advance returns the input used by the run, leaving bytes after the decision
@@ -53,6 +54,7 @@ func (r *forwardRun) advance(data []byte) (int, Reason) {
 		data = data[n:]
 		switch reason {
 		case NestingDepth:
+			r.refused = true
 			return int(r.at - start), reason
 		case UndelimitableInput:
 			r.region = true
@@ -166,9 +168,17 @@ func (r *ForwardReader) advanceRecovery(data []byte, batch *forwardBatch) (int, 
 		_, _ = r.past.Write(data[:n])
 	}
 	if reason == NestingDepth {
-		r.terminal, r.terminalAt = reason, run.at-1
-		r.run = nil
-		return n, false, nil
+		// The refusal ends the walk, so it also decides the run. The held bytes
+		// meet the refusal again when they are read after the scan, unless the
+		// refused item is longer than the kept prefix.
+		beyond := run.witnessCapture != nil
+		run.witnessCapture = nil
+		err := r.finishRecovery(batch)
+		if beyond && !r.dispatched {
+			r.terminal, r.terminalAt = reason, run.at-1
+		}
+		batch.at = r.wire.input.start
+		return n, true, err
 	}
 	if run.witnessCapture != nil {
 		r.captureWitness(run, data[:n])
@@ -178,8 +188,17 @@ func (r *ForwardReader) advanceRecovery(data []byte, batch *forwardBatch) (int, 
 		return n, run.at == run.lastBoundary, nil
 	}
 	fail := r.finishRecovery(batch)
-	batch.at = run.at
+	// The horizon can end the walk inside an item, which is no part of a segment yet.
+	batch.at = r.boundaryReached()
 	return n, true, fail
+}
+
+// boundaryReached is the end of the last complete item that the walk has passed.
+func (r *ForwardReader) boundaryReached() uint64 {
+	if r.run != nil {
+		return r.run.lastBoundary
+	}
+	return r.wire.input.start
 }
 
 func (r *ForwardReader) captureWitness(run *forwardRecovery, part []byte) {
@@ -205,8 +224,21 @@ func (r *ForwardReader) finishRecovery(batch *forwardBatch) error {
 	physicalPast := r.past
 	r.run = nil
 	payloads := &r.segment.decisions.content.crypto.payloads
+	if log := r.decisionLog; log != nil {
+		log.starts = append(log.starts, forwardDecisionStart{run.failed.start, log.base + len(batch.events)})
+	}
+	charged, exhausted := payloads.total, payloads.exhausted
 	found, refusal := run.scan(&r.scanner, payloads)
-	r.reportRunRefusal(run, refusal, batch)
+	// This scan can read past the last boundary, where the view ends, so a view
+	// stands only when the scan met no candidate at all.
+	if found != nil || payloads.total != charged || payloads.exhausted != exhausted {
+		r.dropView()
+	}
+	// A first item that is an opener begins the segment that holds the refusal.
+	opensFirst := r.ordinal < 0 && run.opener != nil
+	if !opensFirst {
+		r.reportRunRefusal(run, refusal, batch)
+	}
 	if run.torn && found == nil {
 		return nil
 	}
@@ -228,6 +260,9 @@ func (r *ForwardReader) finishRecovery(batch *forwardBatch) error {
 			if err := r.open(o, run.item, *run.opener, false, batch); err != nil {
 				return err
 			}
+			if opensFirst && refusal != nil {
+				batch.events = append(batch.events, forwardEvent{note: refusedCandidate(refusal, 0)})
+			}
 		case r.ordinal >= 0:
 			if f := run.item.Frame; f != nil && f.EffectiveID != nil {
 				r.segment.links.head = f.EffectiveID
@@ -244,6 +279,7 @@ func (r *ForwardReader) finishRecovery(batch *forwardBatch) error {
 		}
 		r.resetWalk(o.end, run.countAtG, run.afterGHash)
 	} else {
+		r.accepted++
 		item := found.Items[0]
 		pos := uint64(item.Offset)
 		r.beforeScanned(run, pos, batch)
@@ -286,6 +322,9 @@ func (r *ForwardReader) finishRecovery(batch *forwardBatch) error {
 		r.pastAtStart, r.past = run.afterGHash, physicalPast
 		return r.beginRegion(batch)
 	}
+	if found == nil {
+		return r.resume(run, batch)
+	}
 	afterStart := max(0, int(r.wire.input.at)-int(run.failed.end))
 	if afterStart > len(run.after) {
 		return errors.New("accepted candidate exceeds recovery input")
@@ -293,17 +332,62 @@ func (r *ForwardReader) finishRecovery(batch *forwardBatch) error {
 	return r.replay(run.after[afterStart:], batch)
 }
 
-func (r *ForwardReader) reportRunRefusal(run *forwardRecovery, refusal *ResyncRefusal, batch *forwardBatch) {
-	if refusal != nil {
-		position := r.segment.decisions.position
-		if refusal.Offset < int(run.failed.start) {
-			position--
-		} else {
-			position += itemsBefore(run.after, int(run.failed.end), refusal.Offset) + 1
+// resume reads the bytes after a lost item whose scan accepted no candidate.
+// The run has walked those bytes at the same alignment, so the run of the next
+// lost item takes over the rest of that walk and its bytes are not walked again.
+// A candidate accepted on the way moves the alignment and ends the reuse.
+func (r *ForwardReader) resume(run *forwardRecovery, batch *forwardBatch) error {
+	data := run.after
+	walked, accepted := run.at-run.failed.end == uint64(len(data)), r.accepted
+	for len(data) > 0 && (r.terminal == "" || r.region != nil) {
+		started := r.run == nil
+		n, _, err := r.ingest(data, batch)
+		if err != nil {
+			return err
 		}
-		note := Finding{Code: FindingExceedsCapacity, Reason: ReasonTotalDecoded, Position: uintPointer(uint64(max(0, position))), Offset: uintPointer(uint64(refusal.Offset)), Length: uintPointer(resyncMax), Count: uintPointer(refusal.Count)}
-		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 7}, fileNote: r.ordinal < 0})
+		data = data[n:]
+		if next := r.run; next != nil && started && walked && r.accepted == accepted && len(data) > 0 && run.at <= next.horizon {
+			next.inherit(run.forwardRun)
+			if r.past != nil {
+				_, _ = r.past.Write(data)
+			}
+			return r.finishIfReady(batch)
+		}
 	}
+	return nil
+}
+
+// inherit continues the walk of earlier, which holds every byte from the end
+// of its own item and passed the current boundary of this run.
+func (r *forwardRun) inherit(earlier *forwardRun) {
+	r.witnessDone = r.witnessDone || earlier.region || earlier.lastBoundary > r.at
+	r.after = earlier.after[r.failed.end-earlier.failed.end:]
+	r.at, r.lastBoundary, r.remaining = earlier.at, earlier.lastBoundary, earlier.remaining
+	r.next, r.region, r.refused = earlier.next, earlier.region, earlier.refused
+}
+
+// reportRunRefusal names the item in which the refused candidate begins: the failed
+// item or the one before it. A healed frame that the failed item witnessed is not
+// released yet. A file without a segment has position zero.
+func (r *ForwardReader) reportRunRefusal(run *forwardRecovery, refusal *ResyncRefusal, batch *forwardBatch) {
+	if refusal == nil {
+		return
+	}
+	position := r.segment.decisions.position
+	if run.witnessed != nil {
+		position++
+	}
+	if uint64(refusal.Offset) < run.failed.start {
+		position--
+	}
+	batch.events = append(batch.events, forwardEvent{note: refusedCandidate(refusal, max(0, position)), fileNote: r.ordinal < 0})
+}
+
+func refusedCandidate(refusal *ResyncRefusal, position int) *stepFinding {
+	return &stepFinding{Finding{
+		Code: FindingExceedsCapacity, Reason: ReasonTotalDecoded, Position: uintPointer(uint64(position)),
+		Offset: uintPointer(uint64(refusal.Offset)), Length: uintPointer(resyncMax), Count: uintPointer(refusal.Count),
+	}, 7}
 }
 
 func (r *ForwardReader) beforeScanned(run *forwardRecovery, pos uint64, batch *forwardBatch) {
@@ -363,55 +447,33 @@ func (r *ForwardReader) tornRun() *forwardRecovery {
 // projectRun runs the normal recovery and content paths over the unresolved
 // kept prefix. Bytes beyond the last physical boundary contribute only when
 // the end or failure is declared or framing is already irrecoverable.
-func (r *ForwardReader) projectRun(eof, failed bool) (*forwardBatch, forwardEndpoint, error) {
+func (r *ForwardReader) projectRun(eof, failed bool) (forwardWireProjection, forwardEndpoint, error) {
+	var p forwardWireProjection
 	run := r.run
 	inFlight := eof && r.terminal == "" && r.wire.input.at > r.wire.input.start
+	if !eof && !failed && r.holdsView() {
+		return r.projectHeld()
+	}
+	r.dropView()
 	if run == nil && r.segment.links.pending == nil && r.segment.decisions.keys == nil && !inFlight {
-		return nil, r.endpoint(), nil
+		return p, r.endpoint(), nil
 	}
-	view, restore := r.prefixFork(eof)
-	defer restore()
-	batch := forwardBatch{at: r.wire.input.start}
-	initial := view.segment.progress
-	physical := r.segment.progress
-	batch.deferred = append(batch.deferred, func() error {
-		*initial = *physical
-		initial.commits.prefix.peaks = slices.Clone(physical.commits.prefix.peaks)
-		return nil
-	})
+	var stop uint64
 	if run != nil {
-		projected := *run
-		window := *run.forwardRun
-		projected.forwardRun = &window
-		projected.item = cloneForwardItem(run.item)
-		projected.witnessed = clonePending(run.witnessed)
-		stop := window.lastBoundary
-		if eof || failed || window.region {
-			stop = window.at
+		stop = run.known()
+		if eof || failed {
+			stop = run.at
 		}
-		window.at = stop
-		window.after = window.after[:min(uint64(len(window.after)), stop-window.failed.end)]
-		projected.witnessCapture = nil
-		if w := run.witness; w != nil && w.end <= stop {
-			projected.witness = cloneOption(w)
-			projected.witness.fields = cloneOption(w.fields)
-		} else {
-			projected.witness = nil
-		}
-		view.run = &projected
 	}
+	v, err := r.newView(eof, false, stop)
+	if err != nil {
+		return p, forwardEndpoint{}, err
+	}
+	defer v.journal.undo()
+	view, batch := v.reader, &v.batch
 	for {
-		for view.run != nil {
-			if err := view.finishRecovery(&batch); err != nil {
-				return nil, forwardEndpoint{}, err
-			}
-		}
-		if p := view.segment.links.pending; p != nil {
-			view.segment.links.pending = nil
-			view.segment.links.head = p.fields.EffectiveID
-			if err := view.release(p.item, true, &batch); err != nil {
-				return nil, forwardEndpoint{}, err
-			}
+		if err := view.releasePending(eof || failed, batch); err != nil {
+			return p, forwardEndpoint{}, err
 		}
 		in := view.wire.input
 		if !eof || view.terminal != "" || in.at <= in.start || view.dispatched {
@@ -420,19 +482,66 @@ func (r *ForwardReader) projectRun(eof, failed bool) (*forwardBatch, forwardEndp
 		// A proper prefix enters a scan only for this declared end. A
 		// successful opener can leave a different trailing item in flight.
 		view.run = view.tornRun()
-		if err := view.finishRecovery(&batch); err != nil {
-			return nil, forwardEndpoint{}, err
+		accepted := view.accepted
+		if err := view.finishRecovery(batch); err != nil {
+			return p, forwardEndpoint{}, err
 		}
-		if view.wire.input.start == in.start {
+		// A candidate can end where the torn item starts, so the place of the walk
+		// does not tell whether the scan accepted one.
+		if view.accepted == accepted {
 			break
 		}
+		if err := view.settle(batch); err != nil {
+			return p, forwardEndpoint{}, err
+		}
 	}
-	if err := view.segment.endKeys(&batch); err != nil {
-		return nil, forwardEndpoint{}, err
+	if err := view.segment.endKeys(batch); err != nil {
+		return p, forwardEndpoint{}, err
 	}
-	view.parity.tailEvent(&batch)
+	view.parity.tailEvent(batch)
 	batch.at = view.wire.input.start
-	return &batch, view.endpoint(), nil
+	batch.stores = view.segment.decisions.content.stores
+	p.run = batch
+	return p, view.endpoint(), nil
+}
+
+// releasePending decides a frame whose link awaits the following item as the
+// last frame of the prefix. final is true when the bytes of an incomplete item
+// after it belong to the prefix.
+func (r *ForwardReader) releasePending(final bool, batch *forwardBatch) error {
+	p := r.segment.links.pending
+	if p == nil {
+		return nil
+	}
+	var held []byte
+	if final {
+		held = r.wire.prefix
+	}
+	if r.terminal == "" && r.failPending(held) {
+		return r.settle(batch)
+	}
+	r.segment.links.pending = nil
+	r.segment.links.head = p.fields.EffectiveID
+	return r.release(p.item, true, batch)
+}
+
+// failPending starts the recovery of the frame whose link awaits the following
+// item when no complete item follows. Its link is then broken, and it fails the
+// framing test (P1 section 6.7). held is the start of the bytes after it, which
+// the recovery reads again. It reports false when no frame waits or when those
+// bytes exceed the kept prefix, where no scan is made.
+func (r *ForwardReader) failPending(held []byte) bool {
+	p, in := r.segment.links.pending, r.wire.input
+	if p == nil || in.at-in.start > r.wire.prefixLimit {
+		return false
+	}
+	r.segment.links.witness(nil)
+	r.segment.links.pending = nil
+	r.startRecovery(r.beforePrevious, r.previous, p.item, nil, nil)
+	r.run.after = slices.Clip(held)
+	r.run.at += uint64(len(held))
+	r.parity.buffer, r.parity.fork = nil, nil
+	return true
 }
 
 func (run *forwardRecovery) parts() []scanPart {
@@ -461,20 +570,4 @@ func (r *ForwardReader) replay(data []byte, batch *forwardBatch) error {
 		data = data[n:]
 	}
 	return nil
-}
-
-// itemsBefore counts the complete items that start at or after base and end at or before
-// offset, walking the bytes after the failed item.
-func itemsBefore(after []byte, base, offset int) int {
-	count := 0
-	at := 0
-	for base+at < offset && at < len(after) {
-		size, reason := itemEnd(after[at:], 0)
-		if reason != "" || base+at+size > offset {
-			break
-		}
-		at += size
-		count++
-	}
-	return count
 }

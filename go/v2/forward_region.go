@@ -31,6 +31,13 @@ type regionCandidate struct {
 }
 
 func (r *ForwardReader) beginRegion(batch *forwardBatch) error {
+	if r.failPending(r.wire.prefix) {
+		run := r.run
+		run.region, run.witnessDone = true, true
+		run.lastBoundary = run.at
+		run.remaining--
+		return r.finishIfReady(batch)
+	}
 	r.wire.input.count++ // one irrecoverable region is one delimited item
 	region := &forwardRegion{start: r.wire.input.start, past: r.pastAtStart}
 	r.region = region
@@ -63,16 +70,18 @@ func (r *ForwardReader) beginRegion(batch *forwardBatch) error {
 func (r *ForwardReader) regionRefusal(region *forwardRegion, batch *forwardBatch) error {
 	if refusal := region.refusal; refusal != nil {
 		pos := r.segment.decisions.position
+		if r.segment.links.pending != nil {
+			pos++ // The frame before the region is not released yet.
+		}
 		if uint64(refusal.Offset) < region.start {
 			pos--
 		}
-		note := Finding{Code: FindingExceedsCapacity, Reason: ReasonTotalDecoded, Position: uintPointer(uint64(max(0, pos))), Offset: uintPointer(uint64(refusal.Offset)), Length: uintPointer(resyncMax), Count: uintPointer(refusal.Count)}
 		if r.ordinal >= 0 {
 			closeAt := region.start
 			batch.events = append(batch.events, forwardEvent{closeAt: &closeAt})
 			batch.at = region.start
 		}
-		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 7}, fileNote: r.ordinal < 0})
+		batch.events = append(batch.events, forwardEvent{note: refusedCandidate(refusal, max(0, pos)), fileNote: r.ordinal < 0})
 		region.refusal = nil
 	}
 	return nil
@@ -231,6 +240,7 @@ func (r *ForwardReader) recoverRegion(region *forwardRegion, s Segment, end int,
 	parts := region.parts()
 	body := candidateBytes(parts, item.Offset, end-item.Offset, make([]byte, end-item.Offset))
 	r.region = nil
+	r.accepted++
 	r.dispatch, r.terminal = SecondGeneration, ""
 	r.scanner.scannedEnd = max(r.scanner.scannedEnd, item.Offset+1)
 	r.resetWalk(uint64(end), r.wire.input.count+1, prior)

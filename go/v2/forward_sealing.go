@@ -99,7 +99,8 @@ func (s *forwardSealingReceipts) forgetBefore(offset int, opener *Digest, table 
 			continue
 		}
 		if table != nil && opener != nil && subject.opener == *opener {
-			if n, ok := table.byID[saved.id]; ok {
+			// A view can install a later key ahead of the live table.
+			if n, ok := table.byID[saved.id]; ok && n < uint64(len(table.entries)) {
 				entry := &table.entries[n]
 				if !entry.resolved && entry.declarationOffset == subject.declaration {
 					entry.forwardResolution = &saved

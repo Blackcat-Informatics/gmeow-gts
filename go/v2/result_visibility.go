@@ -85,7 +85,7 @@ func (b *resultBuild) envelopeType(item Item) (uint64, bool) {
 		return 0, false
 	}
 	body := b.wire.data[item.Offset:item.End]
-	if classifyItem(body, true).Kind != FrameItem {
+	if classifyItem(body, true, snapshotUnregistered).Kind != FrameItem {
 		return 0, false
 	}
 	// With no readable opener, apply the permissive envelope test for a

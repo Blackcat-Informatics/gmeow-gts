@@ -74,7 +74,7 @@ func (b *resultBuild) streamParityMissing(index int) []profileFound {
 		if position >= lastOrdinary {
 			break
 		}
-		if item.Frame != nil && item.Frame.Transparent || item.Kind == OffsetsItem || item.Kind == LocatorItem {
+		if item.Frame != nil && item.Frame.Transparent || item.Kind.closing() {
 			continue
 		}
 		firstSpan := size / paritySpanOctets

@@ -26,6 +26,9 @@ type ForwardReader struct {
 	lastIndex      int
 	closing        forwardClosing
 	run            *forwardRecovery
+	view           *forwardView
+	decisionLog    *forwardDecisionLog
+	accepted       uint64 // candidates that a scan of this reader accepted
 	scanner        resyncScanner
 	beforePrevious *wireObservation
 	pastAtStart    *blake3.Hasher
@@ -170,7 +173,7 @@ func (r *ForwardReader) FeedTo(chunk []byte, h *ForwardHistory, visit func(*Forw
 			break
 		}
 		if err = batch.finish(); err == nil {
-			err = projected.run.finish()
+			err = projected.finish()
 		}
 		if err != nil {
 			r.stop = err
@@ -178,7 +181,7 @@ func (r *ForwardReader) FeedTo(chunk []byte, h *ForwardHistory, visit func(*Forw
 		}
 		h.state.receive(batch)
 		h.wire = projected
-		h.at = batch.at
+		h.at = r.at
 		r.forgetReceipts()
 		if visit != nil {
 			visit(h)
@@ -214,10 +217,15 @@ func (r *ForwardReader) ingest(data []byte, batch *forwardBatch) (int, bool, err
 	}
 	if reason != "" {
 		if reason == UndelimitableInput {
-			end := in.at
 			err := r.beginRegion(batch)
-			batch.at = end
+			batch.at = r.boundaryReached()
 			return n, r.region == nil || len(batch.events) != 0, err
+		}
+		if reason == NestingDepth && r.failPending(r.wire.prefix) {
+			r.run.item.Frame.unlisted = true
+			err := r.finishRecovery(batch)
+			batch.at = r.wire.input.start
+			return n, true, err
 		}
 		r.terminal, r.terminalAt = reason, in.start
 		if reason == NestingDepth {
@@ -295,12 +303,18 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 
 	}
 	o.headBefore = r.segment.links.head
-	item := classifyItem(o.prefix, r.ordinal < 0 || r.segment.decisions.content.fold.segment.Opener.Registry > 1)
+	newer, snapshot := true, snapshotUnregistered
+	if r.ordinal >= 0 {
+		newer = newerSegment(r.segmentRegistry(), r.wire.reader)
+		snapshot = snapshotKindIn(r.segmentRegistry(), r.wire.reader)
+	}
+	item := classifyItem(o.prefix, newer, snapshot)
 	item.Offset, item.End = int(o.start), int(o.end)
 	if r.ordinal >= 0 && item.Kind != HeaderItem && item.Kind != ResyncItem {
 		frame := item.Kind == FrameItem && o.fields != nil
 		transparent := frame && o.fields.Transparent
-		r.parity.commit(o, !transparent && item.Kind != OffsetsItem && item.Kind != LocatorItem, frame && o.fields.Type == parityType)
+		r.parity.commit(o, !transparent && !item.Kind.closing(), frame && o.fields.Type == parityType)
+		r.closing.keep(o)
 	}
 	var witnessed *pendingLink
 	if p := r.segment.links.pending; p != nil {
@@ -316,7 +330,9 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 		witnessed = p
 		o.headBefore = r.segment.links.head
 	}
-	if item.Kind == HeaderItem || item.Kind == ResyncItem {
+	// A first item whose generation is not readable opens nothing (P1 section 2.3, steps 6 and 7).
+	opens := r.ordinal >= 0 || r.dispatch != NotThisFormat
+	if opens && (item.Kind == HeaderItem || item.Kind == ResyncItem) {
 		var op Opener
 		var reason Reason
 		switch {
@@ -351,7 +367,12 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 	cur := r.segment.decisions.content.fold.segment
 	switch {
 	case cur.Opener.ID == nil:
+		failed := item.failsFraming(cur)
 		item.Kind, item.Reason = UncheckedItem, ""
+		if failed {
+			r.startRecovery(r.previous, o, item, nil, nil)
+			return r.finishIfReady(batch)
+		}
 	case item.Kind == FrameItem:
 		if o.fields == nil {
 			return errors.New("missing frame field observation")
@@ -376,13 +397,13 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 			r.remember(o)
 			return nil
 		}
-	case item.Kind == OffsetsItem || item.Kind == LocatorItem:
+	case item.Kind.closing():
 		r.judgeClosing(&item, o)
-		if item.Reason != "" {
+		if item.Reason != "" && item.Kind != SnapshotLocatorItem {
 			r.startRecovery(r.previous, o, item, nil, witnessed)
 			return r.finishIfReady(batch)
 		}
-	case item.Kind == OpaqueItem && item.Reason != UnknownItemKind:
+	case item.failsFraming(cur):
 		r.startRecovery(r.previous, o, item, nil, witnessed)
 		return r.finishIfReady(batch)
 	}
@@ -393,6 +414,9 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 func (r *ForwardReader) judgeClosing(item *Item, o *wireObservation) {
 	if m := o.meta; m != nil && m.kind == item.Kind {
 		item.Reason = m.reason
+		if item.Kind == SnapshotLocatorItem {
+			r.closing.distance = m.distance
+		}
 		if item.Reason == "" && item.Kind == OffsetsItem && !m.match {
 			item.ClosingClaimFailure = IndexOffsets
 		}
@@ -412,6 +436,11 @@ func (r *ForwardReader) judgeClosing(item *Item, o *wireObservation) {
 }
 
 func (r *ForwardReader) release(item Item, atLimit bool, batch *forwardBatch) error {
+	// A frame reads and writes the content of its segment. An item that is not
+	// a frame does neither unless it decides a keys frame.
+	if v := r.view; v != nil && (item.Frame != nil || r.segment.decisions.keys != nil) && (v.wrote() || uint64(item.End) > v.released()) {
+		r.dropView()
+	}
 	pos := r.segment.decisions.position
 	notes, entry := r.parity.release(item, pos)
 	if notes != nil {
@@ -435,7 +464,11 @@ func describeWireItem(item Item, pos int, progress *forwardProgress, batch *forw
 		note := Finding{Code: FindingIndexClaimFailed, Reason: reasonCode(why), Position: uintPointer(uint64(pos))}
 		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, findingStep(note.Code, note.Reason)}})
 	}
-	if item.Kind == OpaqueItem && item.Reason != "" && item.Reason != UnknownItemKind || (item.Kind == OffsetsItem || item.Kind == LocatorItem) && item.Reason != "" {
+	switch {
+	case item.Kind == OpaqueItem && item.Reason == UnknownItemKind:
+		note := unknownItemKind(item, pos)
+		batch.events = append(batch.events, forwardEvent{note: &note})
+	case item.Reason != "" && (item.Kind == OpaqueItem || item.Kind.closing()):
 		note := at(FindingMalformedValue, reasonCode(item.Reason), pos, item.Offset, item.End, 4)
 		batch.events = append(batch.events, forwardEvent{note: &note})
 	}
@@ -451,6 +484,8 @@ func describeWireItem(item Item, pos int, progress *forwardProgress, batch *forw
 }
 
 func (r *ForwardReader) open(o *wireObservation, item Item, op Opener, scanned bool, batch *forwardBatch) error {
+	r.dropView()
+	r.parity.close(batch)
 	if err := r.segment.endKeys(batch); err != nil {
 		return err
 	}
@@ -461,7 +496,7 @@ func (r *ForwardReader) open(o *wireObservation, item Item, op Opener, scanned b
 	result := r.openerReport(o, item, op, scanned)
 	r.ordinal++
 	r.lastIndex = -1
-	r.closing = forwardClosing{}
+	r.closing = forwardClosing{evidence: publicationClose{start: int(o.start), opener: op, header: item.Kind == HeaderItem && item.Reason == ""}}
 	r.lengths = []uint64{o.end - o.start}
 	r.segment.start(r.ordinal, item, op, result, batch)
 	r.parity.open(o, item, op)
@@ -486,12 +521,12 @@ func (r *ForwardReader) openerReport(o *wireObservation, item Item, op Opener, s
 	}
 	report := OpenerResult{Tag: OpenerTagHeader}
 	if item.Kind == ResyncItem {
-		report = OpenerResult{Tag: OpenerTagResync, Reached: ReachWalked, Displaced: true, Past: PastAbsent}
+		stated, read := statedResyncOffset(o.prefix)
+		report = OpenerResult{Tag: OpenerTagResync, Reached: ReachWalked, Displaced: !read || stated != o.start, Past: PastAbsent}
 		if scanned {
 			report.Reached = ReachScanned
 		}
 		if resync := op.Resync; resync != nil {
-			report.Displaced = resync.Displaced
 			if item.Reason == "" {
 				report.MarksIgnored = marksIgnored(resync, b.registry)
 			}
@@ -536,7 +571,7 @@ func (r *ForwardReader) Point(end bool, h *ForwardHistory) (StreamPoint, error) 
 	p := h.state.point(r.at, end)
 	projection, err := r.wireProjection(end, nil)
 	if err == nil {
-		err = projection.run.finish()
+		err = projection.finish()
 	}
 	if err != nil {
 		if !end {
@@ -548,7 +583,11 @@ func (r *ForwardReader) Point(end bool, h *ForwardHistory) (StreamPoint, error) 
 	if r.past != nil {
 		var digest Digest
 		r.past.Clone().Sum(digest[:0])
-		p.Result.strings = collectStringEvidence(r.segment.decisions.content.stores, p.Result.Capacity, nil, &digest)
+		stores := r.segment.decisions.content.stores
+		if projection.run != nil {
+			stores = projection.run.stores
+		}
+		p.Result.strings = collectStringEvidence(stores, p.Result.Capacity, nil, &digest)
 	}
 	if end && r.dispatch == FirstGeneration && r.legacy != nil {
 		legacy, err := r.legacy(r.ctx, r.at, nil)
@@ -561,16 +600,28 @@ func (r *ForwardReader) Point(end bool, h *ForwardHistory) (StreamPoint, error) 
 }
 
 type forwardWireProjection struct {
-	run             *forwardBatch
+	// run holds the events of the settled items and tail those of the items
+	// that a following item can still change.
+	run, tail       *forwardBatch
 	extra           []stepFinding
 	end             FileEnd
 	leftOut         uint64
 	clearVisibility bool
 }
 
+func (w forwardWireProjection) finish() error {
+	if err := w.run.finish(); err != nil {
+		return err
+	}
+	return w.tail.finish()
+}
+
 func (w forwardWireProjection) apply(p *StreamPoint, h *ForwardHistory) {
 	if w.run != nil {
 		batch := *w.run
+		if w.tail != nil {
+			batch.events = slices.Concat(batch.events, w.tail.events)
+		}
 		batch.events = slices.Clone(batch.events)
 		for i := range batch.events {
 			e := &batch.events[i]
@@ -616,7 +667,7 @@ func (r *ForwardReader) wireProjection(end bool, failure *ReadFailure) (forwardW
 	}
 	var endpoint forwardEndpoint
 	var err error
-	p.run, endpoint, err = r.projectRun(end, failure != nil)
+	p, endpoint, err = r.projectRun(end, failure != nil)
 	if err != nil {
 		return p, err
 	}
@@ -679,7 +730,7 @@ func (r *ForwardReader) Fail(requested uint64, h *ForwardHistory) error {
 		r.stop = err
 		return err
 	}
-	if err = projection.run.finish(); err != nil {
+	if err = projection.finish(); err != nil {
 		r.stop = err
 		return err
 	}

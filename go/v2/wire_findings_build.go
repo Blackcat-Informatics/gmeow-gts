@@ -132,15 +132,11 @@ func (b *resultBuild) wireSegmentFindings(index int) []stepFinding {
 		switch item.Kind {
 		case OpaqueItem:
 			if item.Reason == UnknownItemKind {
-				out = append(out, stepFinding{Finding{
-					Code: FindingUnknownEnumerationValue, Reason: ReasonUnknownItemKind,
-					Subject:  &Subject{Kind: SubjectItemKind, Value: b.itemKind(item)},
-					Position: uintPointer(uint64(position)),
-				}, 4})
+				out = append(out, unknownItemKind(item, position))
 			} else if item.Reason != "" {
 				out = append(out, at(FindingMalformedValue, reasonCode(item.Reason), position, item.Offset, item.End, 4))
 			}
-		case OffsetsItem, LocatorItem:
+		case OffsetsItem, LocatorItem, SnapshotLocatorItem:
 			switch {
 			case item.Reason != "":
 				out = append(out, at(FindingMalformedValue, reasonCode(item.Reason), position, item.Offset, item.End, 4))
@@ -187,13 +183,14 @@ func (b *resultBuild) refusalFindings(s Segment) []stepFinding {
 	return out
 }
 
-// itemKind is the kind number of an item that is not a header, resync item or frame:
-// element 1 of its array, which the classifier read as a uint.
-func (b *resultBuild) itemKind(item Item) uint64 {
-	body := b.wire.data[item.Offset:item.End]
-	h, _ := readHead(body, 0)
-	kind, _ := readHead(body, h.end)
-	return kind.value
+// unknownItemKind is the finding of an item whose kind a later registry version may
+// hold (P1 section 2.2, step 4).
+func unknownItemKind(item Item, position int) stepFinding {
+	return stepFinding{Finding{
+		Code: FindingUnknownEnumerationValue, Reason: ReasonUnknownItemKind,
+		Subject:  &Subject{Kind: SubjectItemKind, Value: item.kind},
+		Position: uintPointer(uint64(position)),
+	}, 4}
 }
 
 // wireFrameFindings are the findings of the frame at position of segment index that

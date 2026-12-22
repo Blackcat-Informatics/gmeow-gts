@@ -457,6 +457,7 @@ GtsV2WireFindings >> observe: event [
 		termChecks markReservedUnreadable ].
 	(event frameType notNil and: [ event frameType between: 8 and: 13 ]) ifTrue: [ self recordBlobOf: event ].
 	self recordStringIndexOf: event.
+	self recordStatePageOf: event.
 	(event frameType = 6 or: [ event frameType = 7 ]) ifTrue: [ self recordRecordsOf: event ].
 	validCommit := claimChecks ifNil: [ false ] ifNotNil: [ self checkClaimsOf: event ].
 	validCommit ifTrue: [
@@ -611,6 +612,21 @@ GtsV2WireFindings >> admitStringIndex: event [
 	(index at: #status) = #contradicted ifTrue: [
 		(frameFindings at: event offset ifAbsentPut: [ OrderedCollection new ])
 			add: (self indexClaimFinding: 104 at: position) ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> recordStatePageOf: event [
+	"P7 R11 over a page frame of registry 3 that the checks before it leave readable. A page of a revision that only a later registry version can name is a frame of unknown type (P2-62)."
+	| known finding |
+	(event frameType = GtsV2StatePageFrame frameType and: [ event frame heldRegistry >= 3 and: [ foldStopped not ] ]) ifFalse: [ ^ self ].
+	(event problem isNil and: [ (#(linked healed) includes: event link) and: [ event payload state = #verified ] ]) ifFalse: [ ^ self ].
+	known := [ GtsV2StatePageFrame check: event frame content length: event frame payload sealedDecodedLength newer: newerRegistry ]
+		on: GtsV2EnvelopeError
+		do: [ :error |
+			^ self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: error messageText) event: event count: nil) to: event ].
+	known ifFalse: [
+		finding := self unknown: 2 subject: { 2. event frameType }.
+		self addContentFinding: finding to: event ]
 ]
 
 { #category : #accessing }
@@ -922,7 +938,7 @@ GtsV2WireFindings >> wireFoldStateOf: event findings: findings unsupported: unsu
 		ifTrue: [ ^ #(3 7) ].
 	(event hasUnknownParityGeometry or: [ findings anySatisfy: [ :finding |
 		finding first = 5 and: [ finding second second = 2 ] ] ]) ifTrue: [ ^ #(3 3) ].
-	(event frameType = 14 or: [ event isIndex or: [ event frame notNil and: [ event frame isStringIndex ] ] ]) ifTrue: [ ^ #(2) ].
+	(event frameType = 14 or: [ event isIndex or: [ event frame notNil and: [ event frame isRegistry3Metadata ] ] ]) ifTrue: [ ^ #(2) ].
 	^ nil
 ]
 
