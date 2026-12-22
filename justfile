@@ -120,11 +120,10 @@ census: census-receipt
     git diff --exit-code -- rust/census-debt.ttl
 
 # Workplan gate: capability documents and changes in progress against the sources, and
-# the debt record of their orphan lines. Not in the commit hook; `check-rust` runs it.
+# the debt record of their orphan lines. The commit hook runs the same script when a
+# Rust source, a capability document or a workplan record changes.
 workplan:
-    cargo raf-workplan --root "{{justfile_directory()}}" debt --write
-    git diff --exit-code -- work/debt/default.md
-    cargo raf-workplan --root "{{justfile_directory()}}" check
+    scripts/rust-workplan.sh
 
 test-go:
     cd go && CGO_ENABLED=0 go test ./...

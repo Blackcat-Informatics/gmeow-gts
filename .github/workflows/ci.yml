@@ -34,6 +34,12 @@ jobs:
       - name: Install Rust dependency checks
         run: cargo install --locked cargo-deny cargo-audit
 
+      - name: Install the workplan check
+        run: >-
+          cargo install --locked
+          --version "=$(sed -n 's/^raf-workplan = "=\(.*\)"$/\1/p' rust/Cargo.toml)"
+          cargo-raf-workplan
+
       - name: Audit both Rust lockfiles
         run: |
           cargo audit --file rust/Cargo.lock

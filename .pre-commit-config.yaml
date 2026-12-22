@@ -35,6 +35,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: rust-workplan
+        name: Capability bindings of the Rust tests (cargo raf-workplan)
+        entry: scripts/rust-workplan.sh
+        language: system
+        pass_filenames: false
+        files: '^(rust/.*(\.rs|Cargo\.toml)|docs/capabilities/.*|work/.*|scripts/rust-workplan\.sh)$'
       - id: doc-links
         name: Relative links in tracked Markdown resolve
         entry: python3 scripts/check_doc_links.py
