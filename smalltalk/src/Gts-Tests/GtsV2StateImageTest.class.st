@@ -117,3 +117,14 @@ GtsV2StateImageTest >> testImageStopsAtTheFieldElementCapacity [
 			asset: [ :pin | #[] ] objects: Set new maxElements: 0 debit: [ :resource :count | ] ]
 		raise: GtsV2StateCapacity
 ]
+
+{ #category : #tests }
+GtsV2StateImageTest >> testImageDistinguishesACeilingFromAnInvalidPageLength [
+	"P12-2: a page of more than 65536 bytes or more than 4096 pages is a capacity refusal; an empty page or no page is invalid."
+	| validate |
+	validate := [ :pages | self validate: #[7] pages: pages schema: (self uintSchemaKey: 1 high: 255) layout: (self layoutKey: 1 start: 0) ].
+	self should: [ validate value: #(65537) ] raise: GtsV2StateCapacity.
+	self should: [ validate value: (Array new: 4097 withAll: 1) ] raise: GtsV2StateCapacity.
+	self should: [ validate value: #(0) ] raise: GtsV2StateInvalid.
+	self should: [ validate value: #() ] raise: GtsV2StateInvalid
+]

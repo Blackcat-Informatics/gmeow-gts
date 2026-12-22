@@ -136,6 +136,14 @@ GtsV2StateField >> address: index [
 	^ start + (index * stride)
 ]
 
+{ #category : #accessing }
+GtsV2StateField >> lastBit [
+	"The bit offset of the last value bit of the last element. Signals GtsV2StateOverflow when a product or sum that places the values or the presence bits leaves the unsigned 64-bit range (P12 section 1)."
+	presence ifNotNil: [ :bit | GtsV2StateOverflow check: bit + count - 1 ].
+	^ GtsV2StateOverflow check:
+		(GtsV2StateOverflow check: start + (GtsV2StateOverflow check: (count - 1) * stride)) + width - 1
+]
+
 { #category : #decoding }
 GtsV2StateField >> decode: image at: index [
 	"The element index of image: nil for an absent element, a ByteArray for bytes and object, an integer otherwise. Signals GtsV2StateInvalid when the element lies outside the image, an absent element is not zero, or a present value is outside the permitted range or the codes."
